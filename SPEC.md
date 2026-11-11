@@ -634,6 +634,65 @@ const PI_ISH = 3.14                 // private to this file
   `folder/main.uni`.
 - Names from different files never clash: each file's items are kept apart in
   the generated C.
+
+### 12.1 Packages
+
+A package is a folder with a `uni.toml`, kept in a git repository; its
+versions are the repository's tags (`v1.2.0` or `1.2.0`).
+
+```toml
+[package]
+name = "inventory"
+version = "0.1.0"
+
+[dependencies]
+json = { git = "https://github.com/ana/uni-json", version = "1.2.0" }
+nightly = { git = "https://github.com/ana/uni-nightly", rev = "main" }
+shared = { path = "../shared" }
+```
+
+```uni
+import pkg json                 // json.uni at the package's root: json.parse(...)
+import pkg json.parser          // parser.uni in the package: parser.number(...)
+import json_tools.format        // no `pkg`: json_tools/format.uni in this project
+```
+
+- `import pkg name.file` loads a file of the dependency `name` (E0507 if the
+  `uni.toml` of the importing package has none); `import pkg name` loads the
+  package's `name.uni`. `pkg` keeps dependencies apart from the project's own
+  folders, which may have any names. Inside a package, plain imports start at
+  that package's root, and `pub` decides what its users can reach.
+- `version` is the lowest version that works. Versions are chosen by
+  **minimal version selection**: across the project and every package it
+  uses, the build takes, for each dependency, the highest of the versions
+  asked for. Nothing newer is chosen by itself, so a build never changes
+  because someone published a release; `uni update` raises the versions
+  asked for. Two different major versions of one package are an error.
+- `rev` names a branch, tag or commit for a package without releases; every
+  package that asks for it must name the same commit. `path` uses a folder on
+  this machine, for working on two packages together; a package with a `path`
+  dependency cannot be used from git.
+- `uni.lock`, written next to `uni.toml`, records the commit of every version
+  involved and a SHA-256 hash of its files. Commit it. With the lock and the
+  local cache, nothing is fetched; a cached package whose files no longer
+  match its hash is refused.
+- Repositories are mirrored in `$UNI_HOME/git` and each version unpacked in
+  `$UNI_HOME/pkg`; `$UNI_HOME` defaults to `~/.uni`. git does the fetching, so
+  private repositories work with the credentials git already has.
+- `uni run`, `build`, `check` and `test` fetch what is missing on their own.
+
+| Command | Does |
+|---|---|
+| `uni new NAME` | A project folder with `uni.toml` and `main.uni` |
+| `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
+| `uni add [NAME] URL --rev REV`, `uni add NAME --path DIR` | Adds an unreleased or a local dependency |
+| `uni remove NAME` | Removes a dependency |
+| `uni update [NAMES]` | Raises dependencies to their newest release with the same major version |
+| `uni fetch` | Downloads everything in `uni.lock` |
+| `uni deps` | Lists the dependencies and the versions the build uses |
+
+Packages come from git for now; a registry of short names can be added later
+as one more kind of source.
 - The prelude is always available: `print`, `eprint`, `error`, `panic`,
   `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
   `Result`, `Error`, `ref_count`, `same`, `size_of`.
@@ -1211,7 +1270,7 @@ value, the layout model, theming, and animation.
 
 ```
 program      = { import } { item }
-import       = "import" path [ "as" NAME ]
+import       = "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
 item         = [ "pub" ] ( const | function | struct | enum | interface | alias )

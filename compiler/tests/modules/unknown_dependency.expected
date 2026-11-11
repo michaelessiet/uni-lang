@@ -1,0 +1,5 @@
+error[E0507]: no dependency named `json`
+  --> compiler/tests/modules/unknown_dependency/main.uni:1:1
+   |
+ 1 | import pkg json.parser
+   | ^^^^^^^^^^^^^^^^^^^^^^ add it with `uni add json GIT_URL`, or to `[dependencies]` in uni.toml

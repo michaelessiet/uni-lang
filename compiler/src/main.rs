@@ -14,7 +14,10 @@ mod modules;
 mod mono;
 mod moves;
 mod parser;
+mod pkg;
+mod sha256;
 mod source;
+mod toml;
 mod types;
 
 use std::path::{Path, PathBuf};
@@ -31,6 +34,12 @@ const USAGE: &str = "usage:
   uni fmt [PATHS...] [--check]         rewrite files in the canonical format
   uni fix [PATHS...]                   apply every safe fix
   uni explain [CODE]                   describe an error code, or list them all
+  uni new NAME                         make a project folder
+  uni add NAME GIT_URL [VERSION]       add a dependency (or `--rev REV`, or `uni add NAME --path DIR`)
+  uni remove NAME                      remove a dependency
+  uni update [NAMES...]                move dependencies to their newest compatible versions
+  uni fetch                            download every dependency in uni.lock
+  uni deps                             list the packages the project uses
   uni --version";
 
 fn main() {
@@ -54,6 +63,12 @@ fn main() {
             0
         }
         "fmt" => cmd_fmt(rest),
+        "new" => pkg::cmd_new(rest),
+        "add" => pkg::cmd_add(rest),
+        "remove" => pkg::cmd_remove(rest),
+        "update" => pkg::cmd_update(rest),
+        "fetch" => pkg::cmd_fetch(rest),
+        "deps" => pkg::cmd_deps(rest),
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
         other => {
@@ -90,7 +105,16 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
     let path = entry_path(path);
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let (src, mods, diags) = modules::load(&path, text, root);
+            // Dependencies are resolved, and fetched if missing, before any file is read.
+            let project = modules::project_root(Path::new(&path), root);
+            let packages = match pkg::prepare(&project, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("uni: {}", e);
+                    exit(1);
+                }
+            };
+            let (src, mods, diags) = modules::load(&path, text, root, &packages);
             Loaded { src, mods, diags }
         }
         Err(e) => {

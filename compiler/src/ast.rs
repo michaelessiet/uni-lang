@@ -172,6 +172,8 @@ pub struct ImportDecl {
     pub link: Option<String>,
     /// `import a.b.{x, y as z}`: names brought in directly, each with its new name.
     pub names: Option<Vec<(Ident, Option<Ident>)>>,
+    /// `import pkg json.parser`: a file of the dependency named first.
+    pub package: bool,
     pub span: Span,
 }
 

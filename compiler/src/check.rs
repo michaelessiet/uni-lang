@@ -227,6 +227,8 @@ pub struct Checker<'a> {
     saved_scopes: Vec<Scope>,
     own_items: Vec<HashMap<String, (Sym, bool, Span)>>,
     module_names: Vec<String>,
+    module_prefixes: Vec<String>,
+    module_links: Vec<HashMap<u32, usize>>,
     file_module: Vec<usize>,
     refs: HashMap<Sym, Vec<Span>>,
     out: Vec<Option<ir::Function>>,
@@ -477,6 +479,8 @@ impl<'a> Checker<'a> {
             saved_scopes: vec![],
             own_items: vec![HashMap::new()],
             module_names: vec![String::new()],
+            module_prefixes: vec![String::new()],
+            module_links: vec![HashMap::new()],
             file_module: vec![0],
             refs: HashMap::new(),
             out: vec![],
@@ -541,6 +545,8 @@ impl<'a> Checker<'a> {
         let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
         let progs: Vec<&'a ast::Program> = mods.iter().map(|m| &m.ast).collect();
         self.module_names = names.clone();
+        self.module_prefixes = mods.iter().map(|m| m.c_prefix.clone()).collect();
+        self.module_links = mods.iter().map(|m| m.links.clone()).collect();
         self.own_items = names.iter().map(|_| HashMap::new()).collect();
         self.saved_scopes = names.iter().map(|_| Scope::default()).collect();
         self.file_module = vec![0; self.src.files.len()];
@@ -711,22 +717,12 @@ impl<'a> Checker<'a> {
     }
 
     fn prefix_of(&self, span: Span) -> String {
-        let n = &self.module_names[self.module_at(span)];
-        if n.is_empty() {
-            String::new()
-        } else {
-            format!("{}__", n.replace('.', "_"))
-        }
+        self.module_prefixes.get(self.module_at(span)).cloned().unwrap_or_default()
     }
 
     /// The prefix that keeps C names of a module apart from those of other modules.
     fn c_prefix(&self) -> String {
-        let n = &self.module_names[self.cur_module];
-        if n.is_empty() {
-            String::new()
-        } else {
-            format!("{}__", n.replace('.', "_"))
-        }
+        self.module_prefixes.get(self.cur_module).cloned().unwrap_or_default()
     }
 
     /// `import a.b`, `import a.b as x` and `import a.b.{p, q as r}`.
@@ -737,7 +733,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let name: String = imp.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
-            let Some(target) = self.module_names.iter().position(|n| *n == name) else { continue };
+            let Some(target) = self.module_links[self.cur_module].get(&imp.span.lo).copied() else { continue };
             if target == self.cur_module {
                 self.err(Diagnostic::new("E0501", format!("module `{}` imports itself", name), imp.span, "remove this import"));
                 continue;
@@ -1265,7 +1261,7 @@ impl<'a> Checker<'a> {
                     }
                     let path: Vec<&str> = imp.path.iter().map(|i| i.name.as_str()).collect();
                     let name = path.join(".");
-                    if self.module_names.contains(&name) {
+                    if self.module_links[self.cur_module].contains_key(&imp.span.lo) {
                         // A file of the program: linked once every file is collected.
                         continue;
                     }

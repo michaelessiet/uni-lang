@@ -418,6 +418,101 @@ fn folders() {
     assert!(!e.status.success());
 }
 
+/// The package manager end to end, with git repositories made on the spot: minimal version
+/// selection, the lock, building offline, `update`, `remove`, path dependencies and a
+/// tampered cache.
+#[test]
+fn packages() {
+    let base = std::env::temp_dir().join(format!("uni-pkg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let home = base.join("home");
+    let run = |dir: &Path, prog: &str, args: &[&str]| -> Output {
+        let mut c = Command::new(if prog == "uni" { env!("CARGO_BIN_EXE_uni") } else { prog });
+        c.args(args).current_dir(dir).env("UNI_HOME", &home);
+        for (k, v) in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t"), ("GIT_CONFIG_GLOBAL", "/dev/null")] {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success() || prog == "uni", "{} {:?} failed: {}", prog, args, String::from_utf8_lossy(&o.stderr));
+        o
+    };
+    let write = |p: &Path, text: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    // `json` has versions 1.0.0, 1.1.0 and 2.0.0; `words` needs json 1.1.0 or newer.
+    let json = base.join("json");
+    write(&json.join("uni.toml"), "[package]\nname = \"json\"\nversion = \"1.0.0\"\n");
+    write(&json.join("json.uni"), "pub fn version(): str {\n    return \"1.0\"\n}\n");
+    write(&json.join("parser.uni"), "pub fn number(text: str): i64 {\n    return i64.parse(text) ?? -1\n}\n");
+    run(&json, "git", &["init", "-q"]);
+    run(&json, "git", &["add", "-A"]);
+    run(&json, "git", &["commit", "-qm", "1.0"]);
+    run(&json, "git", &["tag", "v1.0.0"]);
+    for v in ["1.1", "2.0"] {
+        write(&json.join("json.uni"), &format!("pub fn version(): str {{\n    return \"{}\"\n}}\n", v));
+        run(&json, "git", &["commit", "-qam", v]);
+        run(&json, "git", &["tag", &format!("v{}.0", v)]);
+    }
+    let words = base.join("words");
+    write(&words.join("uni.toml"), &format!("[package]\nname = \"words\"\nversion = \"1.0.0\"\n\n[dependencies]\njson = {{ git = \"{}\", version = \"1.1.0\" }}\n", json.display()));
+    write(&words.join("words.uni"), "import pkg json\nimport helpers\n\npub fn describe(): String {\n    return \"words on json {json.version()}{helpers.mark()}\"\n}\n");
+    write(&words.join("helpers.uni"), "pub fn mark(): str {\n    return \"!\"\n}\n");
+    run(&words, "git", &["init", "-q"]);
+    run(&words, "git", &["add", "-A"]);
+    run(&words, "git", &["commit", "-qm", "1.0"]);
+    run(&words, "git", &["tag", "v1.0.0"]);
+    let local = base.join("local");
+    write(&local.join("local.uni"), "pub fn greet(): str {\n    return \"local\"\n}\n");
+
+    ok(&run(&base, "uni", &["new", "app"]));
+    let app = base.join("app");
+    ok(&run(&app, "uni", &["add", "json", json.to_str().unwrap(), "1.0.0"]));
+    // The name comes from the package's own uni.toml.
+    assert!(ok(&run(&app, "uni", &["add", words.to_str().unwrap()])).starts_with("added words 1.0.0"));
+    ok(&run(&app, "uni", &["add", "local", "--path", "../local"]));
+    write(
+        &app.join("main.uni"),
+        "import pkg json\nimport pkg json.parser\nimport pkg words\nimport pkg local\n\nfn main() {\n    print(json.version())\n    print(parser.number(\"41\") + 1)\n    print(words.describe())\n    print(local.greet())\n}\n",
+    );
+    // `words` needs json 1.1.0, so the build uses 1.1.0 although the app asks for 1.0.0.
+    let want = "1.1\n42\nwords on json 1.1!\nlocal\n";
+    assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
+    let lock = std::fs::read_to_string(app.join("uni.lock")).unwrap();
+    assert!(lock.contains("version = \"1.1.0\"") && lock.contains("used = false"), "{}", lock);
+    // With the lock and the cache, the repositories are not needed.
+    std::fs::rename(&json, base.join("json.away")).unwrap();
+    assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
+    std::fs::rename(base.join("json.away"), &json).unwrap();
+    assert!(ok(&run(&app, "uni", &["deps"])).contains("json 1.1.0"));
+    // `update` moves to the newest release with the same major version, never 2.0.0.
+    assert!(ok(&run(&app, "uni", &["update", "json"])).contains("json 1.0.0 -> 1.1.0"));
+    // A cache that no longer matches the lock is refused.
+    let commit = lock.split("commit = \"").nth(2).unwrap().split('"').next().unwrap().to_string();
+    let mut tampered = false;
+    for e in std::fs::read_dir(home.join("pkg")).unwrap() {
+        let d = e.unwrap().path().join(&commit);
+        if d.is_dir() {
+            let f = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().map(|x| x == "uni").unwrap_or(false)).unwrap();
+            std::fs::write(&f, std::fs::read_to_string(&f).unwrap() + "// changed\n").unwrap();
+            tampered = true;
+        }
+    }
+    assert!(tampered);
+    let t = run(&app, "uni", &["run", "."]);
+    assert!(!t.status.success() && String::from_utf8_lossy(&t.stderr).contains("do not match uni.lock"));
+    let _ = std::fs::remove_dir_all(home.join("pkg"));
+    ok(&run(&app, "uni", &["remove", "local"]));
+    let r = run(&app, "uni", &["check", "."]);
+    assert!(String::from_utf8_lossy(&r.stderr).contains("error[E0507]: no dependency named `local`"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// `io.read_line` and `io.read_all` with input piped in.
 #[test]
 fn standard_input() {

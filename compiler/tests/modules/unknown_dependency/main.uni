@@ -1,0 +1,5 @@
+import pkg json.parser
+
+fn main() {
+    print(parser.parse("1"))
+}

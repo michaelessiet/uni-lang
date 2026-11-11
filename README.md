@@ -57,7 +57,9 @@ python3 bench/run.py
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
    `uni fix`, `uni explain` for every error code, and `check` and `test` on
    folders with `--filter`.)
-6. Package manager.
+6. Package manager. (Done: git dependencies in `uni.toml`, minimal version
+   selection, `uni.lock` with hashes, `import pkg`, and `uni new`, `add`,
+   `remove`, `update`, `fetch`, `deps`. A registry can come later.)
 7. Desktop platform layer and renderer (macOS, Windows, Linux).
 8. UI toolkit: layout, text, widgets, accessibility.
 9. iOS and Android.

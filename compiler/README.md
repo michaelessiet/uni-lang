@@ -30,6 +30,8 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni fix [PATHS]` | Apply every safe fix, in every file it touches, until none is left |
 | `uni explain [CODE]` | Describe an error code (`explain.rs`), or list every code |
 
+| `uni new`, `add`, `remove`, `update`, `fetch`, `deps` | The package manager (SPEC.md section 12.1, `pkg.rs`) |
+
 Paths are files and folders and default to the current folder; SPEC.md section
 19 says how folders are walked. The formatter works on tokens, so it keeps
 comments and line breaks; it refuses to write a file whose tokens would change.
@@ -95,6 +97,13 @@ and `bench/uni/bench.uni`:
   held as one `Source`, so a span from any file is a plain offset; each file's
   items live in their own scope in the checker and get a prefix in C
   (`shapes_circle__Circle`). Debug traps name the file they are in.
+- Packages from git (`import pkg json.parser`), chosen by minimal version
+  selection (`pkg.rs`): requirements are followed from the project through
+  every package's `uni.toml`, each version visited is unpacked from a local
+  mirror with `git archive`, and the highest minimum of each dependency wins.
+  `uni.lock` records every visited version's commit and file hash, so a second
+  resolution needs neither the network nor git's tags. `toml.rs` reads the
+  subset of TOML these files use and `sha256.rs` hashes package files.
 - The `io`, `fs`, `os` and `process` modules (`runtime_std.h`, included only
   in programs that use them), on POSIX: files with `stdio`, directories with
   `dirent`, programs with `posix_spawnp`. Each runtime function reports
@@ -231,6 +240,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module (suggestion: the closest name) |
 | E0506 | A private item used from another file (safe fix: add `pub`) |
+| E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
 | E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
 | E0603 | A C name the headers do not declare, or whose type Uni cannot express |

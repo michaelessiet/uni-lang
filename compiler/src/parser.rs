@@ -199,6 +199,11 @@ impl<'a> Parser<'a> {
                 let mut link = None;
                 let mut names = None;
                 let mut path = vec![];
+                // `import pkg json.parser`: `pkg` followed by a name (not a dot) means a dependency.
+                let package = matches!(self.peek(), Tok::Ident(n) if n == "pkg") && matches!(self.peek_at(1), Tok::Ident(_));
+                if package {
+                    self.advance();
+                }
                 if matches!(self.peek(), Tok::Ident(n) if n == "c") && matches!(self.peek_at(1), Tok::Str(_)) {
                     self.advance();
                     if let Tok::Str(parts) = self.advance().tok {
@@ -253,7 +258,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let alias = if names.is_none() && self.eat(&Tok::As) { Some(self.ident()?) } else { None };
-                Ok(Item::Import(ImportDecl { path, alias, c_header, link, names, span: lo.to(self.prev_span()) }))
+                Ok(Item::Import(ImportDecl { path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
                 self.advance();
