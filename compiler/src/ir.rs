@@ -241,6 +241,10 @@ pub enum Builtin {
     /// `arena.alloc<T>(count)`
     ArenaAlloc,
     ArenaRelease,
+    /// `text.to_c()`
+    ToC,
+    /// `cstring.ptr`
+    CStringPtr,
 }
 
 #[derive(Clone, Debug)]
@@ -381,6 +385,12 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     /// `null`, of the pointer type it is used as
     Null,
+    /// `c"text"`
+    CStr(String),
+    /// A function from an imported C header; calls are written exactly as in C.
+    CCall(String, Vec<Arg>),
+    /// A constant (or variable) from an imported C header.
+    CValue(String),
     /// A closure literal, lifted into its own function.
     Closure(Box<ClosureLit>),
     /// A call through a `fn` value; arguments are read-only.
@@ -477,6 +487,8 @@ pub struct Function {
     pub closure: Option<Vec<(LocalId, bool)>>,
     /// An `async fn`: compiled to a state machine; calling it returns a `Task`.
     pub is_async: bool,
+    /// An `extern fn`: a C function with no body, called through its own C declaration.
+    pub is_extern: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -493,6 +505,9 @@ pub struct Program {
     pub vtables: Vec<(Ty, usize, Vec<FnId>)>,
     /// Uses `async`, `spawn` or `time`, so the async runtime is linked in.
     pub uses_async: bool,
+    /// `import c` headers, included by the generated C, and libraries to link.
+    pub c_headers: Vec<String>,
+    pub c_links: Vec<String>,
 }
 
 impl crate::types::TypeNames for Program {
@@ -616,7 +631,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             walk_expr_mut(b, f);
             walk_expr_mut(c, f);
         }
-        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) => {
+        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => {
             for a in args {
                 walk_expr_mut(&mut a.expr, f);
             }

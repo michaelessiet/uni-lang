@@ -124,6 +124,10 @@ pub enum Ty {
     Ptr(Box<Ty>),
     /// `Arena`: memory freed all at once by `release()`.
     Arena,
+    /// A struct or union from a C header, known only by its C spelling; used behind pointers.
+    CNamed(String),
+    /// `text.to_c()`: an owned, NUL-terminated copy of text for C.
+    CString,
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -230,6 +234,8 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Set(e) => format!("Set<{}>", show(e, names)),
         Ty::Ptr(e) => format!("*{}", show(e, names)),
         Ty::Arena => "Arena".into(),
+        Ty::CNamed(n) => format!("c.{}", n.trim_start_matches("struct ").trim_start_matches("union ")),
+        Ty::CString => "CString".into(),
         Ty::Poison => "?".into(),
     }
 }

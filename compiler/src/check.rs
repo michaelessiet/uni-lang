@@ -92,6 +92,7 @@ struct FnInfo<'a> {
     blocking: bool,
     /// `unsafe fn`: callable only from unsafe code.
     is_unsafe: bool,
+    is_extern: bool,
 }
 
 /// Whether code may call `@blocking` functions.
@@ -236,6 +237,12 @@ pub struct Checker<'a> {
     spawn_closure: bool,
     /// Checking the operand of a misplaced `await`, already reported.
     bad_await: bool,
+    /// `import c`: headers, libraries, the names the C namespaces go by, and what the
+    /// headers declare, read when first needed.
+    c_headers: Vec<String>,
+    c_links: Vec<String>,
+    c_aliases: HashMap<String, Span>,
+    c_items: Option<crate::cimport::Probed>,
     uses_async: bool,
     closure_count: usize,
 }
@@ -399,6 +406,10 @@ impl<'a> Checker<'a> {
             borrow_closure: false,
             spawn_closure: false,
             bad_await: false,
+            c_headers: vec![],
+            c_links: vec![],
+            c_aliases: HashMap::new(),
+            c_items: None,
             uses_async: false,
             closure_count: 0,
         }
@@ -423,7 +434,7 @@ impl<'a> Checker<'a> {
     pub fn is_owned(&self, t: &Ty) -> bool {
         match t {
             // A type parameter may stand for an owned type, so it is treated as one.
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
             Ty::Option(e) | Ty::Array(e, _) => self.is_owned(e),
             Ty::Result(a, b) => self.is_owned(a) || self.is_owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.is_owned(t)),
@@ -533,7 +544,7 @@ impl<'a> Checker<'a> {
         let param_names = self.tparams.iter().map(|t| t.name.clone()).collect();
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
-        let program = ir::Program { structs, enums, fns, tests, main, interfaces, param_names, vtables: vec![], uses_async: self.uses_async };
+        let program = ir::Program { structs, enums, fns, tests, main, interfaces, param_names, vtables: vec![], uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
         let mut moves = crate::moves::check(&program, self.src);
         if !moves.is_empty() {
             crate::diag::normalize(&mut moves);
@@ -969,13 +980,22 @@ impl<'a> Checker<'a> {
                         is_async: false,
                         blocking: false,
                         is_unsafe: false,
+                        is_extern: false,
                     });
                     let _ = id;
                 }
                 ast::Item::Import(imp) => {
                     if let Some(h) = &imp.c_header {
-                        let _ = h;
-                        self.err(unsupported("C header imports", imp.span));
+                        if !self.c_headers.contains(h) {
+                            self.c_headers.push(h.clone());
+                        }
+                        if let Some(l) = &imp.link {
+                            if !self.c_links.contains(l) {
+                                self.c_links.push(l.clone());
+                            }
+                        }
+                        let alias = imp.alias.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "c".into());
+                        self.c_aliases.entry(alias).or_insert(imp.span);
                         continue;
                     }
                     let path: Vec<&str> = imp.path.iter().map(|i| i.name.as_str()).collect();
@@ -1023,6 +1043,7 @@ impl<'a> Checker<'a> {
         }
         let c_name = match &owner {
             Some((_, tname)) => format!("{}_{}", tname, f.name.name),
+            None if f.is_extern => format!("uni_ext_{}", f.name.name),
             None => format!("fn_{}", f.name.name),
         };
         let id = self.fns.len();
@@ -1041,8 +1062,18 @@ impl<'a> Checker<'a> {
             ret_ref: f.ret_ref.is_some() && !f.ret_mut,
             is_async: f.is_async,
             blocking: f.attrs.iter().any(|a| a.name == "blocking"),
-            is_unsafe: f.is_unsafe,
+            // Calling C needs `unsafe`, as for an `unsafe fn`.
+            is_unsafe: f.is_unsafe || f.is_extern,
+            is_extern: f.is_extern,
         });
+        if f.is_extern {
+            if !f.generics.is_empty() {
+                self.err(Diagnostic::new("E0605", "an `extern fn` cannot be generic", f.name.span, "C functions have one signature"));
+            }
+            if f.is_async {
+                self.err(Diagnostic::new("E0605", "an `extern fn` cannot be `async`", f.name.span, "C functions run to completion"));
+            }
+        }
         if f.is_async {
             self.uses_async = true;
             if f.ret_ref.is_some() {
@@ -1302,12 +1333,12 @@ impl<'a> Checker<'a> {
     pub fn resolve_type(&mut self, t: &ast::TypeExpr) -> Ty {
         match t {
             ast::TypeExpr::Void(_) => Ty::Void,
-            ast::TypeExpr::Unsupported(what, span) => {
-                self.err(unsupported(what, *span));
-                Ty::Poison
-            }
             ast::TypeExpr::Optional(inner, _) => Ty::Option(Box::new(self.resolve_type(inner))),
-            ast::TypeExpr::Ptr(inner, _) => Ty::Ptr(Box::new(self.resolve_type(inner))),
+            ast::TypeExpr::Ptr(inner, _) => match &**inner {
+                ast::TypeExpr::Qualified(m, n, s) => Ty::Ptr(Box::new(self.c_type_name(m, n, *s, true))),
+                _ => Ty::Ptr(Box::new(self.resolve_type(inner))),
+            },
+            ast::TypeExpr::Qualified(m, n, s) => self.c_type_name(m, n, *s, false),
             ast::TypeExpr::Slice(inner, _) => Ty::Slice(Box::new(self.resolve_type(inner))),
             ast::TypeExpr::Tuple(items, _) => Ty::Tuple(items.iter().map(|t| self.resolve_type(t)).collect()),
             ast::TypeExpr::Array(inner, n, _) => {
@@ -1732,6 +1763,7 @@ impl<'a> Checker<'a> {
         };
         self.cur = Ctx { ret: ret.clone(), ret_span, fn_name: name.clone(), ..Ctx::global() };
         let is_async = self.fns[fid].is_async;
+        let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
         self.cur.unsafe_ok = self.fns[fid].is_unsafe;
         self.cur.blocking = if is_async {
@@ -1750,6 +1782,10 @@ impl<'a> Checker<'a> {
         let pinfo: Vec<(String, ParamMode, Ty, Span)> =
             self.fns[fid].params.iter().map(|p| (p.name.clone(), p.mode, p.ty.clone(), p.name_span)).collect();
         for (pname, mode, ty, span) in pinfo {
+            if is_extern && (mode != ParamMode::Read || !c_compatible(&ty)) && !ty.is_poison() {
+                let shown = self.show(&ty);
+                self.err(Diagnostic::new("E0605", format!("an `extern fn` cannot take `{}`", shown), span, "C functions take numbers, `bool` and raw pointers, passed by value"));
+            }
             // A task keeps its arguments until it finishes, after its caller may have moved on.
             if is_async && (mode == ParamMode::Mut || (mode == ParamMode::Read && self.is_owned(&ty) && !ty.is_poison())) {
                 let shown = self.show(&ty);
@@ -1783,7 +1819,7 @@ impl<'a> Checker<'a> {
         self.cur_ret_ref = false;
         // Every path must return a value, unless the function returns nothing.
         let returns_nothing = ret == Ty::Void || ret == Ty::Result(Box::new(Ty::Void), Box::new(Ty::Error)) || matches!(&ret, Ty::Result(v, _) if **v == Ty::Void);
-        if !returns_nothing && !ret.is_poison() && !always_returns(&block) {
+        if !returns_nothing && !ret.is_poison() && !always_returns(&block) && !is_extern {
             let span = self.fns[fid].span;
             let shown = self.show(&ret);
             let mut d = Diagnostic::new("E0402", format!("`{}` does not return a value on every path", name), span, format!("`{}` must return {} `{}`", name, article(&shown), shown));
@@ -1811,7 +1847,7 @@ impl<'a> Checker<'a> {
             let l = &mut locals[p];
             l.by_ref = match l.kind {
                 LocalKind::Param(ParamMode::Mut) => true,
-                LocalKind::Param(ParamMode::Read) => !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes()),
+                LocalKind::Param(ParamMode::Read) => !is_extern && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes()),
                 _ => false,
             };
         }
@@ -1830,6 +1866,7 @@ impl<'a> Checker<'a> {
             ret_ref,
             closure: None,
             is_async,
+            is_extern,
         });
     }
 
@@ -2921,6 +2958,9 @@ impl<'a> Checker<'a> {
             (Ty::Boxed(a), _) if matches!(**a, Ty::Any(_)) => false,
             (Ty::Shared(a, _), t) if !matches!(t, Ty::Shared(..) | Ty::Weak(..) | Ty::Option(_)) && self.can_coerce(a, t) => true,
             (Ty::String, Ty::Str) => true,
+            // As in C, any pointer converts to `*void`, and `null` to any pointer.
+            (Ty::Ptr(_), Ty::Ptr(v)) if **v == Ty::Void => true,
+            (Ty::Ptr(n), Ty::Ptr(_)) if **n == Ty::Never => true,
             (Ty::List(a), Ty::Slice(b)) | (Ty::Array(a, _), Ty::Slice(b)) => a == b,
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => true,
             (f, Ty::Option(inner)) => self.can_coerce(f, inner),
@@ -2960,6 +3000,8 @@ impl<'a> Checker<'a> {
             }
             (Ty::String, Ty::Str) => return self.mk(K::Coerce(Coerce::StrView, Box::new(e)), Ty::Str, span),
             (Ty::List(a), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ListSlice, Box::new(e)), target.clone(), span),
+            (Ty::Ptr(_), Ty::Ptr(v)) if **v == Ty::Void => return self.mk(K::Cast(Box::new(e)), target.clone(), span),
+            (Ty::Ptr(n), Ty::Ptr(_)) if **n == Ty::Never => return ir::Expr { ty: target.clone(), ..e },
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => {
                 let inner = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(e)), (**a).clone(), span);
@@ -3141,6 +3183,7 @@ impl<'a> Checker<'a> {
                 self.mk(K::Match(Box::new(m)), ty, span)
             }
             ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span, exp),
+            ast::ExprKind::CStr(text) => self.mk(K::CStr(text.clone()), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), span),
             ast::ExprKind::Null => {
                 let t = match exp {
                     Some(t @ Ty::Ptr(_)) => t.clone(),
@@ -3479,6 +3522,20 @@ impl<'a> Checker<'a> {
     }
 
     fn field(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span, _exp: Option<&Ty>) -> ir::Expr {
+        if self.c_namespace(base).is_some() {
+            return match self.c_item(name) {
+                Some(crate::cimport::CItem::Value(t)) => self.mk(K::CValue(name.name.clone()), t, span),
+                Some(crate::cimport::CItem::Func { .. }) => {
+                    self.err(Diagnostic::new("E0101", format!("`{}` is a C function", name.name), name.span, "call it, as in `c.name(...)`"));
+                    ir::Expr::poison(span)
+                }
+                Some(crate::cimport::CItem::Type(_)) => {
+                    self.err(Diagnostic::new("E0101", format!("`{}` is a C type, not a value", name.name), name.span, "use it in a type, as in `*c.name`"));
+                    ir::Expr::poison(span)
+                }
+                None => ir::Expr::poison(span),
+            };
+        }
         if let Some(m) = self.module_of(base) {
             if m == "math" {
                 let c: Option<&'static str> = match name.name.as_str() {
@@ -3545,7 +3602,8 @@ impl<'a> Checker<'a> {
                 ir::Expr::poison(span)
             }
             Ty::Error if name.name == "message" => self.mk(K::ErrorMessage(Box::new(b)), Ty::String, span),
-            Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) | Ty::Map(..) | Ty::Set(_) if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
+            Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) | Ty::Map(..) | Ty::Set(_) | Ty::CString if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
+            Ty::CString if name.name == "ptr" => self.mk(K::Builtin(Builtin::CStringPtr, vec![ir::Arg { expr: b, mode: ParamMode::Read }]), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), span),
             Ty::Ptr(inner) if matches!(**inner, Ty::Struct(_)) => {
                 // `p.field` reads through the pointer.
                 self.need_unsafe("reading through a pointer", span);
@@ -3865,6 +3923,119 @@ impl<'a> Checker<'a> {
             "it cannot be hashed: floating-point numbers (because of `NaN`), boxes and `shared` handles are not keys"
         };
         self.err(Diagnostic::new("E0130", format!("`{}` cannot be {}", shown, what), span, why));
+    }
+
+    /// A type that memory is allocated for: C structs are allowed, since C knows their size.
+    fn pointee_type(&mut self, t: &ast::TypeExpr) -> Ty {
+        match t {
+            ast::TypeExpr::Qualified(m, n, s) => self.c_type_name(m, n, *s, true),
+            _ => self.resolve_type(t),
+        }
+    }
+
+    /// `c.name` in a type. A C struct is only known by name, so it is used behind a pointer.
+    fn c_type_name(&mut self, m: &ast::Ident, n: &ast::Ident, span: Span, behind_pointer: bool) -> Ty {
+        if !self.c_aliases.contains_key(&m.name) {
+            self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, "types from other modules are not supported yet; C types need `import c \"header.h\"`"));
+            return Ty::Poison;
+        }
+        match self.c_item(n) {
+            Some(crate::cimport::CItem::Type(t)) => {
+                if matches!(t, Ty::CNamed(_)) && !behind_pointer {
+                    self.err(Diagnostic::new("E0606", format!("`{}.{}` is a C struct, which Uni only uses behind a pointer", m.name, n.name), span, "write `*{}` for a pointer to it".replace("{}", &format!("{}.{}", m.name, n.name))));
+                    return Ty::Poison;
+                }
+                t
+            }
+            Some(_) => {
+                self.err(Diagnostic::new("E0101", format!("`{}.{}` is not a type", m.name, n.name), span, "a function or constant from the header"));
+                Ty::Poison
+            }
+            None => Ty::Poison,
+        }
+    }
+
+    /// The name of a C namespace (`c`, or its `as` name) if `base` is one.
+    fn c_namespace(&self, base: &ast::Expr) -> Option<String> {
+        match &base.kind {
+            ast::ExprKind::Name(n) if self.c_aliases.contains_key(&n.name) && self.lookup_local(&n.name).is_none() => Some(n.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// What the imported headers declare as `name`, reading them the first time.
+    fn c_item(&mut self, name: &ast::Ident) -> Option<crate::cimport::CItem> {
+        if self.c_items.is_none() {
+            let mut names = vec![];
+            for alias in self.c_aliases.keys() {
+                for n in crate::cimport::names_used(&self.src.text, alias) {
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+            let dir = std::path::Path::new(&self.src.path).parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            let dir = if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir };
+            match crate::cimport::probe(&self.c_headers, &names, &dir) {
+                Ok(items) => self.c_items = Some(items),
+                Err(msg) => {
+                    let at = self.c_aliases.values().next().copied().unwrap_or(name.span);
+                    self.err(Diagnostic::new("E0604", msg, at, "imported here"));
+                    self.c_items = Some(HashMap::new());
+                    return None;
+                }
+            }
+        }
+        match self.c_items.as_ref().unwrap().get(&name.name).cloned() {
+            Some(Ok(item)) => Some(item),
+            Some(Err(why)) => {
+                self.err(Diagnostic::new("E0603", format!("`{}` cannot be used from Uni", name.name), name.span, why));
+                None
+            }
+            None => {
+                if !self.diags.iter().any(|d| d.code == "E0604") {
+                    self.err(Diagnostic::new("E0603", format!("the imported C headers do not declare `{}`", name.name), name.span, "not found"));
+                }
+                None
+            }
+        }
+    }
+
+    /// `c.name(args)`: a call to a C function, written as it is in C.
+    fn c_call(&mut self, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        let item = self.c_item(name);
+        let Some(item) = item else {
+            for a in args {
+                self.expr(&a.value, None);
+            }
+            return ir::Expr::poison(span);
+        };
+        let crate::cimport::CItem::Func { params, ret, variadic } = item else {
+            self.err(Diagnostic::new("E0101", format!("`{}` is not a C function", name.name), name.span, "it cannot be called"));
+            return ir::Expr::poison(span);
+        };
+        self.need_unsafe("calling a C function", span);
+        if args.len() < params.len() || (args.len() > params.len() && !variadic) {
+            self.arity_error(&format!("`{}`", name.name), params.len(), args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        let mut out = vec![];
+        for (i, a) in args.iter().enumerate() {
+            self.no_named(a);
+            let x = match params.get(i) {
+                Some(t) => self.expr_as(&a.value, t),
+                None => {
+                    let x = self.expr(&a.value, None);
+                    if !c_compatible(&x.ty) && !x.ty.is_poison() {
+                        let shown = self.show(&x.ty);
+                        self.err(Diagnostic::new("E0605", format!("`{}` cannot be passed to C", shown), a.value.span, "pass numbers, `bool` or raw pointers; `text.to_c().ptr` gives a C string"));
+                    }
+                    x
+                }
+            };
+            out.push(ir::Arg { expr: x, mode: ParamMode::Read });
+        }
+        self.mk(K::CCall(name.name.clone(), out), ret, span)
     }
 
     /// Reports E0601 unless the code is inside `unsafe`.
@@ -4460,6 +4631,11 @@ impl<'a> Checker<'a> {
     // ---------- calls ----------
 
     fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        if let ast::ExprKind::Field(base, name) = &callee.kind {
+            if self.c_namespace(base).is_some() {
+                return self.c_call(name, args, span);
+            }
+        }
         match &callee.kind {
             ast::ExprKind::Name(n) if self.resolve_local(&n.name).is_none() => {
                 match n.name.as_str() {
@@ -4618,7 +4794,7 @@ impl<'a> Checker<'a> {
                     self.err(Diagnostic::new("E0115", format!("`{}` takes 1 type argument, found {}", name.name, targs.len()), callee.span, "wrong number of type arguments"));
                     return ir::Expr::poison(span);
                 }
-                let t = self.resolve_type(&targs[0]);
+                let t = self.pointee_type(&targs[0]);
                 let null = self.mk(K::Null, Ty::Ptr(Box::new(t.clone())), name.span);
                 if name.name == "size_of" {
                     if !args.is_empty() {
@@ -4650,7 +4826,7 @@ impl<'a> Checker<'a> {
                     return ir::Expr::poison(span);
                 }
                 self.check_mutable(&recv, base.span, Some("`alloc` takes memory from it"));
-                let t = self.resolve_type(&targs[0]);
+                let t = self.pointee_type(&targs[0]);
                 let Some(a) = self.single_arg(args, "alloc", span) else { return ir::Expr::poison(span) };
                 let n = self.expr_as(&a.value, &I64);
                 self.mk(K::Builtin(Builtin::ArenaAlloc, vec![ir::Arg { expr: recv, mode: ParamMode::Mut }, ir::Arg { expr: n, mode: ParamMode::Read }]), Ty::Ptr(Box::new(t)), span)
@@ -4771,6 +4947,7 @@ impl<'a> Checker<'a> {
             is_async: false,
             blocking: false,
             is_unsafe: false,
+            is_extern: false,
         });
         self.out.push(None);
         let infer = exp_ret.is_none();
@@ -4869,6 +5046,7 @@ impl<'a> Checker<'a> {
             ret_ref: false,
             closure: Some(caps),
             is_async: false,
+            is_extern: false,
         });
         let targs = tparams.iter().map(|p| Ty::Param(*p)).collect();
         let ty = Ty::Fn(ptys, Box::new(ret));
@@ -5996,6 +6174,7 @@ impl<'a> Checker<'a> {
                 "find" => Some((Builtin::StrFind, Some(Ty::Str), Ty::Option(Box::new(I64)))),
                 "trim" => Some((Builtin::StrTrim, None, Ty::Str)),
                 "to_upper" => Some((Builtin::StrToUpper, None, Ty::String)),
+                "to_c" => Some((Builtin::ToC, None, Ty::CString)),
                 "to_lower" => Some((Builtin::StrToLower, None, Ty::String)),
                 _ => None,
             };
@@ -6295,6 +6474,11 @@ fn pattern_binds(p: &ast::Pattern) -> bool {
 
 fn is_plain_copy(t: &Ty, c: &Checker) -> bool {
     !c.is_owned(t) && !is_view_type(t)
+}
+
+/// What an `extern fn` can take and return.
+fn c_compatible(t: &Ty) -> bool {
+    matches!(t, Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Ptr(_) | Ty::Void | Ty::Char)
 }
 
 pub fn is_place(e: &ir::Expr) -> bool {

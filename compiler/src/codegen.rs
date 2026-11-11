@@ -51,7 +51,8 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::Map(..) => (64, 8),
         Ty::Set(_) => (56, 8),
         Ty::Ptr(_) => (8, 8),
-        Ty::Arena => (24, 8),
+        Ty::Arena | Ty::CString => (24, 8),
+        Ty::CNamed(_) => (0, 1),
         Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
@@ -423,7 +424,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -470,6 +471,8 @@ impl<'a> Gen<'a> {
             Ty::Set(e) => format!("Set_{}", self.mangle(e)),
             Ty::Ptr(e) => format!("Ptr_{}", self.mangle(e)),
             Ty::Arena => "Arena".into(),
+            Ty::CNamed(n) => format!("C_{}", n.replace(' ', "_")),
+            Ty::CString => "CString".into(),
         }
     }
 
@@ -508,6 +511,8 @@ impl<'a> Gen<'a> {
             Ty::Ptr(e) if matches!(**e, Ty::Never | Ty::Void) => "void *".into(),
             Ty::Ptr(e) => format!("{} *", self.c_type_ptr(e)),
             Ty::Arena => "uni_arena".into(),
+            Ty::CNamed(n) => n.clone(),
+            Ty::CString => "uni_String".into(),
             Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
@@ -637,7 +642,7 @@ impl<'a> Gen<'a> {
     }
 
     fn drop_fn(&mut self, t: &Ty) -> String {
-        if *t == Ty::String {
+        if *t == Ty::String || *t == Ty::CString {
             return "uni_string_drop".into();
         }
         if let Ty::Task(_) = t {
@@ -756,6 +761,9 @@ impl<'a> Gen<'a> {
         }
         if *t == Ty::String {
             return format!("uni_string_copy({})", v);
+        }
+        if *t == Ty::CString {
+            return format!("uni_str_to_c(uni_as_str({}))", v);
         }
         let f = self.copy_fn(t);
         format!("{}({})", f, v)
@@ -983,7 +991,7 @@ impl<'a> Gen<'a> {
             Ty::Bool => format!("uni_fmt_bool({}, {});", o, v),
             Ty::Char => format!("uni_fmt_char({}, {}, {});", o, v, nested),
             Ty::Str => format!("uni_fmt_str({}, {}, {});", o, v, nested),
-            Ty::String => format!("uni_fmt_str({}, uni_as_str({}), {});", o, v, nested),
+            Ty::String | Ty::CString => format!("uni_fmt_str({}, uni_as_str({}), {});", o, v, nested),
             Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => format!("(void)({});", v),
             _ => {
                 let f = self.fmt_fn(t);
@@ -1963,11 +1971,23 @@ impl<'a> Gen<'a> {
         let selected: Vec<usize> =
             (0..self.p.fns.len()).filter(|&i| (self.opts.test || self.p.fns[i].is_test.is_none()) && self.p.fns[i].tparams.is_empty()).collect();
         for &i in &selected {
+            let f = &self.p.fns[i];
+            if f.is_extern {
+                // Its own C name, bound to the C symbol, so it never clashes with a header's declaration.
+                let ret = self.c_type(&f.ret);
+                let params: Vec<String> = f.params.iter().map(|&p| self.c_type(&f.locals[p].ty)).collect();
+                let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+                fn_protos.push_str(&format!("extern {} {}({}) __asm__(UNI_SYM(\"{}\"));\n", ret, f.c_name, params, f.name));
+                continue;
+            }
             let sig = self.signature(&self.p.fns[i]);
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
         }
         for &i in &selected {
+            if self.p.fns[i].is_extern {
+                continue;
+            }
             self.function(i);
         }
         let main = self.main_fn();
@@ -1984,6 +2004,15 @@ impl<'a> Gen<'a> {
         }
         if self.uses_map {
             out.push_str(RUNTIME_MAP);
+        }
+        if !self.p.c_headers.is_empty() {
+            out.push_str("\n/* ---------- imported C headers ---------- */\n");
+            for h in &self.p.c_headers {
+                out.push_str(&format!("#include \"{}\"\n", h));
+            }
+        }
+        if self.p.fns.iter().any(|f| f.is_extern) {
+            out.push_str("#define UNI_SYM_STR2(x) #x\n#define UNI_SYM_STR(x) UNI_SYM_STR2(x)\n#define UNI_SYM(name) UNI_SYM_STR(__USER_LABEL_PREFIX__) name\n");
         }
         out.push_str("\n/* ---------- types ---------- */\n");
         out.push_str(&self.fwd);
@@ -3389,6 +3418,13 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(&e.ty);
                 format!("(({})0)", ct)
             }
+            K::CStr(text) => format!("((uint8_t *){})", c_string(text.as_bytes())),
+            K::CValue(name) => format!("({})", name),
+            K::CCall(name, args) => {
+                let items: Vec<(&ir::Expr, Pass)> = args.iter().map(|a| (&a.expr, Pass::Borrow)).collect();
+                let (prelude, out) = self.operands(&items);
+                wrap(prelude, format!("({})({})", name, out.join(", ")))
+            }
             K::AddrOf(x) => format!("(&{})", self.lvalue(x)),
             K::Deref(x) => format!("(*{})", self.expr(x)),
             K::Closure(c) => self.closure_value(c, &e.ty),
@@ -4001,6 +4037,8 @@ impl<'a> Gen<'a> {
                 let f = self.spawn_helper(&args[0].expr.ty.clone(), &rt);
                 format!("{}({})", f, arg(self, 0))
             }
+            Builtin::ToC => format!("uni_str_to_c({})", arg(self, 0)),
+            Builtin::CStringPtr => format!("((uint8_t *)({}).ptr)", arg(self, 0)),
             Builtin::Alloc => {
                 let Ty::Ptr(t) = ty else { unreachable!() };
                 let et = self.c_type(t);

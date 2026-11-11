@@ -183,6 +183,7 @@ impl<'a> Parser<'a> {
             Tok::Import => {
                 let lo = self.advance().span;
                 let mut c_header = None;
+                let mut link = None;
                 let mut path = vec![];
                 if matches!(self.peek(), Tok::Ident(n) if n == "c") && matches!(self.peek_at(1), Tok::Str(_)) {
                     self.advance();
@@ -197,7 +198,18 @@ impl<'a> Parser<'a> {
                     }
                     if matches!(self.peek(), Tok::Ident(n) if n == "link") {
                         self.advance();
-                        self.advance();
+                        match self.advance().tok {
+                            Tok::Str(parts) => {
+                                let mut s = String::new();
+                                for p in parts {
+                                    if let RawPart::Lit(l) = p {
+                                        s.push_str(&l);
+                                    }
+                                }
+                                link = Some(s);
+                            }
+                            _ => return Err(Diagnostic::new("E0001", "`link` needs a library name in quotes", self.prev_span(), "as in `link \"m\"`")),
+                        }
                     }
                 } else {
                     path.push(self.ident()?);
@@ -206,7 +218,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let alias = if self.eat(&Tok::As) { Some(self.ident()?) } else { None };
-                Ok(Item::Import(ImportDecl { path, alias, c_header, span: lo.to(self.prev_span()) }))
+                Ok(Item::Import(ImportDecl { path, alias, c_header, link, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
                 self.advance();
@@ -233,9 +245,11 @@ impl<'a> Parser<'a> {
                 Ok(Item::Unsupported("type aliases", lo))
             }
             Tok::Extern => {
-                let lo = self.span();
-                self.skip_line();
-                Ok(Item::Unsupported("`extern` functions", lo))
+                let lo = self.advance().span;
+                let mut f = self.fn_decl_body(attrs, false)?;
+                f.is_extern = true;
+                f.span = lo.to(f.span);
+                Ok(Item::Fn(f))
             }
             _ => Err(self.error_expected("a declaration (`fn`, `struct`, `enum`, `const`, `import` or `test`)")),
         }
@@ -302,7 +316,7 @@ impl<'a> Parser<'a> {
             ret = Some(self.ty()?);
         }
         let body = if with_body { self.block()? } else { Block { stmts: vec![], span: self.prev_span() } };
-        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, span: lo.to(self.prev_span()) })
+        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, span: lo.to(self.prev_span()) })
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -505,8 +519,8 @@ impl<'a> Parser<'a> {
                 let name = self.ident()?;
                 if self.at(&Tok::Dot) {
                     self.advance();
-                    self.ident()?;
-                    return Ok(TypeExpr::Unsupported("module-qualified types", lo.to(self.prev_span())));
+                    let item = self.ident()?;
+                    return Ok(TypeExpr::Qualified(name, item, lo.to(self.prev_span())));
                 }
                 let mut args = vec![];
                 if self.at(&Tok::Lt) {
@@ -1206,7 +1220,11 @@ impl<'a> Parser<'a> {
                 }
                 ExprKind::Str(out)
             }
-            Tok::CStr(_) => return Err(unsupported("C strings", lo)),
+            Tok::CStr(text) => {
+                let text = text.clone();
+                self.advance();
+                ExprKind::CStr(text)
+            }
             Tok::Null => {
                 self.advance();
                 ExprKind::Null

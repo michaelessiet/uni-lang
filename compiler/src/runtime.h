@@ -322,6 +322,17 @@ static uni_String uni_str_to_string(uni_str t) {
     return s;
 }
 
+/* `text.to_c()`: a copy with a NUL byte after the text, which is not counted in `len`. */
+static uni_String uni_str_to_c(uni_str t) {
+    uni_String s = {0};
+    s.ptr = (uint8_t *)uni_alloc((size_t)t.len + 1);
+    s.cap = t.len + 1;
+    if (t.len) memcpy(s.ptr, t.ptr, (size_t)t.len);
+    s.ptr[t.len] = 0;
+    s.len = t.len;
+    return s;
+}
+
 static inline uni_String uni_string_copy(uni_String s) {
     if (s.cap == 0) return s; /* static text is shared */
     return uni_str_to_string(uni_as_str(s));

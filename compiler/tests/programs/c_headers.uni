@@ -1,0 +1,42 @@
+// C headers beside the source, a renamed C namespace, variadic C functions, typedef'd
+// structs behind pointers, and `extern fn`.
+import c "stdio.h"
+import c "stdlib.h"
+import c "string.h"
+import c "math.h" link "m"
+import c "point.h" as pt
+
+extern fn puts(text: *u8): i32
+
+fn describe(x: i64, y: f64): String {
+    unsafe {
+        const buf = alloc<u8>(64)
+        defer free(buf)
+        const n = c.snprintf(buf, 64, c"x=%lld y=%.3f", x, y)
+        var out = String.new()
+        for i in 0..n as i64 {
+            out.push_char(buf[i] as char)
+        }
+        return out
+    }
+}
+
+fn main() {
+    print(c.M_PI)
+    print(c.EOF)
+    print(pt.POINT_LIMIT)
+    print(describe(42, 2.5))
+    unsafe {
+        const p = pt.point_new(3, 4)
+        defer c.free(p)
+        print(pt.point_sum(p))
+        print(c.strlen(pt.POINT_NAME))
+        print(c.abs(-3) + c.labs(-4) as i32)
+        const q = alloc<pt.point>(1)
+        defer free(q)
+        print(size_of<pt.point>())
+        c.fflush(c.stdout)
+        puts(c"from an extern fn")
+        c.fflush(c.stdout)
+    }
+}

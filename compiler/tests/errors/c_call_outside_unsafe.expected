@@ -1,0 +1,5 @@
+error[E0601]: calling a C function needs `unsafe`
+  --> compiler/tests/errors/c_call_outside_unsafe.uni:4:11
+   |
+ 4 |     print(c.abs(-3))
+   |           ^^^^^^^^^ put it inside an `unsafe { }` block, or in an `unsafe fn`

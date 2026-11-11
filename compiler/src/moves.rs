@@ -392,7 +392,7 @@ impl<'a> Mc<'a> {
                     }
                 });
             }
-            K::IfaceCall(_, args) | K::DynCall(_, _, args) => {
+            K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
                 for a in args {
                     self.consumed(&a.expr, st, None, None);
                 }

@@ -71,6 +71,8 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Set(e) => format!("Set_{}", mangle(p, e)),
         Ty::Ptr(e) => format!("Ptr_{}", mangle(p, e)),
         Ty::Arena => "Arena".into(),
+        Ty::CNamed(n) => format!("C_{}", n.replace(' ', "_")),
+        Ty::CString => "CString".into(),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
@@ -100,7 +102,7 @@ fn finalize(p: &mut Program) {
         }
         let ret_ref = f.ret_ref;
         // Closures take their arguments by value whatever calls them; a task keeps copies of its own.
-        let closure = f.closure.is_some() || f.is_async;
+        let closure = f.closure.is_some() || f.is_async || f.is_extern;
         for &id in &f.params.clone() {
             let l = &mut f.locals[id];
             l.by_ref = match l.kind {

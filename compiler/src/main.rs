@@ -2,6 +2,7 @@
 
 mod ast;
 mod check;
+mod cimport;
 mod codegen;
 mod diag;
 mod exhaust;
@@ -123,7 +124,7 @@ struct BuildOptions {
     test: bool,
 }
 
-fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions) -> bool {
+fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) -> bool {
     let dir = scratch_dir();
     let c_path = dir.join("program.c");
     if let Err(e) = std::fs::write(&c_path, c_code) {
@@ -148,7 +149,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions) -> bool {
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {
         cmd.args(extra.split_whitespace());
     }
-    cmd.arg(&c_path).arg("-o").arg(out).arg("-lm");
+    cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
     let result = cmd.output();
     let ok = match result {
         Ok(o) if o.status.success() => true,
@@ -177,7 +178,17 @@ fn scratch_dir() -> PathBuf {
 fn build_to(src: &Source, out: &Path, opts: &BuildOptions) -> bool {
     let Some(program) = front_end(src, opts.test, false) else { return false };
     let c = codegen::generate(&program, src, &codegen::Options { release: opts.release, test: opts.test });
-    compile_c(&c, out, opts)
+    // `import c` headers are found beside the source file; `link` libraries come last.
+    let mut extra = vec![];
+    if !program.c_headers.is_empty() {
+        let dir = Path::new(&src.path).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
+        let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
+        extra.push(format!("-I{}", dir.display()));
+    }
+    for l in &program.c_links {
+        extra.push(format!("-l{}", l));
+    }
+    compile_c(&c, out, opts, &extra)
 }
 
 fn run_binary(path: &Path, args: &[String]) -> i32 {

@@ -25,8 +25,8 @@ pub enum TypeExpr {
     Handle { weak: bool, mutable: bool, inner: Box<TypeExpr>, span: Span },
     /// `*T`, a raw pointer
     Ptr(Box<TypeExpr>, Span),
-    /// A type form this compiler does not support yet.
-    Unsupported(&'static str, Span),
+    /// `c.sqlite3`: a type from an imported C header
+    Qualified(Ident, Ident, Span),
 }
 
 impl TypeExpr {
@@ -42,7 +42,8 @@ impl TypeExpr {
             | TypeExpr::Fn(_, _, span)
             | TypeExpr::Handle { span, .. }
             | TypeExpr::Ptr(_, span)
-            | TypeExpr::Unsupported(_, span) => *span,
+            | TypeExpr::Qualified(_, _, span)
+ => *span,
         }
     }
 }
@@ -110,6 +111,8 @@ pub struct FnDecl {
     pub body: Block,
     pub is_unsafe: bool,
     pub is_async: bool,
+    /// `extern fn`: a C function declared by hand, with no body.
+    pub is_extern: bool,
     pub span: Span,
 }
 
@@ -163,6 +166,8 @@ pub struct ImportDecl {
     pub path: Vec<Ident>,
     pub alias: Option<Ident>,
     pub c_header: Option<String>,
+    /// `link "m"`: a library the program is linked with.
+    pub link: Option<String>,
     pub span: Span,
 }
 
@@ -392,6 +397,8 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     /// `null`
     Null,
+    /// `c"text"`: a NUL-terminated C string, `*u8`
+    CStr(String),
     /// `value.method<T>`, called with explicit type arguments
     GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
 }

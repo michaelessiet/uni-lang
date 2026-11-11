@@ -749,12 +749,23 @@ fn open_db(path: str): Result<*c.sqlite3> {
   namespace unless renamed with `as`.
 - The generated C includes the header directly, so calls cost nothing.
   Signatures are read from the C compiler's own parse of the header.
-- Mapping: `int` is `i32`, `long` is `i64`, `size_t` is `u64`, `char *` is
-  `*u8`, `double` is `f64`, and C structs keep their layout.
+- Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
+  `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
+  `*void`, enums are `i32`, and C structs keep their layout. A C struct is
+  named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
+  `size_of<c.name>` work because C knows its size (E0606 for a struct by
+  value). A name whose type Uni cannot express, such as a function pointer
+  or `long double`, is E0603 where it is used.
+- Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
+  variadic function such as `printf` are passed as they are: numbers, `bool`
+  and pointers.
 - Calling a C function requires `unsafe`. Reading a constant from a header,
   such as `c.INT_MAX`, does not.
 - Function-like macros are not imported. Declare what you need by hand:
-  `extern fn puts(text: *u8): i32`.
+  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
+  numbers, `bool` and pointers (E0605), and needs `unsafe` to call.
+- Headers are found beside the source file and on the C compiler's search
+  path (`-I` flags in `UNI_CFLAGS` are honoured).
 - `@export fn` gives a Uni function a C symbol so C can call it.
 
 **Attributes.**
@@ -927,7 +938,7 @@ Code ranges:
 | `E03xx` | Ownership, moves and views |
 | `E04xx` | Patterns and control flow |
 | `E05xx` | Modules and imports |
-| `E06xx` | Unsafe code and C interop |
+| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
 | `E07xx` | Async and UI rules |
 
 The first codes, each with a worked example in `examples/errors/`:

@@ -1,0 +1,7 @@
+extern fn puts(text: String): i32
+
+fn main() {
+    unsafe {
+        puts("hello")
+    }
+}

@@ -73,6 +73,15 @@ and `bench/uni/bench.uni`:
   `p.field`, `null`, casts), `alloc<T>`, `free`, `size_of<T>`, `Arena`, and
   `defer`, which runs on every way out of its block and when a task is
   cancelled.
+- `import c "header.h" [link "lib"] [as name]`, `extern fn`, `c"..."`
+  strings and `text.to_c()`. Declarations are read from clang's own parse of
+  the headers (`cimport.rs`): each `c.name` the program writes is probed in
+  one small C file, `clang -ast-dump` gives its type, and the typedefs it
+  lists resolve names such as `size_t` and `FILE`. Reading headers needs
+  clang even when `UNI_CC` is another compiler. Calls are emitted exactly as
+  written in C, so they cost nothing extra. An `extern fn` gets its own C
+  name bound to the symbol with an assembler label, so it never conflicts
+  with a header's declaration of the same function.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
@@ -111,9 +120,10 @@ and `bench/uni/bench.uni`:
   handles a spawned closure captures or returns.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic enums and
-interfaces, `Display` and `Iterator` bounds, C imports and `extern`, `&mut T`
-returns, type aliases, `async` closures, nested tuple bindings, and modules
-other than `math`, `os` and `time`. That leaves example 17 for later. Trailing blocks need
+interfaces, `Display` and `Iterator` bounds, `&mut T` returns, type aliases,
+`async` closures, nested tuple bindings, `@export`, fields of C structs,
+function pointers to and from C, and Uni modules other than `math`, `os` and
+`time`. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
@@ -204,7 +214,11 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module |
 | E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
-| E0602 | Calling an `unsafe fn` outside `unsafe` |
+| E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
+| E0603 | A C name the headers do not declare, or whose type Uni cannot express |
+| E0604 | C headers that cannot be read (missing header, or clang not installed) |
+| E0605 | A type an `extern fn` or a variadic C argument cannot take |
+| E0606 | A C struct used by value instead of behind a pointer |
 | E0701 | `await` outside an `async fn`, or inside a closure |
 | E0702 | Calling a blocking function from one not marked `@blocking` (safe fix) |
 | E0703 | An `async fn` that blocks, or is marked `@blocking` |
