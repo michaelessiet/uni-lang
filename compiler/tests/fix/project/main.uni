@@ -1,0 +1,15 @@
+// Every error here has a safe fix: `uni fix` must make it compile, editing both files.
+import lib.geo
+
+fn bump(mut n: i64) {
+    n += 1
+}
+
+fn main() {
+    const total = 0
+    total += 5
+    var n = 1
+    bump(n)
+    const r = math.sqrt(4.0)
+    print("{total} {n} {r} {geo.secret()}")
+}

@@ -19,7 +19,10 @@ pub struct Module {
     pub ast: ast::Program,
 }
 
-pub fn project_root(entry: &Path) -> PathBuf {
+/// The folder imports start in: the nearest one above the entry file with a `uni.toml`, else
+/// `fallback` (the folder named on the command line, for `uni check folder`), else the entry
+/// file's own folder.
+pub fn project_root(entry: &Path, fallback: Option<&Path>) -> PathBuf {
     let dir = entry.parent().map(|d| d.to_path_buf()).unwrap_or_default();
     let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
     let mut cur = dir.canonicalize().unwrap_or(dir.clone());
@@ -28,7 +31,7 @@ pub fn project_root(entry: &Path) -> PathBuf {
             return cur;
         }
         if !cur.pop() {
-            return dir;
+            return fallback.map(|f| f.to_path_buf()).unwrap_or(dir);
         }
     }
 }
@@ -46,7 +49,7 @@ fn display_path(p: &Path) -> String {
 
 /// Every module the entry file needs, the entry first. Errors are missing files and syntax
 /// errors; the modules that could be read are returned either way.
-pub fn load(entry: &str, text: String) -> (Source, Vec<Module>, Vec<Diagnostic>) {
+pub fn load(entry: &str, text: String, fallback_root: Option<&Path>) -> (Source, Vec<Module>, Vec<Diagnostic>) {
     let mut src = Source::new(entry.to_string(), text);
     let mut diags = vec![];
     let mut mods: Vec<Module> = vec![];
@@ -54,7 +57,7 @@ pub fn load(entry: &str, text: String) -> (Source, Vec<Module>, Vec<Diagnostic>)
         Ok(p) => mods.push(Module { name: String::new(), ast: p }),
         Err(d) => return (src, vec![], vec![d]),
     }
-    let root = project_root(Path::new(entry));
+    let root = project_root(Path::new(entry), fallback_root);
     let mut i = 0;
     while i < mods.len() {
         let mut wanted = vec![];

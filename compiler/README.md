@@ -24,10 +24,17 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni run FILE.uni [ARGS...]` | Build in debug mode and run; exits with the program's status |
 | `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable |
 | `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
-| `uni check FILE.uni [--json]` | Report errors without building (SPEC.md section 18) |
-| `uni test FILE.uni` | Build the `test` blocks in debug mode and run them |
+| `uni check [PATHS] [--json]` | Report errors without building (SPEC.md section 18) |
+| `uni test [PATHS] [--filter TEXT]` | Build the `test` blocks in debug mode and run them |
+| `uni fmt [PATHS] [--check]` | Rewrite files in the canonical format (`fmt.rs`) |
+| `uni fix [PATHS]` | Apply every safe fix, in every file it touches, until none is left |
+| `uni explain [CODE]` | Describe an error code (`explain.rs`), or list every code |
 
-`uni fmt`, `uni fix` and `uni explain` come with the tooling milestone.
+Paths are files and folders and default to the current folder; SPEC.md section
+19 says how folders are walked. The formatter works on tokens, so it keeps
+comments and line breaks; it refuses to write a file whose tokens would change.
+Every `uni explain` example is a test: the wrong program must fail with exactly
+its code, and the right one must compile and be canonically formatted.
 
 Debug builds use `-O0 -g` and contain the checks of SPEC.md section 15. Release
 builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
@@ -248,7 +255,7 @@ A debug-build check that fails prints `panic: <what happened>` and the
 
 | File | Stage |
 |---|---|
-| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation |
+| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation; comments too, for `fmt.rs` |
 | `parser.rs` | The grammar of section 23 into `ast.rs` |
 | `check.rs` | Names, types, literal typing, implicit conversions and naming rules; lowers to the typed IR in `ir.rs`, where every move, view and conversion is explicit |
 | `exhaust.rs` | `match` exhaustiveness |

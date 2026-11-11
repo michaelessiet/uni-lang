@@ -54,7 +54,9 @@ python3 bench/run.py
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
    `os` and `process` modules, and programs of several files with `import`
    and `pub`. Networking waits for async I/O.)
-5. Tooling: formatter, test runner, `check`, `fix`, `explain`.
+5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
+   `uni fix`, `uni explain` for every error code, and `check` and `test` on
+   folders with `--filter`.)
 6. Package manager.
 7. Desktop platform layer and renderer (macOS, Windows, Linux).
 8. UI toolkit: layout, text, widgets, accessibility.

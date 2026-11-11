@@ -23,8 +23,9 @@ impl Span {
 
 pub struct SourceFile {
     pub path: String,
-    /// Where the file's text starts in the combined text.
+    /// Where the file's text starts in the combined text, and its length.
     pub base: usize,
+    pub len: usize,
     /// The combined text's line index of the file's first line.
     first_line: usize,
 }
@@ -58,7 +59,7 @@ impl Source {
                 self.line_starts.push(base + i + 1);
             }
         }
-        self.files.push(SourceFile { path, base, first_line });
+        self.files.push(SourceFile { path, base, len: text.len(), first_line });
         (base, base + text.len())
     }
 

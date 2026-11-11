@@ -329,6 +329,95 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Every program in the repository is in the canonical format, so formatting changes nothing.
+#[test]
+fn formatting_is_canonical() {
+    let out = uni(&["fmt", "--check", "examples", "compiler/tests", "bench"]);
+    assert!(out.status.success(), "not formatted:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Badly laid out input becomes exactly the expected text, and formatting it again changes nothing.
+#[test]
+fn formatting_messy_input() {
+    let dir = std::env::temp_dir().join(format!("uni-fmt-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("compiler/tests/fmt")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map(|e| e != "input").unwrap_or(true) {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let file = dir.join(format!("{}.uni", name));
+        std::fs::copy(&path, &file).unwrap();
+        for _ in 0..2 {
+            let out = uni(&["fmt", file.to_str().unwrap()]);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), read(&format!("compiler/tests/fmt/{}.expected", name)), "{}", name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `uni explain`: every wrong example fails with exactly its code; every right one compiles.
+#[test]
+fn explain_examples() {
+    let dir = std::env::temp_dir().join(format!("uni-explain-test-{}", std::process::id()));
+    let out = uni(&["explain", "--write-examples", dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let (code, kind) = name.split_once('_').unwrap();
+        let r = uni(&["check", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&r.stderr).to_string();
+        if kind == "right" && !r.status.success() {
+            failures.push(format!("{} right example does not compile:\n{}", code, stderr));
+        }
+        if kind == "wrong" {
+            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[")).map(|l| &l[..5]).collect();
+            if codes.len() != 1 || !codes.contains(code) {
+                failures.push(format!("{} wrong example reports {:?}", code, codes));
+            }
+        }
+    }
+    let f = uni(&["fmt", "--check", dir.to_str().unwrap()]);
+    if !f.status.success() {
+        failures.push(format!("examples are not canonically formatted:\n{}", String::from_utf8_lossy(&f.stdout)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let e = uni(&["explain", "E0201"]);
+    assert!(String::from_utf8_lossy(&e.stdout).starts_with("E0201: modifying a `const` binding\n"));
+}
+
+/// `uni fix` applies every safe fix, across files, until the program compiles.
+#[test]
+fn fix_applies_safe_fixes() {
+    let dir = std::env::temp_dir().join(format!("uni-fix-project-{}", std::process::id()));
+    copy_dir(&root().join("compiler/tests/fix/project"), &dir);
+    let out = uni(&["fix", dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "applied 4 fixes\n");
+    let run = uni(&["run", dir.join("main.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5 2 2.0 42\n", "{}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `uni test` and `uni check` on folders: every file, each folder with a `main.uni` a program.
+#[test]
+fn folders() {
+    let t = uni(&["test", "examples", "--filter", "parse_port"]);
+    assert_eq!(
+        String::from_utf8_lossy(&t.stdout),
+        "examples/19_tests.uni\nok      parse_port accepts valid ports\nok      parse_port rejects bad input\n2 passed, 0 failed (in 1 file)\n"
+    );
+    let c = uni(&["check", "examples/23_modules", "examples/22_files.uni", "compiler/tests/programs"]);
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let e = uni(&["check", "compiler/tests/errors"]);
+    assert!(!e.status.success());
+}
+
 /// `io.read_line` and `io.read_all` with input piped in.
 #[test]
 fn standard_input() {

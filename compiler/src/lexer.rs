@@ -37,6 +37,8 @@ pub enum Tok {
     Eq, EqEq, Ne, Lt, Le, Shl, Gt, FatArrow, Bang, Question, QQ, AndAnd, OrOr, Amp, Pipe, Caret, Tilde,
     PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AmpEq, PipeEq, CaretEq, ShlEq,
     Newline,
+    /// `// ...`, kept only when lexing for the formatter.
+    Comment,
     Eof,
 }
 
@@ -97,6 +99,7 @@ pub fn describe(t: &Tok) -> String {
         Tok::CStr(_) => "a C string".into(),
         Tok::Char(_) => "a character".into(),
         Tok::Newline => "the end of the line".into(),
+        Tok::Comment => "a comment".into(),
         Tok::Eof => "the end of the file".into(),
         other => format!("`{}`", token_text(other)),
     }
@@ -246,11 +249,29 @@ pub struct Lexer<'a> {
     end: usize,
     brackets: Vec<char>,
     tokens: Vec<Token>,
+    comments: bool,
+}
+
+/// Every token of `src` with comments, and without newline tokens: for the formatter, which
+/// takes the text of each token from its span.
+pub fn lex_for_format(src: &str) -> Result<Vec<Token>, Diagnostic> {
+    let mut lx = Lexer { src, pos: 0, end: src.len(), brackets: vec![], tokens: vec![], comments: true };
+    lx.run()?;
+    Ok(lx.tokens.into_iter().filter(|t| t.tok != Tok::Newline).collect())
+}
+
+/// Whether a line ending in `t` goes on to the next line (a comma only inside brackets).
+pub fn ends_incomplete(t: &Tok) -> bool {
+    continues_line(t) && *t != Tok::Comma
+}
+
+pub fn starts_continuation(t: &Tok) -> bool {
+    continues_previous(t)
 }
 
 /// Lexes `src[lo..hi]`. Inside an interpolation newlines are never significant.
 pub fn lex_range(src: &str, lo: usize, hi: usize, nested: bool) -> Result<Vec<Token>, Diagnostic> {
-    let mut lx = Lexer { src, pos: lo, end: hi, brackets: if nested { vec!['('] } else { vec![] }, tokens: vec![] };
+    let mut lx = Lexer { src, pos: lo, end: hi, brackets: if nested { vec!['('] } else { vec![] }, tokens: vec![], comments: false };
     lx.run()?;
     Ok(cleanup_newlines(lx.tokens, hi))
 }
@@ -335,6 +356,9 @@ impl<'a> Lexer<'a> {
                             break;
                         }
                         self.bump();
+                    }
+                    if self.comments {
+                        self.push(Tok::Comment, lo);
                     }
                 }
                 '"' => {

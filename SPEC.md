@@ -1027,13 +1027,46 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run file.uni [args]` | Build in debug mode and run |
+| `uni run file.uni [args]` | Build in debug mode and run; a folder means its `main.uni` |
 | `uni build file.uni [--release] [--cpu native] [-o path]` | Build an executable. `--cpu native` targets this machine's processor |
-| `uni check file.uni [--json]` | Report errors without building |
-| `uni test file.uni` | Run every `test` block |
-| `uni fmt` | Rewrite files in the one canonical format |
-| `uni fix` | Apply every safe fix |
-| `uni explain CODE` | Describe an error code |
+| `uni check [paths] [--json]` | Report errors without building |
+| `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
+| `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
+| `uni fix [paths]` | Apply every safe fix |
+| `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
+
+Paths are files and folders, and default to the current folder. In a folder
+every `.uni` file is used (folders whose names start with `.` are skipped),
+and a folder that holds a `main.uni` is a program of its own, so its imports
+start there unless a `uni.toml` above it says otherwise. `uni check` checks
+every file as the start of a program and reports an error in a shared file
+once; it does not require a `main`, since libraries and test files have
+none. `uni test` on several files prints each file's name before its results
+and one total at the end. Exit status is 1 when anything failed.
+
+**The canonical format.** `uni fmt` keeps every token, comment and line break
+the program was written with, and decides everything else:
+
+- Four spaces of indentation for each open block or bracket group; a line
+  that continues the one before (after a trailing operator, or starting with
+  `.`, `&&`, `||` or `??`) is indented one more level.
+- One space around binary operators, after `,` and `:`, and inside
+  `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
+  `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,
+  around `.` and `..`. A comment at the end of a line keeps the spaces before
+  it, so aligned comments stay aligned.
+- At most one blank line in a row, none just inside a block, and one after
+  every top-level declaration that ends with a block.
+
+The output is checked to hold exactly the input's tokens, so formatting never
+changes what a program does; a file it cannot keep the meaning of is left
+alone and reported. Formatting twice gives the same text as formatting once.
+
+**Fixes.** `uni fix` applies only fixes marked safe, which never change what a
+correct part of the program does (`const` to `var`, adding `mut` at a call,
+adding an `import`, adding `pub` in the file that declares an item). It
+checks again after each round, since one fix can make another possible, and
+reports the errors left. Suggestions are never applied automatically.
 
 ## 20. Tests [core]
 

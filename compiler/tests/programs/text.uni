@@ -25,7 +25,6 @@ fn add(mut index: Index, word: str, at: i64) {
     index.seen.insert(word.copy())
 }
 
-
 fn main() {
     const c = count("a  b a c b a")
     print(c)

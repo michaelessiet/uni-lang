@@ -2134,15 +2134,17 @@ impl<'a> Gen<'a> {
             s.push_str(&format!("    static const char *const uni_files[] = {{ {} }};\n    uni_source_files = uni_files;\n", others.join(", ")));
         }
         if self.opts.test {
-            s.push_str("    int passed = 0, failed = 0;\n");
+            // `uni test --filter TEXT` runs only the tests whose names contain TEXT.
+            s.push_str("    int passed = 0, failed = 0;\n    const char *uni_filter = getenv(\"UNI_TEST_FILTER\");\n");
             for &t in &self.p.tests {
                 let f = &self.p.fns[t];
                 let name = f.is_test.clone().unwrap_or_default();
+                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", c_string(name.as_bytes())));
                 let rt = self.c_type(&f.ret);
                 let line = format!("ok      {}\n", name);
                 let fail = format!("FAILED  {}\n", name);
                 s.push_str(&format!(
-                    "    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            fputs({}, stdout); failed++;\n            fflush(stdout); fputs(\"error: \", stderr); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            fputs({}, stdout); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        fputs({}, stdout); failed++;\n    }}\n",
+                    "    {{\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            fputs({}, stdout); failed++;\n            fflush(stdout); fputs(\"error: \", stderr); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            fputs({}, stdout); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        fputs({}, stdout); failed++;\n    }}\n    }}\n",
                     rt,
                     f.c_name,
                     c_string(fail.as_bytes()),
