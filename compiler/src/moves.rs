@@ -2,6 +2,7 @@
 //! Runs on the typed IR, one function at a time, with no annotations.
 
 use crate::ast::ParamMode;
+use crate::types::Ty;
 use crate::diag::{edit, Diagnostic};
 use crate::ir::{self, ExprKind as K, Function, LocalId, Program};
 use crate::source::{Source, Span};
@@ -14,6 +15,32 @@ struct Moved {
     at: Span,
     into: Option<LocalId>,
     into_fn: Option<String>,
+    /// `.copy()` works on it: it holds no closure or task.
+    copyable: bool,
+}
+
+fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+    match t {
+        Ty::Fn(..) | Ty::Task(_) => true,
+        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => uncopyable(p, e, seen),
+        Ty::Result(a, b) => uncopyable(p, a, seen) || uncopyable(p, b, seen),
+        Ty::Tuple(ts) => ts.iter().any(|t| uncopyable(p, t, seen)),
+        Ty::Struct(id) => {
+            if seen.contains(id) {
+                return false;
+            }
+            seen.push(*id);
+            p.structs[*id].fields.iter().any(|f| uncopyable(p, &f.ty, seen))
+        }
+        Ty::Enum(id) => {
+            if seen.contains(&(usize::MAX - id)) {
+                return false;
+            }
+            seen.push(usize::MAX - id);
+            p.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
+        }
+        _ => false,
+    }
 }
 
 /// A path from a local through fields: `x.a.b` is `x` with `[a, b]`. The empty path is the whole local.
@@ -130,7 +157,7 @@ impl<'a> Mc<'a> {
             }
         }
         let moved_text = self.src.slice(m.at).to_string();
-        if m.into_fn.as_deref() == Some(CLOSURE) {
+        if m.into_fn.as_deref() == Some(CLOSURE) || !m.copyable {
             // Copying inside the closure would still move the original into it.
             self.diags.push(d);
             return;
@@ -148,7 +175,7 @@ impl<'a> Mc<'a> {
         }
         if let Some((id, path)) = path_of(inner) {
             if !st.moved[id].iter().any(|(p, _)| overlaps(p, &path)) {
-                st.moved[id].push((path, Moved { at: inner.span, into, into_fn }));
+                st.moved[id].push((path, Moved { at: inner.span, into, into_fn, copyable: !uncopyable(self.p, &inner.ty, &mut vec![]) }));
             }
         }
     }
@@ -252,6 +279,14 @@ impl<'a> Mc<'a> {
                 }
                 st.dead = true;
             }
+            ir::Stmt::Await { dest, task, .. } => {
+                self.consumed(task, st, None, None);
+                if let Some(d) = dest {
+                    if !st.dead {
+                        st.moved[*d].clear();
+                    }
+                }
+            }
             ir::Stmt::Break | ir::Stmt::Continue => st.dead = true,
             ir::Stmt::Assert(e, _) => self.expr(e, st),
         }
@@ -316,7 +351,7 @@ impl<'a> Mc<'a> {
                 self.expr(b, st);
                 self.expr(c, st);
             }
-            K::SharedNew(b) => self.consumed(b, st, None, None),
+            K::SharedNew(b) | K::Await(b) => self.consumed(b, st, None, None),
             K::Closure(c) => {
                 for x in &c.captures {
                     self.consumed(x, st, None, Some(CLOSURE.to_string()));

@@ -47,10 +47,9 @@ python3 bench/run.py
 1. Specification and example programs.
 2. A minimal compiler in Rust: lexer, parser, type checker and C output, with
    the C-parity gate and the error format in place from the first day. (Done.)
-3. The rest of the core language: closures, interfaces, async. (In progress:
-   generics, interfaces, `any`, returned views, closures, iterator chains and
-   `shared`/`weak` are done; async remains, pending the open questions of
-   SPEC.md section 21.)
+3. The rest of the core language: closures, interfaces, async. (Done:
+   generics, interfaces, `any`, returned views, closures, iterator chains,
+   `shared`/`weak`, and `async`/`await`/`spawn` with cancellable tasks.)
 4. Standard library and C interop.
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`.
 6. Package manager.

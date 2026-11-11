@@ -209,6 +209,8 @@ Precedence, highest first:
   function.
 - `==` and `!=` compare structurally and work on any type whose parts are
   comparable. `<` and friends require the `Ord` interface.
+- `await` (section 21) applies to the calls, fields and indexing after it, and
+  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
 - `if` and `match` can be used as expressions. Each branch is then a single
   expression: `const sign = if n < 0 { -1 } else { 1 }`.
@@ -941,28 +943,84 @@ FAILED  parse_port rejects bad input
 1 passed, 1 failed
 ```
 
-## 21. Async and threads [draft]
+## 21. Async and threads [core]
 
 ```uni
-async fn fetch_title(url: str): Result<String> {
-    const page = await http.get(url)?
+import time
+
+async fn fetch_title(own url: String): Result<String> {
+    const page = await http.get(url)?           // `await x?` means `(await x)?`
     return page.title()
 }
 
-const task = spawn(() => expensive(n))      // runs on a worker thread
-const value = await task
+async fn main(): Result<void> {
+    const task = spawn(() => count_primes(2_000_000))   // runs on a worker thread
+    const title = await fetch_title("https://example.com")?
+    print("{title}: {await task}")
+}
 ```
 
-- `async fn` and `await` compile to state machines with no hidden threads.
-- `spawn` runs an owned closure on a worker thread and returns a `Task<T>`.
-- Data crossing threads must be moved, or be an immutable `shared T`. Views
-  and `shared mut T` cannot cross threads; use `Mutex<T>` or `Channel<T>`.
-- A function that may wait on I/O is `@blocking`, and so is any function that
-  calls one. Blocking functions cannot be called where waiting is forbidden,
-  such as UI drawing code.
+**Tasks.** Calling an `async fn` starts a task and returns a `Task<T>` at
+once, where `T` is the function's return type; the task runs the next time the
+current task waits. `await task` waits for it and gives its value. `spawn(()
+=> work())` runs a closure on a worker thread and also returns a `Task<T>`.
+`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds.
 
-Open: the exact scheduler, cancellation, and whether shared counters become
-atomic only for types that cross threads.
+`Task<T>` is an owned handle. It moves and cannot be copied; `await` consumes
+it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
+and cancels it, and dropping a task that was never awaited cancels it too.
+
+**Scheduler.** No hidden threads: every `async fn` compiles to a state machine
+(a frame holding its locals, and a function that resumes it), and all of them
+run on one thread, taking turns at each `await` that has to wait. Tasks run in
+the order they become ready. Worker threads, one per core, start the first
+time `spawn` is called. The program ends when `main` finishes; tasks still
+waiting then are cancelled. If every task is waiting and nothing can wake them,
+the program stops with a panic.
+
+**Cancellation.** A cancelled async task stops at the `await` where it is
+waiting (or before it starts) and frees everything it holds, cancelling the
+task it was waiting for. Code after that `await` does not run. A spawned
+closure cannot be interrupted; its result is thrown away when it arrives. A
+timer simply stops counting.
+
+**Where `await` goes.** Only inside an `async fn` (E0701), never inside a
+closure. Its operand must be a task (E0708). It may appear anywhere in an
+expression except in a part that may not run, such as the right side of `&&`,
+`||` or `??` or a branch of an `if` expression (E0707); there, move it into its
+own statement. An `async fn` can only be called from another `async fn`
+(E0704); `main` may be `async fn main()` or `async fn main(): Result<void>`.
+
+**Arguments.** A task keeps its arguments until it finishes, after its caller
+has moved on. So an `async fn` takes owned values (including `shared` handles)
+with `own`, and read-only parameters only of types that own nothing, such as
+numbers, `bool` and structs of them, which it copies. It cannot take `mut`
+parameters or views such as `str`, `[T]` or a borrowed closure (E0705), and it
+cannot return a view.
+
+**Threads.** A spawned closure takes no parameters, owns what it captures, and
+captures and returns only values that are safe to send to another thread: owned
+values without views, and `shared` (never `shared mut` or `weak`) handles
+(E0706). The counts of a `shared T` change with atomic instructions only when
+handles of `T` are captured by or returned from a spawned closure; every other
+`shared T` keeps plain counts. Changing shared data from several threads needs
+`Mutex<T>` or `Channel<T>` from the standard library (milestone 4).
+
+**Blocking.** A function that may wait on I/O or sleep is `@blocking`, and so
+is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
+that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
+cannot be `@blocking` or call a blocking function (E0703), since waiting would
+stop every other task; run such work with `spawn`, whose closures may block.
+Blocking functions cannot be called where waiting is forbidden, such as UI
+drawing code (section 22).
+
+**The `time` module.**
+
+| Function | Meaning |
+|---|---|
+| `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
+| `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
+| `time.now_ms(): i64` | Milliseconds on a monotonic clock |
 
 ## 22. User interfaces [draft]
 
@@ -1079,5 +1137,4 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 - Whether an owned closure may modify the values it captured.
 - Whether `sort` and `sort_by` keep the order of equal elements.
 - The method signature of `Display`.
-- `await x?` is read as `(await x)?` in the draft examples; confirm.
 - Everything marked [draft] above.

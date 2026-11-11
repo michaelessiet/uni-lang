@@ -1013,8 +1013,24 @@ impl<'a> Parser<'a> {
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
-        let mut e = self.primary()?;
+        // `await x?` is `(await x)?`: the operand stops before `?` and `!`.
+        if self.at(&Tok::Await) {
+            let lo = self.advance().span;
+            let first = self.primary()?;
+            let operand = self.postfix_ops(first, true)?;
+            let span = lo.to(operand.span);
+            let e = Expr { kind: ExprKind::Await(Box::new(operand)), span };
+            return self.postfix_ops(e, false);
+        }
+        let e = self.primary()?;
+        self.postfix_ops(e, false)
+    }
+
+    fn postfix_ops(&mut self, mut e: Expr, stop_at_try: bool) -> PResult<Expr> {
         loop {
+            if stop_at_try && matches!(self.peek(), Tok::Question | Tok::Bang) {
+                return Ok(e);
+            }
             match self.peek().clone() {
                 Tok::LParen => {
                     self.advance();
@@ -1172,7 +1188,7 @@ impl<'a> Parser<'a> {
                 let span = lo.to(value.span);
                 return Ok(Expr { kind: ExprKind::Handle { weak, mutable, value: Box::new(value) }, span });
             }
-            Tok::Await | Tok::Async => return Err(unsupported("`async` and `await`", lo)),
+            Tok::Async => return Err(unsupported("`async` closures", lo)),
             Tok::SelfKw => {
                 self.advance();
                 ExprKind::Name(Ident { name: "self".into(), span: lo })

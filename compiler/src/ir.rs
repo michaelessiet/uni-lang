@@ -65,6 +65,9 @@ pub enum Stmt {
     ForEach { index: Option<LocalId>, elem: Option<LocalId>, by_ref: bool, seq: Expr, body: Block },
     Match(Box<Match>),
     Return(Option<Expr>),
+    /// Waits for a task inside an async function, storing its result in `dest`. After
+    /// checking, every `await` in an async function has this form.
+    Await { dest: Option<LocalId>, task: Expr },
     Break,
     Continue,
     Assert(Expr, Span),
@@ -187,6 +190,12 @@ pub enum Builtin {
     WeakGet,
     RefCount,
     Same,
+    Spawn,
+    Sleep,
+    SleepBlocking,
+    NowMs,
+    TaskCancel,
+    TaskIsDone,
     StringNew,
     StringPush,
     StringPushChar,
@@ -314,6 +323,8 @@ pub enum ExprKind {
     /// Another handle to the same object; the bool is true while it may still become a move
     /// (the source is never used again), decided once the function is checked.
     HandleCopy(Box<Expr>, bool),
+    /// `await task`; replaced by `Stmt::Await` before code generation.
+    Await(Box<Expr>),
     /// A closure literal, lifted into its own function.
     Closure(Box<ClosureLit>),
     /// A call through a `fn` value; arguments are read-only.
@@ -408,6 +419,8 @@ pub struct Function {
     pub ret_ref: bool,
     /// For a lifted closure: its capture locals and whether each is held by pointer.
     pub closure: Option<Vec<(LocalId, bool)>>,
+    /// An `async fn`: compiled to a state machine; calling it returns a `Task`.
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -422,6 +435,8 @@ pub struct Program {
     /// For each concrete type boxed as `any I`: the functions implementing `I`'s methods, in order.
     /// Filled in by monomorphization.
     pub vtables: Vec<(Ty, usize, Vec<FnId>)>,
+    /// Uses `async`, `spawn` or `time`, so the async runtime is linked in.
+    pub uses_async: bool,
 }
 
 impl crate::types::TypeNames for Program {
@@ -486,6 +501,7 @@ pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
                 walk_expr_mut(e, f);
             }
         }
+        Stmt::Await { task, .. } => walk_expr_mut(task, f),
         Stmt::Break | Stmt::Continue => {}
     }
 }
@@ -522,6 +538,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | ExprKind::SharedNew(b)
         | ExprKind::WeakNew(b)
         | ExprKind::HandleCopy(b, _)
+        | ExprKind::Await(b)
         | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
             walk_expr_mut(a, f);

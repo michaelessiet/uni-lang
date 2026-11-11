@@ -66,6 +66,7 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Param(n) => format!("P{}", n),
         Ty::Shared(e, _) => format!("Rc_{}", mangle(p, e)),
         Ty::Weak(e, _) => format!("Wk_{}", mangle(p, e)),
+        Ty::Task(e) => format!("Task_{}", mangle(p, e)),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
@@ -94,7 +95,8 @@ fn finalize(p: &mut Program) {
             continue;
         }
         let ret_ref = f.ret_ref;
-        let closure = f.closure.is_some();
+        // Closures take their arguments by value whatever calls them; a task keeps copies of its own.
+        let closure = f.closure.is_some() || f.is_async;
         for &id in &f.params.clone() {
             let l = &mut f.locals[id];
             l.by_ref = match l.kind {
@@ -125,6 +127,7 @@ impl Mono {
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
             Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
             Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
+            Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),
             Ty::Struct(id) => match self.p.structs[*id].template.clone() {
                 Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();

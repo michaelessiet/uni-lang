@@ -10,6 +10,7 @@ use crate::source::{Source, Span};
 use crate::types::{IntKind, Ty};
 
 pub const RUNTIME: &str = include_str!("runtime.h");
+pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
 
 // ---------- layout ----------
 
@@ -45,7 +46,7 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::F64 | Ty::Boxed(_) | Ty::Param(_) => (8, 8),
         Ty::Any(_) => (16, 8),
         Ty::Fn(..) => (24, 8),
-        Ty::Shared(..) | Ty::Weak(..) => (8, 8),
+        Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => (8, 8),
         Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
@@ -186,6 +187,12 @@ struct Gen<'a> {
     weak_types: HashSet<Ty>,
     /// Reference-counted boxes whose layout is written once every other type is defined.
     pending_rc: Vec<Ty>,
+    /// Types whose `shared` handles cross threads: their counts change atomically.
+    atomic_types: HashSet<Ty>,
+    /// Generating an async function: locals and temporaries live in its frame, `F->name`.
+    async_mode: bool,
+    frame_fields: Vec<(String, String)>,
+    resume_points: usize,
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
@@ -211,8 +218,13 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         scopes: vec![],
         weak_types: HashSet::new(),
         pending_rc: vec![],
+        atomic_types: HashSet::new(),
+        async_mode: false,
+        frame_fields: vec![],
+        resume_points: 0,
     };
     g.weak_types = weak_types(p);
+    g.atomic_types = atomic_types(p);
     g.compute_owned();
     g.run()
 }
@@ -250,6 +262,54 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
         f.locals.iter().for_each(|l| scan(&l.ty, &mut out));
         let mut body = f.body.clone();
         ir::walk_block_mut(&mut body, &mut |e| scan(&e.ty, &mut out));
+    }
+    out
+}
+
+/// Every `T` whose `shared T` handles reach a worker thread through `spawn`.
+fn atomic_types(p: &Program) -> HashSet<Ty> {
+    fn scan(p: &Program, t: &Ty, out: &mut HashSet<Ty>, seen: &mut HashSet<usize>) {
+        match t {
+            Ty::Shared(e, _) => {
+                out.insert((**e).clone());
+                scan(p, e, out, seen);
+            }
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => scan(p, e, out, seen),
+            Ty::Result(a, b) => {
+                scan(p, a, out, seen);
+                scan(p, b, out, seen);
+            }
+            Ty::Tuple(ts) => ts.iter().for_each(|t| scan(p, t, out, seen)),
+            Ty::Struct(id) => {
+                if seen.insert(*id) {
+                    for f in &p.structs[*id].fields {
+                        scan(p, &f.ty, out, seen);
+                    }
+                }
+            }
+            Ty::Enum(id) => {
+                for v in &p.enums[*id].variants {
+                    for f in &v.fields {
+                        scan(p, &f.ty, out, seen);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    for f in &p.fns {
+        let mut body = f.body.clone();
+        ir::walk_block_mut(&mut body, &mut |e| {
+            if let K::Builtin(Builtin::Spawn, args) = &e.kind {
+                scan(p, &e.ty, &mut out, &mut HashSet::new());
+                if let K::Closure(c) = &args[0].expr.kind {
+                    for x in &c.captures {
+                        scan(p, &x.ty, &mut out, &mut HashSet::new());
+                    }
+                }
+            }
+        });
     }
     out
 }
@@ -334,7 +394,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -376,6 +436,7 @@ impl<'a> Gen<'a> {
             Ty::Iter(_) => "iter".into(),
             Ty::Shared(e, _) => format!("Rc_{}", self.mangle(e)),
             Ty::Weak(e, _) => format!("Wk_{}", self.mangle(e)),
+            Ty::Task(e) => format!("Task_{}", self.mangle(e)),
         }
     }
 
@@ -410,6 +471,7 @@ impl<'a> Gen<'a> {
             Ty::Boxed(e) => format!("{} *", self.c_type_ptr(e)),
             Ty::Param(_) | Ty::Any(_) | Ty::Iter(_) => "void".into(),
             Ty::Shared(e, _) | Ty::Weak(e, _) => format!("{} *", self.rc_type(e)),
+            Ty::Task(_) => "uni_task *".into(),
             Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
@@ -534,6 +596,9 @@ impl<'a> Gen<'a> {
         if *t == Ty::String {
             return "uni_string_drop".into();
         }
+        if let Ty::Task(_) = t {
+            return "uni_task_drop".into();
+        }
         if let Ty::Boxed(b) = t {
             if matches!(**b, Ty::Any(_)) {
                 let name = format!("uni_drop_{}", self.mangle(t));
@@ -557,10 +622,18 @@ impl<'a> Gen<'a> {
             match &t {
                 Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
                 Ty::Fn(..) => b.push_str("    if (x->drop) x->drop(x->env);\n"),
+                Ty::Shared(e, _) if g.atomic_types.contains(e) => {
+                    let d = g.drop_stmt(e, "&p->value");
+                    let free = if g.has_weak(e) { "if (__atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0) free(p);" } else { "free(p);" };
+                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{ {} {} }}\n", d, free));
+                }
                 Ty::Shared(e, _) => {
                     let d = g.drop_stmt(e, "&p->value");
                     let free = if g.has_weak(e) { "if (--p->weak == 0) free(p);" } else { "free(p);" };
                     b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free));
+                }
+                Ty::Weak(e, _) if g.atomic_types.contains(e) => {
+                    b.push_str("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0 && __atomic_load_n(&p->strong, __ATOMIC_ACQUIRE) == 0) free(p);\n")
                 }
                 Ty::Weak(..) => b.push_str("    __typeof__(*x) p = *x;\n    if (p && --p->weak == 0 && p->strong == 0) free(p);\n"),
                 Ty::List(e) => {
@@ -870,6 +943,7 @@ impl<'a> Gen<'a> {
             match &t {
                 Ty::Fn(..) => b.push_str(&w("fn")),
                 Ty::Weak(..) => b.push_str(&w("weak")),
+                Ty::Task(_) => b.push_str(&w("task")),
                 Ty::Shared(e, _) => {
                     let f = g.fmt_stmt(e, "o", "x->value", "nested");
                     b.push_str(&format!("    {}\n", f));
@@ -994,6 +1068,20 @@ impl<'a> Gen<'a> {
         let it = self.c_type(inner);
         let name = format!("uni_rc_{}_{}", op, self.mangle(inner));
         let weak = self.has_weak(inner);
+        if self.atomic_types.contains(inner) {
+            // Handles of this type are copied and dropped on worker threads too.
+            return match op {
+                "new" => self.helper(&name, format!("static inline {} *{}({} v)", rt, name, it), move |_| {
+                    format!("    {} *p = uni_alloc(sizeof *p);\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, if weak { "    p->weak = 1;\n" } else { "" })
+                }),
+                "inc" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) __atomic_fetch_add(&p->strong, 1, __ATOMIC_RELAXED);\n    return p;\n".into()),
+                "weak" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) __atomic_fetch_add(&p->weak, 1, __ATOMIC_RELAXED);\n    return p;\n".into()),
+                "get" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| {
+                    "    if (!p) return NULL;\n    int64_t n = __atomic_load_n(&p->strong, __ATOMIC_RELAXED);\n    while (n > 0)\n        if (__atomic_compare_exchange_n(&p->strong, &n, n + 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return p;\n    return NULL;\n".into()
+                }),
+                _ => unreachable!(),
+            };
+        }
         match op {
             "new" => self.helper(&name, format!("static inline {} *{}({} v)", rt, name, it), move |_| {
                 // Strong handles together hold one weak reference, so the value's own drop can never free its box.
@@ -1004,6 +1092,100 @@ impl<'a> Gen<'a> {
             "get" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p && p->strong > 0) { p->strong++; return p; }\n    return NULL;\n".into()),
             _ => unreachable!(),
         }
+    }
+
+    // ---------- tasks ----------
+
+    /// A function that frees a result of type `t` held behind a `void *`, or `NULL`.
+    fn result_drop(&mut self, t: &Ty) -> String {
+        if !self.owned(t) {
+            return "NULL".into();
+        }
+        let ct = self.c_type(t);
+        let name = format!("uni_dropres_{}", self.mangle(t));
+        let d = self.drop_stmt(t, &format!("({} *)p", ct));
+        self.helper(&name, format!("static void {}(void *p)", name), move |_| format!("    {}\n", d))
+    }
+
+    /// `spawn`: a job holding the closure and room for its result.
+    fn spawn_helper(&mut self, fty: &Ty, rt: &Ty) -> String {
+        let m = self.mangle(rt);
+        let name = format!("uni_spawn_{}", m);
+        if self.helpers.contains(&name) {
+            return name;
+        }
+        let ft = self.c_type(fty);
+        let job = format!("uni_job_{}", m);
+        let void = *rt == Ty::Void;
+        let rct = self.c_type(rt);
+        self.defs.push_str(&format!("struct {} {{ uni_task hdr; {} f; {} }};\n", job, ft, if void { String::new() } else { format!("{} result;", rct) }));
+        let fdrop = self.drop_stmt(fty, "&j->f");
+        let rdrop = self.result_drop(rt);
+        let run = format!("uni_jobrun_{}", m);
+        let drop = format!("uni_jobdrop_{}", m);
+        let call = if void { "j->f.call(j->f.env);".to_string() } else { "j->result = j->f.call(j->f.env);".to_string() };
+        self.helper(&run, format!("static void {}(uni_task *t)", run), move |_| format!("    struct {} *j = (struct {} *)t;\n    {}\n", job, job, call));
+        let job = format!("uni_job_{}", m);
+        self.helper(&drop, format!("static void {}(uni_task *t)", drop), move |_| format!("    struct {} *j = (struct {} *)t;\n    {}\n", job, job, fdrop));
+        let job = format!("uni_job_{}", m);
+        let result = if void { String::new() } else { format!("    j->hdr.result = &j->result;\n    j->hdr.drop_result = {};\n", rdrop) };
+        self.helper(&name, format!("static uni_task *{}({} f)", name, ft), move |_| {
+            format!(
+                "    struct {} *j = (struct {} *)uni_task_new(sizeof *j, NULL);\n    j->f = f;\n{}    j->hdr.run_job = {};\n    j->hdr.drop_job = {};\n    uni_job_submit(&j->hdr);\n    return &j->hdr;\n",
+                job, job, result, run, drop
+            )
+        })
+    }
+
+    /// A local or temporary as code refers to it: a field of the frame in an async function.
+    fn lname(&self, c_name: &str) -> String {
+        if self.async_mode {
+            format!("F->{}", c_name)
+        } else {
+            c_name.to_string()
+        }
+    }
+
+    /// A declaration with an initial value; in an async function, an assignment to a frame field.
+    fn decl(&mut self, ct: &str, name: &str, value: &str) -> String {
+        if self.async_mode {
+            self.frame_field(ct, name);
+            format!("F->{} = {};", name, value)
+        } else {
+            format!("{} {} = {};", ct, name, value)
+        }
+    }
+
+    fn frame_field(&mut self, ct: &str, name: &str) {
+        if !self.frame_fields.iter().any(|(_, n)| n == name) {
+            self.frame_fields.push((ct.to_string(), name.to_string()));
+        }
+    }
+
+    /// `await`: the resume point of the state machine.
+    fn await_stmt(&mut self, dest: Option<usize>, task: &ir::Expr) {
+        let tv = self.expr(task);
+        let aw = self.fresh_name("wait");
+        self.frame_field("uni_task *", &aw);
+        self.line(&format!("F->{} = {};", aw, tv));
+        self.resume_points += 1;
+        let k = self.resume_points;
+        self.line(&format!("t->state = {}; case {}:;", k, k));
+        // Cancelled while waiting: give up the awaited task and everything held here.
+        let cleanup = self.cleanup(Exit::Return).join(" ");
+        self.line(&format!("if (t->cancelled) {{ uni_task_drop(&F->{}); {} return 1; }}", aw, cleanup));
+        self.line(&format!("if (!uni_task_await(F->{}, t)) return 0;", aw));
+        if let Some(d) = dest {
+            let l = self.local(d);
+            let ct = self.c_type(&l.ty);
+            let line = self.decl(&ct, &l.c_name, &format!("*({} *)uni_task_take(F->{})", ct, aw));
+            self.line(&line);
+            if self.owned(&l.ty) {
+                let n = self.lname(&l.c_name);
+                self.scopes.last_mut().unwrap().drops.push((n, l.ty.clone()));
+            }
+        }
+        self.line(&format!("uni_task_drop(&F->{});", aw));
     }
 
     // ---------- closures ----------
@@ -1040,7 +1222,13 @@ impl<'a> Gen<'a> {
             }
             // The environment lives as long as the statement, like the other temporaries.
             let e = self.fresh_name("env");
-            self.temps.last_mut().expect("closures appear inside statements").push((format!("struct {} {}", env, e), Ty::Poison, false));
+            let e = if self.async_mode {
+                self.frame_field(&format!("struct {}", env), &e);
+                format!("F->{}", e)
+            } else {
+                self.temps.last_mut().expect("closures appear inside statements").push((format!("struct {} {}", env, e), Ty::Poison, false));
+                e
+            };
             return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, f.c_name, e);
         }
         // Owned: the captures move into one allocation, freed with the closure.
@@ -1120,7 +1308,9 @@ impl<'a> Gen<'a> {
             if let Some(p) = stage.param {
                 let pl = self.local(p);
                 let pt = self.c_type(&pl.ty);
-                body.push_str(&format!("{} {} = {}; ", pt, pl.c_name, cur));
+                let d = self.decl(&pt, &pl.c_name, &cur);
+                body.push_str(&d);
+                body.push(' ');
             }
             match stage.kind {
                 ir::StageKind::Map => {
@@ -1149,7 +1339,9 @@ impl<'a> Gen<'a> {
         if let Some(p) = l.param {
             let pl = self.local(p);
             let pt = self.c_type(&pl.ty);
-            body.push_str(&format!("{} {} = {}; ", pt, pl.c_name, cur));
+            let d = self.decl(&pt, &pl.c_name, &cur);
+                body.push_str(&d);
+                body.push(' ');
         }
         match sink {
             ir::SinkKind::ToList => {
@@ -1424,6 +1616,9 @@ impl<'a> Gen<'a> {
         }
         let mut out = String::new();
         out.push_str(RUNTIME);
+        if self.p.uses_async {
+            out.push_str(RUNTIME_ASYNC);
+        }
         out.push_str("\n/* ---------- types ---------- */\n");
         out.push_str(&self.fwd);
         out.push_str(&self.defs);
@@ -1439,7 +1634,7 @@ impl<'a> Gen<'a> {
     }
 
     fn signature(&mut self, f: &Function) -> String {
-        let mut ret = self.c_type(&f.ret);
+        let mut ret = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
         if f.ret_ref {
             ret.push_str(" *");
         }
@@ -1499,6 +1694,19 @@ impl<'a> Gen<'a> {
         }
         let main = self.p.main.expect("main checked");
         let f = &self.p.fns[main];
+        if f.is_async {
+            s.push_str(&format!("    uni_task *mt = {}();\n    uni_run(mt);\n", f.c_name));
+            if f.ret == Ty::Void {
+                s.push_str("    uni_task_drop(&mt);\n    return 0;\n}\n");
+            } else {
+                let rt = self.c_type(&f.ret);
+                s.push_str(&format!(
+                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                    rt, rt
+                ));
+            }
+            return s;
+        }
         if f.ret == Ty::Void {
             s.push_str(&format!("    {}();\n    return 0;\n}}\n", f.c_name));
         } else {
@@ -1512,6 +1720,9 @@ impl<'a> Gen<'a> {
     }
 
     fn function(&mut self, fid: usize) {
+        if self.p.fns[fid].is_async {
+            return self.async_function(fid);
+        }
         let f = &self.p.fns[fid];
         self.f = Some(f);
         self.tmp = 0;
@@ -1554,6 +1765,79 @@ impl<'a> Gen<'a> {
         self.f = None;
     }
 
+    /// An `async fn`: a frame holding every local, a constructor that starts the task, and a
+    /// poll function that runs until the next `await` that has to wait.
+    fn async_function(&mut self, fid: usize) {
+        let f = &self.p.fns[fid];
+        self.f = Some(f);
+        self.tmp = 0;
+        self.out = String::new();
+        self.ind = 1;
+        self.temps = vec![];
+        self.async_mode = true;
+        self.frame_fields = vec![];
+        self.resume_points = 0;
+        let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
+        let mut params = vec![];
+        for &p in &f.params {
+            let l = &f.locals[p];
+            let ct = self.c_type(&l.ty);
+            self.frame_field(&ct, &l.c_name);
+            params.push((ct, l.c_name.clone()));
+            if l.kind == LocalKind::Param(ParamMode::Own) && self.owned(&l.ty) {
+                param_scope.drops.push((format!("F->{}", l.c_name), l.ty.clone()));
+            }
+        }
+        self.scopes = vec![param_scope];
+        self.line("switch (t->state) {");
+        self.line("case 0:;");
+        // Cancelled before it started: only the arguments need freeing.
+        let start = self.cleanup(Exit::Return).join(" ");
+        self.line(&format!("if (t->cancelled) {{ {} return 1; }}", start));
+        self.block(&f.body, false);
+        if !always_returns(&f.body) {
+            let c = self.cleanup(Exit::Return);
+            for l in c {
+                self.line(&l);
+            }
+            if matches!(&f.ret, Ty::Result(v, _) if **v == Ty::Void) {
+                let rt = self.c_type(&f.ret);
+                self.line(&format!("F->result = ({}){{0}};", rt));
+            }
+            self.line("return 1;");
+        }
+        self.line("}");
+        self.line("return 1;");
+        let body = std::mem::take(&mut self.out);
+        self.async_mode = false;
+        let frame = format!("uni_frame_{}", f.c_name);
+        let mut fields = String::new();
+        let has_result = f.ret != Ty::Void;
+        if has_result {
+            let rt = self.c_type(&f.ret);
+            fields.push_str(&format!("    {} result;\n", rt));
+        }
+        for (ct, n) in std::mem::take(&mut self.frame_fields) {
+            fields.push_str(&format!("    {} {};\n", ct, n));
+        }
+        self.defs.push_str(&format!("struct {} {{\n    uni_task hdr;\n{}}};\n", frame, fields));
+        let poll = format!("uni_poll_{}", f.c_name);
+        self.funcs.push_str(&format!("static int {}(uni_task *t) {{\n    struct {} *F = (struct {} *)t;\n{}}}\n\n", poll, frame, frame, body));
+        let sig = self.signature(f);
+        let mut ctor = format!("{} {{\n    struct {} *F = (struct {} *)uni_task_new(sizeof *F, {});\n", sig, frame, frame, poll);
+        for (_, n) in &params {
+            ctor.push_str(&format!("    F->{} = {};\n", n, n));
+        }
+        if has_result {
+            let rd = self.result_drop(&f.ret.clone());
+            ctor.push_str(&format!("    F->hdr.result = &F->result;\n    F->hdr.drop_result = {};\n", rd));
+        }
+        ctor.push_str("    return &F->hdr;\n}\n\n");
+        self.funcs.push_str(&ctor);
+        self.protos.push_str(&format!("static int {}(uni_task *t);\n", poll));
+        self.f = None;
+    }
+
     // ---------- statements ----------
 
     fn line(&mut self, s: &str) {
@@ -1576,11 +1860,16 @@ impl<'a> Gen<'a> {
             return format!("{};", name);
         }
         let ct = self.c_type(t);
+        if let Some(field) = name.strip_prefix("F->") {
+            self.frame_field(&ct, field);
+            return format!("{} = ({}){{0}};", name, ct);
+        }
         format!("{} {} = {{0}};", ct, name)
     }
 
     fn add_temp(&mut self, t: &Ty, drop: bool) -> String {
         let name = self.fresh_name("t");
+        let name = self.lname(&name);
         self.temps.last_mut().expect("temps outside a statement").push((name.clone(), t.clone(), drop));
         name
     }
@@ -1595,6 +1884,9 @@ impl<'a> Gen<'a> {
             LocalKind::Capture(true) => return format!("(*_env->{})", l.c_name),
             LocalKind::Capture(false) => return format!("_env->{}", l.c_name),
             _ => {}
+        }
+        if self.async_mode {
+            return if l.by_ref { format!("(*F->{})", l.c_name) } else { format!("F->{}", l.c_name) };
         }
         if l.by_ref {
             format!("(*{})", l.c_name)
@@ -1697,16 +1989,20 @@ impl<'a> Gen<'a> {
                 }
                 let ct = self.c_type(&l.ty);
                 let v = if l.kind == LocalKind::View { self.borrow(init) } else { self.expr(init) };
-                self.line(&format!("{} {} = {};", ct, l.c_name, v));
+                let d = self.decl(&ct, &l.c_name, &v);
+                self.line(&d);
                 if l.kind == LocalKind::Owning && self.owned(&l.ty) {
-                    self.scopes.last_mut().unwrap().drops.push((l.c_name.clone(), l.ty.clone()));
+                    let n = self.lname(&l.c_name);
+                    self.scopes.last_mut().unwrap().drops.push((n, l.ty.clone()));
                 }
             }
             Stmt::LetTuple { locals, init, owning } => {
                 let ct = self.c_type(&init.ty);
                 let v = if *owning { self.expr(init) } else { self.borrow(init) };
                 let t = self.fresh_name("tup");
-                self.line(&format!("{} {} = {};", ct, t, v));
+                let d = self.decl(&ct, &t, &v);
+                self.line(&d);
+                let t = self.lname(&t);
                 let elems = match &init.ty {
                     Ty::Tuple(ts) => ts.clone(),
                     _ => vec![],
@@ -1716,9 +2012,11 @@ impl<'a> Gen<'a> {
                         Some(id) => {
                             let l = self.local(*id);
                             let lt = self.c_type(&l.ty);
-                            self.line(&format!("{} {} = {}.f{};", lt, l.c_name, t, i));
+                            let d = self.decl(&lt, &l.c_name, &format!("{}.f{}", t, i));
+                            self.line(&d);
                             if *owning && l.kind == LocalKind::Owning && self.owned(&l.ty) {
-                                self.scopes.last_mut().unwrap().drops.push((l.c_name.clone(), l.ty.clone()));
+                                let n = self.lname(&l.c_name);
+                                self.scopes.last_mut().unwrap().drops.push((n, l.ty.clone()));
                             }
                         }
                         None => {
@@ -1788,13 +2086,34 @@ impl<'a> Gen<'a> {
                 let h = self.expr(hi);
                 let end = self.fresh_name("end");
                 let cmp = if *inclusive { "<=" } else { "<" };
-                match step {
-                    None => self.line(&format!("for ({} {} = {}, {} = {}; {} {} {}; {}++) {{", ct, v, l, end, h, v, cmp, end, v)),
+                let step_v = match step {
                     Some(s) => {
                         let sv = self.expr(s);
-                        let sv = if self.debug() { format!("({})uni_check_step((int64_t)({}), {})", ct, sv, self.loc(*span)) } else { sv };
-                        let st = self.fresh_name("step");
-                        self.line(&format!("for ({} {} = {}, {} = {}, {} = {}; {} {} {}; {} += {}) {{", ct, v, l, end, h, st, sv, v, cmp, end, v, st));
+                        Some(if self.debug() { format!("({})uni_check_step((int64_t)({}), {})", ct, sv, self.loc(*span)) } else { sv })
+                    }
+                    None => None,
+                };
+                if self.async_mode {
+                    // The loop's state lives in the frame, so the loop resumes after an `await`.
+                    for n in [&v, &end] {
+                        self.frame_field(&ct, n);
+                    }
+                    let (fv, fe) = (self.lname(&v), self.lname(&end));
+                    match step_v {
+                        None => self.line(&format!("for ({} = {}, {} = {}; {} {} {}; {}++) {{", fv, l, fe, h, fv, cmp, fe, fv)),
+                        Some(sv) => {
+                            let st = self.fresh_name("step");
+                            self.frame_field(&ct, &st);
+                            self.line(&format!("for ({} = {}, {} = {}, F->{} = {}; {} {} {}; {} += F->{}) {{", fv, l, fe, h, st, sv, fv, cmp, fe, fv, st));
+                        }
+                    }
+                } else {
+                    match step_v {
+                        None => self.line(&format!("for ({} {} = {}, {} = {}; {} {} {}; {}++) {{", ct, v, l, end, h, v, cmp, end, v)),
+                        Some(sv) => {
+                            let st = self.fresh_name("step");
+                            self.line(&format!("for ({} {} = {}, {} = {}, {} = {}; {} {} {}; {} += {}) {{", ct, v, l, end, h, st, sv, v, cmp, end, v, st));
+                        }
                     }
                 }
                 self.ind += 1;
@@ -1804,8 +2123,14 @@ impl<'a> Gen<'a> {
             }
             Stmt::ForEach { index, elem, by_ref, seq, body } => {
                 let st = self.c_type(&seq.ty);
-                let s = self.fresh_name("seq");
-                let i = self.fresh_name("i");
+                let s0 = self.fresh_name("seq");
+                let i0 = self.fresh_name("i");
+                if self.async_mode {
+                    self.frame_field(&if *by_ref { format!("{} *", st) } else { st.clone() }, &s0);
+                    self.frame_field("int64_t", &i0);
+                }
+                let s = self.lname(&s0);
+                let i = self.lname(&i0);
                 let (len, ptr) = match &seq.ty {
                     Ty::Array(_, n) => (n.to_string(), if *by_ref { format!("{}->a", s) } else { format!("{}.a", s) }),
                     _ => {
@@ -1816,27 +2141,37 @@ impl<'a> Gen<'a> {
                         }
                     }
                 };
-                if *by_ref {
-                    let pl = self.lvalue(seq);
-                    self.line(&format!("{{ {} *{} = &{};", st, s, pl));
+                if self.async_mode {
+                    let v = if *by_ref { format!("&{}", self.lvalue(seq)) } else { self.borrow(seq) };
+                    self.line(&format!("{{ {} = {};", s, v));
+                    self.ind += 1;
+                    self.line(&format!("for ({} = 0; {} < {}; {}++) {{", i, i, len, i));
                 } else {
-                    let v = self.borrow(seq);
-                    self.line(&format!("{{ {} {} = {};", st, s, v));
+                    if *by_ref {
+                        let pl = self.lvalue(seq);
+                        self.line(&format!("{{ {} *{} = &{};", st, s, pl));
+                    } else {
+                        let v = self.borrow(seq);
+                        self.line(&format!("{{ {} {} = {};", st, s, v));
+                    }
+                    self.ind += 1;
+                    self.line(&format!("for (int64_t {} = 0; {} < {}; {}++) {{", i, i, len, i));
                 }
-                self.ind += 1;
-                self.line(&format!("for (int64_t {} = 0; {} < {}; {}++) {{", i, i, len, i));
                 self.ind += 1;
                 if let Some(ix) = index {
                     let n = self.local(*ix).c_name.clone();
-                    self.line(&format!("int64_t {} = {};", n, i));
+                    let d = self.decl("int64_t", &n, &i);
+                    self.line(&d);
                 }
                 if let Some(el) = elem {
                     let l = self.local(*el);
                     let et = self.c_type(&l.ty);
                     if *by_ref {
-                        self.line(&format!("{} *{} = &{}[{}];", et, l.c_name, ptr, i));
+                        let d = self.decl(&format!("{} *", et), &l.c_name, &format!("&{}[{}]", ptr, i));
+                        self.line(&d);
                     } else {
-                        self.line(&format!("{} {} = {}[{}];", et, l.c_name, ptr, i));
+                        let d = self.decl(&et, &l.c_name, &format!("{}[{}]", ptr, i));
+                        self.line(&d);
                     }
                 }
                 self.block(body, true);
@@ -1846,6 +2181,21 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::Match(m) => self.match_code(m, None),
+            Stmt::Await { dest, task, .. } => self.await_stmt(*dest, task),
+            Stmt::Return(e) if self.async_mode => {
+                let mut code = vec![];
+                if let Some(e) = e {
+                    let v = self.expr(e);
+                    if e.ty == Ty::Void {
+                        code.push(format!("{};", v));
+                    } else {
+                        code.push(format!("F->result = {};", v));
+                    }
+                }
+                code.extend(self.cleanup(Exit::Return));
+                code.push("return 1;".into());
+                self.line(&format!("{{ {} }}", code.join(" ")));
+            }
             Stmt::Return(e) => {
                 let f = self.f.unwrap();
                 let ret = f.ret.clone();
@@ -1957,16 +2307,19 @@ impl<'a> Gen<'a> {
             }
             ir::Cond::Some { local, opt } => {
                 let ot = self.c_type(&opt.ty);
-                let o = self.fresh_name("o");
+                let o0 = self.fresh_name("o");
                 let v = self.borrow(opt);
+                let o = self.lname(&o0);
                 let (has, val) = self.opt_parts(&opt.ty, &o);
-                self.line(&format!("{{ {} {} = {};", ot, o, v));
+                let d = self.decl(&ot, &o0, &v);
+                self.line(&format!("{{ {}", d));
                 self.line(&format!("if ({}) {{", has));
                 if let Some(id) = local {
                     let l = self.local(*id);
                     let lt = self.c_type(&l.ty);
                     self.ind += 1;
-                    self.line(&format!("{} {} = {};", lt, l.c_name, val));
+                    let d = self.decl(&lt, &l.c_name, &val);
+                    self.line(&d);
                     self.ind -= 1;
                 }
             }
@@ -2003,7 +2356,9 @@ impl<'a> Gen<'a> {
         let st = self.c_type(&m.scrut.ty);
         let s = self.fresh_name("m");
         let v = self.borrow(&m.scrut);
-        self.line(&format!("{{ {} {} = {};", st, s, v));
+        let s = self.lname(&s);
+        let d = self.decl(&st, s.trim_start_matches("F->"), &v);
+        self.line(&format!("{{ {}", d));
         let n = m.arms.len();
         for (i, arm) in m.arms.iter().enumerate() {
             let last = i + 1 == n;
@@ -2167,7 +2522,8 @@ impl<'a> Gen<'a> {
             Pat::Bind(id) => {
                 let l = self.local(*id);
                 let ct = self.c_type(&l.ty);
-                out.push(format!("{} {} = {};", ct, l.c_name, v));
+                let d = self.decl(&ct, &l.c_name, v);
+                out.push(d);
             }
             Pat::Variant { enum_id, index, args } => {
                 let e = self.p.enums[*enum_id].clone();
@@ -2265,6 +2621,14 @@ impl<'a> Gen<'a> {
     fn early_return(&mut self, value: Option<String>) -> String {
         let ret = self.f.unwrap().ret.clone();
         let mut code = vec![];
+        if self.async_mode {
+            if let Some(v) = &value {
+                code.push(format!("F->result = {};", v));
+            }
+            code.extend(self.cleanup(Exit::Return));
+            code.push("return 1;".into());
+            return code.join(" ");
+        }
         let r = self.fresh_name("ret");
         if let Some(v) = &value {
             let rt = self.c_type(&ret);
@@ -2564,6 +2928,7 @@ impl<'a> Gen<'a> {
                 format!("((uni_Error){{ .message = {} }})", v)
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
+            K::Await(_) => unreachable!("`await` is lifted into statements by the checker"),
             K::Closure(c) => self.closure_value(c, &e.ty),
             K::SharedNew(v) => {
                 let f = self.rc_helper("new", &v.ty);
@@ -3145,7 +3510,26 @@ impl<'a> Gen<'a> {
                 let f = self.rc_helper("get", &inner.clone());
                 format!("{}({})", f, arg(self, 0))
             }
-            Builtin::RefCount => format!("((int64_t)({})->strong)", arg(self, 0)),
+            Builtin::RefCount => {
+                let atomic = matches!(&args[0].expr.ty, Ty::Shared(t, _) if self.atomic_types.contains(&**t));
+                let v = arg(self, 0);
+                if atomic {
+                    format!("((int64_t)__atomic_load_n(&({})->strong, __ATOMIC_RELAXED))", v)
+                } else {
+                    format!("((int64_t)({})->strong)", v)
+                }
+            }
+            Builtin::Spawn => {
+                let Ty::Task(rt) = ty else { unreachable!() };
+                let rt = (**rt).clone();
+                let f = self.spawn_helper(&args[0].expr.ty.clone(), &rt);
+                format!("{}({})", f, arg(self, 0))
+            }
+            Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
+            Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
+            Builtin::NowMs => "uni_now_ms()".into(),
+            Builtin::TaskCancel => format!("({{ uni_task *_c = {}; uni_task_drop(&_c); }})", arg(self, 0)),
+            Builtin::TaskIsDone => format!("(({})->done)", arg(self, 0)),
             Builtin::Same => format!("({} == {})", arg(self, 0), arg(self, 1)),
             Builtin::BoxNew => {
                 let Ty::Boxed(inner) = ty else { unreachable!() };

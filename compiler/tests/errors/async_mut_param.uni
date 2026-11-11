@@ -1,0 +1,8 @@
+async fn bump(mut n: i64) {
+    n += 1
+}
+
+async fn main() {
+    var n = 1
+    await bump(mut n)
+}

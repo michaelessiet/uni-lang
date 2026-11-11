@@ -1,0 +1,5 @@
+error[E0708]: `await` needs a task, found `i64`
+  --> compiler/tests/errors/await_not_task.uni:3:17
+   |
+ 3 |     print(await n)
+   |                 ^ a task comes from calling an `async fn`, `spawn` or `time.sleep`

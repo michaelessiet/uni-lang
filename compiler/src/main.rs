@@ -143,7 +143,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions) -> bool {
             cmd.arg("-march=native");
         }
     }
-    cmd.args(["-std=gnu11", "-w"]);
+    cmd.args(["-std=gnu11", "-w", "-pthread"]);
     // Extra C compiler flags, for example sanitizers when testing the compiler itself.
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {
         cmd.args(extra.split_whitespace());

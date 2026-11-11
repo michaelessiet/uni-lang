@@ -1,0 +1,11 @@
+fast tick 0
+fast tick 1
+slow tick 0
+fast tick 2
+slow tick 1
+fib 75025 121393
+total 6
+failed: negative item -5
+monitor beat 1
+monitor beat 2
+waited at least 100 ms: true

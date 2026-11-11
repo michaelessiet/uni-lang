@@ -1,0 +1,5 @@
+error[E0706]: `counter` cannot move to another thread
+  --> compiler/tests/errors/spawn_shared_mut.uni:7:30
+   |
+ 7 |     const task = spawn(() => counter.hits + 1)
+   |                              ^^^^^^^ `shared mut Counter` is not safe to share between threads; only owned values and `shared` (not `shared mut`) handles cross

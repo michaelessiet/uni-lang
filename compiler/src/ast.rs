@@ -375,6 +375,8 @@ pub enum ExprKind {
     Closure { params: Vec<(Ident, Option<TypeExpr>)>, body: Box<ClosureBody>, trailing: bool },
     /// `shared value`, `shared mut value`, or `weak handle`.
     Handle { weak: bool, mutable: bool, value: Box<Expr> },
+    /// `await task`
+    Await(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]

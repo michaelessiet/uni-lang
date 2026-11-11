@@ -35,6 +35,7 @@ say. Run all commands from the repository root.
 | `18_reorder` | The `@reorder` attribute |
 | `19_tests` | `test` blocks |
 | `20_calculator` | A complete small program: parser, tree, evaluator |
+| `21_async` | `async fn`, `await`, `spawn`, `time.sleep`, cancellation |
 
 ## Programs that must not compile
 
@@ -50,4 +51,5 @@ Applying a fix's edits to the file must make it compile.
 ## Drafts
 
 `draft/` holds programs for parts of the language that are still being
-designed (user interfaces and async). They are not expected to compile yet.
+designed (user interfaces) or that need the standard library (networking).
+They are not expected to compile yet.

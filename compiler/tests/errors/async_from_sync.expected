@@ -1,0 +1,5 @@
+error[E0704]: `answer` is async, so it can only be called from an async function
+  --> compiler/tests/errors/async_from_sync.uni:6:11
+   |
+ 6 |     print(answer())
+   |           ^^^^^^^^ make the calling function `async fn` and `await` the result

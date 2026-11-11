@@ -1,0 +1,5 @@
+error[E0706]: `spawn` needs a closure with no parameters, written here
+  --> compiler/tests/errors/spawn_param.uni:2:24
+   |
+ 2 |     const task = spawn((n) => n + 1)
+   |                        ^^^^^^^^^^^^ as in `spawn(() => work())`

@@ -1,0 +1,5 @@
+import time
+
+async fn main() {
+    time.sleep_blocking(10)
+}

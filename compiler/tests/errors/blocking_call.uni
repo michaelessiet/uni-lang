@@ -1,0 +1,9 @@
+import time
+
+fn wait_a_bit() {
+    time.sleep_blocking(10)
+}
+
+fn main() {
+    wait_a_bit()
+}

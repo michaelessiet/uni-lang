@@ -34,11 +34,12 @@ builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
 reference; `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
 
 The C compiler is `$UNI_CC` if set, otherwise the first of `clang`, `cc` and
-`gcc` that runs. `$UNI_CFLAGS` adds flags, which is how the compiler's own
+`gcc` that runs. `$UNI_CFLAGS` adds flags (programs are always built with `-pthread`), which is how the compiler's own
 output is checked with sanitizers:
 
 ```
 UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" uni run examples/11_ownership.uni
+UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" uni run examples/21_async.uni
 ```
 
 ## What it supports
@@ -89,13 +90,21 @@ and `bench/uni/bench.uni`:
   `w.get()`, `ref_count` and `same`. Taking a handle copies it (one count
   update) unless the variable is never used again, in which case it moves.
   `shared mut` data changes through any handle; `shared` data never does.
+- `async fn`, `await`, `Task<T>` (`cancel`, `is_done`), `spawn`, `@blocking`
+  and `import time` (`sleep`, `sleep_blocking`, `now_ms`). Each async function
+  becomes a frame struct holding its locals, a constructor that starts the
+  task, and a poll function that resumes at a `switch` on the last `await`.
+  One event loop on the main thread runs them (`runtime_async.h`, included
+  only in programs that use async); `spawn` runs closures on a pthread pool
+  with one worker per core. `shared` counts are atomic only for types whose
+  handles a spawned closure captures or returns.
 
 Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
 text iterators (`split`, `lines`, `chars`, `bytes`), generic enums and
 interfaces, `Display` and `Iterator` bounds, `unsafe`, raw pointers, `Arena`
-and `defer`, C imports and `extern`, `&mut T` returns, type aliases, `async`,
-and modules other than `math` and `os`. That leaves examples 09, 10, 12, 16
-and 17 for later milestones. A `for` loop cannot iterate an
+and `defer`, C imports and `extern`, `&mut T` returns, type aliases, `async`
+closures, and modules other than `math`, `os` and `time`. That leaves examples
+09, 10, 12, 16 and 17 for later milestones. A `for` loop cannot iterate an
 unfinished iterator chain yet (E0135), and trailing blocks need parentheses
 before them (`ui.row { }` without `()` is part of the UI draft).
 
@@ -185,6 +194,14 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0503 | `main` with the wrong signature |
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module |
+| E0701 | `await` outside an `async fn`, or inside a closure |
+| E0702 | Calling a blocking function from one not marked `@blocking` (safe fix) |
+| E0703 | An `async fn` that blocks, or is marked `@blocking` |
+| E0704 | Calling an `async fn` (or `time.sleep`) outside async code |
+| E0705 | An `async fn` parameter it cannot keep: `mut`, a view, or owned without `own` |
+| E0706 | A `spawn` argument that is not a closure literal, or captures or returns what cannot cross threads |
+| E0707 | `await` in a part of an expression that may not run |
+| E0708 | `await` on something that is not a task |
 | E0900 | A feature this compiler does not support yet |
 
 A debug-build check that fails prints `panic: <what happened>` and the

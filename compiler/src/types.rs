@@ -114,6 +114,8 @@ pub enum Ty {
     Shared(Box<Ty>, bool),
     /// `weak T` and `weak mut T`: a handle that does not keep the object alive.
     Weak(Box<Ty>, bool),
+    /// `Task<T>`: an async call or spawned work that produces a `T`.
+    Task(Box<Ty>),
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -133,7 +135,7 @@ impl Ty {
     pub fn is_poison(&self) -> bool {
         match self {
             Ty::Poison => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) => t.is_poison(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) => t.is_poison(),
             Ty::Result(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
@@ -158,7 +160,7 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) => t.has_params(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) => t.has_params(),
             Ty::Result(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
@@ -215,6 +217,7 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Iter(e) => format!("iterator of {}", show(e, names)),
         Ty::Shared(e, m) => format!("shared {}{}", if *m { "mut " } else { "" }, show(e, names)),
         Ty::Weak(e, m) => format!("weak {}{}", if *m { "mut " } else { "" }, show(e, names)),
+        Ty::Task(e) => format!("Task<{}>", show(e, names)),
         Ty::Poison => "?".into(),
     }
 }

@@ -1,0 +1,11 @@
+import time
+
+fn run(f: fn()) {
+    f()
+}
+
+async fn main() {
+    run(() => {
+        await time.sleep(1)
+    })
+}

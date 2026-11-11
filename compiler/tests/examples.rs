@@ -22,6 +22,7 @@ const RUNNABLE: &[&str] = &[
     "18_reorder",
     "19_tests",
     "20_calculator",
+    "21_async",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.

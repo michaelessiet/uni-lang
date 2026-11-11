@@ -1,0 +1,5 @@
+async fn main() {
+    const text = "hello"
+    const task = spawn(() => print(text))
+    await task
+}
