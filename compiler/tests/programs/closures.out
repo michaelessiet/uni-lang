@@ -1,0 +1,19 @@
+Hello, Ada
+Bye, Ada
+3
+18
+81
+ab
+22
+8
+ok: clicked 3 times
+300
+["DELTA", "ALPHA", "BRAVO"]
+1
+[5, 5]
+true
+4.0
+["charlie", "delta", "bravo"]
+Ok([1, 1, 11, 22])
+Err(Error { message: "invalid integer: \"xx\"" })
+6

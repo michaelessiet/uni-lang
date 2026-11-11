@@ -1,0 +1,5 @@
+error[E0135]: an iterator chain must end with `to_list()`, `sum()`, `count()`, `any(...)` or `all(...)`
+  --> compiler/tests/errors/unfinished_iterator.uni:3:21
+   |
+ 3 |     const doubled = numbers.iter().map((n) => n * 2)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this chain produces no value yet

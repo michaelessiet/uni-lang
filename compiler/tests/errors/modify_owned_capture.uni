@@ -1,0 +1,7 @@
+fn main() {
+    var count = 0
+    const bump = () => {
+        count += 1
+    }
+    bump()
+}

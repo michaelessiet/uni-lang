@@ -1,0 +1,6 @@
+fn main() {
+    const name = String.new()
+    const size = () => name.len
+    print(name.len)
+    print(size())
+}

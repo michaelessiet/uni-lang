@@ -44,6 +44,8 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::Boxed(b) if matches!(**b, Ty::Any(_)) => (16, 8),
         Ty::F64 | Ty::Boxed(_) | Ty::Param(_) => (8, 8),
         Ty::Any(_) => (16, 8),
+        Ty::Fn(..) => (24, 8),
+        Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
         Ty::Str | Ty::Slice(_) | Ty::Range(_) => (16, 8),
@@ -286,7 +288,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -324,6 +326,8 @@ impl<'a> Gen<'a> {
             Ty::Enum(id) => self.p.enums[*id].name.clone(),
             Ty::Param(n) => format!("P{}", n),
             Ty::Any(i) => format!("any_{}", self.p.interfaces[*i].name),
+            Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_"), self.mangle(r)),
+            Ty::Iter(_) => "iter".into(),
         }
     }
 
@@ -356,7 +360,7 @@ impl<'a> Gen<'a> {
                 self.any_box_type(i)
             }
             Ty::Boxed(e) => format!("{} *", self.c_type_ptr(e)),
-            Ty::Param(_) | Ty::Any(_) => "void".into(),
+            Ty::Param(_) | Ty::Any(_) | Ty::Iter(_) => "void".into(),
             Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
@@ -400,6 +404,15 @@ impl<'a> Gen<'a> {
                     s.push_str(&format!("{} f{}; ", ct, i));
                 }
                 s
+            }
+            // A function or closure: the code, its captured variables, and how to free them.
+            Ty::Fn(ps, r) => {
+                let rt = self.c_type(r);
+                let mut args = vec!["void *".to_string()];
+                for p in ps {
+                    args.push(self.c_type(p));
+                }
+                format!("{} (*call)({}); void *env; void (*drop)(void *);", rt, args.join(", "))
             }
             _ => String::from("char unused;"),
         };
@@ -494,6 +507,7 @@ impl<'a> Gen<'a> {
             let mut b = String::new();
             match &t {
                 Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
+                Ty::Fn(..) => b.push_str("    if (x->drop) x->drop(x->env);\n"),
                 Ty::List(e) => {
                     if g.owned(e) {
                         let d = g.drop_stmt(e, "&x->ptr[i]");
@@ -783,6 +797,7 @@ impl<'a> Gen<'a> {
             let mut b = String::from("    (void)nested;\n");
             let w = |s: &str| format!("    {}\n", Gen::lit_write("o", s));
             match &t {
+                Ty::Fn(..) => b.push_str(&w("fn")),
                 Ty::Error => {
                     b.push_str(&w("Error { message: "));
                     b.push_str("    uni_fmt_str(o, uni_as_str(x.message), true);\n");
@@ -879,6 +894,197 @@ impl<'a> Gen<'a> {
             }
             b
         })
+    }
+
+    // ---------- closures ----------
+
+    /// The struct holding a closure's captures: pointers when borrowed, values when owned.
+    fn env_struct(&mut self, f: &Function) -> String {
+        let name = format!("uni_env_{}", f.c_name);
+        if self.defined.insert(name.clone()) {
+            let mut fields = String::new();
+            for &(id, by_ref) in f.closure.as_ref().unwrap() {
+                let l = &f.locals[id];
+                let ct = self.c_type(&l.ty);
+                fields.push_str(&format!("{}{} {}; ", ct, if by_ref { " *" } else { "" }, l.c_name));
+            }
+            self.defs.push_str(&format!("struct {} {{ {}}};\n", name, fields));
+        }
+        name
+    }
+
+    fn closure_value(&mut self, c: &ir::ClosureLit, ty: &Ty) -> String {
+        let f = &self.p.fns[c.fid];
+        let ft = self.c_type(ty);
+        let caps = f.closure.clone().unwrap_or_default();
+        if caps.is_empty() {
+            return format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, f.c_name);
+        }
+        let env = self.env_struct(f);
+        if !c.owned {
+            // Borrowed: the captures stay where they are; the closure gets their addresses.
+            let mut ptrs = vec![];
+            for x in &c.captures {
+                let lv = self.lvalue(x);
+                ptrs.push(format!("&{}", lv));
+            }
+            // The environment lives as long as the statement, like the other temporaries.
+            let e = self.fresh_name("env");
+            self.temps.last_mut().expect("closures appear inside statements").push((format!("struct {} {}", env, e), Ty::Poison, false));
+            return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, f.c_name, e);
+        }
+        // Owned: the captures move into one allocation, freed with the closure.
+        let drop_name = format!("uni_envdrop_{}", f.c_name);
+        let mut drops = String::new();
+        for &(id, _) in &caps {
+            let l = &f.locals[id];
+            let (t, n) = (l.ty.clone(), l.c_name.clone());
+            drops.push_str(&self.drop_stmt(&t, &format!("&e->{}", n)));
+        }
+        self.helper(&drop_name, format!("static void {}(void *p)", drop_name), move |_| format!("    struct {} *e = p;\n    {}\n    free(e);\n", env, drops));
+        let e = self.fresh_name("e");
+        let mut code = format!("struct uni_env_{} *{} = uni_alloc(sizeof *{}); ", f.c_name, e, e);
+        for (x, &(id, _)) in c.captures.iter().zip(&caps) {
+            let v = self.expr(x);
+            code.push_str(&format!("{}->{} = {}; ", e, f.locals[id].c_name, v));
+        }
+        format!("({{ {}({}){{ .call = {}, .env = {}, .drop = {} }}; }})", code, ft, f.c_name, e, drop_name)
+    }
+
+    fn call_value(&mut self, f: &ir::Expr, args: &[ir::Expr]) -> String {
+        let ft = self.c_type(&f.ty);
+        let fv = self.borrow(f);
+        let items: Vec<(&ir::Expr, Pass)> = args.iter().map(|a| (a, Pass::Borrow)).collect();
+        let (pre, vals) = self.operands(&items);
+        let h = self.fresh_name("f");
+        let mut all = vec![format!("{}.env", h)];
+        all.extend(vals);
+        format!("({{ {} {} = {}; {}{}.call({}); }})", ft, h, fv, pre, h, all.join(", "))
+    }
+
+    // ---------- iterator chains ----------
+
+    /// An iterator chain as one loop: each element goes through the steps in turn, and the
+    /// closures are written out in place.
+    fn iter_loop(&mut self, l: &ir::IterLoop, ty: &Ty) -> String {
+        let sink = l.sink.expect("unfinished chains are rejected by the checker");
+        let st = self.c_type(&l.seq.ty);
+        let s = self.fresh_name("seq");
+        let sv = self.borrow(&l.seq);
+        let (len, ptr) = match &l.seq.ty {
+            Ty::Array(_, n) => (n.to_string(), format!("{}.a", s)),
+            _ => (format!("{}.len", s), format!("{}.ptr", s)),
+        };
+        let elem = match &l.seq.ty {
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+            _ => Ty::Poison,
+        };
+        let rt = self.c_type(ty);
+        let acc = if sink == ir::SinkKind::ToList { self.add_temp(ty, true) } else { self.fresh_name("acc") };
+        let mut code = format!("{} {} = {}; ", st, s, sv);
+        match sink {
+            ir::SinkKind::ToList => {}
+            ir::SinkKind::Sum => code.push_str(&format!("{} {} = 0; ", rt, acc)),
+            ir::SinkKind::Count => code.push_str(&format!("int64_t {} = 0; ", acc)),
+            ir::SinkKind::Any => code.push_str(&format!("bool {} = false; ", acc)),
+            ir::SinkKind::All => code.push_str(&format!("bool {} = true; ", acc)),
+        }
+        let stop = self.fresh_name("stop");
+        let counters: Vec<String> = l.stages.iter().map(|_| self.fresh_name("n")).collect();
+        for (st, n) in l.stages.iter().zip(&counters) {
+            if st.kind == ir::StageKind::Enumerate {
+                code.push_str(&format!("int64_t {} = 0; ", n));
+            }
+        }
+        let i = self.fresh_name("i");
+        code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ ", stop, i, i, len, i));
+        // Temporaries of the steps belong to one iteration.
+        self.temps.push(vec![]);
+        let et = self.c_type(&elem);
+        let v0 = self.fresh_name("v");
+        let mut body = format!("{} {} = {}[{}]; do {{ ", et, v0, ptr, i);
+        let mut cur = v0;
+        let mut cur_ty = elem;
+        let mut cur_fresh = false;
+        for (stage, n) in l.stages.iter().zip(&counters) {
+            if let Some(p) = stage.param {
+                let pl = self.local(p);
+                let pt = self.c_type(&pl.ty);
+                body.push_str(&format!("{} {} = {}; ", pt, pl.c_name, cur));
+            }
+            match stage.kind {
+                ir::StageKind::Map => {
+                    let b = stage.body.as_ref().unwrap();
+                    let v = self.expr(b);
+                    let owned = self.owned(&stage.ty);
+                    let out = self.add_temp(&stage.ty, owned);
+                    body.push_str(&format!("{} = {}; ", out, v));
+                    cur = out;
+                    cur_fresh = owned;
+                }
+                ir::StageKind::Filter => {
+                    let v = self.expr(stage.body.as_ref().unwrap());
+                    body.push_str(&format!("if (!({})) break; ", v));
+                }
+                ir::StageKind::Enumerate => {
+                    let tt = self.c_type(&stage.ty);
+                    let out = self.fresh_name("v");
+                    body.push_str(&format!("{} {} = {{ {}++, {} }}; ", tt, out, n, cur));
+                    cur = out;
+                    cur_fresh = false;
+                }
+            }
+            cur_ty = stage.ty.clone();
+        }
+        if let Some(p) = l.param {
+            let pl = self.local(p);
+            let pt = self.c_type(&pl.ty);
+            body.push_str(&format!("{} {} = {}; ", pt, pl.c_name, cur));
+        }
+        match sink {
+            ir::SinkKind::ToList => {
+                let push = self.list_helper(ty, "push");
+                body.push_str(&format!("{}(&{}, {}); ", push, acc, cur));
+                if cur_fresh {
+                    let ct = self.c_type(&cur_ty);
+                    body.push_str(&format!("{} = ({}){{0}}; ", cur, ct));
+                }
+            }
+            ir::SinkKind::Sum => {
+                let add = self.arith(BinOp::Add, &cur_ty, &acc, &cur, l.seq.span);
+                body.push_str(&format!("{} = {}; ", acc, add));
+            }
+            ir::SinkKind::Count => body.push_str(&format!("{}++; ", acc)),
+            ir::SinkKind::Any => {
+                let v = self.expr(l.body.as_ref().unwrap());
+                body.push_str(&format!("if ({}) {{ {} = true; {} = true; }} ", v, acc, stop));
+            }
+            ir::SinkKind::All => {
+                let v = self.expr(l.body.as_ref().unwrap());
+                body.push_str(&format!("if (!({})) {{ {} = false; {} = true; }} ", v, acc, stop));
+            }
+        }
+        body.push_str("} while (0); ");
+        let temps = self.temps.pop().unwrap();
+        let mut decls = String::new();
+        let mut drops = String::new();
+        for (n, t, d) in &temps {
+            let decl = self.temp_decl(n, t);
+            decls.push_str(&decl);
+            decls.push(' ');
+            if *d {
+                drops.push_str(&self.drop_stmt(t, &format!("&{}", n)));
+                drops.push(' ');
+            }
+        }
+        code.push_str(&format!("{{ {}{}{} }} if ({}) break; }} ", decls, body, drops, stop));
+        if sink == ir::SinkKind::ToList {
+            let r = self.fresh_name("r");
+            code.push_str(&format!("{} {} = {}; {} = ({}){{0}}; {}; ", rt, r, acc, acc, rt, r));
+        } else {
+            code.push_str(&format!("{}; ", acc));
+        }
+        format!("({{ {}}})", code)
     }
 
     // ---------- interfaces ----------
@@ -1119,6 +1325,9 @@ impl<'a> Gen<'a> {
             ret.push_str(" *");
         }
         let mut params = vec![];
+        if f.closure.is_some() {
+            params.push("void *_envp".to_string());
+        }
         for &p in &f.params {
             let l = &f.locals[p];
             let ct = self.c_type(&l.ty);
@@ -1202,6 +1411,14 @@ impl<'a> Gen<'a> {
         if f.reorder {
             self.line("UNI_REORDER_BEGIN");
         }
+        if let Some(caps) = &f.closure {
+            if !caps.is_empty() {
+                let env = self.env_struct(f);
+                self.line(&format!("struct {} *_env = _envp;", env));
+            } else {
+                self.line("(void)_envp;");
+            }
+        }
         self.block(&f.body, false);
         if !always_returns(&f.body) {
             let c = self.cleanup(Exit::Return);
@@ -1233,6 +1450,16 @@ impl<'a> Gen<'a> {
         format!("_{}{}", prefix, self.tmp)
     }
 
+    /// The declaration of a statement temporary. A `Poison` type marks a raw C declaration,
+    /// such as a borrowed closure's environment, already written into the name.
+    fn temp_decl(&mut self, name: &str, t: &Ty) -> String {
+        if t.is_poison() {
+            return format!("{};", name);
+        }
+        let ct = self.c_type(t);
+        format!("{} {} = {{0}};", ct, name)
+    }
+
     fn add_temp(&mut self, t: &Ty, drop: bool) -> String {
         let name = self.fresh_name("t");
         self.temps.last_mut().expect("temps outside a statement").push((name.clone(), t.clone(), drop));
@@ -1245,6 +1472,11 @@ impl<'a> Gen<'a> {
 
     fn local_ref(&self, id: usize) -> String {
         let l = self.local(id);
+        match l.kind {
+            LocalKind::Capture(true) => return format!("(*_env->{})", l.c_name),
+            LocalKind::Capture(false) => return format!("_env->{}", l.c_name),
+            _ => {}
+        }
         if l.by_ref {
             format!("(*{})", l.c_name)
         } else {
@@ -1315,8 +1547,8 @@ impl<'a> Gen<'a> {
         let code = std::mem::replace(&mut self.out, saved);
         let temps = self.temps.pop().unwrap();
         for (name, ty, _) in &temps {
-            let ct = self.c_type(ty);
-            self.line(&format!("{} {} = {{0}};", ct, name));
+            let d = self.temp_decl(name, ty);
+            self.line(&d);
         }
         self.out.push_str(&code);
         let extend = matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. });
@@ -1410,8 +1642,8 @@ impl<'a> Gen<'a> {
                     self.line("for (;;) {");
                     self.ind += 1;
                     for (n, t, _) in &ctemps {
-                        let ct = self.c_type(t);
-                        self.line(&format!("{} {} = {{0}};", ct, n));
+                        let d = self.temp_decl(n, t);
+                        self.line(&d);
                     }
                     let b = self.fresh_name("c");
                     self.line(&format!("bool {} = {};", b, c));
@@ -1713,8 +1945,8 @@ impl<'a> Gen<'a> {
                     let temps = self.temps.pop().unwrap();
                     self.scopes.last_mut().unwrap().drops.extend(temps.iter().filter(|x| x.2).map(|x| (x.0.clone(), x.1.clone())));
                     for (n, t, _) in &temps {
-                        let ct = self.c_type(t);
-                        self.line(&format!("{} {} = {{0}};", ct, n));
+                        let d = self.temp_decl(n, t);
+                        self.line(&d);
                     }
                     self.out.push_str(&code);
                     match target {
@@ -2213,6 +2445,9 @@ impl<'a> Gen<'a> {
                 format!("((uni_Error){{ .message = {} }})", v)
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
+            K::Closure(c) => self.closure_value(c, &e.ty),
+            K::CallValue(f, args) => self.call_value(f, args),
+            K::Iter(l) => self.iter_loop(l, &e.ty),
             K::IfaceCall(..) => unreachable!("interface calls are resolved by monomorphization"),
             K::Hoisted(v, is_ptr) => if *is_ptr { format!("(*{})", v) } else { v.clone() },
             K::Range(..) | K::Poison => "0".into(),
@@ -2562,6 +2797,22 @@ impl<'a> Gen<'a> {
                 let chk = if debug { "    uni_check_index(i, l->len, line, col);\n" } else { "    (void)line; (void)col;\n" };
                 format!("{}    {} v = l->ptr[i];\n    memmove(&l->ptr[i], &l->ptr[i + 1], sizeof *l->ptr * (size_t)(l->len - i - 1));\n    l->len--;\n    return v;\n", chk, et)
             }),
+            "sort_by" => {
+                let ft = self.c_type(&Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool)));
+                self.helper(&name, format!("static void {}({} *l, {} less)", name, lt, ft), move |_| {
+                    format!(
+                        "    if (l->len < 2) return;\n    {et} *tmp = uni_alloc(sizeof *tmp * (size_t)l->len);\n    for (int64_t w = 1; w < l->len; w *= 2) {{\n        for (int64_t lo = 0; lo < l->len; lo += 2 * w) {{\n            int64_t mid = lo + w < l->len ? lo + w : l->len, hi = lo + 2 * w < l->len ? lo + 2 * w : l->len;\n            int64_t i = lo, j = mid, k = lo;\n            while (i < mid && j < hi) tmp[k++] = less.call(less.env, l->ptr[j], l->ptr[i]) ? l->ptr[j++] : l->ptr[i++];\n            while (i < mid) tmp[k++] = l->ptr[i++];\n            while (j < hi) tmp[k++] = l->ptr[j++];\n        }}\n        memcpy(l->ptr, tmp, sizeof *tmp * (size_t)l->len);\n    }}\n    free(tmp);\n",
+                        et = et
+                    )
+                })
+            }
+            "retain" => {
+                let ft = self.c_type(&Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool)));
+                let d = self.drop_stmt(&elem, "&l->ptr[i]");
+                self.helper(&name, format!("static void {}({} *l, {} keep)", name, lt, ft), move |_| {
+                    format!("    int64_t w = 0;\n    for (int64_t i = 0; i < l->len; i++) {{\n        if (keep.call(keep.env, l->ptr[i])) l->ptr[w++] = l->ptr[i];\n        else {{ {} }}\n    }}\n    l->len = w;\n", d)
+                })
+            }
             "sort" => {
                 let cmp_name = format!("uni_cmp_{}", self.mangle(&elem));
                 let c = self.cmp_expr(&elem, "x", "y");
@@ -2772,13 +3023,15 @@ impl<'a> Gen<'a> {
                     format!("{}({}, {})", f, v, n)
                 }
             }
-            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListReverse | Builtin::ListSort => {
+            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListReverse | Builtin::ListSort | Builtin::ListSortBy | Builtin::ListRetain => {
                 let lt = args[0].expr.ty.clone();
                 let op = match b {
                     Builtin::ListPush => "push",
                     Builtin::ListPop => "pop",
                     Builtin::ListClear => "clear",
                     Builtin::ListReverse => "reverse",
+                    Builtin::ListSortBy => "sort_by",
+                    Builtin::ListRetain => "retain",
                     _ => "sort",
                 };
                 let f = self.list_helper(&lt, op);

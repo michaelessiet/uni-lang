@@ -77,14 +77,23 @@ and `bench/uni/bench.uni`:
   have them, so `<`, `sort` and `T: Ord` work on structs, tuples and enums.
 - Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
   pointer into the caller's data.
+- Closures, `fn(A): R` values and trailing blocks (`repeat(3) { ... }`).
+  A closure passed to an ordinary parameter is borrowed: it uses the variables
+  around it in place and can modify them. One that is returned, stored or bound
+  to a name is owned: it moves or copies what it captures into one allocation,
+  made only if it captures anything.
+- Iterator chains: `iter()`, `map`, `filter`, `enumerate`, then `to_list()`,
+  `sum()`, `count()`, `any(...)` or `all(...)`, compiled to a single loop with
+  the closures written out in place. `List` adds `sort_by` and `retain`.
 
 Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
-text iterators (`split`, `lines`, `chars`, `bytes`), closures, trailing blocks
-and iterator chains, generic enums and interfaces, `Display` and `Iterator`
-bounds, `shared`/`weak`, `unsafe`, raw pointers, `Arena` and `defer`, C imports
-and `extern`, `&mut T` returns, type aliases, `async`, and modules other than
-`math` and `os`. That leaves examples 09, 10, 12, 13, 14, 16 and 17 for later
-milestones.
+text iterators (`split`, `lines`, `chars`, `bytes`), generic enums and
+interfaces, `Display` and `Iterator` bounds, `shared`/`weak`, `unsafe`, raw
+pointers, `Arena` and `defer`, C imports and `extern`, `&mut T` returns, type
+aliases, `async`, and modules other than `math` and `os`. That leaves examples
+09, 10, 12, 13, 16 and 17 for later milestones. A `for` loop cannot iterate an
+unfinished iterator chain yet (E0135), and trailing blocks need parentheses
+before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
 
@@ -92,6 +101,9 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
+- An owned closure cannot modify what it captured (an open question in
+  SPEC.md section 24; for now it is an error, E0209), and closures cannot be
+  copied (E0138).
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
@@ -137,6 +149,9 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0132 | A method whose signature differs from its interface |
 | E0133 | `any I` outside a `Box`, or an interface used as a type |
 | E0134 | An interface method without `self` |
+| E0135 | An iterator chain that is never finished |
+| E0136 | A closure with the wrong number of parameters |
+| E0138 | Copying a value that holds a closure |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |
@@ -145,16 +160,19 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0206 | Modifying through a view |
 | E0207 | `for mut` over a range |
 | E0208 | A `mut` argument that overlaps another argument |
+| E0209 | Modifying a variable an owned closure captured |
 | E0301 | Use of a moved value |
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
 | E0304 | Returning a view of a local or a temporary |
 | E0305 | A view variable given an owned value |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
+| E0307 | An owned closure capturing a view |
 | E0401 | `match` does not cover a case |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
 | E0404 | `?` in a function that cannot return the failure |
+| E0405 | `return` inside a trailing block or an iterator closure |
 | E0501 | Unknown module |
 | E0502 | No `main` |
 | E0503 | `main` with the wrong signature |
@@ -205,6 +223,15 @@ Generated code follows the rules that make C parity possible:
   entry per interface method, each a thunk to the concrete method.
 - A function returning `&T` returns a C pointer, and its read-only parameters
   are passed by address so the result points into the caller's data.
+- Each closure is lifted into a C function taking an environment pointer. A
+  `fn` value is `{call, env, drop}`. A borrowed closure's environment holds the
+  addresses of the variables it uses and lives on the stack for the statement;
+  an owned closure's holds the values and is freed by `drop`. When the callee is
+  inlined, the C compiler removes all of it: `apply_twice(x, (v) => v * k)`
+  compiles to one multiplication.
+- An iterator chain becomes one `for` loop over the source, each step in turn,
+  with owned intermediate values freed every iteration. It compiles to the
+  same instructions as the loop written by hand.
 
 ## Tests
 

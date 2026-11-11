@@ -64,6 +64,7 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Enum(id) => p.enums[*id].name.clone(),
         Ty::Any(i) => format!("any_{}", p.interfaces[*i].name),
         Ty::Param(n) => format!("P{}", n),
+        Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
 }
@@ -91,9 +92,12 @@ fn finalize(p: &mut Program) {
             continue;
         }
         let ret_ref = f.ret_ref;
+        let closure = f.closure.is_some();
         for &id in &f.params.clone() {
             let l = &mut f.locals[id];
             l.by_ref = match l.kind {
+                // Closures take their arguments by value, whatever calls them.
+                _ if closure => false,
                 LocalKind::Param(ParamMode::Mut) => true,
                 // A returned view must point at the caller's data, so such parameters are passed by address.
                 LocalKind::Param(ParamMode::Read) if ret_ref => !matches!(l.ty, Ty::Slice(_) | Ty::Str),
@@ -116,6 +120,7 @@ impl Mono {
             Ty::Range(e) => Ty::Range(Box::new(self.subst(e, map))),
             Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
+            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
             Ty::Struct(id) => match self.p.structs[*id].template.clone() {
                 Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
@@ -211,6 +216,11 @@ impl Mono {
                     let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
                     *callee = self.fn_instance(*callee, concrete);
                     targs.clear();
+                }
+                K::Closure(c) if !c.targs.is_empty() => {
+                    let concrete: Vec<Ty> = c.targs.iter().map(|t| self.subst(t, map)).collect();
+                    c.fid = self.fn_instance(c.fid, concrete);
+                    c.targs.clear();
                 }
                 K::IfaceCall(name, args) => {
                     let recv = args[0].expr.ty.clone();

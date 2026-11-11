@@ -1,0 +1,8 @@
+fn later(own f: fn(): i64) {
+    print(f())
+}
+
+fn main() {
+    const text = "abc"
+    later(() => text.len)
+}

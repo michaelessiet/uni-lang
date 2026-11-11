@@ -19,6 +19,8 @@ pub enum TypeExpr {
     Void(Span),
     /// `any Interface`
     Any(Ident, Span),
+    /// `fn(A, B): R`
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
     /// A type form this compiler does not support yet: `fn(..)`, `*T`, `shared T`.
     Unsupported(&'static str, Span),
 }
@@ -33,6 +35,7 @@ impl TypeExpr {
             | TypeExpr::Optional(_, span)
             | TypeExpr::Void(span)
             | TypeExpr::Any(_, span)
+            | TypeExpr::Fn(_, _, span)
             | TypeExpr::Unsupported(_, span) => *span,
         }
     }
@@ -365,4 +368,12 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Paren(Box<Expr>),
+    /// `(x, y: i64) => body`; `trailing` for a block written after a call's arguments.
+    Closure { params: Vec<(Ident, Option<TypeExpr>)>, body: Box<ClosureBody>, trailing: bool },
+}
+
+#[derive(Clone, Debug)]
+pub enum ClosureBody {
+    Expr(Expr),
+    Block(Block),
 }

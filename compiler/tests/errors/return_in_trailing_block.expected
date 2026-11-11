@@ -1,0 +1,5 @@
+error[E0405]: `return` cannot be used inside a trailing block
+  --> compiler/tests/errors/return_in_trailing_block.uni:9:9
+   |
+ 9 |         return
+   |         ^^^^^^ the block's last line is its result

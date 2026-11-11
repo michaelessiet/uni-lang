@@ -6,6 +6,9 @@ use crate::diag::{edit, Diagnostic};
 use crate::ir::{self, ExprKind as K, Function, LocalId, Program};
 use crate::source::{Source, Span};
 
+/// Moves into a closure that stores what it captures.
+const CLOSURE: &str = "a closure that keeps it";
+
 #[derive(Clone, Debug)]
 struct Moved {
     at: Span,
@@ -110,6 +113,7 @@ impl<'a> Mc<'a> {
         self.reported[id] = true;
         let name = self.f.locals[id].name.clone();
         let note = match (&m.into, &m.into_fn) {
+            (_, Some(f)) if f == CLOSURE => "moved into a closure here, which keeps it".to_string(),
             (Some(l), _) => format!("moved into `{}` here", self.f.locals[*l].name),
             (None, Some(f)) => format!("moved into `{}` here", f),
             _ => "moved here".to_string(),
@@ -126,6 +130,11 @@ impl<'a> Mc<'a> {
             }
         }
         let moved_text = self.src.slice(m.at).to_string();
+        if m.into_fn.as_deref() == Some(CLOSURE) {
+            // Copying inside the closure would still move the original into it.
+            self.diags.push(d);
+            return;
+        }
         d = d.suggestion(
             format!("keep both: change `{}` to `{}.copy()` on line {}", moved_text, moved_text, self.line(m.at)),
             vec![edit(m.at, format!("{}.copy()", moved_text))],
@@ -295,6 +304,31 @@ impl<'a> Mc<'a> {
                 self.expr(a, st);
                 self.expr(b, st);
                 self.expr(c, st);
+            }
+            K::Closure(c) => {
+                for x in &c.captures {
+                    self.consumed(x, st, None, Some(CLOSURE.to_string()));
+                }
+            }
+            K::CallValue(f, args) => {
+                self.expr(f, st);
+                for a in args {
+                    self.expr(a, st);
+                }
+            }
+            K::Iter(l) => {
+                self.expr(&l.seq, st);
+                // The steps run once per element.
+                self.looped(st, |mc, s| {
+                    for stage in &l.stages {
+                        if let Some(b) = &stage.body {
+                            mc.consumed(b, s, None, None);
+                        }
+                    }
+                    if let Some(b) = &l.body {
+                        mc.expr(b, s);
+                    }
+                });
             }
             K::IfaceCall(_, args) | K::DynCall(_, _, args) => {
                 for a in args {

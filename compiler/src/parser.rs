@@ -462,17 +462,16 @@ impl<'a> Parser<'a> {
             Tok::Fn => {
                 self.advance();
                 self.expect(Tok::LParen)?;
+                let mut params = vec![];
                 while !self.at(&Tok::RParen) {
-                    self.ty()?;
+                    params.push(self.ty()?);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
                 }
                 self.expect(Tok::RParen)?;
-                if self.eat(&Tok::Colon) {
-                    self.ty()?;
-                }
-                TypeExpr::Unsupported("function types", lo.to(self.prev_span()))
+                let ret = if self.eat(&Tok::Colon) { Some(Box::new(self.ty()?)) } else { None };
+                TypeExpr::Fn(params, ret, lo.to(self.prev_span()))
             }
             Tok::Star => {
                 self.advance();
@@ -1011,11 +1010,15 @@ impl<'a> Parser<'a> {
             match self.peek().clone() {
                 Tok::LParen => {
                     self.advance();
-                    let args = self.call_args()?;
-                    let span = e.span.to(self.prev_span());
+                    let mut args = self.call_args()?;
+                    // A block right after the arguments is a closure passed last: `repeat(3) { ... }`.
                     if self.at(&Tok::LBrace) && !self.no_struct {
-                        return Err(unsupported("trailing blocks", self.span()));
+                        let block = self.block()?;
+                        let bspan = block.span;
+                        let value = Expr { kind: ExprKind::Closure { params: vec![], body: Box::new(ClosureBody::Block(block)), trailing: true }, span: bspan };
+                        args.push(Arg { name: None, mut_span: None, value });
                     }
+                    let span = e.span.to(self.prev_span());
                     e = Expr { kind: ExprKind::Call { callee: Box::new(e), args }, span };
                 }
                 Tok::LBracket => {
@@ -1038,6 +1041,14 @@ impl<'a> Parser<'a> {
                             e = Expr { kind: ExprKind::TupleField(Box::new(e), n, s), span };
                         }
                         Tok::Star => return Err(unsupported("raw pointers (`p.*`)", self.span())),
+                        // After a dot a keyword is just a name, as in `items.iter().any(f)`.
+                        ref t if lexer::token_text(t).chars().all(|c| c.is_ascii_lowercase()) && *t != Tok::Newline => {
+                            let text = lexer::token_text(t).to_string();
+                            let s = self.advance().span;
+                            let name = Ident { name: text, span: s };
+                            let span = e.span.to(name.span);
+                            e = Expr { kind: ExprKind::Field(Box::new(e), name), span };
+                        }
                         _ => {
                             let name = self.ident()?;
                             let span = e.span.to(name.span);
@@ -1079,6 +1090,26 @@ impl<'a> Parser<'a> {
             i += 1;
         }
         false
+    }
+
+    fn closure(&mut self) -> PResult<Expr> {
+        let lo = self.expect(Tok::LParen)?;
+        let mut params = vec![];
+        while !self.at(&Tok::RParen) {
+            let name = self.ident()?;
+            let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+            params.push((name, ty));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen)?;
+        self.expect(Tok::FatArrow)?;
+        let saved = self.no_struct;
+        self.no_struct = false;
+        let body = if self.at(&Tok::LBrace) { ClosureBody::Block(self.block()?) } else { ClosureBody::Expr(self.expr()?) };
+        self.no_struct = saved;
+        Ok(Expr { kind: ExprKind::Closure { params, body: Box::new(body), trailing: false }, span: lo.to(self.prev_span()) })
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -1146,7 +1177,7 @@ impl<'a> Parser<'a> {
             }
             Tok::LParen => {
                 if self.is_closure_ahead() {
-                    return Err(unsupported("closures", lo));
+                    return self.closure();
                 }
                 self.advance();
                 let saved = self.no_struct;

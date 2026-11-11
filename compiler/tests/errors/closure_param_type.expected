@@ -1,0 +1,5 @@
+error[E0107]: cannot tell the type of closure parameter `x`
+  --> compiler/tests/errors/closure_param_type.uni:2:22
+   |
+ 2 |     const add_one = (x) => x + 1
+   |                      ^ write it out, as in `(x: i64) => ...`

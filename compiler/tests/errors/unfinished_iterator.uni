@@ -1,0 +1,4 @@
+fn main() {
+    const numbers = [1, 2, 3]
+    const doubled = numbers.iter().map((n) => n * 2)
+}

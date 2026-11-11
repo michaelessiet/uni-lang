@@ -16,6 +16,9 @@ pub enum LocalKind {
     /// Refers to data owned elsewhere; never dropped.
     View,
     Param(ParamMode),
+    /// A variable of an enclosing function used inside a closure: through a pointer when the
+    /// closure is borrowed, or a copy held by the closure when it is owned.
+    Capture(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +180,8 @@ pub enum Builtin {
     ListInsert,
     ListRemove,
     ListSort,
+    ListSortBy,
+    ListRetain,
     StringNew,
     StringPush,
     StringPushChar,
@@ -190,6 +195,52 @@ pub enum Builtin {
     StrTrim,
     StrToUpper,
     StrToLower,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClosureLit {
+    pub fid: FnId,
+    /// The enclosing function's type parameters, so the closure is instantiated with it.
+    pub targs: Vec<Ty>,
+    /// One value per capture, in the closure function's capture order: the captured place when
+    /// borrowed, the value moved or copied in when owned.
+    pub captures: Vec<Expr>,
+    pub owned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageKind {
+    Map,
+    Filter,
+    Enumerate,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stage {
+    pub kind: StageKind,
+    /// The closure's parameter, bound to the current value.
+    pub param: Option<LocalId>,
+    pub body: Option<Expr>,
+    /// The type of the values leaving this stage.
+    pub ty: Ty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkKind {
+    ToList,
+    Sum,
+    Count,
+    Any,
+    All,
+}
+
+#[derive(Clone, Debug)]
+pub struct IterLoop {
+    pub seq: Expr,
+    pub stages: Vec<Stage>,
+    pub sink: Option<SinkKind>,
+    pub param: Option<LocalId>,
+    pub body: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]
@@ -251,6 +302,12 @@ pub enum ExprKind {
     NoneLit,
     ErrorNew(Box<Expr>),
     Range(Box<Expr>, Box<Expr>),
+    /// A closure literal, lifted into its own function.
+    Closure(Box<ClosureLit>),
+    /// A call through a `fn` value; arguments are read-only.
+    CallValue(Box<Expr>, Vec<Expr>),
+    /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
+    Iter(Box<IterLoop>),
     /// Code generation only: a value already evaluated into a C temporary (a pointer when the bool is set).
     Hoisted(String, bool),
     Poison,
@@ -337,6 +394,8 @@ pub struct Function {
     pub tparams: Vec<u32>,
     /// Returns `&T`: a view of data its arguments refer to.
     pub ret_ref: bool,
+    /// For a lifted closure: its capture locals and whether each is held by pointer.
+    pub closure: Option<Vec<(LocalId, bool)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -461,6 +520,28 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) => {
             for a in args {
                 walk_expr_mut(&mut a.expr, f);
+            }
+        }
+        ExprKind::Closure(c) => {
+            for x in &mut c.captures {
+                walk_expr_mut(x, f);
+            }
+        }
+        ExprKind::CallValue(callee, args) => {
+            walk_expr_mut(callee, f);
+            for a in args {
+                walk_expr_mut(a, f);
+            }
+        }
+        ExprKind::Iter(l) => {
+            walk_expr_mut(&mut l.seq, f);
+            for s in &mut l.stages {
+                if let Some(b) = &mut s.body {
+                    walk_expr_mut(b, f);
+                }
+            }
+            if let Some(b) = &mut l.body {
+                walk_expr_mut(b, f);
             }
         }
         ExprKind::Match(m) => walk_match_mut(m, f),

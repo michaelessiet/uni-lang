@@ -106,6 +106,10 @@ pub enum Ty {
     Param(u32),
     /// `any Interface`, only behind a `Box`.
     Any(usize),
+    /// `fn(A, B): R`: a function or closure value.
+    Fn(Vec<Ty>, Box<Ty>),
+    /// An unfinished iterator chain, such as `items.iter().map(f)`; never a stored value.
+    Iter(Box<Ty>),
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -125,9 +129,10 @@ impl Ty {
     pub fn is_poison(&self) -> bool {
         match self {
             Ty::Poison => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) => t.is_poison(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) => t.is_poison(),
             Ty::Result(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
+            Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
             _ => false,
         }
     }
@@ -139,9 +144,10 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) => t.has_params(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) => t.has_params(),
             Ty::Result(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
+            Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
             _ => false,
         }
     }
@@ -184,6 +190,15 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Range(e) => format!("range of {}", show(e, names)),
         Ty::Param(p) => names.param_name(*p).into(),
         Ty::Any(i) => format!("any {}", names.iface_name(*i)),
+        Ty::Fn(ps, r) => {
+            let ps: Vec<String> = ps.iter().map(|t| show(t, names)).collect();
+            if **r == Ty::Void {
+                format!("fn({})", ps.join(", "))
+            } else {
+                format!("fn({}): {}", ps.join(", "), show(r, names))
+            }
+        }
+        Ty::Iter(e) => format!("iterator of {}", show(e, names)),
         Ty::Poison => "?".into(),
     }
 }

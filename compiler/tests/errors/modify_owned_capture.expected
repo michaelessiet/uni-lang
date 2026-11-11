@@ -1,0 +1,5 @@
+error[E0209]: cannot modify `count` inside this closure
+  --> compiler/tests/errors/modify_owned_capture.uni:4:9
+   |
+ 4 |         count += 1
+   |         ^^^^^ a returned or stored closure holds its own copy, which cannot change
