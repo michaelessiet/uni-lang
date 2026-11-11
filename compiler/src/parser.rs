@@ -427,7 +427,18 @@ impl<'a> Parser<'a> {
 
     pub fn ty(&mut self) -> PResult<TypeExpr> {
         let lo = self.span();
-        let mut t = match self.peek().clone() {
+        let mut t = self.ty_atom()?;
+        while self.at(&Tok::Question) {
+            self.advance();
+            t = TypeExpr::Optional(Box::new(t), lo.to(self.prev_span()));
+        }
+        Ok(t)
+    }
+
+    /// A type without a trailing `?`: `weak Folder?` is an optional weak handle.
+    fn ty_atom(&mut self) -> PResult<TypeExpr> {
+        let lo = self.span();
+        let t = match self.peek().clone() {
             Tok::LBracket => {
                 self.advance();
                 let elem = self.ty()?;
@@ -479,10 +490,11 @@ impl<'a> Parser<'a> {
                 TypeExpr::Unsupported("raw pointers", lo.to(self.prev_span()))
             }
             Tok::Shared | Tok::Weak => {
+                let weak = self.at(&Tok::Weak);
                 self.advance();
-                self.eat(&Tok::Mut);
-                self.ty()?;
-                TypeExpr::Unsupported("`shared` and `weak` handles", lo.to(self.prev_span()))
+                let mutable = self.eat(&Tok::Mut);
+                let inner = self.ty_atom()?;
+                TypeExpr::Handle { weak, mutable, inner: Box::new(inner), span: lo.to(self.prev_span()) }
             }
             Tok::Any => {
                 self.advance();
@@ -511,10 +523,6 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.error_expected("a type")),
         };
-        while self.at(&Tok::Question) {
-            self.advance();
-            t = TypeExpr::Optional(Box::new(t), lo.to(self.prev_span()));
-        }
         Ok(t)
     }
 
@@ -1153,7 +1161,17 @@ impl<'a> Parser<'a> {
             }
             Tok::CStr(_) => return Err(unsupported("C strings", lo)),
             Tok::Null => return Err(unsupported("raw pointers (`null`)", lo)),
-            Tok::Shared | Tok::Weak => return Err(unsupported("`shared` and `weak` handles", lo)),
+            Tok::Shared | Tok::Weak => {
+                let weak = self.at(&Tok::Weak);
+                self.advance();
+                let mutable = self.eat(&Tok::Mut);
+                if weak && mutable {
+                    return Err(Diagnostic::new("E0001", "write `weak handle`; whether it is `mut` comes from the handle", self.prev_span(), "remove `mut`"));
+                }
+                let value = self.unary()?;
+                let span = lo.to(value.span);
+                return Ok(Expr { kind: ExprKind::Handle { weak, mutable, value: Box::new(value) }, span });
+            }
             Tok::Await | Tok::Async => return Err(unsupported("`async` and `await`", lo)),
             Tok::SelfKw => {
                 self.advance();

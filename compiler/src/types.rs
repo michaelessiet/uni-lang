@@ -110,6 +110,10 @@ pub enum Ty {
     Fn(Vec<Ty>, Box<Ty>),
     /// An unfinished iterator chain, such as `items.iter().map(f)`; never a stored value.
     Iter(Box<Ty>),
+    /// `shared T` and `shared mut T` (the bool): a strong reference-counted handle.
+    Shared(Box<Ty>, bool),
+    /// `weak T` and `weak mut T`: a handle that does not keep the object alive.
+    Weak(Box<Ty>, bool),
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -129,7 +133,7 @@ impl Ty {
     pub fn is_poison(&self) -> bool {
         match self {
             Ty::Poison => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) => t.is_poison(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) => t.is_poison(),
             Ty::Result(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
@@ -137,14 +141,24 @@ impl Ty {
         }
     }
     /// `Box<T>?` is a single nullable pointer.
+    /// `Box<T>?`, `shared T?` and `weak T?` are a single nullable pointer.
     pub fn is_nullable_ptr_option(&self) -> bool {
-        matches!(self, Ty::Option(inner) if matches!(&**inner, Ty::Boxed(b) if !matches!(**b, Ty::Any(_))))
+        matches!(self, Ty::Option(inner) if inner.is_ptr_like())
+    }
+
+    /// Held as one C pointer: `Box<T>` (but not `Box<any I>`), `shared T`, `weak T`.
+    pub fn is_ptr_like(&self) -> bool {
+        match self {
+            Ty::Boxed(b) => !matches!(**b, Ty::Any(_)),
+            Ty::Shared(..) | Ty::Weak(..) => true,
+            _ => false,
+        }
     }
 
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) => t.has_params(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) => t.has_params(),
             Ty::Result(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
@@ -199,6 +213,8 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
             }
         }
         Ty::Iter(e) => format!("iterator of {}", show(e, names)),
+        Ty::Shared(e, m) => format!("shared {}{}", if *m { "mut " } else { "" }, show(e, names)),
+        Ty::Weak(e, m) => format!("weak {}{}", if *m { "mut " } else { "" }, show(e, names)),
         Ty::Poison => "?".into(),
     }
 }

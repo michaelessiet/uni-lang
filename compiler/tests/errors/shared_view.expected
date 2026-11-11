@@ -1,0 +1,5 @@
+error[E0302]: a `shared` value cannot hold the view type `str`
+  --> compiler/tests/errors/shared_view.uni:2:25
+   |
+ 2 |     const text = shared "hello"
+   |                         ^^^^^^^ make an owned copy with `.copy()`

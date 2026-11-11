@@ -148,6 +148,8 @@ struct Ctx {
     tparams: Vec<u32>,
     /// Depth of closures passed to iterator methods, which are inlined.
     inline_closures: u32,
+    /// How many loops enclose each local's declaration.
+    local_loops: Vec<u32>,
 }
 
 impl Ctx {
@@ -167,6 +169,7 @@ impl Ctx {
             infer_ret: false,
             tparams: vec![],
             inline_closures: 0,
+            local_loops: vec![],
         }
     }
 }
@@ -388,7 +391,7 @@ impl<'a> Checker<'a> {
     pub fn is_owned(&self, t: &Ty) -> bool {
         match t {
             // A type parameter may stand for an owned type, so it is treated as one.
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.is_owned(e),
             Ty::Result(a, b) => self.is_owned(a) || self.is_owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.is_owned(t)),
@@ -703,6 +706,8 @@ impl<'a> Checker<'a> {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
             Ty::Iter(e) => Ty::Iter(Box::new(self.subst(e, map))),
+            Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
+            Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
             Ty::Struct(id) => match self.structs[*id].template.clone() {
                 Some((tid, args)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
@@ -722,7 +727,7 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_params(t)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
-            Ty::Iter(e) => self.mentions_params(e),
+            Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) => self.mentions_params(e),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
             _ => false,
         }
@@ -1277,6 +1282,18 @@ impl<'a> Checker<'a> {
                 };
                 Ty::Fn(ps, Box::new(r))
             }
+            ast::TypeExpr::Handle { weak, mutable, inner, span } => {
+                let t = self.resolve_type(inner);
+                if is_view_type(&t) {
+                    let shown = self.show(&t);
+                    self.err(Diagnostic::new("E0302", format!("a `shared` value cannot hold the view type `{}`", shown), *span, "a view cannot be kept"));
+                }
+                if *weak {
+                    Ty::Weak(Box::new(t), *mutable)
+                } else {
+                    Ty::Shared(Box::new(t), *mutable)
+                }
+            }
             ast::TypeExpr::Any(name, span) => {
                 self.err(Diagnostic::new("E0133", format!("`any {}` must be held in a `Box`", name.name), *span, format!("write `Box<any {}>`", name.name)));
                 Ty::Poison
@@ -1542,6 +1559,8 @@ impl<'a> Checker<'a> {
         let id = self.cur.locals.len();
         self.cur.locals.push(ir::Local { name: name.to_string(), ty, c_name, kind, mutable, by_ref: false, decl, kw, sources: vec![] });
         self.cur.local_refs.push(vec![]);
+        let depth = self.cur.loops;
+        self.cur.local_loops.push(depth);
         if name != "_" {
             self.cur.scopes.last_mut().unwrap().push(id);
         }
@@ -1599,6 +1618,7 @@ impl<'a> Checker<'a> {
             sources,
         });
         c.local_refs.push(vec![]);
+        c.local_loops.push(0);
         c.scopes[0].push(id);
         c.captures.push((parent, id, by_ref));
         id
@@ -1655,7 +1675,8 @@ impl<'a> Checker<'a> {
             self.cur.locals[id].sources = if mode == ParamMode::Own { vec![ViewSource::Owner(id)] } else { vec![ViewSource::Param] };
             params.push(id);
         }
-        let block = self.block(body);
+        let mut block = self.block(body);
+        last_use_moves(&mut block, &self.cur.local_refs);
         self.generic_scope.clear();
         self.cur_ret_ref = false;
         // Every path must return a value, unless the function returns nothing.
@@ -1892,7 +1913,7 @@ impl<'a> Checker<'a> {
             ast::Binding::Name(name) => {
                 let owned = self.is_owned(&init.ty);
                 let cat = self.category(&init);
-                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. });
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..));
                 let init = if view { init } else { self.consume(init) };
                 let sources = self.view_sources(&init);
                 let kind = if view { LocalKind::View } else { LocalKind::Owning };
@@ -1919,7 +1940,7 @@ impl<'a> Checker<'a> {
                 };
                 let owned = self.is_owned(&init.ty);
                 let cat = self.category(&init);
-                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. });
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..));
                 let init = if view { init } else { self.consume(init) };
                 let mut locals = vec![];
                 for (b, t) in items.iter().zip(elems) {
@@ -1943,6 +1964,22 @@ impl<'a> Checker<'a> {
 
     /// Checks that `target` can be modified; reports E0201 and friends otherwise.
     fn check_mutable(&mut self, target: &ir::Expr, span: Span, action: Option<&str>) -> bool {
+        // `shared mut` data may be changed through any handle; `shared` data never.
+        match through_shared(target) {
+            Some(true) => return true,
+            Some(false) => {
+                let text = self.text(span);
+                let _ = action;
+                self.err(Diagnostic::new(
+                    "E0210",
+                    format!("`{}` is inside a `shared` value, which can never be modified", text),
+                    span,
+                    "create the value with `shared mut` to change it through its handles",
+                ));
+                return false;
+            }
+            None => {}
+        }
         let Some(root) = place_root(target) else {
             if target.ty.is_poison() {
                 return false;
@@ -1999,9 +2036,11 @@ impl<'a> Checker<'a> {
                 false
             }
             LocalKind::View if !is_bare => {
-                self.err(Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, "it refers to data owned elsewhere").suggestion(
-                    "make an owned copy with `.copy()` where it is declared",
-                    vec![],
+                self.err(Diagnostic::new(
+                    "E0206",
+                    format!("`{}` is a view and cannot be modified", l.name),
+                    span,
+                    "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared",
                 ));
                 false
             }
@@ -2172,9 +2211,10 @@ impl<'a> Checker<'a> {
         let seq = self.expr(iter, None);
         let mut seq_ty = seq.ty.clone();
         let mut seq = seq;
-        while let Ty::Boxed(inner) = &seq_ty {
+        while let Ty::Boxed(inner) | Ty::Shared(inner, _) = &seq_ty {
+            let co = if matches!(seq_ty, Ty::Shared(..)) { Coerce::SharedDeref } else { Coerce::BoxDeref };
             let inner = (**inner).clone();
-            seq = ir::Expr { kind: K::Coerce(Coerce::BoxDeref, Box::new(seq)), ty: inner.clone(), span: iter.span };
+            seq = ir::Expr { kind: K::Coerce(co, Box::new(seq)), ty: inner.clone(), span: iter.span };
             seq_ty = inner;
         }
         let elem = match &seq_ty {
@@ -2254,6 +2294,7 @@ impl<'a> Checker<'a> {
             },
             K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _) | K::SliceRange(..) => Cat::View,
             K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
+            K::Coerce(Coerce::SharedDeref, _) => Cat::View,
             _ => Cat::Owned,
         }
     }
@@ -2262,6 +2303,22 @@ impl<'a> Checker<'a> {
     fn consume(&mut self, e: ir::Expr) -> ir::Expr {
         if !self.is_owned(&e.ty) || e.ty.is_poison() {
             return e;
+        }
+        if matches!(e.ty, Ty::Shared(..) | Ty::Weak(..)) {
+            // A handle stays usable: taking it copies it, unless this is the source's last use.
+            let cat = self.category(&e);
+            if cat == Cat::Owned {
+                return e;
+            }
+            let may_move = match (&e.kind, cat) {
+                (K::Local(id), Cat::Place { bare: true, .. }) => {
+                    matches!(self.cur.locals[*id].kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own))
+                        && self.cur.local_loops.get(*id).copied().unwrap_or(0) == self.cur.loops
+                }
+                _ => false,
+            };
+            let (ty, span) = (e.ty.clone(), e.span);
+            return self.mk(K::HandleCopy(Box::new(e), may_move), ty, span);
         }
         match self.category(&e) {
             Cat::Owned => e,
@@ -2461,6 +2518,7 @@ impl<'a> Checker<'a> {
                 !matches!(**a, Ty::Any(_)) && self.satisfies(a, Bound::Iface(i))
             }
             (Ty::Boxed(a), _) if matches!(**a, Ty::Any(_)) => false,
+            (Ty::Shared(a, _), t) if !matches!(t, Ty::Shared(..) | Ty::Weak(..) | Ty::Option(_)) && self.can_coerce(a, t) => true,
             (Ty::String, Ty::Str) => true,
             (Ty::List(a), Ty::Slice(b)) | (Ty::Array(a, _), Ty::Slice(b)) => a == b,
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => true,
@@ -2495,6 +2553,10 @@ impl<'a> Checker<'a> {
         }
         match (&e.ty.clone(), target) {
             (Ty::Boxed(a), _) if matches!(**a, Ty::Any(_)) => {}
+            (Ty::Shared(a, _), t) if !matches!(t, Ty::Shared(..) | Ty::Weak(..) | Ty::Option(_)) && self.can_coerce(a, t) => {
+                let inner = self.mk(K::Coerce(Coerce::SharedDeref, Box::new(e)), (**a).clone(), span);
+                return self.coerce(inner, t);
+            }
             (Ty::String, Ty::Str) => return self.mk(K::Coerce(Coerce::StrView, Box::new(e)), Ty::Str, span),
             (Ty::List(a), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ListSlice, Box::new(e)), target.clone(), span),
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
@@ -2698,6 +2760,35 @@ impl<'a> Checker<'a> {
                 self.mk(K::Tuple(out), Ty::Tuple(tys), span)
             }
             ast::ExprKind::Closure { params, body, trailing } => self.closure(params, body, *trailing, span, exp),
+            ast::ExprKind::Handle { weak: false, mutable, value } => {
+                let inner_exp = match exp.map(literal_target) {
+                    Some(Ty::Shared(t, _)) => Some((**t).clone()),
+                    _ => None,
+                };
+                let v = match &inner_exp {
+                    Some(t) => self.expr_as(value, t),
+                    None => self.expr(value, None),
+                };
+                if is_view_type(&v.ty) {
+                    let shown = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0302", format!("a `shared` value cannot hold the view type `{}`", shown), value.span, "make an owned copy with `.copy()`"));
+                }
+                let v = self.consume(v);
+                let t = Ty::Shared(Box::new(v.ty.clone()), *mutable);
+                self.mk(K::SharedNew(Box::new(v)), t, span)
+            }
+            ast::ExprKind::Handle { weak: true, value, .. } => {
+                let h = self.expr(value, None);
+                match h.ty.clone() {
+                    Ty::Shared(t, m) => self.mk(K::WeakNew(Box::new(h)), Ty::Weak(t, m), span),
+                    Ty::Poison => ir::Expr::poison(span),
+                    other => {
+                        let shown = self.show(&other);
+                        self.err(Diagnostic::new("E0101", format!("`weak` needs a `shared` handle, found `{}`", shown), value.span, "create the object with `shared` first"));
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
             ast::ExprKind::Paren(x) => {
                 let mut v = self.expr(x, exp);
                 if !matches!(v.kind, K::Call(..)) {
@@ -2870,6 +2961,11 @@ impl<'a> Checker<'a> {
     }
 
     fn auto_deref(&mut self, mut b: ir::Expr) -> ir::Expr {
+        if let Ty::Shared(inner, _) = &b.ty {
+            let t = (**inner).clone();
+            let span = b.span;
+            b = self.mk(K::Coerce(Coerce::SharedDeref, Box::new(b)), t, span);
+        }
         while let Ty::Boxed(inner) = &b.ty {
             if matches!(**inner, Ty::Any(_)) {
                 break;
@@ -3216,7 +3312,7 @@ impl<'a> Checker<'a> {
     fn contains_fn_in(&self, t: &Ty, seen: &mut HashSet<usize>) -> bool {
         match t {
             Ty::Fn(..) => true,
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.contains_fn_in(e, seen),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Shared(e, _) => self.contains_fn_in(e, seen),
             Ty::Result(a, b) => self.contains_fn_in(a, seen) || self.contains_fn_in(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.contains_fn_in(t, seen)),
             Ty::Struct(id) => seen.insert(*id) && self.structs[*id].fields.iter().any(|f| self.contains_fn_in(&f.ty, seen)),
@@ -3233,13 +3329,15 @@ impl<'a> Checker<'a> {
             Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.orderable(&f.ty)),
             Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.orderable(&f.ty))),
             Ty::Param(p) => self.tparams[*p as usize].bounds.contains(&Bound::Ord),
+            Ty::Shared(e, _) => self.orderable(e),
             _ => false,
         }
     }
 
     fn comparable(&self, t: &Ty) -> bool {
         match t {
-            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) => false,
+            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) => false,
+            Ty::Shared(e, _) => self.comparable(e),
             Ty::Param(p) => self.tparams[*p as usize].bounds.iter().any(|b| matches!(b, Bound::Eq | Bound::Ord | Bound::Hash)),
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
             Ty::Result(a, b) => self.comparable(a) && self.comparable(b),
@@ -3830,8 +3928,34 @@ impl<'a> Checker<'a> {
                         let x = self.consume(x);
                         return self.mk(K::Coerce(co, Box::new(x)), rt, span);
                     }
-                    "size_of" | "ref_count" | "same" => {
-                        self.err(unsupported(&format!("`{}`", n.name), n.span));
+                    "ref_count" | "same" => {
+                        let want = if n.name == "same" { 2 } else { 1 };
+                        if args.len() != want {
+                            self.arity_error(&format!("`{}`", n.name), want, args.len(), span);
+                            return ir::Expr::poison(span);
+                        }
+                        let mut out = vec![];
+                        for a in args {
+                            self.no_named(a);
+                            let v = self.expr(&a.value, None);
+                            if !matches!(v.ty, Ty::Shared(..) | Ty::Poison) {
+                                let shown = self.show(&v.ty);
+                                self.err(Diagnostic::new("E0101", format!("`{}` needs a `shared` handle, found `{}`", n.name, shown), a.value.span, "not a handle"));
+                                return ir::Expr::poison(span);
+                            }
+                            out.push(ir::Arg { expr: v, mode: ParamMode::Read });
+                        }
+                        if out.len() == 2 && out[0].expr.ty != out[1].expr.ty && !out[0].expr.ty.is_poison() && !out[1].expr.ty.is_poison() {
+                            let a = self.show(&out[0].expr.ty);
+                            let b = self.show(&out[1].expr.ty);
+                            self.err(Diagnostic::new("E0104", format!("`same` needs two handles of one type, found `{}` and `{}`", a, b), span, "these can never be the same object"));
+                            return ir::Expr::poison(span);
+                        }
+                        let (b, t) = if n.name == "same" { (Builtin::Same, Ty::Bool) } else { (Builtin::RefCount, I64) };
+                        return self.mk(K::Builtin(b, out), t, span);
+                    }
+                    "size_of" => {
+                        self.err(unsupported("`size_of`", n.span));
                         return ir::Expr::poison(span);
                     }
                     _ => {}
@@ -4048,6 +4172,8 @@ impl<'a> Checker<'a> {
             }
         };
         self.cur_ret_ref = saved_ref;
+        let mut block = block;
+        last_use_moves(&mut block, &self.cur.local_refs);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
         let ret = ctx.ret.clone();
         // What the closure captures, as values of the enclosing function.
@@ -4186,6 +4312,8 @@ impl<'a> Checker<'a> {
             | (Ty::List(a), Ty::List(b))
             | (Ty::Array(a, _), Ty::Array(b, _))
             | (Ty::Boxed(a), Ty::Boxed(b))
+            | (Ty::Shared(a, _), Ty::Shared(b, _))
+            | (Ty::Weak(a, _), Ty::Weak(b, _))
             | (Ty::Option(a), Ty::Option(b)) => self.unify(a, b, subst, own),
             (Ty::Option(a), b) => self.unify(a, b, subst, own),
             (Ty::Result(a, e), Ty::Result(b, f)) => {
@@ -4225,6 +4353,7 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Tuple(ts) => ts.iter().any(|t| self.unbound(t, subst, own)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
+            Ty::Shared(e, _) | Ty::Weak(e, _) => self.unbound(e, subst, own),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
             _ => false,
         }
@@ -4855,6 +4984,16 @@ impl<'a> Checker<'a> {
 
     fn method_call(&mut self, base: &ast::Expr, name: &ast::Ident, args: &[ast::Arg], span: Span, _exp: Option<&Ty>) -> ir::Expr {
         let recv = self.expr(base, None);
+        // `.copy()` of a handle copies the shared object, not just the value behind it.
+        if name.name == "copy" && args.is_empty() && matches!(recv.ty, Ty::Shared(..) | Ty::Weak(..)) {
+            if self.contains_fn(&recv.ty) {
+                let shown = self.show(&recv.ty);
+                self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure", shown), name.span, "a closure's captured values cannot be copied"));
+                return ir::Expr::poison(span);
+            }
+            let t = recv.ty.clone();
+            return self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, span);
+        }
         let recv = self.auto_deref(recv);
         let rty = recv.ty.clone();
         let m = name.name.as_str();
@@ -4869,6 +5008,19 @@ impl<'a> Checker<'a> {
         }
         if let Ty::Iter(_) = &rty {
             return self.iter_method(recv, name, args, span);
+        }
+        if let Ty::Weak(t, mutable) = &rty {
+            if m == "get" {
+                if !args.is_empty() {
+                    self.arity_error("`get`", 0, args.len(), span);
+                }
+                let rt = Ty::Option(Box::new(Ty::Shared(t.clone(), *mutable)));
+                return self.mk(K::Builtin(Builtin::WeakGet, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), rt, span);
+            }
+            if m != "copy" {
+                self.err(Diagnostic::new("E0103", format!("a `weak` handle has no method `{}`", m), name.span, "call `.get()` to reach the object, if it is still alive"));
+                return ir::Expr::poison(span);
+            }
         }
         if let Ty::Boxed(inner) = &rty {
             if let Ty::Any(i) = **inner {
@@ -5160,6 +5312,8 @@ pub fn is_place(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) => true,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => is_place(b),
+        // Whatever a handle points at can be named, whether the handle is a variable or not.
+        K::Coerce(Coerce::SharedDeref, _) => true,
         K::Index(b, _) => is_place(b) || matches!(b.ty, Ty::Slice(_)),
         _ => false,
     }
@@ -5175,6 +5329,39 @@ pub fn place_root(e: &ir::Expr) -> Option<usize> {
 }
 
 /// Whether a place reaches its data through a view (a slice), which cannot be modified.
+/// Whether a place reaches its data through a `shared` handle, and if so whether it is `shared mut`.
+/// A handle copied from a variable that is never mentioned again is moved instead, so the
+/// count does not change (SPEC.md section 10.5).
+fn last_use_moves(b: &mut ir::Block, refs: &[Vec<Span>]) {
+    ir::walk_block_mut(b, &mut |e| {
+        if let K::HandleCopy(inner, may_move) = &mut e.kind {
+            if *may_move {
+                if let K::Local(id) = inner.kind {
+                    let after = e.span.hi;
+                    let later = refs.get(id).map(|r| r.iter().any(|s| s.lo >= after)).unwrap_or(true);
+                    if !later {
+                        let inner = std::mem::replace(inner, Box::new(ir::Expr::poison(e.span)));
+                        e.kind = K::Move(inner);
+                        return;
+                    }
+                }
+                *may_move = false;
+            }
+        }
+    });
+}
+
+fn through_shared(e: &ir::Expr) -> Option<bool> {
+    match &e.kind {
+        K::Coerce(Coerce::SharedDeref, b) => match &b.ty {
+            Ty::Shared(_, m) => Some(*m),
+            _ => None,
+        },
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => through_shared(b),
+        _ => None,
+    }
+}
+
 fn through_view(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Index(b, _) => matches!(b.ty, Ty::Slice(_) | Ty::Str) || through_view(b),

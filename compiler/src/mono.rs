@@ -64,6 +64,8 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Enum(id) => p.enums[*id].name.clone(),
         Ty::Any(i) => format!("any_{}", p.interfaces[*i].name),
         Ty::Param(n) => format!("P{}", n),
+        Ty::Shared(e, _) => format!("Rc_{}", mangle(p, e)),
+        Ty::Weak(e, _) => format!("Wk_{}", mangle(p, e)),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
@@ -121,6 +123,8 @@ impl Mono {
             Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
+            Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
+            Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
             Ty::Struct(id) => match self.p.structs[*id].template.clone() {
                 Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();

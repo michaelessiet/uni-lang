@@ -20,7 +20,7 @@ pub struct Layouts {
 
 /// `Box<T>` held as a plain C pointer; `Box<any I>` is a pointer and a method table.
 pub fn is_ptr_box(t: &Ty) -> bool {
-    matches!(t, Ty::Boxed(b) if !matches!(**b, Ty::Any(_)))
+    t.is_ptr_like()
 }
 
 fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
@@ -45,6 +45,7 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::F64 | Ty::Boxed(_) | Ty::Param(_) => (8, 8),
         Ty::Any(_) => (16, 8),
         Ty::Fn(..) => (24, 8),
+        Ty::Shared(..) | Ty::Weak(..) => (8, 8),
         Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
@@ -181,6 +182,10 @@ struct Gen<'a> {
     tmp: usize,
     temps: Vec<Vec<(String, Ty, bool)>>,
     scopes: Vec<Scope>,
+    /// Types used with `weak`: their allocations carry a second counter.
+    weak_types: HashSet<Ty>,
+    /// Reference-counted boxes whose layout is written once every other type is defined.
+    pending_rc: Vec<Ty>,
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
@@ -204,13 +209,54 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         tmp: 0,
         temps: vec![],
         scopes: vec![],
+        weak_types: HashSet::new(),
+        pending_rc: vec![],
     };
+    g.weak_types = weak_types(p);
     g.compute_owned();
     g.run()
 }
 
+/// Every `T` with a `weak T` anywhere in the program.
+fn weak_types(p: &Program) -> HashSet<Ty> {
+    fn scan(t: &Ty, out: &mut HashSet<Ty>) {
+        match t {
+            Ty::Weak(e, _) => {
+                out.insert((**e).clone());
+                scan(e, out);
+            }
+            Ty::Shared(e, _) | Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) => scan(e, out),
+            Ty::Result(a, b) => {
+                scan(a, out);
+                scan(b, out);
+            }
+            Ty::Tuple(ts) => ts.iter().for_each(|t| scan(t, out)),
+            Ty::Fn(ps, r) => {
+                ps.iter().for_each(|t| scan(t, out));
+                scan(r, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    for s in &p.structs {
+        s.fields.iter().for_each(|f| scan(&f.ty, &mut out));
+    }
+    for e in &p.enums {
+        e.variants.iter().for_each(|v| v.fields.iter().for_each(|f| scan(&f.ty, &mut out)));
+    }
+    for f in &p.fns {
+        scan(&f.ret, &mut out);
+        f.locals.iter().for_each(|l| scan(&l.ty, &mut out));
+        let mut body = f.body.clone();
+        ir::walk_block_mut(&mut body, &mut |e| scan(&e.ty, &mut out));
+    }
+    out
+}
+
 fn produces_new(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
+        K::Coerce(Coerce::SharedDeref, _) => false,
         K::Call(f, _, _) if p.fns[*f].ret_ref => false,
         K::Local(_)
         | K::Field(..)
@@ -254,7 +300,7 @@ fn wrap(prelude: String, e: String) -> String {
 
 fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
-        K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref, _) => true,
+        K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) => true,
         K::Call(f, _, _) => p.fns[*f].ret_ref,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
         K::Unwrap(b) => is_lvalue(p, b),
@@ -288,7 +334,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -328,6 +374,8 @@ impl<'a> Gen<'a> {
             Ty::Any(i) => format!("any_{}", self.p.interfaces[*i].name),
             Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_"), self.mangle(r)),
             Ty::Iter(_) => "iter".into(),
+            Ty::Shared(e, _) => format!("Rc_{}", self.mangle(e)),
+            Ty::Weak(e, _) => format!("Wk_{}", self.mangle(e)),
         }
     }
 
@@ -361,6 +409,7 @@ impl<'a> Gen<'a> {
             }
             Ty::Boxed(e) => format!("{} *", self.c_type_ptr(e)),
             Ty::Param(_) | Ty::Any(_) | Ty::Iter(_) => "void".into(),
+            Ty::Shared(e, _) | Ty::Weak(e, _) => format!("{} *", self.rc_type(e)),
             Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
@@ -508,6 +557,12 @@ impl<'a> Gen<'a> {
             match &t {
                 Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
                 Ty::Fn(..) => b.push_str("    if (x->drop) x->drop(x->env);\n"),
+                Ty::Shared(e, _) => {
+                    let d = g.drop_stmt(e, "&p->value");
+                    let free = if g.has_weak(e) { "if (--p->weak == 0) free(p);" } else { "free(p);" };
+                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free));
+                }
+                Ty::Weak(..) => b.push_str("    __typeof__(*x) p = *x;\n    if (p && --p->weak == 0 && p->strong == 0) free(p);\n"),
                 Ty::List(e) => {
                     if g.owned(e) {
                         let d = g.drop_stmt(e, "&x->ptr[i]");
@@ -596,6 +651,18 @@ impl<'a> Gen<'a> {
             let mut b = String::new();
             match &t {
                 Ty::Error => b.push_str("    x.message = uni_string_copy(x.message);\n"),
+                Ty::Shared(e, _) => {
+                    // A deep copy: a new object with a copy of the value.
+                    let c = g.copy_expr(e, "x->value");
+                    let new = g.rc_helper("new", e);
+                    b.push_str(&format!("    if (!x) return x;\n    return {}({});\n", new, c));
+                    return b;
+                }
+                Ty::Weak(e, _) => {
+                    let w = g.rc_helper("weak", e);
+                    b.push_str(&format!("    return {}(x);\n", w));
+                    return b;
+                }
                 Ty::List(e) => {
                     let ct = g.c_type(&t);
                     let c = g.copy_expr(e, "x.ptr[i]");
@@ -706,9 +773,13 @@ impl<'a> Gen<'a> {
                     let c = g.eq_expr(e, "(*a)", "(*b)");
                     format!("    return {};\n", c)
                 }
+                Ty::Shared(e, _) => {
+                    let c = g.eq_expr(e, "a->value", "b->value");
+                    format!("    return a == b || {};\n", c)
+                }
                 Ty::Option(e) => {
-                    if let Ty::Boxed(inner) = &**e {
-                        let c = g.eq_expr(inner, "(*a)", "(*b)");
+                    if e.is_ptr_like() {
+                        let c = g.eq_expr(e, "a", "b");
                         format!("    if (!a || !b) return a == b;\n    return {};\n", c)
                     } else {
                         let c = g.eq_expr(e, "a.value", "b.value");
@@ -798,6 +869,11 @@ impl<'a> Gen<'a> {
             let w = |s: &str| format!("    {}\n", Gen::lit_write("o", s));
             match &t {
                 Ty::Fn(..) => b.push_str(&w("fn")),
+                Ty::Weak(..) => b.push_str(&w("weak")),
+                Ty::Shared(e, _) => {
+                    let f = g.fmt_stmt(e, "o", "x->value", "nested");
+                    b.push_str(&format!("    {}\n", f));
+                }
                 Ty::Error => {
                     b.push_str(&w("Error { message: "));
                     b.push_str("    uni_fmt_str(o, uni_as_str(x.message), true);\n");
@@ -894,6 +970,40 @@ impl<'a> Gen<'a> {
             }
             b
         })
+    }
+
+    // ---------- shared handles ----------
+
+    /// `shared T` and `weak T` point at `{strong, [weak], value}`. The counts' layout is written
+    /// after every other type, since `T` may itself hold handles to this type.
+    fn rc_type(&mut self, t: &Ty) -> String {
+        let name = format!("uni_Rc_{}", self.mangle(t));
+        if self.defined.insert(name.clone()) {
+            self.fwd.push_str(&format!("typedef struct {} {};\n", name, name));
+            self.pending_rc.push(t.clone());
+        }
+        name
+    }
+
+    fn has_weak(&self, t: &Ty) -> bool {
+        self.weak_types.contains(t)
+    }
+
+    fn rc_helper(&mut self, op: &str, inner: &Ty) -> String {
+        let rt = self.rc_type(inner);
+        let it = self.c_type(inner);
+        let name = format!("uni_rc_{}_{}", op, self.mangle(inner));
+        let weak = self.has_weak(inner);
+        match op {
+            "new" => self.helper(&name, format!("static inline {} *{}({} v)", rt, name, it), move |_| {
+                // Strong handles together hold one weak reference, so the value's own drop can never free its box.
+                format!("    {} *p = uni_alloc(sizeof *p);\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, if weak { "    p->weak = 1;\n" } else { "" })
+            }),
+            "inc" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) p->strong++;\n    return p;\n".into()),
+            "weak" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) p->weak++;\n    return p;\n".into()),
+            "get" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p && p->strong > 0) { p->strong++; return p; }\n    return NULL;\n".into()),
+            _ => unreachable!(),
+        }
     }
 
     // ---------- closures ----------
@@ -1227,10 +1337,13 @@ impl<'a> Gen<'a> {
                             let c = g.cmp_expr(e, "(*a)", "(*b)");
                             body.push_str(&format!("    return {};\n", c));
                         }
+                        Ty::Shared(e, _) => {
+                            let c = g.cmp_expr(e, "a->value", "b->value");
+                            body.push_str(&format!("    return {};\n", c));
+                        }
                         Ty::Option(e) => {
                             if is_ptr_box(e) {
-                                let Ty::Boxed(inner) = &**e else { unreachable!() };
-                                let c = g.cmp_expr(inner, "(*a)", "(*b)");
+                                let c = g.cmp_expr(e, "a", "b");
                                 body.push_str(&format!("    if (!a || !b) return (a != NULL) - (b != NULL);\n    return {};\n", c));
                             } else {
                                 let c = g.cmp_expr(e, "a.value", "b.value");
@@ -1303,6 +1416,12 @@ impl<'a> Gen<'a> {
             self.function(i);
         }
         let main = self.main_fn();
+        while let Some(t) = self.pending_rc.pop() {
+            let name = format!("uni_Rc_{}", self.mangle(&t));
+            let it = self.c_type(&t);
+            let weak = if self.has_weak(&t) { "int64_t weak; " } else { "" };
+            self.defs.push_str(&format!("struct {} {{ int64_t strong; {}{} value; }};\n", name, weak, it));
+        }
         let mut out = String::new();
         out.push_str(RUNTIME);
         out.push_str("\n/* ---------- types ---------- */\n");
@@ -2446,6 +2565,35 @@ impl<'a> Gen<'a> {
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
             K::Closure(c) => self.closure_value(c, &e.ty),
+            K::SharedNew(v) => {
+                let f = self.rc_helper("new", &v.ty);
+                let x = self.expr(v);
+                format!("{}({})", f, x)
+            }
+            K::WeakNew(h) => {
+                let Ty::Shared(inner, _) = &h.ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let f = self.rc_helper("weak", &inner);
+                if self.fresh(h) {
+                    // Nothing else holds this object, so it dies right away; the weak handle sees that.
+                    let ht = self.c_type(&h.ty);
+                    let v = self.expr(h);
+                    let d = self.drop_stmt(&h.ty, "&_s");
+                    return format!("({{ {} _s = {}; {} _w = {}(_s); {} _w; }})", ht, v, ht, f, d);
+                }
+                let x = self.borrow(h);
+                format!("{}({})", f, x)
+            }
+            K::HandleCopy(h, _) => {
+                let (op, inner) = match &h.ty {
+                    Ty::Shared(i, _) => ("inc", i),
+                    Ty::Weak(i, _) => ("weak", i),
+                    _ => unreachable!(),
+                };
+                let f = self.rc_helper(op, &inner.clone());
+                let x = self.borrow(h);
+                format!("{}({})", f, x)
+            }
             K::CallValue(f, args) => self.call_value(f, args),
             K::Iter(l) => self.iter_loop(l, &e.ty),
             K::IfaceCall(..) => unreachable!("interface calls are resolved by monomorphization"),
@@ -2725,6 +2873,10 @@ impl<'a> Gen<'a> {
                 let v = self.borrow(x);
                 format!("(*{})", v)
             }
+            Coerce::SharedDeref => {
+                let v = self.borrow(x);
+                format!("({})->value", v)
+            }
             Coerce::ToAny(i) => {
                 let Ty::Boxed(inner) = &x.ty else { unreachable!() };
                 let vt = self.vtable(inner, i);
@@ -2988,6 +3140,13 @@ impl<'a> Gen<'a> {
                 format!("{}{}({})", base, suffix, vals.join(", "))
             }
             Builtin::OsArgs => "uni_args".into(),
+            Builtin::WeakGet => {
+                let Ty::Weak(inner, _) = &args[0].expr.ty else { unreachable!() };
+                let f = self.rc_helper("get", &inner.clone());
+                format!("{}({})", f, arg(self, 0))
+            }
+            Builtin::RefCount => format!("((int64_t)({})->strong)", arg(self, 0)),
+            Builtin::Same => format!("({} == {})", arg(self, 0), arg(self, 1)),
             Builtin::BoxNew => {
                 let Ty::Boxed(inner) = ty else { unreachable!() };
                 let inner = (**inner).clone();

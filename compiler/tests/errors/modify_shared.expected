@@ -1,0 +1,5 @@
+error[E0210]: `counter.hits` is inside a `shared` value, which can never be modified
+  --> compiler/tests/errors/modify_shared.uni:7:5
+   |
+ 7 |     counter.hits += 1
+   |     ^^^^^^^^^^^^ create the value with `shared mut` to change it through its handles

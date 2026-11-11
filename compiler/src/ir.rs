@@ -140,6 +140,8 @@ pub enum Coerce {
     BoxDeref,
     /// `Box<T>` to `Box<any I>`
     ToAny(usize),
+    /// `shared T` to the `T` it holds
+    SharedDeref,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,9 @@ pub enum Builtin {
     ListSort,
     ListSortBy,
     ListRetain,
+    WeakGet,
+    RefCount,
+    Same,
     StringNew,
     StringPush,
     StringPushChar,
@@ -302,6 +307,13 @@ pub enum ExprKind {
     NoneLit,
     ErrorNew(Box<Expr>),
     Range(Box<Expr>, Box<Expr>),
+    /// `shared value`: moves the value into a new reference-counted allocation.
+    SharedNew(Box<Expr>),
+    /// `weak handle`
+    WeakNew(Box<Expr>),
+    /// Another handle to the same object; the bool is true while it may still become a move
+    /// (the source is never used again), decided once the function is checked.
+    HandleCopy(Box<Expr>, bool),
     /// A closure literal, lifted into its own function.
     Closure(Box<ClosureLit>),
     /// A call through a `fn` value; arguments are read-only.
@@ -507,6 +519,9 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | ExprKind::Move(b)
         | ExprKind::Try(b)
         | ExprKind::Unwrap(b)
+        | ExprKind::SharedNew(b)
+        | ExprKind::WeakNew(b)
+        | ExprKind::HandleCopy(b, _)
         | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
             walk_expr_mut(a, f);

@@ -85,13 +85,17 @@ and `bench/uni/bench.uni`:
 - Iterator chains: `iter()`, `map`, `filter`, `enumerate`, then `to_list()`,
   `sum()`, `count()`, `any(...)` or `all(...)`, compiled to a single loop with
   the closures written out in place. `List` adds `sort_by` and `retain`.
+- `shared T`, `shared mut T`, `weak T` and `weak mut T`, with `weak h`,
+  `w.get()`, `ref_count` and `same`. Taking a handle copies it (one count
+  update) unless the variable is never used again, in which case it moves.
+  `shared mut` data changes through any handle; `shared` data never does.
 
 Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
 text iterators (`split`, `lines`, `chars`, `bytes`), generic enums and
-interfaces, `Display` and `Iterator` bounds, `shared`/`weak`, `unsafe`, raw
-pointers, `Arena` and `defer`, C imports and `extern`, `&mut T` returns, type
-aliases, `async`, and modules other than `math` and `os`. That leaves examples
-09, 10, 12, 13, 16 and 17 for later milestones. A `for` loop cannot iterate an
+interfaces, `Display` and `Iterator` bounds, `unsafe`, raw pointers, `Arena`
+and `defer`, C imports and `extern`, `&mut T` returns, type aliases, `async`,
+and modules other than `math` and `os`. That leaves examples 09, 10, 12, 16
+and 17 for later milestones. A `for` loop cannot iterate an
 unfinished iterator chain yet (E0135), and trailing blocks need parentheses
 before them (`ui.row { }` without `()` is part of the UI draft).
 
@@ -101,6 +105,8 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
+- The debug check for modifying a `shared mut` object while a view into it is
+  in use (section 15) is not emitted yet.
 - An owned closure cannot modify what it captured (an open question in
   SPEC.md section 24; for now it is an error, E0209), and closures cannot be
   copied (E0138).
@@ -161,6 +167,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0207 | `for mut` over a range |
 | E0208 | A `mut` argument that overlaps another argument |
 | E0209 | Modifying a variable an owned closure captured |
+| E0210 | Modifying data inside a `shared` (not `shared mut`) value |
 | E0301 | Use of a moved value |
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
@@ -229,6 +236,10 @@ Generated code follows the rules that make C parity possible:
   an owned closure's holds the values and is freed by `drop`. When the callee is
   inlined, the C compiler removes all of it: `apply_twice(x, (v) => v * k)`
   compiles to one multiplication.
+- `shared T` is a pointer to `{strong, value}`, plus a `weak` count only for
+  types used with `weak` anywhere in the program. Strong handles together hold
+  one weak reference, so dropping a value that holds weak handles back to its
+  own box cannot free the box while it is being dropped.
 - An iterator chain becomes one `for` loop over the source, each step in turn,
   with owned intermediate values freed every iteration. It compiles to the
   same instructions as the loop written by hand.

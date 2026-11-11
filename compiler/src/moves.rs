@@ -293,7 +293,18 @@ impl<'a> Mc<'a> {
                     }
                 }
             }
-            K::Field(b, _) | K::ErrorMessage(b) | K::TupleField(b, _) | K::Len(b) | K::Unary(_, b) | K::Cast(b) | K::Coerce(_, b) | K::Try(b) | K::Unwrap(b) | K::ErrorNew(b) => {
+            K::Field(b, _)
+            | K::ErrorMessage(b)
+            | K::TupleField(b, _)
+            | K::Len(b)
+            | K::Unary(_, b)
+            | K::Cast(b)
+            | K::Coerce(_, b)
+            | K::Try(b)
+            | K::Unwrap(b)
+            | K::ErrorNew(b)
+            | K::WeakNew(b)
+            | K::HandleCopy(b, _) => {
                 self.expr(b, st)
             }
             K::Index(a, b) | K::Binary(_, a, b) | K::Range(a, b) => {
@@ -305,6 +316,7 @@ impl<'a> Mc<'a> {
                 self.expr(b, st);
                 self.expr(c, st);
             }
+            K::SharedNew(b) => self.consumed(b, st, None, None),
             K::Closure(c) => {
                 for x in &c.captures {
                     self.consumed(x, st, None, Some(CLOSURE.to_string()));
