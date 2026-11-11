@@ -69,19 +69,33 @@ and `bench/uni/bench.uni`:
   `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
   `import os` (`os.args()`).
 - `@reorder`, `@inline`, `@noinline`; `test` blocks.
+- Generic functions and structs with bounds (`<T: Shape + Ord>`), type
+  arguments inferred from the arguments or written out (`largest<i64>(xs)`),
+  one compiled copy per set of type arguments.
+- Interfaces, `implements`, and `Box<any I>` with one method table per
+  concrete type. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
+  have them, so `<`, `sort` and `T: Ord` work on structs, tuples and enums.
+- Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
+  pointer into the caller's data.
 
 Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
 text iterators (`split`, `lines`, `chars`, `bytes`), closures, trailing blocks
-and iterator chains, generics, interfaces and `any`, `shared`/`weak`, `unsafe`,
-raw pointers, `Arena` and `defer`, C imports and `extern`, returned views
-(`&T`), type aliases, `async`, and modules other than `math` and `os`. That
-leaves examples 09, 10, 12, 13, 14, 15, 16 and 17 for later milestones.
+and iterator chains, generic enums and interfaces, `Display` and `Iterator`
+bounds, `shared`/`weak`, `unsafe`, raw pointers, `Arena` and `defer`, C imports
+and `extern`, `&mut T` returns, type aliases, `async`, and modules other than
+`math` and `os`. That leaves examples 09, 10, 12, 13, 14, 16 and 17 for later
+milestones.
 
 Known gaps in checking:
 
 - The view rules of section 10.3 are partly enforced: views cannot be stored in
-  fields (E0302) and a function cannot return a view of its own locals or of a
-  temporary (E0304), but an owner is not yet frozen while a view of it is in use.
+  fields (E0302), and a function cannot return a view of its own locals or of a
+  temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
+  in use.
+- Inside a generic function a type parameter may stand for an owned type, so it
+  follows the rules for owned values: a read-only `T` parameter is returned with
+  `.copy()`, and using a moved `T` is an error even if every caller passes a
+  number.
 - Debug builds do not yet emit `#line` directives, so a C debugger shows the
   generated C.
 
@@ -118,6 +132,11 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0122 | `if` used as a value without `else` |
 | E0125 | An optional used where its value is expected |
 | E0126 | A format spec on the wrong type |
+| E0130 | A type does not meet a bound, or an operator needs a bound (suggestion: add it) |
+| E0131 | A type that `implements` an interface is missing one of its methods |
+| E0132 | A method whose signature differs from its interface |
+| E0133 | `any I` outside a `Box`, or an interface used as a type |
+| E0134 | An interface method without `self` |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |
@@ -131,6 +150,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
 | E0304 | Returning a view of a local or a temporary |
 | E0305 | A view variable given an owned value |
+| E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0401 | `match` does not cover a case |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
@@ -154,7 +174,8 @@ A debug-build check that fails prints `panic: <what happened>` and the
 | `parser.rs` | The grammar of section 23 into `ast.rs` |
 | `check.rs` | Names, types, literal typing, implicit conversions and naming rules; lowers to the typed IR in `ir.rs`, where every move, view and conversion is explicit |
 | `exhaust.rs` | `match` exhaustiveness |
-| `moves.rs` | Use after move, flow-sensitive, one function at a time |
+| `moves.rs` | Use after move, flow-sensitive and per field, one function at a time |
+| `mono.rs` | Copies every generic function and struct once per set of type arguments, resolves interface calls on type parameters, and records method tables |
 | `codegen.rs` | C following section 17; `runtime.h` is included at the top of every program |
 | `diag.rs` | The error format: text and JSON |
 
@@ -176,6 +197,14 @@ Generated code follows the rules that make C parity possible:
 - `@reorder` enables reassociation and contraction for one function
   (`#pragma clang fp`, or `optimize` attributes under GCC).
 - Debug checks are emitted only in debug builds; release builds contain none.
+- Generic code is checked once, with each type parameter limited to what its
+  bounds allow, so errors point at the definition. Code is then generated per
+  instance (`Stack<String>` becomes the C struct `Stack_String`), with no
+  runtime cost.
+- `Box<any I>` is `{data, vtable}`; the vtable holds drop, copy, print and one
+  entry per interface method, each a thunk to the concrete method.
+- A function returning `&T` returns a C pointer, and its read-only parameters
+  are passed by address so the result points into the caller's data.
 
 ## Tests
 
@@ -186,4 +215,6 @@ Generated code follows the rules that make C parity possible:
 - every fix those errors offer, applied to the file, must make it compile;
 - the unsupported examples must fail with `E0900`, not crash;
 - `tests/programs/*.uni` against their `.out`;
+- `tests/errors/*.uni` against their `.expected` text, with their fixes applied
+  as for `examples/errors/`;
 - each debug-build trap.

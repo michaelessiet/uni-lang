@@ -135,6 +135,8 @@ pub enum Coerce {
     ArraySlice,
     /// `Box<T>` to `T`
     BoxDeref,
+    /// `Box<T>` to `Box<any I>`
+    ToAny(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +220,12 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// `a[lo..hi]`; the bool is `..=`.
     SliceRange(Box<Expr>, Box<Expr>, Box<Expr>, bool),
-    Call(FnId, Vec<Arg>),
+    /// A call; the types are the function's type arguments, empty when it is not generic.
+    Call(FnId, Vec<Ty>, Vec<Arg>),
+    /// A method of an interface called on a type parameter; resolved during monomorphization.
+    IfaceCall(String, Vec<Arg>),
+    /// A method of an interface called through `Box<any I>`, by method index.
+    DynCall(usize, usize, Vec<Arg>),
     Builtin(Builtin, Vec<Arg>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -263,8 +270,36 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct StructDef {
+    /// The name as written, without type arguments; used when printing values.
     pub name: String,
+    /// The C identifier: `Stack_String` for `Stack<String>`.
+    pub c_name: String,
     pub fields: Vec<Field>,
+    /// For a generic struct: the template and type arguments of this instance.
+    pub template: Option<(usize, Vec<Ty>)>,
+    /// The type parameters of a template.
+    pub tparams: Vec<u32>,
+    pub methods: std::collections::HashMap<String, FnId>,
+}
+
+impl StructDef {
+    /// Whether this struct has unresolved type parameters and is never emitted.
+    pub fn is_abstract(&self) -> bool {
+        self.fields.iter().any(|f| f.ty.has_params()) || self.template.as_ref().map(|(_, a)| a.iter().any(|t| t.has_params())).unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct IfaceMethod {
+    pub name: String,
+    pub params: Vec<(ParamMode, Ty)>,
+    pub ret: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub struct IfaceDef {
+    pub name: String,
+    pub methods: Vec<IfaceMethod>,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +312,7 @@ pub struct VariantDef {
 pub struct EnumDef {
     pub name: String,
     pub variants: Vec<VariantDef>,
+    pub methods: std::collections::HashMap<String, FnId>,
 }
 
 impl EnumDef {
@@ -297,6 +333,10 @@ pub struct Function {
     pub noinline: bool,
     pub inline: bool,
     pub is_test: Option<String>,
+    /// Type parameters; a function with any is a template, instantiated by `mono.rs`.
+    pub tparams: Vec<u32>,
+    /// Returns `&T`: a view of data its arguments refer to.
+    pub ret_ref: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -306,6 +346,11 @@ pub struct Program {
     pub fns: Vec<Function>,
     pub tests: Vec<FnId>,
     pub main: Option<FnId>,
+    pub interfaces: Vec<IfaceDef>,
+    pub param_names: Vec<String>,
+    /// For each concrete type boxed as `any I`: the functions implementing `I`'s methods, in order.
+    /// Filled in by monomorphization.
+    pub vtables: Vec<(Ty, usize, Vec<FnId>)>,
 }
 
 impl crate::types::TypeNames for Program {
@@ -315,4 +360,122 @@ impl crate::types::TypeNames for Program {
     fn enum_name(&self, id: usize) -> &str {
         &self.enums[id].name
     }
+    fn param_name(&self, id: u32) -> &str {
+        &self.param_names[id as usize]
+    }
+    fn iface_name(&self, id: usize) -> &str {
+        &self.interfaces[id].name
+    }
+}
+
+/// Calls `f` on every expression of a block, children before parents.
+pub fn walk_block_mut(b: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
+    for s in &mut b.stmts {
+        walk_stmt_mut(s, f);
+    }
+}
+
+pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
+    match s {
+        Stmt::Let { init, .. } | Stmt::LetTuple { init, .. } => walk_expr_mut(init, f),
+        Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) => walk_expr_mut(e, f),
+        Stmt::Assign { place, value, .. } => {
+            walk_expr_mut(place, f);
+            walk_expr_mut(value, f);
+        }
+        Stmt::If { cond, then, els } => {
+            match cond {
+                Cond::Bool(e) => walk_expr_mut(e, f),
+                Cond::Some { opt, .. } => walk_expr_mut(opt, f),
+            }
+            walk_block_mut(then, f);
+            if let Some(e) = els {
+                walk_block_mut(e, f);
+            }
+        }
+        Stmt::While { cond, body } => {
+            walk_expr_mut(cond, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::ForRange { lo, hi, step, body, .. } => {
+            walk_expr_mut(lo, f);
+            walk_expr_mut(hi, f);
+            if let Some(s) = step {
+                walk_expr_mut(s, f);
+            }
+            walk_block_mut(body, f);
+        }
+        Stmt::ForEach { seq, body, .. } => {
+            walk_expr_mut(seq, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::Match(m) => walk_match_mut(m, f),
+        Stmt::Return(e) => {
+            if let Some(e) = e {
+                walk_expr_mut(e, f);
+            }
+        }
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn walk_match_mut(m: &mut Match, f: &mut dyn FnMut(&mut Expr)) {
+    walk_expr_mut(&mut m.scrut, f);
+    for arm in &mut m.arms {
+        match &mut arm.body {
+            ArmBody::Expr(e) => walk_expr_mut(e, f),
+            ArmBody::Block(b) => walk_block_mut(b, f),
+        }
+    }
+}
+
+pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    match &mut e.kind {
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let IPart::Expr(x, _) = p {
+                    walk_expr_mut(x, f);
+                }
+            }
+        }
+        ExprKind::Field(b, _)
+        | ExprKind::ErrorMessage(b)
+        | ExprKind::TupleField(b, _)
+        | ExprKind::Len(b)
+        | ExprKind::Unary(_, b)
+        | ExprKind::Cast(b)
+        | ExprKind::Coerce(_, b)
+        | ExprKind::Move(b)
+        | ExprKind::Try(b)
+        | ExprKind::Unwrap(b)
+        | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
+            walk_expr_mut(a, f);
+            walk_expr_mut(b, f);
+        }
+        ExprKind::SliceRange(a, b, c, _) | ExprKind::If(a, b, c) => {
+            walk_expr_mut(a, f);
+            walk_expr_mut(b, f);
+            walk_expr_mut(c, f);
+        }
+        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) => {
+            for a in args {
+                walk_expr_mut(&mut a.expr, f);
+            }
+        }
+        ExprKind::Match(m) => walk_match_mut(m, f),
+        ExprKind::Block(b, tail) => {
+            walk_block_mut(b, f);
+            if let Some(t) = tail {
+                walk_expr_mut(t, f);
+            }
+        }
+        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+            for i in items {
+                walk_expr_mut(i, f);
+            }
+        }
+        _ => {}
+    }
+    f(e);
 }

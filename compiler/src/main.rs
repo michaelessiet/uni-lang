@@ -7,6 +7,7 @@ mod diag;
 mod exhaust;
 mod ir;
 mod lexer;
+mod mono;
 mod moves;
 mod parser;
 mod source;
@@ -74,7 +75,7 @@ fn front_end(src: &Source, test_mode: bool, json: bool) -> Option<ir::Program> {
         Ok(prog) => {
             let (p, diags) = check::Checker::new(src).run(&prog, test_mode);
             if let Some(p) = p {
-                return Some(p);
+                return Some(mono::monomorphize(p));
             }
             diags
         }

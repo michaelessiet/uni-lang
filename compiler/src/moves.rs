@@ -13,10 +13,19 @@ struct Moved {
     into_fn: Option<String>,
 }
 
+/// A path from a local through fields: `x.a.b` is `x` with `[a, b]`. The empty path is the whole local.
+type Path = Vec<u32>;
+
 #[derive(Clone)]
 struct State {
-    moved: Vec<Option<Moved>>,
+    /// For each local, the parts of it that have been moved out.
+    moved: Vec<Vec<(Path, Moved)>>,
     dead: bool,
+}
+
+/// One path is part of the other, so using one touches the other.
+fn overlaps(a: &[u32], b: &[u32]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x == y)
 }
 
 struct Mc<'a> {
@@ -31,7 +40,7 @@ pub fn check(p: &Program, src: &Source) -> Vec<Diagnostic> {
     let mut out = vec![];
     for f in &p.fns {
         let mut mc = Mc { p, f, src, reported: vec![false; f.locals.len()], diags: vec![] };
-        let mut st = State { moved: vec![None; f.locals.len()], dead: false };
+        let mut st = State { moved: vec![vec![]; f.locals.len()], dead: false };
         mc.block(&f.body, &mut st);
         out.extend(mc.diags);
     }
@@ -45,16 +54,37 @@ fn merge(a: &State, b: &State) -> State {
     if b.dead {
         return a.clone();
     }
-    let moved = a.moved.iter().zip(&b.moved).map(|(x, y)| x.clone().or_else(|| y.clone())).collect();
+    let moved = a
+        .moved
+        .iter()
+        .zip(&b.moved)
+        .map(|(x, y)| {
+            let mut out = x.clone();
+            for (p, m) in y {
+                if !out.iter().any(|(q, _)| q == p) {
+                    out.push((p.clone(), m.clone()));
+                }
+            }
+            out
+        })
+        .collect();
     State { moved, dead: false }
 }
 
-fn root_local(e: &ir::Expr) -> Option<LocalId> {
-    match &e.kind {
-        K::Local(id) => Some(*id),
-        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Coerce(ir::Coerce::BoxDeref, b) => root_local(b),
-        _ => None,
-    }
+/// The local and field path a place expression names.
+fn path_of(e: &ir::Expr) -> Option<(LocalId, Path)> {
+    let (seg, base) = match &e.kind {
+        K::Local(id) => return Some((*id, vec![])),
+        K::Field(b, i) => (*i as u32, b),
+        K::TupleField(b, i) => (0x1_0000 | *i as u32, b),
+        K::ErrorMessage(b) => (0xF_0000, b),
+        K::Unwrap(b) => (0xF_0001, b),
+        K::Coerce(ir::Coerce::BoxDeref, b) => (0xF_0002, b),
+        _ => return None,
+    };
+    let (id, mut path) = path_of(base)?;
+    path.push(seg);
+    Some((id, path))
 }
 
 impl<'a> Mc<'a> {
@@ -68,11 +98,12 @@ impl<'a> Mc<'a> {
         self.src.line_col(s.lo).0
     }
 
-    fn use_local(&mut self, id: LocalId, span: Span, st: &State) {
+    fn use_local(&mut self, id: LocalId, path: &[u32], span: Span, st: &State) {
         if st.dead {
             return;
         }
-        let Some(m) = &st.moved[id] else { return };
+        let Some((mpath, m)) = st.moved[id].iter().find(|(p, _)| overlaps(p, path)) else { return };
+        let whole = mpath.is_empty();
         if self.reported[id] {
             return;
         }
@@ -85,9 +116,9 @@ impl<'a> Mc<'a> {
         };
         let mut d = Diagnostic::new("E0301", format!("`{}` was moved and can no longer be used", name), span, "used here after the move")
             .related(m.at, note);
-        if let Some(l) = m.into {
+        if let (Some(l), true) = (m.into, whole) {
             let new_owner = self.f.locals[l].name.clone();
-            if st.moved[l].is_none() && self.src.slice(span) == name {
+            if st.moved[l].is_empty() && self.src.slice(span) == name {
                 d = d.suggestion(
                     format!("use the new owner: change `{}` to `{}` on line {}", name, new_owner, self.line(span)),
                     vec![edit(span, new_owner)],
@@ -106,9 +137,9 @@ impl<'a> Mc<'a> {
         if st.dead {
             return;
         }
-        if let Some(id) = root_local(inner) {
-            if st.moved[id].is_none() {
-                st.moved[id] = Some(Moved { at: inner.span, into, into_fn });
+        if let Some((id, path)) = path_of(inner) {
+            if !st.moved[id].iter().any(|(p, _)| overlaps(p, &path)) {
+                st.moved[id].push((path, Moved { at: inner.span, into, into_fn }));
             }
         }
     }
@@ -139,23 +170,31 @@ impl<'a> Mc<'a> {
             ir::Stmt::Let { local, init } => {
                 self.consumed(init, st, Some(*local), None);
                 if !st.dead {
-                    st.moved[*local] = None;
+                    st.moved[*local].clear();
                 }
             }
             ir::Stmt::LetTuple { locals, init, .. } => {
                 self.consumed(init, st, None, None);
                 for l in locals.iter().flatten() {
-                    st.moved[*l] = None;
+                    st.moved[*l].clear();
                 }
             }
             ir::Stmt::Discard(e) | ir::Stmt::Expr(e) => self.consumed(e, st, None, None),
             ir::Stmt::Assign { place, op, value, .. } => {
                 let into = if let K::Local(id) = place.kind { Some(id) } else { None };
                 self.consumed(value, st, into, None);
-                match (&place.kind, op) {
-                    (K::Local(id), None) => {
+                match (path_of(place), op) {
+                    // Assigning a new value makes that part usable again.
+                    (Some((id, path)), None) => {
                         if !st.dead {
-                            st.moved[*id] = None;
+                            st.moved[id].retain(|(p, _)| !p.starts_with(&path));
+                        }
+                        if !path.is_empty() {
+                            // The rest of the value must still be there.
+                            let parent = &path[..path.len() - 1];
+                            if st.moved[id].iter().any(|(p, _)| p.len() <= parent.len() && parent.starts_with(p)) {
+                                self.use_local(id, parent, place.span, st);
+                            }
                         }
                     }
                     _ => self.expr(place, st),
@@ -172,7 +211,7 @@ impl<'a> Mc<'a> {
                 }
                 let mut a = st.clone();
                 if let Some(l) = binding {
-                    a.moved[l] = None;
+                    a.moved[l].clear();
                 }
                 self.block(then, &mut a);
                 let mut b = st.clone();
@@ -229,8 +268,11 @@ impl<'a> Mc<'a> {
     }
 
     fn expr(&mut self, e: &ir::Expr, st: &mut State) {
+        if let Some((id, path)) = path_of(e) {
+            self.use_local(id, &path, e.span, st);
+            return;
+        }
         match &e.kind {
-            K::Local(id) => self.use_local(*id, e.span, st),
             K::Move(inner) => {
                 self.expr(inner, st);
                 self.do_move(inner, st, None, None);
@@ -254,7 +296,12 @@ impl<'a> Mc<'a> {
                 self.expr(b, st);
                 self.expr(c, st);
             }
-            K::Call(fid, args) => {
+            K::IfaceCall(_, args) | K::DynCall(_, _, args) => {
+                for a in args {
+                    self.consumed(&a.expr, st, None, None);
+                }
+            }
+            K::Call(fid, _, args) => {
                 let fname = self.p.fns[*fid].name.clone();
                 for a in args {
                     let into = if a.mode == ParamMode::Own { Some(fname.clone()) } else { None };

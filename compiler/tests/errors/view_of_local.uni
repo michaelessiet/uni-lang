@@ -1,0 +1,6 @@
+fn first(items: [String]): &String {
+    const copy = items[0].copy()
+    return copy
+}
+
+fn main() {}

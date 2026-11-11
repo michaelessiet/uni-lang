@@ -1,0 +1,9 @@
+interface Shape {
+    fn area(self): f64
+}
+
+fn total(shapes: [any Shape]): f64 {
+    return 0.0
+}
+
+fn main() {}

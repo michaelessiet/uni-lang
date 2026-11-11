@@ -102,6 +102,10 @@ pub enum Ty {
     Enum(usize),
     /// `a..b`, only valid as the iterable of a `for` loop or a slice index.
     Range(Box<Ty>),
+    /// A type parameter of a generic function or struct, by its global index.
+    Param(u32),
+    /// `any Interface`, only behind a `Box`.
+    Any(usize),
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -129,13 +133,25 @@ impl Ty {
     }
     /// `Box<T>?` is a single nullable pointer.
     pub fn is_nullable_ptr_option(&self) -> bool {
-        matches!(self, Ty::Option(inner) if matches!(**inner, Ty::Boxed(_)))
+        matches!(self, Ty::Option(inner) if matches!(&**inner, Ty::Boxed(b) if !matches!(**b, Ty::Any(_))))
+    }
+
+    pub fn has_params(&self) -> bool {
+        match self {
+            Ty::Param(_) => true,
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) => t.has_params(),
+            Ty::Result(a, b) => a.has_params() || b.has_params(),
+            Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
+            _ => false,
+        }
     }
 }
 
 pub trait TypeNames {
     fn struct_name(&self, id: usize) -> &str;
     fn enum_name(&self, id: usize) -> &str;
+    fn param_name(&self, id: u32) -> &str;
+    fn iface_name(&self, id: usize) -> &str;
 }
 
 pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
@@ -166,6 +182,8 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Struct(id) => names.struct_name(*id).into(),
         Ty::Enum(id) => names.enum_name(*id).into(),
         Ty::Range(e) => format!("range of {}", show(e, names)),
+        Ty::Param(p) => names.param_name(*p).into(),
+        Ty::Any(i) => format!("any {}", names.iface_name(*i)),
         Ty::Poison => "?".into(),
     }
 }

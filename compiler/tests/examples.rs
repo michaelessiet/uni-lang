@@ -16,13 +16,14 @@ const RUNNABLE: &[&str] = &[
     "07_optionals",
     "08_errors",
     "11_ownership",
+    "15_generics_interfaces",
     "18_reorder",
     "19_tests",
     "20_calculator",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
-const NOT_YET: &[&str] = &["09_collections", "10_strings", "12_views", "13_shared", "14_closures", "15_generics_interfaces", "16_unsafe", "17_c_interop"];
+const NOT_YET: &[&str] = &["09_collections", "10_strings", "12_views", "13_shared", "14_closures", "16_unsafe", "17_c_interop"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -90,7 +91,12 @@ fn bench_program_checks() {
 }
 
 fn error_examples() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(root().join("examples/errors"))
+    error_files("examples/errors")
+}
+
+/// The `.uni` files of a directory, without the extension.
+fn error_files(dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join(dir))
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().to_string())
@@ -132,13 +138,33 @@ fn error_examples_json() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// The compiler's own diagnostics for features beyond `examples/errors/`.
+#[test]
+fn compiler_error_regressions() {
+    let mut failures = vec![];
+    for name in error_files("compiler/tests/errors") {
+        let out = uni(&["check", &format!("compiler/tests/errors/{}.uni", name)]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/errors/{}.expected", name));
+        if got != want || out.status.code() != Some(1) {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// "Applying a fix's edits to the file must make it compile."
 #[test]
 fn error_fixes_compile() {
     let dir = std::env::temp_dir().join(format!("uni-fix-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in error_examples() {
-        let file = format!("examples/errors/{}.uni", name);
+    let all: Vec<(String, String)> = error_examples()
+        .into_iter()
+        .map(|n| ("examples/errors".to_string(), n))
+        .chain(error_files("compiler/tests/errors").into_iter().map(|n| ("compiler/tests/errors".to_string(), n)))
+        .collect();
+    for (base, name) in all {
+        let file = format!("{}/{}.uni", base, name);
         let src = read(&file);
         let out = uni(&["check", "--json", &file]);
         let diag = parse_json(String::from_utf8_lossy(&out.stdout).lines().next().unwrap());

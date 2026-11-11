@@ -18,6 +18,11 @@ pub struct Layouts {
     pub enums: Vec<Vec<Vec<Ty>>>,
 }
 
+/// `Box<T>` held as a plain C pointer; `Box<any I>` is a pointer and a method table.
+pub fn is_ptr_box(t: &Ty) -> bool {
+    matches!(t, Ty::Boxed(b) if !matches!(**b, Ty::Any(_)))
+}
+
 fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
     let mut size = 0;
     let mut align = 1;
@@ -36,13 +41,15 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
     match t {
         Ty::Int(k) => ((k.bits() / 8) as u64, (k.bits() / 8) as u64),
         Ty::F32 | Ty::Char => (4, 4),
-        Ty::F64 | Ty::Boxed(_) => (8, 8),
+        Ty::Boxed(b) if matches!(**b, Ty::Any(_)) => (16, 8),
+        Ty::F64 | Ty::Boxed(_) | Ty::Param(_) => (8, 8),
+        Ty::Any(_) => (16, 8),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
         Ty::Str | Ty::Slice(_) | Ty::Range(_) => (16, 8),
         Ty::String | Ty::Error | Ty::List(_) => (24, 8),
         Ty::Option(inner) => {
-            if matches!(**inner, Ty::Boxed(_)) {
+            if is_ptr_box(&inner) {
                 (8, 8)
             } else {
                 struct_layout(&[(1, 1), size_align(inner, l)])
@@ -200,8 +207,9 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
     g.run()
 }
 
-fn produces_new(e: &ir::Expr) -> bool {
+fn produces_new(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
+        K::Call(f, _, _) if p.fns[*f].ret_ref => false,
         K::Local(_)
         | K::Field(..)
         | K::TupleField(..)
@@ -210,7 +218,7 @@ fn produces_new(e: &ir::Expr) -> bool {
         | K::SliceRange(..)
         | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _)
         | K::Coalesce(_, _, true) => false,
-        K::Unwrap(b) => produces_new(b),
+        K::Unwrap(b) => produces_new(p, b),
         _ => true,
     }
 }
@@ -242,11 +250,12 @@ fn wrap(prelude: String, e: String) -> String {
     }
 }
 
-fn is_lvalue(e: &ir::Expr) -> bool {
+fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref, _) => true,
-        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(b),
-        K::Unwrap(b) => is_lvalue(b),
+        K::Call(f, _, _) => p.fns[*f].ret_ref,
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
+        K::Unwrap(b) => is_lvalue(p, b),
         _ => false,
     }
 }
@@ -288,7 +297,7 @@ impl<'a> Gen<'a> {
     }
 
     fn fresh(&self, e: &ir::Expr) -> bool {
-        self.owned(&e.ty) && produces_new(e)
+        self.owned(&e.ty) && produces_new(self.p, e)
     }
 
     // ---------- types ----------
@@ -311,8 +320,10 @@ impl<'a> Gen<'a> {
             Ty::Option(e) => format!("Opt_{}", self.mangle(e)),
             Ty::Result(a, b) => format!("Res_{}_{}", self.mangle(a), self.mangle(b)),
             Ty::Tuple(ts) => format!("Tup{}_{}", ts.len(), ts.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_")),
-            Ty::Struct(id) => self.p.structs[*id].name.clone(),
+            Ty::Struct(id) => self.p.structs[*id].c_name.clone(),
             Ty::Enum(id) => self.p.enums[*id].name.clone(),
+            Ty::Param(n) => format!("P{}", n),
+            Ty::Any(i) => format!("any_{}", self.p.interfaces[*i].name),
         }
     }
 
@@ -334,14 +345,19 @@ impl<'a> Gen<'a> {
             Ty::Slice(e) if **e == Ty::Str => "uni_Slice_str".into(),
             Ty::Struct(id) => {
                 self.ensure_struct(*id);
-                self.p.structs[*id].name.clone()
+                self.p.structs[*id].c_name.clone()
             }
             Ty::Enum(id) => {
                 self.ensure_enum(*id);
                 self.p.enums[*id].name.clone()
             }
+            Ty::Boxed(e) if matches!(**e, Ty::Any(_)) => {
+                let Ty::Any(i) = **e else { unreachable!() };
+                self.any_box_type(i)
+            }
             Ty::Boxed(e) => format!("{} *", self.c_type_ptr(e)),
-            Ty::Option(e) if matches!(**e, Ty::Boxed(_)) => self.c_type(e),
+            Ty::Param(_) | Ty::Any(_) => "void".into(),
+            Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
                 if !self.defined.contains(&name) {
@@ -355,7 +371,7 @@ impl<'a> Gen<'a> {
     /// The C type for a pointee: user types only need their forward declaration.
     fn c_type_ptr(&mut self, t: &Ty) -> String {
         match t {
-            Ty::Struct(id) => self.p.structs[*id].name.clone(),
+            Ty::Struct(id) => self.p.structs[*id].c_name.clone(),
             Ty::Enum(id) if !self.is_plain_enum(*id) => self.p.enums[*id].name.clone(),
             _ => self.c_type(t),
         }
@@ -404,7 +420,7 @@ impl<'a> Gen<'a> {
         if s.fields.is_empty() {
             body.push_str("    char unused;\n");
         }
-        self.defs.push_str(&format!("struct {} {{\n{}}};\n", s.name, body));
+        self.defs.push_str(&format!("struct {} {{\n{}}};\n", s.c_name, body));
     }
 
     fn ensure_enum(&mut self, id: usize) {
@@ -456,8 +472,17 @@ impl<'a> Gen<'a> {
         if *t == Ty::String {
             return "uni_string_drop".into();
         }
+        if let Ty::Boxed(b) = t {
+            if matches!(**b, Ty::Any(_)) {
+                let name = format!("uni_drop_{}", self.mangle(t));
+                let ct = self.c_type(t);
+                return self.helper(&name, format!("static void {}({} *x)", name, ct), |_| {
+                    "    if (x->data) { x->vt->drop(x->data); free(x->data); }\n".into()
+                });
+            }
+        }
         if let Ty::Option(inner) = t {
-            if matches!(**inner, Ty::Boxed(_)) {
+            if is_ptr_box(&inner) {
                 return self.drop_fn(inner);
             }
         }
@@ -544,6 +569,13 @@ impl<'a> Gen<'a> {
     fn copy_fn(&mut self, t: &Ty) -> String {
         let name = format!("uni_copy_{}", self.mangle(t));
         let ct = self.c_type(t);
+        if let Ty::Boxed(b) = t {
+            if matches!(**b, Ty::Any(_)) {
+                return self.helper(&name, format!("static {} {}({} x)", ct, name, ct), |_| {
+                    "    if (x.data) x.data = x.vt->copy(x.data);\n    return x;\n".into()
+                });
+            }
+        }
         let proto = format!("static {} {}({} x)", ct, name, ct);
         let t = t.clone();
         self.helper(&name, proto, move |g| {
@@ -566,7 +598,7 @@ impl<'a> Gen<'a> {
                     return b;
                 }
                 Ty::Option(e) => {
-                    if matches!(**e, Ty::Boxed(_)) {
+                    if is_ptr_box(&e) {
                         let c = g.copy_expr(e, "x");
                         b.push_str(&format!("    return {};\n", c));
                         return b;
@@ -738,6 +770,13 @@ impl<'a> Gen<'a> {
     fn fmt_fn(&mut self, t: &Ty) -> String {
         let name = format!("uni_fmt_{}", self.mangle(t));
         let ct = self.c_type(t);
+        if let Ty::Boxed(b) = t {
+            if matches!(**b, Ty::Any(_)) {
+                return self.helper(&name, format!("static void {}(uni_out *o, {} x, bool nested)", name, ct), |_| {
+                    "    if (x.data) x.vt->fmt(o, x.data, nested);\n".into()
+                });
+            }
+        }
         let proto = format!("static void {}(uni_out *o, {} x, bool nested)", name, ct);
         let t = t.clone();
         self.helper(&name, proto, move |g| {
@@ -764,7 +803,7 @@ impl<'a> Gen<'a> {
                     b.push_str(&format!("    {}\n", f));
                 }
                 Ty::Option(e) => {
-                    let (has, val) = if matches!(**e, Ty::Boxed(_)) { ("x != NULL", "x") } else { ("x.has", "x.value") };
+                    let (has, val) = if is_ptr_box(&e) { ("x != NULL", "x") } else { ("x.has", "x.value") };
                     let f = g.fmt_stmt(e, "o", val, "true");
                     b.push_str(&format!(
                         "    if ({}) {{\n        {}\n        {}\n        {}\n    }} else {{\n        {}\n    }}\n",
@@ -842,12 +881,193 @@ impl<'a> Gen<'a> {
         })
     }
 
+    // ---------- interfaces ----------
+
+    /// `Box<any I>`: the value's address and the method table of its concrete type.
+    fn any_box_type(&mut self, i: usize) -> String {
+        let iname = self.p.interfaces[i].name.clone();
+        let name = format!("uni_Box_any_{}", iname);
+        if self.defined.insert(name.clone()) {
+            let vt = format!("uni_vt_{}", iname);
+            let mut entries = String::from("void (*drop)(void *); void *(*copy)(void *); void (*fmt)(uni_out *, void *, bool); ");
+            for m in self.p.interfaces[i].methods.clone() {
+                let rt = self.c_type(&m.ret);
+                let mut ps = vec!["void *".to_string()];
+                for (mode, t) in &m.params {
+                    let ct = self.c_type(t);
+                    ps.push(if *mode == ParamMode::Mut { format!("{} *", ct) } else { ct });
+                }
+                entries.push_str(&format!("{} (*m_{})({}); ", rt, m.name, ps.join(", ")));
+            }
+            self.fwd.push_str(&format!("typedef struct {} {};\ntypedef struct {} {};\n", vt, vt, name, name));
+            self.defs.push_str(&format!("struct {} {{ {}}};\nstruct {} {{ void *data; const {} *vt; }};\n", vt, entries, name, vt));
+        }
+        name
+    }
+
+    /// The method table for concrete type `t` boxed as `any I`.
+    fn vtable(&mut self, t: &Ty, i: usize) -> String {
+        let iname = self.p.interfaces[i].name.clone();
+        let name = format!("uni_vt_{}_{}", iname, self.mangle(t));
+        if !self.helpers.insert(name.clone()) {
+            return name;
+        }
+        self.any_box_type(i);
+        let fids = self.p.vtables.iter().find(|(vt, vi, _)| vt == t && *vi == i).map(|v| v.2.clone()).expect("vtable recorded");
+        let ct = self.c_type(t);
+        let mut code = String::new();
+        let drop = self.drop_stmt(t, &format!("({} *)p", ct));
+        code.push_str(&format!("static void {}_drop(void *p) {{ (void)p; {} }}\n", name, drop));
+        let copy = self.copy_expr(t, &format!("(*({} *)p)", ct));
+        code.push_str(&format!("static void *{}_copy(void *p) {{ {} *q = uni_alloc(sizeof *q); *q = {}; return q; }}\n", name, ct, copy));
+        let fmt = self.fmt_stmt(t, "o", &format!("(*({} *)p)", ct), "nested");
+        code.push_str(&format!("static void {}_fmt(uni_out *o, void *p, bool nested) {{ (void)nested; {} }}\n", name, fmt));
+        let mut entries = vec![format!("{}_drop", name), format!("{}_copy", name), format!("{}_fmt", name)];
+        let methods = self.p.interfaces[i].methods.clone();
+        for (m, fid) in methods.iter().zip(fids) {
+            let f = &self.p.fns[fid];
+            let rt = self.c_type(&m.ret);
+            let mut ps = vec!["void *self".to_string()];
+            let self_by_ref = f.params.first().map(|&p| f.locals[p].by_ref).unwrap_or(false);
+            let mut call_args = vec![if self_by_ref { format!("({} *)self", ct) } else { format!("(*({} *)self)", ct) }];
+            for (k, (mode, pt)) in m.params.iter().enumerate() {
+                let pct = self.c_type(pt);
+                let by_ref = f.params.get(k + 1).map(|&p| f.locals[p].by_ref).unwrap_or(false);
+                if *mode == ParamMode::Mut {
+                    ps.push(format!("{} *a{}", pct, k));
+                    call_args.push(format!("a{}", k));
+                } else {
+                    ps.push(format!("{} a{}", pct, k));
+                    call_args.push(if by_ref { format!("&a{}", k) } else { format!("a{}", k) });
+                }
+            }
+            let call = format!("{}({})", f.c_name, call_args.join(", "));
+            let body = if m.ret == Ty::Void { format!("{};", call) } else { format!("return {};", call) };
+            code.push_str(&format!("static {} {}_{}({}) {{ {} }}\n", rt, name, m.name, ps.join(", "), body));
+            entries.push(format!("{}_{}", name, m.name));
+        }
+        code.push_str(&format!("static const uni_vt_{} {} = {{ {} }};\n\n", iname, name, entries.join(", ")));
+        self.protos.push_str(&format!("static const uni_vt_{} {};\n", iname, name));
+        self.helpers_out.push_str(&code);
+        name
+    }
+
+    fn dyn_call(&mut self, i: usize, mi: usize, args: &[ir::Arg], ret: &Ty) -> String {
+        let bt = self.any_box_type(i);
+        let mname = self.p.interfaces[i].methods[mi].name.clone();
+        let d = self.fresh_name("d");
+        let recv = self.borrow(&args[0].expr);
+        let mut pre = format!("{} {} = {}; ", bt, d, recv);
+        let mut vals = vec![format!("{}.data", d)];
+        for a in &args[1..] {
+            let v = match a.mode {
+                ParamMode::Mut => self.addr_arg(&a.expr),
+                ParamMode::Own => self.expr(&a.expr),
+                ParamMode::Read => self.borrow(&a.expr),
+            };
+            let t = self.c_type(&a.expr.ty);
+            let h = self.fresh_name("h");
+            pre.push_str(&format!("{}{} {} = {}; ", t, if a.mode == ParamMode::Mut { " *" } else { "" }, h, v));
+            vals.push(h);
+        }
+        let call = format!("{}.vt->m_{}({})", d, mname, vals.join(", "));
+        let _ = ret;
+        format!("({{ {}{}; }})", pre, call)
+    }
+
+    // ---------- ordering ----------
+
+    /// A C expression comparing `a` and `b`: negative, zero or positive.
+    fn cmp_expr(&mut self, t: &Ty, a: &str, b: &str) -> String {
+        match t {
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool => format!("((({}) > ({})) - (({}) < ({})))", a, b, a, b),
+            Ty::Enum(id) if self.is_plain_enum(*id) => format!("((({}) > ({})) - (({}) < ({})))", a, b, a, b),
+            Ty::Str => format!("uni_str_cmp({}, {})", a, b),
+            Ty::String => format!("uni_str_cmp(uni_as_str({}), uni_as_str({}))", a, b),
+            _ => {
+                let name = format!("uni_ord_{}", self.mangle(t));
+                let ct = self.c_type(t);
+                let t = t.clone();
+                self.helper(&name, format!("static int {}({} a, {} b)", name, ct, ct), move |g| {
+                    let field = |g: &mut Self, ft: &Ty, x: String, y: String| -> String {
+                        let c = g.cmp_expr(ft, &x, &y);
+                        format!("    {{ int c = {}; if (c) return c; }}\n", c)
+                    };
+                    let mut body = String::new();
+                    match &t {
+                        Ty::Tuple(ts) => {
+                            for (i, ft) in ts.iter().enumerate() {
+                                body.push_str(&field(g, ft, format!("a.f{}", i), format!("b.f{}", i)));
+                            }
+                        }
+                        Ty::Struct(id) => {
+                            for f in g.p.structs[*id].fields.clone() {
+                                let n = field_name(&f.name);
+                                body.push_str(&field(g, &f.ty, format!("a.{}", n), format!("b.{}", n)));
+                            }
+                        }
+                        Ty::List(e) | Ty::Slice(e) => {
+                            let c = g.cmp_expr(e, "a.ptr[i]", "b.ptr[i]");
+                            body.push_str(&format!(
+                                "    for (int64_t i = 0; i < a.len && i < b.len; i++) {{ int c = {}; if (c) return c; }}\n    return (a.len > b.len) - (a.len < b.len);\n",
+                                c
+                            ));
+                        }
+                        Ty::Array(e, n) => {
+                            let c = g.cmp_expr(e, "a.a[i]", "b.a[i]");
+                            body.push_str(&format!("    for (int64_t i = 0; i < {}; i++) {{ int c = {}; if (c) return c; }}\n", n, c));
+                        }
+                        Ty::Boxed(e) => {
+                            let c = g.cmp_expr(e, "(*a)", "(*b)");
+                            body.push_str(&format!("    return {};\n", c));
+                        }
+                        Ty::Option(e) => {
+                            if is_ptr_box(e) {
+                                let Ty::Boxed(inner) = &**e else { unreachable!() };
+                                let c = g.cmp_expr(inner, "(*a)", "(*b)");
+                                body.push_str(&format!("    if (!a || !b) return (a != NULL) - (b != NULL);\n    return {};\n", c));
+                            } else {
+                                let c = g.cmp_expr(e, "a.value", "b.value");
+                                body.push_str(&format!("    if (!a.has || !b.has) return (int)a.has - (int)b.has;\n    return {};\n", c));
+                            }
+                        }
+                        Ty::Result(v, e) => {
+                            let ce = g.cmp_expr(e, "a.err", "b.err");
+                            let cv = if **v == Ty::Void { "0".to_string() } else { g.cmp_expr(v, "a.ok", "b.ok") };
+                            body.push_str(&format!("    if (a.is_err != b.is_err) return (int)a.is_err - (int)b.is_err;\n    return a.is_err ? {} : {};\n", ce, cv));
+                        }
+                        Ty::Enum(id) => {
+                            let e = g.p.enums[*id].clone();
+                            body.push_str("    if (a.tag != b.tag) return (a.tag > b.tag) - (a.tag < b.tag);\n    switch (a.tag) {\n");
+                            for v in &e.variants {
+                                if v.fields.is_empty() {
+                                    continue;
+                                }
+                                body.push_str(&format!("    case {}_{}:\n", e.name, v.name));
+                                for f in &v.fields {
+                                    let n = field_name(&f.name);
+                                    body.push_str(&field(g, &f.ty, format!("a.u.{}.{}", v.name, n), format!("b.u.{}.{}", v.name, n)));
+                                }
+                                body.push_str("        break;\n");
+                            }
+                            body.push_str("    default: break;\n    }\n");
+                        }
+                        _ => {}
+                    }
+                    body.push_str("    return 0;\n");
+                    body
+                });
+                format!("{}({}, {})", name, a, b)
+            }
+        }
+    }
+
     // ---------- program ----------
 
     fn run(mut self) -> String {
         // Forward declarations of every user type; plain enums in full.
-        for s in &self.p.structs {
-            self.fwd.push_str(&format!("typedef struct {} {};\n", s.name, s.name));
+        for s in self.p.structs.iter().filter(|s| !s.is_abstract() && s.tparams.is_empty()) {
+            self.fwd.push_str(&format!("typedef struct {} {};\n", s.c_name, s.c_name));
         }
         for e in &self.p.enums {
             if e.is_plain() {
@@ -858,13 +1078,16 @@ impl<'a> Gen<'a> {
             }
         }
         for i in 0..self.p.structs.len() {
-            self.ensure_struct(i);
+            if !self.p.structs[i].is_abstract() && self.p.structs[i].tparams.is_empty() {
+                self.ensure_struct(i);
+            }
         }
         for i in 0..self.p.enums.len() {
             self.ensure_enum(i);
         }
         let mut fn_protos = String::new();
-        let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.opts.test || self.p.fns[i].is_test.is_none()).collect();
+        let selected: Vec<usize> =
+            (0..self.p.fns.len()).filter(|&i| (self.opts.test || self.p.fns[i].is_test.is_none()) && self.p.fns[i].tparams.is_empty()).collect();
         for &i in &selected {
             let sig = self.signature(&self.p.fns[i]);
             fn_protos.push_str(&sig);
@@ -891,7 +1114,10 @@ impl<'a> Gen<'a> {
     }
 
     fn signature(&mut self, f: &Function) -> String {
-        let ret = self.c_type(&f.ret);
+        let mut ret = self.c_type(&f.ret);
+        if f.ret_ref {
+            ret.push_str(" *");
+        }
         let mut params = vec![];
         for &p in &f.params {
             let l = &f.locals[p];
@@ -1273,6 +1499,15 @@ impl<'a> Gen<'a> {
                 let f = self.f.unwrap();
                 let ret = f.ret.clone();
                 match e {
+                    Some(e) if f.ret_ref => {
+                        let rt = self.c_type(&ret);
+                        let lv = self.lvalue(e);
+                        let r = self.fresh_name("ret");
+                        let mut code = vec![format!("{} *{} = &{};", rt, r, lv)];
+                        code.extend(self.cleanup(Exit::Return));
+                        code.push(format!("return {};", r));
+                        self.line(&format!("{{ {} }}", code.join(" ")));
+                    }
                     Some(e) if ret != Ty::Void => {
                         let rt = self.c_type(&ret);
                         let v = self.expr(e);
@@ -1406,7 +1641,7 @@ impl<'a> Gen<'a> {
     /// The "has a value" test and the value, for an optional held in `v`.
     fn opt_parts(&self, t: &Ty, v: &str) -> (String, String) {
         match t {
-            Ty::Option(inner) if matches!(**inner, Ty::Boxed(_)) => (format!("({} != NULL)", v), v.to_string()),
+            Ty::Option(inner) if is_ptr_box(&inner) => (format!("({} != NULL)", v), v.to_string()),
             Ty::Option(_) => (format!("{}.has", v), format!("{}.value", v)),
             Ty::Result(_, _) => (format!("!{}.is_err", v), format!("{}.ok", v)),
             _ => ("true".into(), v.to_string()),
@@ -1548,7 +1783,7 @@ impl<'a> Gen<'a> {
             }
             Pat::Some(inner) | Pat::Ok(inner) | Pat::Err(inner) => {
                 let (test, val, it) = match (p, t) {
-                    (Pat::Some(_), Ty::Option(i)) if matches!(**i, Ty::Boxed(_)) => (format!("({} != NULL)", v), v.to_string(), (**i).clone()),
+                    (Pat::Some(_), Ty::Option(i)) if is_ptr_box(&i) => (format!("({} != NULL)", v), v.to_string(), (**i).clone()),
                     (Pat::Some(_), Ty::Option(i)) => (format!("{}.has", v), format!("{}.value", v), (**i).clone()),
                     (Pat::Ok(_), Ty::Result(a, _)) => (format!("!{}.is_err", v), format!("{}.ok", v), (**a).clone()),
                     (Pat::Err(_), Ty::Result(_, e)) => (format!("{}.is_err", v), format!("{}.err", v), (**e).clone()),
@@ -1560,7 +1795,7 @@ impl<'a> Gen<'a> {
                 }
             }
             Pat::None => Some(match t {
-                Ty::Option(i) if matches!(**i, Ty::Boxed(_)) => format!("({} == NULL)", v),
+                Ty::Option(i) if is_ptr_box(&i) => format!("({} == NULL)", v),
                 _ => format!("(!{}.has)", v),
             }),
             Pat::Tuple(items) => {
@@ -1591,7 +1826,7 @@ impl<'a> Gen<'a> {
                 }
             }
             Pat::Some(inner) => match t {
-                Ty::Option(i) if matches!(**i, Ty::Boxed(_)) => self.pat_binds(inner, v, i, out),
+                Ty::Option(i) if is_ptr_box(&i) => self.pat_binds(inner, v, i, out),
                 Ty::Option(i) => self.pat_binds(inner, &format!("{}.value", v), i, out),
                 _ => {}
             },
@@ -1631,7 +1866,7 @@ impl<'a> Gen<'a> {
 
     /// An lvalue for `e`, making a temporary if needed.
     fn lvalue(&mut self, e: &ir::Expr) -> String {
-        if is_lvalue(e) || self.fresh(e) {
+        if is_lvalue(self.p, e) || self.fresh(e) {
             return self.borrow(e);
         }
         let t = self.add_temp(&e.ty, false);
@@ -1734,7 +1969,7 @@ impl<'a> Gen<'a> {
             K::TupleField(b, i) => format!("{}.f{}", self.borrow(b), i),
             K::Len(b) => match &b.ty {
                 Ty::Array(_, n) => {
-                    if is_lvalue(b) {
+                    if is_lvalue(self.p, b) {
                         format!("INT64_C({})", n)
                     } else {
                         let v = self.borrow(b);
@@ -1745,7 +1980,7 @@ impl<'a> Gen<'a> {
             },
             K::Index(b, i) => self.index(b, i, span),
             K::SliceRange(b, lo, hi, inclusive) => self.slice_range(b, lo, hi, *inclusive, span, &e.ty),
-            K::Call(fid, args) => {
+            K::Call(fid, _, args) => {
                 let f = &self.p.fns[*fid];
                 let items: Vec<(&ir::Expr, Pass)> = args
                     .iter()
@@ -1762,7 +1997,16 @@ impl<'a> Gen<'a> {
                     })
                     .collect();
                 let (prelude, out) = self.operands(&items);
-                wrap(prelude, format!("{}({})", f.c_name, out.join(", ")))
+                let call = format!("{}({})", f.c_name, out.join(", "));
+                if f.ret_ref {
+                    if prelude.is_empty() {
+                        format!("(*{})", call)
+                    } else {
+                        format!("(*({{ {}{}; }}))", prelude, call)
+                    }
+                } else {
+                    wrap(prelude, call)
+                }
             }
             K::Builtin(b, args) => self.builtin(*b, args, &e.ty, span),
             K::Unary(op, x) => {
@@ -1813,7 +2057,7 @@ impl<'a> Gen<'a> {
             K::Unwrap(inner) => {
                 let ot = self.c_type(&inner.ty);
                 let ptr = inner.ty.is_nullable_ptr_option();
-                if is_lvalue(inner) {
+                if is_lvalue(self.p, inner) {
                     let pl = self.expr(inner);
                     if !self.debug() {
                         return if ptr { pl } else { format!("{}.value", pl) };
@@ -1968,6 +2212,8 @@ impl<'a> Gen<'a> {
                 let v = self.expr(msg);
                 format!("((uni_Error){{ .message = {} }})", v)
             }
+            K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
+            K::IfaceCall(..) => unreachable!("interface calls are resolved by monomorphization"),
             K::Hoisted(v, is_ptr) => if *is_ptr { format!("(*{})", v) } else { v.clone() },
             K::Range(..) | K::Poison => "0".into(),
         }
@@ -2011,7 +2257,7 @@ impl<'a> Gen<'a> {
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
         if !self.debug() {
-            let base = if matches!(b.ty, Ty::Slice(_)) && !is_lvalue(b) && !self.fresh(b) { format!("({})", self.expr(b)) } else { self.borrow(b) };
+            let base = if matches!(b.ty, Ty::Slice(_)) && !is_lvalue(self.p, b) && !self.fresh(b) { format!("({})", self.expr(b)) } else { self.borrow(b) };
             return format!("{}.{}[{}]", base, field, idx);
         }
         let bt = self.c_type(&b.ty);
@@ -2106,10 +2352,13 @@ impl<'a> Gen<'a> {
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
-                let r = if a.ty == Ty::Str {
-                    format!("(uni_str_cmp({}, {}) {} 0)", v[0], v[1], op.text())
-                } else {
-                    format!("({} {} {})", v[0], op.text(), v[1])
+                let r = match &a.ty {
+                    Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool => format!("({} {} {})", v[0], op.text(), v[1]),
+                    Ty::Enum(id) if self.is_plain_enum(*id) => format!("({} {} {})", v[0], op.text(), v[1]),
+                    t => {
+                        let c = self.cmp_expr(&t.clone(), &v[0], &v[1]);
+                        format!("({} {} 0)", c, op.text())
+                    }
                 };
                 wrap(pre, r)
             }
@@ -2241,6 +2490,13 @@ impl<'a> Gen<'a> {
                 let v = self.borrow(x);
                 format!("(*{})", v)
             }
+            Coerce::ToAny(i) => {
+                let Ty::Boxed(inner) = &x.ty else { unreachable!() };
+                let vt = self.vtable(inner, i);
+                let bt = self.c_type(to);
+                let v = self.expr(x);
+                format!("(({}){{ .data = (void *)({}), .vt = &{} }})", bt, v, vt)
+            }
         }
     }
 
@@ -2308,10 +2564,8 @@ impl<'a> Gen<'a> {
             }),
             "sort" => {
                 let cmp_name = format!("uni_cmp_{}", self.mangle(&elem));
-                let cmp_body = match &elem {
-                    Ty::Str => "    return uni_str_cmp(*(const uni_str *)a, *(const uni_str *)b);\n".to_string(),
-                    _ => format!("    {} x = *(const {} *)a, y = *(const {} *)b;\n    return (x > y) - (x < y);\n", et, et, et),
-                };
+                let c = self.cmp_expr(&elem, "x", "y");
+                let cmp_body = format!("    {} x = *(const {} *)a, y = *(const {} *)b;\n    return {};\n", et, et, et, c);
                 let cmp = self.helper(&cmp_name, format!("static int {}(const void *a, const void *b)", cmp_name), move |_| cmp_body);
                 self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
                     format!("    if (l->len > 1) qsort(l->ptr, (size_t)l->len, sizeof *l->ptr, {});\n", cmp)
@@ -2400,6 +2654,10 @@ impl<'a> Gen<'a> {
             Builtin::Copy => {
                 let t = args[0].expr.ty.clone();
                 let v = arg(self, 0);
+                // In generic code `x.copy()` keeps the type `T`, even when `T` is a view.
+                if *ty == t {
+                    return self.copy_expr(&t, &v);
+                }
                 match &t {
                     Ty::Str => format!("uni_str_to_string({})", v),
                     Ty::Slice(e) => {

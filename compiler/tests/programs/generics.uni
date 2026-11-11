@@ -1,0 +1,138 @@
+// Generics, interfaces, `any` and returned views beyond example 15.
+interface Named {
+    fn name(self): String
+    fn rename(mut self, to: str)
+}
+
+struct Pet implements Named {
+    label: String
+    legs: i64
+
+    fn name(self): String { return self.label.copy() }
+    fn rename(mut self, to: str) { self.label = to.copy() }
+}
+
+struct Robot implements Named {
+    serial: i64
+
+    fn name(self): String { return "robot {self.serial}" }
+    fn rename(mut self, to: str) { self.serial = to.len }
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+
+    fn swap(own self): Pair<B, A> {
+        return Pair<B, A> { first: self.second, second: self.first }
+    }
+}
+
+struct Queue<T> {
+    items: List<T>
+
+    fn new(): Queue<T> {
+        return Queue<T> { items: [] }
+    }
+
+    fn put(mut self, own item: T) { self.items.push(item) }
+
+    fn take(mut self): T? {
+        if self.items.len == 0 { return None }
+        return self.items.remove(0)
+    }
+
+    fn peek(self): &T {
+        return self.items[0]
+    }
+}
+
+fn shout<T: Named>(thing: T): String {
+    return "{thing.name()}!"
+}
+
+fn rename_all(mut things: List<Box<any Named>>, prefix: str) {
+    for mut t in things {
+        const old = t.name()
+        t.rename("{prefix}-{old}")
+    }
+}
+
+fn count_equal<T: Eq>(items: [T], target: T): i64 {
+    var n = 0
+    for item in items {
+        if item == target { n += 1 }
+    }
+    return n
+}
+
+fn smallest<T: Ord>(items: [T]): &T {
+    var best = 0
+    for i in 1..items.len {
+        if items[i] < items[best] { best = i }
+    }
+    return items[best]
+}
+
+fn twice<T: Ord>(items: [T]): &T {
+    return smallest(items)
+}
+
+fn wrap<T>(own value: T): Queue<T> {
+    var q = Queue<T>.new()
+    q.put(value)
+    return q
+}
+
+struct Score {
+    points: i64
+    name: String
+}
+
+fn main() {
+    const dog = Pet { label: "rex", legs: 4 }
+    print(shout(dog))
+    print(shout(Robot { serial: 7 }))
+
+    var zoo: List<Box<any Named>> = [Box.new(Pet { label: "cat", legs: 4 }), Box.new(Robot { serial: 9 })]
+    rename_all(mut zoo, "zoo")
+    for animal in zoo {
+        print(animal.name())
+    }
+    const copied = zoo.copy()
+    print(copied.len)
+
+    const p = Pair<i64, String> { first: 1, second: "one" }
+    const q = p.swap()
+    print("{q.first} {q.second}")
+
+    var words = Queue<String>.new()
+    words.put("alpha")
+    words.put("beta")
+    print(words.peek())
+    print(words.take())
+    print(words.take())
+    print(words.take())
+
+    var nested = Queue<Queue<i64>>.new()
+    nested.put(wrap(5))
+    nested.put(wrap(6))
+    var inner = nested.take() ?? Queue<i64>.new()
+    print(inner.take())
+
+    print(count_equal([1, 2, 1, 3, 1], 1))
+    print(count_equal(["a", "b", "a"], "a"))
+    print(smallest([5, 3, 8]))
+    print(twice(["pear", "apple", "fig"]))
+
+    const scores = [Score { points: 3, name: "c" }, Score { points: 1, name: "z" }, Score { points: 1, name: "a" }]
+    print(smallest(scores).name)
+    var sorted = List<Score>.new()
+    for s in scores {
+        sorted.push(s.copy())
+    }
+    sorted.sort()
+    print(sorted[0].name)
+    print(sorted[2].points)
+    print((1, "b") < (1, "c"))
+}

@@ -209,9 +209,23 @@ impl<'a> Parser<'a> {
                 Ok(Item::Import(ImportDecl { path, alias, c_header, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
-                let lo = self.span();
-                self.skip_balanced_item()?;
-                Ok(Item::Unsupported("interfaces", lo))
+                self.advance();
+                let name = self.ident()?;
+                let generics = self.generics()?;
+                self.expect(Tok::LBrace)?;
+                let mut methods = vec![];
+                loop {
+                    self.skip_newlines();
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    let attrs = self.attrs()?;
+                    methods.push(self.fn_decl_body(attrs, false)?);
+                    if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
+                        self.end_of_statement()?;
+                    }
+                }
+                Ok(Item::Interface(InterfaceDecl { name, generics, methods }))
             }
             Tok::Type => {
                 let lo = self.span();
@@ -233,37 +247,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_balanced_item(&mut self) -> PResult<()> {
-        while !self.at(&Tok::LBrace) && !self.at(&Tok::Eof) {
-            self.advance();
-        }
-        let mut depth = 0;
-        loop {
-            match self.advance().tok {
-                Tok::LBrace => depth += 1,
-                Tok::RBrace => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                }
-                Tok::Eof => return Err(self.error_expected("`}`")),
-                _ => {}
-            }
-        }
-    }
-
-    fn generics(&mut self) -> PResult<Vec<Ident>> {
+    fn generics(&mut self) -> PResult<Vec<Generic>> {
         let mut out = vec![];
         if self.eat(&Tok::Lt) {
             loop {
-                out.push(self.ident()?);
+                let name = self.ident()?;
+                let mut bounds = vec![];
                 if self.eat(&Tok::Colon) {
-                    self.ty()?;
+                    bounds.push(self.ty()?);
                     while self.eat(&Tok::Plus) {
-                        self.ty()?;
+                        bounds.push(self.ty()?);
                     }
                 }
+                out.push(Generic { name, bounds });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -274,6 +270,11 @@ impl<'a> Parser<'a> {
     }
 
     fn fn_decl(&mut self, attrs: Vec<Ident>) -> PResult<FnDecl> {
+        self.fn_decl_body(attrs, true)
+    }
+
+    /// A function, or with `body` false an interface method signature.
+    fn fn_decl_body(&mut self, attrs: Vec<Ident>, with_body: bool) -> PResult<FnDecl> {
         let lo = self.span();
         let is_unsafe = self.eat(&Tok::Unsafe);
         let is_async = self.eat(&Tok::Async);
@@ -291,16 +292,17 @@ impl<'a> Parser<'a> {
         self.expect(Tok::RParen)?;
         let mut ret = None;
         let mut ret_ref = None;
+        let mut ret_mut = false;
         if self.eat(&Tok::Colon) {
             if self.at(&Tok::Amp) {
                 let s = self.advance().span;
-                self.eat(&Tok::Mut);
+                ret_mut = self.eat(&Tok::Mut);
                 ret_ref = Some(s);
             }
             ret = Some(self.ty()?);
         }
-        let body = self.block()?;
-        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, body, is_unsafe, is_async, span: lo.to(self.prev_span()) })
+        let body = if with_body { self.block()? } else { Block { stmts: vec![], span: self.prev_span() } };
+        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, span: lo.to(self.prev_span()) })
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -485,8 +487,8 @@ impl<'a> Parser<'a> {
             }
             Tok::Any => {
                 self.advance();
-                self.ty()?;
-                TypeExpr::Unsupported("`any` interface values", lo.to(self.prev_span()))
+                let name = self.ident()?;
+                TypeExpr::Any(name, lo.to(self.prev_span()))
             }
             Tok::Ident(_) => {
                 let name = self.ident()?;

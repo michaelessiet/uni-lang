@@ -1,0 +1,7 @@
+error[E0130]: `Point` does not implement `Shape`, which `describe` requires
+   --> compiler/tests/errors/missing_bound.uni:14:11
+    |
+  9 | fn describe<T: Shape>(shape: T): f64 {
+    |             - `T` must implement `Shape`
+ 14 |     print(describe(Point { x: 1.0 }))
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^ `Point` would need `implements Shape`

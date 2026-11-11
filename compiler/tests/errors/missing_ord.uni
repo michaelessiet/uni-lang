@@ -1,0 +1,9 @@
+fn largest<T>(items: [T]): &T {
+    var best = 0
+    for i in 1..items.len {
+        if items[i] > items[best] { best = i }
+    }
+    return items[best]
+}
+
+fn main() {}

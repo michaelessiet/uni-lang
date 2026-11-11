@@ -1,0 +1,8 @@
+error[E0131]: `Square` does not define `area`, which `Shape` requires
+  --> compiler/tests/errors/missing_method.uni:5:26
+   |
+ 2 |     fn area(self): f64
+   |        ---- required here
+ 5 | struct Square implements Shape {
+   |                          ^^^^^ `Shape` needs `fn area(self): f64`
+   |        ------ add the method to this type

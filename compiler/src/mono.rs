@@ -1,0 +1,240 @@
+//! Monomorphization: every generic function and struct is copied once per set of type
+//! arguments it is used with, so the C generator only ever sees concrete types (SPEC.md
+//! section 11: "compiled separately for each set of type arguments").
+
+use std::collections::HashMap;
+
+use crate::ast::ParamMode;
+use crate::codegen::{pass_by_value, Layouts};
+use crate::ir::{self, Coerce, ExprKind as K, FnId, LocalKind, Program};
+use crate::types::Ty;
+
+struct Mono {
+    p: Program,
+    fn_inst: HashMap<(FnId, Vec<Ty>), FnId>,
+    struct_inst: HashMap<(usize, Vec<Ty>), usize>,
+    fn_subst: HashMap<FnId, HashMap<u32, Ty>>,
+    queue: Vec<FnId>,
+    vtables: HashMap<(Ty, usize), Vec<FnId>>,
+}
+
+pub fn monomorphize(p: Program) -> Program {
+    let mut m = Mono { p, fn_inst: HashMap::new(), struct_inst: HashMap::new(), fn_subst: HashMap::new(), queue: vec![], vtables: HashMap::new() };
+    for (id, s) in m.p.structs.iter().enumerate() {
+        if let Some((t, args)) = &s.template {
+            if *t != id {
+                m.struct_inst.insert((*t, args.clone()), id);
+            }
+        }
+    }
+    for f in 0..m.p.fns.len() {
+        if m.p.fns[f].tparams.is_empty() {
+            m.rewrite(f, &HashMap::new());
+        }
+    }
+    while let Some(f) = m.queue.pop() {
+        let subst = m.fn_subst[&f].clone();
+        m.rewrite(f, &subst);
+    }
+    let mut vt: Vec<(Ty, usize, Vec<FnId>)> = m.vtables.into_iter().map(|((t, i), fs)| (t, i, fs)).collect();
+    vt.sort_by_key(|v| v.2.first().copied().unwrap_or(0));
+    m.p.vtables = vt;
+    finalize(&mut m.p);
+    m.p
+}
+
+fn mangle(p: &Program, t: &Ty) -> String {
+    match t {
+        Ty::Int(k) => k.name().into(),
+        Ty::F32 => "f32".into(),
+        Ty::F64 => "f64".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Char => "char".into(),
+        Ty::Str => "str".into(),
+        Ty::String => "String".into(),
+        Ty::Error => "Error".into(),
+        Ty::Slice(e) => format!("Slice_{}", mangle(p, e)),
+        Ty::Array(e, n) => format!("Arr{}_{}", n, mangle(p, e)),
+        Ty::List(e) => format!("List_{}", mangle(p, e)),
+        Ty::Boxed(e) => format!("Box_{}", mangle(p, e)),
+        Ty::Option(e) => format!("Opt_{}", mangle(p, e)),
+        Ty::Result(a, b) => format!("Res_{}_{}", mangle(p, a), mangle(p, b)),
+        Ty::Tuple(ts) => format!("Tup{}_{}", ts.len(), ts.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_")),
+        Ty::Struct(id) => struct_c_name(p, *id),
+        Ty::Enum(id) => p.enums[*id].name.clone(),
+        Ty::Any(i) => format!("any_{}", p.interfaces[*i].name),
+        Ty::Param(n) => format!("P{}", n),
+        _ => "void".into(),
+    }
+}
+
+/// `Stack<String>` becomes `Stack_String`.
+pub fn struct_c_name(p: &Program, id: usize) -> String {
+    let s = &p.structs[id];
+    match &s.template {
+        Some((t, args)) if *t != id => format!("{}_{}", s.name, args.iter().map(|a| mangle(p, a)).collect::<Vec<_>>().join("_")),
+        _ => s.name.clone(),
+    }
+}
+
+fn finalize(p: &mut Program) {
+    let names: Vec<String> = (0..p.structs.len()).map(|i| struct_c_name(p, i)).collect();
+    for (s, n) in p.structs.iter_mut().zip(names) {
+        s.c_name = n;
+    }
+    let layouts = Layouts {
+        structs: p.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
+        enums: p.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
+    };
+    for f in &mut p.fns {
+        if !f.tparams.is_empty() {
+            continue;
+        }
+        let ret_ref = f.ret_ref;
+        for &id in &f.params.clone() {
+            let l = &mut f.locals[id];
+            l.by_ref = match l.kind {
+                LocalKind::Param(ParamMode::Mut) => true,
+                // A returned view must point at the caller's data, so such parameters are passed by address.
+                LocalKind::Param(ParamMode::Read) if ret_ref => !matches!(l.ty, Ty::Slice(_) | Ty::Str),
+                LocalKind::Param(ParamMode::Read) => !pass_by_value(&l.ty, &layouts),
+                _ => false,
+            };
+        }
+    }
+}
+
+impl Mono {
+    fn subst(&mut self, t: &Ty, map: &HashMap<u32, Ty>) -> Ty {
+        match t {
+            Ty::Param(p) => map.get(p).cloned().unwrap_or_else(|| t.clone()),
+            Ty::Slice(e) => Ty::Slice(Box::new(self.subst(e, map))),
+            Ty::Array(e, n) => Ty::Array(Box::new(self.subst(e, map)), *n),
+            Ty::List(e) => Ty::List(Box::new(self.subst(e, map))),
+            Ty::Boxed(e) => Ty::Boxed(Box::new(self.subst(e, map))),
+            Ty::Option(e) => Ty::Option(Box::new(self.subst(e, map))),
+            Ty::Range(e) => Ty::Range(Box::new(self.subst(e, map))),
+            Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
+            Ty::Struct(id) => match self.p.structs[*id].template.clone() {
+                Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
+                    let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
+                    Ty::Struct(self.struct_instance(tid, new))
+                }
+                _ => t.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn mentions_struct_params(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Struct(id) => self.p.structs[*id].is_abstract(),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.mentions_struct_params(e),
+            Ty::Result(a, b) => self.mentions_struct_params(a) || self.mentions_struct_params(b),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_struct_params(t)),
+            _ => false,
+        }
+    }
+
+    fn struct_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+        let params = self.p.structs[tid].tparams.clone();
+        if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
+            return tid;
+        }
+        if let Some(&id) = self.struct_inst.get(&(tid, args.clone())) {
+            return id;
+        }
+        let id = self.p.structs.len();
+        self.struct_inst.insert((tid, args.clone()), id);
+        let map: HashMap<u32, Ty> = params.iter().cloned().zip(args.iter().cloned()).collect();
+        let template = self.p.structs[tid].clone();
+        self.p.structs.push(ir::StructDef {
+            name: template.name.clone(),
+            c_name: String::new(),
+            fields: vec![],
+            template: Some((tid, args)),
+            tparams: vec![],
+            methods: template.methods.clone(),
+        });
+        let fields = template.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: self.subst(&f.ty, &map) }).collect();
+        self.p.structs[id].fields = fields;
+        id
+    }
+
+    fn fn_instance(&mut self, fid: FnId, targs: Vec<Ty>) -> FnId {
+        if targs.is_empty() {
+            return fid;
+        }
+        if let Some(&id) = self.fn_inst.get(&(fid, targs.clone())) {
+            return id;
+        }
+        let id = self.p.fns.len();
+        self.fn_inst.insert((fid, targs.clone()), id);
+        let mut f = self.p.fns[fid].clone();
+        let map: HashMap<u32, Ty> = f.tparams.iter().cloned().zip(targs.iter().cloned()).collect();
+        let suffix: Vec<String> = targs.iter().map(|t| mangle(&self.p, t)).collect();
+        f.c_name = format!("{}__{}", f.c_name, suffix.join("_"));
+        f.tparams = vec![];
+        self.p.fns.push(f);
+        self.fn_subst.insert(id, map);
+        self.queue.push(id);
+        id
+    }
+
+    /// The function implementing method `name` for a concrete type.
+    fn method_of(&mut self, t: &Ty, name: &str) -> Option<FnId> {
+        match t {
+            Ty::Struct(id) => {
+                let f = *self.p.structs[*id].methods.get(name)?;
+                let targs = match &self.p.structs[*id].template {
+                    Some((_, args)) => args.clone(),
+                    None => vec![],
+                };
+                Some(self.fn_instance(f, targs))
+            }
+            Ty::Enum(id) => self.p.enums[*id].methods.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    fn rewrite(&mut self, fid: FnId, map: &HashMap<u32, Ty>) {
+        let mut f = self.p.fns[fid].clone();
+        for l in &mut f.locals {
+            l.ty = self.subst(&l.ty, map);
+        }
+        f.ret = self.subst(&f.ret, map);
+        let mut visit = |e: &mut ir::Expr| {
+            e.ty = self.subst(&e.ty, map);
+            match &mut e.kind {
+                K::Call(callee, targs, _) if !targs.is_empty() => {
+                    let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
+                    *callee = self.fn_instance(*callee, concrete);
+                    targs.clear();
+                }
+                K::IfaceCall(name, args) => {
+                    let recv = args[0].expr.ty.clone();
+                    let name = name.clone();
+                    let target = self.method_of(&recv, &name).expect("bounds were checked");
+                    let args = std::mem::take(args);
+                    e.kind = K::Call(target, vec![], args);
+                }
+                K::Coerce(Coerce::ToAny(i), x) => {
+                    let i = *i;
+                    if let Ty::Boxed(inner) = &x.ty {
+                        let t = (**inner).clone();
+                        if !self.vtables.contains_key(&(t.clone(), i)) {
+                            let names: Vec<String> = self.p.interfaces[i].methods.iter().map(|m| m.name.clone()).collect();
+                            let fs = names.iter().map(|n| self.method_of(&t, n).expect("implements was checked")).collect();
+                            self.vtables.insert((t, i), fs);
+                        }
+                    }
+                }
+                K::Match(m) => m.ty = self.subst(&m.ty, map),
+                _ => {}
+            }
+        };
+        ir::walk_block_mut(&mut f.body, &mut visit);
+        self.p.fns[fid] = f;
+    }
+}

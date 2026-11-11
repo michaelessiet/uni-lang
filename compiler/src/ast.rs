@@ -17,7 +17,9 @@ pub enum TypeExpr {
     Tuple(Vec<TypeExpr>, Span),
     Optional(Box<TypeExpr>, Span),
     Void(Span),
-    /// A type form this compiler does not support yet: `fn(..)`, `*T`, `shared T`, `any I`.
+    /// `any Interface`
+    Any(Ident, Span),
+    /// A type form this compiler does not support yet: `fn(..)`, `*T`, `shared T`.
     Unsupported(&'static str, Span),
 }
 
@@ -30,6 +32,7 @@ impl TypeExpr {
             | TypeExpr::Tuple(_, span)
             | TypeExpr::Optional(_, span)
             | TypeExpr::Void(span)
+            | TypeExpr::Any(_, span)
             | TypeExpr::Unsupported(_, span) => *span,
         }
     }
@@ -48,7 +51,23 @@ pub enum Item {
     Const(ConstDecl),
     Test(TestDecl),
     Import(ImportDecl),
+    Interface(InterfaceDecl),
     Unsupported(&'static str, Span),
+}
+
+/// A type parameter with its bounds: `T: Shape + Ord`.
+#[derive(Clone, Debug)]
+pub struct Generic {
+    pub name: Ident,
+    pub bounds: Vec<TypeExpr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InterfaceDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    /// Signatures only; their bodies are empty.
+    pub methods: Vec<FnDecl>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,10 +92,12 @@ pub struct Param {
 pub struct FnDecl {
     pub name: Ident,
     pub attrs: Vec<Ident>,
-    pub generics: Vec<Ident>,
+    pub generics: Vec<Generic>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub ret_ref: Option<Span>,
+    /// `&mut T` returns.
+    pub ret_mut: bool,
     pub body: Block,
     pub is_unsafe: bool,
     pub is_async: bool,
@@ -93,7 +114,7 @@ pub struct Field {
 #[derive(Clone, Debug)]
 pub struct StructDecl {
     pub name: Ident,
-    pub generics: Vec<Ident>,
+    pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDecl>,
@@ -108,7 +129,7 @@ pub struct Variant {
 #[derive(Clone, Debug)]
 pub struct EnumDecl {
     pub name: Ident,
-    pub generics: Vec<Ident>,
+    pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
     pub variants: Vec<Variant>,
     pub methods: Vec<FnDecl>,

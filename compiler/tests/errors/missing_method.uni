@@ -1,0 +1,9 @@
+interface Shape {
+    fn area(self): f64
+}
+
+struct Square implements Shape {
+    side: f64
+}
+
+fn main() {}
