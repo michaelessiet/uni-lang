@@ -15,7 +15,12 @@ pub struct Parser<'a> {
 }
 
 pub fn parse_program(src: &str) -> PResult<Program> {
-    let toks = lexer::lex(src)?;
+    parse_range(src, 0, src.len())
+}
+
+/// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`.
+pub fn parse_range(src: &str, lo: usize, hi: usize) -> PResult<Program> {
+    let toks = lexer::lex_range(src, lo, hi, false)?;
     let mut p = Parser { src, toks, pos: 0, no_struct: false };
     p.program()
 }
@@ -127,12 +132,15 @@ impl<'a> Parser<'a> {
 
     fn program(&mut self) -> PResult<Program> {
         let mut items = vec![];
+        let mut public = vec![];
         self.skip_newlines();
         while !self.at(&Tok::Eof) {
-            items.push(self.item()?);
+            let (item, is_pub) = self.item()?;
+            items.push(item);
+            public.push(is_pub);
             self.end_of_statement()?;
         }
-        Ok(Program { items })
+        Ok(Program { items, public })
     }
 
     fn attrs(&mut self) -> PResult<Vec<Ident>> {
@@ -147,9 +155,14 @@ impl<'a> Parser<'a> {
         Ok(attrs)
     }
 
-    fn item(&mut self) -> PResult<Item> {
+    fn item(&mut self) -> PResult<(Item, bool)> {
         let attrs = self.attrs()?;
-        self.eat(&Tok::Pub);
+        let is_pub = self.eat(&Tok::Pub);
+        let attrs = if is_pub && attrs.is_empty() { self.attrs()? } else { attrs };
+        self.item_body(attrs).map(|i| (i, is_pub))
+    }
+
+    fn item_body(&mut self, attrs: Vec<Ident>) -> PResult<Item> {
         match self.peek().clone() {
             Tok::Fn | Tok::Unsafe | Tok::Async => Ok(Item::Fn(self.fn_decl(attrs)?)),
             Tok::Struct => Ok(Item::Struct(self.struct_decl()?)),
@@ -184,6 +197,7 @@ impl<'a> Parser<'a> {
                 let lo = self.advance().span;
                 let mut c_header = None;
                 let mut link = None;
+                let mut names = None;
                 let mut path = vec![];
                 if matches!(self.peek(), Tok::Ident(n) if n == "c") && matches!(self.peek_at(1), Tok::Str(_)) {
                     self.advance();
@@ -214,11 +228,32 @@ impl<'a> Parser<'a> {
                 } else {
                     path.push(self.ident()?);
                     while self.eat(&Tok::Dot) {
+                        if self.eat(&Tok::LBrace) {
+                            // `import a.b.{x, y as z}`
+                            let mut list = vec![];
+                            loop {
+                                self.skip_newlines();
+                                if self.at(&Tok::RBrace) {
+                                    break;
+                                }
+                                let n = self.ident()?;
+                                let a = if self.eat(&Tok::As) { Some(self.ident()?) } else { None };
+                                list.push((n, a));
+                                self.skip_newlines();
+                                if !self.eat(&Tok::Comma) {
+                                    break;
+                                }
+                            }
+                            self.skip_newlines();
+                            self.expect(Tok::RBrace)?;
+                            names = Some(list);
+                            break;
+                        }
                         path.push(self.ident()?);
                     }
                 }
-                let alias = if self.eat(&Tok::As) { Some(self.ident()?) } else { None };
-                Ok(Item::Import(ImportDecl { path, alias, c_header, link, span: lo.to(self.prev_span()) }))
+                let alias = if names.is_none() && self.eat(&Tok::As) { Some(self.ident()?) } else { None };
+                Ok(Item::Import(ImportDecl { path, alias, c_header, link, names, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
                 self.advance();
@@ -512,7 +547,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Any => {
                 self.advance();
-                let name = self.ident()?;
+                let mut name = self.ident()?;
+                // `any shapes.Shape`: an interface from another module, kept as one dotted name.
+                if self.eat(&Tok::Dot) {
+                    let item = self.ident()?;
+                    name = Ident { name: format!("{}.{}", name.name, item.name), span: name.span.to(item.span) };
+                }
                 TypeExpr::Any(name, lo.to(self.prev_span()))
             }
             Tok::Ident(_) => {
@@ -520,7 +560,18 @@ impl<'a> Parser<'a> {
                 if self.at(&Tok::Dot) {
                     self.advance();
                     let item = self.ident()?;
-                    return Ok(TypeExpr::Qualified(name, item, lo.to(self.prev_span())));
+                    let mut args = vec![];
+                    if self.at(&Tok::Lt) {
+                        self.advance();
+                        loop {
+                            args.push(self.ty()?);
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                        }
+                        self.expect(Tok::Gt)?;
+                    }
+                    return Ok(TypeExpr::Qualified(name, item, args, lo.to(self.prev_span())));
                 }
                 let mut args = vec![];
                 if self.at(&Tok::Lt) {
@@ -1110,18 +1161,22 @@ impl<'a> Parser<'a> {
                             e = Expr { kind: ExprKind::Field(Box::new(e), name), span };
                         }
                     }
-                    // `arena.alloc<Token>(n)`: a method with type arguments.
+                    // `arena.alloc<Token>(n)` and `shapes.Stack<i64>.new()`: names with type arguments.
                     if let ExprKind::Field(..) = &e.kind {
                         if self.at(&Tok::Lt) {
                             if let Some(args) = self.try_type_args() {
-                                if self.at(&Tok::LParen) {
-                                    let ExprKind::Field(b, name) = e.kind else { unreachable!() };
-                                    let span = b.span.to(self.prev_span());
-                                    e = Expr { kind: ExprKind::GenericField(b, name, args), span };
-                                } else {
-                                    return Err(Diagnostic::new("E0001", "type arguments here must be followed by a call", self.span(), "expected `(`"));
-                                }
+                                let ExprKind::Field(b, name) = e.kind else { unreachable!() };
+                                let span = b.span.to(self.prev_span());
+                                e = Expr { kind: ExprKind::GenericField(b, name, args), span };
                             }
+                        }
+                        // `shapes.Circle { radius: 1.0 }`: a struct from another module.
+                        let typeish = match &e.kind {
+                            ExprKind::Field(b, n) | ExprKind::GenericField(b, n, _) => is_type_name(&n.name) && matches!(b.kind, ExprKind::Name(_)),
+                            _ => false,
+                        };
+                        if typeish && self.at(&Tok::LBrace) && !self.no_struct {
+                            return self.struct_lit(e);
                         }
                     }
                 }

@@ -8,6 +8,7 @@ mod diag;
 mod exhaust;
 mod ir;
 mod lexer;
+mod modules;
 mod mono;
 mod moves;
 mod parser;
@@ -21,6 +22,7 @@ use source::Source;
 
 const USAGE: &str = "usage:
   uni run FILE.uni [ARGS...]                       build in debug mode and run
+                                                   (a folder means its main.uni)
   uni build FILE.uni [--release] [--cpu native] [-o PATH] [--emit-c]
                                                    build an executable (or write the C with --emit-c)
   uni check FILE.uni [--json]                      report errors without building
@@ -59,9 +61,30 @@ fn main() {
     exit(code);
 }
 
-fn load(path: &str) -> Source {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Source::new(path.to_string(), text),
+/// A program's files, read and parsed.
+struct Loaded {
+    src: Source,
+    mods: Vec<modules::Module>,
+    diags: Vec<diag::Diagnostic>,
+}
+
+/// The entry file for a path: a directory means its `main.uni`.
+fn entry_path(path: &str) -> String {
+    let p = Path::new(path);
+    if p.is_dir() {
+        let s = p.join("main.uni").to_string_lossy().to_string();
+        return s.strip_prefix("./").map(|r| r.to_string()).unwrap_or(s);
+    }
+    path.to_string()
+}
+
+fn load(path: &str) -> Loaded {
+    let path = entry_path(path);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let (src, mods, diags) = modules::load(&path, text);
+            Loaded { src, mods, diags }
+        }
         Err(e) => {
             eprintln!("uni: cannot read {}: {}", path, e);
             exit(2);
@@ -69,17 +92,19 @@ fn load(path: &str) -> Source {
     }
 }
 
-/// Parses and checks a file. On errors, prints them (as text or JSON) and returns None.
-fn front_end(src: &Source, test_mode: bool, json: bool) -> Option<ir::Program> {
-    let diags = match parser::parse_program(&src.text) {
-        Err(d) => vec![d],
-        Ok(prog) => {
-            let (p, diags) = check::Checker::new(src).run(&prog, test_mode);
-            if let Some(p) = p {
-                return Some(mono::monomorphize(p));
-            }
-            diags
+/// Parses and checks a program. On errors, prints them (as text or JSON) and returns None.
+fn front_end(l: &Loaded, test_mode: bool, json: bool) -> Option<ir::Program> {
+    let src = &l.src;
+    let diags = if !l.diags.is_empty() {
+        let mut d = l.diags.clone();
+        diag::normalize(&mut d);
+        d
+    } else {
+        let (p, diags) = check::Checker::new(src).run_modules(&l.mods, test_mode);
+        if let Some(p) = p {
+            return Some(mono::monomorphize(p));
         }
+        diags
     };
     if json {
         for d in &diags {
@@ -175,8 +200,9 @@ fn scratch_dir() -> PathBuf {
     dir
 }
 
-fn build_to(src: &Source, out: &Path, opts: &BuildOptions) -> bool {
-    let Some(program) = front_end(src, opts.test, false) else { return false };
+fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
+    let src = &l.src;
+    let Some(program) = front_end(l, opts.test, false) else { return false };
     let c = codegen::generate(&program, src, &codegen::Options { release: opts.release, test: opts.test });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
@@ -267,10 +293,11 @@ fn cmd_build(args: &[String]) -> i32 {
         return 2;
     };
     let src = load(&file);
-    let stem = Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "a.out".into());
+    let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
+    let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src, &codegen::Options { release, test: false });
+        let c = codegen::generate(&program, &src.src, &codegen::Options { release, test: false });
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

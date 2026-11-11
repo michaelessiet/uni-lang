@@ -1,0 +1,6 @@
+error[E0505]: module `lib.geo` has no item `aera`
+  --> compiler/tests/modules/unknown_item/main.uni:4:15
+   |
+ 4 |     print(geo.aera())
+   |               ^^^^ not declared there
+suggestion: change `aera` to `area` on line 4

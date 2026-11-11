@@ -1,0 +1,28 @@
+// A program in several files. `import a.b` loads a/b.uni from the project root (this folder,
+// which holds uni.toml); only items marked `pub` can be used from other files.
+import store.item.{Item, Category}
+import store.inventory
+import util.money as fmt
+
+fn main() {
+    var stock = inventory.Inventory.new()
+    stock.add(Item { name: "lamp", price_cents: 2499, category: Category.Home }, 3)
+    stock.add(Item { name: "mug", price_cents: 899, category: Category.Kitchen }, 10)
+    stock.add(Item { name: "pan", price_cents: 3450, category: Category.Kitchen }, 2)
+    stock.add(Item { name: "lamp", price_cents: 2499, category: Category.Home }, 1)
+
+    for line in stock.report() {
+        print(line)
+    }
+    print("kitchen: {fmt.dollars(stock.value_of(Category.Kitchen))}")
+    print("total: {fmt.dollars(stock.total_value())}")
+
+    match stock.take("mug", 4) {
+        Ok(left) => print("took 4 mugs, {left} left"),
+        Err(e) => print(e.message),
+    }
+    match stock.take("pan", 5) {
+        Ok(left) => print("took 5 pans, {left} left"),
+        Err(e) => print(e.message),
+    }
+}

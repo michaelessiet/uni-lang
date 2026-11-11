@@ -21,6 +21,8 @@ enum Sym {
     Field(usize, usize),
     Iface(usize),
     TParam(u32),
+    /// `import a.b`: another file of the program.
+    Module(usize),
 }
 
 struct FieldInfo<'a> {
@@ -218,6 +220,14 @@ pub struct Checker<'a> {
     consts: Vec<ConstInfo<'a>>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
+    /// Multi-file programs: the module being checked, the scopes of the others (swapped in
+    /// with `enter`), each module's own items with whether they are `pub`, module names,
+    /// and the module each file holds.
+    cur_module: usize,
+    saved_scopes: Vec<Scope>,
+    own_items: Vec<HashMap<String, (Sym, bool, Span)>>,
+    module_names: Vec<String>,
+    file_module: Vec<usize>,
     refs: HashMap<Sym, Vec<Span>>,
     out: Vec<Option<ir::Function>>,
     cur: Ctx,
@@ -237,6 +247,8 @@ pub struct Checker<'a> {
     spawn_closure: bool,
     /// Checking the operand of a misplaced `await`, already reported.
     bad_await: bool,
+    /// Whether the item being collected is `pub`.
+    next_public: bool,
     /// `import c`: headers, libraries, the names the C namespaces go by, and what the
     /// headers declare, read when first needed.
     c_headers: Vec<String>,
@@ -371,7 +383,29 @@ fn literal_target(t: &Ty) -> &Ty {
     }
 }
 
-const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process"];
+use crate::modules::STD_MODULES;
+
+/// The names visible in one module: its items and what it imports.
+#[derive(Default)]
+struct Scope {
+    globals: HashMap<String, Sym>,
+    modules: HashMap<String, Span>,
+    c_aliases: HashMap<String, Span>,
+}
+
+/// Where an item's declaration starts, for the file it is in.
+fn item_span(item: &ast::Item) -> Span {
+    match item {
+        ast::Item::Fn(f) => f.span,
+        ast::Item::Struct(s) => s.name.span,
+        ast::Item::Enum(e) => e.name.span,
+        ast::Item::Const(c) => c.name.span,
+        ast::Item::Test(t) => t.span,
+        ast::Item::Import(i) => i.span,
+        ast::Item::Interface(i) => i.name.span,
+        ast::Item::Unsupported(_, s) => *s,
+    }
+}
 
 /// The functions of the `io`, `fs`, `os` and `process` modules: parameters, result, and
 /// whether they may wait (`@blocking`).
@@ -439,6 +473,11 @@ impl<'a> Checker<'a> {
             consts: vec![],
             globals: HashMap::new(),
             modules: HashMap::new(),
+            cur_module: 0,
+            saved_scopes: vec![],
+            own_items: vec![HashMap::new()],
+            module_names: vec![String::new()],
+            file_module: vec![0],
             refs: HashMap::new(),
             out: vec![],
             cur: Ctx::global(),
@@ -452,6 +491,7 @@ impl<'a> Checker<'a> {
             borrow_closure: false,
             spawn_closure: false,
             bad_await: false,
+            next_public: false,
             c_headers: vec![],
             c_links: vec![],
             c_aliases: HashMap::new(),
@@ -496,8 +536,29 @@ impl<'a> Checker<'a> {
 
     // ---------- declarations ----------
 
-    pub fn run(mut self, prog: &'a ast::Program, test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
-        self.collect(prog);
+    /// Checks a program of one or more files; the first is the entry file.
+    pub fn run_modules(mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
+        let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
+        let progs: Vec<&'a ast::Program> = mods.iter().map(|m| &m.ast).collect();
+        self.module_names = names.clone();
+        self.own_items = names.iter().map(|_| HashMap::new()).collect();
+        self.saved_scopes = names.iter().map(|_| Scope::default()).collect();
+        self.file_module = vec![0; self.src.files.len()];
+        for (m, p) in progs.iter().enumerate() {
+            for item in &p.items {
+                let f = self.src.file_index(item_span(item).lo);
+                self.file_module[f] = m;
+            }
+        }
+        for (m, p) in progs.iter().enumerate() {
+            self.enter(m);
+            self.collect(p, m == 0);
+        }
+        for (m, p) in progs.iter().enumerate() {
+            self.enter(m);
+            self.link_imports(p);
+        }
+        self.enter(0);
         self.resolve_bounds();
         self.resolve_interfaces();
         self.resolve_fields();
@@ -514,6 +575,7 @@ impl<'a> Checker<'a> {
             self.check_fn(i);
         }
         self.check_naming();
+        self.enter(0);
         let main = self.globals.get("main").and_then(|s| if let Sym::Fn(f) = s { Some(*f) } else { None });
         let has_tests = self.fns.iter().any(|f| f.test_name.is_some());
         {
@@ -552,7 +614,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|s| ir::StructDef {
                 name: s.decl.name.name.clone(),
-                c_name: s.decl.name.name.clone(),
+                c_name: format!("{}{}", self.prefix_of(s.decl.name.span), s.decl.name.name),
                 fields: s.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: f.ty.clone() }).collect(),
                 template: s.template.clone(),
                 tparams: s.tparams.clone(),
@@ -563,7 +625,7 @@ impl<'a> Checker<'a> {
             .enums
             .iter()
             .map(|e| ir::EnumDef {
-                name: e.name.clone(),
+                name: format!("{}{}", self.prefix_of(e.span), e.name),
                 variants: e
                     .variants
                     .iter()
@@ -579,7 +641,7 @@ impl<'a> Checker<'a> {
             .ifaces
             .iter()
             .map(|i| ir::IfaceDef {
-                name: i.name.clone(),
+                name: format!("{}{}", self.prefix_of(i.span), i.name),
                 methods: i
                     .methods
                     .iter()
@@ -618,6 +680,145 @@ impl<'a> Checker<'a> {
             return;
         }
         self.globals.insert(name.name.clone(), sym);
+        let public = self.next_public;
+        let m = self.cur_module;
+        self.own_items[m].insert(name.name.clone(), (sym, public, name.span));
+    }
+
+    /// Switches to the scope of module `m`; returns the module that was current.
+    fn enter(&mut self, m: usize) -> usize {
+        let prev = self.cur_module;
+        if m == prev {
+            return prev;
+        }
+        let cur = Scope {
+            globals: std::mem::take(&mut self.globals),
+            modules: std::mem::take(&mut self.modules),
+            c_aliases: std::mem::take(&mut self.c_aliases),
+        };
+        self.saved_scopes[prev] = cur;
+        let next = std::mem::take(&mut self.saved_scopes[m]);
+        self.globals = next.globals;
+        self.modules = next.modules;
+        self.c_aliases = next.c_aliases;
+        self.cur_module = m;
+        prev
+    }
+
+    /// The module whose file holds `span`.
+    fn module_at(&self, span: Span) -> usize {
+        self.file_module.get(self.src.file_index(span.lo)).copied().unwrap_or(0)
+    }
+
+    fn prefix_of(&self, span: Span) -> String {
+        let n = &self.module_names[self.module_at(span)];
+        if n.is_empty() {
+            String::new()
+        } else {
+            format!("{}__", n.replace('.', "_"))
+        }
+    }
+
+    /// The prefix that keeps C names of a module apart from those of other modules.
+    fn c_prefix(&self) -> String {
+        let n = &self.module_names[self.cur_module];
+        if n.is_empty() {
+            String::new()
+        } else {
+            format!("{}__", n.replace('.', "_"))
+        }
+    }
+
+    /// `import a.b`, `import a.b as x` and `import a.b.{p, q as r}`.
+    fn link_imports(&mut self, prog: &'a ast::Program) {
+        for item in &prog.items {
+            let ast::Item::Import(imp) = item else { continue };
+            if imp.c_header.is_some() || imp.path.is_empty() {
+                continue;
+            }
+            let name: String = imp.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+            let Some(target) = self.module_names.iter().position(|n| *n == name) else { continue };
+            if target == self.cur_module {
+                self.err(Diagnostic::new("E0501", format!("module `{}` imports itself", name), imp.span, "remove this import"));
+                continue;
+            }
+            self.next_public = false;
+            match &imp.names {
+                None => {
+                    let last = imp.alias.clone().unwrap_or_else(|| imp.path.last().unwrap().clone());
+                    if let Some(prev) = self.globals.get(&last.name).copied() {
+                        let at = self.sym_span(prev);
+                        let mut d = Diagnostic::new("E0112", format!("`{}` is already declared in this file", last.name), last.span, "imported here");
+                        if at != Span::default() {
+                            d = d.related(at, "declared here");
+                        }
+                        self.err(d.suggestion(format!("rename the import: `import {} as {}_module`", name, last.name), vec![edit(Span::empty_at(imp.span.hi), format!(" as {}_module", last.name))]));
+                        continue;
+                    }
+                    self.globals.insert(last.name.clone(), Sym::Module(target));
+                }
+                Some(list) => {
+                    for (n, alias) in list {
+                        let Some(sym) = self.module_item(target, n) else { continue };
+                        let local = alias.as_ref().unwrap_or(n);
+                        if let Some(prev) = self.globals.get(&local.name).copied() {
+                            let at = self.sym_span(prev);
+                            self.err(
+                                Diagnostic::new("E0112", format!("`{}` is already declared in this file", local.name), local.span, "imported here")
+                                    .related(at, "declared here"),
+                            );
+                            continue;
+                        }
+                        self.globals.insert(local.name.clone(), sym);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `pub` item of another module, reporting E0505 or E0506 when it is missing or private.
+    fn module_item(&mut self, m: usize, name: &ast::Ident) -> Option<Sym> {
+        match self.own_items[m].get(&name.name).copied() {
+            Some((sym, true, _)) => Some(sym),
+            Some((_, false, at)) => {
+                let mname = self.module_names[m].clone();
+                let sym = self.own_items[m][&name.name].0;
+                let start = self.item_start(sym, at);
+                self.err(
+                    Diagnostic::new("E0506", format!("`{}` is private to module `{}`", name.name, mname), name.span, "used here")
+                        .related(at, "declared here without `pub`")
+                        .fix(format!("add `pub` before `{}` in {}", name.name, self.src.path_of(at.lo)), vec![edit(Span::empty_at(start), "pub ")]),
+                );
+                // Reported; checking goes on as if it were public, so nothing else is reported for it.
+                Some(sym)
+            }
+            None => {
+                let mname = self.module_names[m].clone();
+                let candidates: Vec<(String, Option<Span>)> =
+                    self.own_items[m].iter().filter(|(_, v)| v.1).map(|(k, v)| (k.clone(), Some(v.2))).collect();
+                let mut d = Diagnostic::new("E0505", format!("module `{}` has no item `{}`", mname, name.name), name.span, "not declared there");
+                if let Some((best, _)) = closest(&name.name, &candidates) {
+                    let line = self.line_of(name.span);
+                    d = d.suggestion(format!("change `{}` to `{}` on line {}", name.name, best, line), vec![edit(name.span, best.clone())]);
+                }
+                self.err(d);
+                None
+            }
+        }
+    }
+
+    /// Where `pub` goes for an item: before its attributes and keyword.
+    fn item_start(&self, sym: Sym, name_span: Span) -> u32 {
+        match sym {
+            Sym::Fn(f) => self.fns[f].decl.map(|d| d.attrs.first().map(|a| a.span.lo).unwrap_or(d.span.lo)).unwrap_or(name_span.lo),
+            _ => {
+                // `struct Name`, `enum Name`, `const NAME`, `interface Name`: back to the keyword.
+                let text = &self.src.text[..name_span.lo as usize];
+                let trimmed = text.trim_end();
+                let kw_start = trimmed.rfind(|c: char| c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+                kw_start as u32
+            }
+        }
     }
 
     fn new_tparams(&mut self, generics: &'a [ast::Generic]) -> Vec<u32> {
@@ -636,6 +837,7 @@ impl<'a> Checker<'a> {
 
     fn resolve_bounds(&mut self) {
         for p in 0..self.tparams.len() {
+            self.enter(self.module_at(self.tparams[p].span));
             let decl = self.tparams[p].decl;
             let mut bounds = vec![];
             for b in decl {
@@ -653,6 +855,11 @@ impl<'a> Checker<'a> {
                             _ => self.err(Diagnostic::new("E0111", format!("unknown interface `{}`", other), name.span, "a bound must be an interface")),
                         },
                     },
+                    ast::TypeExpr::Qualified(m, n, args, _) if args.is_empty() => {
+                        if let Some(i) = self.qualified_iface(m, n) {
+                            bounds.push(Bound::Iface(i));
+                        }
+                    }
                     other => self.err(Diagnostic::new("E0111", "a bound must be the name of an interface", other.span(), "not an interface")),
                 }
             }
@@ -662,6 +869,7 @@ impl<'a> Checker<'a> {
 
     fn resolve_interfaces(&mut self) {
         for i in 0..self.ifaces.len() {
+            self.enter(self.module_at(self.ifaces[i].span));
             let decl = self.ifaces[i].decl;
             if !decl.generics.is_empty() {
                 self.err(unsupported("generic interfaces", decl.name.span));
@@ -863,6 +1071,8 @@ impl<'a> Checker<'a> {
             todo.push((false, eid, &self.enums[eid].decl.implements));
         }
         for (is_struct, id, list) in todo {
+            let at = if is_struct { self.structs[id].span } else { self.enums[id].span };
+            self.enter(self.module_at(at));
             let mut ids = vec![];
             for t in list {
                 match t {
@@ -874,6 +1084,11 @@ impl<'a> Checker<'a> {
                         _ if matches!(name.name.as_str(), "Eq" | "Ord" | "Hash") => {}
                         _ => self.err(Diagnostic::new("E0111", format!("unknown interface `{}`", name.name), name.span, "not declared")),
                     },
+                    ast::TypeExpr::Qualified(m, n, args, _) if args.is_empty() => {
+                        if let Some(i) = self.qualified_iface(m, n) {
+                            ids.push((i, n.span));
+                        }
+                    }
                     other => self.err(Diagnostic::new("E0111", "expected the name of an interface", other.span(), "not an interface")),
                 }
             }
@@ -952,12 +1167,14 @@ impl<'a> Checker<'a> {
             Sym::Field(s, f) => self.structs[s].fields[f].span,
             Sym::Iface(i) => self.ifaces[i].span,
             Sym::TParam(p) => self.tparams[p as usize].span,
+            Sym::Module(_) => Span::default(),
         }
     }
 
-    fn collect(&mut self, prog: &'a ast::Program) {
+    fn collect(&mut self, prog: &'a ast::Program, is_entry: bool) {
         let mut test_count = 0;
-        for item in &prog.items {
+        for (index, item) in prog.items.iter().enumerate() {
+            self.next_public = prog.public.get(index).copied().unwrap_or(false);
             match item {
                 ast::Item::Struct(s) => {
                     let id = self.structs.len();
@@ -1007,6 +1224,8 @@ impl<'a> Checker<'a> {
                     self.consts.push(ConstInfo { name: c.name.name.clone(), span: c.name.span, decl: c, state: 0, value: None });
                     self.declare(&c.name, Sym::Const(id));
                 }
+                // Only the entry file's tests run; another file's tests run when it is the entry.
+                ast::Item::Test(_) if !is_entry => {}
                 ast::Item::Test(t) => {
                     test_count += 1;
                     let id = self.fns.len();
@@ -1046,6 +1265,14 @@ impl<'a> Checker<'a> {
                     }
                     let path: Vec<&str> = imp.path.iter().map(|i| i.name.as_str()).collect();
                     let name = path.join(".");
+                    if self.module_names.contains(&name) {
+                        // A file of the program: linked once every file is collected.
+                        continue;
+                    }
+                    if imp.names.is_some() {
+                        self.err(Diagnostic::new("E0505", format!("`{}` is a standard library module; use its items as `{}.name`", name, name), imp.span, "standard modules are used through their name"));
+                        continue;
+                    }
                     if !STD_MODULES.contains(&name.as_str()) {
                         self.err(Diagnostic::new(
                             "E0501",
@@ -1087,10 +1314,11 @@ impl<'a> Checker<'a> {
                 self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline` and `@blocking`"));
             }
         }
+        let prefix = self.c_prefix();
         let c_name = match &owner {
-            Some((_, tname)) => format!("{}_{}", tname, f.name.name),
+            Some((_, tname)) => format!("{}{}_{}", prefix, tname, f.name.name),
             None if f.is_extern => format!("uni_ext_{}", f.name.name),
-            None => format!("fn_{}", f.name.name),
+            None => format!("fn_{}{}", prefix, f.name.name),
         };
         let id = self.fns.len();
         self.fns.push(FnInfo {
@@ -1135,6 +1363,7 @@ impl<'a> Checker<'a> {
     fn resolve_fields(&mut self) {
         for sid in 0..self.structs.len() {
             let decl = self.structs[sid].decl;
+            self.enter(self.module_at(decl.name.span));
             self.generic_scope = self.scope_of(&self.structs[sid].tparams.clone());
             let mut fields = vec![];
             let mut seen: HashMap<String, Span> = HashMap::new();
@@ -1164,6 +1393,7 @@ impl<'a> Checker<'a> {
         self.generic_scope.clear();
         for eid in 0..self.enums.len() {
             let decl = self.enums[eid].decl;
+            self.enter(self.module_at(decl.name.span));
             let mut variants = vec![];
             let mut seen: HashSet<String> = HashSet::new();
             for v in &decl.variants {
@@ -1274,6 +1504,7 @@ impl<'a> Checker<'a> {
     fn resolve_signatures(&mut self) {
         for fid in 0..self.fns.len() {
             let Some(decl) = self.fns[fid].decl else { continue };
+            self.enter(self.module_at(decl.span));
             let owner = self.fns[fid].owner.clone();
             self.generic_scope = self.scope_of(&self.fns[fid].tparams.clone());
             let mut params = vec![];
@@ -1381,10 +1612,10 @@ impl<'a> Checker<'a> {
             ast::TypeExpr::Void(_) => Ty::Void,
             ast::TypeExpr::Optional(inner, _) => Ty::Option(Box::new(self.resolve_type(inner))),
             ast::TypeExpr::Ptr(inner, _) => match &**inner {
-                ast::TypeExpr::Qualified(m, n, s) => Ty::Ptr(Box::new(self.c_type_name(m, n, *s, true))),
+                ast::TypeExpr::Qualified(m, n, a, s) if self.c_aliases.contains_key(&m.name) && a.is_empty() => Ty::Ptr(Box::new(self.c_type_name(m, n, *s, true))),
                 _ => Ty::Ptr(Box::new(self.resolve_type(inner))),
             },
-            ast::TypeExpr::Qualified(m, n, s) => self.c_type_name(m, n, *s, false),
+            ast::TypeExpr::Qualified(m, n, a, s) => self.qualified_type(m, n, a, *s),
             ast::TypeExpr::Slice(inner, _) => Ty::Slice(Box::new(self.resolve_type(inner))),
             ast::TypeExpr::Tuple(items, _) => Ty::Tuple(items.iter().map(|t| self.resolve_type(t)).collect()),
             ast::TypeExpr::Array(inner, n, _) => {
@@ -1472,6 +1703,14 @@ impl<'a> Checker<'a> {
                         }
                         if n == "Box" {
                             if let ast::TypeExpr::Any(iname, ispan) = &args[0] {
+                                if let Some((m, n)) = iname.name.split_once('.') {
+                                    let mi = ast::Ident { name: m.to_string(), span: iname.span };
+                                    let ni = ast::Ident { name: n.to_string(), span: iname.span };
+                                    return match self.qualified_iface(&mi, &ni) {
+                                        Some(i) => Ty::Boxed(Box::new(Ty::Any(i))),
+                                        None => Ty::Poison,
+                                    };
+                                }
                                 return match self.globals.get(&iname.name).copied() {
                                     Some(Sym::Iface(i)) => {
                                         self.add_ref(Sym::Iface(i), iname.span);
@@ -1658,6 +1897,12 @@ impl<'a> Checker<'a> {
         if self.consts[i].state != 0 {
             return;
         }
+        let prev = self.enter(self.module_at(self.consts[i].span));
+        self.check_const_in(i);
+        self.enter(prev);
+    }
+
+    fn check_const_in(&mut self, i: usize) {
         self.consts[i].state = 1;
         let decl = self.consts[i].decl;
         let saved = std::mem::replace(&mut self.cur, Ctx::global());
@@ -1792,6 +2037,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&mut self, fid: usize) {
+        self.enter(self.module_at(self.fns[fid].span));
         let info = &self.fns[fid];
         let ret = info.ret.clone();
         let ret_span = info.ret_span;
@@ -3442,7 +3688,20 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         match self.globals.get(&id.name).copied() {
-            Some(Sym::Const(c)) => {
+            Some(sym @ Sym::Const(_)) => self.sym_value(sym, id, span, exp),
+            Some(Sym::Module(m)) => {
+                let mname = self.module_names[m].clone();
+                self.err(Diagnostic::new("E0101", format!("`{}` is a module, not a value", id.name), span, format!("use one of its items, as in `{}.name`; it is the file {}.uni", id.name, mname.replace('.', "/"))));
+                ir::Expr::poison(span)
+            }
+            _ => self.name_value(id, span, exp),
+        }
+    }
+
+    /// The value of a constant, or the error for a name that is not a value.
+    fn sym_value(&mut self, sym: Sym, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        match sym {
+            Sym::Const(c) => {
                 self.add_ref(Sym::Const(c), span);
                 if self.consts[c].state == 1 {
                     self.err(Diagnostic::new("E0120", format!("`{}` is defined in terms of itself", id.name), span, "used inside its own definition"));
@@ -3465,18 +3724,137 @@ impl<'a> Checker<'a> {
                 }
                 v
             }
-            Some(Sym::Fn(f)) => {
+            Sym::Fn(f) => {
                 self.add_ref(Sym::Fn(f), span);
                 self.err(unsupported("functions used as values", span));
                 ir::Expr::poison(span)
             }
-            Some(Sym::Struct(_)) | Some(Sym::Enum(_)) => {
+            Sym::Struct(_) | Sym::Enum(_) => {
                 self.err(Diagnostic::new("E0101", format!("`{}` is a type, not a value", id.name), span, "write a struct literal or call one of its functions"));
                 ir::Expr::poison(span)
             }
             _ => {
                 self.unknown_name(id);
                 ir::Expr::poison(span)
+            }
+        }
+    }
+
+    fn name_value(&mut self, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        match self.globals.get(&id.name).copied() {
+            Some(sym) => self.sym_value(sym, id, span, exp),
+            None => {
+                self.unknown_name(id);
+                ir::Expr::poison(span)
+            }
+        }
+    }
+
+    /// The module a name stands for, if it is an imported file and not a local.
+    fn imported_module(&self, base: &ast::Expr) -> Option<usize> {
+        match &base.kind {
+            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => match self.globals.get(&n.name) {
+                Some(Sym::Module(m)) => Some(*m),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `shapes.area(c)` and `shapes.largest<i64>(xs)`
+    fn module_fn_call(&mut self, m: usize, name: &ast::Ident, args: &[ast::Arg], span: Span, _subst: HashMap<u32, Ty>, targs: Option<(&[ast::TypeExpr], Span)>) -> ir::Expr {
+        let Some(sym) = self.module_item(m, name) else {
+            for a in args {
+                self.expr(&a.value, None);
+            }
+            return ir::Expr::poison(span);
+        };
+        let Sym::Fn(f) = sym else {
+            self.err(Diagnostic::new("E0101", format!("`{}` is not a function", name.name), name.span, "it cannot be called"));
+            return ir::Expr::poison(span);
+        };
+        self.add_ref(Sym::Fn(f), name.span);
+        let mut subst = HashMap::new();
+        if let Some((targs, tspan)) = targs {
+            let params = self.fns[f].tparams.clone();
+            if params.len() != targs.len() {
+                self.err(Diagnostic::new(
+                    "E0115",
+                    format!("`{}` takes {} type argument{}, found {}", name.name, params.len(), if params.len() == 1 { "" } else { "s" }, targs.len()),
+                    tspan,
+                    "wrong number of type arguments",
+                ));
+                return ir::Expr::poison(span);
+            }
+            for (p, t) in params.iter().zip(targs) {
+                let ty = self.resolve_type(t);
+                subst.insert(*p, ty);
+            }
+        }
+        self.call_expr(f, args, span, None, subst)
+    }
+
+    /// `module.Interface` in a bound, an `implements` list or `any`.
+    fn qualified_iface(&mut self, m: &ast::Ident, n: &ast::Ident) -> Option<usize> {
+        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+            self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file", m.name)));
+            return None;
+        };
+        match self.module_item(idx, n)? {
+            Sym::Iface(i) => {
+                self.add_ref(Sym::Iface(i), n.span);
+                Some(i)
+            }
+            _ => {
+                self.err(Diagnostic::new("E0111", format!("`{}.{}` is not an interface", m.name, n.name), n.span, "expected an interface"));
+                None
+            }
+        }
+    }
+
+    /// `module.Type` in a type, or `c.name` for an imported C header.
+    fn qualified_type(&mut self, m: &ast::Ident, n: &ast::Ident, args: &[ast::TypeExpr], span: Span) -> Ty {
+        if self.c_aliases.contains_key(&m.name) && args.is_empty() {
+            return self.c_type_name(m, n, span, false);
+        }
+        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+            self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file, or import a C header", m.name)));
+            return Ty::Poison;
+        };
+        let Some(sym) = self.module_item(idx, n) else { return Ty::Poison };
+        match sym {
+            Sym::Struct(id) => {
+                self.add_ref(Sym::Struct(id), n.span);
+                let want = self.structs[id].tparams.len();
+                if want != args.len() {
+                    self.err(Diagnostic::new(
+                        "E0115",
+                        format!("`{}` takes {} type argument{}, found {}", n.name, want, if want == 1 { "" } else { "s" }, args.len()),
+                        span,
+                        "wrong number of type arguments",
+                    ));
+                    return Ty::Poison;
+                }
+                if want == 0 {
+                    return Ty::Struct(id);
+                }
+                let targs: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
+                if targs.iter().any(|t| t.is_poison()) {
+                    return Ty::Poison;
+                }
+                Ty::Struct(self.instance(id, targs, span))
+            }
+            Sym::Enum(id) => {
+                self.add_ref(Sym::Enum(id), n.span);
+                Ty::Enum(id)
+            }
+            Sym::Iface(_) => {
+                self.err(Diagnostic::new("E0133", format!("`{}.{}` is an interface, not a type", m.name, n.name), span, format!("use `Box<any {}.{}>`, or a type parameter", m.name, n.name)));
+                Ty::Poison
+            }
+            _ => {
+                self.err(Diagnostic::new("E0101", format!("`{}.{}` is not a type", m.name, n.name), span, "a function or constant"));
+                Ty::Poison
             }
         }
     }
@@ -3523,8 +3901,24 @@ impl<'a> Checker<'a> {
         b
     }
 
-    fn type_of_name(&self, base: &ast::Expr) -> Option<Ty> {
+    fn type_of_name(&mut self, base: &ast::Expr) -> Option<Ty> {
         match &base.kind {
+            // `shapes.Circle` and `shapes.Stack<i64>`
+            ast::ExprKind::Field(b, n) | ast::ExprKind::GenericField(b, n, _) if self.imported_module(b).is_some() && n.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) => {
+                let args: &[ast::TypeExpr] = match &base.kind {
+                    ast::ExprKind::GenericField(_, _, a) => a,
+                    _ => &[],
+                };
+                let ab = match &b.kind {
+                    ast::ExprKind::Name(a) => a.clone(),
+                    _ => unreachable!(),
+                };
+                let ab = ab.clone();
+                match self.qualified_type(&ab, n, args, base.span) {
+                    Ty::Poison => Some(Ty::Poison),
+                    t => Some(t),
+                }
+            }
             ast::ExprKind::Name(n) => {
                 if self.lookup_local(&n.name).is_some() {
                     return None;
@@ -3558,7 +3952,7 @@ impl<'a> Checker<'a> {
                 if !self.modules.contains_key(&n.name) {
                     self.err(
                         Diagnostic::new("E0504", format!("module `{}` is not imported", n.name), n.span, "used here")
-                            .fix(format!("add `import {}` at the top of the file", n.name), vec![edit(Span::empty_at(0), format!("import {}\n", n.name))]),
+                            .fix(format!("add `import {}` at the top of the file", n.name), vec![edit(Span::empty_at(self.src.files[self.src.file_index(n.span.lo)].base as u32), format!("import {}\n", n.name))]),
                     );
                 }
                 return Some(n.name.clone());
@@ -3568,6 +3962,12 @@ impl<'a> Checker<'a> {
     }
 
     fn field(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span, _exp: Option<&Ty>) -> ir::Expr {
+        if let Some(m) = self.imported_module(base) {
+            if !name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) || self.own_items[m].get(&name.name).map(|i| matches!(i.0, Sym::Const(_))).unwrap_or(false) {
+                let Some(sym) = self.module_item(m, name) else { return ir::Expr::poison(span) };
+                return self.sym_value(sym, name, span, _exp);
+            }
+        }
         if self.c_namespace(base).is_some() {
             return match self.c_item(name) {
                 Some(crate::cimport::CItem::Value(t)) => self.mk(K::CValue(name.name.clone()), t, span),
@@ -3599,8 +3999,10 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         if let Some(t) = self.type_of_name(base) {
-            if let (Ty::Enum(eid), ast::ExprKind::Name(tn)) = (&t, &base.kind) {
-                self.add_ref(Sym::Enum(*eid), tn.span);
+            if let Ty::Enum(eid) = &t {
+                if let ast::ExprKind::Name(tn) = &base.kind {
+                    self.add_ref(Sym::Enum(*eid), tn.span);
+                }
                 if let Some(vi) = self.enums[*eid].variants.iter().position(|v| v.name == name.name) {
                     self.add_ref(Sym::Variant(*eid, vi), name.span);
                     if !self.enums[*eid].variants[vi].fields.is_empty() {
@@ -3974,7 +4376,7 @@ impl<'a> Checker<'a> {
     /// A type that memory is allocated for: C structs are allowed, since C knows their size.
     fn pointee_type(&mut self, t: &ast::TypeExpr) -> Ty {
         match t {
-            ast::TypeExpr::Qualified(m, n, s) => self.c_type_name(m, n, *s, true),
+            ast::TypeExpr::Qualified(m, n, a, s) if self.c_aliases.contains_key(&m.name) && a.is_empty() => self.c_type_name(m, n, *s, true),
             _ => self.resolve_type(t),
         }
     }
@@ -4481,6 +4883,19 @@ impl<'a> Checker<'a> {
 
     fn struct_lit(&mut self, ty: &ast::Expr, fields: &[(ast::Ident, ast::Expr)], span: Span, exp: Option<&Ty>) -> ir::Expr {
         let sid = match &ty.kind {
+            ast::ExprKind::Field(..) | ast::ExprKind::GenericField(..) => match self.type_of_name(ty) {
+                Some(Ty::Struct(id)) => id,
+                Some(Ty::Poison) => {
+                    for (_, v) in fields {
+                        self.expr(v, None);
+                    }
+                    return ir::Expr::poison(span);
+                }
+                _ => {
+                    self.err(Diagnostic::new("E0101", format!("`{}` is not a struct", self.text(ty.span)), ty.span, "a struct literal needs a struct type"));
+                    return ir::Expr::poison(span);
+                }
+            },
             ast::ExprKind::Name(n) => match self.globals.get(&n.name).copied() {
                 Some(Sym::Struct(id)) => {
                     self.add_ref(Sym::Struct(id), n.span);
@@ -4823,6 +5238,11 @@ impl<'a> Checker<'a> {
                 if let Some(m) = self.module_of(base) {
                     return self.module_call(&m, name, args, span);
                 }
+                if let Some(m) = self.imported_module(base) {
+                    if !name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
+                        return self.module_fn_call(m, name, args, span, HashMap::new(), None);
+                    }
+                }
                 if let ast::ExprKind::TypePath { name: tname, args: targs } = &base.kind {
                     let t = ast::TypeExpr::Named { name: tname.clone(), args: targs.clone(), span: base.span };
                     let ty = self.resolve_type(&t);
@@ -4857,6 +5277,15 @@ impl<'a> Checker<'a> {
                 let Some(a) = self.single_arg(args, "alloc", span) else { return ir::Expr::poison(span) };
                 let n = self.expr_as(&a.value, &I64);
                 self.mk(K::Builtin(Builtin::Alloc, vec![ir::Arg { expr: n, mode: ParamMode::Read }]), Ty::Ptr(Box::new(t)), span)
+            }
+            ast::ExprKind::GenericField(base, name, targs) if self.imported_module(base).is_some() && !name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) => {
+                let m = self.imported_module(base).unwrap();
+                self.module_fn_call(m, name, args, span, HashMap::new(), Some((targs, callee.span)))
+            }
+            ast::ExprKind::GenericField(base, name, targs) if self.imported_module(base).is_none() && name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) => {
+                let _ = targs;
+                self.err(Diagnostic::new("E0110", format!("`{}` is not an imported module", self.text(base.span)), base.span, "import the file that declares it"));
+                ir::Expr::poison(span)
             }
             ast::ExprKind::GenericField(base, name, targs) => {
                 let recv = self.expr(base, None);
@@ -5220,7 +5649,7 @@ impl<'a> Checker<'a> {
             )),
             Blocking::NeedsAttr(at) => {
                 let (line, _) = self.src.line_col(at);
-                let indent: String = self.src.line_text(line).chars().take_while(|c| c.is_whitespace()).collect();
+                let indent: String = self.src.line_text_at(at).chars().take_while(|c| c.is_whitespace()).collect();
                 let fname = if self.outer.is_empty() { self.cur.fn_name.clone() } else { self.outer[0].fn_name.clone() };
                 self.err(
                     Diagnostic::new("E0702", format!("`{}` may wait, so `{}` must be marked `@blocking`", what, fname), span, "this call may wait on I/O")

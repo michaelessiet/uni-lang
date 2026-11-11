@@ -51,10 +51,10 @@ pub fn edit(span: Span, replace: impl Into<String>) -> Edit {
 fn line_cols(src: &Source, span: Span) -> (usize, usize, usize) {
     let (line, col) = src.line_col(span.lo);
     let (end_line, end_col) = src.line_col(span.hi);
-    let end_col = if end_line == line {
+    let end_col = if end_line == line && src.file_index(span.hi) == src.file_index(span.lo) {
         end_col
     } else {
-        src.line_text(line).chars().count() + 1
+        src.line_text_at(span.lo).chars().count() + 1
     };
     (line, col, end_col.max(col))
 }
@@ -62,38 +62,56 @@ fn line_cols(src: &Source, span: Span) -> (usize, usize, usize) {
 pub fn render_text(src: &Source, d: &Diagnostic) -> String {
     let mut out = String::new();
     out.push_str(&format!("error[{}]: {}\n", d.code, d.message));
+    // Every span to show, by file and then in line order; the primary span's file first.
+    // (global line, file, local line, col, end, marker, label)
+    let mut marks: Vec<(usize, usize, usize, usize, usize, char, &str)> = vec![];
     let (pline, pcol, pend) = line_cols(src, d.span);
-
-    // Every span to show, in line order; the primary span first on a shared line.
-    let mut marks: Vec<(usize, usize, usize, char, &str)> = vec![(pline, pcol, pend, '^', d.label.as_str())];
+    let pfile = src.file_index(d.span.lo);
+    marks.push((src.global_line(d.span.lo), pfile, pline, pcol, pend, '^', d.label.as_str()));
     for (span, note) in &d.related {
         let (l, c, e) = line_cols(src, *span);
-        marks.push((l, c, e, '-', note.as_str()));
+        marks.push((src.global_line(span.lo), src.file_index(span.lo), l, c, e, '-', note.as_str()));
     }
-    let mut lines: Vec<usize> = marks.iter().map(|m| m.0).collect();
-    lines.sort();
-    lines.dedup();
-    let width = lines.iter().map(|l| l.to_string().len()).max().unwrap_or(1);
-
-    out.push_str(&format!("{}--> {}:{}:{}\n", " ".repeat(width + 1), src.path, pline, pcol));
-    out.push_str(&format!("{}|\n", " ".repeat(width + 2)));
-    for line in &lines {
-        let text = src.line_text(*line);
-        out.push_str(&format!(" {:>width$} | {}\n", line, text, width = width));
-        for (_, col, end, ch, label) in marks.iter().filter(|m| m.0 == *line) {
-            let prefix: String = text
-                .chars()
-                .take(col - 1)
-                .map(|c| if c == '\t' { '\t' } else { ' ' })
-                .collect();
-            let count = (end - col).max(1);
-            let mut marker = format!(" {:>width$} | {}{}", "", prefix, ch.to_string().repeat(count), width = width);
-            if !label.is_empty() {
-                marker.push(' ');
-                marker.push_str(label);
+    let mut files: Vec<usize> = vec![pfile];
+    for m in &marks {
+        if !files.contains(&m.1) {
+            files.push(m.1);
+        }
+    }
+    let width = marks.iter().map(|m| m.2.to_string().len()).max().unwrap_or(1);
+    for (fi, file) in files.iter().enumerate() {
+        let mut lines: Vec<(usize, usize)> = marks.iter().filter(|m| m.1 == *file).map(|m| (m.0, m.2)).collect();
+        lines.sort();
+        lines.dedup();
+        let (first_line, first_col) = if fi == 0 {
+            (pline, pcol)
+        } else {
+            let m = marks.iter().filter(|m| m.1 == *file).min_by_key(|m| m.0).unwrap();
+            (m.2, m.3)
+        };
+        if fi > 0 {
+            out.push_str(&format!("{}|\n", " ".repeat(width + 2)));
+        }
+        out.push_str(&format!("{}--> {}:{}:{}\n", " ".repeat(width + 1), src.files[*file].path, first_line, first_col));
+        out.push_str(&format!("{}|\n", " ".repeat(width + 2)));
+        for (gline, line) in &lines {
+            let text = src.global_line_text(*gline);
+            out.push_str(&format!(" {:>width$} | {}\n", line, text, width = width));
+            for (_, _, _, col, end, ch, label) in marks.iter().filter(|m| m.0 == *gline) {
+                let prefix: String = text
+                    .chars()
+                    .take(col - 1)
+                    .map(|c| if c == '\t' { '\t' } else { ' ' })
+                    .collect();
+                let count = (end - col).max(1);
+                let mut marker = format!(" {:>width$} | {}{}", "", prefix, ch.to_string().repeat(count), width = width);
+                if !label.is_empty() {
+                    marker.push(' ');
+                    marker.push_str(label);
+                }
+                out.push_str(&marker);
+                out.push('\n');
             }
-            out.push_str(&marker);
-            out.push('\n');
         }
     }
     match d.fixes.len() {
@@ -132,7 +150,8 @@ pub fn json_string(s: &str) -> String {
 }
 
 pub fn render_json(src: &Source, d: &Diagnostic) -> String {
-    let file = json_string(&src.path);
+    let file = json_string(src.path_of(d.span.lo));
+    let file_of = |span: Span| json_string(src.path_of(span.lo));
     let (line, col, end_col) = line_cols(src, d.span);
     let related: Vec<String> = d
         .related
@@ -141,7 +160,7 @@ pub fn render_json(src: &Source, d: &Diagnostic) -> String {
             let (l, c, e) = line_cols(src, *span);
             format!(
                 "{{\"file\":{},\"line\":{},\"col\":{},\"end_col\":{},\"note\":{}}}",
-                file,
+                file_of(*span),
                 l,
                 c,
                 e,
@@ -160,7 +179,7 @@ pub fn render_json(src: &Source, d: &Diagnostic) -> String {
                     let (l, c, ec) = line_cols(src, e.span);
                     format!(
                         "{{\"file\":{},\"line\":{},\"col\":{},\"end_col\":{},\"replace\":{}}}",
-                        file,
+                        file_of(e.span),
                         l,
                         c,
                         ec,
@@ -185,7 +204,7 @@ pub fn render_json(src: &Source, d: &Diagnostic) -> String {
         col,
         end_col,
         json_string(&d.label),
-        json_string(src.line_text(line)),
+        json_string(src.line_text_at(d.span.lo)),
         related.join(","),
         fixes.join(",")
     )
@@ -197,18 +216,27 @@ pub fn normalize(diags: &mut Vec<Diagnostic>) {
     diags.dedup_by(|a, b| a.span == b.span && a.code == b.code && a.message == b.message);
 }
 
-/// Levenshtein distance, used to suggest a similar name.
+/// Edit distance, counting a swap of two neighbouring letters as one edit, used to suggest a
+/// similar name.
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
     for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
         for j in 1..=b.len() {
             let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            let mut v = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
         }
-        prev = cur;
     }
-    prev[b.len()]
+    d[a.len()][b.len()]
 }

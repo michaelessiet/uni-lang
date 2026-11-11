@@ -1,0 +1,4 @@
+pub interface Shape {
+    fn area(self): f64
+    fn name(self): String
+}

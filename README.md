@@ -52,7 +52,8 @@ python3 bench/run.py
    `shared`/`weak`, and `async`/`await`/`spawn` with cancellable tasks.)
 4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
-   `os` and `process` modules. Networking waits for async I/O.)
+   `os` and `process` modules, and programs of several files with `import`
+   and `pub`. Networking waits for async I/O.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`.
 6. Package manager.
 7. Desktop platform layer and renderer (macOS, Windows, Linux).

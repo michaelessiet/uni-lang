@@ -54,6 +54,9 @@ typedef struct uni_out {
 #define UNI_STRING(lit, n) ((uni_String){(uint8_t *)(lit), (n), 0})
 
 static const char *uni_source_path;
+/* Files after the first in a program of several: a location's line is 1000000 times its file
+ * number plus its line in that file. */
+static const char *const *uni_source_files;
 static uni_out uni_stdout_v;
 static uni_out uni_stderr_v;
 static uni_Slice_str uni_args;
@@ -69,7 +72,12 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     fputs("panic: ", stderr);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "\n  --> %s:%d:%d\n", uni_source_path, line, col);
+    const char *file = uni_source_path;
+    if (line >= 1000000 && uni_source_files) {
+        file = uni_source_files[line / 1000000 - 1];
+        line %= 1000000;
+    }
+    fprintf(stderr, "\n  --> %s:%d:%d\n", file, line, col);
     if (uni_test_active) longjmp(uni_test_jmp, 1);
     exit(101);
 }

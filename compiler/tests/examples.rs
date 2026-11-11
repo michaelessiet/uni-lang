@@ -29,6 +29,7 @@ const RUNNABLE: &[&str] = &[
     "20_calculator",
     "21_async",
     "22_files",
+    "23_modules",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
@@ -54,7 +55,8 @@ fn exists(rel: &str) -> bool {
 fn runnable_examples() {
     let mut failures = vec![];
     for name in RUNNABLE {
-        let file = format!("examples/{}.uni", name);
+        // A folder is a program of several files, started at its `main.uni`.
+        let file = if root().join("examples").join(name).is_dir() { format!("examples/{}", name) } else { format!("examples/{}.uni", name) };
         let out = uni(&["run", &file]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -214,7 +216,8 @@ fn regression_programs() {
     let mut failures = vec![];
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().map(|e| e != "uni").unwrap_or(true) {
+        // A folder is a program of several files, started at its `main.uni`.
+        if !path.is_dir() && path.extension().map(|e| e != "uni").unwrap_or(true) {
             continue;
         }
         let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
@@ -253,6 +256,79 @@ fn debug_traps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Programs of several files that must not compile: each folder in `compiler/tests/modules/`,
+/// with the exact output of `uni check` beside it.
+#[test]
+fn module_errors() {
+    let dir = root().join("compiler/tests/modules");
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let out = uni(&["check", &format!("compiler/tests/modules/{}", name)]);
+        let want = read(&format!("compiler/tests/modules/{}.expected", name));
+        let got = String::from_utf8_lossy(&out.stderr);
+        if got != want || out.status.success() {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Applying a fix may edit another file of the program; the program must then compile.
+#[test]
+fn module_fixes_compile() {
+    let base = root().join("compiler/tests/modules");
+    let tmp = std::env::temp_dir().join(format!("uni-module-fix-{}", std::process::id()));
+    for entry in std::fs::read_dir(&base).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let rel = format!("compiler/tests/modules/{}", name);
+        let out = uni(&["check", "--json", &rel]);
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let Some(first) = text.lines().next() else { continue };
+        let Json::Arr(fixes) = parse_json(first).get("fixes").clone() else { continue };
+        for (i, fix) in fixes.iter().enumerate() {
+            let copy = tmp.join(format!("{}_{}", name, i));
+            copy_dir(&path, &copy);
+            let Json::Arr(edits) = fix.get("edits") else { panic!() };
+            // Group the edits by file, then apply each file's from the end.
+            let mut files: Vec<String> = edits.iter().map(|e| e.str("file")).collect();
+            files.sort();
+            files.dedup();
+            for f in files {
+                let inside = f.strip_prefix(&format!("{}/", rel)).unwrap_or(&f).to_string();
+                let target = copy.join(&inside);
+                let src = std::fs::read_to_string(&target).unwrap();
+                let mine: Vec<Json> = edits.iter().filter(|e| e.str("file") == f).map(|e| e.clone()).collect();
+                std::fs::write(&target, apply_edits(&src, &mine)).unwrap();
+            }
+            let r = uni(&["check", copy.to_str().unwrap()]);
+            assert!(r.status.success(), "fix {} of {} does not compile:\n{}", i + 1, name, String::from_utf8_lossy(&r.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let p = entry.unwrap().path();
+        let dest = to.join(p.file_name().unwrap());
+        if p.is_dir() {
+            copy_dir(&p, &dest);
+        } else {
+            std::fs::copy(&p, &dest).unwrap();
+        }
+    }
+}
+
 /// `io.read_line` and `io.read_all` with input piped in.
 #[test]
 fn standard_input() {
@@ -277,7 +353,7 @@ fn standard_input() {
 
 // ---------- a small JSON reader for comparing diagnostics ----------
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 enum Json {
     Null,
     Bool(bool),

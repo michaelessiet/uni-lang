@@ -1,0 +1,5 @@
+error[E0501]: cannot find module `lib.nowhere`
+  --> compiler/tests/modules/missing_module/main.uni:1:1
+   |
+ 1 | import lib.nowhere
+   | ^^^^^^^^^^^^^^^^^^ expected the file compiler/tests/modules/missing_module/lib/nowhere.uni; imports start in the entry file's folder, or in the folder above it that holds a `uni.toml`

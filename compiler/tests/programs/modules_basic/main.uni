@@ -1,0 +1,28 @@
+// Several files, renamed and selective imports, generic structs and functions from other files.
+import shapes.circle
+import shapes.square as sq
+import util.text.{shout, Style, Stack}
+import util.text
+
+fn main() {
+    const c = circle.Circle { radius: 2.0 }
+    print(circle.area(c))
+    print(c.describe())
+    const s = sq.make(3.0)
+    print(sq.area(s))
+    print(circle.UNIT)
+    print(shout("hello"))
+    print(text.shout("again"))
+    const style = Style.Loud
+    print(style)
+    print(text.Style.Quiet)
+    var st = Stack<i64>.new()
+    st.push(4)
+    st.push(5)
+    print(st.size())
+    var st2 = text.Stack<String>.new()
+    st2.push("a")
+    print(st2.size())
+    print(sq.total([s, sq.make(1.0)]))
+    print(text.largest<i64>([3, 9, 2]))
+}

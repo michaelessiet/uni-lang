@@ -1,0 +1,11 @@
+error[E0506]: `Hidden` is private to module `lib.geo`
+  --> compiler/tests/modules/private_type/main.uni:1:17
+   |
+ 1 | import lib.geo.{Hidden}
+   |                 ^^^^^^ used here
+   |
+  --> compiler/tests/modules/private_type/lib/geo.uni:9:8
+   |
+ 9 | struct Hidden {
+   |        ------ declared here without `pub`
+fix: add `pub` before `Hidden` in compiler/tests/modules/private_type/lib/geo.uni

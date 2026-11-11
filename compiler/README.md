@@ -82,6 +82,12 @@ and `bench/uni/bench.uni`:
   written in C, so they cost nothing extra. An `extern fn` gets its own C
   name bound to the symbol with an assembler label, so it never conflicts
   with a header's declaration of the same function.
+- Programs of several files (`import shapes.circle`, `import a.b as x`,
+  `import a.b.{p, q as r}`, `pub`), found from the project root (the folder
+  with `uni.toml`, or the entry file's folder) by `modules.rs`. All files are
+  held as one `Source`, so a span from any file is a plain offset; each file's
+  items live in their own scope in the checker and get a prefix in C
+  (`shapes_circle__Circle`). Debug traps name the file they are in.
 - The `io`, `fs`, `os` and `process` modules (`runtime_std.h`, included only
   in programs that use them), on POSIX: files with `stdio`, directories with
   `dirent`, programs with `posix_spawnp`. Each runtime function reports
@@ -127,8 +133,7 @@ and `bench/uni/bench.uni`:
 Not yet, each reported as `E0900` rather than miscompiled: generic enums and
 interfaces, `Display` and `Iterator` bounds, `&mut T` returns, type aliases,
 `async` closures, nested tuple bindings, `@export`, fields of C structs,
-function pointers to and from C, modules written in Uni (`import geometry`),
-and Windows. Every runnable example compiles. Trailing blocks need
+function pointers to and from C, and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
@@ -213,11 +218,12 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0404 | `?` in a function that cannot return the failure |
 | E0405 | `return` inside a trailing block or an iterator closure |
 | E0406 | `?` inside `defer` |
-| E0501 | Unknown module |
+| E0501 | Unknown module, or a missing file for `import a.b` |
 | E0502 | No `main` |
 | E0503 | `main` with the wrong signature |
 | E0504 | A module used without `import` (safe fix) |
-| E0505 | Unknown item in a module |
+| E0505 | Unknown item in a module (suggestion: the closest name) |
+| E0506 | A private item used from another file (safe fix: add `pub`) |
 | E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
 | E0603 | A C name the headers do not declare, or whose type Uni cannot express |

@@ -1,0 +1,30 @@
+import a.left
+
+pub struct Point {
+    y: i64
+}
+
+pub enum Mode {
+    Up
+    Down
+}
+
+pub fn make(): Point {
+    return Point { y: 2 }
+}
+
+pub fn helper(): i64 {
+    return 10
+}
+
+pub fn mode(): Mode {
+    return Mode.Up
+}
+
+pub fn count(n: i64): i64 {
+    return 1 + left.count_down(n)
+}
+
+pub fn div(a: i64, b: i64): i64 {
+    return a / b
+}

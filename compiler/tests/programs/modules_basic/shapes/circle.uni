@@ -1,0 +1,21 @@
+import util.text
+
+pub const UNIT = 1.0
+
+pub struct Circle {
+    radius: f64
+    fn describe(self): String {
+        return text.shout("circle of radius {self.radius}")
+    }
+}
+
+pub fn area(c: Circle): f64 {
+    return PI_ISH * c.radius * c.radius
+}
+
+const PI_ISH = 3.0
+
+// a module may have its own main, used when it is run directly
+fn main() {
+    print(area(Circle { radius: 1.0 }))
+}

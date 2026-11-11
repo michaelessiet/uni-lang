@@ -1,0 +1,11 @@
+import geo.shape
+
+pub struct Circle implements shape.Shape {
+    r: f64
+    fn area(self): f64 {
+        return 3.0 * self.r * self.r
+    }
+    fn name(self): String {
+        return "circle"
+    }
+}

@@ -26,7 +26,7 @@ pub enum TypeExpr {
     /// `*T`, a raw pointer
     Ptr(Box<TypeExpr>, Span),
     /// `c.sqlite3`: a type from an imported C header
-    Qualified(Ident, Ident, Span),
+    Qualified(Ident, Ident, Vec<TypeExpr>, Span),
 }
 
 impl TypeExpr {
@@ -42,7 +42,7 @@ impl TypeExpr {
             | TypeExpr::Fn(_, _, span)
             | TypeExpr::Handle { span, .. }
             | TypeExpr::Ptr(_, span)
-            | TypeExpr::Qualified(_, _, span)
+            | TypeExpr::Qualified(_, _, _, span)
  => *span,
         }
     }
@@ -51,6 +51,8 @@ impl TypeExpr {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// Whether each item is marked `pub`, so other modules can use it.
+    pub public: Vec<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +170,8 @@ pub struct ImportDecl {
     pub c_header: Option<String>,
     /// `link "m"`: a library the program is linked with.
     pub link: Option<String>,
+    /// `import a.b.{x, y as z}`: names brought in directly, each with its new name.
+    pub names: Option<Vec<(Ident, Option<Ident>)>>,
     pub span: Span,
 }
 

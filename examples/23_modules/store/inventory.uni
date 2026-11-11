@@ -1,0 +1,63 @@
+import store.item.{Item, Category}
+import util.money
+
+struct Entry {
+    item: Item
+    count: i64
+}
+
+pub struct Inventory {
+    entries: Map<String, Entry>
+
+    fn new(): Inventory {
+        return Inventory { entries: Map<String, Entry>.new() }
+    }
+
+    fn add(mut self, own item: Item, count: i64) {
+        if self.entries.contains(item.name) {
+            self.entries.get_or_insert(item.name, Entry { item: item.copy(), count: 0 }).count += count
+        } else {
+            const name = item.name.copy()
+            self.entries[name] = Entry { item: item, count: count }
+        }
+    }
+
+    fn take(mut self, name: str, count: i64): Result<i64> {
+        if !self.entries.contains(name) {
+            return error("no {name} in stock")
+        }
+        const entry = self.entries[name]
+        if entry.count < count {
+            return error("only {entry.count} {name} in stock")
+        }
+        self.entries[name].count -= count
+        return self.entries[name].count
+    }
+
+    fn value_of(self, category: Category): i64 {
+        var total = 0
+        for _, e in self.entries {
+            if e.item.category == category {
+                total += line_value(e)
+            }
+        }
+        return total
+    }
+
+    fn total_value(self): i64 {
+        return self.entries.values().map((e) => line_value(e)).sum()
+    }
+
+    fn report(self): List<String> {
+        var lines = List<String>.new()
+        for name, e in self.entries {
+            lines.push("{name:<6} x{e.count:<3} {money.dollars(line_value(e))}")
+        }
+        return lines
+    }
+}
+
+// Private: only this file uses it.
+fn line_value(e: Entry): i64 {
+    return e.item.price_cents * e.count
+}

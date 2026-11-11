@@ -1,0 +1,10 @@
+pub enum Category {
+    Home
+    Kitchen
+}
+
+pub struct Item {
+    name: String
+    price_cents: i64
+    category: Category
+}

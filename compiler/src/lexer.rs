@@ -248,10 +248,6 @@ pub struct Lexer<'a> {
     tokens: Vec<Token>,
 }
 
-pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
-    lex_range(src, 0, src.len(), false)
-}
-
 /// Lexes `src[lo..hi]`. Inside an interpolation newlines are never significant.
 pub fn lex_range(src: &str, lo: usize, hi: usize, nested: bool) -> Result<Vec<Token>, Diagnostic> {
     let mut lx = Lexer { src, pos: lo, end: hi, brackets: if nested { vec!['('] } else { vec![] }, tokens: vec![] };

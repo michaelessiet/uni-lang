@@ -2129,6 +2129,10 @@ impl<'a> Gen<'a> {
         let path = c_string(self.src.path.as_bytes());
         let mut s = String::from("int main(int argc, char **argv) {\n");
         s.push_str(&format!("    uni_init(argc, argv, {});\n", path));
+        if self.src.files.len() > 1 {
+            let others: Vec<String> = self.src.files[1..].iter().map(|f| c_string(f.path.as_bytes())).collect();
+            s.push_str(&format!("    static const char *const uni_files[] = {{ {} }};\n    uni_source_files = uni_files;\n", others.join(", ")));
+        }
         if self.opts.test {
             s.push_str("    int passed = 0, failed = 0;\n");
             for &t in &self.p.tests {
@@ -2354,7 +2358,8 @@ impl<'a> Gen<'a> {
 
     fn loc(&self, span: Span) -> String {
         let (l, c) = self.src.line_col(span.lo);
-        format!("{}, {}", l, c)
+        let f = self.src.file_index(span.lo);
+        format!("{}, {}", f * 1000000 + l, c)
     }
 
     fn debug(&self) -> bool {

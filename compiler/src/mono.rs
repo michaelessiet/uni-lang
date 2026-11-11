@@ -82,8 +82,9 @@ fn mangle(p: &Program, t: &Ty) -> String {
 pub fn struct_c_name(p: &Program, id: usize) -> String {
     let s = &p.structs[id];
     match &s.template {
-        Some((t, args)) if *t != id => format!("{}_{}", s.name, args.iter().map(|a| mangle(p, a)).collect::<Vec<_>>().join("_")),
-        _ => s.name.clone(),
+        // The template's C name already carries its module's prefix.
+        Some((t, args)) if *t != id => format!("{}_{}", p.structs[*t].c_name, args.iter().map(|a| mangle(p, a)).collect::<Vec<_>>().join("_")),
+        _ => s.c_name.clone(),
     }
 }
 

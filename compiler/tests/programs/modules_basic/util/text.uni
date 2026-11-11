@@ -1,0 +1,31 @@
+pub enum Style {
+    Loud
+    Quiet
+}
+
+pub fn shout(text: str): String {
+    return "{text.to_upper()}!"
+}
+
+pub struct Stack<T> {
+    items: List<T>
+    fn new(): Stack<T> {
+        return Stack<T> { items: List<T>.new() }
+    }
+    fn push(mut self, own v: T) {
+        self.items.push(v)
+    }
+    fn size(self): i64 {
+        return self.items.len
+    }
+}
+
+pub fn largest<T: Ord>(items: [T]): T {
+    var best = 0
+    for i, x in items {
+        if x > items[best] {
+            best = i
+        }
+    }
+    return items[best].copy()
+}

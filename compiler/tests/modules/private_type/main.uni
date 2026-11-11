@@ -1,0 +1,6 @@
+import lib.geo.{Hidden}
+
+fn main() {
+    const h = Hidden { x: 1 }
+    print(h.x)
+}

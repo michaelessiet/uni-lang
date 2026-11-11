@@ -1,0 +1,11 @@
+error[E0506]: `secret` is private to module `lib.geo`
+  --> compiler/tests/modules/private_item/main.uni:4:15
+   |
+ 4 |     print(geo.secret())
+   |               ^^^^^^ used here
+   |
+  --> compiler/tests/modules/private_item/lib/geo.uni:5:4
+   |
+ 5 | fn secret(): i64 {
+   |    ------ declared here without `pub`
+fix: add `pub` before `secret` in compiler/tests/modules/private_item/lib/geo.uni

@@ -1,0 +1,19 @@
+pub struct Square {
+    side: f64
+}
+
+pub fn make(side: f64): Square {
+    return Square { side: side }
+}
+
+pub fn area(s: Square): f64 {
+    return s.side * s.side
+}
+
+pub fn total(items: [Square]): f64 {
+    var t = 0.0
+    for s in items {
+        t += area(s)
+    }
+    return t
+}

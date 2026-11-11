@@ -1,0 +1,25 @@
+// Files that import each other, and items with the same names in different files.
+import a.left
+import a.right
+
+struct Point {
+    x: i64
+}
+
+enum Mode {
+    On
+    Off
+}
+
+fn helper(): i64 {
+    return 100
+}
+
+fn main() {
+    print(left.make().x + right.make().y)
+    print(left.helper() + right.helper() + helper())
+    print(left.mode())
+    print(right.mode())
+    print(Point { x: 1 })
+    print(left.count_down(3))
+}

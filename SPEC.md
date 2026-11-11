@@ -595,16 +595,45 @@ struct Stack<T> {
 ## 12. Modules [core]
 
 ```uni
-import math                 // standard library module: math.sqrt(x)
-import geometry             // geometry.uni or geometry/ beside this file
-import net.http as http
-import c "sqlite3.h"        // a C header (section 14)
+// main.uni
+import math                         // standard library: math.sqrt(x)
+import shapes.circle                // shapes/circle.uni: circle.area(c), circle.Circle
+import shapes.square as sq          // renamed: sq.area(s)
+import util.text.{slugify, Style}   // names brought in directly: slugify(title)
+import c "sqlite3.h"                // a C header (section 14)
 
-pub fn area(shape: Shape): f64 { ... }      // visible to other modules
+// shapes/circle.uni
+pub struct Circle { radius: f64 }   // `pub`: other files may use it
+pub fn area(c: Circle): f64 { return PI_ISH * c.radius * c.radius }
+const PI_ISH = 3.14                 // private to this file
 ```
 
-- One file is one module. Items are private to their module unless marked
-  `pub`.
+- One file is one module. Folders group files; there are no folder modules
+  and no index files.
+- `import a.b` loads the file `a/b.uni` from the **project root**, whatever
+  file the import is written in, so every file names a module the same way.
+  The root is the nearest folder above the entry file that holds a
+  `uni.toml` (which the package manager will also read), or else the entry
+  file's own folder. A missing file is E0501.
+- `import a.b` binds the last part of the path, `b`, as the module's name in
+  this file; `as` renames it. `import a.b.{x, y as z}` instead brings the
+  named items in directly. A module's items are reached as `b.item`:
+  `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
+  `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
+  `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+- Items are private to their file unless marked `pub` (functions, structs,
+  enums, constants and interfaces). Using a private item from another file is
+  E0506, with a fix that adds `pub`; an item the module does not have is
+  E0505. The fields and methods of a `pub` type are public; whether they can
+  be private is an open question (section 24).
+- Imports may form cycles: the whole program is checked and compiled at once,
+  as one C file, so the order of files never matters.
+- The program's `main` and `test` blocks are those of the file given to
+  `uni run`, `uni build` or `uni test`. Other files may have their own `main`
+  and tests, which run when that file is the one given. `uni run folder` runs
+  `folder/main.uni`.
+- Names from different files never clash: each file's items are kept apart in
+  the generated C.
 - The prelude is always available: `print`, `eprint`, `error`, `panic`,
   `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
   `Result`, `Error`, `ref_count`, `same`, `size_of`.
@@ -1150,6 +1179,7 @@ value, the layout model, theming, and animation.
 ```
 program      = { import } { item }
 import       = "import" path [ "as" NAME ]
+             | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
 item         = [ "pub" ] ( const | function | struct | enum | interface | alias )
              | test | extern
@@ -1211,7 +1241,7 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 ## 24. Open questions
 
-- Field privacy inside a module's public structs.
+- Field and method privacy inside a module's public types.
 - Automatic conversion between error types for `?`.
 - Guards in `match` arms.
 - Multi-line string literals.
