@@ -1,0 +1,11 @@
+fn double_all(mut items: List<i64>) {
+    for mut x in items {
+        x *= 2
+    }
+}
+
+fn main() {
+    var numbers: List<i64> = [1, 2, 3]
+    double_all(numbers)
+    print(numbers)
+}

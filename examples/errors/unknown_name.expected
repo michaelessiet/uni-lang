@@ -1,0 +1,8 @@
+error[E0110]: unknown name `totl_count`
+  --> examples/errors/unknown_name.uni:3:11
+   |
+ 2 |     const total_count = 3
+   |           ----------- a similar name is declared here
+ 3 |     print(totl_count + 1)
+   |           ^^^^^^^^^^ not declared in this scope
+suggestion: change `totl_count` to `total_count` on line 3

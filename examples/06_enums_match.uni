@@ -1,0 +1,68 @@
+// Enums list the possible cases. `match` must handle every one of them.
+import math
+
+enum Direction { North, East, South, West }
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Dot
+}
+
+fn turn_right(direction: Direction): Direction {
+    return match direction {
+        North => Direction.East
+        East => Direction.South
+        South => Direction.West
+        West => Direction.North
+    }
+}
+
+fn area(shape: Shape): f64 {
+    return match shape {
+        Circle(r) => math.PI * r * r
+        Rect(w, h) => w * h
+        Dot => 0.0
+    }
+}
+
+fn describe(n: i64): str {
+    return match n {
+        0 => "zero"
+        1 | 2 | 3 => "small"
+        _ => "large"
+    }
+}
+
+fn main() {
+    var heading = Direction.North
+    for _ in 0..3 {
+        heading = turn_right(heading)
+    }
+    print(heading)
+
+    const shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Dot]
+    var total = 0.0
+    for shape in shapes {
+        match shape {
+            Circle(r) => print("circle, radius {r}")
+            Rect(w, h) => {
+                print("rectangle, {w} by {h}")
+            }
+            Dot => print("dot")
+        }
+        total += area(shape)
+    }
+    print("total area: {total:.2}")
+    print(shapes[1])
+    print("{describe(0)} {describe(2)} {describe(40)}")
+
+    const point = (0, 5)
+    const place = match point {
+        (0, 0) => "origin"
+        (0, _) => "on the y axis"
+        (_, 0) => "on the x axis"
+        _ => "elsewhere"
+    }
+    print(place)
+}

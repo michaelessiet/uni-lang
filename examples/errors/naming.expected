@@ -1,0 +1,6 @@
+error[E0003]: function names use `snake_case`
+  --> examples/errors/naming.uni:1:4
+   |
+ 1 | fn AddOne(n: i64): i64 {
+   |    ^^^^^^ found `AddOne`
+fix: rename `AddOne` to `add_one` (2 places)

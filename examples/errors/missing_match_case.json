@@ -1,0 +1,23 @@
+{
+  "code": "E0401",
+  "severity": "error",
+  "message": "`match` does not handle `Amber`",
+  "file": "examples/errors/missing_match_case.uni",
+  "span": {
+    "line": 4,
+    "col": 12,
+    "end_col": 23
+  },
+  "label": "every variant of `Light` must be handled",
+  "source_line": "    return match light {",
+  "related": [
+    {
+      "file": "examples/errors/missing_match_case.uni",
+      "line": 1,
+      "col": 19,
+      "end_col": 24,
+      "note": "variant declared here"
+    }
+  ],
+  "fixes": []
+}

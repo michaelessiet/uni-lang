@@ -1,0 +1,50 @@
+{
+  "code": "E0301",
+  "severity": "error",
+  "message": "`names` was moved and can no longer be used",
+  "file": "examples/errors/use_after_move.uni",
+  "span": {
+    "line": 4,
+    "col": 11,
+    "end_col": 16
+  },
+  "label": "used here after the move",
+  "source_line": "    print(names.len)",
+  "related": [
+    {
+      "file": "examples/errors/use_after_move.uni",
+      "line": 3,
+      "col": 19,
+      "end_col": 24,
+      "note": "moved into `moved` here"
+    }
+  ],
+  "fixes": [
+    {
+      "description": "use the new owner: change `names` to `moved` on line 4",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/use_after_move.uni",
+          "line": 4,
+          "col": 11,
+          "end_col": 16,
+          "replace": "moved"
+        }
+      ]
+    },
+    {
+      "description": "keep both: change `names` to `names.copy()` on line 3",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/use_after_move.uni",
+          "line": 3,
+          "col": 19,
+          "end_col": 24,
+          "replace": "names.copy()"
+        }
+      ]
+    }
+  ]
+}

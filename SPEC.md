@@ -1,0 +1,1083 @@
+# Uni Language Specification
+
+Version 0.1 (draft). This file is the single reference for the language. It is
+kept short enough to be given to a model as context in full.
+
+Each section carries a status tag:
+
+- **[core]** built in the minimal compiler and core-language milestones.
+- **[std]** standard library surface, built with the standard library milestone.
+- **[later]** designed here, scheduled after the standard library.
+- **[draft]** direction agreed, details still open.
+
+## 1. Design rules
+
+These rules decide every other question in this document.
+
+1. **C parity.** A release build must be as fast as, and use no more memory
+   than, hand-written C doing the same job. A feature with a hidden runtime or
+   memory cost is not allowed; a feature with a cost must be visible in the
+   source (section 16).
+2. **Readable by models and reviewers.** One way to do each thing. No macros,
+   no implicit numeric conversions, no operator overloading, no exceptions,
+   no null outside `unsafe`, no hidden control flow.
+3. **Familiar surface.** Braces, `const`/`var`, `fn`, type annotations after a
+   colon, and `=>` arrows, so that TypeScript, Rust and Python habits carry
+   over.
+4. **Local reasoning.** A function signature states what the function may
+   modify (`mut`), what it takes ownership of (`own`), and whether it can fail
+   (`Result`). Mutation is also visible at the call site.
+5. **Errors that fix themselves.** Every compiler error names one problem,
+   points at every relevant location, and carries an exact edit when one
+   exists (section 18).
+
+## 2. A quick tour
+
+```uni
+import math
+
+struct Point {
+    x: f64
+    y: f64
+
+    fn distance_to(self, other: Point): f64 {
+        const dx = self.x - other.x
+        const dy = self.y - other.y
+        return math.sqrt(dx * dx + dy * dy)
+    }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fn area(shape: Shape): f64 {
+    return match shape {
+        Circle(r) => math.PI * r * r
+        Rect(w, h) => w * h
+    }
+}
+
+fn parse_port(text: str): Result<u16> {
+    const n = i64.parse(text)?
+    if n < 1 || n > 65535 {
+        return error("port out of range: {n}")
+    }
+    return n as u16
+}
+
+fn main(): Result<void> {
+    var total = 0.0
+    for shape in [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)] {
+        total += area(shape)
+    }
+    print("total area: {total:.2}")
+    print("port: {parse_port("8080")?}")
+}
+```
+
+## 3. Lexical structure [core]
+
+- Source files are UTF-8 and end in `.uni`.
+- Comments: `//` to end of line. `///` is a documentation comment attached to
+  the next item. There are no block comments.
+- **Statements end at a newline.** There are no semicolons. A statement
+  continues onto the next line only when:
+  1. it is inside an unclosed `(` or `[`; or
+  2. the line ends with a binary operator, `=`, `,`, `.`, `:` or `=>`; or
+  3. the next line starts with `.`, `??`, `&&` or `||`.
+- Inside `{ }` of a struct literal, map literal, enum body or `match`, entries
+  are separated by a newline or a comma.
+- **Names are checked by the compiler.** Types, enum variants and interfaces
+  are `PascalCase`. Top-level constants are `UPPER_SNAKE_CASE`. Everything
+  else is `snake_case`. A wrong case is an error with an automatic fix.
+- A name cannot be declared twice in one scope, and a local cannot shadow
+  another local of the same function. `_` discards a value.
+
+Keywords:
+
+```
+any as assert async await break const continue defer else enum extern false
+fn for if implements import in interface match mut null own pub return self
+shared struct test true type unsafe var void weak while
+```
+
+Literals:
+
+| Kind | Examples | Notes |
+|---|---|---|
+| Integer | `42`, `1_000_000`, `0xFF`, `0b1010` | Type comes from context, otherwise `i64` |
+| Float | `3.14`, `1e-9`, `2.0` | Type comes from context, otherwise `f64` |
+| Bool | `true`, `false` | |
+| Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` |
+| String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
+| C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
+
+Interpolated expressions may not contain `{` or `}`. Format specs: `.N` fixed
+decimals, `N` minimum width (right-aligned), `<N` left-aligned, `0N`
+zero-padded, `x` hexadecimal.
+
+## 4. Types [core]
+
+| Type | Meaning |
+|---|---|
+| `i8 i16 i32 i64`, `u8 u16 u32 u64` | Integers. Lengths and indexes are always `i64` |
+| `f32 f64` | IEEE floats |
+| `bool`, `char`, `void` | |
+| `String` | Owned, growable UTF-8 text |
+| `str` | View of UTF-8 text (pointer and length). The borrowed form of `String` |
+| `[T; N]` | Fixed array of `N` values, stored inline |
+| `[T]` | View of consecutive `T` values. The borrowed form of arrays and `List<T>` |
+| `List<T>`, `Map<K, V>`, `Set<T>` | Owned collections |
+| `Box<T>` | Owned single heap value; needed for recursive types |
+| `(A, B)` | Tuple; fields are `.0`, `.1` |
+| `T?` | Optional: `Some(value)` or `None` |
+| `Result<T>`, `Result<T, E>` | Success or error (section 9) |
+| `fn(A, B): R` | Function or closure |
+| `shared T`, `shared mut T`, `weak T`, `weak mut T` | Reference-counted handles (section 10.5) |
+| `any Interface` | A value of unknown concrete type behind a method table |
+| `*T` | Raw pointer; usable only inside `unsafe` |
+
+`type Name = Other` declares an alias.
+
+**Literal typing.** A literal takes the type its context requires and is
+rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
+error. With no context, integers are `i64`, floats are `f64`, strings are `str`
+and `[a, b, c]` is a fixed array. A string literal may become a `String` and a
+list literal may become a `List<T>` when the context asks for one; a `String`
+made from a literal points at static data and does not allocate.
+
+**Conversions.** There are no implicit numeric conversions. `value as T`
+converts between numeric types, and between integers and `char`. These are
+the only implicit conversions:
+
+- an owner to its borrowed form when passed to a function (`String` to `str`,
+  `List<T>` or `[T; N]` to `[T]`, `Box<T>`, `shared T` or `shared mut T` to
+  `T`);
+- a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`;
+- `Box<T>` to `Box<any I>` when `T` implements `I`.
+
+**Plain types** are numbers, `bool`, `char`, raw pointers, and structs, enums,
+tuples and fixed arrays made only of plain types. Plain values are copied on
+assignment, exactly as in C.
+
+## 5. Bindings [core]
+
+```uni
+const name = "Ada"          // immutable
+var score = 40              // mutable
+var small: u8 = 200         // explicit type
+const (q, r) = divmod(17, 5)
+```
+
+- `const` is **deep**: nothing reachable through a `const` binding can be
+  modified. You cannot push onto a `const` list or assign a field of a `const`
+  struct. The only exceptions are `shared mut` handles and raw pointers, whose
+  mutability is part of their type.
+- `var` allows reassignment and modification.
+- `let` does not exist.
+- Top-level bindings must be `const` with a value known at compile time.
+  There are no mutable globals.
+
+## 6. Expressions and operators [core]
+
+Precedence, highest first:
+
+| Level | Operators |
+|---|---|
+| 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` |
+| 2 | unary `-x`, `!x`, `~x`, `&x` (address-of, `unsafe` only) |
+| 3 | `as` |
+| 4 | `*  /  %  *%` |
+| 5 | `+  -  +%  -%` |
+| 6 | `<<  >>` |
+| 7 | `&` |
+| 8 | `^` |
+| 9 | `\|` |
+| 10 | `..` (exclusive range), `..=` (inclusive range) |
+| 11 | `==  !=  <  <=  >  >=` (cannot be chained) |
+| 12 | `&&` |
+| 13 | `\|\|` |
+| 14 | `??` (default for `None` or an error) |
+
+- Integer `/` truncates toward zero and `%` is the remainder, as in C.
+- `+%`, `-%` and `*%` wrap on overflow. The plain operators treat overflow as a
+  bug (section 15).
+- Floating-point arithmetic is evaluated exactly as written: operations are
+  never reordered or fused. `@reorder` (section 14) lifts this for one
+  function.
+- `==` and `!=` compare structurally and work on any type whose parts are
+  comparable. `<` and friends require the `Ord` interface.
+- Strings are built with interpolation, not `+`.
+- `if` and `match` can be used as expressions. Each branch is then a single
+  expression: `const sign = if n < 0 { -1 } else { 1 }`.
+- Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
+  statement, not an expression. There is no `++`.
+
+## 7. Statements and control flow [core]
+
+```uni
+if n % 15 == 0 {
+    print("FizzBuzz")
+} else if n % 3 == 0 {
+    print("Fizz")
+} else {
+    print(n)
+}
+
+while n != 1 {
+    n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+}
+
+for i in 0..10 { }              // 0 to 9
+for i in 1..=10 { }             // 1 to 10
+for j in (0..100).step(5) { }   // 0, 5, 10, ...
+for item in items { }           // each element, as a read-only view
+for i, item in items { }        // index and element
+for key, value in ages { }      // map entries, in insertion order
+for mut x in items { x *= 2 }   // elements, modifiable in place
+
+if const age = ages.get("ana") {    // runs only when the optional has a value
+    print(age)
+}
+
+defer file.close()              // runs when the enclosing block exits
+```
+
+- `break` and `continue` apply to the innermost loop.
+- `return` is always explicit. A function with no return type returns `void`.
+  A function returning `void` or `Result<void>` may end without a `return`.
+  So may a function whose last statement is a `match` or `if`/`else` that
+  returns in every branch.
+- In the header of `if`, `while`, `for` and `match`, a `{` always opens the
+  body. Wrap a struct literal or a trailing-block call in parentheses there.
+- `assert condition` stops the program if the condition is false. It is
+  checked in debug builds and in tests, and removed in release builds.
+- `panic("message")` stops the program in every build.
+
+## 8. Functions [core]
+
+```uni
+fn add(a: i64, b: i64): i64 {
+    return a + b
+}
+
+fn greet(name: str, greeting: str = "Hello", excited: bool = false): String {
+    const mark = if excited { "!" } else { "." }
+    return "{greeting}, {name}{mark}"
+}
+
+greet("Ada")
+greet("Grace", greeting: "Welcome")     // any argument may be passed by name
+```
+
+Parameter and return types are always written. Local types are inferred.
+
+### 8.1 Parameter modes
+
+| Written | Meaning | At the call site |
+|---|---|---|
+| `x: T` | Read-only. The function may read `x` but not modify or keep it | `f(x)` |
+| `mut x: T` | The function may modify the caller's value in place | `f(mut x)` |
+| `own x: T` | The function takes ownership; the caller can no longer use `x` | `f(x)` |
+
+- Plain values are copied in all three modes, so `own` only matters for types
+  that own memory.
+- `mut` must be written at the call site so that mutation is visible to a
+  reviewer. `own` needs no marker because using the value afterwards is a
+  compile error.
+- Two `mut` arguments, or a `mut` argument and any other argument, may not
+  overlap. This is what lets the compiler tell the C compiler that pointers do
+  not alias.
+- Methods take `self`, `mut self` or `own self` as their first parameter. A
+  method call needs no marker on the receiver; a `mut self` method requires the
+  receiver to be a `var`.
+
+### 8.2 Closures
+
+```uni
+const squared = apply_twice(3, (x) => x * x)
+
+const doubled = numbers.iter().map((n) => n * 2).to_list()
+
+repeat(3) {                 // trailing block: a closure passed as the last argument
+    total += 2
+}
+```
+
+- `(params) => expression` or `(params) => { statements }`. Parameter types are
+  inferred from the expected function type, or written `(x: i64) => ...`.
+- If the last parameter of a function has type `fn()`, the call may pass it as
+  a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
+  there are no other arguments. `return` is not allowed inside a trailing block.
+- A closure passed to an ordinary parameter is **borrowed**: it may read and
+  modify the variables around it, cannot be stored, and costs nothing.
+- A closure that is returned, stored in a field, or passed to an `own`
+  parameter is **owned**: every variable it uses is moved (or copied, if plain)
+  into it. It cannot capture views. If it captures anything, it allocates once.
+
+### 8.3 Generic calls
+
+`alloc<f32>(n)` and `List<i64>.new()` pass type arguments explicitly. `name<`
+is read as a type-argument list when its contents are types and it is followed
+by `(` or `.`.
+
+Type arguments may be left out when the arguments determine them:
+`largest(scores)`, or `Box.new(value)`, which moves `value` into a new
+`Box<T>`.
+
+## 9. Structs, enums, optionals and errors [core]
+
+### 9.1 Structs
+
+```uni
+struct Rect {
+    top_left: Point
+    width: f64 = 1.0            // default value
+    height: f64 = 1.0
+
+    fn area(self): f64 {
+        return self.width * self.height
+    }
+
+    fn unit(): Rect {            // no `self`: called as Rect.unit()
+        return Rect { top_left: Point { x: 0.0, y: 0.0 } }
+    }
+}
+```
+
+Fields and methods are declared together in the body. A literal must name
+every field that has no default. Structs are laid out exactly like the
+equivalent C struct.
+
+### 9.2 Enums and match
+
+```uni
+enum Direction { North, East, South, West }
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+const s = Shape.Circle(2.0)
+
+match s {
+    Circle(r) => print("circle of radius {r}")
+    Rect(w, h) => {
+        print("rectangle")
+        print("{w} by {h}")
+    }
+}
+```
+
+- In expressions a variant is written `Type.Variant`. Inside `match`, where the
+  type is known, patterns use the bare variant name.
+- `match` must cover every case. Patterns are literals (numbers, characters,
+  strings, booleans), variants with bindings, tuples, `_`, and alternatives
+  joined by `|`.
+- An enum with no payloads is a C enum. An enum with payloads is a tag plus a
+  union.
+
+### 9.3 Optionals
+
+`T?` holds `Some(value)` or `None`. There is no null in safe code.
+
+| Operation | Meaning |
+|---|---|
+| `opt ?? fallback` | The value, or `fallback` when `None` |
+| `if const x = opt { }` | Run the block with `x` bound when there is a value |
+| `match opt { Some(x) => ..., None => ... }` | Handle both cases |
+| `opt?` | In a function returning an optional: return `None` early |
+| `opt!` | Assert there is a value (checked in debug builds only) |
+
+An optional pointer-like type (`Box<T>?`, `shared T?`) is a single nullable
+pointer, with no extra tag.
+
+### 9.4 Errors
+
+```uni
+fn parse_port(text: str): Result<u16> {
+    const n = i64.parse(text)?          // on failure, return the error to the caller
+    if n < 1 || n > 65535 {
+        return error("port out of range: {n}")
+    }
+    return n as u16                     // a plain value becomes Ok(value)
+}
+```
+
+- `Result<T>` is `Result<T, Error>`. `Error` is a built-in struct with a
+  `message: String` field; `error("...")` creates one.
+- `Result<T, E>` uses your own error type, typically a plain enum, and then
+  costs no more than a C error code.
+- `value?` unwraps `Ok` or returns the error from the enclosing function. The
+  error types must match.
+- `match`, `??`, `.is_ok()` and `.is_error()` also work on results. The
+  patterns are `Ok(value)` and `Err(e)`; with an enum error type,
+  `Err(MissingKey)` matches one variant.
+- `Ok(value)` and `Err(e)` may always be written out, and must be when `T`
+  and `E` are the same type.
+- A `Result` cannot be silently dropped. Write `_ = f()` to discard one.
+- `main` may return `Result<void>`. If it returns an error, the program prints
+  `error: <message>` to standard error and exits with status 1.
+
+## 10. Memory [core]
+
+Memory is freed automatically, with no garbage collector. There are four ways
+to hold data, and each states its cost.
+
+| Kind | Examples | Freed | Cost compared with C |
+|---|---|---|---|
+| Plain values | numbers, plain structs, fixed arrays | Never allocated | None |
+| Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, structs containing them | When the single owner goes out of scope | None |
+| Shared | `shared T`, `shared mut T` | When the last handle goes away | One counter per object, updated when a handle is copied or dropped |
+| Manual | `*T`, `Arena`, inside `unsafe` | By your code | None |
+
+### 10.1 Owners
+
+Every owned value has exactly one owner: a variable, a field, or a collection
+slot. When the owner goes out of scope the value is freed, in reverse order of
+declaration.
+
+### 10.2 Moves
+
+Assigning an owned value to another variable, passing it to an `own`
+parameter, or returning it **moves** it. The original variable cannot be used
+afterwards; doing so is a compile error. Nothing is copied.
+
+```uni
+const a = build_squares(1000)
+const b = a                 // moved: `a` is no longer usable
+const c = b.copy()          // an explicit, independent copy
+```
+
+- `.copy()` exists on every type and makes a deep copy.
+- Assigning a new value to a moved `var` makes it usable again.
+- A field may be moved out of a local variable; the variable as a whole is then
+  unusable and its remaining fields are freed at scope end.
+- A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
+  or `swap`.
+
+### 10.3 Views
+
+A **view** refers to data owned elsewhere. Views are created by:
+
+- passing an argument to a parameter that is not `own`;
+- reading an owned value from inside something, as in `const title = track.title`
+  or `const first = names[0]`;
+- slicing, as in `items[1..4]` or `text[0..5]`;
+- iterating, as in `for line in text.lines()`;
+- calling a function whose return type is a view.
+
+A type is **view-bound** if it is a view (`str`, `[T]`, `&T`) or has a view
+among its type arguments or elements, such as `List<str>`, `(str, i64)` or
+`str?`.
+
+The rules:
+
+1. **Views are short-lived.** A view-bound value can be a local, a parameter
+   or a return value. It cannot be a field of a struct or enum you declare, a
+   top-level constant, the contents of a `shared` value, or captured by an
+   owned closure. To keep the data, call `.copy()` to get an owner.
+2. **The owner is frozen while a view is in use.** From the creation of a view
+   to its last use, the data it points into cannot be modified, moved or freed.
+3. **Returned views come from parameters.** A function may return a view only
+   if it is derived from its parameters or from static data. The return type
+   is written `str`, `[T]`, or `&T` for a view of a single value. The caller
+   treats the result as viewing every argument it passed by view.
+4. **Mutable views are not stored.** A function may return `&mut T`; the
+   result must be used immediately, as an assignment target or a `mut`
+   argument, as in `counts.get_or_insert(word, 0) += 1`.
+
+`&` appears only in return types. Parameters are already views, and locals
+infer it.
+
+```uni
+fn longest(tracks: [Track]): &Track { ... }
+
+const top = longest(playlist)       // `playlist` is frozen while `top` is used
+print(top.title)
+playlist.push(new_track)            // fine: `top` is not used after this point
+```
+
+### 10.4 Why this is enough
+
+These rules are checked inside one function at a time, with no annotations.
+They guarantee that safe code never reads freed memory, and they give the
+compiler the no-overlap facts C compilers need for their best optimisations.
+
+### 10.5 Shared data
+
+```uni
+const grass = shared Texture { name: "grass", width: 16, height: 16 }
+const a = Sprite { texture: grass, x: 0.0, y: 0.0 }     // copies the handle
+const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
+```
+
+- `shared value` moves a value into a reference-counted allocation.
+  Copying a handle adds one to the count; dropping one subtracts one; the value
+  is freed at zero. Passing a handle to an ordinary parameter does not touch
+  the count.
+- Unlike other owned values, a handle stays usable after it is assigned,
+  stored in a field or passed to an `own` parameter: the handle is copied.
+  When the handle is not used again afterwards it is moved instead, and the
+  count does not change.
+- `shared T` is immutable for its whole life.
+- `shared mut T` may be modified through any handle: `counter.hits += 1`.
+  Modifying an object while a view into it is active elsewhere is a bug
+  (section 15).
+- `weak handle` creates a handle that does not keep the object alive.
+  `w.get()` returns an optional strong handle. Use `weak` for back-references
+  such as a child pointing at its parent; a cycle of strong handles is never
+  freed.
+- `ref_count(handle)` and `same(a, b)` report the count and whether two
+  handles point at one object.
+
+### 10.6 Manual memory
+
+See section 14.
+
+## 11. Generics and interfaces [core]
+
+```uni
+interface Shape {
+    fn area(self): f64
+    fn name(self): str
+}
+
+struct Circle implements Shape {
+    radius: f64
+
+    fn area(self): f64 { return math.PI * self.radius * self.radius }
+    fn name(self): str { return "circle" }
+}
+
+fn describe<T: Shape>(shape: T): String {       // one compiled copy per type: no runtime cost
+    return "{shape.name()} with area {shape.area():.2}"
+}
+
+fn total_area(shapes: [Box<any Shape>]): f64 {  // one copy; each call goes through a method table
+    var total = 0.0
+    for shape in shapes {
+        total += shape.area()
+    }
+    return total
+}
+
+struct Stack<T> {
+    items: List<T>
+
+    fn push(mut self, own item: T) { self.items.push(item) }
+    fn pop(mut self): T? { return self.items.pop() }
+}
+```
+
+- Generic functions and types are compiled separately for each set of type
+  arguments, as if written by hand for that type.
+- `<T: A + B>` requires `T` to implement interfaces `A` and `B`.
+- A type lists the interfaces it implements after `implements` and defines
+  their methods in its body.
+- `any Interface` is the only form of dynamic dispatch and is always written
+  out.
+- Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
+  `Ord` and `Hash` are provided automatically for types whose parts have them.
+
+## 12. Modules [core]
+
+```uni
+import math                 // standard library module: math.sqrt(x)
+import geometry             // geometry.uni or geometry/ beside this file
+import net.http as http
+import c "sqlite3.h"        // a C header (section 14)
+
+pub fn area(shape: Shape): f64 { ... }      // visible to other modules
+```
+
+- One file is one module. Items are private to their module unless marked
+  `pub`.
+- The prelude is always available: `print`, `eprint`, `error`, `panic`,
+  `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
+  `Result`, `Error`, `ref_count`, `same`, `size_of`.
+- A program starts at `fn main()` or `fn main(): Result<void>`.
+- Command-line arguments come from the `os` module: `os.args()` returns a
+  `[str]` whose first element is the program name.
+
+## 13. Strings, collections and printing [std]
+
+**Printing.** `print(value)` writes any value and a newline to standard
+output through C stdio; `eprint` writes to standard error. Passing an
+interpolated string directly to `print` does not allocate.
+
+| Value | Printed as |
+|---|---|
+| Integers | `42` |
+| Floats | Shortest text that reads back exactly, always with a decimal point: `5.0`, `0.1`. Magnitudes below `1e-5` or from `1e16` up use an exponent: `1e-9` |
+| `bool`, `char` | `true`, `a` |
+| `str`, `String` | The text itself; quoted when nested inside another value |
+| Arrays, lists | `[1, 2, 3]` |
+| Maps, sets | `{"ben": 28, "cy": 45}`, `{1, 2}` |
+| Tuples | `(1, "a")` |
+| Optionals | `Some(3)`, `None` |
+| Structs | `Point { x: 3.0, y: 4.0 }` |
+| Enums | `North`, `Circle(1.0)` |
+
+Implement `Display` to replace the default.
+
+**Strings.** Text is UTF-8. `.len` is the length in bytes, slicing uses byte
+offsets, and `text[i]` is the byte (`u8`) at offset `i`.
+
+| On `str` and `String` | |
+|---|---|
+| `len`, `is_empty()` | |
+| `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
+| `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
+| `to_upper()`, `to_lower()`, `copy()` | Return a new `String` |
+| `to_c()` | A NUL-terminated copy for C, with `.ptr` |
+| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
+
+`String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
+
+**Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
+`List<T>.filled(value, count)`, `len`, `list[i]`, `push`, `pop`, `insert`,
+`remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
+`retain`, `reverse`, `iter`. `sort_by(less)` takes a closure that returns
+`true` when its first argument must come before its second; `retain(keep)`
+removes every element for which the closure returns `false`.
+
+**Maps and sets.** `Map<K, V>.new()` and the literal
+`Map<String, i64> { "ana": 31, "ben": 27 }`. Maps keep insertion order.
+`Set<T>.new()` has `insert`, `contains`, `remove` and `len`.
+
+| Operation | Meaning |
+|---|---|
+| `map[key] = value` | Insert or replace |
+| `map.get(key)` | Optional view of the value (a copy for plain values) |
+| `map.get_or_insert(key, default)` | The value's slot, inserting `default` first if missing |
+| `map.remove(key)`, `map.contains(key)`, `map.len` | |
+| `map.keys()`, `map.values()`, `map.entries()` | Iterators |
+
+Lookups take the borrowed form of the key, so a `Map<String, V>` is queried
+with a `str` and nothing is allocated. `get_or_insert` copies the key only
+when it inserts.
+
+**Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
+`all`, `to_list()`. Chains compile to plain loops.
+
+## 14. Unsafe code and C interop [core]
+
+```uni
+fn sum_squares(n: i64): i64 {
+    unsafe {
+        const buffer = alloc<i64>(n)        // *i64: nothing frees this for you
+        defer free(buffer)
+        var total = 0
+        for i in 0..n {
+            buffer[i] = i * i
+            total += buffer[i]
+        }
+        return total
+    }
+}
+```
+
+Inside an `unsafe { }` block or an `unsafe fn` you may additionally:
+
+- use raw pointers: `&x` takes an address, `p.*` dereferences, `p[i]` indexes,
+  `p.field` reads through the pointer, `null` is the empty pointer;
+- call `alloc<T>(count)` and `free(pointer)`;
+- use `Arena`: `Arena.new(bytes)`, `arena.alloc<T>(count)` and
+  `arena.release()`, which frees everything at once;
+- call C functions and `extern` functions;
+- cast between pointer types with `as`.
+
+Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
+an `unsafe` block.
+
+**C headers.**
+
+```uni
+import c "sqlite3.h" link "sqlite3"
+
+fn open_db(path: str): Result<*c.sqlite3> {
+    var db: *c.sqlite3 = null
+    const c_path = path.to_c()
+    unsafe {
+        if c.sqlite3_open(c_path.ptr, &db) != c.SQLITE_OK {
+            return error("cannot open {path}")
+        }
+    }
+    return db
+}
+```
+
+- `import c "header.h"` makes the header's functions, structs, enums and
+  constant macros available under `c.`. Several headers share the `c`
+  namespace unless renamed with `as`.
+- The generated C includes the header directly, so calls cost nothing.
+  Signatures are read from the C compiler's own parse of the header.
+- Mapping: `int` is `i32`, `long` is `i64`, `size_t` is `u64`, `char *` is
+  `*u8`, `double` is `f64`, and C structs keep their layout.
+- Calling a C function requires `unsafe`. Reading a constant from a header,
+  such as `c.INT_MAX`, does not.
+- Function-like macros are not imported. Declare what you need by hand:
+  `extern fn puts(text: *u8): i32`.
+- `@export fn` gives a Uni function a C symbol so C can call it.
+
+**Attributes.**
+
+| Attribute | Effect |
+|---|---|
+| `@reorder` | Lets the compiler reorder floating-point arithmetic in this function, which enables vectorising sums. Results may differ in the last digits |
+| `@inline`, `@noinline` | Inlining hints |
+| `@export` | Expose the function to C |
+| `@blocking` | Marks a function that may wait on I/O (section 21) |
+
+## 15. Debug and release builds [core]
+
+Uni treats the following as bugs. A debug build stops with a message naming
+the file, line and values involved. A release build does not check, and the
+behaviour is undefined, exactly as in C.
+
+| Bug | Debug build | Release build |
+|---|---|---|
+| Index or slice out of bounds | Trap | Unchecked |
+| Integer overflow with `+ - *`, division by zero | Trap | Unchecked |
+| `as` to a type that cannot hold the value | Trap | Unchecked |
+| `opt!` on `None` | Trap | Unchecked |
+| `assert` failing | Trap | Removed |
+| Modifying a `shared mut` object while it is viewed elsewhere | Trap | Unchecked |
+
+Use-after-move, dangling views, missing `match` cases, unhandled errors and
+mutation of `const` data are compile errors in both builds.
+
+`uni run` and `uni test` build in debug mode. `uni build --release` produces
+the optimised program.
+
+## 16. Cost table
+
+Every construct and what it costs in a release build. Anything not listed
+costs what the equivalent C costs.
+
+| Construct | Time | Memory |
+|---|---|---|
+| Plain values, structs, fixed arrays, tuples | None | None |
+| Function calls, methods, generics | None | One compiled copy per type used |
+| Borrowed closures, trailing blocks, iterator chains | None | None |
+| Views (`str`, `[T]`) | None | Pointer and length |
+| `T?` of a pointer-like type | None | None |
+| `T?` and `Result` of other types | Tag check | One tag |
+| `String`, `List`, `Map`, `Box` | Allocation when created or grown, free when dropped | Pointer, length, capacity |
+| String interpolation | None when passed to `print`; otherwise one allocation | The resulting text |
+| `error("...")` | One allocation for the message, on the failure path only | The message |
+| Owned closure with captures | One allocation | The captured values |
+| `shared` | Counter update when a handle is copied or dropped | One counter per object; a second only for types used with `weak` |
+| `any Interface` | One indirect call per method call | One method-table pointer |
+| `.copy()` | A deep copy | A second copy |
+| Debug checks | None in release | None in release |
+
+## 17. How Uni becomes C [core]
+
+The compiler emits one C file for the whole program and hands it to the
+system C compiler.
+
+| Uni | C |
+|---|---|
+| `i64`, `f32`, `bool` | `int64_t`, `float`, `bool` |
+| `struct` | `struct` with the same field order |
+| Plain `enum` | `enum` |
+| `enum` with payloads | `struct { tag; union { ... }; }` |
+| Read-only parameter | By value when small, otherwise `const T *` |
+| `mut` parameter | `T *restrict` |
+| `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
+| `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
+| Generic function | One `static` function per instantiation |
+| `for i in a..b` | `for (int64_t i = a; i < b; i++)` |
+| End of an owner's scope | A call to `free`, or to the type's generated drop function |
+| `shared T` | Pointer to `struct { intptr_t count; T value; }` |
+| `x?` | `if (r.tag != OK) return ...;` |
+| `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
+| `@reorder` function | The same function with floating-point reordering enabled for its body only |
+
+Release builds compile with full optimisation and link-time optimisation.
+Floating-point contraction is off (`-ffp-contract=off`), which is what section
+6 promises. Debug builds add the checks in section 15 and line information
+that maps back to `.uni` files.
+
+The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
+written in both C and Uni, both are built with the same optimisation flags,
+and the script fails if the Uni version is slower or uses more memory.
+
+## 18. Diagnostics [core]
+
+Every error has the same parts: a stable code, one sentence saying what is
+wrong, the location, any second location that explains the cause, and a fix.
+
+```
+error[E0201]: cannot assign to `total` because it is declared `const`
+  --> src/main.uni:3:5
+   |
+ 2 |     const total = 0
+   |     ----- declared immutable here
+ 3 |     total += 5
+   |     ^^^^^ assignment here
+fix: change `const` to `var` on line 2
+```
+
+The text form, exactly:
+
+- Line 1 is `error[CODE]: message`. Line 2 is the location of the primary
+  span, `--> file:line:col`, with the path as it was given on the command
+  line.
+- Source lines follow in line order, each with its marker line beneath it.
+  `^` marks the primary span and `-` marks a related one; the label follows
+  the marker. The gutter is as wide as the largest line number shown, and the
+  `-->` is indented one column more than that.
+- The last part is the fix: `fix:` for a safe fix, `suggestion:` for a single
+  suggestion, or `suggestions (choose one):` followed by a numbered list. An
+  error with no exact edit has no fix line.
+- Errors are written to standard error with one blank line between them.
+  There is no summary line. The exit status is 1 when there is any error.
+
+`uni check --json` prints one object per error, one per line:
+
+```json
+{
+  "code": "E0201",
+  "severity": "error",
+  "message": "cannot assign to `total` because it is declared `const`",
+  "file": "src/main.uni",
+  "span": { "line": 3, "col": 5, "end_col": 10 },
+  "label": "assignment here",
+  "source_line": "    total += 5",
+  "related": [
+    { "file": "src/main.uni", "line": 2, "col": 5, "end_col": 10, "note": "declared immutable here" }
+  ],
+  "fixes": [
+    {
+      "description": "change `const` to `var` on line 2",
+      "confidence": "safe",
+      "edits": [
+        { "file": "src/main.uni", "line": 2, "col": 5, "end_col": 10, "replace": "var" }
+      ]
+    }
+  ]
+}
+```
+
+Lines and columns start at 1 and count characters; `end_col` is exclusive. An
+edit with `col` equal to `end_col` inserts text. Applying every edit of one
+fix produces the corrected file.
+
+Rules the compiler must follow:
+
+1. One problem per error. Report the root cause and suppress errors that
+   follow from it.
+2. Plain words. State what was expected and what was found; never expose
+   compiler internals.
+3. Always point at the second location when the cause is elsewhere.
+4. A fix is an exact edit. `"confidence": "safe"` fixes are always correct and
+   `uni fix` applies them. `"confidence": "suggestion"` fixes need judgement;
+   when there are several they are listed as numbered choices.
+5. Codes are stable. `uni explain E0201` prints a description with a
+   before-and-after example.
+6. Output is deterministic: the same input gives the same errors in the same
+   order.
+
+Code ranges:
+
+| Range | Area |
+|---|---|
+| `E00xx` | Syntax and naming |
+| `E01xx` | Types |
+| `E02xx` | Bindings and mutability |
+| `E03xx` | Ownership, moves and views |
+| `E04xx` | Patterns and control flow |
+| `E05xx` | Modules and imports |
+| `E06xx` | Unsafe code and C interop |
+| `E07xx` | Async and UI rules |
+
+The first codes, each with a worked example in `examples/errors/`:
+
+| Code | Problem | Fix offered |
+|---|---|---|
+| `E0003` | A name is in the wrong case | Safe: rename every use |
+| `E0110` | Unknown name | Suggestion: the closest declared name |
+| `E0118` | A `Result` used where its value is expected | Suggestions: add `?`, or add `?? fallback` |
+| `E0201` | Assignment to a `const` | Safe: change `const` to `var` |
+| `E0202` | A `mut` parameter passed without `mut` | Safe: add `mut` at the call |
+| `E0301` | Use of a moved value | Suggestions: use the new owner, or `.copy()` at the move |
+| `E0302` | A view type stored in a field | Suggestion: the owning type |
+| `E0401` | `match` does not cover a case | None |
+
+## 19. Tooling [core]
+
+| Command | Does |
+|---|---|
+| `uni run file.uni [args]` | Build in debug mode and run |
+| `uni build file.uni [--release] [--cpu native] [-o path]` | Build an executable. `--cpu native` targets this machine's processor |
+| `uni check file.uni [--json]` | Report errors without building |
+| `uni test file.uni` | Run every `test` block |
+| `uni fmt` | Rewrite files in the one canonical format |
+| `uni fix` | Apply every safe fix |
+| `uni explain CODE` | Describe an error code |
+
+## 20. Tests [core]
+
+```uni
+test "clamp keeps values in range" {
+    assert clamp(5, 0, 10) == 5
+    assert clamp(42, 0, 10) == 10
+}
+```
+
+A `test` block may appear in any file and may use `?`; an error fails the
+test. `uni test file.uni` prints one line per test and a final count, and
+exits with status 1 if any test failed:
+
+```
+ok      clamp keeps values in range
+FAILED  parse_port rejects bad input
+1 passed, 1 failed
+```
+
+## 21. Async and threads [draft]
+
+```uni
+async fn fetch_title(url: str): Result<String> {
+    const page = await http.get(url)?
+    return page.title()
+}
+
+const task = spawn(() => expensive(n))      // runs on a worker thread
+const value = await task
+```
+
+- `async fn` and `await` compile to state machines with no hidden threads.
+- `spawn` runs an owned closure on a worker thread and returns a `Task<T>`.
+- Data crossing threads must be moved, or be an immutable `shared T`. Views
+  and `shared mut T` cannot cross threads; use `Mutex<T>` or `Channel<T>`.
+- A function that may wait on I/O is `@blocking`, and so is any function that
+  calls one. Blocking functions cannot be called where waiting is forbidden,
+  such as UI drawing code.
+
+Open: the exact scheduler, cancellation, and whether shared counters become
+atomic only for types that cross threads.
+
+## 22. User interfaces [draft]
+
+```uni
+import ui
+
+struct Counter {
+    count: i64
+}
+
+fn view(mut state: Counter) {
+    ui.column(spacing: 12) {
+        ui.text("Count: {state.count}")
+        ui.row {
+            if ui.button("-") { state.count -= 1 }
+            if ui.button("+") { state.count += 1 }
+        }
+    }
+}
+
+fn main() {
+    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
+}
+```
+
+- Uni draws its own widgets on a thin per-platform layer, in this order:
+  macOS, Windows and Linux; then iOS and Android; then the web.
+- The application owns one state value. `view` runs when input arrives or
+  state changes, and describes the whole interface. Widgets that react, such
+  as buttons, return whether they were activated, so no callbacks are stored.
+- Frames are driven by the display's refresh signal with no fixed cap. Frame
+  data is allocated from a per-frame arena. An idle application does no work.
+- `view` functions cannot call `@blocking` functions (compile error).
+- Every built-in widget reports its role, label and state to the platform's
+  accessibility interface. Widgets with no text, such as icon buttons and
+  images, require a `label` or `description` argument (compile error
+  otherwise). Items in a dynamic list take a `key` so they keep their identity
+  between frames.
+
+Open: whether widgets are module functions (as above) or methods on a context
+value, the layout model, theming, and animation.
+
+## 23. Grammar summary [core]
+
+```
+program      = { import } { item }
+import       = "import" path [ "as" NAME ]
+             | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
+item         = [ "pub" ] ( const | function | struct | enum | interface | alias )
+             | test | extern
+
+const        = "const" NAME [ ":" type ] "=" expr
+function     = { attribute } [ "unsafe" ] [ "async" ] "fn" NAME [ generics ]
+               "(" [ param { "," param } ] ")" [ ":" return_type ] block
+param        = [ "mut" | "own" ] ( "self" | NAME ":" type [ "=" expr ] )
+return_type  = [ "&" [ "mut" ] ] type
+generics     = "<" generic { "," generic } ">"
+generic      = TYPE_NAME [ ":" path { "+" path } ]
+struct       = "struct" TYPE_NAME [ generics ] [ implements ] "{" { field | function } "}"
+enum         = "enum" TYPE_NAME [ generics ] [ implements ] "{" { variant | function } "}"
+implements   = "implements" type { "," type }
+field        = NAME ":" type [ "=" expr ]
+variant      = TYPE_NAME [ "(" field { "," field } ")" ]
+interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
+alias        = "type" TYPE_NAME "=" type
+test         = "test" STRING block
+extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
+attribute    = "@" NAME
+
+type         = type_atom [ "?" ]
+type_atom    = path [ "<" type { "," type } ">" ]
+             | "[" type "]" | "[" type ";" expr "]"
+             | "(" type { "," type } ")"
+             | "fn" "(" [ type { "," type } ] ")" [ ":" type ]
+             | ( "shared" | "weak" ) [ "mut" ] type_atom
+             | "*" type_atom | "any" path | "void"
+
+block        = "{" { statement } "}"
+statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
+             | place assign_op expr
+             | "if" condition block { "else" "if" condition block } [ "else" block ]
+             | "while" expr block
+             | "for" [ "mut" ] binding [ "," binding ] "in" expr block
+             | "match" expr "{" { arm } "}"
+             | "return" [ expr ] | "break" | "continue"
+             | "defer" expr | "assert" expr | "unsafe" block
+             | expr
+condition    = expr | "const" binding "=" expr
+arm          = pattern { "|" pattern } "=>" ( expr | block )
+pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
+             | "(" pattern { "," pattern } ")"
+binding      = NAME | "_" | "(" binding { "," binding } ")"
+
+expr         = binary expression over the operators in section 6
+primary      = literal | NAME | path | "(" expr { "," expr } ")"
+             | "[" [ expr { "," expr } ] "]"
+             | type "{" [ field_init { "," field_init } ] "}"
+             | "if" expr "{" expr "}" "else" "{" expr "}"
+             | "match" expr "{" { arm } "}"
+             | "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
+             | ( "shared" [ "mut" ] | "weak" ) expr
+             | "await" expr
+call         = primary "(" [ argument { "," argument } ] ")" [ block ]
+argument     = [ NAME ":" ] [ "mut" ] expr
+```
+
+## 24. Open questions
+
+- Field privacy inside a module's public structs.
+- Automatic conversion between error types for `?`.
+- Guards in `match` arms.
+- Multi-line string literals.
+- Local mutable views.
+- Whether an owned closure may modify the values it captured.
+- Whether `sort` and `sort_by` keep the order of equal elements.
+- The method signature of `Display`.
+- `await x?` is read as `(await x)?` in the draft examples; confirm.
+- Everything marked [draft] above.

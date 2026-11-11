@@ -1,0 +1,10 @@
+error[E0118]: expected `u16`, found `Result<u16>`
+  --> examples/errors/unhandled_result.uni:7:23
+   |
+ 1 | fn parse_port(text: str): Result<u16> {
+   |                           ----------- `parse_port` can fail, so it returns `Result<u16>`
+ 7 |     const port: u16 = parse_port("8080")
+   |                       ^^^^^^^^^^^^^^^^^^ a `u16` is needed here
+suggestions (choose one):
+  1. pass the error to the caller: add `?` after `parse_port("8080")`
+  2. use a fallback value: add ` ?? 0` after `parse_port("8080")`

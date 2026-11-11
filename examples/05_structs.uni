@@ -1,0 +1,52 @@
+// Structs hold fields and methods together. Structs made of plain values are copied like numbers.
+import math
+
+struct Point {
+    x: f64
+    y: f64
+
+    fn distance_to(self, other: Point): f64 {
+        const dx = self.x - other.x
+        const dy = self.y - other.y
+        return math.sqrt(dx * dx + dy * dy)
+    }
+
+    fn move_by(mut self, dx: f64, dy: f64) {
+        self.x += dx
+        self.y += dy
+    }
+}
+
+struct Rect {
+    top_left: Point
+    width: f64 = 1.0
+    height: f64 = 1.0
+
+    fn area(self): f64 {
+        return self.width * self.height
+    }
+
+    fn square(side: f64): Rect {
+        return Rect { top_left: Point { x: 0.0, y: 0.0 }, width: side, height: side }
+    }
+}
+
+fn main() {
+    const origin = Point { x: 0.0, y: 0.0 }
+    var p = Point { x: 3.0, y: 4.0 }
+    print(p)
+    print("distance: {origin.distance_to(p)}")
+
+    p.move_by(3.0, 4.0)
+    print("after move: {origin.distance_to(p)}")
+
+    const unit = Rect { top_left: origin }
+    const big = Rect.square(4.0)
+    print(unit)
+    print("areas: {unit.area()} and {big.area()}")
+
+    const saved = p             // `Point` is a plain type, so this is a copy
+    p.x = 100.0
+    print("{saved.x} {p.x}")
+    print(saved == Point { x: 6.0, y: 8.0 })
+}

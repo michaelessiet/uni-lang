@@ -1,0 +1,77 @@
+// `unsafe` unlocks raw pointers and manual memory for code that needs full control.
+struct Token {
+    start: i64
+    len: i64
+}
+
+fn sum_squares(n: i64): i64 {
+    unsafe {
+        const buffer = alloc<i64>(n)        // *i64: nothing frees this for you
+        defer free(buffer)
+        var total = 0
+        for i in 0..n {
+            buffer[i] = i * i
+            total += buffer[i]
+        }
+        return total
+    }
+}
+
+unsafe fn swap_values(a: *i64, b: *i64) {
+    const saved = a.*
+    a.* = b.*
+    b.* = saved
+}
+
+// Writes the tokens of `line` to `out` and returns how many there were.
+unsafe fn tokenize(line: str, out: *Token): i64 {
+    var count = 0
+    var start = -1
+    for i in 0..=line.len {
+        const at_space = i == line.len || line[i] == ' '
+        if !at_space && start < 0 {
+            start = i
+        } else if at_space && start >= 0 {
+            out[count] = Token { start: start, len: i - start }
+            count += 1
+            start = -1
+        }
+    }
+    return count
+}
+
+fn count_tokens(lines: [str]): i64 {
+    unsafe {
+        var arena = Arena.new(64 * 1024)
+        defer arena.release()               // frees every allocation below at once
+        var total = 0
+        for line in lines {
+            const tokens = arena.alloc<Token>(line.len / 2 + 1)
+            total += tokenize(line, tokens)
+        }
+        return total
+    }
+}
+
+fn main() {
+    print(sum_squares(10))
+
+    var a = 1
+    var b = 2
+    unsafe {
+        swap_values(&a, &b)
+    }
+    print("{a} {b}")
+
+    print(count_tokens(["the quick brown fox", "  jumps   over ", "", "dog"]))
+
+    unsafe {
+        const token = alloc<Token>(1)
+        defer free(token)
+        token.start = 3
+        token.len = 4
+        print(token.*)
+        print(token == null)
+    }
+    print(size_of<Token>())
+}

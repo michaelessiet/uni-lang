@@ -1,0 +1,4 @@
+ok      clamp keeps values in range
+ok      parse_port accepts valid ports
+ok      parse_port rejects bad input
+3 passed, 0 failed

@@ -1,0 +1,7 @@
+fn AddOne(n: i64): i64 {
+    return n + 1
+}
+
+fn main() {
+    print(AddOne(2))
+}

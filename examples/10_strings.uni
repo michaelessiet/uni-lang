@@ -1,0 +1,72 @@
+// `str` is a view of text, `String` owns text. Both are UTF-8 and know their length.
+fn is_palindrome(text: str): bool {
+    var left = 0
+    var right = text.len - 1
+    while left < right {
+        if text[left] != text[right] { return false }
+        left += 1
+        right -= 1
+    }
+    return true
+}
+
+fn initials(full_name: str): String {
+    var result = String.new()
+    for word in full_name.split(" ") {
+        if word.is_empty() { continue }
+        result.push(word[0..1].to_upper())
+    }
+    return result
+}
+
+fn count_vowels(text: str): i64 {
+    var count = 0
+    for c in text.chars() {
+        if "aeiou".contains_char(c) { count += 1 }
+    }
+    return count
+}
+
+fn main() {
+    const title = "  The Quick Brown Fox  "
+    const clean = title.trim()
+    print("[{clean}]")
+    print(clean.len)
+    print(clean.to_upper())
+    print(clean.to_lower())
+    print(clean.starts_with("The"))
+    print(clean.find("Brown"))
+    print(clean[4..9])
+    print(initials(clean))
+    print(count_vowels(clean.to_lower()))
+
+    const csv = "name,qty\napple,3\npear,12\nfig,7"
+    var total = 0
+    var longest = ""
+    var header_seen = false
+    for line in csv.lines() {
+        if !header_seen {
+            header_seen = true
+            continue
+        }
+        const fields = line.split(",").to_list()
+        total += i64.parse(fields[1]) ?? 0
+        if fields[0].len > longest.len { longest = fields[0] }
+    }
+    print("total {total}, longest name {longest}")
+
+    var report = String.new()
+    for n in 1..=3 {
+        report.push("{n} squared is {n * n}; ")
+    }
+    print(report.trim())
+
+    const word = "héllo"
+    print("{word.len} bytes, {word.chars().count()} characters")
+
+    print(is_palindrome("racecar"))
+    print(is_palindrome("uni"))
+
+    const label = "id"
+    print("{label:<6}|{42:6}|{3.14159:.2}|")
+}

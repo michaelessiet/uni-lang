@@ -1,0 +1,12 @@
+enum Light { Red, Amber, Green }
+
+fn action(light: Light): str {
+    return match light {
+        Red => "stop"
+        Green => "go"
+    }
+}
+
+fn main() {
+    print(action(Light.Amber))
+}

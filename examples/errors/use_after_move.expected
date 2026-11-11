@@ -1,0 +1,10 @@
+error[E0301]: `names` was moved and can no longer be used
+  --> examples/errors/use_after_move.uni:4:11
+   |
+ 3 |     const moved = names
+   |                   ----- moved into `moved` here
+ 4 |     print(names.len)
+   |           ^^^^^ used here after the move
+suggestions (choose one):
+  1. use the new owner: change `names` to `moved` on line 4
+  2. keep both: change `names` to `names.copy()` on line 3

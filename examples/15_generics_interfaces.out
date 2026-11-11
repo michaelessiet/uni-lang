@@ -1,0 +1,9 @@
+circle with area 3.14
+square with area 4.00
+total area: 12.14
+Some("second")
+first
+empty
+true
+41
+Version { major: 2, minor: 1 }

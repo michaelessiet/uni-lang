@@ -1,0 +1,6 @@
+// The smallest complete program.
+fn main() {
+    const name = "world"
+    print("Hello, {name}!")
+    print("2 + 3 = {2 + 3}")
+}

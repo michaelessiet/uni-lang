@@ -1,0 +1,40 @@
+// `if`, `while`, `for`, ranges, `break` and `continue`.
+fn collatz_steps(start: i64): i64 {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    return steps
+}
+
+fn main() {
+    for i in 1..=15 {
+        if i % 15 == 0 {
+            print("FizzBuzz")
+        } else if i % 3 == 0 {
+            print("Fizz")
+        } else if i % 5 == 0 {
+            print("Buzz")
+        } else {
+            print(i)
+        }
+    }
+
+    print("collatz(27) takes {collatz_steps(27)} steps")
+
+    var total = 0
+    for j in (0..100).step(25) {
+        total += j
+    }
+    print("0 + 25 + 50 + 75 = {total}")
+
+    var first_square_over_200 = 0
+    for k in 0..100 {
+        if k * k <= 200 { continue }
+        first_square_over_200 = k * k
+        break
+    }
+    print(first_square_over_200)
+}

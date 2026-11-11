@@ -1,0 +1,4 @@
+fn main() {
+    const total_count = 3
+    print(totl_count + 1)
+}

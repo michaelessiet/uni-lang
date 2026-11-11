@@ -1,0 +1,55 @@
+// Errors are ordinary values. `?` passes an error to the caller.
+enum ConfigError {
+    MissingKey
+    BadValue
+}
+
+fn parse_port(text: str): Result<u16> {
+    const n = i64.parse(text)?
+    if n < 1 || n > 65535 {
+        return error("port out of range: {n}")
+    }
+    return n as u16
+}
+
+fn lookup(key: str): Result<i64, ConfigError> {     // a plain enum as the error: as cheap as a C error code
+    if key == "retries" { return 3 }
+    if key == "timeout" { return ConfigError.BadValue }
+    return ConfigError.MissingKey
+}
+
+fn total_ports(texts: [str]): Result<i64> {
+    var total = 0
+    for text in texts {
+        total += parse_port(text)? as i64
+    }
+    return total
+}
+
+fn main(): Result<void> {
+    print(parse_port("8080")?)
+
+    match parse_port("70000") {
+        Ok(port) => print("port {port}")
+        Err(e) => print("failed: {e.message}")
+    }
+
+    match parse_port("http") {
+        Ok(port) => print("port {port}")
+        Err(e) => print("failed: {e.message}")
+    }
+
+    print(parse_port("abc") ?? 80)
+    print(parse_port("443").is_ok())
+
+    match lookup("timeout") {
+        Ok(value) => print(value)
+        Err(MissingKey) => print("no such key")
+        Err(BadValue) => print("bad value")
+    }
+    print(lookup("retries") ?? 0)
+
+    print(total_ports(["80", "443"])?)
+    print(total_ports(["80", "x"])?)        // the error leaves `main`: printed to stderr, exit status 1
+    print("not reached")
+}

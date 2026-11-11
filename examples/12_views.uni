@@ -1,0 +1,54 @@
+// A view refers to data owned elsewhere. Views cost nothing, but they are short-lived.
+struct Track {
+    title: String
+    seconds: i64
+}
+
+fn longest(tracks: [Track]): &Track {       // returns a view of one of the caller's tracks
+    var best = 0
+    for i, track in tracks {
+        if track.seconds > tracks[best].seconds { best = i }
+    }
+    return tracks[best]
+}
+
+fn first_word(text: str): str {
+    return text[0..(text.find(" ") ?? text.len)]
+}
+
+fn average(values: [f64]): f64 {
+    var total = 0.0
+    for value in values {
+        total += value
+    }
+    return total / values.len as f64
+}
+
+fn main() {
+    var playlist = List<Track>.new()
+    playlist.push(Track { title: "Intro", seconds: 62 })
+    playlist.push(Track { title: "Long Theme", seconds: 301 })
+    playlist.push(Track { title: "Outro", seconds: 95 })
+
+    const top = longest(playlist)           // `playlist` is frozen while `top` is in use
+    print("{top.title} ({top.seconds}s)")
+    print(first_word(top.title))
+    playlist.push(Track { title: "Bonus", seconds: 30 })    // fine: `top` is not used again
+    print(playlist.len)
+
+    const readings = [12.5, 14.0, 13.5, 20.0, 19.0, 11.0]
+    const middle = readings[1..5]           // a view of four of the six values: no copy
+    print(middle)
+    print(average(middle))
+    print(average(readings[0..2]))
+
+    const sentence = "views cost nothing"
+    var longest_word = ""
+    for word in sentence.split(" ") {
+        if word.len > longest_word.len { longest_word = word }
+    }
+    print(longest_word)
+
+    const kept = first_word(sentence).copy()    // an owned String that no longer depends on `sentence`
+    print(kept)
+}

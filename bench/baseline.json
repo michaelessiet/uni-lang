@@ -1,0 +1,212 @@
+[
+ {
+  "bench": "fib",
+  "lang": "asm",
+  "wall_min_s": 1.5705,
+  "wall_median_s": 1.5727,
+  "wall_max_s": 1.5741,
+  "cpu_min_s": 1.568,
+  "peak_rss_mb": 1.8,
+  "output": "1134903170"
+ },
+ {
+  "bench": "fib",
+  "lang": "c",
+  "wall_min_s": 1.6006,
+  "wall_median_s": 1.6049,
+  "wall_max_s": 1.6069,
+  "cpu_min_s": 1.5981,
+  "peak_rss_mb": 1.78,
+  "output": "1134903170"
+ },
+ {
+  "bench": "fib",
+  "lang": "cpp",
+  "wall_min_s": 1.6295,
+  "wall_median_s": 1.6306,
+  "wall_max_s": 1.6385,
+  "cpu_min_s": 1.6272,
+  "peak_rss_mb": 1.8,
+  "output": "1134903170"
+ },
+ {
+  "bench": "fib",
+  "lang": "rust",
+  "wall_min_s": 1.5296,
+  "wall_median_s": 1.5321,
+  "wall_max_s": 1.5517,
+  "cpu_min_s": 1.5271,
+  "peak_rss_mb": 1.98,
+  "output": "1134903170"
+ },
+ {
+  "bench": "sieve",
+  "lang": "asm",
+  "wall_min_s": 0.6651,
+  "wall_median_s": 0.6752,
+  "wall_max_s": 0.6814,
+  "cpu_min_s": 0.6589,
+  "peak_rss_mb": 192.56,
+  "output": "11078937"
+ },
+ {
+  "bench": "sieve",
+  "lang": "c",
+  "wall_min_s": 0.6782,
+  "wall_median_s": 0.6857,
+  "wall_max_s": 0.692,
+  "cpu_min_s": 0.6744,
+  "peak_rss_mb": 192.55,
+  "output": "11078937"
+ },
+ {
+  "bench": "sieve",
+  "lang": "cpp",
+  "wall_min_s": 0.6773,
+  "wall_median_s": 0.682,
+  "wall_max_s": 0.6883,
+  "cpu_min_s": 0.6733,
+  "peak_rss_mb": 192.56,
+  "output": "11078937"
+ },
+ {
+  "bench": "sieve",
+  "lang": "rust",
+  "wall_min_s": 0.7834,
+  "wall_median_s": 0.7868,
+  "wall_max_s": 0.8065,
+  "cpu_min_s": 0.7808,
+  "peak_rss_mb": 192.75,
+  "output": "11078937"
+ },
+ {
+  "bench": "mandel",
+  "lang": "asm",
+  "wall_min_s": 0.9216,
+  "wall_median_s": 0.922,
+  "wall_max_s": 0.9225,
+  "cpu_min_s": 0.9196,
+  "peak_rss_mb": 1.8,
+  "output": "527323033"
+ },
+ {
+  "bench": "mandel",
+  "lang": "c",
+  "wall_min_s": 0.9121,
+  "wall_median_s": 0.9138,
+  "wall_max_s": 0.9145,
+  "cpu_min_s": 0.9101,
+  "peak_rss_mb": 1.78,
+  "output": "527323033"
+ },
+ {
+  "bench": "mandel",
+  "lang": "cpp",
+  "wall_min_s": 0.9196,
+  "wall_median_s": 0.9255,
+  "wall_max_s": 0.9441,
+  "cpu_min_s": 0.9176,
+  "peak_rss_mb": 1.8,
+  "output": "527323033"
+ },
+ {
+  "bench": "mandel",
+  "lang": "rust",
+  "wall_min_s": 0.9114,
+  "wall_median_s": 0.9135,
+  "wall_max_s": 0.9239,
+  "cpu_min_s": 0.9094,
+  "peak_rss_mb": 1.98,
+  "output": "527323033"
+ },
+ {
+  "bench": "dot",
+  "lang": "asm",
+  "wall_min_s": 0.2868,
+  "wall_median_s": 0.2883,
+  "wall_max_s": 0.2892,
+  "cpu_min_s": 0.2852,
+  "peak_rss_mb": 9.83,
+  "output": "1101618748.031"
+ },
+ {
+  "bench": "dot",
+  "lang": "c",
+  "wall_min_s": 2.0016,
+  "wall_median_s": 2.0032,
+  "wall_max_s": 2.0036,
+  "cpu_min_s": 1.9986,
+  "peak_rss_mb": 9.81,
+  "output": "1101358221.906"
+ },
+ {
+  "bench": "dot",
+  "lang": "cpp",
+  "wall_min_s": 2.0031,
+  "wall_median_s": 2.0122,
+  "wall_max_s": 2.0203,
+  "cpu_min_s": 1.9999,
+  "peak_rss_mb": 9.83,
+  "output": "1101358221.906"
+ },
+ {
+  "bench": "dot",
+  "lang": "rust",
+  "wall_min_s": 2.0043,
+  "wall_median_s": 2.0055,
+  "wall_max_s": 2.0139,
+  "cpu_min_s": 2.0013,
+  "peak_rss_mb": 10.02,
+  "output": "1101358221.906"
+ },
+ {
+  "bench": "dot",
+  "lang": "c_fastmath",
+  "wall_min_s": 0.2922,
+  "wall_median_s": 0.293,
+  "wall_max_s": 0.2937,
+  "cpu_min_s": 0.2906,
+  "peak_rss_mb": 9.83,
+  "output": "1101604484.750"
+ },
+ {
+  "bench": "trees",
+  "lang": "asm",
+  "wall_min_s": 1.2305,
+  "wall_median_s": 1.2531,
+  "wall_max_s": 1.2621,
+  "cpu_min_s": 1.2277,
+  "peak_rss_mb": 33.98,
+  "output": "125829060"
+ },
+ {
+  "bench": "trees",
+  "lang": "c",
+  "wall_min_s": 1.1941,
+  "wall_median_s": 1.201,
+  "wall_max_s": 1.2357,
+  "cpu_min_s": 1.1913,
+  "peak_rss_mb": 33.98,
+  "output": "125829060"
+ },
+ {
+  "bench": "trees",
+  "lang": "cpp",
+  "wall_min_s": 1.5392,
+  "wall_median_s": 1.5418,
+  "wall_max_s": 1.5646,
+  "cpu_min_s": 1.5361,
+  "peak_rss_mb": 34.02,
+  "output": "125829060"
+ },
+ {
+  "bench": "trees",
+  "lang": "rust",
+  "wall_min_s": 1.3649,
+  "wall_median_s": 1.3835,
+  "wall_max_s": 1.4123,
+  "cpu_min_s": 1.362,
+  "peak_rss_mb": 34.19,
+  "output": "125829060"
+ }
+]

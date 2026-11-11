@@ -1,0 +1,86 @@
+// Generics are compiled once per type (free). `any Interface` picks the method at run time.
+import math
+
+interface Shape {
+    fn area(self): f64
+    fn name(self): str
+}
+
+struct Circle implements Shape {
+    radius: f64
+
+    fn area(self): f64 { return math.PI * self.radius * self.radius }
+    fn name(self): str { return "circle" }
+}
+
+struct Square implements Shape {
+    side: f64
+
+    fn area(self): f64 { return self.side * self.side }
+    fn name(self): str { return "square" }
+}
+
+struct Version {
+    major: i64
+    minor: i64
+}
+
+struct Stack<T> {
+    items: List<T>
+
+    fn new(): Stack<T> {
+        return Stack<T> { items: [] }
+    }
+
+    fn push(mut self, own item: T) { self.items.push(item) }
+    fn pop(mut self): T? { return self.items.pop() }
+    fn is_empty(self): bool { return self.items.len == 0 }
+}
+
+fn describe<T: Shape>(shape: T): String {           // one compiled copy per type: no runtime cost
+    return "{shape.name()} with area {shape.area():.2}"
+}
+
+fn total_area(shapes: [Box<any Shape>]): f64 {      // one copy; calls go through a method table
+    var total = 0.0
+    for shape in shapes {
+        total += shape.area()
+    }
+    return total
+}
+
+fn largest<T: Ord>(items: [T]): &T {
+    var best = 0
+    for i in 1..items.len {
+        if items[i] > items[best] { best = i }
+    }
+    return items[best]
+}
+
+fn main() {
+    const circle = Circle { radius: 1.0 }
+    const square = Square { side: 2.0 }
+    print(describe(circle))
+    print(describe(square))
+
+    const shapes: List<Box<any Shape>> = [Box.new(circle), Box.new(Square { side: 3.0 })]
+    print("total area: {total_area(shapes):.2}")
+
+    var stack = Stack<String>.new()
+    stack.push("first")
+    stack.push("second")
+    print(stack.pop())
+    print(stack.pop() ?? "empty")
+    print(stack.pop() ?? "empty")
+    print(stack.is_empty())
+
+    const numbers = [3, 41, 7, 19]
+    print(largest(numbers))
+
+    const versions = [
+        Version { major: 1, minor: 9 },
+        Version { major: 2, minor: 1 },
+        Version { major: 2, minor: 0 },
+    ]
+    print(largest(versions))        // `Ord` is provided automatically: fields compare in order
+}

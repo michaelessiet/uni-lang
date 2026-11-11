@@ -1,0 +1,36 @@
+{
+  "code": "E0003",
+  "severity": "error",
+  "message": "function names use `snake_case`",
+  "file": "examples/errors/naming.uni",
+  "span": {
+    "line": 1,
+    "col": 4,
+    "end_col": 10
+  },
+  "label": "found `AddOne`",
+  "source_line": "fn AddOne(n: i64): i64 {",
+  "related": [],
+  "fixes": [
+    {
+      "description": "rename `AddOne` to `add_one` (2 places)",
+      "confidence": "safe",
+      "edits": [
+        {
+          "file": "examples/errors/naming.uni",
+          "line": 1,
+          "col": 4,
+          "end_col": 10,
+          "replace": "add_one"
+        },
+        {
+          "file": "examples/errors/naming.uni",
+          "line": 6,
+          "col": 11,
+          "end_col": 17,
+          "replace": "add_one"
+        }
+      ]
+    }
+  ]
+}

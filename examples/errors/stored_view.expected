@@ -1,0 +1,6 @@
+error[E0302]: a field cannot hold the view type `str`
+  --> examples/errors/stored_view.uni:2:11
+   |
+ 2 |     text: str
+   |           ^^^ `str` refers to text owned elsewhere, so it cannot be stored
+suggestion: own the text: change `str` to `String` on line 2

@@ -1,0 +1,6 @@
+fn main() {
+    const names = List<String>.new()
+    const moved = names
+    print(names.len)
+    print(moved.len)
+}

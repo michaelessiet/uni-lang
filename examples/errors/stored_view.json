@@ -1,0 +1,29 @@
+{
+  "code": "E0302",
+  "severity": "error",
+  "message": "a field cannot hold the view type `str`",
+  "file": "examples/errors/stored_view.uni",
+  "span": {
+    "line": 2,
+    "col": 11,
+    "end_col": 14
+  },
+  "label": "`str` refers to text owned elsewhere, so it cannot be stored",
+  "source_line": "    text: str",
+  "related": [],
+  "fixes": [
+    {
+      "description": "own the text: change `str` to `String` on line 2",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/stored_view.uni",
+          "line": 2,
+          "col": 11,
+          "end_col": 14,
+          "replace": "String"
+        }
+      ]
+    }
+  ]
+}

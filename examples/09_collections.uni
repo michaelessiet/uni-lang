@@ -1,0 +1,68 @@
+// Lists, maps and sets own their contents and grow as needed.
+fn main() {
+    var squares = List<i64>.new()
+    for i in 1..=5 {
+        squares.push(i * i)
+    }
+    print(squares)
+    print("len {squares.len}, first {squares[0]}, last {squares[squares.len - 1]}")
+
+    squares[0] = 100
+    squares.swap(0, 4)
+    print(squares.pop())
+    squares.reverse()
+    print(squares)
+    squares.sort()
+    print(squares)
+    print(squares.contains(9))
+
+    const primes: List<i64> = [2, 3, 5, 7]
+    var weighted = 0
+    for i, prime in primes {
+        weighted += i * prime
+    }
+    print(weighted)
+
+    var ages = Map<String, i64> { "ana": 31, "ben": 27 }
+    ages["cy"] = 45
+    ages["ben"] = 28
+    print(ages.get("ben"))
+    print(ages.get("dee") ?? 0)
+    print(ages.contains("ana"))
+    for name, age in ages {             // maps keep insertion order
+        print("{name} is {age}")
+    }
+    ages.remove("ana")
+    print(ages.len)
+    print(ages)
+
+    var seen = Set<i64>.new()
+    var duplicates = 0
+    for n in [3, 1, 3, 7, 1, 3] {
+        if seen.contains(n) {
+            duplicates += 1
+        } else {
+            seen.insert(n)
+        }
+    }
+    print("{seen.len} distinct, {duplicates} duplicates")
+
+    var counts = Map<String, i64>.new()
+    for word in "the cat and the hat and the bat".split(" ") {
+        counts.get_or_insert(word, 0) += 1
+    }
+    for word, count in counts {
+        if count > 1 { print("{word}: {count}") }
+    }
+
+    var grid = List<List<i64>>.new()
+    for row in 0..3 {
+        var cells = List<i64>.new()
+        for col in 0..3 {
+            cells.push(row * 3 + col)
+        }
+        grid.push(cells)                // `cells` moves into the grid
+    }
+    print(grid[1][2])
+    print(grid)
+}

@@ -1,0 +1,68 @@
+// Every list, string and box has exactly one owner. Assigning or returning it moves it.
+struct Track {
+    title: String
+    seconds: i64
+}
+
+struct Playlist {
+    name: String
+    tracks: List<Track>
+
+    fn total_seconds(self): i64 {
+        var total = 0
+        for track in self.tracks {
+            total += track.seconds
+        }
+        return total
+    }
+}
+
+fn build_squares(n: i64): List<i64> {
+    var squares = List<i64>.with_capacity(n)
+    for i in 0..n {
+        squares.push(i * i)
+    }
+    return squares                  // ownership moves to the caller; nothing is copied
+}
+
+fn sum(items: [i64]): i64 {         // read-only view: cannot modify or keep `items`
+    var total = 0
+    for item in items {
+        total += item
+    }
+    return total
+}
+
+fn double_all(mut items: List<i64>) {       // may modify the caller's list in place
+    for mut x in items {
+        x *= 2
+    }
+}
+
+fn into_playlist(own tracks: List<Track>, name: str): Playlist {    // takes ownership of `tracks`
+    return Playlist { name: name.copy(), tracks: tracks }
+}
+
+fn main() {
+    var squares = build_squares(5)
+    print(sum(squares))
+    double_all(mut squares)         // mutation is visible at the call site
+    print(squares)
+
+    const moved = squares           // `squares` can no longer be used
+    var duplicate = moved.copy()    // an independent deep copy
+    duplicate.push(99)
+    print("{moved.len} {duplicate.len}")
+
+    var tracks = List<Track>.new()
+    tracks.push(Track { title: "Intro", seconds: 62 })
+    tracks.push(Track { title: "Theme", seconds: 185 })
+    const playlist = into_playlist(tracks, "Morning")       // `tracks` moves into the playlist
+    print("{playlist.name}: {playlist.tracks.len} tracks, {playlist.total_seconds()} seconds")
+
+    var names = List<String>.new()
+    for track in playlist.tracks {
+        names.push(track.title.copy())      // keeping the text needs its own copy
+    }
+    print(names)
+}   // names, playlist, duplicate and moved are freed here

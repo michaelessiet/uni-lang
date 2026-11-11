@@ -1,0 +1,20 @@
+// [draft] The smallest UI application. Follows SPEC.md section 22, which may still change.
+import ui
+
+struct Counter {
+    count: i64
+}
+
+fn view(mut state: Counter) {
+    ui.column(spacing: 12) {
+        ui.text("Count: {state.count}")
+        ui.row {
+            if ui.button("-") { state.count -= 1 }
+            if ui.button("+") { state.count += 1 }
+        }
+    }
+}
+
+fn main() {
+    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
+}

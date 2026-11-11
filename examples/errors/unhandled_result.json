@@ -1,0 +1,50 @@
+{
+  "code": "E0118",
+  "severity": "error",
+  "message": "expected `u16`, found `Result<u16>`",
+  "file": "examples/errors/unhandled_result.uni",
+  "span": {
+    "line": 7,
+    "col": 23,
+    "end_col": 41
+  },
+  "label": "a `u16` is needed here",
+  "source_line": "    const port: u16 = parse_port(\"8080\")",
+  "related": [
+    {
+      "file": "examples/errors/unhandled_result.uni",
+      "line": 1,
+      "col": 27,
+      "end_col": 38,
+      "note": "`parse_port` can fail, so it returns `Result<u16>`"
+    }
+  ],
+  "fixes": [
+    {
+      "description": "pass the error to the caller: add `?` after `parse_port(\"8080\")`",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/unhandled_result.uni",
+          "line": 7,
+          "col": 41,
+          "end_col": 41,
+          "replace": "?"
+        }
+      ]
+    },
+    {
+      "description": "use a fallback value: add ` ?? 0` after `parse_port(\"8080\")`",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/unhandled_result.uni",
+          "line": 7,
+          "col": 41,
+          "end_col": 41,
+          "replace": " ?? 0"
+        }
+      ]
+    }
+  ]
+}

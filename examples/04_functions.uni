@@ -1,0 +1,36 @@
+// Default values, named arguments, tuples and recursion.
+fn greet(name: str, greeting: str = "Hello", excited: bool = false): String {
+    const mark = if excited { "!" } else { "." }
+    return "{greeting}, {name}{mark}"
+}
+
+fn divmod(a: i64, b: i64): (i64, i64) {
+    return (a / b, a % b)
+}
+
+fn fib(n: i64): i64 {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn clamp(value: i64, low: i64, high: i64): i64 {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+fn main() {
+    print(greet("Ada"))
+    print(greet("Grace", greeting: "Welcome"))
+    print(greet("Linus", excited: true))
+
+    const (q, r) = divmod(17, 5)
+    print("17 = 5 * {q} + {r}")
+
+    const pair = divmod(100, 7)
+    print(pair)
+    print(pair.0 + pair.1)
+
+    print("fib(20) = {fib(20)}")
+    print(clamp(42, low: 0, high: 10))
+}

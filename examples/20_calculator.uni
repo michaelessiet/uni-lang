@@ -1,0 +1,133 @@
+// A small calculator: a parser, a recursive tree held in boxes, and errors as values.
+enum Expr {
+    Number(value: f64)
+    Negate(inner: Box<Expr>)
+    Binary(op: char, left: Box<Expr>, right: Box<Expr>)
+}
+
+fn is_digit(byte: u8): bool {
+    return byte >= '0' && byte <= '9'
+}
+
+fn skip_spaces(text: str, mut pos: i64) {
+    while pos < text.len && text[pos] == ' ' {
+        pos += 1
+    }
+}
+
+fn parse_number(text: str, mut pos: i64): Result<Expr> {
+    const start = pos
+    while pos < text.len && (is_digit(text[pos]) || text[pos] == '.') {
+        pos += 1
+    }
+    if pos == start {
+        return error("expected a number at column {start + 1}")
+    }
+    return Expr.Number(f64.parse(text[start..pos])?)
+}
+
+fn parse_factor(text: str, mut pos: i64): Result<Expr> {
+    skip_spaces(text, mut pos)
+    if pos < text.len && text[pos] == '-' {
+        pos += 1
+        return Expr.Negate(Box.new(parse_factor(text, mut pos)?))
+    }
+    if pos < text.len && text[pos] == '(' {
+        pos += 1
+        const inner = parse_sum(text, mut pos)?
+        skip_spaces(text, mut pos)
+        if pos >= text.len || text[pos] != ')' {
+            return error("expected `)` at column {pos + 1}")
+        }
+        pos += 1
+        return inner
+    }
+    return parse_number(text, mut pos)
+}
+
+fn parse_product(text: str, mut pos: i64): Result<Expr> {
+    var left = parse_factor(text, mut pos)?
+    skip_spaces(text, mut pos)
+    while pos < text.len && (text[pos] == '*' || text[pos] == '/') {
+        const op = text[pos] as char
+        pos += 1
+        const right = parse_factor(text, mut pos)?
+        left = Expr.Binary(op, Box.new(left), Box.new(right))
+        skip_spaces(text, mut pos)
+    }
+    return left
+}
+
+fn parse_sum(text: str, mut pos: i64): Result<Expr> {
+    var left = parse_product(text, mut pos)?
+    skip_spaces(text, mut pos)
+    while pos < text.len && (text[pos] == '+' || text[pos] == '-') {
+        const op = text[pos] as char
+        pos += 1
+        const right = parse_product(text, mut pos)?
+        left = Expr.Binary(op, Box.new(left), Box.new(right))
+        skip_spaces(text, mut pos)
+    }
+    return left
+}
+
+fn parse(text: str): Result<Expr> {
+    var pos = 0
+    const expr = parse_sum(text, mut pos)?
+    skip_spaces(text, mut pos)
+    if pos < text.len {
+        return error("unexpected `{text[pos] as char}` at column {pos + 1}")
+    }
+    return expr
+}
+
+fn apply(op: char, a: f64, b: f64): f64 {
+    return match op {
+        '+' => a + b
+        '-' => a - b
+        '*' => a * b
+        _ => a / b
+    }
+}
+
+fn evaluate(expr: Expr): Result<f64> {
+    match expr {
+        Number(value) => {
+            return value
+        }
+        Negate(inner) => {
+            return -evaluate(inner)?
+        }
+        Binary(op, left, right) => {
+            const a = evaluate(left)?
+            const b = evaluate(right)?
+            if op == '/' && b == 0.0 {
+                return error("division by zero")
+            }
+            return apply(op, a, b)
+        }
+    }
+}
+
+fn show(expr: Expr): String {
+    return match expr {
+        Number(value) => "{value}"
+        Negate(inner) => "(-{show(inner)})"
+        Binary(op, left, right) => "({show(left)} {op} {show(right)})"
+    }
+}
+
+fn main() {
+    const inputs = ["1 + 2 * 3", "(1 + 2) * 3", "-(4 - 6) / 0.5", "10 / (5 - 5)", "2 * (3 + ", "7 & 2"]
+    for input in inputs {
+        match parse(input) {
+            Ok(expr) => {
+                match evaluate(expr) {
+                    Ok(value) => print("{input} = {value}   {show(expr)}")
+                    Err(e) => print("{input}: {e.message}")
+                }
+            }
+            Err(e) => print("{input}: {e.message}")
+        }
+    }
+}

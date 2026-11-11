@@ -1,0 +1,20 @@
+[1, 4, 9, 16, 25]
+len 5, first 1, last 25
+Some(100)
+[16, 9, 4, 25]
+[4, 9, 16, 25]
+true
+34
+Some(28)
+0
+true
+ana is 31
+ben is 28
+cy is 45
+2
+{"ben": 28, "cy": 45}
+3 distinct, 3 duplicates
+the: 3
+and: 2
+5
+[[0, 1, 2], [3, 4, 5], [6, 7, 8]]

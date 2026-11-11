@@ -1,0 +1,36 @@
+// Calling C directly. The generated C includes these headers, so the calls cost nothing extra.
+import c "limits.h"
+import c "math.h" link "m"
+import c "stdlib.h"
+import c "string.h"
+
+extern fn toupper(ch: i32): i32         // declared by hand instead of importing ctype.h
+
+fn c_length(text: str): i64 {
+    const copy = text.to_c()            // C needs a NUL-terminated string
+    unsafe {
+        return c.strlen(copy.ptr) as i64
+    }
+}
+
+fn shout(text: str): String {
+    var result = String.new()
+    for byte in text.bytes() {
+        unsafe {
+            result.push_char(toupper(byte as i32) as u8 as char)
+        }
+    }
+    return result
+}
+
+fn main() {
+    unsafe {
+        print(c.abs(-42))
+        print(c.sqrt(144.0))
+        print(c.floor(-2.5))
+        print(c.atoi(c"1234") + 1)
+    }
+    print(c.INT_MAX)                    // constants from headers need no `unsafe`
+    print(c_length("hello from uni"))
+    print(shout("uni calls c"))
+}

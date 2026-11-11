@@ -1,0 +1,130 @@
+// The benchmark kernels, written the way a Uni user would write them.
+// Each one must match bench/reference/bench.c in time and peak memory (see bench/README.md).
+import os
+
+fn fib(n: u64): u64 {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn sieve(n: i64): i64 {
+    var flags = List<bool>.filled(false, n + 1)
+    var i = 2
+    while i * i <= n {
+        if !flags[i] {
+            for j in (i * i..=n).step(i) {
+                flags[j] = true
+            }
+        }
+        i += 1
+    }
+    var count = 0
+    for k in 2..=n {
+        if !flags[k] { count += 1 }
+    }
+    return count
+}
+
+fn mandel(width: i64, height: i64, max_iterations: i64): i64 {
+    var total = 0
+    for py in 0..height {
+        const y0 = py as f64 / height as f64 * 2.0 - 1.0
+        for px in 0..width {
+            const x0 = px as f64 / width as f64 * 3.0 - 2.0
+            var x = 0.0
+            var y = 0.0
+            var iteration = 0
+            while iteration < max_iterations {
+                const x2 = x * x
+                const y2 = y * y
+                if x2 + y2 > 4.0 { break }
+                y = 2.0 * x * y + y0
+                x = x2 - y2 + x0
+                iteration += 1
+            }
+            total += iteration
+        }
+    }
+    return total
+}
+
+@noinline
+fn dot(a: [f32], b: [f32]): f32 {
+    var sum: f32 = 0.0
+    for i in 0..a.len {
+        sum += a[i] * b[i]
+    }
+    return sum
+}
+
+// The same loop with reordering allowed. Compared against C built with -ffast-math.
+@noinline
+@reorder
+fn dot_reorder(a: [f32], b: [f32]): f32 {
+    var sum: f32 = 0.0
+    for i in 0..a.len {
+        sum += a[i] * b[i]
+    }
+    return sum
+}
+
+fn dot_bench(n: i64, reps: i64, reorder: bool): f64 {
+    var a = List<f32>.filled(0.0, n)
+    var b = List<f32>.filled(0.0, n)
+    for i in 0..n {
+        a[i] = (i % 1000) as f32 * 0.001
+        b[i] = (i * 7 % 1000) as f32 * 0.001
+    }
+    var total = 0.0
+    for r in 0..reps {
+        a[r % n] += 1.0
+        total += if reorder { dot_reorder(a, b) as f64 } else { dot(a, b) as f64 }
+    }
+    return total
+}
+
+struct Node {
+    left: Box<Node>?
+    right: Box<Node>?
+}
+
+fn make(depth: i64): Box<Node> {
+    if depth == 0 {
+        return Box.new(Node { left: None, right: None })
+    }
+    return Box.new(Node { left: make(depth - 1), right: make(depth - 1) })
+}
+
+fn check(node: Node): i64 {
+    if const left = node.left {
+        return 1 + check(left) + check(node.right!)
+    }
+    return 1
+}
+
+fn trees(depth: i64, iterations: i64): i64 {
+    var total = 0
+    for _ in 0..iterations {
+        const tree = make(depth)
+        total += check(tree)
+    }   // `tree` is freed here, node by node
+    return total
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    if args.len < 3 {
+        return error("usage: bench <fib|sieve|mandel|dot|dot_reorder|trees> <sizes...>")
+    }
+    match args[1] {
+        "fib" => print(fib(u64.parse(args[2])?))
+        "sieve" => print(sieve(i64.parse(args[2])?))
+        "mandel" => print(mandel(i64.parse(args[2])?, i64.parse(args[3])?, i64.parse(args[4])?))
+        "dot" => print("{dot_bench(i64.parse(args[2])?, i64.parse(args[3])?, false):.3}")
+        "dot_reorder" => print("{dot_bench(i64.parse(args[2])?, i64.parse(args[3])?, true):.3}")
+        "trees" => print(trees(i64.parse(args[2])?, i64.parse(args[3])?))
+        _ => {
+            return error("unknown benchmark: {args[1]}")
+        }
+    }
+}

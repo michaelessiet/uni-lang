@@ -1,0 +1,22 @@
+// `@reorder` lets the compiler reorder float arithmetic, so this loop can use wide vector sums.
+// Plain C cannot do this without a global flag such as -ffast-math.
+@reorder
+fn dot(a: [f32], b: [f32]): f32 {
+    var sum: f32 = 0.0
+    for i in 0..a.len {
+        sum += a[i] * b[i]
+    }
+    return sum
+}
+
+fn main() {
+    var a = List<f32>.filled(0.0, 1024)
+    var b = List<f32>.filled(0.0, 1024)
+    for i in 0..1024 {
+        a[i] = (i % 8) as f32
+        b[i] = 0.5
+    }
+    // These values add up exactly in any order, so the output is the same on every machine.
+    print(dot(a, b))
+    print(dot(a[0..8], b[0..8]))
+}

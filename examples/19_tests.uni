@@ -1,0 +1,34 @@
+// `test` blocks live next to the code they check. `uni test` runs them; `uni run` ignores them.
+fn clamp(value: i64, low: i64, high: i64): i64 {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+fn parse_port(text: str): Result<u16> {
+    const n = i64.parse(text)?
+    if n < 1 || n > 65535 {
+        return error("port out of range: {n}")
+    }
+    return n as u16
+}
+
+test "clamp keeps values in range" {
+    assert clamp(5, 0, 10) == 5
+    assert clamp(-3, 0, 10) == 0
+    assert clamp(42, 0, 10) == 10
+}
+
+test "parse_port accepts valid ports" {
+    assert parse_port("80")? == 80
+    assert parse_port("65535")? == 65535
+}
+
+test "parse_port rejects bad input" {
+    assert parse_port("70000").is_error()
+    assert parse_port("eighty").is_error()
+}
+
+fn main() {
+    print(clamp(15, 0, 10))
+}

@@ -1,0 +1,9 @@
+struct Parser {
+    text: str
+    pos: i64
+}
+
+fn main() {
+    const parser = Parser { text: "1 + 2", pos: 0 }
+    print(parser.pos)
+}

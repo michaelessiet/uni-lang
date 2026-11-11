@@ -1,0 +1,8 @@
+error[E0201]: cannot assign to `total` because it is declared `const`
+  --> examples/errors/const_assign.uni:3:5
+   |
+ 2 |     const total = 0
+   |     ----- declared immutable here
+ 3 |     total += 5
+   |     ^^^^^ assignment here
+fix: change `const` to `var` on line 2

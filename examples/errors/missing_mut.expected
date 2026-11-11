@@ -1,0 +1,8 @@
+error[E0202]: `double_all` modifies its argument, so the call must say `mut`
+  --> examples/errors/missing_mut.uni:9:16
+   |
+ 1 | fn double_all(mut items: List<i64>) {
+   |               --------- declared `mut` here
+ 9 |     double_all(numbers)
+   |                ^^^^^^^ passed without `mut`
+fix: change `numbers` to `mut numbers` on line 9

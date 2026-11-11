@@ -1,0 +1,7 @@
+Point { x: 3.0, y: 4.0 }
+distance: 5.0
+after move: 10.0
+Rect { top_left: Point { x: 0.0, y: 0.0 }, width: 1.0, height: 1.0 }
+areas: 1.0 and 16.0
+6.0 100.0
+true

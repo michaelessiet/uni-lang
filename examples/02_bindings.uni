@@ -1,0 +1,25 @@
+// `const` is immutable, `var` is mutable, and numeric conversions are always written out.
+const MAX_SCORE = 100
+
+fn main() {
+    const name = "Ada"
+    var score = 40
+    score += 2
+    print("{name} scored {score} of {MAX_SCORE}")
+
+    const small: u8 = 200
+    const wide = small as i64 + 100
+    print(wide)
+
+    const ratio = score as f64 / MAX_SCORE as f64
+    print("ratio {ratio:.3}")
+
+    const byte: u8 = 250
+    const wrapped = byte +% 10          // wraps around instead of overflowing
+    print("hex {255:x}, padded {7:03}, wrapped {wrapped}")
+
+    const (q, r) = (17 / 5, 17 % 5)
+    print("17 / 5 = {q} remainder {r}")
+    print(-7 / 2)
+    print(7.0 / 2.0)
+}

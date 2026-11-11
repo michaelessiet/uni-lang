@@ -1,0 +1,68 @@
+// `shared` is the only reference-counted data in Uni, and it is always spelled out.
+struct Texture {
+    name: String
+    width: i64
+    height: i64
+}
+
+struct Sprite {
+    texture: shared Texture
+    x: f64
+    y: f64
+}
+
+struct Counter {
+    hits: i64
+}
+
+struct Folder {
+    name: String
+    parent: weak mut Folder?                // weak: does not keep the parent alive
+    children: List<shared mut Folder>
+}
+
+fn parent_name(folder: Folder): String {
+    if const link = folder.parent {
+        if const parent = link.get() {
+            return parent.name.copy()
+        }
+    }
+    return "(none)"
+}
+
+fn main() {
+    const grass = shared Texture { name: "grass", width: 16, height: 16 }
+    var sprites = List<Sprite>.new()
+    for i in 0..3 {
+        sprites.push(Sprite { texture: grass, x: i as f64 * 16.0, y: 0.0 })    // copies the handle, not the texture
+    }
+    print(ref_count(grass))
+    print(same(sprites[0].texture, sprites[2].texture))
+    print("{sprites[1].texture.name} at x = {sprites[1].x}")
+    sprites.pop()
+    print(ref_count(grass))
+
+    const counter = shared mut Counter { hits: 0 }
+    const alias = counter
+    counter.hits += 1
+    alias.hits += 10                        // both handles point at one object
+    print(counter.hits)
+
+    const home = shared mut Folder { name: "home", parent: None, children: [] }
+    const docs = shared mut Folder { name: "docs", parent: weak home, children: [] }
+    home.children.push(docs)
+    print("{parent_name(docs)} > {docs.name}")
+    print(parent_name(home))
+    print("{ref_count(home)} {ref_count(docs)}")
+
+    var texture = shared Texture { name: "stone", width: 32, height: 32 }
+    const watcher = weak texture
+    if const alive = watcher.get() {
+        print("alive: {alive.name}")
+    }
+    texture = shared Texture { name: "sand", width: 32, height: 32 }       // the stone texture is freed here
+    match watcher.get() {
+        Some(found) => print("still alive: {found.name}")
+        None => print("stone was freed")
+    }
+}

@@ -1,0 +1,69 @@
+# Benchmarks and the C-parity gate
+
+Uni's rule is that a release build is never slower than hand-written C and
+never uses more memory. This directory is how that rule is checked.
+
+```
+python3 bench/run.py                        # build everything, 7 runs each
+python3 bench/run.py --runs 3 --only fib,trees
+```
+
+## What is measured
+
+Five kernels, each written in C, C++, Rust, hand-written ARM64 assembly and
+Uni:
+
+| Kernel | Arguments | What it stresses |
+|---|---|---|
+| `fib` | `45` | Function calls and recursion |
+| `sieve` | `200000000` | A large array, tight loops, memory bandwidth |
+| `mandel` | `2000 2000 500` | Scalar floating point |
+| `dot` | `1048576 4000` | Floating-point sums and vectorisation |
+| `trees` | `20 60` | Allocation and freeing of many small objects |
+
+- `reference/` holds the C, C++, Rust and assembly versions.
+- `uni/bench.uni` holds the Uni version, written the way a user would write
+  it, with no `unsafe`.
+- `run.py` builds each one into `build/`, runs it several times, and records
+  wall time, CPU time and peak memory for every run.
+
+The assembly version is built only on ARM64 macOS. A language whose toolchain
+is missing is skipped.
+
+## The gate
+
+Once a `uni` compiler exists (`compiler/target/release/uni`, `uni` on the
+`PATH`, or the path in the `UNI` environment variable), `run.py` compares Uni
+with C on every kernel and exits with status 1 if any of these is true:
+
+- Uni's best time is more than 2% above C's best time;
+- Uni's peak memory is more than 1% above C's;
+- Uni prints a different answer.
+
+The 2% and 1% are allowances for measurement noise, not for a real gap. They
+can be tightened with `--time-tolerance` and `--memory-tolerance`.
+
+C and Uni are built with the same flags (`-O3 -mcpu=native -ffp-contract=off`),
+so the comparison is between the two languages, not two sets of compiler
+options.
+
+`dot_reorder` is the same loop as `dot` with the `@reorder` attribute. It is
+compared with C built with `-ffast-math`, the only way plain C can reorder a
+floating-point sum. Its printed result may differ in the last digits.
+
+## Baseline
+
+Measured before any Uni code existed, on an Apple M5 Max with Apple clang 21
+and rustc 1.95. Median of 7 runs, in seconds; full data in `baseline.json`.
+
+| Kernel | Assembly | C | C++ | Rust | Peak memory (C) |
+|---|---|---|---|---|---|
+| `fib` | 1.573 | 1.605 | 1.631 | 1.532 | 1.8 MB |
+| `sieve` | 0.675 | 0.686 | 0.682 | 0.787 | 192.6 MB |
+| `mandel` | 0.922 | 0.914 | 0.926 | 0.914 | 1.8 MB |
+| `dot` | 0.288 | 2.003 | 2.012 | 2.006 | 9.8 MB |
+| `dot`, C with `-ffast-math` | | 0.293 | | | 9.8 MB |
+| `trees` | 1.253 | 1.201 | 1.542 | 1.384 | 34.0 MB |
+
+The `dot` row is why `@reorder` exists: the assembly version sums in a
+different order, which a C compiler may not do on its own.

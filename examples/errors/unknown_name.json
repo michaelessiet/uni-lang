@@ -1,0 +1,37 @@
+{
+  "code": "E0110",
+  "severity": "error",
+  "message": "unknown name `totl_count`",
+  "file": "examples/errors/unknown_name.uni",
+  "span": {
+    "line": 3,
+    "col": 11,
+    "end_col": 21
+  },
+  "label": "not declared in this scope",
+  "source_line": "    print(totl_count + 1)",
+  "related": [
+    {
+      "file": "examples/errors/unknown_name.uni",
+      "line": 2,
+      "col": 11,
+      "end_col": 22,
+      "note": "a similar name is declared here"
+    }
+  ],
+  "fixes": [
+    {
+      "description": "change `totl_count` to `total_count` on line 3",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/unknown_name.uni",
+          "line": 3,
+          "col": 11,
+          "end_col": 21,
+          "replace": "total_count"
+        }
+      ]
+    }
+  ]
+}

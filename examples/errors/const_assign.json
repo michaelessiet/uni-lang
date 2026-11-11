@@ -1,0 +1,37 @@
+{
+  "code": "E0201",
+  "severity": "error",
+  "message": "cannot assign to `total` because it is declared `const`",
+  "file": "examples/errors/const_assign.uni",
+  "span": {
+    "line": 3,
+    "col": 5,
+    "end_col": 10
+  },
+  "label": "assignment here",
+  "source_line": "    total += 5",
+  "related": [
+    {
+      "file": "examples/errors/const_assign.uni",
+      "line": 2,
+      "col": 5,
+      "end_col": 10,
+      "note": "declared immutable here"
+    }
+  ],
+  "fixes": [
+    {
+      "description": "change `const` to `var` on line 2",
+      "confidence": "safe",
+      "edits": [
+        {
+          "file": "examples/errors/const_assign.uni",
+          "line": 2,
+          "col": 5,
+          "end_col": 10,
+          "replace": "var"
+        }
+      ]
+    }
+  ]
+}

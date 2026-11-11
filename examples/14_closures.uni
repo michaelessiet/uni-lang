@@ -1,0 +1,51 @@
+// Closures and trailing blocks. Passing a closure to a function costs nothing.
+fn apply_twice(value: i64, f: fn(i64): i64): i64 {
+    return f(f(value))
+}
+
+fn repeat(times: i64, body: fn()) {
+    for _ in 0..times {
+        body()
+    }
+}
+
+fn make_adder(amount: i64): fn(i64): i64 {      // an owned closure: `amount` is copied into it
+    return (x) => x + amount
+}
+
+fn main() {
+    print(apply_twice(3, (x) => x * x))
+
+    var total = 0
+    repeat(3) {                 // a trailing block may modify the variables around it
+        total += 2
+    }
+    print(total)
+
+    const numbers = [1, 2, 3, 4, 5, 6]
+    const even_squares = numbers.iter().filter((n) => n % 2 == 0).map((n) => n * n).to_list()
+    print(even_squares)
+    print(numbers.iter().map((n) => n * n).sum())
+    print(numbers.iter().any((n) => n > 5))
+    print(numbers.iter().filter((n) => n % 3 == 0).count())
+
+    var words: List<str> = ["pear", "fig", "banana", "grape"]
+    words.sort_by((a, b) => a.len < b.len)
+    print(words)
+
+    const describe = (n: i64) => {
+        if n % 2 == 0 { return "even" }
+        return "odd"
+    }
+    print("{describe(4)} {describe(7)}")
+
+    const add_five = make_adder(5)
+    print(add_five(10))
+
+    const steps: List<fn(i64): i64> = [make_adder(1), (x) => x * 10, make_adder(-3)]
+    var value = 5
+    for step in steps {
+        value = step(value)
+    }
+    print(value)
+}
