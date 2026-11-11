@@ -363,7 +363,8 @@ pub fn is_view_type(t: &Ty) -> bool {
     match t {
         Ty::Str | Ty::Slice(_) => true,
         Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => is_view_type(e),
-        Ty::Result(a, b) => is_view_type(a) || is_view_type(b),
+        Ty::Result(a, b) | Ty::Map(a, b) => is_view_type(a) || is_view_type(b),
+        Ty::Set(e) => is_view_type(e),
         Ty::Tuple(ts) => ts.iter().any(is_view_type),
         _ => false,
     }
@@ -417,7 +418,7 @@ impl<'a> Checker<'a> {
     pub fn is_owned(&self, t: &Ty) -> bool {
         match t {
             // A type parameter may stand for an owned type, so it is treated as one.
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.is_owned(e),
             Ty::Result(a, b) => self.is_owned(a) || self.is_owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.is_owned(t)),
@@ -735,6 +736,8 @@ impl<'a> Checker<'a> {
             Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
             Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
             Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),
+            Ty::Map(k, v) => Ty::Map(Box::new(self.subst(k, map)), Box::new(self.subst(v, map))),
+            Ty::Set(e) => Ty::Set(Box::new(self.subst(e, map))),
             Ty::Struct(id) => match self.structs[*id].template.clone() {
                 Some((tid, args)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
@@ -754,7 +757,8 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_params(t)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
-            Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) => self.mentions_params(e),
+            Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Set(e) => self.mentions_params(e),
+            Ty::Map(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
             _ => false,
         }
@@ -769,7 +773,8 @@ impl<'a> Checker<'a> {
                 Ty::Poison => true,
                 _ => false,
             },
-            Bound::Eq | Bound::Hash => self.comparable(t),
+            Bound::Eq => self.comparable(t),
+            Bound::Hash => self.hashable(t),
             Bound::Ord => self.orderable(t),
         }
     }
@@ -1284,6 +1289,8 @@ impl<'a> Checker<'a> {
             Ty::Option(e) => Ty::Option(Box::new(self.owned_version(e))),
             Ty::Result(a, b) => Ty::Result(Box::new(self.owned_version(a)), Box::new(self.owned_version(b))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.owned_version(t)).collect()),
+            Ty::Map(k, v) => Ty::Map(Box::new(self.owned_version(k)), Box::new(self.owned_version(v))),
+            Ty::Set(e) => Ty::Set(Box::new(self.owned_version(e))),
             other => other.clone(),
         }
     }
@@ -1415,9 +1422,22 @@ impl<'a> Checker<'a> {
                         }
                         return Ty::Task(Box::new(self.resolve_type(&args[0])));
                     }
-                    "Map" | "Set" => {
-                        self.err(unsupported("`Map` and `Set`", *span));
-                        return Ty::Poison;
+                    "Map" => {
+                        if !arity(self, 2) {
+                            return Ty::Poison;
+                        }
+                        let k = self.resolve_type(&args[0]);
+                        let v = self.resolve_type(&args[1]);
+                        self.check_key(&k, args[0].span(), "a map key");
+                        return Ty::Map(Box::new(k), Box::new(v));
+                    }
+                    "Set" => {
+                        if !arity(self, 1) {
+                            return Ty::Poison;
+                        }
+                        let e = self.resolve_type(&args[0]);
+                        self.check_key(&e, args[0].span(), "a set element");
+                        return Ty::Set(Box::new(e));
                     }
                     _ => {}
                 }
@@ -2290,19 +2310,21 @@ impl<'a> Checker<'a> {
             seq = ir::Expr { kind: K::Coerce(co, Box::new(seq)), ty: inner.clone(), span: iter.span };
             seq_ty = inner;
         }
+        if let (Ty::Iter(_), K::Iter(_)) = (&seq_ty, &seq.kind) {
+            return self.for_chain(is_mut, first, second, seq, body, span);
+        }
+        if let Ty::Map(..) | Ty::Set(_) = &seq_ty {
+            return self.for_collection(is_mut, first, second, seq, body, span);
+        }
         let elem = match &seq_ty {
             Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
             Ty::Poison => Ty::Poison,
             Ty::Str | Ty::String => {
-                self.err(unsupported("iterating over text (`.chars()`, `.bytes()`, `.split()`, `.lines()`)", iter.span));
-                Ty::Poison
-            }
-            Ty::Iter(_) => {
                 self.err(Diagnostic::new(
-                    "E0135",
-                    "`for` cannot loop over an iterator chain yet",
+                    "E0101",
+                    "`for` cannot loop over text directly",
                     iter.span,
-                    "loop over the list itself, or end the chain with `.to_list()`",
+                    "choose what to loop over: `.chars()`, `.bytes()`, `.lines()` or `.split(separator)`",
                 ));
                 Ty::Poison
             }
@@ -2328,7 +2350,18 @@ impl<'a> Checker<'a> {
             Some(ast::Binding::Name(n)) => Some(self.new_local(&n.name, I64, LocalKind::Owning, false, n.span, None)),
             _ => None,
         };
+        let mut prelude = vec![];
         let elem_local = match elem_b {
+            ast::Binding::Tuple(items, s) if !is_mut => {
+                let kind = self.element_kind(&elem);
+                self.cur.loops += 1;
+                let id = self.hidden_local("it", elem.clone(), kind, false, *s);
+                self.cur.loops -= 1;
+                let srcs = self.view_sources(&seq);
+                self.cur.locals[id].sources = srcs;
+                prelude = self.loop_tuple(items, *s, id, elem.clone());
+                Some(id)
+            }
             ast::Binding::Name(n) => {
                 let kind = if self.is_owned(&elem) { LocalKind::View } else { LocalKind::Owning };
                 let id = self.new_local(&n.name, elem, kind, is_mut, n.span, None);
@@ -2346,10 +2379,244 @@ impl<'a> Checker<'a> {
             }
         };
         self.cur.loops += 1;
+        let mut b = self.block(body);
+        self.cur.loops -= 1;
+        self.pop_scope();
+        if !prelude.is_empty() {
+            prelude.extend(b.stmts);
+            b.stmts = prelude;
+        }
+        ir::Stmt::ForEach { index, elem: elem_local, by_ref: is_mut, seq, body: b }
+    }
+
+    /// A local the compiler introduces, invisible to the program.
+    fn hidden_local(&mut self, hint: &str, ty: Ty, kind: LocalKind, mutable: bool, span: Span) -> usize {
+        let mut c_name = format!("_{}", hint);
+        let mut n = 2;
+        while self.cur.c_names.contains(&c_name) {
+            c_name = format!("_{}{}", hint, n);
+            n += 1;
+        }
+        self.cur.c_names.insert(c_name.clone());
+        let id = self.cur.locals.len();
+        self.cur.locals.push(ir::Local { name: "_".into(), ty, c_name, kind, mutable, by_ref: false, decl: span, kw: None, sources: vec![] });
+        self.cur.local_refs.push(vec![]);
+        self.cur.local_loops.push(self.cur.loops);
+        id
+    }
+
+    /// `for (a, b) in ...`: names for the parts of the tuple in local `src`, which stays where it is.
+    fn loop_tuple(&mut self, items: &[ast::Binding], span: Span, src: usize, t: Ty) -> Vec<ir::Stmt> {
+        let elems = match &t {
+            Ty::Tuple(ts) if ts.len() == items.len() => ts.clone(),
+            Ty::Poison => vec![Ty::Poison; items.len()],
+            other => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0101", format!("expected a tuple of {} values, found `{}`", items.len(), shown), span, "these values cannot be split this way"));
+                vec![Ty::Poison; items.len()]
+            }
+        };
+        let srcs = if self.cur.locals[src].kind == LocalKind::Owning && self.is_owned(&t) { vec![ViewSource::Owner(src)] } else { self.cur.locals[src].sources.clone() };
+        let mut locals = vec![];
+        for (b, et) in items.iter().zip(elems) {
+            match b {
+                ast::Binding::Name(n) => {
+                    let kind = self.element_kind(&et);
+                    let id = self.new_local(&n.name, et, kind, false, n.span, None);
+                    self.cur.locals[id].sources = srcs.clone();
+                    locals.push(Some(id));
+                }
+                ast::Binding::Discard(_) => locals.push(None),
+                ast::Binding::Tuple(_, s) => {
+                    self.err(unsupported("nested tuple bindings", *s));
+                    locals.push(None);
+                }
+            }
+        }
+        let init = self.mk(K::Local(src), t, span);
+        vec![ir::Stmt::LetTuple { locals, init, owning: false }]
+    }
+
+    /// The kind of a loop variable holding a value that stays inside what is iterated.
+    fn element_kind(&self, t: &Ty) -> LocalKind {
+        if self.is_owned(t) {
+            LocalKind::View
+        } else {
+            LocalKind::Owning
+        }
+    }
+
+    /// `for key, value in map` and `for item in set`.
+    fn for_collection(&mut self, is_mut: bool, first: &ast::Binding, second: Option<&ast::Binding>, seq: ir::Expr, body: &ast::Block, span: Span) -> ir::Stmt {
+        let (k, v) = match &seq.ty {
+            Ty::Map(k, v) => ((**k).clone(), Some((**v).clone())),
+            Ty::Set(e) => ((**e).clone(), None),
+            _ => unreachable!(),
+        };
+        if is_mut {
+            self.err(Diagnostic::new("E0207", "`for mut` needs a list or array", span, "change a map's values with `map[key] = value`"));
+        }
+        if v.is_none() && second.is_some() {
+            self.err(Diagnostic::new("E0001", "a set gives one value per step", second.unwrap().span(), "remove this second name"));
+        }
+        let srcs = self.view_sources(&seq);
+        self.push_scope();
+        self.cur.loops += 1;
+        let bind = |c: &mut Self, b: Option<&ast::Binding>, t: Ty| -> Option<usize> {
+            match b {
+                Some(ast::Binding::Name(n)) => {
+                    let kind = c.element_kind(&t);
+                    let id = c.new_local(&n.name, t, kind, false, n.span, None);
+                    c.cur.locals[id].sources = srcs.clone();
+                    Some(id)
+                }
+                Some(ast::Binding::Tuple(_, s)) => {
+                    c.err(unsupported("tuple bindings in `for`", *s));
+                    None
+                }
+                _ => None,
+            }
+        };
+        let key = bind(self, Some(first), k);
+        let value = match v {
+            Some(v) => bind(self, second, v),
+            None => None,
+        };
         let b = self.block(body);
         self.cur.loops -= 1;
         self.pop_scope();
-        ir::Stmt::ForEach { index, elem: elem_local, by_ref: is_mut, seq, body: b }
+        let source = if value.is_some() || matches!(seq.ty, Ty::Map(..)) { ir::IterSource::MapKeys } else { ir::IterSource::SetItems };
+        ir::Stmt::ForSource { source, first: key, second: value, seq, body: b }
+    }
+
+    /// `for x in chain`: a loop over the chain's source whose body runs each step, then the
+    /// loop's own body. A `filter` that rejects a value continues with the next one.
+    fn for_chain(&mut self, is_mut: bool, first: &ast::Binding, second: Option<&ast::Binding>, seq: ir::Expr, body: &ast::Block, span: Span) -> ir::Stmt {
+        let K::Iter(l) = seq.kind else { unreachable!() };
+        let l = *l;
+        if is_mut {
+            self.err(Diagnostic::new("E0207", "`for mut` needs a list or array", span, "an iterator's values cannot be modified"));
+        }
+        if let Some(s) = second {
+            self.err(Diagnostic::new("E0001", "an iterator gives one value per step", s.span(), "add `.enumerate()` to the chain and bind a tuple, or remove this name"));
+        }
+        let elem_ty = match &l.source {
+            ir::IterSource::Seq => match &l.seq.ty {
+                Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+                _ => Ty::Poison,
+            },
+            ir::IterSource::Split(_) | ir::IterSource::Lines => Ty::Str,
+            ir::IterSource::Chars => Ty::Char,
+            ir::IterSource::Bytes => Ty::Int(IntKind::U8),
+            ir::IterSource::MapKeys | ir::IterSource::SetItems => match &l.seq.ty {
+                Ty::Map(k, _) | Ty::Set(k) => (**k).clone(),
+                _ => Ty::Poison,
+            },
+            ir::IterSource::MapValues => match &l.seq.ty {
+                Ty::Map(_, v) => (**v).clone(),
+                _ => Ty::Poison,
+            },
+            ir::IterSource::MapEntries => match &l.seq.ty {
+                Ty::Map(k, v) => Ty::Tuple(vec![(**k).clone(), (**v).clone()]),
+                _ => Ty::Poison,
+            },
+        };
+        let srcs = self.view_sources(&l.seq);
+        let mut pre = vec![];
+        self.push_scope();
+        self.cur.loops += 1;
+        let kind = self.element_kind(&elem_ty);
+        let it = self.hidden_local("it", elem_ty.clone(), kind, false, l.seq.span);
+        self.cur.locals[it].sources = srcs.clone();
+        let mut stmts = vec![];
+        let mut cur = (it, elem_ty);
+        let n = l.stages.len();
+        let user_name = match first {
+            ast::Binding::Name(n) => Some(n.clone()),
+            _ => None,
+        };
+        let mut named = None;
+        for (i, stage) in l.stages.into_iter().enumerate() {
+            let cur_expr = self.mk(K::Local(cur.0), cur.1.clone(), l.seq.span);
+            if let Some(p) = stage.param {
+                stmts.push(ir::Stmt::Let { local: p, init: cur_expr.clone() });
+            }
+            match stage.kind {
+                ir::StageKind::Map => {
+                    let body = stage.body.unwrap();
+                    let view = self.category(&body) != Cat::Owned || (is_view_type(&stage.ty) && !self.is_owned(&stage.ty));
+                    let kind = if view && self.is_owned(&stage.ty) { LocalKind::View } else { LocalKind::Owning };
+                    let sources = self.view_sources(&body);
+                    let id = match (&user_name, i + 1 == n) {
+                        (Some(u), true) => {
+                            let id = self.new_local(&u.name, stage.ty.clone(), kind, false, u.span, None);
+                            named = Some(id);
+                            id
+                        }
+                        _ => self.hidden_local("map", stage.ty.clone(), kind, false, body.span),
+                    };
+                    self.cur.locals[id].sources = sources;
+                    stmts.push(ir::Stmt::Let { local: id, init: body });
+                    cur = (id, stage.ty);
+                }
+                ir::StageKind::Filter => {
+                    let body = stage.body.unwrap();
+                    let bspan = body.span;
+                    let not = self.mk(K::Unary(ast::UnOp::Not, Box::new(body)), Ty::Bool, bspan);
+                    stmts.push(ir::Stmt::If { cond: ir::Cond::Bool(not), then: ir::Block { stmts: vec![ir::Stmt::Continue] }, els: None });
+                }
+                ir::StageKind::Enumerate => {
+                    self.cur.loops -= 1;
+                    let counter = self.hidden_local("n", I64, LocalKind::Owning, true, l.seq.span);
+                    self.cur.loops += 1;
+                    pre.push(ir::Stmt::Let { local: counter, init: self.mk(K::Int(0), I64, l.seq.span) });
+                    let kind = self.element_kind(&stage.ty);
+                    let t = self.hidden_local("pair", stage.ty.clone(), kind, false, l.seq.span);
+                    self.cur.locals[t].sources = self.cur.locals[cur.0].sources.clone();
+                    let ce = self.mk(K::Local(counter), I64, l.seq.span);
+                    let tuple = self.mk(K::Tuple(vec![ce.clone(), cur_expr]), stage.ty.clone(), l.seq.span);
+                    stmts.push(ir::Stmt::Let { local: t, init: tuple });
+                    let one = self.mk(K::Int(1), I64, l.seq.span);
+                    stmts.push(ir::Stmt::Assign { place: ce, op: Some(BinOp::Add), value: one, span: l.seq.span });
+                    cur = (t, stage.ty);
+                }
+            }
+        }
+        if named.is_none() {
+            match first {
+                ast::Binding::Name(u) => {
+                    let kind = self.cur.locals[cur.0].kind;
+                    let kind = if kind == LocalKind::View || self.is_owned(&cur.1) { LocalKind::View } else { LocalKind::Owning };
+                    let id = self.new_local(&u.name, cur.1.clone(), kind, false, u.span, None);
+                    self.cur.locals[id].sources = if self.cur.locals[cur.0].kind == LocalKind::Owning && self.is_owned(&cur.1) {
+                        vec![ViewSource::Owner(cur.0)]
+                    } else {
+                        self.cur.locals[cur.0].sources.clone()
+                    };
+                    let init = self.mk(K::Local(cur.0), cur.1.clone(), u.span);
+                    stmts.push(ir::Stmt::Let { local: id, init });
+                }
+                ast::Binding::Tuple(items, s) => {
+                    let st = self.loop_tuple(items, *s, cur.0, cur.1.clone());
+                    stmts.extend(st);
+                }
+                ast::Binding::Discard(_) => {}
+            }
+        }
+        let b = self.block(body);
+        self.cur.loops -= 1;
+        self.pop_scope();
+        stmts.extend(b.stmts);
+        let body = ir::Block { stmts };
+        let lp = match l.source {
+            ir::IterSource::Seq => ir::Stmt::ForEach { index: None, elem: Some(it), by_ref: false, seq: l.seq, body },
+            source => ir::Stmt::ForSource { source, first: Some(it), second: None, seq: l.seq, body },
+        };
+        if pre.is_empty() {
+            return lp;
+        }
+        pre.push(lp);
+        ir::Stmt::Block(ir::Block { stmts: pre })
     }
 
     // ---------- moves and views ----------
@@ -2368,6 +2635,13 @@ impl<'a> Checker<'a> {
             K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _) | K::SliceRange(..) => Cat::View,
             K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
             K::Coerce(Coerce::SharedDeref, _) => Cat::View,
+            // The slot of a value inside a map.
+            K::Builtin(Builtin::MapSlot, args) => match self.category(&args[0].expr) {
+                Cat::Place { root, .. } => Cat::Place { root, bare: false, indexed: true },
+                _ => Cat::View,
+            },
+            // A value still inside the map.
+            K::Builtin(Builtin::MapGet, _) if self.is_owned(&e.ty) => Cat::View,
             _ => Cat::Owned,
         }
     }
@@ -2487,7 +2761,15 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Block(_, Some(tail)) => self.collect_sources(tail, out),
-            K::Builtin(Builtin::StrTrim, args) => self.collect_sources(&args[0].expr, out),
+            K::Builtin(Builtin::StrTrim | Builtin::MapGet | Builtin::MapSlot, args) => self.collect_sources(&args[0].expr, out),
+            // The values of a chain come from what it iterates, unless a step made new ones.
+            K::Iter(l) => {
+                if l.stages.iter().all(|s| s.kind != ir::StageKind::Map) {
+                    self.collect_sources(&l.seq, out);
+                } else if self.is_owned(&e.ty) {
+                    out.push(ViewSource::Temp);
+                }
+            }
             K::Call(f, _, args) => {
                 if is_view_type(&e.ty) || self.fns[*f].ret_ref {
                     for a in args {
@@ -2811,6 +3093,24 @@ impl<'a> Checker<'a> {
                 self.mk(K::Match(Box::new(m)), ty, span)
             }
             ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span, exp),
+            ast::ExprKind::CollectionLit { ty, entries } => {
+                let t = match &ty.kind {
+                    ast::ExprKind::TypePath { name, args } => self.resolve_type(&ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: ty.span }),
+                    ast::ExprKind::Name(n) if (n.name == "Map" || n.name == "Set") && exp.map(|e| matches!(e, Ty::Map(..) | Ty::Set(_))).unwrap_or(false) => exp.unwrap().clone(),
+                    _ => {
+                        self.err(Diagnostic::new("E0101", format!("`{}` is not a map or set type", self.text(ty.span)), ty.span, "write the type in full, as in `Map<String, i64> { \"a\": 1 }`"));
+                        for (k, v) in entries {
+                            self.expr(k, None);
+                            if let Some(v) = v {
+                                self.expr(v, None);
+                            }
+                        }
+                        return ir::Expr::poison(span);
+                    }
+                };
+                let refs: Vec<(&ast::Expr, Option<&ast::Expr>)> = entries.iter().map(|(k, v)| (k, v.as_ref())).collect();
+                self.map_literal(t, &refs, span)
+            }
             ast::ExprKind::List(items) => self.list_literal(items, span, exp),
             ast::ExprKind::Tuple(items) => {
                 let exp_elems = match exp {
@@ -3063,6 +3363,8 @@ impl<'a> Checker<'a> {
                     "f64" => Some(Ty::F64),
                     "String" => Some(Ty::String),
                     "List" => Some(Ty::List(Box::new(Ty::Poison))),
+                    "Map" => Some(Ty::Map(Box::new(Ty::Poison), Box::new(Ty::Poison))),
+                    "Set" => Some(Ty::Set(Box::new(Ty::Poison))),
                     "Box" => Some(Ty::Boxed(Box::new(Ty::Poison))),
                     _ => match self.globals.get(&n.name) {
                         Some(Sym::Struct(id)) => Some(Ty::Struct(*id)),
@@ -3157,7 +3459,7 @@ impl<'a> Checker<'a> {
                 ir::Expr::poison(span)
             }
             Ty::Error if name.name == "message" => self.mk(K::ErrorMessage(Box::new(b)), Ty::String, span),
-            Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
+            Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) | Ty::Map(..) | Ty::Set(_) if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
             Ty::Poison => ir::Expr::poison(span),
             other => {
                 let shown = self.show(other);
@@ -3212,6 +3514,11 @@ impl<'a> Checker<'a> {
                 }
             };
             return self.mk(K::SliceRange(Box::new(b), Box::new(l), Box::new(h), inclusive), ty, span);
+        }
+        if let Ty::Map(k, v) = &b.ty {
+            let (k, v) = ((**k).clone(), (**v).clone());
+            let key = self.expr_as(idx, &Self::lookup_ty(&k));
+            return self.mk(K::Index(Box::new(b), Box::new(key)), v, span);
         }
         let i = self.expr_as(idx, &I64);
         let ty = match &b.ty {
@@ -3384,8 +3691,8 @@ impl<'a> Checker<'a> {
     fn contains_fn_in(&self, t: &Ty, seen: &mut HashSet<usize>) -> bool {
         match t {
             Ty::Fn(..) | Ty::Task(_) => true,
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Shared(e, _) => self.contains_fn_in(e, seen),
-            Ty::Result(a, b) => self.contains_fn_in(a, seen) || self.contains_fn_in(b, seen),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Shared(e, _) | Ty::Set(e) => self.contains_fn_in(e, seen),
+            Ty::Result(a, b) | Ty::Map(a, b) => self.contains_fn_in(a, seen) || self.contains_fn_in(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.contains_fn_in(t, seen)),
             Ty::Struct(id) => seen.insert(*id) && self.structs[*id].fields.iter().any(|f| self.contains_fn_in(&f.ty, seen)),
             Ty::Enum(id) => self.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| self.contains_fn_in(&f.ty, seen))),
@@ -3408,7 +3715,7 @@ impl<'a> Checker<'a> {
 
     fn comparable(&self, t: &Ty) -> bool {
         match t {
-            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) => false,
+            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) => false,
             Ty::Shared(e, _) => self.comparable(e),
             Ty::Param(p) => self.tparams[*p as usize].bounds.iter().any(|b| matches!(b, Bound::Eq | Bound::Ord | Bound::Hash)),
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
@@ -3417,6 +3724,44 @@ impl<'a> Checker<'a> {
             Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.comparable(&f.ty)),
             Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.comparable(&f.ty))),
             _ => true,
+        }
+    }
+
+    /// Map keys and set elements: comparable, and not floating point, whose `==` is not an
+    /// equivalence (`NaN`).
+    fn hashable(&self, t: &Ty) -> bool {
+        match t {
+            Ty::F32 | Ty::F64 | Ty::Boxed(_) => false,
+            Ty::Param(p) => self.tparams[*p as usize].bounds.contains(&Bound::Hash),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Option(e) => self.hashable(e),
+            Ty::Result(a, b) => self.hashable(a) && self.hashable(b),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.hashable(t)),
+            Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.hashable(&f.ty)),
+            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.hashable(&f.ty))),
+            Ty::Shared(..) => false,
+            other => self.comparable(other),
+        }
+    }
+
+    fn check_key(&mut self, t: &Ty, span: Span, what: &str) {
+        if t.is_poison() || self.hashable(t) {
+            return;
+        }
+        let shown = self.show(t);
+        let why = if !self.comparable(t) {
+            "it cannot be compared with `==`"
+        } else {
+            "it cannot be hashed: floating-point numbers (because of `NaN`), boxes and `shared` handles are not keys"
+        };
+        self.err(Diagnostic::new("E0130", format!("`{}` cannot be {}", shown, what), span, why));
+    }
+
+    /// The form a map key or set element is looked up by: `str` for `String`.
+    fn lookup_ty(t: &Ty) -> Ty {
+        if *t == Ty::String {
+            Ty::Str
+        } else {
+            t.clone()
         }
     }
 
@@ -3816,6 +4161,13 @@ impl<'a> Checker<'a> {
                 let t = ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: ty.span };
                 match self.resolve_type(&t) {
                     Ty::Struct(id) => id,
+                    t @ (Ty::Map(..) | Ty::Set(_)) => {
+                        // `Map<str, i64> { name: 1 }`: the names are keys.
+                        let entries: Vec<(ast::Expr, Option<&ast::Expr>)> =
+                            fields.iter().map(|(n, v)| (ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span }, Some(v))).collect();
+                        let refs: Vec<(&ast::Expr, Option<&ast::Expr>)> = entries.iter().map(|(k, v)| (k, *v)).collect();
+                        return self.map_literal(t, &refs, span);
+                    }
                     Ty::Poison => return ir::Expr::poison(span),
                     other => {
                         let shown = self.show(&other);
@@ -3893,6 +4245,47 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         self.mk(K::StructLit(sid, values), Ty::Struct(sid), span)
+    }
+
+    fn map_literal(&mut self, t: Ty, entries: &[(&ast::Expr, Option<&ast::Expr>)], span: Span) -> ir::Expr {
+        let (k, v) = match &t {
+            Ty::Map(k, v) => ((**k).clone(), Some((**v).clone())),
+            Ty::Set(e) => ((**e).clone(), None),
+            Ty::Poison => return ir::Expr::poison(span),
+            other => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0101", format!("`{}` is not a map or set", shown), span, "only maps and sets are written this way"));
+                return ir::Expr::poison(span);
+            }
+        };
+        let lk = Self::lookup_ty(&k);
+        let mut args = vec![];
+        for (key, value) in entries {
+            match (&v, value) {
+                (Some(vt), Some(value)) => {
+                    let kx = self.expr_as(key, &lk);
+                    args.push(ir::Arg { expr: kx, mode: ParamMode::Read });
+                    let vx = self.expr_as(value, vt);
+                    let vx = self.consume(vx);
+                    args.push(ir::Arg { expr: vx, mode: ParamMode::Own });
+                }
+                (None, None) => {
+                    let kx = self.expr_as(key, &k);
+                    let kx = self.consume(kx);
+                    args.push(ir::Arg { expr: kx, mode: ParamMode::Own });
+                }
+                (Some(_), None) => {
+                    self.err(Diagnostic::new("E0101", "a map entry needs a value", key.span, "write `key: value`"));
+                    self.expr(key, None);
+                }
+                (None, Some(value)) => {
+                    self.err(Diagnostic::new("E0101", "a set holds values, not `key: value` pairs", value.span, "remove `: ...`, or use a `Map`"));
+                    self.expr(key, None);
+                    self.expr(value, None);
+                }
+            }
+        }
+        self.mk(K::Builtin(Builtin::MapLit, args), t, span)
     }
 
     fn list_literal(&mut self, items: &[ast::Expr], span: Span, exp: Option<&Ty>) -> ir::Expr {
@@ -4453,8 +4846,8 @@ impl<'a> Checker<'a> {
         match t {
             Ty::Shared(e, false) => self.sendable(e, seen),
             Ty::Shared(_, true) | Ty::Weak(..) | Ty::Fn(..) | Ty::Task(_) | Ty::Str | Ty::Slice(_) | Ty::Iter(_) | Ty::Param(_) | Ty::Any(_) => false,
-            Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.sendable(e, seen),
-            Ty::Result(a, b) => self.sendable(a, seen) && self.sendable(b, seen),
+            Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => self.sendable(e, seen),
+            Ty::Result(a, b) | Ty::Map(a, b) => self.sendable(a, seen) && self.sendable(b, seen),
             Ty::Tuple(ts) => ts.iter().all(|t| self.sendable(t, seen)),
             Ty::Struct(id) => !seen.insert(*id) || self.structs[*id].fields.iter().all(|f| self.sendable(&f.ty, seen)),
             Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.sendable(&f.ty, seen))),
@@ -4516,7 +4909,12 @@ impl<'a> Checker<'a> {
             | (Ty::Shared(a, _), Ty::Shared(b, _))
             | (Ty::Weak(a, _), Ty::Weak(b, _))
             | (Ty::Task(a), Ty::Task(b))
+            | (Ty::Set(a), Ty::Set(b))
             | (Ty::Option(a), Ty::Option(b)) => self.unify(a, b, subst, own),
+            (Ty::Map(a, e), Ty::Map(b, f)) => {
+                self.unify(a, b, subst, own);
+                self.unify(e, f, subst, own);
+            }
             (Ty::Option(a), b) => self.unify(a, b, subst, own),
             (Ty::Result(a, e), Ty::Result(b, f)) => {
                 self.unify(a, b, subst, own);
@@ -4555,7 +4953,8 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Tuple(ts) => ts.iter().any(|t| self.unbound(t, subst, own)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
-            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) => self.unbound(e, subst, own),
+            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Set(e) => self.unbound(e, subst, own),
+            Ty::Map(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
             _ => false,
         }
@@ -5128,6 +5527,26 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
+            Ty::Map(..) | Ty::Set(_) if name.name == "new" => {
+                if !args.is_empty() {
+                    self.arity_error(&format!("`{}.new`", if matches!(ty, Ty::Map(..)) { "Map" } else { "Set" }), 0, args.len(), span);
+                }
+                let mut t = ty.clone();
+                if t.is_poison() {
+                    if let Some(e) = exp.map(|t| match t {
+                        Ty::Option(i) => &**i,
+                        o => o,
+                    }) {
+                        if std::mem::discriminant(e) == std::mem::discriminant(&t) {
+                            t = e.clone();
+                        }
+                    }
+                }
+                if t.is_poison() {
+                    return self.infer_error(span, if matches!(ty, Ty::Map(..)) { "Map" } else { "Set" });
+                }
+                return self.mk(K::Builtin(Builtin::MapNew, vec![]), t, span);
+            }
             Ty::Boxed(inner) if name.name == "new" => {
                 let mut inner = (**inner).clone();
                 if inner.is_poison() {
@@ -5214,9 +5633,9 @@ impl<'a> Checker<'a> {
     fn infer_error(&mut self, span: Span, what: &str) -> ir::Expr {
         self.err(Diagnostic::new(
             "E0107",
-            format!("cannot tell the element type of this `{}`", what),
+            format!("cannot tell the {} of this `{}`", if what == "Map" { "key and value types" } else { "element type" }, what),
             span,
-            format!("write it out, as in `{}<i64>.new()`, or add a type annotation", what),
+            format!("write it out, as in `{}<{}>.new()`, or add a type annotation", what, if what == "Map" { "String, i64" } else { "i64" }),
         ));
         ir::Expr::poison(span)
     }
@@ -5395,8 +5814,26 @@ impl<'a> Checker<'a> {
                 }
             }
             if matches!(m, "split" | "lines" | "chars" | "bytes") {
-                self.err(unsupported(&format!("text iterators (`.{}()`)", m), name.span));
-                return ir::Expr::poison(span);
+                let r = as_str(self, recv);
+                let (source, elem) = match m {
+                    "split" => {
+                        let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                        let sep = self.expr_as(&a.value, &Ty::Str);
+                        (ir::IterSource::Split(Box::new(sep)), Ty::Str)
+                    }
+                    _ => {
+                        if !args.is_empty() {
+                            self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                        }
+                        match m {
+                            "lines" => (ir::IterSource::Lines, Ty::Str),
+                            "chars" => (ir::IterSource::Chars, Ty::Char),
+                            _ => (ir::IterSource::Bytes, Ty::Int(IntKind::U8)),
+                        }
+                    }
+                };
+                let l = ir::IterLoop { source, seq: r, stages: vec![], sink: None, param: None, body: None };
+                return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
             }
         }
         match &rty {
@@ -5448,6 +5885,9 @@ impl<'a> Checker<'a> {
                     return self.mk(K::Builtin(b, out), rt, span);
                 }
             }
+            Ty::Map(..) | Ty::Set(_) => {
+                return self.collection_method(recv, &rty, base, name, args, span);
+            }
             Ty::Slice(elem) | Ty::Array(elem, _) if m == "contains" => {
                 let elem = (**elem).clone();
                 let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
@@ -5483,7 +5923,7 @@ impl<'a> Checker<'a> {
             if !args.is_empty() {
                 self.arity_error("`iter`", 0, args.len(), span);
             }
-            let l = ir::IterLoop { seq: recv, stages: vec![], sink: None, param: None, body: None };
+            let l = ir::IterLoop { source: ir::IterSource::Seq, seq: recv, stages: vec![], sink: None, param: None, body: None };
             return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
         }
         let shown = self.show(&rty);
@@ -5492,6 +5932,73 @@ impl<'a> Checker<'a> {
             self.expr(&a.value, None);
         }
         ir::Expr::poison(span)
+    }
+
+    fn collection_method(&mut self, recv: ir::Expr, rty: &Ty, base: &ast::Expr, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        let m = name.name.as_str();
+        let (k, v) = match rty {
+            Ty::Map(k, v) => ((**k).clone(), Some((**v).clone())),
+            Ty::Set(e) => ((**e).clone(), None),
+            _ => unreachable!(),
+        };
+        let is_map = v.is_some();
+        let lk = Self::lookup_ty(&k);
+        let read = |e: ir::Expr| ir::Arg { expr: e, mode: ParamMode::Read };
+        // Iterators.
+        let source = match (m, is_map) {
+            ("keys", true) => Some((ir::IterSource::MapKeys, k.clone())),
+            ("values", true) => Some((ir::IterSource::MapValues, v.clone().unwrap())),
+            ("entries", true) => Some((ir::IterSource::MapEntries, Ty::Tuple(vec![k.clone(), v.clone().unwrap()]))),
+            ("iter", false) => Some((ir::IterSource::SetItems, k.clone())),
+            _ => None,
+        };
+        if let Some((source, elem)) = source {
+            if !args.is_empty() {
+                self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+            }
+            let l = ir::IterLoop { source, seq: recv, stages: vec![], sink: None, param: None, body: None };
+            return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
+        }
+        // (builtin, argument types and modes, result, modifies the receiver)
+        let spec: Option<(Builtin, Vec<(Ty, ParamMode)>, Ty, bool)> = match (m, is_map) {
+            ("get", true) => Some((Builtin::MapGet, vec![(lk.clone(), ParamMode::Read)], Ty::Option(Box::new(v.clone().unwrap())), false)),
+            ("get_or_insert", true) => Some((Builtin::MapSlot, vec![(lk.clone(), ParamMode::Read), (v.clone().unwrap(), ParamMode::Own)], v.clone().unwrap(), true)),
+            ("remove", true) => Some((Builtin::MapRemove, vec![(lk.clone(), ParamMode::Read)], Ty::Option(Box::new(v.clone().unwrap())), true)),
+            ("contains", _) => Some((Builtin::MapContains, vec![(lk.clone(), ParamMode::Read)], Ty::Bool, false)),
+            ("clear", _) => Some((Builtin::MapClear, vec![], Ty::Void, true)),
+            ("insert", false) => Some((Builtin::SetInsert, vec![(k.clone(), ParamMode::Own)], Ty::Bool, true)),
+            ("remove", false) => Some((Builtin::SetRemove, vec![(lk.clone(), ParamMode::Read)], Ty::Bool, true)),
+            _ => None,
+        };
+        let Some((b, params, rt, mutating)) = spec else {
+            let shown = self.show(rty);
+            let have = if is_map {
+                "maps have `get`, `get_or_insert`, `remove`, `contains`, `clear`, `keys`, `values`, `entries` and `len`; `map[key] = value` inserts"
+            } else {
+                "sets have `insert`, `contains`, `remove`, `clear`, `iter` and `len`"
+            };
+            self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, have));
+            for a in args {
+                self.expr(&a.value, None);
+            }
+            return ir::Expr::poison(span);
+        };
+        if mutating && !self.mutable_receiver(&recv, base.span, m) {
+            return ir::Expr::poison(span);
+        }
+        if args.len() != params.len() {
+            self.arity_error(&format!("`{}`", m), params.len(), args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        let mut out = vec![ir::Arg { expr: recv, mode: if mutating { ParamMode::Mut } else { ParamMode::Read } }];
+        for (a, (pt, pm)) in args.iter().zip(params) {
+            self.no_named(a);
+            let x = self.expr_as(&a.value, &pt);
+            let x = if pm == ParamMode::Own { self.consume(x) } else { x };
+            out.push(ir::Arg { expr: x, mode: pm });
+        }
+        let _ = read;
+        self.mk(K::Builtin(b, out), rt, span)
     }
 
     fn mutable_receiver(&mut self, recv: &ir::Expr, span: Span, m: &str) -> bool {
@@ -5568,6 +6075,7 @@ fn is_plain_copy(t: &Ty, c: &Checker) -> bool {
 pub fn is_place(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) => true,
+        K::Builtin(Builtin::MapSlot, args) => is_place(&args[0].expr),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => is_place(b),
         // Whatever a handle points at can be named, whether the handle is a variable or not.
         K::Coerce(Coerce::SharedDeref, _) => true,
@@ -5579,6 +6087,7 @@ pub fn is_place(e: &ir::Expr) -> bool {
 pub fn place_root(e: &ir::Expr) -> Option<usize> {
     match &e.kind {
         K::Local(id) => Some(*id),
+        K::Builtin(Builtin::MapSlot, args) => place_root(&args[0].expr),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => place_root(b),
         K::Coerce(_, b) => place_root(b),
         _ => None,
@@ -5654,6 +6163,7 @@ fn stmt_returns(s: &ir::Stmt) -> bool {
                 })
         }
         ir::Stmt::While { cond, body } => matches!(cond.kind, K::Bool(true)) && !contains_break(body),
+        ir::Stmt::Block(b) => always_returns(b),
         _ => false,
     }
 }
@@ -5667,6 +6177,7 @@ fn contains_break(b: &ir::Block) -> bool {
         ir::Stmt::Break => true,
         ir::Stmt::If { then, els, .. } => contains_break(then) || els.as_ref().map(contains_break).unwrap_or(false),
         ir::Stmt::Match(m) => m.arms.iter().any(|a| matches!(&a.body, ir::ArmBody::Block(b) if contains_break(b))),
+        ir::Stmt::Block(b) => contains_break(b),
         _ => false,
     })
 }
@@ -5816,6 +6327,19 @@ impl<'a> Checker<'a> {
                 let seq = self.lift_expr(seq, out);
                 let body = self.lift_block_owned(body);
                 out.push(ir::Stmt::ForEach { index, elem, by_ref, seq, body });
+            }
+            ir::Stmt::ForSource { source, first, second, seq, body } => {
+                let source = match source {
+                    ir::IterSource::Split(sep) => ir::IterSource::Split(Box::new(self.lift_expr(*sep, out))),
+                    other => other,
+                };
+                let seq = self.lift_expr(seq, out);
+                let body = self.lift_block_owned(body);
+                out.push(ir::Stmt::ForSource { source, first, second, seq, body });
+            }
+            ir::Stmt::Block(b) => {
+                let b = self.lift_block_owned(b);
+                out.push(ir::Stmt::Block(b));
             }
             ir::Stmt::Match(m) => {
                 let ir::Match { scrut, arms, ty } = *m;

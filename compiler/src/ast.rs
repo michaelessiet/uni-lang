@@ -368,6 +368,8 @@ pub enum ExprKind {
     If(Box<IfExpr>),
     Match(Box<MatchExpr>),
     StructLit { ty: Box<Expr>, fields: Vec<(Ident, Expr)> },
+    /// `Map<K, V> { key: value }` or `Set<T> { item }`; each entry has a value only in a map.
+    CollectionLit { ty: Box<Expr>, entries: Vec<(Expr, Option<Expr>)> },
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Paren(Box<Expr>),

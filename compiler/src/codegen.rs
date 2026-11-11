@@ -11,6 +11,7 @@ use crate::types::{IntKind, Ty};
 
 pub const RUNTIME: &str = include_str!("runtime.h");
 pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
+pub const RUNTIME_MAP: &str = include_str!("runtime_map.h");
 
 // ---------- layout ----------
 
@@ -47,6 +48,8 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::Any(_) => (16, 8),
         Ty::Fn(..) => (24, 8),
         Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => (8, 8),
+        Ty::Map(..) => (64, 8),
+        Ty::Set(_) => (56, 8),
         Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
@@ -193,6 +196,8 @@ struct Gen<'a> {
     async_mode: bool,
     frame_fields: Vec<(String, String)>,
     resume_points: usize,
+    /// A map or set type was generated, so the map runtime is included.
+    uses_map: bool,
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
@@ -222,6 +227,7 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         async_mode: false,
         frame_fields: vec![],
         resume_points: 0,
+        uses_map: false,
     };
     g.weak_types = weak_types(p);
     g.atomic_types = atomic_types(p);
@@ -237,8 +243,8 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
                 out.insert((**e).clone());
                 scan(e, out);
             }
-            Ty::Shared(e, _) | Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) => scan(e, out),
-            Ty::Result(a, b) => {
+            Ty::Shared(e, _) | Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Set(e) => scan(e, out),
+            Ty::Result(a, b) | Ty::Map(a, b) => {
                 scan(a, out);
                 scan(b, out);
             }
@@ -274,8 +280,8 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
                 out.insert((**e).clone());
                 scan(p, e, out, seen);
             }
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => scan(p, e, out, seen),
-            Ty::Result(a, b) => {
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => scan(p, e, out, seen),
+            Ty::Result(a, b) | Ty::Map(a, b) => {
                 scan(p, a, out, seen);
                 scan(p, b, out, seen);
             }
@@ -325,7 +331,8 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::Index(..)
         | K::SliceRange(..)
         | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _)
-        | K::Coalesce(_, _, true) => false,
+        | K::Coalesce(_, _, true)
+        | K::Builtin(Builtin::MapGet | Builtin::MapSlot, _) => false,
         K::Unwrap(b) => produces_new(p, b),
         _ => true,
     }
@@ -358,9 +365,29 @@ fn wrap(prelude: String, e: String) -> String {
     }
 }
 
+/// The key (or element) and value types of a map or set.
+fn map_parts(t: &Ty) -> (Ty, Option<Ty>) {
+    match t {
+        Ty::Map(k, v) => ((**k).clone(), Some((**v).clone())),
+        Ty::Set(e) => ((**e).clone(), None),
+        _ => unreachable!("not a map or set"),
+    }
+}
+
+struct SourceLoop {
+    setup: Vec<String>,
+    head: String,
+    fetch: String,
+    elem: String,
+    elem_ty: Ty,
+    /// A map's value, beside its key.
+    second: Option<String>,
+}
+
 fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) => true,
+        K::Builtin(Builtin::MapSlot, _) => true,
         K::Call(f, _, _) => p.fns[*f].ret_ref,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
         K::Unwrap(b) => is_lvalue(p, b),
@@ -394,7 +421,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Map(..) | Ty::Set(_) => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -437,6 +464,8 @@ impl<'a> Gen<'a> {
             Ty::Shared(e, _) => format!("Rc_{}", self.mangle(e)),
             Ty::Weak(e, _) => format!("Wk_{}", self.mangle(e)),
             Ty::Task(e) => format!("Task_{}", self.mangle(e)),
+            Ty::Map(k, v) => format!("Map_{}_{}", self.mangle(k), self.mangle(v)),
+            Ty::Set(e) => format!("Set_{}", self.mangle(e)),
         }
     }
 
@@ -497,6 +526,14 @@ impl<'a> Gen<'a> {
         let body = match t {
             Ty::Slice(e) => format!("{} *ptr; int64_t len;", self.c_type_ptr(e)),
             Ty::List(e) => format!("{} *ptr; int64_t len; int64_t cap;", self.c_type_ptr(e)),
+            Ty::Map(k, v) => {
+                self.uses_map = true;
+                format!("uni_mapcore c; {} *keys; {} *vals;", self.c_type_ptr(k), self.c_type_ptr(v))
+            }
+            Ty::Set(e) => {
+                self.uses_map = true;
+                format!("uni_mapcore c; {} *keys; void *vals;", self.c_type_ptr(e))
+            }
             Ty::Array(e, n) => format!("{} a[{}];", self.c_type(e), (*n).max(1)),
             Ty::Option(e) => format!("bool has; {} value;", self.c_type(e)),
             Ty::Result(a, b) => {
@@ -647,6 +684,15 @@ impl<'a> Gen<'a> {
                     let d = g.drop_stmt(e, "*x");
                     b.push_str(&format!("    if (*x) {{ {} free(*x); }}\n", d));
                 }
+                Ty::Map(..) | Ty::Set(_) => {
+                    let (k, v) = map_parts(&t);
+                    let dk = g.drop_stmt(&k, "&x->keys[e]");
+                    let dv = v.as_ref().map(|v| g.drop_stmt(v, "&x->vals[e]")).unwrap_or_default();
+                    if !dk.is_empty() || !dv.is_empty() {
+                        b.push_str(&format!("    for (int64_t e = 0; e < x->c.used; e++) if (x->c.hashes[e]) {{ {} {} }}\n", dk, dv));
+                    }
+                    b.push_str("    uni_map_free(&x->c, x->keys, x->vals);\n    memset(x, 0, sizeof *x);\n");
+                }
                 Ty::Option(e) => {
                     let d = g.drop_stmt(e, "&x->value");
                     b.push_str(&format!("    if (x->has) {{ {} }}\n", d));
@@ -742,6 +788,20 @@ impl<'a> Gen<'a> {
                     b.push_str(&format!(
                         "    {} r = {{0}};\n    if (x.len > 0) {{ r.ptr = uni_alloc(sizeof *r.ptr * (size_t)x.len); r.cap = x.len; }}\n    for (int64_t i = 0; i < x.len; i++) r.ptr[i] = {};\n    r.len = x.len;\n    return r;\n",
                         ct, c
+                    ));
+                    return b;
+                }
+                Ty::Map(..) | Ty::Set(_) => {
+                    let (k, v) = map_parts(&t);
+                    let ct = g.c_type(&t);
+                    let ck = g.copy_expr(&k, "x.keys[e]");
+                    let (vs, cv) = match &v {
+                        Some(v) => ("sizeof *r.vals".to_string(), format!(" r.vals[i] = {};", g.copy_expr(v, "x.vals[e]"))),
+                        None => ("0".to_string(), String::new()),
+                    };
+                    b.push_str(&format!(
+                        "    {} r = {{0}};\n    for (int64_t e = 0; e < x.c.used; e++) {{\n        if (!x.c.hashes[e]) continue;\n        int64_t i = uni_map_add(&r.c, (void **)&r.keys, sizeof *r.keys, (void **)&r.vals, {}, x.c.hashes[e]);\n        r.keys[i] = {};{}\n    }}\n    return r;\n",
+                        ct, vs, ck, cv
                     ));
                     return b;
                 }
@@ -966,6 +1026,20 @@ impl<'a> Gen<'a> {
                 Ty::Boxed(e) => {
                     let f = g.fmt_stmt(e, "o", "(*x)", "nested");
                     b.push_str(&format!("    {}\n", f));
+                }
+                Ty::Map(..) | Ty::Set(_) => {
+                    let (k, v) = map_parts(&t);
+                    let fk = g.fmt_stmt(&k, "o", "x.keys[e]", "true");
+                    let fv = match &v {
+                        Some(v) => format!(" {} {}", Gen::lit_write("o", ": "), g.fmt_stmt(v, "o", "x.vals[e]", "true")),
+                        None => String::new(),
+                    };
+                    b.push_str(&w("{"));
+                    b.push_str(&format!(
+                        "    bool first = true;\n    for (int64_t e = 0; e < x.c.used; e++) {{\n        if (!x.c.hashes[e]) continue;\n        if (!first) {}\n        first = false;\n        {}{}\n    }}\n",
+                        Gen::lit_write("o", ", "), fk, fv
+                    ));
+                    b.push_str(&w("}"));
                 }
                 Ty::Option(e) => {
                     let (has, val) = if is_ptr_box(&e) { ("x != NULL", "x") } else { ("x.has", "x.value") };
@@ -1266,20 +1340,32 @@ impl<'a> Gen<'a> {
     /// closures are written out in place.
     fn iter_loop(&mut self, l: &ir::IterLoop, ty: &Ty) -> String {
         let sink = l.sink.expect("unfinished chains are rejected by the checker");
-        let st = self.c_type(&l.seq.ty);
-        let s = self.fresh_name("seq");
-        let sv = self.borrow(&l.seq);
-        let (len, ptr) = match &l.seq.ty {
-            Ty::Array(_, n) => (n.to_string(), format!("{}.a", s)),
-            _ => (format!("{}.len", s), format!("{}.ptr", s)),
+        // Lists, arrays and slices index their elements; other sources have their own loops.
+        let (mut code, head, fetch, first, elem) = if let ir::IterSource::Seq = l.source {
+            let st = self.c_type(&l.seq.ty);
+            let s = self.fresh_name("seq");
+            let sv = self.borrow(&l.seq);
+            let (len, ptr) = match &l.seq.ty {
+                Ty::Array(_, n) => (n.to_string(), format!("{}.a", s)),
+                _ => (format!("{}.len", s), format!("{}.ptr", s)),
+            };
+            let elem = match &l.seq.ty {
+                Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+                _ => Ty::Poison,
+            };
+            (format!("{} {} = {}; ", st, s, sv), None, String::new(), (len, ptr), elem)
+        } else {
+            let sl = self.source_loop(&l.source, &l.seq);
+            let mut code = String::new();
+            for x in &sl.setup {
+                code.push_str(x);
+                code.push(' ');
+            }
+            (code, Some(sl.head), sl.fetch, (String::new(), sl.elem), sl.elem_ty)
         };
-        let elem = match &l.seq.ty {
-            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
-            _ => Ty::Poison,
-        };
+        let (len, ptr) = first;
         let rt = self.c_type(ty);
         let acc = if sink == ir::SinkKind::ToList { self.add_temp(ty, true) } else { self.fresh_name("acc") };
-        let mut code = format!("{} {} = {}; ", st, s, sv);
         match sink {
             ir::SinkKind::ToList => {}
             ir::SinkKind::Sum => code.push_str(&format!("{} {} = 0; ", rt, acc)),
@@ -1294,13 +1380,22 @@ impl<'a> Gen<'a> {
                 code.push_str(&format!("int64_t {} = 0; ", n));
             }
         }
-        let i = self.fresh_name("i");
-        code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ ", stop, i, i, len, i));
+        let first_value = match head {
+            None => {
+                let i = self.fresh_name("i");
+                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ ", stop, i, i, len, i));
+                format!("{}[{}]", ptr, i)
+            }
+            Some(h) => {
+                code.push_str(&format!("bool {} = false; {} {{ {} ", stop, h, fetch));
+                ptr
+            }
+        };
         // Temporaries of the steps belong to one iteration.
         self.temps.push(vec![]);
         let et = self.c_type(&elem);
         let v0 = self.fresh_name("v");
-        let mut body = format!("{} {} = {}[{}]; do {{ ", et, v0, ptr, i);
+        let mut body = format!("{} {} = {}; do {{ ", et, v0, first_value);
         let mut cur = v0;
         let mut cur_ty = elem;
         let mut cur_fresh = false;
@@ -1387,6 +1482,264 @@ impl<'a> Gen<'a> {
             code.push_str(&format!("{}; ", acc));
         }
         format!("({{ {}}})", code)
+    }
+
+    /// The state, loop header and per-step code of a loop over text, a map or a set.
+    fn source_loop(&mut self, source: &ir::IterSource, seq: &ir::Expr) -> SourceLoop {
+        let mut setup = vec![];
+        let pos0 = self.fresh_name("pos");
+        let is_coll = matches!(source, ir::IterSource::MapKeys | ir::IterSource::MapValues | ir::IterSource::MapEntries | ir::IterSource::SetItems);
+        let st = self.c_type(&seq.ty);
+        let s0 = self.fresh_name("seq");
+        let s = if is_coll {
+            // A pointer, so the loop sees the collection as it is.
+            let lv = self.lvalue(seq);
+            setup.push(self.decl(&format!("{} *", st), &s0, &format!("&{}", lv)));
+            format!("(*{})", self.lname(&s0))
+        } else {
+            let v = self.borrow(seq);
+            setup.push(self.decl(&st, &s0, &v));
+            self.lname(&s0)
+        };
+        setup.push(self.decl("int64_t", &pos0, "0"));
+        let p = self.lname(&pos0);
+        let mut second = None;
+        let (head, fetch, elem, elem_ty) = match source {
+            ir::IterSource::Seq => unreachable!("lists are indexed directly"),
+            ir::IterSource::Split(sep) => {
+                let sv = self.borrow(sep);
+                let (q0, n0) = (self.fresh_name("sep"), self.fresh_name("next"));
+                setup.push(self.decl("uni_str", &q0, &sv));
+                setup.push(self.decl("int64_t", &n0, "0"));
+                let (q, n) = (self.lname(&q0), self.lname(&n0));
+                setup.push(format!("if ({}.len == 0) uni_trap({}, \"`split` needs a separator that is not empty\");", q, self.loc(sep.span)));
+                (
+                    format!("for ({p} = 0; {p} <= {s}.len; {p} = {n} + {q}.len)"),
+                    format!("{{ int64_t _f = uni_str_find((uni_str){{ {s}.ptr + {p}, {s}.len - {p} }}, {q}); {n} = _f < 0 ? {s}.len : {p} + _f; }}"),
+                    format!("((uni_str){{ {s}.ptr + {p}, {n} - {p} }})"),
+                    Ty::Str,
+                )
+            }
+            ir::IterSource::Lines => {
+                let n0 = self.fresh_name("next");
+                setup.push(self.decl("int64_t", &n0, "0"));
+                let n = self.lname(&n0);
+                (
+                    format!("for ({p} = 0; {p} < {s}.len; {p} = {n} + 1)"),
+                    format!("{{ const uint8_t *_q = memchr({s}.ptr + {p}, '\\n', (size_t)({s}.len - {p})); {n} = _q ? (int64_t)(_q - {s}.ptr) : {s}.len; }}"),
+                    format!("((uni_str){{ {s}.ptr + {p}, {n} - {p} - ({n} > {p} && {s}.ptr[{n} - 1] == '\\r') }})"),
+                    Ty::Str,
+                )
+            }
+            ir::IterSource::Chars => {
+                let (w0, c0) = (self.fresh_name("w"), self.fresh_name("ch"));
+                setup.push(self.decl("int64_t", &w0, "0"));
+                setup.push(self.decl("uint32_t", &c0, "0"));
+                let (w, c) = (self.lname(&w0), self.lname(&c0));
+                (format!("for ({p} = 0; {p} < {s}.len; {p} += {w})"), format!("{c} = uni_utf8_decode({s}.ptr + {p}, {s}.len - {p}, &{w});"), c, Ty::Char)
+            }
+            ir::IterSource::Bytes => (format!("for ({p} = 0; {p} < {s}.len; {p}++)"), String::new(), format!("{s}.ptr[{p}]"), Ty::Int(IntKind::U8)),
+            _ => {
+                let (k, v) = map_parts(&seq.ty);
+                let head = format!("for ({p} = 0; {p} < {s}.c.used; {p}++)");
+                let fetch = format!("if (!{s}.c.hashes[{p}]) continue;");
+                match source {
+                    ir::IterSource::MapValues => (head, fetch, format!("{s}.vals[{p}]"), v.unwrap()),
+                    ir::IterSource::MapEntries => {
+                        let tt = Ty::Tuple(vec![k, v.unwrap()]);
+                        let ct = self.c_type(&tt);
+                        (head, fetch, format!("(({ct}){{ {s}.keys[{p}], {s}.vals[{p}] }})"), tt)
+                    }
+                    _ => {
+                        if v.is_some() {
+                            second = Some(format!("{s}.vals[{p}]"));
+                        }
+                        (head, fetch, format!("{s}.keys[{p}]"), k)
+                    }
+                }
+            }
+        };
+        SourceLoop { setup, head, fetch, elem, elem_ty, second }
+    }
+
+    // ---------- maps and sets ----------
+
+    /// The form a key is looked up by: `str` for `String` keys, the key type otherwise.
+    fn lookup_ty(k: &Ty) -> Ty {
+        if *k == Ty::String {
+            Ty::Str
+        } else {
+            k.clone()
+        }
+    }
+
+    fn hash_expr(&mut self, t: &Ty, v: &str) -> String {
+        match t {
+            Ty::Int(_) | Ty::Bool | Ty::Char => format!("uni_hash_mix((uint64_t)({}))", v),
+            Ty::Enum(id) if self.is_plain_enum(*id) => format!("uni_hash_mix((uint64_t)({}))", v),
+            Ty::Str => format!("uni_hash_str({})", v),
+            Ty::String => format!("uni_hash_str(uni_as_str({}))", v),
+            Ty::Void => "0".into(),
+            _ => {
+                let f = self.hash_fn(t);
+                format!("{}({})", f, v)
+            }
+        }
+    }
+
+    fn hash_fn(&mut self, t: &Ty) -> String {
+        let name = format!("uni_hash_{}", self.mangle(t));
+        let ct = self.c_type(t);
+        let proto = format!("static uint64_t {}({} x)", name, ct);
+        let t = t.clone();
+        self.helper(&name, proto, move |g| match &t {
+            Ty::Error => "    return uni_hash_str(uni_as_str(x.message));\n".to_string(),
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => {
+                let (ptr, len) = if let Ty::Array(_, n) = &t { ("x.a".to_string(), n.to_string()) } else { ("x.ptr".to_string(), "x.len".to_string()) };
+                let h = g.hash_expr(e, &format!("{}[i]", ptr));
+                format!("    uint64_t h = uni_hash_mix((uint64_t){});\n    for (int64_t i = 0; i < {}; i++) h = uni_hash_combine(h, {});\n    return h;\n", len, len, h)
+            }
+            Ty::Option(e) => {
+                let h = g.hash_expr(e, "x.value");
+                format!("    return x.has ? uni_hash_combine(1, {}) : 0;\n", h)
+            }
+            Ty::Result(v, e) => {
+                let he = g.hash_expr(e, "x.err");
+                let hv = if **v == Ty::Void { "0".to_string() } else { g.hash_expr(v, "x.ok") };
+                format!("    return x.is_err ? uni_hash_combine(2, {}) : uni_hash_combine(3, {});\n", he, hv)
+            }
+            Ty::Tuple(ts) => {
+                let mut b = String::from("    uint64_t h = 0;\n");
+                for (i, t) in ts.iter().enumerate() {
+                    let x = g.hash_expr(t, &format!("x.f{}", i));
+                    b.push_str(&format!("    h = uni_hash_combine(h, {});\n", x));
+                }
+                b.push_str("    return h;\n");
+                b
+            }
+            Ty::Struct(id) => {
+                let fields = g.p.structs[*id].fields.clone();
+                let mut b = String::from("    uint64_t h = 0;\n");
+                for f in &fields {
+                    let x = g.hash_expr(&f.ty, &format!("x.{}", field_name(&f.name)));
+                    b.push_str(&format!("    h = uni_hash_combine(h, {});\n", x));
+                }
+                b.push_str("    return h;\n");
+                b
+            }
+            Ty::Enum(id) => {
+                let e = g.p.enums[*id].clone();
+                let mut b = String::from("    uint64_t h = uni_hash_mix((uint64_t)x.tag);\n    switch (x.tag) {\n");
+                for v in &e.variants {
+                    let mut parts = String::new();
+                    for f in &v.fields {
+                        let x = g.hash_expr(&f.ty, &format!("x.u.{}.{}", v.name, field_name(&f.name)));
+                        parts.push_str(&format!("h = uni_hash_combine(h, {}); ", x));
+                    }
+                    if !parts.is_empty() {
+                        b.push_str(&format!("    case {}_{}: {}break;\n", e.name, v.name, parts));
+                    }
+                }
+                b.push_str("    default: break;\n    }\n    return h;\n");
+                b
+            }
+            _ => "    (void)x;\n    return 0;\n".to_string(),
+        })
+    }
+
+    fn map_helper(&mut self, mt: &Ty, op: &str) -> String {
+        let (k, v) = map_parts(mt);
+        let lk = Self::lookup_ty(&k);
+        let ct = self.c_type(mt);
+        let kt = self.c_type(&k);
+        let lkt = self.c_type(&lk);
+        let name = format!("uni_{}_{}", self.mangle(mt), op);
+        if self.helpers.contains(&name) {
+            return name;
+        }
+        let hk = self.hash_expr(&lk, "k");
+        let stored = if k == Ty::String { "uni_as_str(m->keys[e - 1])".to_string() } else { "m->keys[e - 1]".to_string() };
+        let eq = self.eq_expr(&lk, &stored, "k");
+        let own_key = if k == Ty::String { "uni_str_to_string(k)".to_string() } else { self.copy_expr(&k, "k") };
+        let vs = if v.is_some() { "sizeof *m->vals" } else { "0" };
+        let vt = v.as_ref().map(|v| self.c_type(v)).unwrap_or_default();
+        let find = format!("uni_{}_find", self.mangle(mt));
+        if op != "find" {
+            self.map_helper(mt, "find");
+        }
+        match op {
+            "find" => self.helper(&name, format!("static int64_t {}(const {} *m, {} k, uint64_t h)", name, ct, lkt), move |_| {
+                format!(
+                    "    if (!m->c.index) return -1;\n    for (uint64_t s = h & (uint64_t)m->c.mask;; s = (s + 1) & (uint64_t)m->c.mask) {{\n        int64_t e = m->c.index[s];\n        if (e == 0) return -1;\n        if (e > 0 && m->c.hashes[e - 1] == h && {}) return e - 1;\n    }}\n",
+                    eq
+                )
+            }),
+            "get" => {
+                let v = v.unwrap();
+                let ot = Ty::Option(Box::new(v.clone()));
+                let oc = self.c_type(&ot);
+                let ptr = ot.is_nullable_ptr_option();
+                self.helper(&name, format!("static {} {}(const {} *m, {} k)", oc, name, ct, lkt), move |_| {
+                    let found = if ptr { "    return e < 0 ? NULL : m->vals[e];\n".to_string() } else { format!("    {} r = {{0}};\n    if (e >= 0) {{ r.has = true; r.value = m->vals[e]; }}\n    return r;\n", oc) };
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n{}", find, hk, found)
+                })
+            }
+            "contains" => self.helper(&name, format!("static bool {}(const {} *m, {} k)", name, ct, lkt), move |_| format!("    return {}(m, k, uni_hash_final({})) >= 0;\n", find, hk)),
+            "at" => self.helper(&name, format!("static {} *{}({} *m, {} k, int line, int col)", vt, name, ct, lkt), move |_| {
+                format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) uni_missing_key(line, col);\n    return &m->vals[e];\n", find, hk)
+            }),
+            "slot" | "put" => {
+                let dv = self.drop_stmt(v.as_ref().unwrap(), "&v");
+                let (proto, found, ret) = if op == "slot" {
+                    (format!("static {} *{}({} *m, {} k, {} v)", vt, name, ct, lkt, vt), format!("{{ {} return &m->vals[e]; }}", dv), "    return &m->vals[e];\n")
+                } else {
+                    let dold = self.drop_stmt(v.as_ref().unwrap(), "&m->vals[e]");
+                    (format!("static void {}({} *m, {} k, {} v)", name, ct, lkt, vt), format!("{{ {} m->vals[e] = v; return; }}", dold), "")
+                };
+                self.helper(&name, proto, move |_| {
+                    format!(
+                        "    uint64_t h = uni_hash_final({});\n    int64_t e = {}(m, k, h);\n    if (e >= 0) {}\n    e = uni_map_add(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, sizeof *m->vals, h);\n    m->keys[e] = {};\n    m->vals[e] = v;\n{}",
+                        hk, find, found, own_key, ret
+                    )
+                })
+            }
+            "remove" => {
+                let v = v.unwrap();
+                let ot = Ty::Option(Box::new(v.clone()));
+                let oc = self.c_type(&ot);
+                let ptr = ot.is_nullable_ptr_option();
+                let dk = self.drop_stmt(&k, "&m->keys[e]");
+                self.helper(&name, format!("static {} {}({} *m, {} k)", oc, name, ct, lkt), move |_| {
+                    let (none, some) = if ptr { ("NULL".to_string(), "m->vals[e]".to_string()) } else { (format!("({}){{0}}", oc), format!("({}){{ .has = true, .value = m->vals[e] }}", oc)) };
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return {};\n    {} r = {};\n    {}\n    uni_map_unlink(&m->c, e);\n    return r;\n", find, hk, none, oc, some, dk)
+                })
+            }
+            "remove_item" => {
+                let dk = self.drop_stmt(&k, "&m->keys[e]");
+                self.helper(&name, format!("static bool {}({} *m, {} k)", name, ct, lkt), move |_| {
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return false;\n    {}\n    uni_map_unlink(&m->c, e);\n    return true;\n", find, hk, dk)
+                })
+            }
+            "insert" => {
+                let view = if k == Ty::String { "uni_as_str(v)".to_string() } else { "v".to_string() };
+                let hv = self.hash_expr(&lk, &view);
+                let dv = self.drop_stmt(&k, "&v");
+                self.helper(&name, format!("static bool {}({} *m, {} v)", name, ct, kt), move |_| {
+                    format!(
+                        "    uint64_t h = uni_hash_final({});\n    if ({}(m, {}, h) >= 0) {{ {} return false; }}\n    int64_t e = uni_map_add(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, {}, h);\n    m->keys[e] = v;\n    return true;\n",
+                        hv, find, view, dv, vs
+                    )
+                })
+            }
+            "clear" => {
+                let dk = self.drop_stmt(&k, "&m->keys[e]");
+                let dv = v.as_ref().map(|v| self.drop_stmt(v, "&m->vals[e]")).unwrap_or_default();
+                self.helper(&name, format!("static void {}({} *m)", name, ct), move |_| {
+                    format!("    for (int64_t e = 0; e < m->c.used; e++) if (m->c.hashes[e]) {{ {} {} }}\n    uni_map_reset(&m->c);\n", dk, dv)
+                })
+            }
+            _ => unreachable!(),
+        }
     }
 
     // ---------- interfaces ----------
@@ -1618,6 +1971,9 @@ impl<'a> Gen<'a> {
         out.push_str(RUNTIME);
         if self.p.uses_async {
             out.push_str(RUNTIME_ASYNC);
+        }
+        if self.uses_map {
+            out.push_str(RUNTIME_MAP);
         }
         out.push_str("\n/* ---------- types ---------- */\n");
         out.push_str(&self.fwd);
@@ -2181,6 +2537,39 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::Match(m) => self.match_code(m, None),
+            Stmt::Block(b) => {
+                self.line("{");
+                self.ind += 1;
+                self.block(b, false);
+                self.ind -= 1;
+                self.line("}");
+            }
+            Stmt::ForSource { source, first, second, seq, body } => {
+                let sl = self.source_loop(source, seq);
+                self.line("{");
+                self.ind += 1;
+                for l in &sl.setup {
+                    self.line(l);
+                }
+                self.line(&format!("{} {{", sl.head));
+                self.ind += 1;
+                if !sl.fetch.is_empty() {
+                    self.line(&sl.fetch);
+                }
+                for (local, v) in [(first, Some(sl.elem.clone())), (second, sl.second.clone())] {
+                    if let (Some(id), Some(v)) = (local, v) {
+                        let l = self.local(*id);
+                        let lt = self.c_type(&l.ty);
+                        let d = self.decl(&lt, &l.c_name, &v);
+                        self.line(&d);
+                    }
+                }
+                self.block(body, true);
+                self.ind -= 1;
+                self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
             Stmt::Await { dest, task, .. } => self.await_stmt(*dest, task),
             Stmt::Return(e) if self.async_mode => {
                 let mut code = vec![];
@@ -2261,6 +2650,20 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
+        if let (None, K::Index(m, k)) = (op, &place.kind) {
+            if let Ty::Map(..) = &m.ty {
+                // `map[key] = value` inserts the key if it is missing.
+                let f = self.map_helper(&m.ty.clone(), "put");
+                let mv = self.lvalue(m);
+                let kt = self.c_type(&k.ty);
+                let kv = self.borrow(k);
+                let vt = self.c_type(&value.ty);
+                let v = self.expr(value);
+                let (a, b) = (self.fresh_name("k"), self.fresh_name("v"));
+                self.line(&format!("{{ {} {} = {}; {} {} = {}; {}(&{}, {}, {}); }}", kt, a, kv, vt, b, v, f, mv, a, b));
+                return;
+            }
+        }
         let ty = place.ty.clone();
         let ct = self.c_type(&ty);
         match op {
@@ -2691,6 +3094,7 @@ impl<'a> Gen<'a> {
                         format!("((void)({}), INT64_C({}))", v, n)
                     }
                 }
+                Ty::Map(..) | Ty::Set(_) => format!("{}.c.len", self.borrow(b)),
                 _ => format!("{}.len", self.borrow(b)),
             },
             K::Index(b, i) => self.index(b, i, span),
@@ -3001,6 +3405,12 @@ impl<'a> Gen<'a> {
     }
 
     fn index(&mut self, b: &ir::Expr, i: &ir::Expr, span: Span) -> String {
+        if let Ty::Map(..) = &b.ty {
+            let f = self.map_helper(&b.ty.clone(), "at");
+            let m = self.lvalue(b);
+            let k = self.borrow(i);
+            return format!("(*{}(&{}, {}, {}))", f, m, k, self.loc(span));
+        }
         let idx = self.expr(i);
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
@@ -3524,6 +3934,58 @@ impl<'a> Gen<'a> {
                 let rt = (**rt).clone();
                 let f = self.spawn_helper(&args[0].expr.ty.clone(), &rt);
                 format!("{}({})", f, arg(self, 0))
+            }
+            Builtin::MapNew => {
+                let ct = self.c_type(ty);
+                format!("(({}){{0}})", ct)
+            }
+            Builtin::MapLit => {
+                let ct = self.c_type(ty);
+                let m = self.fresh_name("m");
+                let mut code = format!("{} {} = {{0}}; ", ct, m);
+                let is_map = matches!(ty, Ty::Map(..));
+                let step = if is_map { 2 } else { 1 };
+                let op = if is_map { "put" } else { "insert" };
+                let f = self.map_helper(ty, op);
+                for pair in args.chunks(step) {
+                    let mut vals = vec![];
+                    for a in pair {
+                        let at = self.c_type(&a.expr.ty);
+                        let v = if a.mode == ParamMode::Read { self.borrow(&a.expr) } else { self.expr(&a.expr) };
+                        let n = self.fresh_name("e");
+                        code.push_str(&format!("{} {} = {}; ", at, n, v));
+                        vals.push(n);
+                    }
+                    let call = format!("{}(&{}, {});", f, m, vals.join(", "));
+                    code.push_str(if is_map { &call } else { &call });
+                    code.push(' ');
+                }
+                format!("({{ {}{}; }})", code, m)
+            }
+            Builtin::MapGet | Builtin::MapRemove | Builtin::MapContains | Builtin::SetRemove => {
+                let mt = args[0].expr.ty.clone();
+                let op = match b {
+                    Builtin::MapGet => "get",
+                    Builtin::MapRemove => "remove",
+                    Builtin::MapContains => "contains",
+                    _ => "remove_item",
+                };
+                let f = self.map_helper(&mt, op);
+                let m = if b == Builtin::MapGet || b == Builtin::MapContains { format!("&{}", self.lvalue(&args[0].expr)) } else { arg(self, 0) };
+                let k = arg(self, 1);
+                format!("{}({}, {})", f, m, k)
+            }
+            Builtin::MapSlot => {
+                let f = self.map_helper(&args[0].expr.ty.clone(), "slot");
+                format!("(*{}({}, {}, {}))", f, arg(self, 0), arg(self, 1), arg(self, 2))
+            }
+            Builtin::MapClear => {
+                let f = self.map_helper(&args[0].expr.ty.clone(), "clear");
+                format!("{}({})", f, arg(self, 0))
+            }
+            Builtin::SetInsert => {
+                let f = self.map_helper(&args[0].expr.ty.clone(), "insert");
+                format!("{}({}, {})", f, arg(self, 0), arg(self, 1))
             }
             Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),

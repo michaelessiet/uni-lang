@@ -1,0 +1,5 @@
+error[E0130]: `f64` cannot be a map key
+  --> compiler/tests/errors/map_float_key.uni:2:24
+   |
+ 2 |     const prices = Map<f64, str>.new()
+   |                        ^^^ it cannot be hashed: floating-point numbers (because of `NaN`), boxes and `shared` handles are not keys

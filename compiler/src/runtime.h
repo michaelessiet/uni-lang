@@ -221,6 +221,25 @@ static int uni_utf8_encode(uint32_t c, uint8_t *out) {
     return 4;
 }
 
+/* The character at the start of `p` (`n` > 0 bytes) and its width in bytes. Bytes that are not
+ * valid UTF-8 read as U+FFFD, one byte at a time. */
+static uint32_t uni_utf8_decode(const uint8_t *p, int64_t n, int64_t *w) {
+    static const uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
+    uint32_t c = p[0];
+    *w = 1;
+    if (c < 0x80) return c;
+    int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 0;
+    if (len == 0 || len > n || c > 0xF4) return 0xFFFD;
+    uint32_t v = c & (0x7Fu >> len);
+    for (int i = 1; i < len; i++) {
+        if ((p[i] & 0xC0) != 0x80) return 0xFFFD;
+        v = (v << 6) | (p[i] & 0x3F);
+    }
+    if (v < least[len] || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) return 0xFFFD;
+    *w = len;
+    return v;
+}
+
 static inline void uni_string_push_char(uni_String *s, uint32_t c) {
     uint8_t buf[4];
     int n = uni_utf8_encode(c, buf);

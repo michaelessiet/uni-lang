@@ -15,7 +15,10 @@ const RUNNABLE: &[&str] = &[
     "06_enums_match",
     "07_optionals",
     "08_errors",
+    "09_collections",
+    "10_strings",
     "11_ownership",
+    "12_views",
     "13_shared",
     "14_closures",
     "15_generics_interfaces",
@@ -26,7 +29,7 @@ const RUNNABLE: &[&str] = &[
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
-const NOT_YET: &[&str] = &["09_collections", "10_strings", "12_views", "16_unsafe", "17_c_interop"];
+const NOT_YET: &[&str] = &["16_unsafe", "17_c_interop"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -233,6 +236,8 @@ fn debug_traps() {
         ("fn main() {\n    const n = 70000\n    print(n as u16)\n}\n", "70000 does not fit in `u16`", ":3:11"),
         ("fn main() {\n    const z = 0\n    print(10 / z)\n}\n", "division by zero", ":3:11"),
         ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
+        ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
+        ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));

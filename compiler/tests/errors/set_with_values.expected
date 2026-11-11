@@ -1,0 +1,5 @@
+error[E0101]: a set holds values, not `key: value` pairs
+  --> compiler/tests/errors/set_with_values.uni:2:32
+   |
+ 2 |     const seen = Set<i64> { 1: 2 }
+   |                                ^ remove `: ...`, or use a `Map`

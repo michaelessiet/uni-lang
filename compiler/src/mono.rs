@@ -67,6 +67,8 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Shared(e, _) => format!("Rc_{}", mangle(p, e)),
         Ty::Weak(e, _) => format!("Wk_{}", mangle(p, e)),
         Ty::Task(e) => format!("Task_{}", mangle(p, e)),
+        Ty::Map(k, v) => format!("Map_{}_{}", mangle(p, k), mangle(p, v)),
+        Ty::Set(e) => format!("Set_{}", mangle(p, e)),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
@@ -128,6 +130,8 @@ impl Mono {
             Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
             Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
             Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),
+            Ty::Map(k, v) => Ty::Map(Box::new(self.subst(k, map)), Box::new(self.subst(v, map))),
+            Ty::Set(e) => Ty::Set(Box::new(self.subst(e, map))),
             Ty::Struct(id) => match self.p.structs[*id].template.clone() {
                 Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();

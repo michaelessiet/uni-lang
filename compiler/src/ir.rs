@@ -63,6 +63,11 @@ pub enum Stmt {
     While { cond: Expr, body: Block },
     ForRange { var: Option<LocalId>, kind: IntKind, lo: Expr, hi: Expr, inclusive: bool, step: Option<Expr>, body: Block, span: Span },
     ForEach { index: Option<LocalId>, elem: Option<LocalId>, by_ref: bool, seq: Expr, body: Block },
+    /// A loop over text, a map or a set: `first` is the value (the key, for a map) and
+    /// `second` a map's value.
+    ForSource { source: IterSource, first: Option<LocalId>, second: Option<LocalId>, seq: Expr, body: Block },
+    /// Statements in their own scope.
+    Block(Block),
     Match(Box<Match>),
     Return(Option<Expr>),
     /// Waits for a task inside an async function, storing its result in `dest`. After
@@ -209,6 +214,22 @@ pub enum Builtin {
     StrTrim,
     StrToUpper,
     StrToLower,
+    /// `Map<K, V>.new()` and `Set<T>.new()`
+    MapNew,
+    /// A literal: key and value pairs for a map, elements for a set.
+    MapLit,
+    /// `map.get(key)`: a copy of the value, or a view of it when it is owned.
+    MapGet,
+    /// `map.get_or_insert(key, default)`: the value's place.
+    MapSlot,
+    /// `map.remove(key)`: the value, if it was there.
+    MapRemove,
+    /// `contains` on maps and sets.
+    MapContains,
+    /// `clear` on maps and sets.
+    MapClear,
+    SetInsert,
+    SetRemove,
 }
 
 #[derive(Clone, Debug)]
@@ -248,8 +269,26 @@ pub enum SinkKind {
     All,
 }
 
+/// Where an iterator's values come from.
+#[derive(Clone, Debug)]
+pub enum IterSource {
+    /// The elements of a list, array or slice.
+    Seq,
+    /// Pieces of text between separators, as views.
+    Split(Box<Expr>),
+    Lines,
+    Chars,
+    Bytes,
+    MapKeys,
+    MapValues,
+    /// `(key, value)` tuples.
+    MapEntries,
+    SetItems,
+}
+
 #[derive(Clone, Debug)]
 pub struct IterLoop {
+    pub source: IterSource,
     pub seq: Expr,
     pub stages: Vec<Stage>,
     pub sink: Option<SinkKind>,
@@ -495,6 +534,14 @@ pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
             walk_expr_mut(seq, f);
             walk_block_mut(body, f);
         }
+        Stmt::ForSource { source, seq, body, .. } => {
+            if let IterSource::Split(sep) = source {
+                walk_expr_mut(sep, f);
+            }
+            walk_expr_mut(seq, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::Block(b) => walk_block_mut(b, f),
         Stmt::Match(m) => walk_match_mut(m, f),
         Stmt::Return(e) => {
             if let Some(e) = e {
@@ -566,6 +613,9 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             }
         }
         ExprKind::Iter(l) => {
+            if let IterSource::Split(sep) = &mut l.source {
+                walk_expr_mut(sep, f);
+            }
             walk_expr_mut(&mut l.seq, f);
             for s in &mut l.stages {
                 if let Some(b) = &mut s.body {

@@ -1,0 +1,19 @@
+// Loops over maps and text that wait inside the body.
+import time
+
+async fn slow_keys(own m: Map<String, i64>): i64 {
+    var n = 0
+    for k, v in m {
+        await time.sleep(1)
+        n += k.len * v
+    }
+    for w in "aa bbb".split(" ") {
+        await time.sleep(1)
+        n += w.len
+    }
+    return n
+}
+
+async fn main() {
+    print(await slow_keys(Map<String, i64> { "ab": 2, "c": 5 }))
+}

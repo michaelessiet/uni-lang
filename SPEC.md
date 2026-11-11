@@ -238,6 +238,8 @@ for j in (0..100).step(5) { }   // 0, 5, 10, ...
 for item in items { }           // each element, as a read-only view
 for i, item in items { }        // index and element
 for key, value in ages { }      // map entries, in insertion order
+for word in text.split(" ") { } // the values of an iterator chain
+for (i, word) in words.iter().enumerate() { }   // a tuple, split into names
 for mut x in items { x *= 2 }   // elements, modifiable in place
 
 if const age = ages.get("ana") {    // runs only when the optional has a value
@@ -648,23 +650,37 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`.
 removes every element for which the closure returns `false`.
 
 **Maps and sets.** `Map<K, V>.new()` and the literal
-`Map<String, i64> { "ana": 31, "ben": 27 }`. Maps keep insertion order.
-`Set<T>.new()` has `insert`, `contains`, `remove` and `len`.
+`Map<String, i64> { "ana": 31, "ben": 27 }`; `Set<T>.new()` and
+`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing.
 
 | Operation | Meaning |
 |---|---|
 | `map[key] = value` | Insert or replace |
+| `map[key]` | The value; stops the program if the key is missing (every build) |
 | `map.get(key)` | Optional view of the value (a copy for plain values) |
 | `map.get_or_insert(key, default)` | The value's slot, inserting `default` first if missing |
-| `map.remove(key)`, `map.contains(key)`, `map.len` | |
-| `map.keys()`, `map.values()`, `map.entries()` | Iterators |
+| `map.remove(key)` | The removed value, as an optional |
+| `map.contains(key)`, `map.clear()`, `map.len` | |
+| `map.keys()`, `map.values()`, `map.entries()` | Iterators; `entries` gives `(key, value)` tuples |
+| `set.insert(value)` | Whether the value was new |
+| `set.contains(value)`, `set.remove(value)`, `set.clear()`, `set.len`, `set.iter()` | `remove` tells whether it was there |
 
 Lookups take the borrowed form of the key, so a `Map<String, V>` is queried
-with a `str` and nothing is allocated. `get_or_insert` copies the key only
-when it inserts.
+with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
+copy the key only when they insert. Keys and set elements need `==` and a
+hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
+optionals, structs and enums made of them (E0130 otherwise). Maps and sets
+cannot be compared with `==`.
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
-`all`, `to_list()`. Chains compile to plain loops.
+`all`, `to_list()`. A chain is finished by one of the last five, or looped
+over with `for`. Chains compile to plain loops.
+
+`split(sep)` gives the pieces between separators, including empty ones
+(`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
+`lines()` splits at `\n`, drops a `\r` before it, and gives no last empty
+line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
+values.
 
 ## 14. Unsafe code and C interop [core]
 

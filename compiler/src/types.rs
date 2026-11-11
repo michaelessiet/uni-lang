@@ -116,6 +116,10 @@ pub enum Ty {
     Weak(Box<Ty>, bool),
     /// `Task<T>`: an async call or spawned work that produces a `T`.
     Task(Box<Ty>),
+    /// `Map<K, V>`: a hash map that keeps insertion order.
+    Map(Box<Ty>, Box<Ty>),
+    /// `Set<T>`: a hash set that keeps insertion order.
+    Set(Box<Ty>),
     /// The type of an expression that already produced an error. Never reported again.
     Poison,
 }
@@ -135,8 +139,8 @@ impl Ty {
     pub fn is_poison(&self) -> bool {
         match self {
             Ty::Poison => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) => t.is_poison(),
-            Ty::Result(a, b) => a.is_poison() || b.is_poison(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Set(t) => t.is_poison(),
+            Ty::Result(a, b) | Ty::Map(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
             _ => false,
@@ -160,8 +164,8 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) => t.has_params(),
-            Ty::Result(a, b) => a.has_params() || b.has_params(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Set(t) => t.has_params(),
+            Ty::Result(a, b) | Ty::Map(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
             _ => false,
@@ -218,6 +222,8 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Shared(e, m) => format!("shared {}{}", if *m { "mut " } else { "" }, show(e, names)),
         Ty::Weak(e, m) => format!("weak {}{}", if *m { "mut " } else { "" }, show(e, names)),
         Ty::Task(e) => format!("Task<{}>", show(e, names)),
+        Ty::Map(k, v) => format!("Map<{}, {}>", show(k, names), show(v, names)),
+        Ty::Set(e) => format!("Set<{}>", show(e, names)),
         Ty::Poison => "?".into(),
     }
 }

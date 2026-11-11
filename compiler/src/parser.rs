@@ -1270,8 +1270,8 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::RBrace) {
                 break;
             }
-            if matches!(self.peek(), Tok::Str(_) | Tok::Int(_)) {
-                return Err(unsupported("`Map` and `Set` literals", lo));
+            if fields.is_empty() && !(matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Colon)) {
+                return self.collection_lit(ty);
             }
             let name = self.ident()?;
             self.expect(Tok::Colon)?;
@@ -1283,6 +1283,27 @@ impl<'a> Parser<'a> {
         }
         let hi = self.expect(Tok::RBrace)?;
         Ok(Expr { kind: ExprKind::StructLit { ty: Box::new(ty), fields }, span: lo.to(hi) })
+    }
+
+    /// The entries of a map or set literal, after its `{`.
+    fn collection_lit(&mut self, ty: Expr) -> PResult<Expr> {
+        let lo = ty.span;
+        let mut entries = vec![];
+        loop {
+            self.skip_newlines();
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            let key = self.expr()?;
+            let value = if self.eat(&Tok::Colon) { Some(self.expr()?) } else { None };
+            entries.push((key, value));
+            self.skip_newlines();
+            if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
+                self.end_of_statement()?;
+            }
+        }
+        let hi = self.expect(Tok::RBrace)?;
+        Ok(Expr { kind: ExprKind::CollectionLit { ty: Box::new(ty), entries }, span: lo.to(hi) })
     }
 }
 

@@ -62,9 +62,16 @@ and `bench/uni/bench.uni`:
 - Ownership: moves, `.copy()`, drops at scope end and on every early exit,
   `Box<T>`, `Box<T>?` as a nullable pointer.
 - `String`, `str` (slicing, indexing, `len`, `find`, `trim`, `starts_with`,
-  `contains`, `to_upper`, ...), `List<T>` (`push`, `pop`, `insert`, `remove`,
-  `swap`, `reverse`, `sort`, `contains`, `filled`, `with_capacity`), fixed
-  arrays and slices.
+  `contains`, `to_upper`, `split`, `lines`, `chars`, `bytes`, ...), `T.parse`,
+  `List<T>` (`push`, `pop`, `insert`, `remove`, `swap`, `reverse`, `sort`,
+  `contains`, `filled`, `with_capacity`), fixed arrays and slices.
+- `Map<K, V>` and `Set<T>`: insertion-ordered hash tables (`runtime_map.h`,
+  included only in programs that use them), with literals, `map[key]`,
+  `get_or_insert`, iteration and printing. Each key type gets its own hash and
+  lookup code; lookups on `String` keys take a `str` and allocate nothing.
+- `for` over iterator chains (`for word in text.split(" ")`), maps
+  (`for key, value in map`) and sets, and tuple bindings
+  (`for (i, x) in items.iter().enumerate()`).
 - Printing and interpolation of every supported type, with the format specs.
 - `import math` (`sqrt`, `abs`, `floor`, `ceil`, `round`, `pow`, `sin`, `cos`,
   `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
@@ -99,14 +106,12 @@ and `bench/uni/bench.uni`:
   with one worker per core. `shared` counts are atomic only for types whose
   handles a spawned closure captures or returns.
 
-Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
-text iterators (`split`, `lines`, `chars`, `bytes`), generic enums and
+Not yet, each reported as `E0900` rather than miscompiled: generic enums and
 interfaces, `Display` and `Iterator` bounds, `unsafe`, raw pointers, `Arena`
 and `defer`, C imports and `extern`, `&mut T` returns, type aliases, `async`
-closures, and modules other than `math`, `os` and `time`. That leaves examples
-09, 10, 12, 16 and 17 for later milestones. A `for` loop cannot iterate an
-unfinished iterator chain yet (E0135), and trailing blocks need parentheses
-before them (`ui.row { }` without `()` is part of the UI draft).
+closures, nested tuple bindings, and modules other than `math`, `os` and
+`time`. That leaves examples 16 and 17 for later. Trailing blocks need
+parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
 
@@ -159,7 +164,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0122 | `if` used as a value without `else` |
 | E0125 | An optional used where its value is expected |
 | E0126 | A format spec on the wrong type |
-| E0130 | A type does not meet a bound, or an operator needs a bound (suggestion: add it) |
+| E0130 | A type does not meet a bound, or an operator needs a bound (suggestion: add it); a map key or set element that cannot be hashed |
 | E0131 | A type that `implements` an interface is missing one of its methods |
 | E0132 | A method whose signature differs from its interface |
 | E0133 | `any I` outside a `Box`, or an interface used as a type |
@@ -259,7 +264,13 @@ Generated code follows the rules that make C parity possible:
   own box cannot free the box while it is being dropped.
 - An iterator chain becomes one `for` loop over the source, each step in turn,
   with owned intermediate values freed every iteration. It compiles to the
-  same instructions as the loop written by hand.
+  same instructions as the loop written by hand. `for x in chain` becomes the
+  same loop with the steps as statements at the top of the body; a `filter`
+  that rejects a value is a `continue`.
+- A map keeps its entries in arrays in insertion order, with an open-addressing
+  index of twice their capacity holding entry numbers. Removing leaves a hole
+  that iteration skips; holes are squeezed out instead of growing when at
+  least half the entries are gone.
 
 ## Tests
 

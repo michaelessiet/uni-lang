@@ -22,8 +22,8 @@ struct Moved {
 fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
     match t {
         Ty::Fn(..) | Ty::Task(_) => true,
-        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => uncopyable(p, e, seen),
-        Ty::Result(a, b) => uncopyable(p, a, seen) || uncopyable(p, b, seen),
+        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => uncopyable(p, e, seen),
+        Ty::Result(a, b) | Ty::Map(a, b) => uncopyable(p, a, seen) || uncopyable(p, b, seen),
         Ty::Tuple(ts) => ts.iter().any(|t| uncopyable(p, t, seen)),
         Ty::Struct(id) => {
             if seen.contains(id) {
@@ -272,6 +272,14 @@ impl<'a> Mc<'a> {
                 self.expr(seq, st);
                 self.looped(st, |mc, s| mc.block(body, s));
             }
+            ir::Stmt::ForSource { source, seq, body, .. } => {
+                if let ir::IterSource::Split(sep) = source {
+                    self.expr(sep, st);
+                }
+                self.expr(seq, st);
+                self.looped(st, |mc, s| mc.block(body, s));
+            }
+            ir::Stmt::Block(b) => self.block(b, st),
             ir::Stmt::Match(m) => self.match_(m, st),
             ir::Stmt::Return(e) => {
                 if let Some(e) = e {
@@ -364,6 +372,9 @@ impl<'a> Mc<'a> {
                 }
             }
             K::Iter(l) => {
+                if let ir::IterSource::Split(sep) = &l.source {
+                    self.expr(sep, st);
+                }
                 self.expr(&l.seq, st);
                 // The steps run once per element.
                 self.looped(st, |mc, s| {

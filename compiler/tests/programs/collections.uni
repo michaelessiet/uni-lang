@@ -1,0 +1,84 @@
+// Maps and sets: owned values, removal, keys of every kind, iteration and chains.
+struct Point {
+    x: i64
+    y: i64
+}
+
+enum Color {
+    Red
+    Green
+    Custom(name: String)
+}
+
+fn main() {
+    // owned values, removal and reinsertion
+    var names = Map<String, List<String>>.new()
+    names["fruit"] = ["apple", "pear"]
+    names["veg"] = ["leek"]
+    names["fruit"] = ["fig"]
+    print(names)
+    print(names.get("fruit"))
+    print(names.remove("veg"))
+    print(names.remove("nope"))
+    print(names.len)
+    for i in 0..100 {
+        names["k{i}"] = ["v{i}"]
+    }
+    for i in 0..95 {
+        names.remove("k{i}")
+    }
+    print(names)
+    const copy = names.copy()
+    names.clear()
+    print("{names.len} {copy.len}")
+
+    // struct, tuple and enum keys
+    var grid = Map<Point, char>.new()
+    grid[Point { x: 1, y: 2 }] = 'a'
+    grid[Point { x: 2, y: 1 }] = 'b'
+    print(grid[Point { x: 2, y: 1 }])
+    print(grid.contains(Point { x: 1, y: 1 }))
+    var pairs = Set<(i64, str)>.new()
+    pairs.insert((1, "a"))
+    pairs.insert((1, "a"))
+    pairs.insert((2, "a"))
+    print(pairs)
+    var colors = Map<Color, i64> { Color.Red: 1, Color.Custom("teal"): 2 }
+    colors[Color.Custom("teal")] += 10
+    print(colors)
+
+    // sets of strings
+    var words = Set<String> { "b", "a" }
+    print(words.insert("c"))
+    print(words.insert("a"))
+    print(words.remove("b"))
+    print(words)
+    for w in words {
+        print(w)
+    }
+
+    // chains over maps and sets
+    var scores = Map<str, i64> { "ana": 3, "ben": 9, "cy": 5 }
+    print(scores.values().sum())
+    print(scores.keys().filter((k) => k != "ben").to_list())
+    for pair in scores.entries() {
+        print(pair)
+    }
+    for k in scores.keys().filter((k) => k.len == 3) {
+        print("three: {k}")
+    }
+    var total = 0
+    for v in scores.values().map((v) => v * 2) {
+        if v > 15 {
+            break
+        }
+        total += v
+    }
+    print(total)
+    for (i, w) in "a b c".split(" ").enumerate() {
+        print("{i} {w}")
+    }
+    for p in "x,y".split(",").enumerate() {
+        print(p)
+    }
+}
