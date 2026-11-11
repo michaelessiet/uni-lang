@@ -1,0 +1,76 @@
+// Owned values are dropped on every way out of a scope.
+struct Named {
+    name: String
+    tags: List<String>
+}
+
+fn make(n: i64): Named {
+    var tags = List<String>.new()
+    for i in 0..n {
+        tags.push("tag{i}")
+    }
+    return Named { name: "named {n}", tags: tags }
+}
+
+fn find(limit: i64): Result<i64> {
+    var total = 0
+    for i in 0..10 {
+        const item = make(i)
+        if item.tags.len > limit {
+            return total
+        }
+        if i == 2 {
+            continue
+        }
+        total += i64.parse("{item.tags.len}")?
+    }
+    return error("never over {limit}")
+}
+
+fn first_word(text: str): String {
+    var out = String.new()
+    var i = 0
+    while i < text.len {
+        if text[i] == ' ' {
+            break
+        }
+        out.push(text[i..i + 1])
+        i += 1
+    }
+    return out
+}
+
+fn pick(flag: bool): String {
+    const a = make(1)
+    const b = make(2)
+    if flag {
+        return a.name
+    }
+    return b.tags[1].copy()
+}
+
+fn lengths(items: [str]): Result<List<i64>> {
+    var out = List<i64>.new()
+    for s in items {
+        out.push(i64.parse(s)? + make(1).tags.len)
+    }
+    return out
+}
+
+fn main() {
+    print(find(3))
+    print(find(100))
+    print(first_word("hello world"))
+    print(pick(true))
+    print(pick(false))
+    print(lengths(["1", "2"]))
+    print(lengths(["1", "no"]))
+    var keep = make(2)
+    keep = make(3)
+    keep.tags = List<String>.new()
+    print("{keep.name} {keep.tags.len}")
+    var maybe: String? = "here"
+    maybe = None
+    print(maybe ?? "fallback")
+    print(make(4).tags[3])
+}

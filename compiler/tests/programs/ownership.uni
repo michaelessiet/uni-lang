@@ -1,0 +1,115 @@
+// Owned values are freed exactly once: on scope exit, early return, break, `?` and reassignment.
+struct Track {
+    title: String
+    seconds: i64
+}
+
+struct Playlist {
+    name: String
+    tracks: List<Track>
+
+    fn total_seconds(self): i64 {
+        var total = 0
+        for track in self.tracks {
+            total += track.seconds
+        }
+        return total
+    }
+
+    fn add(mut self, own track: Track) {
+        self.tracks.push(track)
+    }
+}
+
+enum Shape {
+    Named(label: String, sides: i64)
+    Circle(radius: f64)
+}
+
+fn label(n: i64): String {
+    return "track {n}"
+}
+
+fn build(count: i64): Playlist {
+    var p = Playlist { name: label(0), tracks: List<Track>.new() }
+    for i in 1..=count {
+        if i == 4 {
+            break
+        }
+        p.add(Track { title: label(i), seconds: i * 60 })
+    }
+    return p
+}
+
+fn first_long(p: Playlist, limit: i64): String? {
+    for t in p.tracks {
+        if t.seconds > limit {
+            return t.title.copy()
+        }
+    }
+    return None
+}
+
+fn parse_all(texts: [str]): Result<i64> {
+    var total = 0
+    for t in texts {
+        const s = "{t}0"
+        total += i64.parse(s)?
+    }
+    return total
+}
+
+fn describe(s: Shape): String {
+    return match s {
+        Named(l, n) => "{l} with {n} sides"
+        Circle(r) => "circle {r}"
+    }
+}
+
+fn main() {
+    const p = build(10)
+    print("{p.name}: {p.tracks.len} tracks, {p.total_seconds()} seconds")
+    print(first_long(p, 100))
+    print(first_long(p, 1000))
+    print(p.tracks[1].title)
+
+    var names = List<String>.new()
+    for t in p.tracks {
+        names.push(t.title.copy())
+    }
+    names.push("literal")
+    print(names)
+    const last = names.pop()
+    print(last)
+    print(names.len)
+
+    var s = String.new()
+    for i in 0..5 {
+        s.push("{i},")
+    }
+    s = "replaced {s}"
+    print(s)
+
+    print(parse_all(["1", "2", "3"]))
+    print(parse_all(["1", "x", "3"]))
+
+    const shapes = [Shape.Named("triangle", 3), Shape.Circle(1.5)]
+    for sh in shapes {
+        print(describe(sh.copy()))
+    }
+    print(shapes)
+
+    var boxed: Box<Track>? = None
+    for i in 0..3 {
+        boxed = Box.new(Track { title: label(i), seconds: i })
+    }
+    if const b = boxed {
+        print(b.title)
+    }
+
+    const moved = names
+    var again = moved.copy()
+    again.reverse()
+    print(again)
+    print(moved == again)
+}

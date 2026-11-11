@@ -24,21 +24,29 @@ fn main(): Result<void> {
 
 ## Status
 
-The language is specified and the compiler is not written yet.
+A minimal compiler exists. It builds the core of the language, every error
+example, and the benchmark program; the rest of the language follows the plan
+below.
 
 | Part | State |
 |---|---|
 | Language specification | [SPEC.md](SPEC.md), version 0.1 draft |
 | Example programs with expected output | [examples/](examples/README.md) |
-| Compiler error examples with expected text and JSON | [examples/errors/](examples/errors) |
-| Benchmarks and the C-parity gate | [bench/](bench/README.md); reference languages run, Uni joins when the compiler exists |
-| Compiler (Rust) | Not started |
+| Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |
+| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`; examples 01-08, 11, 18, 19 and 20 pass |
+| Benchmarks and the C-parity gate | [bench/](bench/README.md); Uni is measured against C on every kernel |
+
+```
+cd compiler && cargo build --release && cd ..
+compiler/target/release/uni run examples/01_hello.uni
+python3 bench/run.py
+```
 
 ## Plan
 
 1. Specification and example programs.
 2. A minimal compiler in Rust: lexer, parser, type checker and C output, with
-   the C-parity gate and the error format in place from the first day.
+   the C-parity gate and the error format in place from the first day. (Done.)
 3. The rest of the core language: closures, interfaces, async.
 4. Standard library and C interop.
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`.

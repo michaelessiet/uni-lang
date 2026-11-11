@@ -1,0 +1,171 @@
+//! Types of the checked program.
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum IntKind {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntKind {
+    pub fn bits(self) -> u32 {
+        match self {
+            IntKind::I8 | IntKind::U8 => 8,
+            IntKind::I16 | IntKind::U16 => 16,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 => 64,
+        }
+    }
+    pub fn signed(self) -> bool {
+        matches!(self, IntKind::I8 | IntKind::I16 | IntKind::I32 | IntKind::I64)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            IntKind::I8 => "i8",
+            IntKind::I16 => "i16",
+            IntKind::I32 => "i32",
+            IntKind::I64 => "i64",
+            IntKind::U8 => "u8",
+            IntKind::U16 => "u16",
+            IntKind::U32 => "u32",
+            IntKind::U64 => "u64",
+        }
+    }
+    pub fn c_name(self) -> &'static str {
+        match self {
+            IntKind::I8 => "int8_t",
+            IntKind::I16 => "int16_t",
+            IntKind::I32 => "int32_t",
+            IntKind::I64 => "int64_t",
+            IntKind::U8 => "uint8_t",
+            IntKind::U16 => "uint16_t",
+            IntKind::U32 => "uint32_t",
+            IntKind::U64 => "uint64_t",
+        }
+    }
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1i128 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+    pub fn max(self) -> i128 {
+        if self.signed() {
+            (1i128 << (self.bits() - 1)) - 1
+        } else {
+            (1i128 << self.bits()) - 1
+        }
+    }
+    pub fn from_name(s: &str) -> Option<IntKind> {
+        Some(match s {
+            "i8" => IntKind::I8,
+            "i16" => IntKind::I16,
+            "i32" => IntKind::I32,
+            "i64" => IntKind::I64,
+            "u8" => IntKind::U8,
+            "u16" => IntKind::U16,
+            "u32" => IntKind::U32,
+            "u64" => IntKind::U64,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Ty {
+    Int(IntKind),
+    F32,
+    F64,
+    Bool,
+    Char,
+    Void,
+    /// The type of an expression that never produces a value, such as a block ending in `return`.
+    Never,
+    Str,
+    String,
+    /// The built-in `Error` struct.
+    Error,
+    Slice(Box<Ty>),
+    Array(Box<Ty>, u64),
+    List(Box<Ty>),
+    Boxed(Box<Ty>),
+    Option(Box<Ty>),
+    Result(Box<Ty>, Box<Ty>),
+    Tuple(Vec<Ty>),
+    Struct(usize),
+    Enum(usize),
+    /// `a..b`, only valid as the iterable of a `for` loop or a slice index.
+    Range(Box<Ty>),
+    /// The type of an expression that already produced an error. Never reported again.
+    Poison,
+}
+
+pub const I64: Ty = Ty::Int(IntKind::I64);
+
+impl Ty {
+    pub fn is_int(&self) -> bool {
+        matches!(self, Ty::Int(_))
+    }
+    pub fn is_float(&self) -> bool {
+        matches!(self, Ty::F32 | Ty::F64)
+    }
+    pub fn is_numeric(&self) -> bool {
+        self.is_int() || self.is_float()
+    }
+    pub fn is_poison(&self) -> bool {
+        match self {
+            Ty::Poison => true,
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) => t.is_poison(),
+            Ty::Result(a, b) => a.is_poison() || b.is_poison(),
+            Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
+            _ => false,
+        }
+    }
+    /// `Box<T>?` is a single nullable pointer.
+    pub fn is_nullable_ptr_option(&self) -> bool {
+        matches!(self, Ty::Option(inner) if matches!(**inner, Ty::Boxed(_)))
+    }
+}
+
+pub trait TypeNames {
+    fn struct_name(&self, id: usize) -> &str;
+    fn enum_name(&self, id: usize) -> &str;
+}
+
+pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
+    match t {
+        Ty::Int(k) => k.name().into(),
+        Ty::F32 => "f32".into(),
+        Ty::F64 => "f64".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Char => "char".into(),
+        Ty::Void => "void".into(),
+        Ty::Never => "never".into(),
+        Ty::Str => "str".into(),
+        Ty::String => "String".into(),
+        Ty::Error => "Error".into(),
+        Ty::Slice(e) => format!("[{}]", show(e, names)),
+        Ty::Array(e, n) => format!("[{}; {}]", show(e, names), n),
+        Ty::List(e) => format!("List<{}>", show(e, names)),
+        Ty::Boxed(e) => format!("Box<{}>", show(e, names)),
+        Ty::Option(e) => format!("{}?", show(e, names)),
+        Ty::Result(v, e) => {
+            if **e == Ty::Error {
+                format!("Result<{}>", show(v, names))
+            } else {
+                format!("Result<{}, {}>", show(v, names), show(e, names))
+            }
+        }
+        Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| show(t, names)).collect::<Vec<_>>().join(", ")),
+        Ty::Struct(id) => names.struct_name(*id).into(),
+        Ty::Enum(id) => names.enum_name(*id).into(),
+        Ty::Range(e) => format!("range of {}", show(e, names)),
+        Ty::Poison => "?".into(),
+    }
+}

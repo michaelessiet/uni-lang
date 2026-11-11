@@ -1,0 +1,2586 @@
+//! C generation: one C file for the whole program (SPEC.md section 17).
+
+use std::collections::HashSet;
+
+use crate::ast::{BinOp, ParamMode, UnOp};
+use crate::check::always_returns;
+use crate::ir::{self, Builtin, Coerce, ExprKind as K, Function, LocalKind, Pat, Program, Stmt};
+use crate::lexer::FmtSpec;
+use crate::source::{Source, Span};
+use crate::types::{IntKind, Ty};
+
+pub const RUNTIME: &str = include_str!("runtime.h");
+
+// ---------- layout ----------
+
+pub struct Layouts {
+    pub structs: Vec<Vec<Ty>>,
+    pub enums: Vec<Vec<Vec<Ty>>>,
+}
+
+fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
+    let mut size = 0;
+    let mut align = 1;
+    for &(s, a) in fields {
+        let a = a.max(1);
+        size = (size + a - 1) / a * a + s;
+        align = align.max(a);
+    }
+    if size == 0 {
+        return (1, 1);
+    }
+    ((size + align - 1) / align * align, align)
+}
+
+pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
+    match t {
+        Ty::Int(k) => ((k.bits() / 8) as u64, (k.bits() / 8) as u64),
+        Ty::F32 | Ty::Char => (4, 4),
+        Ty::F64 | Ty::Boxed(_) => (8, 8),
+        Ty::Bool => (1, 1),
+        Ty::Void | Ty::Never | Ty::Poison => (0, 1),
+        Ty::Str | Ty::Slice(_) | Ty::Range(_) => (16, 8),
+        Ty::String | Ty::Error | Ty::List(_) => (24, 8),
+        Ty::Option(inner) => {
+            if matches!(**inner, Ty::Boxed(_)) {
+                (8, 8)
+            } else {
+                struct_layout(&[(1, 1), size_align(inner, l)])
+            }
+        }
+        Ty::Result(a, b) => {
+            let (sa, aa) = size_align(a, l);
+            let (sb, ab) = size_align(b, l);
+            struct_layout(&[(1, 1), (sa.max(sb), aa.max(ab))])
+        }
+        Ty::Tuple(ts) => struct_layout(&ts.iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
+        Ty::Array(e, n) => {
+            let (s, a) = size_align(e, l);
+            (s * n, a)
+        }
+        Ty::Struct(id) => struct_layout(&l.structs[*id].iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
+        Ty::Enum(id) => {
+            let vs = &l.enums[*id];
+            if vs.iter().all(|v| v.is_empty()) {
+                return (4, 4);
+            }
+            let mut us = 0;
+            let mut ua = 1;
+            for v in vs {
+                let (s, a) = struct_layout(&v.iter().map(|t| size_align(t, l)).collect::<Vec<_>>());
+                us = us.max(s);
+                ua = ua.max(a);
+            }
+            struct_layout(&[(4, 4), (us, ua)])
+        }
+    }
+}
+
+/// Read-only parameters are passed by value when small, otherwise by pointer.
+pub fn pass_by_value(t: &Ty, l: &Layouts) -> bool {
+    size_align(t, l).0 <= 16
+}
+
+// ---------- names ----------
+
+const C_RESERVED: &[&str] = &[
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if",
+    "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+    "unsigned", "void", "volatile", "while", "bool", "true", "false", "asm", "typeof", "alignof", "ptr", "len", "cap", "tag", "u", "has", "value",
+    "is_err", "ok", "err", "a",
+];
+
+fn field_name(n: &str) -> String {
+    if C_RESERVED.contains(&n) || n.starts_with("uni_") || n.starts_with('_') {
+        format!("{}_", n)
+    } else {
+        n.to_string()
+    }
+}
+
+fn c_string(s: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for &b in s {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'?' => out.push_str("\\?"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{:03o}", b)),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn int_lit(v: i128, k: IntKind) -> String {
+    match k {
+        IntKind::I64 => {
+            if v == i64::MIN as i128 {
+                "INT64_MIN".into()
+            } else {
+                format!("INT64_C({})", v)
+            }
+        }
+        IntKind::U64 => format!("UINT64_C({})", v),
+        IntKind::I32 => {
+            if v == i32::MIN as i128 {
+                "INT32_MIN".into()
+            } else {
+                format!("INT32_C({})", v)
+            }
+        }
+        IntKind::U32 => format!("UINT32_C({})", v),
+        _ => format!("(({}){})", k.c_name(), v),
+    }
+}
+
+pub struct Options {
+    pub release: bool,
+    pub test: bool,
+}
+
+struct Scope {
+    drops: Vec<(String, Ty)>,
+    loop_body: bool,
+    temp_depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    Return,
+    Loop,
+}
+
+struct Gen<'a> {
+    p: &'a Program,
+    src: &'a Source,
+    opts: &'a Options,
+    owned_s: Vec<bool>,
+    owned_e: Vec<bool>,
+    fwd: String,
+    defs: String,
+    protos: String,
+    helpers_out: String,
+    funcs: String,
+    defined: HashSet<String>,
+    user_done: HashSet<Ty>,
+    helpers: HashSet<String>,
+    f: Option<&'a Function>,
+    out: String,
+    ind: usize,
+    tmp: usize,
+    temps: Vec<Vec<(String, Ty, bool)>>,
+    scopes: Vec<Scope>,
+}
+
+pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
+    let mut g = Gen {
+        p,
+        src,
+        opts,
+        owned_s: vec![false; p.structs.len()],
+        owned_e: vec![false; p.enums.len()],
+        fwd: String::new(),
+        defs: String::new(),
+        protos: String::new(),
+        helpers_out: String::new(),
+        funcs: String::new(),
+        defined: HashSet::new(),
+        user_done: HashSet::new(),
+        helpers: HashSet::new(),
+        f: None,
+        out: String::new(),
+        ind: 0,
+        tmp: 0,
+        temps: vec![],
+        scopes: vec![],
+    };
+    g.compute_owned();
+    g.run()
+}
+
+fn produces_new(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Local(_)
+        | K::Field(..)
+        | K::TupleField(..)
+        | K::ErrorMessage(_)
+        | K::Index(..)
+        | K::SliceRange(..)
+        | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _)
+        | K::Coalesce(_, _, true) => false,
+        K::Unwrap(b) => produces_new(b),
+        _ => true,
+    }
+}
+
+/// An expression whose evaluation has no side effects, so its order relative to others does not matter.
+fn is_simple(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::StringLit(_) | K::Local(_) | K::MathConst(_) | K::NoneLit => true,
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Len(b) | K::Unary(_, b) | K::Move(b) => is_simple(b),
+        K::Coerce(_, b) => is_simple(b),
+        K::Cast(b) => is_simple(b),
+        K::Binary(op, a, b) => !matches!(op, BinOp::Div | BinOp::Rem) && is_simple(a) && is_simple(b),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Value,
+    Borrow,
+    Addr,
+}
+
+fn wrap(prelude: String, e: String) -> String {
+    if prelude.is_empty() {
+        e
+    } else {
+        format!("({{ {}{}; }})", prelude, e)
+    }
+}
+
+fn is_lvalue(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref, _) => true,
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(b),
+        K::Unwrap(b) => is_lvalue(b),
+        _ => false,
+    }
+}
+
+impl<'a> Gen<'a> {
+    // ---------- ownership ----------
+
+    fn compute_owned(&mut self) {
+        loop {
+            let mut changed = false;
+            for i in 0..self.p.structs.len() {
+                if !self.owned_s[i] && self.p.structs[i].fields.iter().any(|f| self.owned(&f.ty)) {
+                    self.owned_s[i] = true;
+                    changed = true;
+                }
+            }
+            for i in 0..self.p.enums.len() {
+                if !self.owned_e[i] && self.p.enums[i].variants.iter().any(|v| v.fields.iter().any(|f| self.owned(&f.ty))) {
+                    self.owned_e[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn owned(&self, t: &Ty) -> bool {
+        match t {
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error => true,
+            Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
+            Ty::Result(a, b) => self.owned(a) || self.owned(b),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
+            Ty::Struct(id) => self.owned_s[*id],
+            Ty::Enum(id) => self.owned_e[*id],
+            _ => false,
+        }
+    }
+
+    fn fresh(&self, e: &ir::Expr) -> bool {
+        self.owned(&e.ty) && produces_new(e)
+    }
+
+    // ---------- types ----------
+
+    fn mangle(&self, t: &Ty) -> String {
+        match t {
+            Ty::Int(k) => k.name().into(),
+            Ty::F32 => "f32".into(),
+            Ty::F64 => "f64".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Char => "char".into(),
+            Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => "void".into(),
+            Ty::Str => "str".into(),
+            Ty::String => "String".into(),
+            Ty::Error => "Error".into(),
+            Ty::Slice(e) => format!("Slice_{}", self.mangle(e)),
+            Ty::Array(e, n) => format!("Arr{}_{}", n, self.mangle(e)),
+            Ty::List(e) => format!("List_{}", self.mangle(e)),
+            Ty::Boxed(e) => format!("Box_{}", self.mangle(e)),
+            Ty::Option(e) => format!("Opt_{}", self.mangle(e)),
+            Ty::Result(a, b) => format!("Res_{}_{}", self.mangle(a), self.mangle(b)),
+            Ty::Tuple(ts) => format!("Tup{}_{}", ts.len(), ts.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_")),
+            Ty::Struct(id) => self.p.structs[*id].name.clone(),
+            Ty::Enum(id) => self.p.enums[*id].name.clone(),
+        }
+    }
+
+    fn is_plain_enum(&self, id: usize) -> bool {
+        self.p.enums[id].is_plain()
+    }
+
+    fn c_type(&mut self, t: &Ty) -> String {
+        match t {
+            Ty::Int(k) => k.c_name().into(),
+            Ty::F32 => "float".into(),
+            Ty::F64 => "double".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Char => "uint32_t".into(),
+            Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => "void".into(),
+            Ty::Str => "uni_str".into(),
+            Ty::String => "uni_String".into(),
+            Ty::Error => "uni_Error".into(),
+            Ty::Slice(e) if **e == Ty::Str => "uni_Slice_str".into(),
+            Ty::Struct(id) => {
+                self.ensure_struct(*id);
+                self.p.structs[*id].name.clone()
+            }
+            Ty::Enum(id) => {
+                self.ensure_enum(*id);
+                self.p.enums[*id].name.clone()
+            }
+            Ty::Boxed(e) => format!("{} *", self.c_type_ptr(e)),
+            Ty::Option(e) if matches!(**e, Ty::Boxed(_)) => self.c_type(e),
+            _ => {
+                let name = format!("uni_{}", self.mangle(t));
+                if !self.defined.contains(&name) {
+                    self.define(&name, t);
+                }
+                name
+            }
+        }
+    }
+
+    /// The C type for a pointee: user types only need their forward declaration.
+    fn c_type_ptr(&mut self, t: &Ty) -> String {
+        match t {
+            Ty::Struct(id) => self.p.structs[*id].name.clone(),
+            Ty::Enum(id) if !self.is_plain_enum(*id) => self.p.enums[*id].name.clone(),
+            _ => self.c_type(t),
+        }
+    }
+
+    fn define(&mut self, name: &str, t: &Ty) {
+        self.defined.insert(name.to_string());
+        let body = match t {
+            Ty::Slice(e) => format!("{} *ptr; int64_t len;", self.c_type_ptr(e)),
+            Ty::List(e) => format!("{} *ptr; int64_t len; int64_t cap;", self.c_type_ptr(e)),
+            Ty::Array(e, n) => format!("{} a[{}];", self.c_type(e), (*n).max(1)),
+            Ty::Option(e) => format!("bool has; {} value;", self.c_type(e)),
+            Ty::Result(a, b) => {
+                let bt = self.c_type(b);
+                if **a == Ty::Void {
+                    format!("bool is_err; {} err;", bt)
+                } else {
+                    let at = self.c_type(a);
+                    format!("bool is_err; union {{ {} ok; {} err; }};", at, bt)
+                }
+            }
+            Ty::Tuple(ts) => {
+                let mut s = String::new();
+                for (i, t) in ts.iter().enumerate() {
+                    let ct = self.c_type(t);
+                    s.push_str(&format!("{} f{}; ", ct, i));
+                }
+                s
+            }
+            _ => String::from("char unused;"),
+        };
+        self.fwd.push_str(&format!("typedef struct {} {};\n", name, name));
+        self.defs.push_str(&format!("struct {} {{ {} }};\n", name, body));
+    }
+
+    fn ensure_struct(&mut self, id: usize) {
+        if !self.user_done.insert(Ty::Struct(id)) {
+            return;
+        }
+        let s = &self.p.structs[id];
+        let mut body = String::new();
+        for f in &s.fields {
+            let ct = self.c_type(&f.ty);
+            body.push_str(&format!("    {} {};\n", ct, field_name(&f.name)));
+        }
+        if s.fields.is_empty() {
+            body.push_str("    char unused;\n");
+        }
+        self.defs.push_str(&format!("struct {} {{\n{}}};\n", s.name, body));
+    }
+
+    fn ensure_enum(&mut self, id: usize) {
+        if !self.user_done.insert(Ty::Enum(id)) {
+            return;
+        }
+        let e = &self.p.enums[id];
+        if e.is_plain() {
+            return; // emitted with the forward declarations
+        }
+        let tags: Vec<String> = e.variants.iter().map(|v| format!("{}_{}", e.name, v.name)).collect();
+        let mut body = String::from("    uint32_t tag;\n    union {\n");
+        for v in &e.variants {
+            if v.fields.is_empty() {
+                continue;
+            }
+            let mut fs = String::new();
+            for f in &v.fields {
+                let ct = self.c_type(&f.ty);
+                fs.push_str(&format!("{} {}; ", ct, field_name(&f.name)));
+            }
+            body.push_str(&format!("        struct {{ {}}} {};\n", fs, v.name));
+        }
+        body.push_str("    } u;\n");
+        self.defs.push_str(&format!("enum {{ {} }};\nstruct {} {{\n{}}};\n", tags.join(", "), e.name, body));
+    }
+
+    // ---------- helpers ----------
+
+    fn helper<F: FnOnce(&mut Self) -> String>(&mut self, name: &str, proto: String, body: F) -> String {
+        if self.helpers.insert(name.to_string()) {
+            self.protos.push_str(&proto);
+            self.protos.push_str(";\n");
+            let b = body(self);
+            self.helpers_out.push_str(&format!("{} {{\n{}}}\n\n", proto, b));
+        }
+        name.to_string()
+    }
+
+    fn drop_stmt(&mut self, t: &Ty, ptr: &str) -> String {
+        if !self.owned(t) {
+            return String::new();
+        }
+        let f = self.drop_fn(t);
+        format!("{}({});", f, ptr)
+    }
+
+    fn drop_fn(&mut self, t: &Ty) -> String {
+        if *t == Ty::String {
+            return "uni_string_drop".into();
+        }
+        if let Ty::Option(inner) = t {
+            if matches!(**inner, Ty::Boxed(_)) {
+                return self.drop_fn(inner);
+            }
+        }
+        let name = format!("uni_drop_{}", self.mangle(t));
+        let ct = self.c_type(t);
+        let proto = format!("static void {}({} *x)", name, ct);
+        let t = t.clone();
+        self.helper(&name, proto, move |g| {
+            let mut b = String::new();
+            match &t {
+                Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
+                Ty::List(e) => {
+                    if g.owned(e) {
+                        let d = g.drop_stmt(e, "&x->ptr[i]");
+                        b.push_str(&format!("    for (int64_t i = 0; i < x->len; i++) {}\n", d));
+                    }
+                    b.push_str("    free(x->ptr);\n");
+                }
+                Ty::Boxed(e) => {
+                    let d = g.drop_stmt(e, "*x");
+                    b.push_str(&format!("    if (*x) {{ {} free(*x); }}\n", d));
+                }
+                Ty::Option(e) => {
+                    let d = g.drop_stmt(e, "&x->value");
+                    b.push_str(&format!("    if (x->has) {{ {} }}\n", d));
+                }
+                Ty::Result(a, e) => {
+                    let da = if **a == Ty::Void { String::new() } else { g.drop_stmt(a, "&x->ok") };
+                    let de = g.drop_stmt(e, "&x->err");
+                    b.push_str(&format!("    if (x->is_err) {{ {} }} else {{ {} }}\n", de, da));
+                }
+                Ty::Tuple(ts) => {
+                    for (i, t) in ts.iter().enumerate() {
+                        let d = g.drop_stmt(t, &format!("&x->f{}", i));
+                        if !d.is_empty() {
+                            b.push_str(&format!("    {}\n", d));
+                        }
+                    }
+                }
+                Ty::Array(e, n) => {
+                    let d = g.drop_stmt(e, "&x->a[i]");
+                    b.push_str(&format!("    for (int64_t i = 0; i < {}; i++) {}\n", n, d));
+                }
+                Ty::Struct(id) => {
+                    let fields = g.p.structs[*id].fields.clone();
+                    for f in &fields {
+                        let d = g.drop_stmt(&f.ty, &format!("&x->{}", field_name(&f.name)));
+                        if !d.is_empty() {
+                            b.push_str(&format!("    {}\n", d));
+                        }
+                    }
+                }
+                Ty::Enum(id) => {
+                    let e = g.p.enums[*id].clone();
+                    b.push_str("    switch (x->tag) {\n");
+                    for v in &e.variants {
+                        let mut ds = String::new();
+                        for f in &v.fields {
+                            ds.push_str(&g.drop_stmt(&f.ty, &format!("&x->u.{}.{}", v.name, field_name(&f.name))));
+                        }
+                        if !ds.is_empty() {
+                            b.push_str(&format!("    case {}_{}: {} break;\n", e.name, v.name, ds));
+                        }
+                    }
+                    b.push_str("    default: break;\n    }\n");
+                }
+                _ => {}
+            }
+            b
+        })
+    }
+
+    fn copy_expr(&mut self, t: &Ty, v: &str) -> String {
+        if !self.owned(t) {
+            return v.to_string();
+        }
+        if *t == Ty::String {
+            return format!("uni_string_copy({})", v);
+        }
+        let f = self.copy_fn(t);
+        format!("{}({})", f, v)
+    }
+
+    fn copy_fn(&mut self, t: &Ty) -> String {
+        let name = format!("uni_copy_{}", self.mangle(t));
+        let ct = self.c_type(t);
+        let proto = format!("static {} {}({} x)", ct, name, ct);
+        let t = t.clone();
+        self.helper(&name, proto, move |g| {
+            let mut b = String::new();
+            match &t {
+                Ty::Error => b.push_str("    x.message = uni_string_copy(x.message);\n"),
+                Ty::List(e) => {
+                    let ct = g.c_type(&t);
+                    let c = g.copy_expr(e, "x.ptr[i]");
+                    b.push_str(&format!(
+                        "    {} r = {{0}};\n    if (x.len > 0) {{ r.ptr = uni_alloc(sizeof *r.ptr * (size_t)x.len); r.cap = x.len; }}\n    for (int64_t i = 0; i < x.len; i++) r.ptr[i] = {};\n    r.len = x.len;\n    return r;\n",
+                        ct, c
+                    ));
+                    return b;
+                }
+                Ty::Boxed(e) => {
+                    let et = g.c_type_ptr(e);
+                    let c = g.copy_expr(e, "*x");
+                    b.push_str(&format!("    if (!x) return NULL;\n    {} *p = uni_alloc(sizeof *p);\n    *p = {};\n    return p;\n", et, c));
+                    return b;
+                }
+                Ty::Option(e) => {
+                    if matches!(**e, Ty::Boxed(_)) {
+                        let c = g.copy_expr(e, "x");
+                        b.push_str(&format!("    return {};\n", c));
+                        return b;
+                    }
+                    let c = g.copy_expr(e, "x.value");
+                    b.push_str(&format!("    if (x.has) x.value = {};\n", c));
+                }
+                Ty::Result(a, e) => {
+                    let ce = g.copy_expr(e, "x.err");
+                    let ca = if **a == Ty::Void { String::new() } else { format!("x.ok = {};", g.copy_expr(a, "x.ok")) };
+                    b.push_str(&format!("    if (x.is_err) x.err = {}; else {{ {} }}\n", ce, ca));
+                }
+                Ty::Tuple(ts) => {
+                    for (i, t) in ts.iter().enumerate() {
+                        if g.owned(t) {
+                            let c = g.copy_expr(t, &format!("x.f{}", i));
+                            b.push_str(&format!("    x.f{} = {};\n", i, c));
+                        }
+                    }
+                }
+                Ty::Array(e, n) => {
+                    let c = g.copy_expr(e, "x.a[i]");
+                    b.push_str(&format!("    for (int64_t i = 0; i < {}; i++) x.a[i] = {};\n", n, c));
+                }
+                Ty::Struct(id) => {
+                    let fields = g.p.structs[*id].fields.clone();
+                    for f in &fields {
+                        if g.owned(&f.ty) {
+                            let n = field_name(&f.name);
+                            let c = g.copy_expr(&f.ty, &format!("x.{}", n));
+                            b.push_str(&format!("    x.{} = {};\n", n, c));
+                        }
+                    }
+                }
+                Ty::Enum(id) => {
+                    let e = g.p.enums[*id].clone();
+                    b.push_str("    switch (x.tag) {\n");
+                    for v in &e.variants {
+                        let mut cs = String::new();
+                        for f in &v.fields {
+                            if g.owned(&f.ty) {
+                                let path = format!("x.u.{}.{}", v.name, field_name(&f.name));
+                                let c = g.copy_expr(&f.ty, &path);
+                                cs.push_str(&format!("{} = {}; ", path, c));
+                            }
+                        }
+                        if !cs.is_empty() {
+                            b.push_str(&format!("    case {}_{}: {}break;\n", e.name, v.name, cs));
+                        }
+                    }
+                    b.push_str("    default: break;\n    }\n");
+                }
+                _ => {}
+            }
+            b.push_str("    return x;\n");
+            b
+        })
+    }
+
+    fn eq_expr(&mut self, t: &Ty, a: &str, b: &str) -> String {
+        match t {
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char => format!("({} == {})", a, b),
+            Ty::Enum(id) if self.is_plain_enum(*id) => format!("({} == {})", a, b),
+            Ty::Str => format!("uni_str_eq({}, {})", a, b),
+            Ty::String => format!("uni_str_eq(uni_as_str({}), uni_as_str({}))", a, b),
+            Ty::Void => "true".into(),
+            _ => {
+                let f = self.eq_fn(t);
+                format!("{}({}, {})", f, a, b)
+            }
+        }
+    }
+
+    fn eq_fn(&mut self, t: &Ty) -> String {
+        let name = format!("uni_eq_{}", self.mangle(t));
+        let ct = self.c_type(t);
+        let proto = format!("static bool {}({} a, {} b)", name, ct, ct);
+        let t = t.clone();
+        self.helper(&name, proto, move |g| {
+            let body = match &t {
+                Ty::Error => "    return uni_str_eq(uni_as_str(a.message), uni_as_str(b.message));\n".to_string(),
+                Ty::List(e) | Ty::Slice(e) => {
+                    let c = g.eq_expr(e, "a.ptr[i]", "b.ptr[i]");
+                    format!("    if (a.len != b.len) return false;\n    for (int64_t i = 0; i < a.len; i++) if (!{}) return false;\n    return true;\n", c)
+                }
+                Ty::Array(e, n) => {
+                    let c = g.eq_expr(e, "a.a[i]", "b.a[i]");
+                    format!("    for (int64_t i = 0; i < {}; i++) if (!{}) return false;\n    return true;\n", n, c)
+                }
+                Ty::Boxed(e) => {
+                    let c = g.eq_expr(e, "(*a)", "(*b)");
+                    format!("    return {};\n", c)
+                }
+                Ty::Option(e) => {
+                    if let Ty::Boxed(inner) = &**e {
+                        let c = g.eq_expr(inner, "(*a)", "(*b)");
+                        format!("    if (!a || !b) return a == b;\n    return {};\n", c)
+                    } else {
+                        let c = g.eq_expr(e, "a.value", "b.value");
+                        format!("    if (a.has != b.has) return false;\n    return !a.has || {};\n", c)
+                    }
+                }
+                Ty::Result(v, e) => {
+                    let ce = g.eq_expr(e, "a.err", "b.err");
+                    let cv = if **v == Ty::Void { "true".to_string() } else { g.eq_expr(v, "a.ok", "b.ok") };
+                    format!("    if (a.is_err != b.is_err) return false;\n    return a.is_err ? {} : {};\n", ce, cv)
+                }
+                Ty::Tuple(ts) => {
+                    let mut parts = vec![];
+                    for (i, t) in ts.iter().enumerate() {
+                        parts.push(g.eq_expr(t, &format!("a.f{}", i), &format!("b.f{}", i)));
+                    }
+                    format!("    return {};\n", if parts.is_empty() { "true".into() } else { parts.join(" && ") })
+                }
+                Ty::Struct(id) => {
+                    let fields = g.p.structs[*id].fields.clone();
+                    let mut parts = vec![];
+                    for f in &fields {
+                        let n = field_name(&f.name);
+                        parts.push(g.eq_expr(&f.ty, &format!("a.{}", n), &format!("b.{}", n)));
+                    }
+                    format!("    return {};\n", if parts.is_empty() { "true".into() } else { parts.join(" && ") })
+                }
+                Ty::Enum(id) => {
+                    let e = g.p.enums[*id].clone();
+                    let mut s = String::from("    if (a.tag != b.tag) return false;\n    switch (a.tag) {\n");
+                    for v in &e.variants {
+                        let mut parts = vec![];
+                        for f in &v.fields {
+                            let n = field_name(&f.name);
+                            parts.push(g.eq_expr(&f.ty, &format!("a.u.{}.{}", v.name, n), &format!("b.u.{}.{}", v.name, n)));
+                        }
+                        if !parts.is_empty() {
+                            s.push_str(&format!("    case {}_{}: return {};\n", e.name, v.name, parts.join(" && ")));
+                        }
+                    }
+                    s.push_str("    default: return true;\n    }\n");
+                    s
+                }
+                _ => "    return true;\n".into(),
+            };
+            body
+        })
+    }
+
+    fn lit_write(o: &str, s: &str) -> String {
+        format!("uni_write({}, {}, {});", o, c_string(s.as_bytes()), s.len())
+    }
+
+    /// A C statement that writes `v` (of type `t`) to the `uni_out *` `o`.
+    fn fmt_stmt(&mut self, t: &Ty, o: &str, v: &str, nested: &str) -> String {
+        match t {
+            Ty::Int(k) if k.signed() => format!("uni_fmt_i64({}, (int64_t)({}));", o, v),
+            Ty::Int(_) => format!("uni_fmt_u64({}, (uint64_t)({}));", o, v),
+            Ty::F64 => format!("uni_fmt_f64({}, {});", o, v),
+            Ty::F32 => format!("uni_fmt_f32({}, {});", o, v),
+            Ty::Bool => format!("uni_fmt_bool({}, {});", o, v),
+            Ty::Char => format!("uni_fmt_char({}, {}, {});", o, v, nested),
+            Ty::Str => format!("uni_fmt_str({}, {}, {});", o, v, nested),
+            Ty::String => format!("uni_fmt_str({}, uni_as_str({}), {});", o, v, nested),
+            Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => format!("(void)({});", v),
+            _ => {
+                let f = self.fmt_fn(t);
+                format!("{}({}, {}, {});", f, o, v, nested)
+            }
+        }
+    }
+
+    fn fmt_fn(&mut self, t: &Ty) -> String {
+        let name = format!("uni_fmt_{}", self.mangle(t));
+        let ct = self.c_type(t);
+        let proto = format!("static void {}(uni_out *o, {} x, bool nested)", name, ct);
+        let t = t.clone();
+        self.helper(&name, proto, move |g| {
+            let mut b = String::from("    (void)nested;\n");
+            let w = |s: &str| format!("    {}\n", Gen::lit_write("o", s));
+            match &t {
+                Ty::Error => {
+                    b.push_str(&w("Error { message: "));
+                    b.push_str("    uni_fmt_str(o, uni_as_str(x.message), true);\n");
+                    b.push_str(&w(" }"));
+                }
+                Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => {
+                    let (ptr, len) = match &t {
+                        Ty::Array(_, n) => ("x.a".to_string(), n.to_string()),
+                        _ => ("x.ptr".to_string(), "x.len".to_string()),
+                    };
+                    let f = g.fmt_stmt(e, "o", &format!("{}[i]", ptr), "true");
+                    b.push_str(&w("["));
+                    b.push_str(&format!("    for (int64_t i = 0; i < {}; i++) {{\n        if (i) {}\n        {}\n    }}\n", len, Gen::lit_write("o", ", "), f));
+                    b.push_str(&w("]"));
+                }
+                Ty::Boxed(e) => {
+                    let f = g.fmt_stmt(e, "o", "(*x)", "nested");
+                    b.push_str(&format!("    {}\n", f));
+                }
+                Ty::Option(e) => {
+                    let (has, val) = if matches!(**e, Ty::Boxed(_)) { ("x != NULL", "x") } else { ("x.has", "x.value") };
+                    let f = g.fmt_stmt(e, "o", val, "true");
+                    b.push_str(&format!(
+                        "    if ({}) {{\n        {}\n        {}\n        {}\n    }} else {{\n        {}\n    }}\n",
+                        has,
+                        Gen::lit_write("o", "Some("),
+                        f,
+                        Gen::lit_write("o", ")"),
+                        Gen::lit_write("o", "None")
+                    ));
+                }
+                Ty::Result(v, e) => {
+                    let fe = g.fmt_stmt(e, "o", "x.err", "true");
+                    let fv = if **v == Ty::Void { String::new() } else { g.fmt_stmt(v, "o", "x.ok", "true") };
+                    b.push_str(&format!(
+                        "    if (x.is_err) {{\n        {}\n        {}\n    }} else {{\n        {}\n        {}\n    }}\n        {}\n",
+                        Gen::lit_write("o", "Err("),
+                        fe,
+                        Gen::lit_write("o", "Ok("),
+                        fv,
+                        Gen::lit_write("o", ")")
+                    ));
+                }
+                Ty::Tuple(ts) => {
+                    b.push_str(&w("("));
+                    for (i, t) in ts.iter().enumerate() {
+                        if i > 0 {
+                            b.push_str(&w(", "));
+                        }
+                        let f = g.fmt_stmt(t, "o", &format!("x.f{}", i), "true");
+                        b.push_str(&format!("    {}\n", f));
+                    }
+                    b.push_str(&w(")"));
+                }
+                Ty::Struct(id) => {
+                    let s = g.p.structs[*id].clone();
+                    if s.fields.is_empty() {
+                        b.push_str(&w(&s.name));
+                    } else {
+                        b.push_str(&w(&format!("{} {{ ", s.name)));
+                        for (i, f) in s.fields.iter().enumerate() {
+                            let sep = if i > 0 { ", " } else { "" };
+                            b.push_str(&w(&format!("{}{}: ", sep, f.name)));
+                            let fs = g.fmt_stmt(&f.ty, "o", &format!("x.{}", field_name(&f.name)), "true");
+                            b.push_str(&format!("    {}\n", fs));
+                        }
+                        b.push_str(&w(" }"));
+                    }
+                }
+                Ty::Enum(id) => {
+                    let e = g.p.enums[*id].clone();
+                    let plain = e.is_plain();
+                    b.push_str(&format!("    switch ({}) {{\n", if plain { "x" } else { "x.tag" }));
+                    for v in &e.variants {
+                        b.push_str(&format!("    case {}_{}:\n", e.name, v.name));
+                        if v.fields.is_empty() {
+                            b.push_str(&format!("    {}", w(&v.name)));
+                        } else {
+                            b.push_str(&format!("    {}", w(&format!("{}(", v.name))));
+                            for (i, f) in v.fields.iter().enumerate() {
+                                if i > 0 {
+                                    b.push_str(&format!("    {}", w(", ")));
+                                }
+                                let fs = g.fmt_stmt(&f.ty, "o", &format!("x.u.{}.{}", v.name, field_name(&f.name)), "true");
+                                b.push_str(&format!("        {}\n", fs));
+                            }
+                            b.push_str(&format!("    {}", w(")")));
+                        }
+                        b.push_str("        break;\n");
+                    }
+                    b.push_str("    default: break;\n    }\n");
+                }
+                _ => {}
+            }
+            b
+        })
+    }
+
+    // ---------- program ----------
+
+    fn run(mut self) -> String {
+        // Forward declarations of every user type; plain enums in full.
+        for s in &self.p.structs {
+            self.fwd.push_str(&format!("typedef struct {} {};\n", s.name, s.name));
+        }
+        for e in &self.p.enums {
+            if e.is_plain() {
+                let names: Vec<String> = e.variants.iter().map(|v| format!("{}_{}", e.name, v.name)).collect();
+                self.fwd.push_str(&format!("typedef enum {} {{ {} }} {};\n", e.name, names.join(", "), e.name));
+            } else {
+                self.fwd.push_str(&format!("typedef struct {} {};\n", e.name, e.name));
+            }
+        }
+        for i in 0..self.p.structs.len() {
+            self.ensure_struct(i);
+        }
+        for i in 0..self.p.enums.len() {
+            self.ensure_enum(i);
+        }
+        let mut fn_protos = String::new();
+        let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.opts.test || self.p.fns[i].is_test.is_none()).collect();
+        for &i in &selected {
+            let sig = self.signature(&self.p.fns[i]);
+            fn_protos.push_str(&sig);
+            fn_protos.push_str(";\n");
+        }
+        for &i in &selected {
+            self.function(i);
+        }
+        let main = self.main_fn();
+        let mut out = String::new();
+        out.push_str(RUNTIME);
+        out.push_str("\n/* ---------- types ---------- */\n");
+        out.push_str(&self.fwd);
+        out.push_str(&self.defs);
+        out.push_str("\n/* ---------- declarations ---------- */\n");
+        out.push_str(&self.protos);
+        out.push_str(&fn_protos);
+        out.push_str("\n/* ---------- helpers ---------- */\n");
+        out.push_str(&self.helpers_out);
+        out.push_str("/* ---------- program ---------- */\n");
+        out.push_str(&self.funcs);
+        out.push_str(&main);
+        out
+    }
+
+    fn signature(&mut self, f: &Function) -> String {
+        let ret = self.c_type(&f.ret);
+        let mut params = vec![];
+        for &p in &f.params {
+            let l = &f.locals[p];
+            let ct = self.c_type(&l.ty);
+            let decl = match l.kind {
+                LocalKind::Param(ParamMode::Mut) => format!("{} *restrict {}", ct, l.c_name),
+                _ if l.by_ref => format!("{} *{}", ct, l.c_name),
+                _ => format!("{} {}", ct, l.c_name),
+            };
+            params.push(decl);
+        }
+        if params.is_empty() {
+            params.push("void".into());
+        }
+        let mut attrs = String::new();
+        if f.noinline {
+            attrs.push_str("__attribute__((noinline)) ");
+        }
+        if f.inline {
+            attrs.push_str("inline ");
+        }
+        if f.reorder {
+            attrs.push_str("UNI_REORDER_ATTR ");
+        }
+        format!("static {}{} {}({})", attrs, ret, f.c_name, params.join(", "))
+    }
+
+    fn main_fn(&mut self) -> String {
+        let path = c_string(self.src.path.as_bytes());
+        let mut s = String::from("int main(int argc, char **argv) {\n");
+        s.push_str(&format!("    uni_init(argc, argv, {});\n", path));
+        if self.opts.test {
+            s.push_str("    int passed = 0, failed = 0;\n");
+            for &t in &self.p.tests {
+                let f = &self.p.fns[t];
+                let name = f.is_test.clone().unwrap_or_default();
+                let rt = self.c_type(&f.ret);
+                let line = format!("ok      {}\n", name);
+                let fail = format!("FAILED  {}\n", name);
+                s.push_str(&format!(
+                    "    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            fputs({}, stdout); failed++;\n            fflush(stdout); fputs(\"error: \", stderr); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            fputs({}, stdout); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        fputs({}, stdout); failed++;\n    }}\n",
+                    rt,
+                    f.c_name,
+                    c_string(fail.as_bytes()),
+                    c_string(line.as_bytes()),
+                    c_string(fail.as_bytes())
+                ));
+            }
+            s.push_str("    printf(\"%d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n");
+            return s;
+        }
+        let main = self.p.main.expect("main checked");
+        let f = &self.p.fns[main];
+        if f.ret == Ty::Void {
+            s.push_str(&format!("    {}();\n    return 0;\n}}\n", f.c_name));
+        } else {
+            let rt = self.c_type(&f.ret);
+            s.push_str(&format!(
+                "    {} r = {}();\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                rt, f.c_name
+            ));
+        }
+        s
+    }
+
+    fn function(&mut self, fid: usize) {
+        let f = &self.p.fns[fid];
+        self.f = Some(f);
+        self.tmp = 0;
+        self.out = String::new();
+        self.ind = 1;
+        self.temps = vec![];
+        let sig = self.signature(f);
+        let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
+        for &p in &f.params {
+            let l = &f.locals[p];
+            if l.kind == LocalKind::Param(ParamMode::Own) && self.owned(&l.ty) {
+                param_scope.drops.push((l.c_name.clone(), l.ty.clone()));
+            }
+        }
+        self.scopes = vec![param_scope];
+        if f.reorder {
+            self.line("UNI_REORDER_BEGIN");
+        }
+        self.block(&f.body, false);
+        if !always_returns(&f.body) {
+            let c = self.cleanup(Exit::Return);
+            for l in c {
+                self.line(&l);
+            }
+            if matches!(&f.ret, Ty::Result(v, _) if **v == Ty::Void) {
+                let rt = self.c_type(&f.ret);
+                self.line(&format!("return ({}){{0}};", rt));
+            }
+        }
+        let body = std::mem::take(&mut self.out);
+        self.funcs.push_str(&format!("{} {{\n{}}}\n\n", sig, body));
+        self.f = None;
+    }
+
+    // ---------- statements ----------
+
+    fn line(&mut self, s: &str) {
+        for _ in 0..self.ind {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn fresh_name(&mut self, prefix: &str) -> String {
+        self.tmp += 1;
+        format!("_{}{}", prefix, self.tmp)
+    }
+
+    fn add_temp(&mut self, t: &Ty, drop: bool) -> String {
+        let name = self.fresh_name("t");
+        self.temps.last_mut().expect("temps outside a statement").push((name.clone(), t.clone(), drop));
+        name
+    }
+
+    fn local(&self, id: usize) -> &'a ir::Local {
+        &self.f.unwrap().locals[id]
+    }
+
+    fn local_ref(&self, id: usize) -> String {
+        let l = self.local(id);
+        if l.by_ref {
+            format!("(*{})", l.c_name)
+        } else {
+            l.c_name.clone()
+        }
+    }
+
+    fn loc(&self, span: Span) -> String {
+        let (l, c) = self.src.line_col(span.lo);
+        format!("{}, {}", l, c)
+    }
+
+    fn debug(&self) -> bool {
+        !self.opts.release
+    }
+
+    fn block(&mut self, b: &ir::Block, loop_body: bool) {
+        self.scopes.push(Scope { drops: vec![], loop_body, temp_depth: self.temps.len() });
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+        let scope = self.scopes.pop().unwrap();
+        if !always_returns(b) {
+            for (n, t) in scope.drops.iter().rev() {
+                let d = self.drop_stmt(t, &format!("&{}", n));
+                if !d.is_empty() {
+                    self.line(&d);
+                }
+            }
+        }
+    }
+
+    fn cleanup(&mut self, kind: Exit) -> Vec<String> {
+        let (tmin, smin) = match kind {
+            Exit::Return => (0, 0),
+            Exit::Loop => {
+                let i = self.scopes.iter().rposition(|s| s.loop_body).unwrap_or(0);
+                (self.scopes[i].temp_depth, i)
+            }
+        };
+        let mut items: Vec<(String, Ty)> = vec![];
+        for level in (tmin..self.temps.len()).rev() {
+            for (n, t, d) in self.temps[level].iter().rev() {
+                if *d {
+                    items.push((n.clone(), t.clone()));
+                }
+            }
+        }
+        for si in (smin..self.scopes.len()).rev() {
+            for (n, t) in self.scopes[si].drops.iter().rev() {
+                items.push((n.clone(), t.clone()));
+            }
+        }
+        let mut out = vec![];
+        for (n, t) in items {
+            let d = self.drop_stmt(&t, &format!("&{}", n));
+            if !d.is_empty() {
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        self.temps.push(vec![]);
+        let saved = std::mem::take(&mut self.out);
+        self.gen_stmt(s);
+        let code = std::mem::replace(&mut self.out, saved);
+        let temps = self.temps.pop().unwrap();
+        for (name, ty, _) in &temps {
+            let ct = self.c_type(ty);
+            self.line(&format!("{} {} = {{0}};", ct, name));
+        }
+        self.out.push_str(&code);
+        let extend = matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. });
+        for (name, ty, drop) in temps.iter().rev() {
+            if !drop {
+                continue;
+            }
+            if extend {
+                self.scopes.last_mut().unwrap().drops.push((name.clone(), ty.clone()));
+            } else {
+                let d = self.drop_stmt(ty, &format!("&{}", name));
+                if !d.is_empty() {
+                    self.line(&d);
+                }
+            }
+        }
+    }
+
+    fn gen_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { local, init } => {
+                let l = self.local(*local);
+                if l.ty == Ty::Never || l.ty == Ty::Void || l.ty.is_poison() {
+                    let v = self.expr(init);
+                    self.line(&format!("{};", v));
+                    return;
+                }
+                let ct = self.c_type(&l.ty);
+                let v = if l.kind == LocalKind::View { self.borrow(init) } else { self.expr(init) };
+                self.line(&format!("{} {} = {};", ct, l.c_name, v));
+                if l.kind == LocalKind::Owning && self.owned(&l.ty) {
+                    self.scopes.last_mut().unwrap().drops.push((l.c_name.clone(), l.ty.clone()));
+                }
+            }
+            Stmt::LetTuple { locals, init, owning } => {
+                let ct = self.c_type(&init.ty);
+                let v = if *owning { self.expr(init) } else { self.borrow(init) };
+                let t = self.fresh_name("tup");
+                self.line(&format!("{} {} = {};", ct, t, v));
+                let elems = match &init.ty {
+                    Ty::Tuple(ts) => ts.clone(),
+                    _ => vec![],
+                };
+                for (i, l) in locals.iter().enumerate() {
+                    match l {
+                        Some(id) => {
+                            let l = self.local(*id);
+                            let lt = self.c_type(&l.ty);
+                            self.line(&format!("{} {} = {}.f{};", lt, l.c_name, t, i));
+                            if *owning && l.kind == LocalKind::Owning && self.owned(&l.ty) {
+                                self.scopes.last_mut().unwrap().drops.push((l.c_name.clone(), l.ty.clone()));
+                            }
+                        }
+                        None => {
+                            if *owning {
+                                if let Some(et) = elems.get(i) {
+                                    let d = self.drop_stmt(et, &format!("&{}.f{}", t, i));
+                                    if !d.is_empty() {
+                                        self.line(&d);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Discard(e) | Stmt::Expr(e) => {
+                if matches!(e.ty, Ty::Void | Ty::Never) {
+                    let v = self.expr(e);
+                    self.line(&format!("{};", v));
+                } else {
+                    let v = self.borrow(e);
+                    self.line(&format!("(void)({});", v));
+                }
+            }
+            Stmt::Assign { place, op, value, span } => self.assign(place, *op, value, *span),
+            Stmt::If { cond, then, els } => self.if_stmt(cond, then, els.as_ref()),
+            Stmt::While { cond, body } => {
+                self.temps.push(vec![]);
+                let saved = std::mem::take(&mut self.out);
+                let c = self.expr(cond);
+                let pre = std::mem::replace(&mut self.out, saved);
+                let ctemps = self.temps.pop().unwrap();
+                if ctemps.is_empty() && pre.is_empty() {
+                    self.line(&format!("while ({}) {{", c));
+                    self.ind += 1;
+                    self.block(body, true);
+                    self.ind -= 1;
+                    self.line("}");
+                } else {
+                    self.line("for (;;) {");
+                    self.ind += 1;
+                    for (n, t, _) in &ctemps {
+                        let ct = self.c_type(t);
+                        self.line(&format!("{} {} = {{0}};", ct, n));
+                    }
+                    let b = self.fresh_name("c");
+                    self.line(&format!("bool {} = {};", b, c));
+                    for (n, t, d) in ctemps.iter().rev() {
+                        if *d {
+                            let ds = self.drop_stmt(t, &format!("&{}", n));
+                            self.line(&ds);
+                        }
+                    }
+                    self.line(&format!("if (!{}) break;", b));
+                    self.block(body, true);
+                    self.ind -= 1;
+                    self.line("}");
+                }
+            }
+            Stmt::ForRange { var, kind, lo, hi, inclusive, step, body, span } => {
+                let ct = kind.c_name();
+                let v = match var {
+                    Some(id) => self.local(*id).c_name.clone(),
+                    None => self.fresh_name("i"),
+                };
+                let l = self.expr(lo);
+                let h = self.expr(hi);
+                let end = self.fresh_name("end");
+                let cmp = if *inclusive { "<=" } else { "<" };
+                match step {
+                    None => self.line(&format!("for ({} {} = {}, {} = {}; {} {} {}; {}++) {{", ct, v, l, end, h, v, cmp, end, v)),
+                    Some(s) => {
+                        let sv = self.expr(s);
+                        let sv = if self.debug() { format!("({})uni_check_step((int64_t)({}), {})", ct, sv, self.loc(*span)) } else { sv };
+                        let st = self.fresh_name("step");
+                        self.line(&format!("for ({} {} = {}, {} = {}, {} = {}; {} {} {}; {} += {}) {{", ct, v, l, end, h, st, sv, v, cmp, end, v, st));
+                    }
+                }
+                self.ind += 1;
+                self.block(body, true);
+                self.ind -= 1;
+                self.line("}");
+            }
+            Stmt::ForEach { index, elem, by_ref, seq, body } => {
+                let st = self.c_type(&seq.ty);
+                let s = self.fresh_name("seq");
+                let i = self.fresh_name("i");
+                let (len, ptr) = match &seq.ty {
+                    Ty::Array(_, n) => (n.to_string(), if *by_ref { format!("{}->a", s) } else { format!("{}.a", s) }),
+                    _ => {
+                        if *by_ref {
+                            (format!("{}->len", s), format!("{}->ptr", s))
+                        } else {
+                            (format!("{}.len", s), format!("{}.ptr", s))
+                        }
+                    }
+                };
+                if *by_ref {
+                    let pl = self.lvalue(seq);
+                    self.line(&format!("{{ {} *{} = &{};", st, s, pl));
+                } else {
+                    let v = self.borrow(seq);
+                    self.line(&format!("{{ {} {} = {};", st, s, v));
+                }
+                self.ind += 1;
+                self.line(&format!("for (int64_t {} = 0; {} < {}; {}++) {{", i, i, len, i));
+                self.ind += 1;
+                if let Some(ix) = index {
+                    let n = self.local(*ix).c_name.clone();
+                    self.line(&format!("int64_t {} = {};", n, i));
+                }
+                if let Some(el) = elem {
+                    let l = self.local(*el);
+                    let et = self.c_type(&l.ty);
+                    if *by_ref {
+                        self.line(&format!("{} *{} = &{}[{}];", et, l.c_name, ptr, i));
+                    } else {
+                        self.line(&format!("{} {} = {}[{}];", et, l.c_name, ptr, i));
+                    }
+                }
+                self.block(body, true);
+                self.ind -= 1;
+                self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
+            Stmt::Match(m) => self.match_code(m, None),
+            Stmt::Return(e) => {
+                let f = self.f.unwrap();
+                let ret = f.ret.clone();
+                match e {
+                    Some(e) if ret != Ty::Void => {
+                        let rt = self.c_type(&ret);
+                        let v = self.expr(e);
+                        let r = self.fresh_name("ret");
+                        let mut code = vec![format!("{} {} = {};", rt, r, v)];
+                        code.extend(self.cleanup(Exit::Return));
+                        code.push(format!("return {};", r));
+                        self.line(&format!("{{ {} }}", code.join(" ")));
+                    }
+                    Some(e) => {
+                        let v = self.expr(e);
+                        let mut code = vec![format!("{};", v)];
+                        code.extend(self.cleanup(Exit::Return));
+                        code.push("return;".into());
+                        self.line(&format!("{{ {} }}", code.join(" ")));
+                    }
+                    None => {
+                        let mut code = self.cleanup(Exit::Return);
+                        if ret == Ty::Void {
+                            code.push("return;".into());
+                        } else {
+                            let rt = self.c_type(&ret);
+                            code.push(format!("return ({}){{0}};", rt));
+                        }
+                        self.line(&format!("{{ {} }}", code.join(" ")));
+                    }
+                }
+            }
+            Stmt::Break | Stmt::Continue => {
+                let mut code = self.cleanup(Exit::Loop);
+                code.push(if matches!(s, Stmt::Break) { "break;".into() } else { "continue;".into() });
+                self.line(&format!("{{ {} }}", code.join(" ")));
+            }
+            Stmt::Assert(c, span) => {
+                if self.debug() || self.opts.test {
+                    let v = self.expr(c);
+                    let text = self.src.slice(c.span).to_string();
+                    self.line(&format!("if (!({})) uni_trap({}, \"assertion failed: %s\", {});", v, self.loc(*span), c_string(text.as_bytes())));
+                }
+            }
+        }
+    }
+
+    fn simple_place(e: &ir::Expr) -> bool {
+        match &e.kind {
+            K::Local(_) => true,
+            K::Field(b, _) | K::TupleField(b, _) => Self::simple_place(b),
+            _ => false,
+        }
+    }
+
+    fn assign(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
+        let ty = place.ty.clone();
+        let ct = self.c_type(&ty);
+        match op {
+            None => {
+                let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View).unwrap_or(false);
+                if self.owned(&ty) && !target_view {
+                    let v = self.expr(value);
+                    let pl = self.place(place);
+                    let a = self.fresh_name("a");
+                    let p = self.fresh_name("p");
+                    let d = self.drop_stmt(&ty, &p);
+                    self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} *{} = {}; }}", ct, a, v, ct, p, pl, d, p, a));
+                } else {
+                    let v = if target_view { self.borrow(value) } else { self.expr(value) };
+                    let pl = self.place(place);
+                    self.line(&format!("{} = {};", pl, v));
+                }
+            }
+            Some(op) => {
+                let v = self.expr(value);
+                if Self::simple_place(place) {
+                    let pl = self.place(place);
+                    if !self.debug() && (ty.is_float() || matches!(&ty, Ty::Int(k) if k.bits() >= 32)) && !(ty.is_float() && op == BinOp::Rem) && !matches!(op, BinOp::Shl | BinOp::Shr) {
+                        self.line(&format!("{} {}= {};", pl, op.text(), v));
+                    } else {
+                        let r = self.arith(op, &ty, &pl, &v, span);
+                        self.line(&format!("{} = {};", pl, r));
+                    }
+                } else {
+                    let pl = self.place(place);
+                    let p = self.fresh_name("p");
+                    let r = self.arith(op, &ty, &format!("(*{})", p), &v, span);
+                    self.line(&format!("{{ {} *{} = &{}; *{} = {}; }}", ct, p, pl, p, r));
+                }
+            }
+        }
+    }
+
+    fn if_stmt(&mut self, cond: &ir::Cond, then: &ir::Block, els: Option<&ir::Block>) {
+        match cond {
+            ir::Cond::Bool(c) => {
+                let c = self.expr(c);
+                self.line(&format!("if ({}) {{", c));
+            }
+            ir::Cond::Some { local, opt } => {
+                let ot = self.c_type(&opt.ty);
+                let o = self.fresh_name("o");
+                let v = self.borrow(opt);
+                let (has, val) = self.opt_parts(&opt.ty, &o);
+                self.line(&format!("{{ {} {} = {};", ot, o, v));
+                self.line(&format!("if ({}) {{", has));
+                if let Some(id) = local {
+                    let l = self.local(*id);
+                    let lt = self.c_type(&l.ty);
+                    self.ind += 1;
+                    self.line(&format!("{} {} = {};", lt, l.c_name, val));
+                    self.ind -= 1;
+                }
+            }
+        }
+        self.ind += 1;
+        self.block(then, false);
+        self.ind -= 1;
+        match els {
+            Some(e) => {
+                self.line("} else {");
+                self.ind += 1;
+                self.block(e, false);
+                self.ind -= 1;
+                self.line("}");
+            }
+            None => self.line("}"),
+        }
+        if matches!(cond, ir::Cond::Some { .. }) {
+            self.line("}");
+        }
+    }
+
+    /// The "has a value" test and the value, for an optional held in `v`.
+    fn opt_parts(&self, t: &Ty, v: &str) -> (String, String) {
+        match t {
+            Ty::Option(inner) if matches!(**inner, Ty::Boxed(_)) => (format!("({} != NULL)", v), v.to_string()),
+            Ty::Option(_) => (format!("{}.has", v), format!("{}.value", v)),
+            Ty::Result(_, _) => (format!("!{}.is_err", v), format!("{}.ok", v)),
+            _ => ("true".into(), v.to_string()),
+        }
+    }
+
+    fn match_code(&mut self, m: &ir::Match, target: Option<&str>) {
+        let st = self.c_type(&m.scrut.ty);
+        let s = self.fresh_name("m");
+        let v = self.borrow(&m.scrut);
+        self.line(&format!("{{ {} {} = {};", st, s, v));
+        let n = m.arms.len();
+        for (i, arm) in m.arms.iter().enumerate() {
+            let last = i + 1 == n;
+            let conds: Vec<Option<String>> = arm.pats.iter().map(|p| self.pat_cond(p, &s, &m.scrut.ty)).collect();
+            let cond = if conds.iter().any(|c| c.is_none()) {
+                None
+            } else {
+                Some(conds.into_iter().map(|c| c.unwrap()).collect::<Vec<_>>().join(" || "))
+            };
+            let head = match (&cond, i == 0, last) {
+                (_, true, true) => "{".to_string(),
+                (Some(c), true, false) => format!("if ({}) {{", c),
+                (None, true, false) => "if (1) {".to_string(),
+                (_, false, true) => "} else {".to_string(),
+                (Some(c), false, false) => format!("}} else if ({}) {{", c),
+                (None, false, false) => "} else if (1) {".to_string(),
+            };
+            self.line(&head);
+            self.ind += 1;
+            self.scopes.push(Scope { drops: vec![], loop_body: false, temp_depth: self.temps.len() });
+            let mut binds = vec![];
+            if arm.pats.len() == 1 {
+                self.pat_binds(&arm.pats[0], &s, &m.scrut.ty, &mut binds);
+            }
+            for b in binds {
+                self.line(&b);
+            }
+            match &arm.body {
+                ir::ArmBody::Block(b) => self.block(b, false),
+                ir::ArmBody::Expr(e) => self.assign_branch(target, e),
+            }
+            self.scopes.pop();
+            self.ind -= 1;
+        }
+        if n > 0 {
+            self.line("}");
+        }
+        self.line("}");
+    }
+
+    /// Writes code that stores `e` into `target`, or just evaluates it when there is no target.
+    fn assign_branch(&mut self, target: Option<&str>, e: &ir::Expr) {
+        self.temps.push(vec![]);
+        let saved = std::mem::take(&mut self.out);
+        match (&e.kind, target) {
+            (K::Block(b, tail), _) => {
+                self.line("{");
+                self.ind += 1;
+                self.scopes.push(Scope { drops: vec![], loop_body: false, temp_depth: self.temps.len() });
+                for s in &b.stmts {
+                    self.stmt(s);
+                }
+                if let Some(t) = tail {
+                    self.temps.push(vec![]);
+                    let inner_saved = std::mem::take(&mut self.out);
+                    let v = self.expr(t);
+                    let code = std::mem::replace(&mut self.out, inner_saved);
+                    let temps = self.temps.pop().unwrap();
+                    self.scopes.last_mut().unwrap().drops.extend(temps.iter().filter(|x| x.2).map(|x| (x.0.clone(), x.1.clone())));
+                    for (n, t, _) in &temps {
+                        let ct = self.c_type(t);
+                        self.line(&format!("{} {} = {{0}};", ct, n));
+                    }
+                    self.out.push_str(&code);
+                    match target {
+                        Some(tg) if t.ty != Ty::Never => self.line(&format!("{} = {};", tg, v)),
+                        _ => self.line(&format!("(void)({});", v)),
+                    }
+                }
+                let scope = self.scopes.pop().unwrap();
+                if !(always_returns(b) && tail.is_none()) {
+                    for (n, t) in scope.drops.iter().rev() {
+                        let d = self.drop_stmt(t, &format!("&{}", n));
+                        if !d.is_empty() {
+                            self.line(&d);
+                        }
+                    }
+                }
+                self.ind -= 1;
+                self.line("}");
+            }
+            (_, Some(tg)) if e.ty != Ty::Never => {
+                let v = self.expr(e);
+                self.line(&format!("{} = {};", tg, v));
+            }
+            _ => {
+                let v = self.expr(e);
+                self.line(&format!("(void)({});", v));
+            }
+        }
+        let code = std::mem::replace(&mut self.out, saved);
+        // Temporaries of a branch belong to the enclosing statement.
+        let temps = self.temps.pop().unwrap();
+        self.temps.last_mut().unwrap().extend(temps);
+        self.out.push_str(&code);
+    }
+
+    fn pat_cond(&mut self, p: &Pat, v: &str, t: &Ty) -> Option<String> {
+        match p {
+            Pat::Wild | Pat::Bind(_) => None,
+            Pat::Int(n) => {
+                let lit = match t {
+                    Ty::Int(k) => int_lit(*n, *k),
+                    _ => n.to_string(),
+                };
+                Some(format!("({} == {})", v, lit))
+            }
+            Pat::Char(c) => Some(format!("({} == {}u)", v, c)),
+            Pat::Bool(b) => Some(if *b { format!("({})", v) } else { format!("(!{})", v) }),
+            Pat::Str(s) => {
+                let lit = format!("UNI_STR({}, {})", c_string(s.as_bytes()), s.len());
+                Some(if *t == Ty::String { format!("uni_str_eq(uni_as_str({}), {})", v, lit) } else { format!("uni_str_eq({}, {})", v, lit) })
+            }
+            Pat::Variant { enum_id, index, args } => {
+                let e = &self.p.enums[*enum_id];
+                let vname = &e.variants[*index].name;
+                if e.is_plain() {
+                    return Some(format!("({} == {}_{})", v, e.name, vname));
+                }
+                let mut parts = vec![format!("({}.tag == {}_{})", v, e.name, vname)];
+                let fields = e.variants[*index].fields.clone();
+                for (a, f) in args.iter().zip(fields.iter()) {
+                    if let Some(c) = self.pat_cond(a, &format!("{}.u.{}.{}", v, vname, field_name(&f.name)), &f.ty) {
+                        parts.push(c);
+                    }
+                }
+                Some(format!("({})", parts.join(" && ")))
+            }
+            Pat::Some(inner) | Pat::Ok(inner) | Pat::Err(inner) => {
+                let (test, val, it) = match (p, t) {
+                    (Pat::Some(_), Ty::Option(i)) if matches!(**i, Ty::Boxed(_)) => (format!("({} != NULL)", v), v.to_string(), (**i).clone()),
+                    (Pat::Some(_), Ty::Option(i)) => (format!("{}.has", v), format!("{}.value", v), (**i).clone()),
+                    (Pat::Ok(_), Ty::Result(a, _)) => (format!("!{}.is_err", v), format!("{}.ok", v), (**a).clone()),
+                    (Pat::Err(_), Ty::Result(_, e)) => (format!("{}.is_err", v), format!("{}.err", v), (**e).clone()),
+                    _ => return None,
+                };
+                match self.pat_cond(inner, &val, &it) {
+                    Some(c) => Some(format!("({} && {})", test, c)),
+                    None => Some(test),
+                }
+            }
+            Pat::None => Some(match t {
+                Ty::Option(i) if matches!(**i, Ty::Boxed(_)) => format!("({} == NULL)", v),
+                _ => format!("(!{}.has)", v),
+            }),
+            Pat::Tuple(items) => {
+                let Ty::Tuple(ts) = t else { return None };
+                let ts = ts.clone();
+                let parts: Vec<String> = items.iter().enumerate().filter_map(|(i, p)| self.pat_cond(p, &format!("{}.f{}", v, i), &ts[i])).collect();
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(format!("({})", parts.join(" && ")))
+                }
+            }
+        }
+    }
+
+    fn pat_binds(&mut self, p: &Pat, v: &str, t: &Ty, out: &mut Vec<String>) {
+        match p {
+            Pat::Bind(id) => {
+                let l = self.local(*id);
+                let ct = self.c_type(&l.ty);
+                out.push(format!("{} {} = {};", ct, l.c_name, v));
+            }
+            Pat::Variant { enum_id, index, args } => {
+                let e = self.p.enums[*enum_id].clone();
+                let vd = &e.variants[*index];
+                for (a, f) in args.iter().zip(vd.fields.iter()) {
+                    self.pat_binds(a, &format!("{}.u.{}.{}", v, vd.name, field_name(&f.name)), &f.ty, out);
+                }
+            }
+            Pat::Some(inner) => match t {
+                Ty::Option(i) if matches!(**i, Ty::Boxed(_)) => self.pat_binds(inner, v, i, out),
+                Ty::Option(i) => self.pat_binds(inner, &format!("{}.value", v), i, out),
+                _ => {}
+            },
+            Pat::Ok(inner) => {
+                if let Ty::Result(a, _) = t {
+                    self.pat_binds(inner, &format!("{}.ok", v), a, out)
+                }
+            }
+            Pat::Err(inner) => {
+                if let Ty::Result(_, e) = t {
+                    self.pat_binds(inner, &format!("{}.err", v), e, out)
+                }
+            }
+            Pat::Tuple(items) => {
+                if let Ty::Tuple(ts) = t {
+                    let ts = ts.clone();
+                    for (i, p) in items.iter().enumerate() {
+                        self.pat_binds(p, &format!("{}.f{}", v, i), &ts[i], out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---------- expressions ----------
+
+    /// Read access without taking ownership. Fresh owned values become temporaries dropped after the statement.
+    fn borrow(&mut self, e: &ir::Expr) -> String {
+        if self.fresh(e) {
+            let t = self.add_temp(&e.ty, true);
+            let v = self.expr(e);
+            return format!("(*({{ {} = {}; &{}; }}))", t, v, t);
+        }
+        self.expr(e)
+    }
+
+    /// An lvalue for `e`, making a temporary if needed.
+    fn lvalue(&mut self, e: &ir::Expr) -> String {
+        if is_lvalue(e) || self.fresh(e) {
+            return self.borrow(e);
+        }
+        let t = self.add_temp(&e.ty, false);
+        let v = self.expr(e);
+        format!("(*({{ {} = {}; &{}; }}))", t, v, t)
+    }
+
+    fn place(&mut self, e: &ir::Expr) -> String {
+        self.expr(e)
+    }
+
+    fn addr_arg(&mut self, e: &ir::Expr) -> String {
+        let lv = self.lvalue(e);
+        format!("&{}", lv)
+    }
+
+    /// Generates operands so they run left to right, as Uni requires. C leaves the order of
+    /// arguments and operands unspecified, so when two or more have side effects they are
+    /// evaluated into temporaries first, in source order.
+    fn operands(&mut self, items: &[(&ir::Expr, Pass)]) -> (String, Vec<String>) {
+        let hoist = items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
+        let mut prelude = String::new();
+        let mut out = vec![];
+        for (e, p) in items {
+            let v = match p {
+                Pass::Value => self.expr(e),
+                Pass::Borrow => self.borrow(e),
+                Pass::Addr => self.addr_arg(e),
+            };
+            if hoist && !matches!(e.ty, Ty::Never | Ty::Void | Ty::Poison) {
+                let mut t = self.c_type(&e.ty);
+                if *p == Pass::Addr {
+                    t.push_str(" *");
+                }
+                let n = self.fresh_name("h");
+                prelude.push_str(&format!("{} {} = {}; ", t, n, v));
+                out.push(n);
+            } else {
+                out.push(v);
+            }
+        }
+        (prelude, out)
+    }
+
+    fn early_return(&mut self, value: Option<String>) -> String {
+        let ret = self.f.unwrap().ret.clone();
+        let mut code = vec![];
+        let r = self.fresh_name("ret");
+        if let Some(v) = &value {
+            let rt = self.c_type(&ret);
+            code.push(format!("{} {} = {};", rt, r, v));
+        }
+        code.extend(self.cleanup(Exit::Return));
+        code.push(if value.is_some() { format!("return {};", r) } else { "return;".into() });
+        code.join(" ")
+    }
+
+    fn expr(&mut self, e: &ir::Expr) -> String {
+        let span = e.span;
+        match &e.kind {
+            K::Int(v) => match &e.ty {
+                Ty::Int(k) => int_lit(*v, *k),
+                _ => v.to_string(),
+            },
+            K::Float(s) => {
+                let mut s = s.clone();
+                if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                    s.push_str(".0");
+                }
+                if e.ty == Ty::F32 {
+                    s.push('f');
+                }
+                format!("({})", s)
+            }
+            K::Bool(b) => if *b { "true".into() } else { "false".into() },
+            K::Char(c) => format!("((uint32_t){})", c),
+            K::StrLit(s) => format!("UNI_STR({}, {})", c_string(s.as_bytes()), s.len()),
+            K::StringLit(s) => format!("UNI_STRING({}, {})", c_string(s.as_bytes()), s.len()),
+            K::Interp(parts) => {
+                let s = self.fresh_name("s");
+                let o = self.fresh_name("o");
+                let mut code = format!("uni_String {} = {{0}}; uni_out {} = uni_out_string(&{}); ", s, o, s);
+                for p in parts {
+                    code.push_str(&self.write_part(&format!("&{}", o), p));
+                    code.push(' ');
+                }
+                format!("({{ {}{}; }})", code, s)
+            }
+            K::Local(id) => self.local_ref(*id),
+            K::MathConst(c) => format!("UNI_{}", c),
+            K::Field(b, i) => {
+                let base = self.borrow(b);
+                let name = match &b.ty {
+                    Ty::Struct(id) => field_name(&self.p.structs[*id].fields[*i].name),
+                    _ => format!("f{}", i),
+                };
+                format!("{}.{}", base, name)
+            }
+            K::ErrorMessage(b) => format!("{}.message", self.borrow(b)),
+            K::TupleField(b, i) => format!("{}.f{}", self.borrow(b), i),
+            K::Len(b) => match &b.ty {
+                Ty::Array(_, n) => {
+                    if is_lvalue(b) {
+                        format!("INT64_C({})", n)
+                    } else {
+                        let v = self.borrow(b);
+                        format!("((void)({}), INT64_C({}))", v, n)
+                    }
+                }
+                _ => format!("{}.len", self.borrow(b)),
+            },
+            K::Index(b, i) => self.index(b, i, span),
+            K::SliceRange(b, lo, hi, inclusive) => self.slice_range(b, lo, hi, *inclusive, span, &e.ty),
+            K::Call(fid, args) => {
+                let f = &self.p.fns[*fid];
+                let items: Vec<(&ir::Expr, Pass)> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let by_ref = f.params.get(i).map(|&p| f.locals[p].by_ref).unwrap_or(false);
+                        let pass = match a.mode {
+                            ParamMode::Mut => Pass::Addr,
+                            ParamMode::Own => Pass::Value,
+                            ParamMode::Read if by_ref => Pass::Addr,
+                            ParamMode::Read => Pass::Borrow,
+                        };
+                        (&a.expr, pass)
+                    })
+                    .collect();
+                let (prelude, out) = self.operands(&items);
+                wrap(prelude, format!("{}({})", f.c_name, out.join(", ")))
+            }
+            K::Builtin(b, args) => self.builtin(*b, args, &e.ty, span),
+            K::Unary(op, x) => {
+                let v = self.expr(x);
+                match (op, &x.ty) {
+                    (UnOp::Neg, Ty::Int(k)) => {
+                        if self.debug() {
+                            format!("uni_neg_{}({}, {})", k.name(), v, self.loc(span))
+                        } else {
+                            format!("(({})(-{}))", k.c_name(), v)
+                        }
+                    }
+                    (UnOp::Neg, _) => format!("(-{})", v),
+                    (UnOp::Not, _) => format!("(!{})", v),
+                    (UnOp::BitNot, Ty::Int(k)) => format!("(({})~{})", k.c_name(), v),
+                    _ => v,
+                }
+            }
+            K::Binary(op, a, b) => self.binary(*op, a, b, span),
+            K::Cast(x) => self.cast(x, &e.ty, span),
+            K::Coerce(c, x) => self.coerce(*c, x, &e.ty),
+            K::Move(inner) => {
+                let ct = self.c_type(&e.ty);
+                let pl = self.place(inner);
+                let m = self.fresh_name("mv");
+                format!("({{ {} {} = {}; {} = ({}){{0}}; {}; }})", ct, m, pl, pl, ct, m)
+            }
+            K::Try(inner) => {
+                let it = self.c_type(&inner.ty);
+                let v = self.expr(inner);
+                let r = self.fresh_name("r");
+                let ret = self.f.unwrap().ret.clone();
+                let rt = self.c_type(&ret);
+                match &inner.ty {
+                    Ty::Option(_) => {
+                        let (has, val) = self.opt_parts(&inner.ty, &r);
+                        let none = if ret.is_nullable_ptr_option() { "NULL".to_string() } else { format!("({}){{0}}", rt) };
+                        let ex = self.early_return(Some(none));
+                        format!("({{ {} {} = {}; if (!{}) {{ {} }} {}; }})", it, r, v, has, ex, val)
+                    }
+                    _ => {
+                        let ex = self.early_return(Some(format!("({}){{ .is_err = true, .err = {}.err }}", rt, r)));
+                        let val = if e.ty == Ty::Void { "(void)0".to_string() } else { format!("{}.ok", r) };
+                        format!("({{ {} {} = {}; if ({}.is_err) {{ {} }} {}; }})", it, r, v, r, ex, val)
+                    }
+                }
+            }
+            K::Unwrap(inner) => {
+                let ot = self.c_type(&inner.ty);
+                let ptr = inner.ty.is_nullable_ptr_option();
+                if is_lvalue(inner) {
+                    let pl = self.expr(inner);
+                    if !self.debug() {
+                        return if ptr { pl } else { format!("{}.value", pl) };
+                    }
+                    let u = self.fresh_name("u");
+                    let (test, val) = if ptr { (format!("*{}", u), u.clone()) } else { (format!("{}->has", u), format!("&{}->value", u)) };
+                    format!("(*({{ {} *{} = &{}; if (!({})) uni_trap({}, \"unwrapped `None` with `!`\"); {}; }}))", ot, u, pl, test, self.loc(span), val)
+                } else {
+                    let v = self.expr(inner);
+                    let u = self.fresh_name("u");
+                    let (has, val) = self.opt_parts(&inner.ty, &u);
+                    let check = if self.debug() { format!("if (!{}) uni_trap({}, \"unwrapped `None` with `!`\"); ", has, self.loc(span)) } else { String::new() };
+                    format!("({{ {} {} = {}; {}{}; }})", ot, u, v, check, val)
+                }
+            }
+            K::Coalesce(a, b, borrow) => {
+                let at = self.c_type(&a.ty);
+                let rt = self.c_type(&e.ty);
+                let c = self.fresh_name("c");
+                let v = self.fresh_name("v");
+                if *borrow {
+                    let la = self.lvalue(a);
+                    let (has, val) = self.opt_parts(&a.ty, &format!("(*{})", c));
+                    // the fallback is generated in its own buffer so its temporaries are conditional
+                    let lb = self.lvalue(b);
+                    format!("(*({{ {} *{} = &{}; {} *{}; if ({}) {} = &{}; else {} = &{}; {}; }}))", at, c, la, rt, v, has, v, val, v, lb, v)
+                } else {
+                    let va = self.expr(a);
+                    let (has, val) = self.opt_parts(&a.ty, &c);
+                    let drop_err = match &a.ty {
+                        Ty::Result(_, err) => self.drop_stmt(&err.clone(), &format!("&{}.err", c)),
+                        _ => String::new(),
+                    };
+                    let vb = self.expr(b);
+                    format!("({{ {} {} = {}; {} {}; if ({}) {} = {}; else {{ {} {} = {}; }} {}; }})", at, c, va, rt, v, has, v, val, drop_err, v, vb, v)
+                }
+            }
+            K::If(c, a, b) => {
+                let cv = self.expr(c);
+                let saved = std::mem::take(&mut self.out);
+                let saved_ind = self.ind;
+                self.ind = 0;
+                let target = self.fresh_name("if");
+                let has_value = e.ty != Ty::Never && e.ty != Ty::Void;
+                self.assign_branch(if has_value { Some(&target) } else { None }, a);
+                let then_code = std::mem::take(&mut self.out);
+                self.assign_branch(if has_value { Some(&target) } else { None }, b);
+                let else_code = std::mem::replace(&mut self.out, saved);
+                self.ind = saved_ind;
+                if has_value {
+                    let rt = self.c_type(&e.ty);
+                    format!("({{ {} {}; if ({}) {{ {} }} else {{ {} }} {}; }})", rt, target, cv, one_line(&then_code), one_line(&else_code), target)
+                } else {
+                    format!("({{ if ({}) {{ {} }} else {{ {} }} }})", cv, one_line(&then_code), one_line(&else_code))
+                }
+            }
+            K::Match(m) => {
+                let saved = std::mem::take(&mut self.out);
+                let saved_ind = self.ind;
+                self.ind = 0;
+                let target = self.fresh_name("mr");
+                let has_value = e.ty != Ty::Never && e.ty != Ty::Void;
+                self.match_code(m, if has_value { Some(&target) } else { None });
+                let code = std::mem::replace(&mut self.out, saved);
+                self.ind = saved_ind;
+                if has_value {
+                    let rt = self.c_type(&e.ty);
+                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                } else {
+                    format!("({{ {} }})", one_line(&code))
+                }
+            }
+            K::Block(..) => {
+                let saved = std::mem::take(&mut self.out);
+                let saved_ind = self.ind;
+                self.ind = 0;
+                let target = self.fresh_name("b");
+                let has_value = e.ty != Ty::Never && e.ty != Ty::Void;
+                self.assign_branch(if has_value { Some(&target) } else { None }, e);
+                let code = std::mem::replace(&mut self.out, saved);
+                self.ind = saved_ind;
+                if has_value {
+                    let rt = self.c_type(&e.ty);
+                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                } else {
+                    format!("({{ {} }})", one_line(&code))
+                }
+            }
+            K::StructLit(sid, vals) => {
+                let ct = self.c_type(&e.ty);
+                let s = self.p.structs[*sid].clone();
+                if s.fields.is_empty() {
+                    return format!("(({}){{0}})", ct);
+                }
+                let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
+                let (pre, xs) = self.operands(&items);
+                let parts: Vec<String> = s.fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
+                wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
+            }
+            K::Variant(eid, vi, vals) => {
+                let en = self.p.enums[*eid].clone();
+                let vname = &en.variants[*vi].name;
+                if en.is_plain() {
+                    return format!("{}_{}", en.name, vname);
+                }
+                let ct = self.c_type(&e.ty);
+                if vals.is_empty() {
+                    return format!("(({}){{ .tag = {}_{} }})", ct, en.name, vname);
+                }
+                let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
+                let (pre, xs) = self.operands(&items);
+                let parts: Vec<String> = en.variants[*vi].fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
+                wrap(pre, format!("(({}){{ .tag = {}_{}, .u.{} = {{ {} }} }})", ct, en.name, vname, vname, parts.join(", ")))
+            }
+            K::Tuple(items) => {
+                let ct = self.c_type(&e.ty);
+                let its: Vec<(&ir::Expr, Pass)> = items.iter().map(|v| (v, Pass::Value)).collect();
+                let (pre, vals) = self.operands(&its);
+                wrap(pre, format!("(({}){{ {} }})", ct, vals.join(", ")))
+            }
+            K::Array(items) => {
+                let ct = self.c_type(&e.ty);
+                let its: Vec<(&ir::Expr, Pass)> = items.iter().map(|v| (v, Pass::Value)).collect();
+                let (pre, vals) = self.operands(&its);
+                wrap(pre, format!("(({}){{ {{ {} }} }})", ct, vals.join(", ")))
+            }
+            K::ListLit(items) => {
+                let ct = self.c_type(&e.ty);
+                let Ty::List(elem) = &e.ty else { unreachable!() };
+                let et = self.c_type(elem);
+                let l = self.fresh_name("l");
+                let mut code = format!("{} {} = {{0}}; ", ct, l);
+                if !items.is_empty() {
+                    code.push_str(&format!("{}.ptr = ({} *)uni_alloc(sizeof({}) * {}); {}.cap = {}; ", l, et, et, items.len(), l, items.len()));
+                }
+                for (i, it) in items.iter().enumerate() {
+                    let v = self.expr(it);
+                    code.push_str(&format!("{}.ptr[{}] = {}; ", l, i, v));
+                }
+                code.push_str(&format!("{}.len = {}; ", l, items.len()));
+                format!("({{ {}{}; }})", code, l)
+            }
+            K::NoneLit => {
+                if e.ty.is_nullable_ptr_option() {
+                    "NULL".into()
+                } else {
+                    let ct = self.c_type(&e.ty);
+                    format!("(({}){{0}})", ct)
+                }
+            }
+            K::ErrorNew(msg) => {
+                let v = self.expr(msg);
+                format!("((uni_Error){{ .message = {} }})", v)
+            }
+            K::Hoisted(v, is_ptr) => if *is_ptr { format!("(*{})", v) } else { v.clone() },
+            K::Range(..) | K::Poison => "0".into(),
+        }
+    }
+
+    fn write_part(&mut self, o: &str, p: &ir::IPart) -> String {
+        match p {
+            ir::IPart::Lit(s) => Gen::lit_write(o, s),
+            ir::IPart::Expr(e, spec) => {
+                let v = self.borrow(e);
+                self.write_value(o, &e.ty, &v, spec.as_ref())
+            }
+        }
+    }
+
+    fn write_value(&mut self, o: &str, t: &Ty, v: &str, spec: Option<&FmtSpec>) -> String {
+        let Some(spec) = spec else { return self.fmt_stmt(t, o, v, "false") };
+        let target = if spec.width.is_some() { "&_po".to_string() } else { o.to_string() };
+        let core = if let Some(p) = spec.precision {
+            format!("uni_fmt_fixed({}, (double)({}), {});", target, v, p)
+        } else if spec.hex {
+            let mask = match t {
+                Ty::Int(k) if k.bits() < 64 => format!(" & UINT64_C({})", (1u128 << k.bits()) - 1),
+                _ => String::new(),
+            };
+            format!("uni_fmt_hex({}, (uint64_t)({}){});", target, v, mask)
+        } else {
+            self.fmt_stmt(t, &target, v, "false")
+        };
+        match spec.width {
+            Some(w) => format!(
+                "{{ uni_String _ps = {{0}}; uni_out _po = uni_out_string(&_ps); {} uni_write_padded({}, _ps, {}, {}, {}); uni_string_drop(&_ps); }}",
+                core, o, w, spec.left, spec.zero
+            ),
+            None => core,
+        }
+    }
+
+    fn index(&mut self, b: &ir::Expr, i: &ir::Expr, span: Span) -> String {
+        let idx = self.expr(i);
+        let arr = matches!(b.ty, Ty::Array(..));
+        let field = if arr { "a" } else { "ptr" };
+        if !self.debug() {
+            let base = if matches!(b.ty, Ty::Slice(_)) && !is_lvalue(b) && !self.fresh(b) { format!("({})", self.expr(b)) } else { self.borrow(b) };
+            return format!("{}.{}[{}]", base, field, idx);
+        }
+        let bt = self.c_type(&b.ty);
+        let lv = self.lvalue(b);
+        let p = self.fresh_name("b");
+        let len = match &b.ty {
+            Ty::Array(_, n) => format!("INT64_C({})", n),
+            _ => format!("{}->len", p),
+        };
+        format!("(*({{ {} *{} = &{}; &{}->{}[uni_check_index({}, {}, {})]; }}))", bt, p, lv, p, field, idx, len, self.loc(span))
+    }
+
+    fn slice_range(&mut self, b: &ir::Expr, lo: &ir::Expr, hi: &ir::Expr, inclusive: bool, span: Span, rt: &Ty) -> String {
+        let l = self.expr(lo);
+        let mut h = self.expr(hi);
+        if inclusive {
+            h = format!("(({}) + 1)", h);
+        }
+        let bt = self.c_type(&b.ty);
+        let lv = self.lvalue(b);
+        let p = self.fresh_name("b");
+        let (ptr, len) = match &b.ty {
+            Ty::Array(_, n) => (format!("{}->a", p), format!("INT64_C({})", n)),
+            _ => (format!("{}->ptr", p), format!("{}->len", p)),
+        };
+        let ct = self.c_type(rt);
+        let lo_n = self.fresh_name("lo");
+        let hi_n = self.fresh_name("hi");
+        let check = if self.debug() { format!("uni_check_slice({}, {}, {}, {}); ", lo_n, hi_n, len, self.loc(span)) } else { String::new() };
+        let cast = if *rt == Ty::Str { "(const uint8_t *)" } else { "" };
+        format!(
+            "({{ {} *{} = &{}; int64_t {} = {}, {} = {}; {}({}){{ {}({} + {}), {} - {} }}; }})",
+            bt, p, lv, lo_n, l, hi_n, h, check, ct, cast, ptr, lo_n, hi_n, lo_n
+        )
+    }
+
+    fn arith(&mut self, op: BinOp, t: &Ty, a: &str, b: &str, span: Span) -> String {
+        match t {
+            Ty::Int(k) => {
+                let ct = k.c_name();
+                let name = k.name();
+                let small = k.bits() < 32;
+                let plain = |sym: &str| if small { format!("(({})({} {} {}))", ct, a, sym, b) } else { format!("({} {} {})", a, sym, b) };
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                        if self.debug() {
+                            let f = match op {
+                                BinOp::Add => "add",
+                                BinOp::Sub => "sub",
+                                BinOp::Mul => "mul",
+                                BinOp::Div => "div",
+                                _ => "rem",
+                            };
+                            format!("uni_{}_{}({}, {}, {})", f, name, a, b, self.loc(span))
+                        } else {
+                            plain(op.text())
+                        }
+                    }
+                    BinOp::AddWrap | BinOp::SubWrap | BinOp::MulWrap => {
+                        let sym = &op.text()[..1];
+                        format!("(({})((uint64_t)({}) {} (uint64_t)({})))", ct, a, sym, b)
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        if self.debug() {
+                            let f = if op == BinOp::Shl { "shl" } else { "shr" };
+                            format!("uni_{}_{}({}, (int64_t)({}), {})", f, name, a, b, self.loc(span))
+                        } else {
+                            format!("(({})({} {} {}))", ct, a, op.text(), b)
+                        }
+                    }
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => format!("(({})({} {} {}))", ct, a, op.text(), b),
+                    _ => format!("({} {} {})", a, op.text(), b),
+                }
+            }
+            Ty::F32 if op == BinOp::Rem => format!("fmodf({}, {})", a, b),
+            Ty::F64 if op == BinOp::Rem => format!("fmod({}, {})", a, b),
+            _ => format!("({} {} {})", a, op.text(), b),
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, a: &ir::Expr, b: &ir::Expr, span: Span) -> String {
+        match op {
+            BinOp::And | BinOp::Or => {
+                let x = self.expr(a);
+                let y = self.expr(b);
+                format!("({} {} {})", x, op.text(), y)
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
+                let eq = self.eq_expr(&a.ty, &v[0], &v[1]);
+                wrap(pre, if op == BinOp::Eq { eq } else { format!("(!{})", eq) })
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
+                let r = if a.ty == Ty::Str {
+                    format!("(uni_str_cmp({}, {}) {} 0)", v[0], v[1], op.text())
+                } else {
+                    format!("({} {} {})", v[0], op.text(), v[1])
+                };
+                wrap(pre, r)
+            }
+            _ => {
+                let (pre, v) = self.operands(&[(a, Pass::Value), (b, Pass::Value)]);
+                let r = self.arith(op, &a.ty, &v[0], &v[1], span);
+                wrap(pre, r)
+            }
+        }
+    }
+
+    fn cast(&mut self, x: &ir::Expr, to: &Ty, span: Span) -> String {
+        let v = self.expr(x);
+        let from = &x.ty;
+        let ct = self.c_type(to);
+        if from == to {
+            return v;
+        }
+        if !self.debug() {
+            return format!("(({})({}))", ct, v);
+        }
+        let cond = match (from, to) {
+            (Ty::Int(f), Ty::Int(t)) => {
+                let mut c = vec![];
+                if t.min() > f.min() {
+                    c.push(format!("v >= INT64_C({})", t.min()));
+                }
+                if t.max() < f.max() {
+                    if f.signed() {
+                        c.push(format!("v <= INT64_C({})", t.max()));
+                    } else {
+                        c.push(format!("v <= UINT64_C({})", t.max()));
+                    }
+                }
+                c
+            }
+            (Ty::Char, Ty::Int(t)) => {
+                if t.max() < u32::MAX as i128 {
+                    vec![format!("v <= UINT64_C({})", t.max())]
+                } else {
+                    vec![]
+                }
+            }
+            (Ty::Int(f), Ty::Char) => {
+                let mut c = vec!["v <= 0x10FFFF".to_string(), "!(v >= 0xD800 && v <= 0xDFFF)".to_string()];
+                if f.signed() {
+                    c.insert(0, "v >= 0".into());
+                }
+                c
+            }
+            (Ty::F32 | Ty::F64, Ty::Int(t)) => {
+                let lo = t.min() as f64;
+                let hi = t.max() as f64 + 1.0;
+                vec![format!("v >= {:.1}", lo), format!("v < {:.1}", hi)]
+            }
+            _ => vec![],
+        };
+        if cond.is_empty() {
+            return format!("(({})({}))", ct, v);
+        }
+        let ft = self.c_type(from);
+        let shown_to = match to {
+            Ty::Int(k) => k.name().to_string(),
+            Ty::Char => "char".into(),
+            _ => "?".into(),
+        };
+        let (fmt, arg) = match from {
+            Ty::F32 | Ty::F64 => ("%g", "(double)v"),
+            Ty::Int(k) if k.signed() => ("%lld", "(long long)v"),
+            _ => ("%llu", "(unsigned long long)v"),
+        };
+        format!(
+            "({{ {} v = {}; if (!({})) uni_trap({}, \"{} does not fit in `{}`\", {}); ({})v; }})",
+            ft,
+            v,
+            cond.join(" && "),
+            self.loc(span),
+            fmt,
+            shown_to,
+            arg,
+            ct
+        )
+    }
+
+    fn coerce(&mut self, c: Coerce, x: &ir::Expr, to: &Ty) -> String {
+        match c {
+            Coerce::Some => {
+                let v = self.expr(x);
+                if to.is_nullable_ptr_option() {
+                    v
+                } else {
+                    let ct = self.c_type(to);
+                    format!("(({}){{ .has = true, .value = {} }})", ct, v)
+                }
+            }
+            Coerce::Ok => {
+                let v = self.expr(x);
+                let ct = self.c_type(to);
+                format!("(({}){{ .is_err = false, .ok = {} }})", ct, v)
+            }
+            Coerce::Err => {
+                let v = self.expr(x);
+                let ct = self.c_type(to);
+                format!("(({}){{ .is_err = true, .err = {} }})", ct, v)
+            }
+            Coerce::StrView => {
+                let v = self.borrow(x);
+                format!("uni_as_str({})", v)
+            }
+            Coerce::ListSlice => {
+                let ct = self.c_type(to);
+                let lv = self.lvalue(x);
+                let p = self.fresh_name("l");
+                let lt = self.c_type(&x.ty);
+                format!("({{ {} *{} = &{}; ({}){{ {}->ptr, {}->len }}; }})", lt, p, lv, ct, p, p)
+            }
+            Coerce::ArraySlice => {
+                let ct = self.c_type(to);
+                let Ty::Array(elem, n) = &x.ty else { unreachable!() };
+                if let K::Array(items) = &x.kind {
+                    let et = self.c_type(elem);
+                    let vals: Vec<String> = items.iter().map(|i| self.expr(i)).collect();
+                    return format!("(({}){{ ({}[]){{ {} }}, {} }})", ct, et, vals.join(", "), n);
+                }
+                let lv = self.lvalue(x);
+                format!("(({}){{ {}.a, {} }})", ct, lv, n)
+            }
+            Coerce::BoxDeref => {
+                let v = self.borrow(x);
+                format!("(*{})", v)
+            }
+        }
+    }
+
+    fn list_helper(&mut self, list: &Ty, op: &str) -> String {
+        let Ty::List(elem) = list else { unreachable!() };
+        let elem = (**elem).clone();
+        let lt = self.c_type(list);
+        let et = self.c_type(&elem);
+        let name = format!("uni_{}_{}", self.mangle(list), op);
+        let debug = self.debug();
+        match op {
+            "push" => self.helper(&name, format!("static inline void {}({} *l, {} v)", name, lt, et), |_| {
+                "    if (l->len == l->cap) uni_grow((void **)&l->ptr, &l->cap, l->len + 1, sizeof *l->ptr);\n    l->ptr[l->len++] = v;\n".into()
+            }),
+            "pop" => {
+                let ot = Ty::Option(Box::new(elem.clone()));
+                let oc = self.c_type(&ot);
+                let ptr = ot.is_nullable_ptr_option();
+                self.helper(&name, format!("static {} {}({} *l)", oc, name, lt), move |_| {
+                    if ptr {
+                        "    if (l->len == 0) return NULL;\n    return l->ptr[--l->len];\n".into()
+                    } else {
+                        format!("    {} r = {{0}};\n    if (l->len) {{ r.has = true; r.value = l->ptr[--l->len]; }}\n    return r;\n", oc)
+                    }
+                })
+            }
+            "with_capacity" => self.helper(&name, format!("static {} {}(int64_t n)", lt, name), move |_| {
+                format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.cap = n; }}\n    return l;\n", lt)
+            }),
+            "zeroed" => {
+                let lt2 = lt.clone();
+                self.helper(&name, format!("static {} {}(int64_t n)", lt, name), move |_| {
+                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc_zeroed((size_t)n, sizeof *l.ptr); l.len = n; l.cap = n; }}\n    return l;\n", lt2)
+                })
+            }
+            "filled" => {
+                let lt2 = lt.clone();
+                self.helper(&name, format!("static {} {}({} v, int64_t n)", lt, name, et), move |_| {
+                    format!(
+                        "    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.len = n; l.cap = n; }}\n    for (int64_t i = 0; i < n; i++) l.ptr[i] = v;\n    return l;\n",
+                        lt2
+                    )
+                })
+            }
+            "clear" => {
+                let d = self.drop_stmt(&elem, "&l->ptr[i]");
+                self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
+                    format!("    for (int64_t i = 0; i < l->len; i++) {{ {} }}\n    l->len = 0;\n", d)
+                })
+            }
+            "reverse" => self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
+                format!("    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {{ {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t; }}\n", et)
+            }),
+            "swap" => self.helper(&name, format!("static void {}({} *l, int64_t i, int64_t j, int line, int col)", name, lt), move |_| {
+                let chk = if debug { "    uni_check_index(i, l->len, line, col);\n    uni_check_index(j, l->len, line, col);\n" } else { "    (void)line; (void)col;\n" };
+                format!("{}    {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t;\n", chk, et)
+            }),
+            "insert" => self.helper(&name, format!("static void {}({} *l, int64_t i, {} v, int line, int col)", name, lt, et), move |_| {
+                let chk = if debug { "    if (i < 0 || i > l->len) uni_trap(line, col, \"insert position %lld is out of bounds for length %lld\", (long long)i, (long long)l->len);\n" } else { "    (void)line; (void)col;\n" };
+                format!("{}    if (l->len == l->cap) uni_grow((void **)&l->ptr, &l->cap, l->len + 1, sizeof *l->ptr);\n    memmove(&l->ptr[i + 1], &l->ptr[i], sizeof *l->ptr * (size_t)(l->len - i));\n    l->ptr[i] = v;\n    l->len++;\n", chk)
+            }),
+            "remove" => self.helper(&name, format!("static {} {}({} *l, int64_t i, int line, int col)", et, name, lt), move |_| {
+                let chk = if debug { "    uni_check_index(i, l->len, line, col);\n" } else { "    (void)line; (void)col;\n" };
+                format!("{}    {} v = l->ptr[i];\n    memmove(&l->ptr[i], &l->ptr[i + 1], sizeof *l->ptr * (size_t)(l->len - i - 1));\n    l->len--;\n    return v;\n", chk, et)
+            }),
+            "sort" => {
+                let cmp_name = format!("uni_cmp_{}", self.mangle(&elem));
+                let cmp_body = match &elem {
+                    Ty::Str => "    return uni_str_cmp(*(const uni_str *)a, *(const uni_str *)b);\n".to_string(),
+                    _ => format!("    {} x = *(const {} *)a, y = *(const {} *)b;\n    return (x > y) - (x < y);\n", et, et, et),
+                };
+                let cmp = self.helper(&cmp_name, format!("static int {}(const void *a, const void *b)", cmp_name), move |_| cmp_body);
+                self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
+                    format!("    if (l->len > 1) qsort(l->ptr, (size_t)l->len, sizeof *l->ptr, {});\n", cmp)
+                })
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn builtin(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
+        // Builtins that take several arguments get them evaluated left to right.
+        let special = matches!(b, Builtin::Print | Builtin::Eprint | Builtin::ListContains | Builtin::ListFilled);
+        if !special && args.len() >= 2 && args.iter().filter(|a| !is_simple(&a.expr)).count() >= 2 {
+            let items: Vec<(&ir::Expr, Pass)> = args
+                .iter()
+                .map(|a| {
+                    let p = match a.mode {
+                        ParamMode::Mut => Pass::Addr,
+                        ParamMode::Own => Pass::Value,
+                        ParamMode::Read => Pass::Borrow,
+                    };
+                    (&a.expr, p)
+                })
+                .collect();
+            let (pre, vals) = self.operands(&items);
+            let pre_args: Vec<ir::Arg> = vals
+                .iter()
+                .zip(args)
+                .map(|(v, a)| {
+                    ir::Arg { expr: ir::Expr { kind: K::Hoisted(v.clone(), a.mode == ParamMode::Mut), ty: a.expr.ty.clone(), span: a.expr.span }, mode: a.mode }
+                })
+                .collect();
+            let inner = self.builtin_inner(b, &pre_args, ty, span);
+            return wrap(pre, inner);
+        }
+        self.builtin_inner(b, args, ty, span)
+    }
+
+    fn builtin_inner(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
+        let arg = |g: &mut Self, i: usize| -> String {
+            let a = &args[i];
+            if let K::Hoisted(v, _) = &a.expr.kind {
+                return v.clone();
+            }
+            match a.mode {
+                ParamMode::Mut => g.addr_arg(&a.expr),
+                ParamMode::Own => g.expr(&a.expr),
+                ParamMode::Read => g.borrow(&a.expr),
+            }
+        };
+        match b {
+            Builtin::Print | Builtin::Eprint => {
+                let o = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                let mut code = String::new();
+                if let Some(a) = args.first() {
+                    if let K::Interp(parts) = &a.expr.kind {
+                        for p in parts {
+                            code.push_str(&self.write_part(o, p));
+                            code.push(' ');
+                        }
+                    } else {
+                        let v = self.borrow(&a.expr);
+                        code.push_str(&self.fmt_stmt(&a.expr.ty, o, &v, "false"));
+                        code.push(' ');
+                    }
+                }
+                code.push_str(&format!("uni_write({}, \"\\n\", 1);", o));
+                format!("({{ {} }})", code)
+            }
+            Builtin::Panic => {
+                let v = arg(self, 0);
+                format!("({{ uni_str _pm = {}; uni_trap({}, \"%.*s\", (int)_pm.len, (const char *)_pm.ptr); }})", v, self.loc(span))
+            }
+            Builtin::IsOk => format!("(!{}.is_err)", arg(self, 0)),
+            Builtin::IsError => format!("({}.is_err)", arg(self, 0)),
+            Builtin::IsSome | Builtin::IsNone => {
+                let v = arg(self, 0);
+                let t = &args[0].expr.ty;
+                let has = if t.is_nullable_ptr_option() { format!("({} != NULL)", v) } else { format!("{}.has", v) };
+                if b == Builtin::IsSome {
+                    format!("({})", has)
+                } else {
+                    format!("(!{})", has)
+                }
+            }
+            Builtin::Copy => {
+                let t = args[0].expr.ty.clone();
+                let v = arg(self, 0);
+                match &t {
+                    Ty::Str => format!("uni_str_to_string({})", v),
+                    Ty::Slice(e) => {
+                        let lt = Ty::List(e.clone());
+                        let lct = self.c_type(&lt);
+                        let sct = self.c_type(&t);
+                        let c = self.copy_expr(e, "s.ptr[i]");
+                        let name = format!("uni_slice_to_list_{}", self.mangle(e));
+                        let lct2 = lct.clone();
+                        self.helper(&name, format!("static {} {}({} s)", lct, name, sct), move |_| {
+                            format!(
+                                "    {} r = {{0}};\n    if (s.len > 0) {{ r.ptr = uni_alloc(sizeof *r.ptr * (size_t)s.len); r.cap = s.len; }}\n    for (int64_t i = 0; i < s.len; i++) r.ptr[i] = {};\n    r.len = s.len;\n    return r;\n",
+                                lct2, c
+                            )
+                        });
+                        format!("{}({})", name, v)
+                    }
+                    _ => self.copy_expr(&t, &v),
+                }
+            }
+            Builtin::Parse => {
+                let Ty::Result(inner, _) = ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let rt = self.c_type(ty);
+                let it = self.c_type(&inner);
+                let name = format!("uni_parse_{}", self.mangle(&inner));
+                self.helper(&name, format!("static {} {}(uni_str s)", rt, name), move |_| match &inner {
+                    Ty::Int(k) => {
+                        let ok = if k.signed() { format!("({})(int64_t)bits", it) } else { format!("({})bits", it) };
+                        format!(
+                            "    {} r = {{0}};\n    uint64_t bits;\n    if (uni_parse_int(s, {}, INT64_C({}), UINT64_C({}), &bits)) r.ok = {};\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid integer: \", s); }}\n    return r;\n",
+                            rt,
+                            k.signed(),
+                            if k.signed() { k.min() } else { 0 },
+                            k.max(),
+                            ok
+                        )
+                    }
+                    _ => format!(
+                        "    {} r = {{0}};\n    double d;\n    if (uni_parse_float(s, &d)) r.ok = ({})d;\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid number: \", s); }}\n    return r;\n",
+                        rt, it
+                    ),
+                });
+                let v = arg(self, 0);
+                format!("{}({})", name, v)
+            }
+            Builtin::MathSqrt
+            | Builtin::MathAbs
+            | Builtin::MathFloor
+            | Builtin::MathCeil
+            | Builtin::MathRound
+            | Builtin::MathSin
+            | Builtin::MathCos
+            | Builtin::MathTan
+            | Builtin::MathExp
+            | Builtin::MathLn
+            | Builtin::MathPow
+            | Builtin::MathMin
+            | Builtin::MathMax => {
+                let base = match b {
+                    Builtin::MathSqrt => "sqrt",
+                    Builtin::MathAbs => "fabs",
+                    Builtin::MathFloor => "floor",
+                    Builtin::MathCeil => "ceil",
+                    Builtin::MathRound => "round",
+                    Builtin::MathSin => "sin",
+                    Builtin::MathCos => "cos",
+                    Builtin::MathTan => "tan",
+                    Builtin::MathExp => "exp",
+                    Builtin::MathLn => "log",
+                    Builtin::MathPow => "pow",
+                    Builtin::MathMin => "fmin",
+                    _ => "fmax",
+                };
+                let suffix = if *ty == Ty::F32 { "f" } else { "" };
+                let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                format!("{}{}({})", base, suffix, vals.join(", "))
+            }
+            Builtin::OsArgs => "uni_args".into(),
+            Builtin::BoxNew => {
+                let Ty::Boxed(inner) = ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let it = self.c_type(&inner);
+                let name = format!("uni_box_{}", self.mangle(&inner));
+                self.helper(&name, format!("static inline {} *{}({} v)", it, name, it), |_| "    __typeof__(v) *p = uni_alloc(sizeof *p);\n    *p = v;\n    return p;\n".into());
+                let v = arg(self, 0);
+                format!("{}({})", name, v)
+            }
+            Builtin::ListNew => {
+                let ct = self.c_type(ty);
+                format!("(({}){{0}})", ct)
+            }
+            Builtin::ListWithCapacity => {
+                let f = self.list_helper(ty, "with_capacity");
+                let n = arg(self, 0);
+                format!("{}({})", f, n)
+            }
+            Builtin::ListFilled => {
+                let zero = match &args[0].expr.kind {
+                    K::Int(0) | K::Bool(false) | K::Char(0) | K::NoneLit => true,
+                    K::Float(s) => !s.starts_with('-') && s.parse::<f64>().map(|v| v == 0.0).unwrap_or(false),
+                    _ => false,
+                };
+                if zero {
+                    let f = self.list_helper(ty, "zeroed");
+                    let n = arg(self, 1);
+                    format!("{}({})", f, n)
+                } else {
+                    let f = self.list_helper(ty, "filled");
+                    let v = arg(self, 0);
+                    let n = arg(self, 1);
+                    format!("{}({}, {})", f, v, n)
+                }
+            }
+            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListReverse | Builtin::ListSort => {
+                let lt = args[0].expr.ty.clone();
+                let op = match b {
+                    Builtin::ListPush => "push",
+                    Builtin::ListPop => "pop",
+                    Builtin::ListClear => "clear",
+                    Builtin::ListReverse => "reverse",
+                    _ => "sort",
+                };
+                let f = self.list_helper(&lt, op);
+                let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                format!("{}({})", f, vals.join(", "))
+            }
+            Builtin::ListSwap | Builtin::ListInsert | Builtin::ListRemove => {
+                let lt = args[0].expr.ty.clone();
+                let op = match b {
+                    Builtin::ListSwap => "swap",
+                    Builtin::ListInsert => "insert",
+                    _ => "remove",
+                };
+                let f = self.list_helper(&lt, op);
+                let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                vals.push(self.loc(span));
+                format!("{}({})", f, vals.join(", "))
+            }
+            Builtin::ListContains => {
+                let rt = args[0].expr.ty.clone();
+                let elem = match &rt {
+                    Ty::List(e) | Ty::Slice(e) => (**e).clone(),
+                    _ => unreachable!(),
+                };
+                let et = self.c_type(&elem);
+                let name = format!("uni_contains_{}", self.mangle(&elem));
+                let eq = self.eq_expr(&elem, "p[i]", "v");
+                self.helper(&name, format!("static bool {}({} *p, int64_t n, {} v)", name, et, et), move |_| {
+                    format!("    for (int64_t i = 0; i < n; i++) if ({}) return true;\n    return false;\n", eq)
+                });
+                let rct = self.c_type(&rt);
+                let lv = self.lvalue(&args[0].expr);
+                let v = self.borrow(&args[1].expr);
+                let c = self.fresh_name("c");
+                format!("({{ {} *{} = &{}; {}({}->ptr, {}->len, {}); }})", rct, c, lv, name, c, c, v)
+            }
+            Builtin::StringNew => "((uni_String){0})".into(),
+            Builtin::StringPush => format!("uni_string_push({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StringPushChar => format!("uni_string_push_char({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StringClear => format!("uni_string_clear({})", arg(self, 0)),
+            Builtin::StrIsEmpty => format!("({}.len == 0)", arg(self, 0)),
+            Builtin::StrStartsWith => format!("uni_str_starts_with({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrEndsWith => format!("uni_str_ends_with({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrContains => format!("uni_str_contains({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrContainsChar => format!("uni_str_contains_char({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrFind => {
+                let ot = self.c_type(ty);
+                let a = arg(self, 0);
+                let b2 = arg(self, 1);
+                let f = self.fresh_name("f");
+                format!("({{ int64_t {} = uni_str_find({}, {}); ({}){{ .has = {} >= 0, .value = {} }}; }})", f, a, b2, ot, f, f)
+            }
+            Builtin::StrTrim => format!("uni_str_trim({})", arg(self, 0)),
+            Builtin::StrToUpper => format!("uni_str_to_upper({})", arg(self, 0)),
+            Builtin::StrToLower => format!("uni_str_to_lower({})", arg(self, 0)),
+        }
+    }
+}
+
+/// Joins generated lines so they can sit inside a statement expression.
+fn one_line(code: &str) -> String {
+    code.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}

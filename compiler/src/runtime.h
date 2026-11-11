@@ -1,0 +1,576 @@
+/* The Uni runtime: included at the top of every generated C file. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <setjmp.h>
+#include <stdarg.h>
+
+#define UNI_PI 3.14159265358979323846
+#define UNI_E 2.71828182845904523536
+#define UNI_TAU 6.28318530717958647692
+#define UNI_INF (1.0 / 0.0)
+#define UNI_NORETURN __attribute__((noreturn))
+#define UNI_UNUSED __attribute__((unused))
+
+typedef struct uni_str {
+    const uint8_t *ptr;
+    int64_t len;
+} uni_str;
+
+/* cap == 0 with a non-null ptr: static text from a literal, never freed. */
+typedef struct uni_String {
+    uint8_t *ptr;
+    int64_t len;
+    int64_t cap;
+} uni_String;
+
+typedef struct uni_Error {
+    uni_String message;
+} uni_Error;
+
+typedef struct uni_Slice_str {
+    uni_str *ptr;
+    int64_t len;
+} uni_Slice_str;
+
+typedef struct uni_out {
+    FILE *file;
+    uni_String *buf;
+} uni_out;
+
+#if defined(__clang__)
+#define UNI_REORDER_BEGIN _Pragma("clang fp reassociate(on)") _Pragma("clang fp contract(fast)")
+#define UNI_REORDER_ATTR
+#else
+#define UNI_REORDER_BEGIN
+#define UNI_REORDER_ATTR __attribute__((optimize("associative-math", "no-signed-zeros", "no-trapping-math", "fp-contract=fast")))
+#endif
+
+#define UNI_STR(lit, n) ((uni_str){(const uint8_t *)(lit), (n)})
+#define UNI_STRING(lit, n) ((uni_String){(uint8_t *)(lit), (n), 0})
+
+static const char *uni_source_path;
+static uni_out uni_stdout_v;
+static uni_out uni_stderr_v;
+static uni_Slice_str uni_args;
+static jmp_buf uni_test_jmp;
+static int uni_test_active;
+
+/* ---------- failure ---------- */
+
+static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
+    fflush(stdout);
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("panic: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "\n  --> %s:%d:%d\n", uni_source_path, line, col);
+    if (uni_test_active) longjmp(uni_test_jmp, 1);
+    exit(101);
+}
+
+static UNI_NORETURN void uni_oom(void) {
+    fputs("panic: out of memory\n", stderr);
+    exit(101);
+}
+
+static inline void *uni_alloc(size_t size) {
+    void *p = malloc(size);
+    if (__builtin_expect(p == NULL && size != 0, 0)) uni_oom();
+    return p;
+}
+
+static inline void *uni_alloc_zeroed(size_t count, size_t size) {
+    void *p = calloc(count, size);
+    if (__builtin_expect(p == NULL && count != 0 && size != 0, 0)) uni_oom();
+    return p;
+}
+
+static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
+    int64_t c = *cap > 0 ? *cap : 4;
+    while (c < need) c *= 2;
+    void *p = realloc(*ptr, (size_t)c * elem);
+    if (p == NULL) uni_oom();
+    *ptr = p;
+    *cap = c;
+}
+
+static inline int64_t uni_check_index(int64_t i, int64_t len, int line, int col) {
+    if (__builtin_expect(i < 0 || i >= len, 0)) uni_trap(line, col, "index %lld is out of bounds for length %lld", (long long)i, (long long)len);
+    return i;
+}
+
+static inline void uni_check_slice(int64_t lo, int64_t hi, int64_t len, int line, int col) {
+    if (lo < 0 || hi < lo || hi > len) uni_trap(line, col, "slice %lld..%lld is out of bounds for length %lld", (long long)lo, (long long)hi, (long long)len);
+}
+
+static inline int64_t uni_check_step(int64_t step, int line, int col) {
+    if (step <= 0) uni_trap(line, col, "a range step must be positive, found %lld", (long long)step);
+    return step;
+}
+
+/* Checked integer arithmetic for debug builds. */
+#define UNI_CHECKED(NAME, T, FMT, CAST)                                                                          \
+    static inline T uni_add_##NAME(T a, T b, int line, int col) {                                                \
+        T r;                                                                                                      \
+        if (__builtin_add_overflow(a, b, &r)) uni_trap(line, col, "integer overflow: " FMT " + " FMT " does not fit in `" #NAME "`", (CAST)a, (CAST)b); \
+        return r;                                                                                                 \
+    }                                                                                                             \
+    static inline T uni_sub_##NAME(T a, T b, int line, int col) {                                                \
+        T r;                                                                                                      \
+        if (__builtin_sub_overflow(a, b, &r)) uni_trap(line, col, "integer overflow: " FMT " - " FMT " does not fit in `" #NAME "`", (CAST)a, (CAST)b); \
+        return r;                                                                                                 \
+    }                                                                                                             \
+    static inline T uni_mul_##NAME(T a, T b, int line, int col) {                                                \
+        T r;                                                                                                      \
+        if (__builtin_mul_overflow(a, b, &r)) uni_trap(line, col, "integer overflow: " FMT " * " FMT " does not fit in `" #NAME "`", (CAST)a, (CAST)b); \
+        return r;                                                                                                 \
+    }                                                                                                             \
+    static inline T uni_div_##NAME(T a, T b, int line, int col) {                                                \
+        if (b == 0) uni_trap(line, col, "division by zero: " FMT " / 0", (CAST)a);                                \
+        if ((T)-1 < 0 && b == (T)-1 && a == (T)((CAST)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " / -1 does not fit in `" #NAME "`", (CAST)a); \
+        return (T)(a / b);                                                                                        \
+    }                                                                                                             \
+    static inline T uni_rem_##NAME(T a, T b, int line, int col) {                                                \
+        if (b == 0) uni_trap(line, col, "division by zero: " FMT " %% 0", (CAST)a);                               \
+        if ((T)-1 < 0 && b == (T)-1) return 0;                                                                    \
+        return (T)(a % b);                                                                                        \
+    }                                                                                                             \
+    static inline T uni_neg_##NAME(T a, int line, int col) {                                                     \
+        T r;                                                                                                      \
+        if (__builtin_sub_overflow((T)0, a, &r)) uni_trap(line, col, "integer overflow: -(" FMT ") does not fit in `" #NAME "`", (CAST)a); \
+        return r;                                                                                                 \
+    }                                                                                                             \
+    static inline T uni_shl_##NAME(T a, int64_t b, int line, int col) {                                          \
+        if (b < 0 || b >= (int64_t)(sizeof(T) * 8)) uni_trap(line, col, "shift by %lld is out of range for `" #NAME "`", (long long)b); \
+        return (T)((uint64_t)a << b);                                                                             \
+    }                                                                                                             \
+    static inline T uni_shr_##NAME(T a, int64_t b, int line, int col) {                                          \
+        if (b < 0 || b >= (int64_t)(sizeof(T) * 8)) uni_trap(line, col, "shift by %lld is out of range for `" #NAME "`", (long long)b); \
+        return (T)(a >> b);                                                                                       \
+    }
+
+UNI_CHECKED(i8, int8_t, "%lld", long long)
+UNI_CHECKED(i16, int16_t, "%lld", long long)
+UNI_CHECKED(i32, int32_t, "%lld", long long)
+UNI_CHECKED(i64, int64_t, "%lld", long long)
+UNI_CHECKED(u8, uint8_t, "%llu", unsigned long long)
+UNI_CHECKED(u16, uint16_t, "%llu", unsigned long long)
+UNI_CHECKED(u32, uint32_t, "%llu", unsigned long long)
+UNI_CHECKED(u64, uint64_t, "%llu", unsigned long long)
+
+/* ---------- text ---------- */
+
+static inline uni_str uni_as_str(uni_String s) {
+    return (uni_str){s.ptr, s.len};
+}
+
+static void uni_string_reserve(uni_String *s, int64_t extra) {
+    int64_t need = s->len + extra;
+    if (need <= s->cap) return;
+    int64_t c = s->cap > 0 ? s->cap : 16;
+    while (c < need) c *= 2;
+    uint8_t *p;
+    if (s->cap == 0) {
+        p = (uint8_t *)uni_alloc((size_t)c);
+        if (s->len) memcpy(p, s->ptr, (size_t)s->len);
+    } else {
+        p = (uint8_t *)realloc(s->ptr, (size_t)c);
+        if (p == NULL) uni_oom();
+    }
+    s->ptr = p;
+    s->cap = c;
+}
+
+static void uni_string_push_bytes(uni_String *s, const void *p, int64_t n) {
+    if (n <= 0) return;
+    uni_string_reserve(s, n);
+    memcpy(s->ptr + s->len, p, (size_t)n);
+    s->len += n;
+}
+
+static inline void uni_string_push(uni_String *s, uni_str t) {
+    uni_string_push_bytes(s, t.ptr, t.len);
+}
+
+static int uni_utf8_encode(uint32_t c, uint8_t *out) {
+    if (c < 0x80) {
+        out[0] = (uint8_t)c;
+        return 1;
+    }
+    if (c < 0x800) {
+        out[0] = (uint8_t)(0xC0 | (c >> 6));
+        out[1] = (uint8_t)(0x80 | (c & 0x3F));
+        return 2;
+    }
+    if (c < 0x10000) {
+        out[0] = (uint8_t)(0xE0 | (c >> 12));
+        out[1] = (uint8_t)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (uint8_t)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (uint8_t)(0xF0 | (c >> 18));
+    out[1] = (uint8_t)(0x80 | ((c >> 12) & 0x3F));
+    out[2] = (uint8_t)(0x80 | ((c >> 6) & 0x3F));
+    out[3] = (uint8_t)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+static inline void uni_string_push_char(uni_String *s, uint32_t c) {
+    uint8_t buf[4];
+    int n = uni_utf8_encode(c, buf);
+    uni_string_push_bytes(s, buf, n);
+}
+
+static inline void uni_string_clear(uni_String *s) {
+    if (s->cap == 0) s->ptr = NULL;
+    s->len = 0;
+}
+
+static inline void uni_string_drop(uni_String *s) {
+    if (s->cap) free(s->ptr);
+}
+
+static uni_String uni_str_to_string(uni_str t) {
+    uni_String s = {0};
+    uni_string_push(&s, t);
+    return s;
+}
+
+static inline uni_String uni_string_copy(uni_String s) {
+    if (s.cap == 0) return s; /* static text is shared */
+    return uni_str_to_string(uni_as_str(s));
+}
+
+static inline bool uni_str_eq(uni_str a, uni_str b) {
+    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, (size_t)a.len) == 0);
+}
+
+static inline int uni_str_cmp(uni_str a, uni_str b) {
+    int64_t n = a.len < b.len ? a.len : b.len;
+    int c = n ? memcmp(a.ptr, b.ptr, (size_t)n) : 0;
+    if (c) return c;
+    return a.len < b.len ? -1 : a.len > b.len ? 1 : 0;
+}
+
+static inline bool uni_str_starts_with(uni_str a, uni_str b) {
+    return b.len <= a.len && (b.len == 0 || memcmp(a.ptr, b.ptr, (size_t)b.len) == 0);
+}
+
+static inline bool uni_str_ends_with(uni_str a, uni_str b) {
+    return b.len <= a.len && (b.len == 0 || memcmp(a.ptr + a.len - b.len, b.ptr, (size_t)b.len) == 0);
+}
+
+static int64_t uni_str_find(uni_str a, uni_str b) {
+    if (b.len == 0) return 0;
+    for (int64_t i = 0; i + b.len <= a.len; i++) {
+        if (a.ptr[i] == b.ptr[0] && memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) return i;
+    }
+    return -1;
+}
+
+static inline bool uni_str_contains(uni_str a, uni_str b) {
+    return uni_str_find(a, b) >= 0;
+}
+
+static bool uni_str_contains_char(uni_str a, uint32_t c) {
+    uint8_t buf[4];
+    int n = uni_utf8_encode(c, buf);
+    return uni_str_find(a, (uni_str){buf, n}) >= 0;
+}
+
+static uni_str uni_str_trim(uni_str a) {
+    int64_t lo = 0, hi = a.len;
+    while (lo < hi && (a.ptr[lo] == ' ' || a.ptr[lo] == '\t' || a.ptr[lo] == '\n' || a.ptr[lo] == '\r')) lo++;
+    while (hi > lo && (a.ptr[hi - 1] == ' ' || a.ptr[hi - 1] == '\t' || a.ptr[hi - 1] == '\n' || a.ptr[hi - 1] == '\r')) hi--;
+    return (uni_str){a.ptr + lo, hi - lo};
+}
+
+static uni_String uni_str_to_upper(uni_str a) {
+    uni_String s = uni_str_to_string(a);
+    for (int64_t i = 0; i < s.len; i++)
+        if (s.ptr[i] >= 'a' && s.ptr[i] <= 'z') s.ptr[i] -= 32;
+    return s;
+}
+
+static uni_String uni_str_to_lower(uni_str a) {
+    uni_String s = uni_str_to_string(a);
+    for (int64_t i = 0; i < s.len; i++)
+        if (s.ptr[i] >= 'A' && s.ptr[i] <= 'Z') s.ptr[i] += 32;
+    return s;
+}
+
+static inline uni_str uni_str_slice(uni_str a, int64_t lo, int64_t hi, bool check, int line, int col) {
+    if (check) uni_check_slice(lo, hi, a.len, line, col);
+    return (uni_str){a.ptr + lo, hi - lo};
+}
+
+/* ---------- output ---------- */
+
+static inline uni_out uni_out_string(uni_String *s) {
+    return (uni_out){NULL, s};
+}
+
+static inline void uni_write(uni_out *o, const void *p, int64_t n) {
+    if (o->file)
+        fwrite(p, 1, (size_t)n, o->file);
+    else
+        uni_string_push_bytes(o->buf, p, n);
+}
+
+static inline void uni_write_cstr(uni_out *o, const char *s) {
+    uni_write(o, s, (int64_t)strlen(s));
+}
+
+static inline void uni_write_str(uni_out *o, uni_str s) {
+    uni_write(o, s.ptr, s.len);
+}
+
+static void uni_fmt_i64(uni_out *o, int64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
+    uni_write(o, buf, n);
+}
+
+static void uni_fmt_u64(uni_out *o, uint64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
+    uni_write(o, buf, n);
+}
+
+static void uni_fmt_hex(uni_out *o, uint64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%llx", (unsigned long long)v);
+    uni_write(o, buf, n);
+}
+
+static void uni_fmt_fixed(uni_out *o, double v, int prec) {
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "%.*f", prec, v);
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    uni_write(o, buf, n);
+}
+
+/* Writes the digits of `%.*e` output as Uni prints floats: shortest round trip, always a decimal point. */
+static void uni_fmt_float_digits(uni_out *o, const char *e) {
+    char out[64];
+    int n = 0;
+    const char *p = e;
+    if (*p == '-') {
+        out[n++] = '-';
+        p++;
+    }
+    char digits[32];
+    int nd = 0;
+    while (*p && *p != 'e') {
+        if (*p != '.') digits[nd++] = *p;
+        p++;
+    }
+    int exp = atoi(p + 1);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (exp < -5 || exp >= 16) {
+        out[n++] = digits[0];
+        if (nd > 1) {
+            out[n++] = '.';
+            for (int i = 1; i < nd; i++) out[n++] = digits[i];
+        }
+        n += snprintf(out + n, sizeof out - (size_t)n, "e%d", exp);
+    } else if (exp < 0) {
+        out[n++] = '0';
+        out[n++] = '.';
+        for (int i = 0; i < -exp - 1; i++) out[n++] = '0';
+        for (int i = 0; i < nd; i++) out[n++] = digits[i];
+    } else {
+        for (int i = 0; i <= exp; i++) out[n++] = i < nd ? digits[i] : '0';
+        out[n++] = '.';
+        if (nd > exp + 1)
+            for (int i = exp + 1; i < nd; i++) out[n++] = digits[i];
+        else
+            out[n++] = '0';
+    }
+    uni_write(o, out, n);
+}
+
+static void uni_fmt_f64(uni_out *o, double v) {
+    if (isnan(v)) {
+        uni_write_cstr(o, "nan");
+        return;
+    }
+    if (isinf(v)) {
+        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
+        return;
+    }
+    if (v == 0) {
+        uni_write_cstr(o, signbit(v) ? "-0.0" : "0.0");
+        return;
+    }
+    char buf[64];
+    for (int prec = 1; prec <= 17; prec++) {
+        snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
+        if (strtod(buf, NULL) == v) break;
+    }
+    uni_fmt_float_digits(o, buf);
+}
+
+static void uni_fmt_f32(uni_out *o, float v) {
+    if (isnan(v)) {
+        uni_write_cstr(o, "nan");
+        return;
+    }
+    if (isinf(v)) {
+        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
+        return;
+    }
+    if (v == 0) {
+        uni_write_cstr(o, signbit(v) ? "-0.0" : "0.0");
+        return;
+    }
+    char buf[64];
+    for (int prec = 1; prec <= 9; prec++) {
+        snprintf(buf, sizeof buf, "%.*e", prec - 1, (double)v);
+        if (strtof(buf, NULL) == v) break;
+    }
+    uni_fmt_float_digits(o, buf);
+}
+
+static inline void uni_fmt_bool(uni_out *o, bool v) {
+    uni_write_cstr(o, v ? "true" : "false");
+}
+
+static void uni_write_escaped(uni_out *o, const uint8_t *p, int64_t n, char quote) {
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t c = p[i];
+        switch (c) {
+        case '\n': uni_write_cstr(o, "\\n"); break;
+        case '\t': uni_write_cstr(o, "\\t"); break;
+        case '\r': uni_write_cstr(o, "\\r"); break;
+        case '\\': uni_write_cstr(o, "\\\\"); break;
+        default:
+            if (c == (uint8_t)quote) {
+                char esc[2] = {'\\', quote};
+                uni_write(o, esc, 2);
+            } else if (c < 0x20) {
+                char buf[16];
+                int k = snprintf(buf, sizeof buf, "\\u{%x}", c);
+                uni_write(o, buf, k);
+            } else {
+                uni_write(o, &c, 1);
+            }
+        }
+    }
+}
+
+static void uni_fmt_char(uni_out *o, uint32_t c, bool nested) {
+    uint8_t buf[4];
+    int n = uni_utf8_encode(c, buf);
+    if (!nested) {
+        uni_write(o, buf, n);
+        return;
+    }
+    uni_write(o, "'", 1);
+    uni_write_escaped(o, buf, n, '\'');
+    uni_write(o, "'", 1);
+}
+
+static void uni_fmt_str(uni_out *o, uni_str s, bool nested) {
+    if (!nested) {
+        uni_write_str(o, s);
+        return;
+    }
+    uni_write(o, "\"", 1);
+    uni_write_escaped(o, s.ptr, s.len, '"');
+    uni_write(o, "\"", 1);
+}
+
+static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, bool zero) {
+    int64_t chars = 0;
+    for (int64_t i = 0; i < s.len; i++)
+        if ((s.ptr[i] & 0xC0) != 0x80) chars++;
+    int64_t pad = width > chars ? width - chars : 0;
+    if (left) {
+        uni_write(o, s.ptr, s.len);
+        for (int64_t i = 0; i < pad; i++) uni_write(o, " ", 1);
+    } else if (zero) {
+        int64_t start = 0;
+        if (s.len > 0 && s.ptr[0] == '-') {
+            uni_write(o, "-", 1);
+            start = 1;
+        }
+        for (int64_t i = 0; i < pad; i++) uni_write(o, "0", 1);
+        uni_write(o, s.ptr + start, s.len - start);
+    } else {
+        for (int64_t i = 0; i < pad; i++) uni_write(o, " ", 1);
+        uni_write(o, s.ptr, s.len);
+    }
+}
+
+/* ---------- parsing ---------- */
+
+static uni_Error uni_error_parse(const char *prefix, uni_str text) {
+    uni_String m = {0};
+    uni_string_push_bytes(&m, prefix, (int64_t)strlen(prefix));
+    uni_string_push_bytes(&m, "\"", 1);
+    uni_string_push(&m, text);
+    uni_string_push_bytes(&m, "\"", 1);
+    return (uni_Error){m};
+}
+
+/* Parses an integer in [min, max]. Returns false if the text is not one. */
+static bool uni_parse_int(uni_str s, bool is_signed, int64_t min, uint64_t max, uint64_t *out_bits) {
+    int64_t i = 0;
+    bool neg = false;
+    if (i < s.len && (s.ptr[i] == '+' || s.ptr[i] == '-')) {
+        neg = s.ptr[i] == '-';
+        i++;
+    }
+    if (i >= s.len) return false;
+    uint64_t v = 0;
+    for (; i < s.len; i++) {
+        uint8_t c = s.ptr[i];
+        if (c < '0' || c > '9') return false;
+        if (v > (UINT64_MAX - (c - '0')) / 10) return false;
+        v = v * 10 + (c - '0');
+    }
+    if (neg) {
+        if (!is_signed) return v == 0 ? (*out_bits = 0, true) : false;
+        if (v > (uint64_t)(-(min + 1)) + 1) return false;
+        *out_bits = (uint64_t)0 - v;
+        return true;
+    }
+    if (v > max) return false;
+    *out_bits = v;
+    return true;
+}
+
+static bool uni_parse_float(uni_str s, double *out) {
+    if (s.len == 0 || s.len > 255) return false;
+    char buf[256];
+    memcpy(buf, s.ptr, (size_t)s.len);
+    buf[s.len] = 0;
+    bool digit = false;
+    for (int64_t i = 0; i < s.len; i++) {
+        char c = buf[i];
+        if (c >= '0' && c <= '9') digit = true;
+        else if (!(c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')) return false;
+    }
+    if (!digit) return false;
+    char *end;
+    *out = strtod(buf, &end);
+    return *end == 0;
+}
+
+/* ---------- program start ---------- */
+
+static void uni_init(int argc, char **argv, const char *path) {
+    uni_source_path = path;
+    uni_stdout_v.file = stdout;
+    uni_stderr_v.file = stderr;
+    uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));
+    uni_args.len = argc;
+    for (int i = 0; i < argc; i++) uni_args.ptr[i] = (uni_str){(const uint8_t *)argv[i], (int64_t)strlen(argv[i])};
+}

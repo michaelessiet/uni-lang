@@ -1,0 +1,352 @@
+//! Acceptance tests: the programs in `examples/` and `compiler/tests/programs/` must behave exactly as
+//! their companion files say (see examples/README.md).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// The runnable examples this compiler supports. The rest need later milestones.
+const RUNNABLE: &[&str] = &[
+    "01_hello",
+    "02_bindings",
+    "03_control_flow",
+    "04_functions",
+    "05_structs",
+    "06_enums_match",
+    "07_optionals",
+    "08_errors",
+    "11_ownership",
+    "18_reorder",
+    "19_tests",
+    "20_calculator",
+];
+
+/// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
+const NOT_YET: &[&str] = &["09_collections", "10_strings", "12_views", "13_shared", "14_closures", "15_generics_interfaces", "16_unsafe", "17_c_interop"];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn uni(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_uni")).args(args).current_dir(root()).output().expect("run uni")
+}
+
+fn read(rel: &str) -> String {
+    std::fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("read {}: {}", rel, e))
+}
+
+fn exists(rel: &str) -> bool {
+    root().join(rel).exists()
+}
+
+#[test]
+fn runnable_examples() {
+    let mut failures = vec![];
+    for name in RUNNABLE {
+        let file = format!("examples/{}.uni", name);
+        let out = uni(&["run", &file]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want_out = read(&format!("examples/{}.out", name));
+        let err_file = format!("examples/{}.err", name);
+        let (want_err, want_code) = if exists(&err_file) { (read(&err_file), 1) } else { (String::new(), 0) };
+        if stdout != want_out {
+            failures.push(format!("{}: stdout differs\n--- got\n{}--- want\n{}", name, stdout, want_out));
+        }
+        if stderr != want_err {
+            failures.push(format!("{}: stderr differs\n--- got\n{}--- want\n{}", name, stderr, want_err));
+        }
+        if out.status.code() != Some(want_code) {
+            failures.push(format!("{}: exit status {:?}, want {}", name, out.status.code(), want_code));
+        }
+        let test_out = format!("examples/{}.test.out", name);
+        if exists(&test_out) {
+            let t = uni(&["test", &file]);
+            let got = String::from_utf8_lossy(&t.stdout);
+            if got != read(&test_out) {
+                failures.push(format!("{}: `uni test` output differs\n{}", name, got));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn unsupported_examples_fail_cleanly() {
+    for name in NOT_YET {
+        let out = uni(&["check", &format!("examples/{}.uni", name)]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{}", name);
+        assert!(stderr.contains("error[E0900]"), "{} should report an unsupported feature:\n{}", name, stderr);
+        assert!(!stderr.contains("panicked"), "{}", stderr);
+    }
+}
+
+#[test]
+fn bench_program_checks() {
+    let out = uni(&["check", "bench/uni/bench.uni"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn error_examples() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join("examples/errors"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".uni"))
+        .map(|n| n.trim_end_matches(".uni").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn error_examples_text() {
+    let mut failures = vec![];
+    for name in error_examples() {
+        let out = uni(&["check", &format!("examples/errors/{}.uni", name)]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("examples/errors/{}.expected", name));
+        if got != want {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+        if out.status.code() != Some(1) {
+            failures.push(format!("{}: exit status {:?}", name, out.status.code()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn error_examples_json() {
+    let mut failures = vec![];
+    for name in error_examples() {
+        let out = uni(&["check", "--json", &format!("examples/errors/{}.uni", name)]);
+        let got: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| parse_json(l)).collect();
+        let want = parse_json(&read(&format!("examples/errors/{}.json", name)));
+        if got.len() != 1 || got[0] != want {
+            failures.push(format!("{}:\n got {:?}\nwant {:?}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// "Applying a fix's edits to the file must make it compile."
+#[test]
+fn error_fixes_compile() {
+    let dir = std::env::temp_dir().join(format!("uni-fix-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in error_examples() {
+        let file = format!("examples/errors/{}.uni", name);
+        let src = read(&file);
+        let out = uni(&["check", "--json", &file]);
+        let diag = parse_json(String::from_utf8_lossy(&out.stdout).lines().next().unwrap());
+        let Json::Arr(fixes) = diag.get("fixes") else { panic!() };
+        for (i, fix) in fixes.iter().enumerate() {
+            let Json::Arr(edits) = fix.get("edits") else { panic!() };
+            let fixed = apply_edits(&src, edits);
+            let path = dir.join(format!("{}_{}.uni", name, i));
+            std::fs::write(&path, &fixed).unwrap();
+            let r = uni(&["check", path.to_str().unwrap()]);
+            assert!(r.status.success(), "fix {} of {} does not compile:\n{}\n{}", i + 1, name, fixed, String::from_utf8_lossy(&r.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn apply_edits(src: &str, edits: &[Json]) -> String {
+    let mut lines: Vec<Vec<char>> = src.split('\n').map(|l| l.chars().collect()).collect();
+    // Apply from the end so earlier positions stay valid.
+    let mut es: Vec<(usize, usize, usize, String)> = edits
+        .iter()
+        .map(|e| (e.num("line"), e.num("col"), e.num("end_col"), e.str("replace")))
+        .collect();
+    es.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    for (line, col, end, rep) in es {
+        let l = &mut lines[line - 1];
+        let tail: Vec<char> = l.split_off(end - 1);
+        l.truncate(col - 1);
+        l.extend(rep.chars());
+        l.extend(tail);
+    }
+    lines.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn regression_programs() {
+    let dir = root().join("compiler/tests/programs");
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map(|e| e != "uni").unwrap_or(true) {
+            continue;
+        }
+        let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        let out = uni(&["run", &rel]);
+        let want = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        let got = String::from_utf8_lossy(&out.stdout);
+        if got != want || !out.status.success() {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, String::from_utf8_lossy(&out.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn debug_traps() {
+    let dir = std::env::temp_dir().join(format!("uni-trap-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    var x: u8 = 250\n    x += 10\n}\n", "integer overflow: 250 + 10 does not fit in `u8`", ":3:7"),
+        ("fn main() {\n    const items = [1, 2, 3]\n    var i = 3\n    print(items[i])\n}\n", "index 3 is out of bounds for length 3", ":4:11"),
+        ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":5:11"),
+        ("fn main() {\n    const n = 70000\n    print(n as u16)\n}\n", "70000 does not fit in `u16`", ":3:11"),
+        ("fn main() {\n    const z = 0\n    print(10 / z)\n}\n", "division by zero", ":3:11"),
+        ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("trap{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        let out = uni(&["run", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{}", stderr);
+        assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- a small JSON reader for comparing diagnostics ----------
+
+#[derive(Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn get(&self, k: &str) -> &Json {
+        match self {
+            Json::Obj(m) => m.get(k).unwrap_or(&Json::Null),
+            _ => &Json::Null,
+        }
+    }
+    fn num(&self, k: &str) -> usize {
+        match self.get(k) {
+            Json::Num(n) => *n as usize,
+            other => panic!("{} is {:?}", k, other),
+        }
+    }
+    fn str(&self, k: &str) -> String {
+        match self.get(k) {
+            Json::Str(s) => s.clone(),
+            other => panic!("{} is {:?}", k, other),
+        }
+    }
+}
+
+fn parse_json(s: &str) -> Json {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let v = value(&chars, &mut i);
+    ws(&chars, &mut i);
+    assert_eq!(i, chars.len(), "trailing text in JSON: {}", s);
+    v
+}
+
+fn ws(c: &[char], i: &mut usize) {
+    while *i < c.len() && c[*i].is_whitespace() {
+        *i += 1;
+    }
+}
+
+fn value(c: &[char], i: &mut usize) -> Json {
+    ws(c, i);
+    match c[*i] {
+        '{' => {
+            *i += 1;
+            let mut m = BTreeMap::new();
+            loop {
+                ws(c, i);
+                if c[*i] == '}' {
+                    *i += 1;
+                    return Json::Obj(m);
+                }
+                let Json::Str(k) = value(c, i) else { panic!("object key") };
+                ws(c, i);
+                assert_eq!(c[*i], ':');
+                *i += 1;
+                let v = value(c, i);
+                m.insert(k, v);
+                ws(c, i);
+                if c[*i] == ',' {
+                    *i += 1;
+                }
+            }
+        }
+        '[' => {
+            *i += 1;
+            let mut a = vec![];
+            loop {
+                ws(c, i);
+                if c[*i] == ']' {
+                    *i += 1;
+                    return Json::Arr(a);
+                }
+                a.push(value(c, i));
+                ws(c, i);
+                if c[*i] == ',' {
+                    *i += 1;
+                }
+            }
+        }
+        '"' => {
+            *i += 1;
+            let mut s = String::new();
+            while c[*i] != '"' {
+                if c[*i] == '\\' {
+                    *i += 1;
+                    match c[*i] {
+                        'n' => s.push('\n'),
+                        't' => s.push('\t'),
+                        'r' => s.push('\r'),
+                        'u' => {
+                            let hex: String = c[*i + 1..*i + 5].iter().collect();
+                            s.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+                            *i += 4;
+                        }
+                        other => s.push(other),
+                    }
+                } else {
+                    s.push(c[*i]);
+                }
+                *i += 1;
+            }
+            *i += 1;
+            Json::Str(s)
+        }
+        't' => {
+            *i += 4;
+            Json::Bool(true)
+        }
+        'f' => {
+            *i += 5;
+            Json::Bool(false)
+        }
+        'n' => {
+            *i += 4;
+            Json::Null
+        }
+        _ => {
+            let start = *i;
+            while *i < c.len() && (c[*i].is_ascii_digit() || matches!(c[*i], '-' | '+' | '.' | 'e' | 'E')) {
+                *i += 1;
+            }
+            Json::Num(c[start..*i].iter().collect::<String>().parse().unwrap())
+        }
+    }
+}

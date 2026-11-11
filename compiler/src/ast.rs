@@ -1,0 +1,347 @@
+//! The syntax tree produced by the parser.
+
+use crate::lexer::FmtSpec;
+use crate::source::Span;
+
+#[derive(Clone, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeExpr {
+    Named { name: Ident, args: Vec<TypeExpr>, span: Span },
+    Slice(Box<TypeExpr>, Span),
+    Array(Box<TypeExpr>, Box<Expr>, Span),
+    Tuple(Vec<TypeExpr>, Span),
+    Optional(Box<TypeExpr>, Span),
+    Void(Span),
+    /// A type form this compiler does not support yet: `fn(..)`, `*T`, `shared T`, `any I`.
+    Unsupported(&'static str, Span),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named { span, .. }
+            | TypeExpr::Slice(_, span)
+            | TypeExpr::Array(_, _, span)
+            | TypeExpr::Tuple(_, span)
+            | TypeExpr::Optional(_, span)
+            | TypeExpr::Void(span)
+            | TypeExpr::Unsupported(_, span) => *span,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Const(ConstDecl),
+    Test(TestDecl),
+    Import(ImportDecl),
+    Unsupported(&'static str, Span),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamMode {
+    Read,
+    Mut,
+    Own,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub mode: ParamMode,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub default: Option<Expr>,
+    /// From the mode keyword (if any) to the end of the name.
+    pub span: Span,
+    pub is_self: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDecl {
+    pub name: Ident,
+    pub attrs: Vec<Ident>,
+    pub generics: Vec<Ident>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub ret_ref: Option<Span>,
+    pub body: Block,
+    pub is_unsafe: bool,
+    pub is_async: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDecl {
+    pub name: Ident,
+    pub generics: Vec<Ident>,
+    pub implements: Vec<TypeExpr>,
+    pub fields: Vec<Field>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: Ident,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub generics: Vec<Ident>,
+    pub implements: Vec<TypeExpr>,
+    pub variants: Vec<Variant>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct TestDecl {
+    pub name: String,
+    pub span: Span,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportDecl {
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub c_header: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Binding {
+    Name(Ident),
+    Discard(Span),
+    Tuple(Vec<Binding>, Span),
+}
+
+impl Binding {
+    pub fn span(&self) -> Span {
+        match self {
+            Binding::Name(i) => i.span,
+            Binding::Discard(s) | Binding::Tuple(_, s) => *s,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let { kw: Span, is_var: bool, binding: Binding, ty: Option<TypeExpr>, value: Expr },
+    Assign { target: Expr, op: Option<BinOp>, op_span: Span, value: Expr },
+    Expr(Expr),
+    While { cond: Expr, body: Block },
+    For { is_mut: bool, first: Binding, second: Option<Binding>, iter: Expr, body: Block, span: Span },
+    Return { value: Option<Expr>, span: Span },
+    Break(Span),
+    Continue(Span),
+    Assert { cond: Expr, span: Span },
+}
+
+#[derive(Clone, Debug)]
+pub enum Cond {
+    Expr(Expr),
+    Let { binding: Binding, value: Expr, kw: Span },
+}
+
+#[derive(Clone, Debug)]
+pub struct IfExpr {
+    pub cond: Cond,
+    pub then: Block,
+    pub else_: Option<Else>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Else {
+    Block(Block),
+    If(Box<IfExpr>),
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchExpr {
+    pub scrutinee: Expr,
+    pub arms: Vec<Arm>,
+    /// From `match` to the end of the scrutinee.
+    pub head: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pats: Vec<Pattern>,
+    pub body: ArmBody,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    Wild(Span),
+    Bind(Ident),
+    Int { text: String, neg: bool, span: Span },
+    Str(String, Span),
+    Char(u32, Span),
+    Bool(bool, Span),
+    Variant { name: Ident, args: Option<Vec<Pattern>>, span: Span },
+    Tuple(Vec<Pattern>, Span),
+}
+
+impl Pattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Wild(s) | Pattern::Str(_, s) | Pattern::Char(_, s) | Pattern::Bool(_, s) | Pattern::Tuple(_, s) => *s,
+            Pattern::Bind(i) => i.span,
+            Pattern::Int { span, .. } | Pattern::Variant { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum StrPart {
+    Lit(String),
+    Expr(Expr, Option<FmtSpec>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub name: Option<Ident>,
+    pub mut_span: Option<Span>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    AddWrap,
+    SubWrap,
+    MulWrap,
+    Shl,
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Coalesce,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::AddWrap => "+%",
+            BinOp::SubWrap => "-%",
+            BinOp::MulWrap => "*%",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Coalesce => "??",
+        }
+    }
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    Int(String),
+    Float(String),
+    Str(Vec<StrPart>),
+    Char(u32),
+    Bool(bool),
+    Name(Ident),
+    /// `List<i64>` in expression position, as in `List<i64>.new()`.
+    TypePath { name: Ident, args: Vec<TypeExpr> },
+    Field(Box<Expr>, Ident),
+    TupleField(Box<Expr>, u32, Span),
+    Index(Box<Expr>, Box<Expr>),
+    Call { callee: Box<Expr>, args: Vec<Arg> },
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    As(Box<Expr>, TypeExpr),
+    Range { lo: Box<Expr>, hi: Box<Expr>, inclusive: bool },
+    Try(Box<Expr>),
+    Unwrap(Box<Expr>),
+    If(Box<IfExpr>),
+    Match(Box<MatchExpr>),
+    StructLit { ty: Box<Expr>, fields: Vec<(Ident, Expr)> },
+    List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Paren(Box<Expr>),
+}

@@ -1,0 +1,3858 @@
+//! Name resolution, type checking and lowering to the typed IR.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{self, BinOp, ParamMode, UnOp};
+use crate::diag::{edit, edit_distance, Diagnostic};
+use crate::exhaust;
+use crate::ir::{self, Builtin, Coerce, ExprKind as K, LocalKind, ViewSource};
+use crate::source::{Source, Span};
+use crate::types::{show, IntKind, Ty, TypeNames, I64};
+
+// ---------- tables ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Sym {
+    Fn(usize),
+    Struct(usize),
+    Enum(usize),
+    Const(usize),
+    Variant(usize, usize),
+    Field(usize, usize),
+}
+
+struct FieldInfo<'a> {
+    name: String,
+    span: Span,
+    ty: Ty,
+    ty_span: Span,
+    default: Option<&'a ast::Expr>,
+}
+
+struct StructInfo<'a> {
+    name: String,
+    span: Span,
+    fields: Vec<FieldInfo<'a>>,
+    methods: HashMap<String, usize>,
+    owned: bool,
+    decl: &'a ast::StructDecl,
+}
+
+struct VariantInfo<'a> {
+    name: String,
+    span: Span,
+    fields: Vec<FieldInfo<'a>>,
+}
+
+struct EnumInfo<'a> {
+    name: String,
+    span: Span,
+    variants: Vec<VariantInfo<'a>>,
+    methods: HashMap<String, usize>,
+    owned: bool,
+    decl: &'a ast::EnumDecl,
+}
+
+struct ParamInfo<'a> {
+    name: String,
+    mode: ParamMode,
+    ty: Ty,
+    span: Span,
+    name_span: Span,
+    default: Option<&'a ast::Expr>,
+    is_self: bool,
+}
+
+struct FnInfo<'a> {
+    name: String,
+    span: Span,
+    params: Vec<ParamInfo<'a>>,
+    ret: Ty,
+    ret_span: Option<Span>,
+    owner: Option<Ty>,
+    decl: Option<&'a ast::FnDecl>,
+    body: &'a ast::Block,
+    c_name: String,
+    test_name: Option<String>,
+}
+
+struct ConstInfo<'a> {
+    name: String,
+    span: Span,
+    decl: &'a ast::ConstDecl,
+    state: u8, // 0 unchecked, 1 in progress, 2 done
+    value: Option<ir::Expr>,
+}
+
+struct Ctx {
+    locals: Vec<ir::Local>,
+    scopes: Vec<Vec<usize>>,
+    ret: Ty,
+    ret_span: Option<Span>,
+    fn_name: String,
+    loops: u32,
+    local_refs: Vec<Vec<Span>>,
+    c_names: HashSet<String>,
+}
+
+impl Ctx {
+    fn global() -> Ctx {
+        Ctx {
+            locals: vec![],
+            scopes: vec![vec![]],
+            ret: Ty::Void,
+            ret_span: None,
+            fn_name: String::new(),
+            loops: 0,
+            local_refs: vec![],
+            c_names: HashSet::new(),
+        }
+    }
+}
+
+/// What kind of place an expression is, for deciding between moves and views.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cat {
+    /// A fresh value; whoever receives it owns it.
+    Owned,
+    /// A location reached from a local.
+    Place { root: usize, bare: bool, indexed: bool },
+    /// Refers to data owned elsewhere.
+    View,
+}
+
+pub struct Checker<'a> {
+    src: &'a Source,
+    diags: Vec<Diagnostic>,
+    structs: Vec<StructInfo<'a>>,
+    enums: Vec<EnumInfo<'a>>,
+    fns: Vec<FnInfo<'a>>,
+    consts: Vec<ConstInfo<'a>>,
+    globals: HashMap<String, Sym>,
+    modules: HashMap<String, Span>,
+    refs: HashMap<Sym, Vec<Span>>,
+    out: Vec<Option<ir::Function>>,
+    cur: Ctx,
+    /// Type parameters of the item being resolved; generics are not supported yet, so they become poison.
+    generic_names: HashSet<String>,
+}
+
+impl<'a> TypeNames for Checker<'a> {
+    fn struct_name(&self, id: usize) -> &str {
+        &self.structs[id].name
+    }
+    fn enum_name(&self, id: usize) -> &str {
+        &self.enums[id].name
+    }
+}
+
+const PRELUDE: &[&str] = &[
+    "print", "eprint", "error", "panic", "Some", "None", "Ok", "Err", "String", "List", "Map", "Set", "Box", "Result", "Error",
+    "ref_count", "same", "size_of",
+];
+
+const BUILTIN_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str"];
+
+// ---------- naming ----------
+
+fn words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = vec![];
+    let mut cur = String::new();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if c == '_' {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if c.is_uppercase() && !cur.is_empty() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).map(|n| n.is_lowercase()).unwrap_or(false);
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                words.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn to_snake(name: &str) -> String {
+    words(name).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("_")
+}
+
+fn to_pascal(name: &str) -> String {
+    words(name)
+        .iter()
+        .map(|w| {
+            let lower = w.to_lowercase();
+            let mut c = lower.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn to_upper_snake(name: &str) -> String {
+    words(name).iter().map(|w| w.to_uppercase()).collect::<Vec<_>>().join("_")
+}
+
+fn is_snake(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+fn is_pascal(name: &str) -> bool {
+    name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) && !name.contains('_')
+}
+fn is_upper_snake(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn article(t: &str) -> &'static str {
+    let t = t.trim_start_matches('`');
+    match t.chars().next() {
+        Some('i') | Some('f') | Some('a') | Some('e') | Some('o') | Some('E') | Some('A') | Some('I') | Some('O') => "an",
+        _ => "a",
+    }
+}
+
+fn parse_int_literal(text: &str) -> Option<u128> {
+    let t: String = text.chars().filter(|c| *c != '_').collect();
+    if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u128::from_str_radix(h, 16).ok()
+    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+        u128::from_str_radix(b, 2).ok()
+    } else if let Some(o) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
+        u128::from_str_radix(o, 8).ok()
+    } else {
+        t.parse().ok()
+    }
+}
+
+fn is_untyped_literal(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
+        ast::ExprKind::Unary(UnOp::Neg, x) | ast::ExprKind::Paren(x) => is_untyped_literal(x),
+        ast::ExprKind::Binary(op, l, r) => {
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) && is_untyped_literal(l) && is_untyped_literal(r)
+        }
+        _ => false,
+    }
+}
+
+/// The value type inside `T?` and `Result<T>`, for typing literals.
+fn literal_target(t: &Ty) -> &Ty {
+    match t {
+        Ty::Option(inner) => literal_target(inner),
+        Ty::Result(v, _) => literal_target(v),
+        _ => t,
+    }
+}
+
+pub fn is_view_type(t: &Ty) -> bool {
+    match t {
+        Ty::Str | Ty::Slice(_) => true,
+        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => is_view_type(e),
+        Ty::Result(a, b) => is_view_type(a) || is_view_type(b),
+        Ty::Tuple(ts) => ts.iter().any(is_view_type),
+        _ => false,
+    }
+}
+
+impl<'a> Checker<'a> {
+    pub fn new(src: &'a Source) -> Checker<'a> {
+        Checker {
+            src,
+            diags: vec![],
+            structs: vec![],
+            enums: vec![],
+            fns: vec![],
+            consts: vec![],
+            globals: HashMap::new(),
+            modules: HashMap::new(),
+            refs: HashMap::new(),
+            out: vec![],
+            cur: Ctx::global(),
+            generic_names: HashSet::new(),
+        }
+    }
+
+    fn err(&mut self, d: Diagnostic) {
+        self.diags.push(d);
+    }
+
+    fn show(&self, t: &Ty) -> String {
+        show(t, self)
+    }
+
+    fn text(&self, span: Span) -> String {
+        self.src.slice(span).to_string()
+    }
+
+    fn line_of(&self, span: Span) -> usize {
+        self.src.line_col(span.lo).0
+    }
+
+    pub fn is_owned(&self, t: &Ty) -> bool {
+        match t {
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error => true,
+            Ty::Option(e) | Ty::Array(e, _) => self.is_owned(e),
+            Ty::Result(a, b) => self.is_owned(a) || self.is_owned(b),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.is_owned(t)),
+            Ty::Struct(id) => self.structs[*id].owned,
+            Ty::Enum(id) => self.enums[*id].owned,
+            _ => false,
+        }
+    }
+
+    fn add_ref(&mut self, sym: Sym, span: Span) {
+        self.refs.entry(sym).or_default().push(span);
+    }
+
+    // ---------- declarations ----------
+
+    pub fn run(mut self, prog: &'a ast::Program, test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
+        self.collect(prog);
+        self.resolve_fields();
+        self.compute_owned();
+        self.check_recursive_types();
+        self.resolve_signatures();
+        self.check_field_views();
+        for i in 0..self.consts.len() {
+            self.check_const(i);
+        }
+        self.out = (0..self.fns.len()).map(|_| None).collect();
+        for i in 0..self.fns.len() {
+            self.check_fn(i);
+        }
+        self.check_naming();
+        let main = self.globals.get("main").and_then(|s| if let Sym::Fn(f) = s { Some(*f) } else { None });
+        let has_tests = self.fns.iter().any(|f| f.test_name.is_some());
+        {
+            match main {
+                None if test_mode || has_tests => {}
+                None => {
+                    let end = self.src.text.len() as u32;
+                    self.err(Diagnostic::new("E0502", "the program has no `main` function", Span::empty_at(end.min(0)), "a program starts at `fn main()`"));
+                }
+                Some(f) => {
+                    let info = &self.fns[f];
+                    let ok_ret = info.ret == Ty::Void || info.ret == Ty::Result(Box::new(Ty::Void), Box::new(Ty::Error));
+                    if !info.params.is_empty() || !ok_ret {
+                        let span = info.span;
+                        let label = if !info.params.is_empty() {
+                            "command-line arguments come from `os.args()`".to_string()
+                        } else {
+                            format!("`main` cannot return `{}`", self.show(&info.ret))
+                        };
+                        let mut d = Diagnostic::new("E0503", "`main` must be `fn main()` or `fn main(): Result<void>`", span, label);
+                        if let Some(rs) = info.ret_span {
+                            d = d.related(rs, "declared return type");
+                        }
+                        self.err(d);
+                    }
+                }
+            }
+        }
+        if !self.diags.is_empty() {
+            let mut d = self.diags;
+            crate::diag::normalize(&mut d);
+            return (None, d);
+        }
+        let structs = self
+            .structs
+            .iter()
+            .map(|s| ir::StructDef {
+                name: s.name.clone(),
+                fields: s.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: f.ty.clone() }).collect(),
+            })
+            .collect();
+        let enums = self
+            .enums
+            .iter()
+            .map(|e| ir::EnumDef {
+                name: e.name.clone(),
+                variants: e
+                    .variants
+                    .iter()
+                    .map(|v| ir::VariantDef {
+                        name: v.name.clone(),
+                        fields: v.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: f.ty.clone() }).collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
+        let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
+        let program = ir::Program { structs, enums, fns, tests, main };
+        let mut moves = crate::moves::check(&program, self.src);
+        if !moves.is_empty() {
+            crate::diag::normalize(&mut moves);
+            return (None, moves);
+        }
+        (Some(program), vec![])
+    }
+
+    fn declare(&mut self, name: &ast::Ident, sym: Sym) {
+        if PRELUDE.contains(&name.name.as_str()) || BUILTIN_TYPES.contains(&name.name.as_str()) {
+            self.err(Diagnostic::new(
+                "E0112",
+                format!("`{}` is a built-in name and cannot be declared again", name.name),
+                name.span,
+                "choose another name",
+            ));
+            return;
+        }
+        if let Some(prev) = self.globals.get(&name.name) {
+            let prev_span = self.sym_span(*prev);
+            self.err(
+                Diagnostic::new("E0112", format!("`{}` is declared twice", name.name), name.span, "declared again here")
+                    .related(prev_span, "first declared here"),
+            );
+            return;
+        }
+        self.globals.insert(name.name.clone(), sym);
+    }
+
+    fn sym_span(&self, s: Sym) -> Span {
+        match s {
+            Sym::Fn(i) => self.fns[i].span,
+            Sym::Struct(i) => self.structs[i].span,
+            Sym::Enum(i) => self.enums[i].span,
+            Sym::Const(i) => self.consts[i].span,
+            Sym::Variant(e, v) => self.enums[e].variants[v].span,
+            Sym::Field(s, f) => self.structs[s].fields[f].span,
+        }
+    }
+
+    fn collect(&mut self, prog: &'a ast::Program) {
+        let mut test_count = 0;
+        for item in &prog.items {
+            match item {
+                ast::Item::Struct(s) => {
+                    if !s.generics.is_empty() {
+                        self.err(unsupported("generic structs", s.name.span));
+                    }
+                    if !s.implements.is_empty() {
+                        self.err(unsupported("interfaces", s.implements[0].span()));
+                    }
+                    let id = self.structs.len();
+                    self.structs.push(StructInfo {
+                        name: s.name.name.clone(),
+                        span: s.name.span,
+                        fields: vec![],
+                        methods: HashMap::new(),
+                        owned: false,
+                        decl: s,
+                    });
+                    self.declare(&s.name, Sym::Struct(id));
+                }
+                ast::Item::Enum(e) => {
+                    if !e.generics.is_empty() {
+                        self.err(unsupported("generic enums", e.name.span));
+                    }
+                    if !e.implements.is_empty() {
+                        self.err(unsupported("interfaces", e.implements[0].span()));
+                    }
+                    let id = self.enums.len();
+                    self.enums.push(EnumInfo {
+                        name: e.name.name.clone(),
+                        span: e.name.span,
+                        variants: vec![],
+                        methods: HashMap::new(),
+                        owned: false,
+                        decl: e,
+                    });
+                    self.declare(&e.name, Sym::Enum(id));
+                }
+                ast::Item::Fn(f) => {
+                    let id = self.push_fn(f, None);
+                    self.declare(&f.name, Sym::Fn(id));
+                }
+                ast::Item::Const(c) => {
+                    let id = self.consts.len();
+                    self.consts.push(ConstInfo { name: c.name.name.clone(), span: c.name.span, decl: c, state: 0, value: None });
+                    self.declare(&c.name, Sym::Const(id));
+                }
+                ast::Item::Test(t) => {
+                    test_count += 1;
+                    let id = self.fns.len();
+                    self.fns.push(FnInfo {
+                        name: format!("test \"{}\"", t.name),
+                        span: t.span,
+                        params: vec![],
+                        ret: Ty::Result(Box::new(Ty::Void), Box::new(Ty::Error)),
+                        ret_span: None,
+                        owner: None,
+                        decl: None,
+                        body: &t.body,
+                        c_name: format!("uni_test_{}", test_count),
+                        test_name: Some(t.name.clone()),
+                    });
+                    let _ = id;
+                }
+                ast::Item::Import(imp) => {
+                    if let Some(h) = &imp.c_header {
+                        let _ = h;
+                        self.err(unsupported("C header imports", imp.span));
+                        continue;
+                    }
+                    let path: Vec<&str> = imp.path.iter().map(|i| i.name.as_str()).collect();
+                    let name = path.join(".");
+                    if name != "math" && name != "os" {
+                        self.err(Diagnostic::new(
+                            "E0501",
+                            format!("unknown module `{}`", name),
+                            imp.span,
+                            "this compiler provides the `math` and `os` modules",
+                        ));
+                        continue;
+                    }
+                    if imp.alias.is_some() {
+                        self.err(unsupported("renamed imports", imp.span));
+                        continue;
+                    }
+                    self.modules.insert(name, imp.span);
+                }
+                ast::Item::Unsupported(what, span) => self.err(unsupported(what, *span)),
+            }
+        }
+    }
+
+    fn push_fn(&mut self, f: &'a ast::FnDecl, owner: Option<(Ty, String)>) -> usize {
+        if !f.generics.is_empty() {
+            self.err(unsupported("generic functions", f.name.span));
+        }
+        if f.is_unsafe {
+            self.err(unsupported("`unsafe` functions", f.span));
+        }
+        if f.is_async {
+            self.err(unsupported("`async` functions", f.span));
+        }
+        if let Some(s) = f.ret_ref {
+            self.err(unsupported("returned views (`&T`)", s));
+        }
+        for a in &f.attrs {
+            if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline") {
+                let msg = if a.name == "export" || a.name == "blocking" {
+                    format!("the `@{}` attribute is not supported by this compiler yet", a.name)
+                } else {
+                    format!("unknown attribute `@{}`", a.name)
+                };
+                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline` and `@noinline`"));
+            }
+        }
+        let c_name = match &owner {
+            Some((_, tname)) => format!("{}_{}", tname, f.name.name),
+            None => format!("fn_{}", f.name.name),
+        };
+        let id = self.fns.len();
+        self.fns.push(FnInfo {
+            name: f.name.name.clone(),
+            span: f.name.span,
+            params: vec![],
+            ret: Ty::Void,
+            ret_span: f.ret.as_ref().map(|t| t.span()),
+            owner: owner.map(|o| o.0),
+            decl: Some(f),
+            body: &f.body,
+            c_name,
+            test_name: None,
+        });
+        id
+    }
+
+    fn resolve_fields(&mut self) {
+        for sid in 0..self.structs.len() {
+            let decl = self.structs[sid].decl;
+            self.generic_names = decl.generics.iter().map(|g| g.name.clone()).collect();
+            let mut fields = vec![];
+            let mut seen: HashMap<String, Span> = HashMap::new();
+            for f in &decl.fields {
+                if let Some(prev) = seen.get(&f.name.name) {
+                    let prev = *prev;
+                    self.err(
+                        Diagnostic::new("E0112", format!("field `{}` is declared twice", f.name.name), f.name.span, "declared again here")
+                            .related(prev, "first declared here"),
+                    );
+                    continue;
+                }
+                seen.insert(f.name.name.clone(), f.name.span);
+                let ty = self.resolve_type(&f.ty);
+                fields.push(FieldInfo { name: f.name.name.clone(), span: f.name.span, ty, ty_span: f.ty.span(), default: f.default.as_ref() });
+            }
+            self.structs[sid].fields = fields;
+            for m in &decl.methods {
+                let tname = decl.name.name.clone();
+                let fid = self.push_fn(m, Some((Ty::Struct(sid), tname)));
+                if self.structs[sid].methods.contains_key(&m.name.name) || seen.contains_key(&m.name.name) {
+                    self.err(Diagnostic::new("E0112", format!("`{}` is declared twice in `{}`", m.name.name, decl.name.name), m.name.span, "declared again here"));
+                }
+                self.structs[sid].methods.insert(m.name.name.clone(), fid);
+            }
+        }
+        self.generic_names.clear();
+        for eid in 0..self.enums.len() {
+            let decl = self.enums[eid].decl;
+            self.generic_names = decl.generics.iter().map(|g| g.name.clone()).collect();
+            let mut variants = vec![];
+            let mut seen: HashSet<String> = HashSet::new();
+            for v in &decl.variants {
+                if !seen.insert(v.name.name.clone()) {
+                    self.err(Diagnostic::new("E0112", format!("variant `{}` is declared twice", v.name.name), v.name.span, "declared again here"));
+                    continue;
+                }
+                let mut fields = vec![];
+                for f in &v.fields {
+                    let ty = self.resolve_type(&f.ty);
+                    if f.default.is_some() {
+                        self.err(unsupported("default values for variant fields", f.name.span));
+                    }
+                    fields.push(FieldInfo { name: f.name.name.clone(), span: f.name.span, ty, ty_span: f.ty.span(), default: None });
+                }
+                variants.push(VariantInfo { name: v.name.name.clone(), span: v.name.span, fields });
+            }
+            if variants.is_empty() {
+                self.err(Diagnostic::new("E0113", format!("`{}` has no variants", decl.name.name), decl.name.span, "an enum needs at least one variant"));
+            }
+            self.enums[eid].variants = variants;
+            self.generic_names.clear();
+            for m in &decl.methods {
+                let tname = decl.name.name.clone();
+                let fid = self.push_fn(m, Some((Ty::Enum(eid), tname)));
+                self.enums[eid].methods.insert(m.name.name.clone(), fid);
+            }
+        }
+    }
+
+    fn compute_owned(&mut self) {
+        loop {
+            let mut changed = false;
+            for sid in 0..self.structs.len() {
+                if !self.structs[sid].owned && self.structs[sid].fields.iter().any(|f| self.is_owned(&f.ty)) {
+                    self.structs[sid].owned = true;
+                    changed = true;
+                }
+            }
+            for eid in 0..self.enums.len() {
+                if !self.enums[eid].owned && self.enums[eid].variants.iter().any(|v| v.fields.iter().any(|f| self.is_owned(&f.ty))) {
+                    self.enums[eid].owned = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// A struct that contains itself by value has no size.
+    fn check_recursive_types(&mut self) {
+        fn contains(c: &Checker, t: &Ty, target: &Ty, seen: &mut HashSet<Ty>) -> bool {
+            if t == target {
+                return true;
+            }
+            if !seen.insert(t.clone()) {
+                return false;
+            }
+            match t {
+                Ty::Option(e) | Ty::Array(e, _) => contains(c, e, target, seen),
+                Ty::Result(a, b) => contains(c, a, target, seen) || contains(c, b, target, seen),
+                Ty::Tuple(ts) => ts.iter().any(|t| contains(c, t, target, seen)),
+                Ty::Struct(id) => c.structs[*id].fields.iter().any(|f| contains(c, &f.ty, target, seen)),
+                Ty::Enum(id) => c.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| contains(c, &f.ty, target, seen))),
+                _ => false,
+            }
+        }
+        for sid in 0..self.structs.len() {
+            let target = Ty::Struct(sid);
+            for fi in 0..self.structs[sid].fields.len() {
+                let fty = self.structs[sid].fields[fi].ty.clone();
+                if contains(self, &fty, &target, &mut HashSet::new()) {
+                    let f = &self.structs[sid].fields[fi];
+                    let span = f.ty_span;
+                    let ty_text = self.text(span);
+                    let name = self.structs[sid].name.clone();
+                    self.err(
+                        Diagnostic::new("E0119", format!("`{}` contains itself, so it has no fixed size", name), span, "stored inline here")
+                            .suggestion(format!("store it on the heap: change `{}` to `Box<{}>`", ty_text, ty_text), vec![edit(span, format!("Box<{}>", ty_text))]),
+                    );
+                }
+            }
+        }
+        for eid in 0..self.enums.len() {
+            let target = Ty::Enum(eid);
+            for vi in 0..self.enums[eid].variants.len() {
+                for fi in 0..self.enums[eid].variants[vi].fields.len() {
+                    let fty = self.enums[eid].variants[vi].fields[fi].ty.clone();
+                    if contains(self, &fty, &target, &mut HashSet::new()) {
+                        let span = self.enums[eid].variants[vi].fields[fi].ty_span;
+                        let ty_text = self.text(span);
+                        let name = self.enums[eid].name.clone();
+                        self.err(
+                            Diagnostic::new("E0119", format!("`{}` contains itself, so it has no fixed size", name), span, "stored inline here")
+                                .suggestion(format!("store it on the heap: change `{}` to `Box<{}>`", ty_text, ty_text), vec![edit(span, format!("Box<{}>", ty_text))]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_signatures(&mut self) {
+        for fid in 0..self.fns.len() {
+            let Some(decl) = self.fns[fid].decl else { continue };
+            let owner = self.fns[fid].owner.clone();
+            self.generic_names = self.generics_of(fid);
+            let mut params = vec![];
+            let mut seen: HashMap<String, Span> = HashMap::new();
+            for (i, p) in decl.params.iter().enumerate() {
+                let ty = if p.is_self {
+                    match &owner {
+                        Some(t) if i == 0 => t.clone(),
+                        Some(_) => {
+                            self.err(Diagnostic::new("E0001", "`self` must be the first parameter", p.name.span, "move `self` to the front"));
+                            Ty::Poison
+                        }
+                        None => {
+                            self.err(Diagnostic::new("E0114", "`self` is only allowed in methods", p.name.span, "this function is not inside a `struct` or `enum`"));
+                            Ty::Poison
+                        }
+                    }
+                } else {
+                    self.resolve_type(p.ty.as_ref().unwrap())
+                };
+                if let Some(prev) = seen.get(&p.name.name) {
+                    let prev = *prev;
+                    self.err(
+                        Diagnostic::new("E0112", format!("parameter `{}` is declared twice", p.name.name), p.name.span, "declared again here")
+                            .related(prev, "first declared here"),
+                    );
+                }
+                seen.insert(p.name.name.clone(), p.name.span);
+                params.push(ParamInfo {
+                    name: p.name.name.clone(),
+                    mode: p.mode,
+                    ty,
+                    span: p.span,
+                    name_span: p.name.span,
+                    default: p.default.as_ref(),
+                    is_self: p.is_self,
+                });
+            }
+            let ret = match &decl.ret {
+                // Returned views are not supported yet; reported once, without follow-on errors.
+                Some(_) if decl.ret_ref.is_some() => Ty::Poison,
+                Some(t) => self.resolve_type(t),
+                None => Ty::Void,
+            };
+            self.generic_names.clear();
+            self.fns[fid].params = params;
+            self.fns[fid].ret = ret;
+        }
+    }
+
+    fn generics_of(&self, fid: usize) -> HashSet<String> {
+        let mut out: HashSet<String> = HashSet::new();
+        if let Some(d) = self.fns[fid].decl {
+            out.extend(d.generics.iter().map(|g| g.name.clone()));
+        }
+        match &self.fns[fid].owner {
+            Some(Ty::Struct(id)) => out.extend(self.structs[*id].decl.generics.iter().map(|g| g.name.clone())),
+            Some(Ty::Enum(id)) => out.extend(self.enums[*id].decl.generics.iter().map(|g| g.name.clone())),
+            _ => {}
+        }
+        out
+    }
+
+    fn check_field_views(&mut self) {
+        let mut problems = vec![];
+        for s in &self.structs {
+            for f in &s.fields {
+                if is_view_type(&f.ty) {
+                    problems.push((f.ty.clone(), f.ty_span));
+                }
+            }
+        }
+        for e in &self.enums {
+            for v in &e.variants {
+                for f in &v.fields {
+                    if is_view_type(&f.ty) {
+                        problems.push((f.ty.clone(), f.ty_span));
+                    }
+                }
+            }
+        }
+        for (ty, span) in problems {
+            let shown = self.show(&ty);
+            let owned = self.owned_version(&ty);
+            let owned_text = self.show(&owned);
+            let line = self.line_of(span);
+            let (label, what) = match &ty {
+                Ty::Str => (format!("`str` refers to text owned elsewhere, so it cannot be stored"), "own the text"),
+                Ty::Slice(_) => (format!("`{}` refers to values owned elsewhere, so it cannot be stored", shown), "own the values"),
+                _ => (format!("`{}` contains a view, so it cannot be stored", shown), "own the data"),
+            };
+            self.err(
+                Diagnostic::new("E0302", format!("a field cannot hold the view type `{}`", shown), span, label).suggestion(
+                    format!("{}: change `{}` to `{}` on line {}", what, shown, owned_text, line),
+                    vec![edit(span, owned_text)],
+                ),
+            );
+        }
+    }
+
+    fn owned_version(&self, t: &Ty) -> Ty {
+        match t {
+            Ty::Str => Ty::String,
+            Ty::Slice(e) => Ty::List(Box::new(self.owned_version(e))),
+            Ty::Array(e, n) => Ty::Array(Box::new(self.owned_version(e)), *n),
+            Ty::List(e) => Ty::List(Box::new(self.owned_version(e))),
+            Ty::Boxed(e) => Ty::Boxed(Box::new(self.owned_version(e))),
+            Ty::Option(e) => Ty::Option(Box::new(self.owned_version(e))),
+            Ty::Result(a, b) => Ty::Result(Box::new(self.owned_version(a)), Box::new(self.owned_version(b))),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.owned_version(t)).collect()),
+            other => other.clone(),
+        }
+    }
+
+    pub fn resolve_type(&mut self, t: &ast::TypeExpr) -> Ty {
+        match t {
+            ast::TypeExpr::Void(_) => Ty::Void,
+            ast::TypeExpr::Unsupported(what, span) => {
+                self.err(unsupported(what, *span));
+                Ty::Poison
+            }
+            ast::TypeExpr::Optional(inner, _) => Ty::Option(Box::new(self.resolve_type(inner))),
+            ast::TypeExpr::Slice(inner, _) => Ty::Slice(Box::new(self.resolve_type(inner))),
+            ast::TypeExpr::Tuple(items, _) => Ty::Tuple(items.iter().map(|t| self.resolve_type(t)).collect()),
+            ast::TypeExpr::Array(inner, n, _) => {
+                let elem = self.resolve_type(inner);
+                match &n.kind {
+                    ast::ExprKind::Int(text) => match parse_int_literal(text) {
+                        Some(v) => Ty::Array(Box::new(elem), v as u64),
+                        None => Ty::Poison,
+                    },
+                    _ => {
+                        self.err(unsupported("array sizes that are not integer literals", n.span));
+                        Ty::Poison
+                    }
+                }
+            }
+            ast::TypeExpr::Named { name, args, span } => {
+                let n = name.name.as_str();
+                if self.generic_names.contains(n) {
+                    return Ty::Poison;
+                }
+                let arity = |c: &mut Self, want: usize| -> bool {
+                    if args.len() != want {
+                        c.err(Diagnostic::new(
+                            "E0115",
+                            format!("`{}` takes {} type argument{}, found {}", n, want, if want == 1 { "" } else { "s" }, args.len()),
+                            *span,
+                            "wrong number of type arguments",
+                        ));
+                        false
+                    } else {
+                        true
+                    }
+                };
+                if let Some(k) = IntKind::from_name(n) {
+                    if !args.is_empty() {
+                        arity(self, 0);
+                    }
+                    return Ty::Int(k);
+                }
+                let simple = match n {
+                    "f32" => Some(Ty::F32),
+                    "f64" => Some(Ty::F64),
+                    "bool" => Some(Ty::Bool),
+                    "char" => Some(Ty::Char),
+                    "str" => Some(Ty::Str),
+                    "String" => Some(Ty::String),
+                    "Error" => Some(Ty::Error),
+                    _ => None,
+                };
+                if let Some(t) = simple {
+                    if !args.is_empty() {
+                        arity(self, 0);
+                    }
+                    return t;
+                }
+                match n {
+                    "List" | "Box" => {
+                        if !arity(self, 1) {
+                            return Ty::Poison;
+                        }
+                        let e = self.resolve_type(&args[0]);
+                        return if n == "List" { Ty::List(Box::new(e)) } else { Ty::Boxed(Box::new(e)) };
+                    }
+                    "Result" => {
+                        if args.len() == 1 {
+                            return Ty::Result(Box::new(self.resolve_type(&args[0])), Box::new(Ty::Error));
+                        }
+                        if !arity(self, 2) {
+                            return Ty::Poison;
+                        }
+                        let v = self.resolve_type(&args[0]);
+                        let e = self.resolve_type(&args[1]);
+                        return Ty::Result(Box::new(v), Box::new(e));
+                    }
+                    "Map" | "Set" => {
+                        self.err(unsupported("`Map` and `Set`", *span));
+                        return Ty::Poison;
+                    }
+                    _ => {}
+                }
+                match self.globals.get(n).copied() {
+                    Some(Sym::Struct(id)) => {
+                        self.add_ref(Sym::Struct(id), name.span);
+                        Ty::Struct(id)
+                    }
+                    Some(Sym::Enum(id)) => {
+                        self.add_ref(Sym::Enum(id), name.span);
+                        Ty::Enum(id)
+                    }
+                    _ => {
+                        let mut d = Diagnostic::new("E0111", format!("unknown type `{}`", n), name.span, "not declared");
+                        let mut candidates: Vec<(String, Option<Span>)> =
+                            ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "List", "Box", "Result", "Error"]
+                                .iter()
+                                .map(|s| (s.to_string(), None))
+                                .collect();
+                        for (gname, sym) in &self.globals {
+                            if matches!(sym, Sym::Struct(_) | Sym::Enum(_)) {
+                                candidates.push((gname.clone(), Some(self.sym_span(*sym))));
+                            }
+                        }
+                        if let Some((best, at)) = closest(n, &candidates) {
+                            if let Some(at) = at {
+                                d = d.related(at, "a similar type is declared here");
+                            }
+                            let line = self.line_of(name.span);
+                            d = d.suggestion(format!("change `{}` to `{}` on line {}", n, best, line), vec![edit(name.span, best.clone())]);
+                        }
+                        self.err(d);
+                        Ty::Poison
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- naming ----------
+
+    fn naming_error(&mut self, kind: &str, rule: &str, name: &str, decl: Span, uses: Vec<Span>, fixed: String) {
+        if fixed.is_empty() || fixed == name {
+            return;
+        }
+        let mut spans = vec![decl];
+        for u in uses {
+            if u != decl && !spans.contains(&u) {
+                spans.push(u);
+            }
+        }
+        spans.sort_by_key(|s| s.lo);
+        let n = spans.len();
+        let edits = spans.iter().map(|s| edit(*s, fixed.clone())).collect();
+        self.err(
+            Diagnostic::new("E0003", format!("{} names use `{}`", kind, rule), decl, format!("found `{}`", name)).fix(
+                format!("rename `{}` to `{}` ({} place{})", name, fixed, n, if n == 1 { "" } else { "s" }),
+                edits,
+            ),
+        );
+    }
+
+    fn check_naming(&mut self) {
+        let mut todo: Vec<(String, String, String, Span, Vec<Span>, String)> = vec![];
+        let get = |c: &Self, s: Sym| c.refs.get(&s).cloned().unwrap_or_default();
+        for (i, f) in self.fns.iter().enumerate() {
+            if f.test_name.is_some() {
+                continue;
+            }
+            if !is_snake(&f.name) {
+                let kind = if f.owner.is_some() { "method" } else { "function" };
+                todo.push((kind.into(), "snake_case".into(), f.name.clone(), f.span, get(self, Sym::Fn(i)), to_snake(&f.name)));
+            }
+        }
+        for (i, s) in self.structs.iter().enumerate() {
+            if !is_pascal(&s.name) {
+                todo.push(("type".into(), "PascalCase".into(), s.name.clone(), s.span, get(self, Sym::Struct(i)), to_pascal(&s.name)));
+            }
+            for (fi, f) in s.fields.iter().enumerate() {
+                if !is_snake(&f.name) {
+                    todo.push(("field".into(), "snake_case".into(), f.name.clone(), f.span, get(self, Sym::Field(i, fi)), to_snake(&f.name)));
+                }
+            }
+        }
+        for (i, e) in self.enums.iter().enumerate() {
+            if !is_pascal(&e.name) {
+                todo.push(("type".into(), "PascalCase".into(), e.name.clone(), e.span, get(self, Sym::Enum(i)), to_pascal(&e.name)));
+            }
+            for (vi, v) in e.variants.iter().enumerate() {
+                if !is_pascal(&v.name) {
+                    todo.push(("variant".into(), "PascalCase".into(), v.name.clone(), v.span, get(self, Sym::Variant(i, vi)), to_pascal(&v.name)));
+                }
+            }
+        }
+        for (i, c) in self.consts.iter().enumerate() {
+            if !is_upper_snake(&c.name) {
+                todo.push(("constant".into(), "UPPER_SNAKE_CASE".into(), c.name.clone(), c.span, get(self, Sym::Const(i)), to_upper_snake(&c.name)));
+            }
+        }
+        for (kind, rule, name, decl, uses, fixed) in todo {
+            self.naming_error(&kind, &rule, &name, decl, uses, fixed);
+        }
+    }
+
+    // ---------- constants ----------
+
+    fn check_const(&mut self, i: usize) {
+        if self.consts[i].state != 0 {
+            return;
+        }
+        self.consts[i].state = 1;
+        let decl = self.consts[i].decl;
+        let saved = std::mem::replace(&mut self.cur, Ctx::global());
+        let ty = decl.ty.as_ref().map(|t| self.resolve_type(t));
+        let value = match &ty {
+            Some(t) => self.expr_as(&decl.value, t),
+            None => self.expr(&decl.value, None),
+        };
+        self.cur = saved;
+        if !is_const_expr(&value) {
+            self.err(Diagnostic::new(
+                "E0120",
+                "a top-level constant must be known at compile time",
+                decl.value.span,
+                "this value is computed when the program runs",
+            ));
+        } else if is_view_type(&value.ty) && value.ty != Ty::Str {
+            self.err(unsupported("top-level constants of this type", decl.value.span));
+        }
+        self.consts[i].value = Some(value);
+        self.consts[i].state = 2;
+    }
+
+    // ---------- functions ----------
+
+    fn new_local(&mut self, name: &str, ty: Ty, kind: LocalKind, mutable: bool, decl: Span, kw: Option<Span>) -> usize {
+        // A local cannot shadow another visible local of the same function.
+        if name != "_" {
+            if let Some(prev) = self.lookup_local(name) {
+                let prev_span = self.cur.locals[prev].decl;
+                self.err(
+                    Diagnostic::new("E0112", format!("`{}` is already declared in this function", name), decl, "declared again here")
+                        .related(prev_span, "first declared here"),
+                );
+            }
+            if !is_snake(name) {
+                // Reported once per local, with every use, after the function is checked.
+            }
+        }
+        let base = format!("{}_", name.trim_start_matches('_'));
+        let mut c_name = base.clone();
+        let mut n = 2;
+        while self.cur.c_names.contains(&c_name) {
+            c_name = format!("{}{}", base, n);
+            n += 1;
+        }
+        self.cur.c_names.insert(c_name.clone());
+        let id = self.cur.locals.len();
+        self.cur.locals.push(ir::Local { name: name.to_string(), ty, c_name, kind, mutable, by_ref: false, decl, kw, sources: vec![] });
+        self.cur.local_refs.push(vec![]);
+        if name != "_" {
+            self.cur.scopes.last_mut().unwrap().push(id);
+        }
+        id
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<usize> {
+        for scope in self.cur.scopes.iter().rev() {
+            for &id in scope.iter().rev() {
+                if self.cur.locals[id].name == name {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    fn push_scope(&mut self) {
+        self.cur.scopes.push(vec![]);
+    }
+    fn pop_scope(&mut self) {
+        self.cur.scopes.pop();
+    }
+
+    fn check_fn(&mut self, fid: usize) {
+        let info = &self.fns[fid];
+        let ret = info.ret.clone();
+        let ret_span = info.ret_span;
+        let name = info.name.clone();
+        let body = info.body;
+        let c_name = info.c_name.clone();
+        let test_name = info.test_name.clone();
+        let (reorder, noinline, inline) = match info.decl {
+            Some(d) => (
+                d.attrs.iter().any(|a| a.name == "reorder"),
+                d.attrs.iter().any(|a| a.name == "noinline"),
+                d.attrs.iter().any(|a| a.name == "inline"),
+            ),
+            None => (false, false, false),
+        };
+        self.cur = Ctx { ret: ret.clone(), ret_span, fn_name: name.clone(), ..Ctx::global() };
+        self.generic_names = self.generics_of(fid);
+        let mut params = vec![];
+        let pinfo: Vec<(String, ParamMode, Ty, Span)> =
+            self.fns[fid].params.iter().map(|p| (p.name.clone(), p.mode, p.ty.clone(), p.name_span)).collect();
+        for (pname, mode, ty, span) in pinfo {
+            if mode != ParamMode::Read && ty.is_poison() {
+                // keep going
+            }
+            let id = self.new_local(&pname, ty, LocalKind::Param(mode), mode == ParamMode::Mut || mode == ParamMode::Own, span, None);
+            self.cur.locals[id].sources = vec![ViewSource::Param];
+            params.push(id);
+        }
+        let block = self.block(body);
+        self.generic_names.clear();
+        // Every path must return a value, unless the function returns nothing.
+        let returns_nothing = ret == Ty::Void || ret == Ty::Result(Box::new(Ty::Void), Box::new(Ty::Error)) || matches!(&ret, Ty::Result(v, _) if **v == Ty::Void);
+        if !returns_nothing && !ret.is_poison() && !always_returns(&block) {
+            let span = self.fns[fid].span;
+            let shown = self.show(&ret);
+            let mut d = Diagnostic::new("E0402", format!("`{}` does not return a value on every path", name), span, format!("`{}` must return {} `{}`", name, article(&shown), shown));
+            if let Some(rs) = ret_span {
+                d = d.related(rs, "declared return type");
+            }
+            self.err(d);
+        }
+        // Local naming.
+        let mut naming = vec![];
+        for (i, l) in self.cur.locals.iter().enumerate() {
+            if l.name != "_" && !is_snake(&l.name) && l.name != "self" {
+                let kind = if matches!(l.kind, LocalKind::Param(_)) { "parameter" } else { "variable" };
+                naming.push((kind, l.name.clone(), l.decl, self.cur.local_refs[i].clone()));
+            }
+        }
+        for (kind, lname, decl, uses) in naming {
+            let fixed = to_snake(&lname);
+            self.naming_error(kind, "snake_case", &lname, decl, uses, fixed);
+        }
+        let ctx = std::mem::replace(&mut self.cur, Ctx::global());
+        let mut locals = ctx.locals;
+        // Parameters passed by pointer.
+        for &p in &params {
+            let l = &mut locals[p];
+            l.by_ref = match l.kind {
+                LocalKind::Param(ParamMode::Mut) => true,
+                LocalKind::Param(ParamMode::Read) => !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes()),
+                _ => false,
+            };
+        }
+        self.out[fid] = Some(ir::Function {
+            name,
+            c_name,
+            params,
+            ret,
+            locals,
+            body: block,
+            reorder,
+            noinline,
+            inline,
+            is_test: test_name,
+        });
+    }
+
+    fn structs_sizes(&self) -> crate::codegen::Layouts {
+        crate::codegen::Layouts {
+            structs: self.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
+            enums: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
+        }
+    }
+
+    fn block(&mut self, b: &ast::Block) -> ir::Block {
+        self.push_scope();
+        let mut stmts = vec![];
+        for s in &b.stmts {
+            self.stmt(s, &mut stmts);
+        }
+        self.pop_scope();
+        ir::Block { stmts }
+    }
+
+    // ---------- statements ----------
+
+    fn stmt(&mut self, s: &ast::Stmt, out: &mut Vec<ir::Stmt>) {
+        match s {
+            ast::Stmt::Let { kw, is_var, binding, ty, value } => self.let_stmt(*kw, *is_var, binding, ty.as_ref(), value, out),
+            ast::Stmt::Assign { target, op, op_span, value } => self.assign(target, *op, *op_span, value, out),
+            ast::Stmt::Expr(e) => match &e.kind {
+                ast::ExprKind::If(ifx) => {
+                    let st = self.if_stmt(ifx);
+                    out.push(st);
+                }
+                ast::ExprKind::Match(m) => {
+                    let m = self.check_match(m, None, e.span);
+                    out.push(ir::Stmt::Match(Box::new(m)));
+                }
+                _ => {
+                    let x = self.expr(e, None);
+                    self.unused_result(&x, e.span);
+                    out.push(ir::Stmt::Expr(x));
+                }
+            },
+            ast::Stmt::While { cond, body, .. } => {
+                let c = self.expr_as(cond, &Ty::Bool);
+                self.cur.loops += 1;
+                let b = self.block(body);
+                self.cur.loops -= 1;
+                out.push(ir::Stmt::While { cond: c, body: b });
+            }
+            ast::Stmt::For { is_mut, first, second, iter, body, span } => {
+                let st = self.for_stmt(*is_mut, first, second.as_ref(), iter, body, *span);
+                out.push(st);
+            }
+            ast::Stmt::Return { value, span } => {
+                let ret = self.cur.ret.clone();
+                let v = match value {
+                    Some(v) => {
+                        if ret == Ty::Void {
+                            let x = self.expr(v, None);
+                            if x.ty != Ty::Void && !x.ty.is_poison() {
+                                let fname = self.cur.fn_name.clone();
+                                self.err(Diagnostic::new("E0101", format!("`{}` does not return a value", fname), v.span, "remove this value, or declare a return type"));
+                            }
+                            Some(x)
+                        } else {
+                            let x = self.expr_as(v, &ret);
+                            let x = if ret.is_poison() { x } else { self.consume(x) };
+                            self.check_returned_view(&x);
+                            Some(x)
+                        }
+                    }
+                    None => {
+                        let ok_void = ret == Ty::Void || matches!(&ret, Ty::Result(v, _) if **v == Ty::Void);
+                        if !ok_void && !ret.is_poison() {
+                            let shown = self.show(&ret);
+                            self.err(Diagnostic::new("E0101", format!("expected a value of type `{}` after `return`", shown), *span, "a value is needed here"));
+                        }
+                        None
+                    }
+                };
+                out.push(ir::Stmt::Return(v));
+            }
+            ast::Stmt::Break(span) | ast::Stmt::Continue(span) => {
+                if self.cur.loops == 0 {
+                    let word = if matches!(s, ast::Stmt::Break(_)) { "break" } else { "continue" };
+                    self.err(Diagnostic::new("E0403", format!("`{}` outside of a loop", word), *span, "not inside `while` or `for`"));
+                }
+                out.push(if matches!(s, ast::Stmt::Break(_)) { ir::Stmt::Break } else { ir::Stmt::Continue });
+            }
+            ast::Stmt::Assert { cond, span } => {
+                let c = self.expr_as(cond, &Ty::Bool);
+                out.push(ir::Stmt::Assert(c, *span));
+            }
+        }
+    }
+
+    fn unused_result(&mut self, x: &ir::Expr, span: Span) {
+        if let Ty::Result(_, _) = x.ty {
+            let text = self.text(span);
+            let mut d = Diagnostic::new("E0117", "this `Result` is not used", span, "an error here would be silently lost");
+            if self.can_propagate(&x.ty) {
+                d = d.suggestion(format!("pass the error to the caller: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+            }
+            d = d.suggestion(format!("discard it on purpose: write `_ = {}`", text), vec![edit(Span::empty_at(span.lo), "_ = ")]);
+            self.err(d);
+        }
+    }
+
+    fn can_propagate(&self, t: &Ty) -> bool {
+        match (t, &self.cur.ret) {
+            (Ty::Result(_, e1), Ty::Result(_, e2)) => e1 == e2,
+            (Ty::Option(_), Ty::Option(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn let_stmt(&mut self, kw: Span, is_var: bool, binding: &ast::Binding, ty: Option<&ast::TypeExpr>, value: &ast::Expr, out: &mut Vec<ir::Stmt>) {
+        let declared = ty.map(|t| self.resolve_type(t));
+        let init = match &declared {
+            Some(t) => self.expr_as(value, t),
+            None => self.expr(value, None),
+        };
+        if init.ty == Ty::Void {
+            self.err(Diagnostic::new("E0101", "this expression has no value", value.span, "it returns `void`"));
+        }
+        match binding {
+            ast::Binding::Name(name) => {
+                let owned = self.is_owned(&init.ty);
+                let cat = self.category(&init);
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. });
+                let init = if view { init } else { self.consume(init) };
+                let sources = self.view_sources(&init);
+                let kind = if view { LocalKind::View } else { LocalKind::Owning };
+                let ty = init.ty.clone();
+                let id = self.new_local(&name.name, ty, kind, is_var, name.span, Some(kw));
+                self.cur.locals[id].sources = sources;
+                out.push(ir::Stmt::Let { local: id, init });
+            }
+            ast::Binding::Discard(_) => out.push(ir::Stmt::Discard(init)),
+            ast::Binding::Tuple(items, span) => {
+                let elems = match &init.ty {
+                    Ty::Tuple(ts) if ts.len() == items.len() => ts.clone(),
+                    Ty::Poison => vec![Ty::Poison; items.len()],
+                    other => {
+                        let shown = self.show(other);
+                        self.err(Diagnostic::new(
+                            "E0101",
+                            format!("expected a tuple of {} values, found `{}`", items.len(), shown),
+                            value.span,
+                            "this value cannot be split this way",
+                        ));
+                        vec![Ty::Poison; items.len()]
+                    }
+                };
+                let owned = self.is_owned(&init.ty);
+                let cat = self.category(&init);
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. });
+                let init = if view { init } else { self.consume(init) };
+                let mut locals = vec![];
+                for (b, t) in items.iter().zip(elems) {
+                    match b {
+                        ast::Binding::Name(n) => {
+                            let kind = if view && self.is_owned(&t) { LocalKind::View } else { LocalKind::Owning };
+                            locals.push(Some(self.new_local(&n.name, t, kind, is_var, n.span, Some(kw))));
+                        }
+                        ast::Binding::Discard(_) => locals.push(None),
+                        ast::Binding::Tuple(_, s) => {
+                            self.err(unsupported("nested tuple bindings", *s));
+                            locals.push(None);
+                        }
+                    }
+                }
+                let _ = span;
+                out.push(ir::Stmt::LetTuple { locals, init, owning: !view });
+            }
+        }
+    }
+
+    /// Checks that `target` can be modified; reports E0201 and friends otherwise.
+    fn check_mutable(&mut self, target: &ir::Expr, span: Span, action: Option<&str>) -> bool {
+        let Some(root) = place_root(target) else {
+            if target.ty.is_poison() {
+                return false;
+            }
+            self.err(Diagnostic::new("E0205", "this value cannot be modified", span, "only variables and their fields can be modified"));
+            return false;
+        };
+        if through_view(target) {
+            self.err(Diagnostic::new("E0206", "this value is a view and cannot be modified", span, "it refers to data owned elsewhere"));
+            return false;
+        }
+        let l = self.cur.locals[root].clone();
+        let target_text = self.text(span);
+        let is_bare = matches!(target.kind, K::Local(_));
+        match l.kind {
+            LocalKind::Param(ParamMode::Read) => {
+                let msg = if l.name == "self" {
+                    match action {
+                        Some(_) => "cannot modify `self` in a method that takes `self`".to_string(),
+                        None => format!("cannot assign to `{}` because `self` is read-only here", target_text),
+                    }
+                } else {
+                    format!("cannot modify `{}` because it is a read-only parameter", l.name)
+                };
+                let mut d = Diagnostic::new("E0204", msg, span, action.map(|a| a.to_string()).unwrap_or("modified here".into()));
+                d = d.related(l.decl, if l.name == "self" { "declared read-only here; write `mut self` to allow changes" } else { "declared read-only here; write `mut` before it to allow changes" });
+                self.err(d);
+                false
+            }
+            _ if !l.mutable => {
+                let msg = if is_bare && action.is_none() {
+                    format!("cannot assign to `{}` because it is declared `const`", l.name)
+                } else {
+                    format!("cannot modify `{}` because it is declared `const`", l.name)
+                };
+                let label = action.map(|a| a.to_string()).unwrap_or_else(|| "assignment here".into());
+                let mut d = Diagnostic::new("E0201", msg, span, label);
+                if let Some(kw) = l.kw {
+                    let line = self.line_of(kw);
+                    d = d.related(kw, "declared immutable here").fix(format!("change `const` to `var` on line {}", line), vec![edit(kw, "var")]);
+                } else {
+                    d = d.related(l.decl, "loop variables and pattern bindings cannot be modified");
+                }
+                self.err(d);
+                false
+            }
+            LocalKind::View if !is_bare => {
+                self.err(Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, "it refers to data owned elsewhere").suggestion(
+                    "make an owned copy with `.copy()` where it is declared",
+                    vec![],
+                ));
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn assign(&mut self, target: &ast::Expr, op: Option<BinOp>, op_span: Span, value: &ast::Expr, out: &mut Vec<ir::Stmt>) {
+        if let ast::ExprKind::Name(n) = &target.kind {
+            if n.name == "_" {
+                if op.is_some() {
+                    self.err(Diagnostic::new("E0001", "`_` can only be assigned with `=`", op_span, "use `=` here"));
+                }
+                let v = self.expr(value, None);
+                out.push(ir::Stmt::Discard(v));
+                return;
+            }
+        }
+        let place = self.expr(target, None);
+        if !is_place(&place) && !place.ty.is_poison() {
+            self.err(Diagnostic::new("E0205", "this cannot be assigned to", target.span, "only variables, fields and elements can be assigned"));
+            return;
+        }
+        self.check_mutable(&place, target.span, None);
+        let ty = place.ty.clone();
+        let v = self.expr_as(value, &ty);
+        let v = match op {
+            None => {
+                let target_view = place_root(&place).map(|r| self.cur.locals[r].kind == LocalKind::View).unwrap_or(false);
+                if target_view && self.is_owned(&ty) {
+                    if self.category(&v) == Cat::Owned {
+                        self.err(Diagnostic::new("E0305", "a view cannot take ownership of a new value", value.span, "this value would have no owner"));
+                    }
+                    v
+                } else {
+                    self.consume(v)
+                }
+            }
+            Some(op) => {
+                let ok = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => ty.is_numeric(),
+                    _ => ty.is_int(),
+                };
+                if !ok && !ty.is_poison() {
+                    let shown = self.show(&ty);
+                    self.err(Diagnostic::new(
+                        "E0104",
+                        format!("`{}=` cannot be used on `{}`", op.text(), shown),
+                        op_span,
+                        format!("`{}` is {} `{}`", self.text(target.span), article(&shown), shown),
+                    ));
+                }
+                v
+            }
+        };
+        out.push(ir::Stmt::Assign { place, op, value: v, span: op_span });
+    }
+
+    fn if_stmt(&mut self, ifx: &ast::IfExpr) -> ir::Stmt {
+        let (cond, then) = self.if_head(ifx);
+        let els = match &ifx.else_ {
+            None => None,
+            Some(ast::Else::Block(b)) => Some(self.block(b)),
+            Some(ast::Else::If(inner)) => Some(ir::Block { stmts: vec![self.if_stmt(inner)] }),
+        };
+        ir::Stmt::If { cond, then, els }
+    }
+
+    fn if_head(&mut self, ifx: &ast::IfExpr) -> (ir::Cond, ir::Block) {
+        match &ifx.cond {
+            ast::Cond::Expr(e) => {
+                let c = self.expr_as(e, &Ty::Bool);
+                let then = self.block(&ifx.then);
+                (ir::Cond::Bool(c), then)
+            }
+            ast::Cond::Let { binding, value, .. } => {
+                let opt = self.expr(value, None);
+                let inner = match &opt.ty {
+                    Ty::Option(t) => (**t).clone(),
+                    Ty::Poison => Ty::Poison,
+                    other => {
+                        let shown = self.show(other);
+                        self.err(Diagnostic::new(
+                            "E0101",
+                            format!("`if const` needs an optional value, found `{}`", shown),
+                            value.span,
+                            "this always has a value",
+                        ));
+                        Ty::Poison
+                    }
+                };
+                self.push_scope();
+                let local = match binding {
+                    ast::Binding::Name(n) => {
+                        let kind = if self.is_owned(&inner) { LocalKind::View } else { LocalKind::Owning };
+                        let id = self.new_local(&n.name, inner, kind, false, n.span, None);
+                        let srcs = self.view_sources(&opt);
+                        self.cur.locals[id].sources = srcs;
+                        Some(id)
+                    }
+                    ast::Binding::Discard(_) => None,
+                    ast::Binding::Tuple(_, s) => {
+                        self.err(unsupported("tuple bindings in `if const`", *s));
+                        None
+                    }
+                };
+                let then = self.block(&ifx.then);
+                self.pop_scope();
+                (ir::Cond::Some { local, opt }, then)
+            }
+        }
+    }
+
+    fn for_stmt(&mut self, is_mut: bool, first: &ast::Binding, second: Option<&ast::Binding>, iter: &ast::Expr, body: &ast::Block, span: Span) -> ir::Stmt {
+        // Ranges, possibly with `.step(n)`.
+        let mut range: Option<(&ast::Expr, &ast::Expr, bool, Option<&ast::Expr>)> = None;
+        match &iter.kind {
+            ast::ExprKind::Range { lo, hi, inclusive } => range = Some((lo, hi, *inclusive, None)),
+            ast::ExprKind::Call { callee, args } => {
+                if let ast::ExprKind::Field(base, name) = &callee.kind {
+                    let mut b = &**base;
+                    while let ast::ExprKind::Paren(inner) = &b.kind {
+                        b = inner;
+                    }
+                    if let ast::ExprKind::Range { lo, hi, inclusive } = &b.kind {
+                        if name.name == "step" && args.len() == 1 {
+                            range = Some((lo, hi, *inclusive, Some(&args[0].value)));
+                        }
+                    }
+                }
+            }
+            ast::ExprKind::Paren(inner) => {
+                if let ast::ExprKind::Range { lo, hi, inclusive } = &inner.kind {
+                    range = Some((lo, hi, *inclusive, None));
+                }
+            }
+            _ => {}
+        }
+        if let Some((lo, hi, inclusive, step)) = range {
+            let (lo_e, hi_e) = self.unify_pair(lo, hi, None);
+            let kind = match &lo_e.ty {
+                Ty::Int(k) => *k,
+                Ty::Poison => IntKind::I64,
+                other => {
+                    let shown = self.show(other);
+                    self.err(Diagnostic::new("E0101", format!("a range needs integers, found `{}`", shown), lo.span, "not an integer"));
+                    IntKind::I64
+                }
+            };
+            let step = step.map(|s| self.expr_as(s, &Ty::Int(kind)));
+            if is_mut {
+                self.err(Diagnostic::new("E0207", "`for mut` needs a list or array", span, "a range's values cannot be modified"));
+            }
+            if second.is_some() {
+                self.err(Diagnostic::new("E0001", "a range gives one value per step", second.unwrap().span(), "remove this second name"));
+            }
+            self.push_scope();
+            let var = match first {
+                ast::Binding::Name(n) => Some(self.new_local(&n.name, Ty::Int(kind), LocalKind::Owning, false, n.span, None)),
+                _ => None,
+            };
+            self.cur.loops += 1;
+            let b = self.block(body);
+            self.cur.loops -= 1;
+            self.pop_scope();
+            return ir::Stmt::ForRange { var, kind, lo: lo_e, hi: hi_e, inclusive, step, body: b, span };
+        }
+        let seq = self.expr(iter, None);
+        let mut seq_ty = seq.ty.clone();
+        let mut seq = seq;
+        while let Ty::Boxed(inner) = &seq_ty {
+            let inner = (**inner).clone();
+            seq = ir::Expr { kind: K::Coerce(Coerce::BoxDeref, Box::new(seq)), ty: inner.clone(), span: iter.span };
+            seq_ty = inner;
+        }
+        let elem = match &seq_ty {
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+            Ty::Poison => Ty::Poison,
+            Ty::Str | Ty::String => {
+                self.err(unsupported("iterating over text (`.chars()`, `.bytes()`, `.split()`, `.lines()`)", iter.span));
+                Ty::Poison
+            }
+            other => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0101", format!("`for` cannot iterate over `{}`", shown), iter.span, "expected a range, list, array or slice"));
+                Ty::Poison
+            }
+        };
+        if is_mut {
+            if !matches!(seq_ty, Ty::Slice(_)) {
+                self.check_mutable(&seq, iter.span, Some("modified by `for mut`"));
+            } else {
+                self.err(Diagnostic::new("E0206", "a slice is a view and its elements cannot be modified", iter.span, "use a `mut` list parameter instead"));
+            }
+        }
+        self.push_scope();
+        let (index_b, elem_b) = match second {
+            Some(s) => (Some(first), s),
+            None => (None, first),
+        };
+        let index = match index_b {
+            Some(ast::Binding::Name(n)) => Some(self.new_local(&n.name, I64, LocalKind::Owning, false, n.span, None)),
+            _ => None,
+        };
+        let elem_local = match elem_b {
+            ast::Binding::Name(n) => {
+                let kind = if self.is_owned(&elem) { LocalKind::View } else { LocalKind::Owning };
+                let id = self.new_local(&n.name, elem, kind, is_mut, n.span, None);
+                if is_mut {
+                    self.cur.locals[id].by_ref = true;
+                }
+                let srcs = self.view_sources(&seq);
+                self.cur.locals[id].sources = srcs;
+                Some(id)
+            }
+            ast::Binding::Discard(_) => None,
+            ast::Binding::Tuple(_, s) => {
+                self.err(unsupported("tuple bindings in `for`", *s));
+                None
+            }
+        };
+        self.cur.loops += 1;
+        let b = self.block(body);
+        self.cur.loops -= 1;
+        self.pop_scope();
+        ir::Stmt::ForEach { index, elem: elem_local, by_ref: is_mut, seq, body: b }
+    }
+
+    // ---------- moves and views ----------
+
+    fn category(&self, e: &ir::Expr) -> Cat {
+        match &e.kind {
+            K::Local(id) => Cat::Place { root: *id, bare: true, indexed: false },
+            K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => match self.category(b) {
+                Cat::Place { root, indexed, .. } => Cat::Place { root, bare: false, indexed },
+                _ => Cat::View,
+            },
+            K::Index(b, _) => match self.category(b) {
+                Cat::Place { root, .. } => Cat::Place { root, bare: false, indexed: true },
+                _ => Cat::View,
+            },
+            K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _) | K::SliceRange(..) => Cat::View,
+            _ => Cat::Owned,
+        }
+    }
+
+    /// Prepares a value for a position that takes ownership of it.
+    fn consume(&mut self, e: ir::Expr) -> ir::Expr {
+        if !self.is_owned(&e.ty) || e.ty.is_poison() {
+            return e;
+        }
+        match self.category(&e) {
+            Cat::Owned => e,
+            Cat::Place { root, indexed, .. } => {
+                let l = &self.cur.locals[root];
+                let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own));
+                if movable && !indexed {
+                    let span = e.span;
+                    let ty = e.ty.clone();
+                    ir::Expr { kind: K::Move(Box::new(e)), ty, span }
+                } else {
+                    let text = self.text(e.span);
+                    let why = if indexed {
+                        "an element cannot be moved out of a list or array".to_string()
+                    } else {
+                        match l.kind {
+                            LocalKind::Param(ParamMode::Read) => format!("`{}` is a read-only parameter, so its value belongs to the caller", l.name),
+                            LocalKind::Param(ParamMode::Mut) => format!("`{}` is a `mut` parameter, so its value belongs to the caller", l.name),
+                            _ => format!("`{}` is a view of data owned elsewhere", l.name),
+                        }
+                    };
+                    let line = self.line_of(e.span);
+                    self.err(
+                        Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, why).suggestion(
+                            format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line),
+                            vec![edit(Span::empty_at(e.span.hi), ".copy()")],
+                        ),
+                    );
+                    e
+                }
+            }
+            Cat::View => {
+                let text = self.text(e.span);
+                let line = self.line_of(e.span);
+                self.err(
+                    Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, "this is a view of data owned elsewhere").suggestion(
+                        format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line),
+                        vec![edit(Span::empty_at(e.span.hi), ".copy()")],
+                    ),
+                );
+                e
+            }
+        }
+    }
+
+    fn view_sources(&self, e: &ir::Expr) -> Vec<ViewSource> {
+        let mut out = vec![];
+        self.collect_sources(e, &mut out);
+        out.sort_by_key(|s| match s {
+            ViewSource::Param => 0,
+            ViewSource::Static => 1,
+            ViewSource::Owner(i) => 2 + *i,
+            ViewSource::Temp => usize::MAX,
+        });
+        out.dedup();
+        out
+    }
+
+    fn collect_sources(&self, e: &ir::Expr, out: &mut Vec<ViewSource>) {
+        match &e.kind {
+            K::Local(id) => {
+                let l = &self.cur.locals[*id];
+                match l.kind {
+                    LocalKind::Param(_) => out.push(ViewSource::Param),
+                    LocalKind::View => out.extend(l.sources.iter().copied()),
+                    LocalKind::Owning => {
+                        if is_view_type(&l.ty) {
+                            out.extend(l.sources.iter().copied())
+                        } else {
+                            out.push(ViewSource::Owner(*id))
+                        }
+                    }
+                }
+            }
+            K::StrLit(_) => out.push(ViewSource::Static),
+            K::Field(b, _)
+            | K::TupleField(b, _)
+            | K::ErrorMessage(b)
+            | K::Index(b, _)
+            | K::SliceRange(b, _, _, _)
+            | K::Unwrap(b)
+            | K::Coerce(_, b)
+            | K::Move(b) => self.collect_sources(b, out),
+            K::Coalesce(a, b, _) | K::If(_, a, b) => {
+                self.collect_sources(a, out);
+                self.collect_sources(b, out);
+            }
+            K::Match(m) => {
+                for arm in &m.arms {
+                    if let ir::ArmBody::Expr(x) = &arm.body {
+                        self.collect_sources(x, out);
+                    }
+                }
+            }
+            K::Block(_, Some(tail)) => self.collect_sources(tail, out),
+            K::Builtin(Builtin::StrTrim, args) => self.collect_sources(&args[0].expr, out),
+            K::Call(_, args) => {
+                if is_view_type(&e.ty) {
+                    for a in args {
+                        if a.mode != ParamMode::Own && (is_view_type(&a.expr.ty) || self.is_owned(&a.expr.ty)) {
+                            self.collect_sources(&a.expr, out);
+                        }
+                    }
+                }
+            }
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
+                for i in items {
+                    self.collect_sources(i, out);
+                }
+            }
+            K::Interp(_) | K::StringLit(_) | K::Builtin(..) | K::StructLit(..) => {
+                if self.is_owned(&e.ty) {
+                    out.push(ViewSource::Temp)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_returned_view(&mut self, e: &ir::Expr) {
+        if !is_view_type(&e.ty) {
+            return;
+        }
+        let fname = self.cur.fn_name.clone();
+        for s in self.view_sources(e) {
+            match s {
+                ViewSource::Owner(id) => {
+                    let l = self.cur.locals[id].clone();
+                    self.err(
+                        Diagnostic::new(
+                            "E0304",
+                            format!("cannot return a view of `{}`, which is freed when `{}` returns", l.name, fname),
+                            e.span,
+                            "this refers to a local value",
+                        )
+                        .related(l.decl, "owned by this function"),
+                    );
+                    return;
+                }
+                ViewSource::Temp => {
+                    self.err(Diagnostic::new(
+                        "E0304",
+                        "cannot return a view of a temporary value",
+                        e.span,
+                        format!("this value is freed when `{}` returns", fname),
+                    ));
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---------- expressions ----------
+
+    fn mk(&self, kind: K, ty: Ty, span: Span) -> ir::Expr {
+        ir::Expr { kind, ty, span }
+    }
+
+    pub fn expr_as(&mut self, e: &ast::Expr, target: &Ty) -> ir::Expr {
+        let x = self.expr(e, Some(target));
+        self.coerce(x, target)
+    }
+
+    fn can_coerce(&self, from: &Ty, to: &Ty) -> bool {
+        if from == to || from.is_poison() || to.is_poison() || *from == Ty::Never {
+            return true;
+        }
+        match (from, to) {
+            (Ty::String, Ty::Str) => true,
+            (Ty::List(a), Ty::Slice(b)) | (Ty::Array(a, _), Ty::Slice(b)) => a == b,
+            (Ty::Boxed(a), t) if self.can_coerce(a, t) => true,
+            (f, Ty::Option(inner)) => self.can_coerce(f, inner),
+            (f, Ty::Result(v, e)) => self.can_coerce(f, v) || f == &**e,
+            _ => false,
+        }
+    }
+
+    fn coerce(&mut self, e: ir::Expr, target: &Ty) -> ir::Expr {
+        if e.ty == *target || e.ty.is_poison() || target.is_poison() || e.ty == Ty::Never {
+            return e;
+        }
+        let span = e.span;
+        match (&e.ty.clone(), target) {
+            (Ty::String, Ty::Str) => return self.mk(K::Coerce(Coerce::StrView, Box::new(e)), Ty::Str, span),
+            (Ty::List(a), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ListSlice, Box::new(e)), target.clone(), span),
+            (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
+            (Ty::Boxed(a), t) if self.can_coerce(a, t) => {
+                let inner = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(e)), (**a).clone(), span);
+                return self.coerce(inner, t);
+            }
+            (f, Ty::Option(inner)) if self.can_coerce(f, inner) => {
+                let x = self.coerce(e, inner);
+                let x = self.consume(x);
+                return self.mk(K::Coerce(Coerce::Some, Box::new(x)), target.clone(), span);
+            }
+            (f, Ty::Result(v, err)) => {
+                if self.can_coerce(f, v) {
+                    if v == err {
+                        let shown = self.show(f);
+                        self.err(Diagnostic::new(
+                            "E0116",
+                            format!("cannot tell whether this `{}` is a success or an error", shown),
+                            span,
+                            "write `Ok(...)` or `Err(...)`",
+                        ));
+                        return e;
+                    }
+                    let x = self.coerce(e, v);
+                    let x = self.consume(x);
+                    return self.mk(K::Coerce(Coerce::Ok, Box::new(x)), target.clone(), span);
+                }
+                if f == &**err {
+                    let x = self.consume(e);
+                    return self.mk(K::Coerce(Coerce::Err, Box::new(x)), target.clone(), span);
+                }
+            }
+            _ => {}
+        }
+        let found = self.show(&e.ty);
+        let want = self.show(target);
+        let text = self.text(span);
+        if let Ty::Result(v, _) = &e.ty {
+            if self.can_coerce(v, target) {
+                let mut d = Diagnostic::new("E0118", format!("expected `{}`, found `{}`", want, found), span, format!("{} `{}` is needed here", article(&want), want));
+                if let K::Call(fid, _) = &e.kind {
+                    if let Some(rs) = self.fns[*fid].ret_span {
+                        let fname = self.fns[*fid].name.clone();
+                        d = d.related(rs, format!("`{}` can fail, so it returns `{}`", fname, found));
+                    }
+                }
+                if self.can_propagate(&e.ty) {
+                    d = d.suggestion(format!("pass the error to the caller: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+                }
+                if let Some(fb) = fallback_literal(target) {
+                    d = d.suggestion(format!("use a fallback value: add ` ?? {}` after `{}`", fb, text), vec![edit(Span::empty_at(span.hi), format!(" ?? {}", fb))]);
+                }
+                self.err(d);
+                return ir::Expr::poison(span);
+            }
+        }
+        if let Ty::Option(v) = &e.ty {
+            if self.can_coerce(v, target) {
+                let mut d = Diagnostic::new("E0125", format!("expected `{}`, found `{}`", want, found), span, format!("{} `{}` is needed here, and this may be `None`", article(&want), want));
+                if let Some(fb) = fallback_literal(target) {
+                    d = d.suggestion(format!("use a fallback value: add ` ?? {}` after `{}`", fb, text), vec![edit(Span::empty_at(span.hi), format!(" ?? {}", fb))]);
+                }
+                if self.can_propagate(&e.ty) {
+                    d = d.suggestion(format!("return `None` early: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+                }
+                self.err(d);
+                return ir::Expr::poison(span);
+            }
+        }
+        let mut d = Diagnostic::new("E0101", format!("expected `{}`, found `{}`", want, found), span, format!("{} `{}` is needed here", article(&want), want));
+        if e.ty.is_numeric() && target.is_numeric() {
+            d = d.suggestion(format!("convert the value: add ` as {}` after `{}`", want, text), vec![edit(Span::empty_at(span.hi), format!(" as {}", want))]);
+        } else if e.ty == Ty::Str && *target == Ty::String {
+            d = d.suggestion(format!("make an owned copy: add `.copy()` after `{}`", text), vec![edit(Span::empty_at(span.hi), ".copy()")]);
+        }
+        self.err(d);
+        ir::Expr::poison(span)
+    }
+
+    /// Checks two operands that must have the same type, letting a literal take the other side's type.
+    fn unify_pair(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>) -> (ir::Expr, ir::Expr) {
+        if is_untyped_literal(l) && !is_untyped_literal(r) {
+            let re = self.expr(r, exp);
+            let le = self.expr(l, Some(&re.ty.clone()));
+            (le, re)
+        } else {
+            let le = self.expr(l, exp);
+            let lt = le.ty.clone();
+            let re = self.expr(r, Some(&lt));
+            (le, re)
+        }
+    }
+
+    pub fn expr(&mut self, e: &ast::Expr, exp: Option<&Ty>) -> ir::Expr {
+        let span = e.span;
+        match &e.kind {
+            ast::ExprKind::Int(text) => self.int_literal(text, false, span, exp),
+            ast::ExprKind::Float(text) => {
+                let ty = match exp.map(literal_target) {
+                    Some(Ty::F32) => Ty::F32,
+                    _ => Ty::F64,
+                };
+                if let Some(t) = exp.map(literal_target) {
+                    if t.is_int() {
+                        let shown = self.show(t);
+                        self.err(Diagnostic::new("E0101", format!("expected `{}`, found a floating-point number", shown), span, format!("{} `{}` is needed here", article(&shown), shown)));
+                        return ir::Expr::poison(span);
+                    }
+                }
+                let clean: String = text.chars().filter(|c| *c != '_').collect();
+                self.mk(K::Float(clean), ty, span)
+            }
+            ast::ExprKind::Bool(b) => self.mk(K::Bool(*b), Ty::Bool, span),
+            ast::ExprKind::Char(c) => {
+                if let Some(Ty::Int(IntKind::U8)) = exp.map(literal_target) {
+                    if *c < 128 {
+                        return self.mk(K::Int(*c as i128), Ty::Int(IntKind::U8), span);
+                    }
+                }
+                self.mk(K::Char(*c), Ty::Char, span)
+            }
+            ast::ExprKind::Str(parts) => self.string_literal(parts, span, exp),
+            ast::ExprKind::Name(id) => self.name(id, exp),
+            ast::ExprKind::TypePath { name, .. } => {
+                self.err(Diagnostic::new("E0101", format!("`{}` is a type, not a value", self.text(span)), span, "call one of its functions, as in `List<i64>.new()`").related(name.span, "this type"));
+                ir::Expr::poison(span)
+            }
+            ast::ExprKind::Field(base, name) => self.field(base, name, span, exp),
+            ast::ExprKind::TupleField(base, n, nspan) => {
+                let b = self.expr(base, None);
+                let b = self.auto_deref(b);
+                match &b.ty {
+                    Ty::Tuple(ts) if (*n as usize) < ts.len() => {
+                        let t = ts[*n as usize].clone();
+                        self.mk(K::TupleField(Box::new(b), *n as usize), t, span)
+                    }
+                    Ty::Poison => ir::Expr::poison(span),
+                    other => {
+                        let shown = self.show(other);
+                        self.err(Diagnostic::new("E0103", format!("`{}` has no field `{}`", shown, n), *nspan, "unknown field"));
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
+            ast::ExprKind::Index(base, idx) => self.index(base, idx, span),
+            ast::ExprKind::Call { callee, args } => self.call(callee, args, span, exp),
+            ast::ExprKind::Unary(op, x) => self.unary(*op, x, span, exp),
+            ast::ExprKind::Binary(op, l, r) => self.binary(*op, l, r, span, exp),
+            ast::ExprKind::As(x, t) => self.cast(x, t, span),
+            ast::ExprKind::Range { lo, hi, .. } => {
+                let (l, h) = self.unify_pair(lo, hi, None);
+                if !l.ty.is_int() && !l.ty.is_poison() {
+                    let shown = self.show(&l.ty);
+                    self.err(Diagnostic::new("E0101", format!("a range needs integers, found `{}`", shown), lo.span, "not an integer"));
+                }
+                let t = l.ty.clone();
+                let h = self.coerce(h, &t);
+                self.mk(K::Range(Box::new(l), Box::new(h)), Ty::Range(Box::new(t)), span)
+            }
+            ast::ExprKind::Try(x) => self.try_expr(x, span),
+            ast::ExprKind::Unwrap(x) => {
+                let v = self.expr(x, exp.map(|t| Ty::Option(Box::new(t.clone()))).as_ref());
+                match &v.ty {
+                    Ty::Option(inner) => {
+                        let t = (**inner).clone();
+                        self.mk(K::Unwrap(Box::new(v)), t, span)
+                    }
+                    Ty::Poison => ir::Expr::poison(span),
+                    other => {
+                        let shown = self.show(other);
+                        self.err(Diagnostic::new("E0101", format!("`!` needs an optional value, found `{}`", shown), span, "this always has a value"));
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
+            ast::ExprKind::If(ifx) => self.if_value(ifx, span, exp),
+            ast::ExprKind::Match(m) => {
+                let m = self.check_match(m, Some(exp), span);
+                let ty = m.ty.clone();
+                self.mk(K::Match(Box::new(m)), ty, span)
+            }
+            ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span),
+            ast::ExprKind::List(items) => self.list_literal(items, span, exp),
+            ast::ExprKind::Tuple(items) => {
+                let exp_elems = match exp {
+                    Some(Ty::Tuple(ts)) if ts.len() == items.len() => Some(ts.clone()),
+                    _ => None,
+                };
+                let mut out = vec![];
+                let mut tys = vec![];
+                for (i, it) in items.iter().enumerate() {
+                    let x = match &exp_elems {
+                        Some(ts) => self.expr_as(it, &ts[i]),
+                        None => self.expr(it, None),
+                    };
+                    let x = self.consume(x);
+                    tys.push(x.ty.clone());
+                    out.push(x);
+                }
+                self.mk(K::Tuple(out), Ty::Tuple(tys), span)
+            }
+            ast::ExprKind::Paren(x) => {
+                let mut v = self.expr(x, exp);
+                if !matches!(v.kind, K::Call(..)) {
+                    v.span = span;
+                }
+                v
+            }
+        }
+    }
+
+    fn int_literal(&mut self, text: &str, neg: bool, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let Some(v) = parse_int_literal(text) else {
+            self.err(Diagnostic::new("E0105", format!("`{}` is too large for any integer type", text), span, "out of range"));
+            return ir::Expr::poison(span);
+        };
+        let value: i128 = if neg { -(v as i128) } else { v as i128 };
+        let target = exp.map(literal_target).cloned();
+        let kind = match &target {
+            Some(Ty::Int(k)) => *k,
+            Some(Ty::F32) | Some(Ty::F64) => {
+                let shown = self.show(target.as_ref().unwrap());
+                let fixed = format!("{}{}.0", if neg { "-" } else { "" }, text);
+                self.err(
+                    Diagnostic::new("E0101", format!("expected `{}`, found an integer", shown), span, format!("{} `{}` is needed here", article(&shown), shown))
+                        .fix(format!("write `{}`", fixed), vec![edit(span, fixed.clone())]),
+                );
+                return ir::Expr::poison(span);
+            }
+            _ => IntKind::I64,
+        };
+        if value < kind.min() || value > kind.max() {
+            let shown = format!("{}{}", if neg { "-" } else { "" }, text);
+            self.err(Diagnostic::new(
+                "E0105",
+                format!("`{}` does not fit in `{}`", shown, kind.name()),
+                span,
+                format!("`{}` holds {} to {}", kind.name(), kind.min(), kind.max()),
+            ));
+            return ir::Expr::poison(span);
+        }
+        self.mk(K::Int(value), Ty::Int(kind), span)
+    }
+
+    fn string_literal(&mut self, parts: &[ast::StrPart], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let wants_string = matches!(exp.map(literal_target), Some(Ty::String));
+        if parts.iter().all(|p| matches!(p, ast::StrPart::Lit(_))) {
+            let mut s = String::new();
+            for p in parts {
+                if let ast::StrPart::Lit(l) = p {
+                    s.push_str(l);
+                }
+            }
+            return if wants_string { self.mk(K::StringLit(s), Ty::String, span) } else { self.mk(K::StrLit(s), Ty::Str, span) };
+        }
+        let mut out = vec![];
+        for p in parts {
+            match p {
+                ast::StrPart::Lit(l) => out.push(ir::IPart::Lit(l.clone())),
+                ast::StrPart::Expr(x, spec) => {
+                    let v = self.expr(x, None);
+                    if v.ty == Ty::Void {
+                        self.err(Diagnostic::new("E0101", "this expression has no value to show", x.span, "it returns `void`"));
+                    }
+                    if let Some(spec) = spec {
+                        if spec.precision.is_some() && !v.ty.is_float() && !v.ty.is_poison() {
+                            self.err(Diagnostic::new("E0126", "`.N` decimals need a floating-point value", x.span, "this is not `f32` or `f64`"));
+                        }
+                        if spec.hex && !v.ty.is_int() && !v.ty.is_poison() {
+                            self.err(Diagnostic::new("E0126", "`x` (hexadecimal) needs an integer", x.span, "this is not an integer"));
+                        }
+                    }
+                    out.push(ir::IPart::Expr(v, spec.clone()));
+                }
+            }
+        }
+        self.mk(K::Interp(out), Ty::String, span)
+    }
+
+    fn name(&mut self, id: &ast::Ident, exp: Option<&Ty>) -> ir::Expr {
+        let span = id.span;
+        if let Some(l) = self.lookup_local(&id.name) {
+            self.cur.local_refs[l].push(span);
+            let ty = self.cur.locals[l].ty.clone();
+            return self.mk(K::Local(l), ty, span);
+        }
+        match id.name.as_str() {
+            "None" => {
+                return match exp {
+                    Some(t @ Ty::Option(_)) => self.mk(K::NoneLit, t.clone(), span),
+                    Some(Ty::Poison) => ir::Expr::poison(span),
+                    _ => {
+                        self.err(Diagnostic::new("E0107", "cannot tell which type of optional `None` is", span, "add a type annotation, as in `const x: i64? = None`"));
+                        ir::Expr::poison(span)
+                    }
+                };
+            }
+            "print" | "eprint" | "error" | "panic" | "Some" | "Ok" | "Err" => {
+                self.err(Diagnostic::new("E0101", format!("`{}` must be called", id.name), span, "add the arguments in parentheses"));
+                return ir::Expr::poison(span);
+            }
+            "math" | "os" => {
+                self.err(Diagnostic::new("E0101", format!("`{}` is a module, not a value", id.name), span, "use one of its items, as in `math.sqrt(x)`"));
+                return ir::Expr::poison(span);
+            }
+            _ => {}
+        }
+        match self.globals.get(&id.name).copied() {
+            Some(Sym::Const(c)) => {
+                self.add_ref(Sym::Const(c), span);
+                if self.consts[c].state == 1 {
+                    self.err(Diagnostic::new("E0120", format!("`{}` is defined in terms of itself", id.name), span, "used inside its own definition"));
+                    return ir::Expr::poison(span);
+                }
+                if self.consts[c].state == 0 {
+                    let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                    self.check_const(c);
+                    self.cur = saved;
+                }
+                let mut v = self.consts[c].value.clone().unwrap_or_else(|| ir::Expr::poison(span));
+                v.span = span;
+                // A literal constant takes the type the context asks for, like the literal itself.
+                if let (K::Int(n), Some(t)) = (&v.kind, exp.map(literal_target)) {
+                    if let Ty::Int(k) = t {
+                        if self.consts[c].decl.ty.is_none() && *n >= k.min() && *n <= k.max() {
+                            v.ty = t.clone();
+                        }
+                    }
+                }
+                v
+            }
+            Some(Sym::Fn(f)) => {
+                self.add_ref(Sym::Fn(f), span);
+                self.err(unsupported("functions used as values", span));
+                ir::Expr::poison(span)
+            }
+            Some(Sym::Struct(_)) | Some(Sym::Enum(_)) => {
+                self.err(Diagnostic::new("E0101", format!("`{}` is a type, not a value", id.name), span, "write a struct literal or call one of its functions"));
+                ir::Expr::poison(span)
+            }
+            _ => {
+                self.unknown_name(id);
+                ir::Expr::poison(span)
+            }
+        }
+    }
+
+    fn unknown_name(&mut self, id: &ast::Ident) {
+        let mut candidates: Vec<(String, Option<Span>)> = vec![];
+        for scope in &self.cur.scopes {
+            for &l in scope {
+                candidates.push((self.cur.locals[l].name.clone(), Some(self.cur.locals[l].decl)));
+            }
+        }
+        for (name, sym) in &self.globals {
+            if matches!(sym, Sym::Fn(_) | Sym::Const(_)) {
+                candidates.push((name.clone(), Some(self.sym_span(*sym))));
+            }
+        }
+        let mut d = Diagnostic::new("E0110", format!("unknown name `{}`", id.name), id.span, "not declared in this scope");
+        if let Some((best, at)) = closest(&id.name, &candidates) {
+            if let Some(at) = at {
+                d = d.related(at, "a similar name is declared here");
+            }
+            let line = self.line_of(id.span);
+            d = d.suggestion(format!("change `{}` to `{}` on line {}", id.name, best, line), vec![edit(id.span, best.clone())]);
+        } else if id.name == "math" || id.name == "os" {
+            // handled elsewhere
+        }
+        self.err(d);
+    }
+
+    fn auto_deref(&mut self, mut b: ir::Expr) -> ir::Expr {
+        while let Ty::Boxed(inner) = &b.ty {
+            let t = (**inner).clone();
+            let span = b.span;
+            b = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(b)), t, span);
+        }
+        b
+    }
+
+    fn type_of_name(&self, base: &ast::Expr) -> Option<Ty> {
+        match &base.kind {
+            ast::ExprKind::Name(n) => {
+                if self.lookup_local(&n.name).is_some() {
+                    return None;
+                }
+                if let Some(k) = IntKind::from_name(&n.name) {
+                    return Some(Ty::Int(k));
+                }
+                match n.name.as_str() {
+                    "f32" => Some(Ty::F32),
+                    "f64" => Some(Ty::F64),
+                    "String" => Some(Ty::String),
+                    "List" => Some(Ty::List(Box::new(Ty::Poison))),
+                    "Box" => Some(Ty::Boxed(Box::new(Ty::Poison))),
+                    _ => match self.globals.get(&n.name) {
+                        Some(Sym::Struct(id)) => Some(Ty::Struct(*id)),
+                        Some(Sym::Enum(id)) => Some(Ty::Enum(*id)),
+                        _ => None,
+                    },
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn module_of(&mut self, base: &ast::Expr) -> Option<String> {
+        if let ast::ExprKind::Name(n) = &base.kind {
+            if (n.name == "math" || n.name == "os") && self.lookup_local(&n.name).is_none() {
+                if !self.modules.contains_key(&n.name) {
+                    self.err(
+                        Diagnostic::new("E0504", format!("module `{}` is not imported", n.name), n.span, "used here")
+                            .fix(format!("add `import {}` at the top of the file", n.name), vec![edit(Span::empty_at(0), format!("import {}\n", n.name))]),
+                    );
+                }
+                return Some(n.name.clone());
+            }
+        }
+        None
+    }
+
+    fn field(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span, _exp: Option<&Ty>) -> ir::Expr {
+        if let Some(m) = self.module_of(base) {
+            if m == "math" {
+                let c: Option<&'static str> = match name.name.as_str() {
+                    "PI" => Some("PI"),
+                    "E" => Some("E"),
+                    "TAU" => Some("TAU"),
+                    "INF" => Some("INF"),
+                    _ => None,
+                };
+                if let Some(c) = c {
+                    return self.mk(K::MathConst(c), Ty::F64, span);
+                }
+            }
+            self.err(Diagnostic::new("E0505", format!("module `{}` has no item `{}`", m, name.name), name.span, "not provided"));
+            return ir::Expr::poison(span);
+        }
+        if let Some(t) = self.type_of_name(base) {
+            if let (Ty::Enum(eid), ast::ExprKind::Name(tn)) = (&t, &base.kind) {
+                self.add_ref(Sym::Enum(*eid), tn.span);
+                if let Some(vi) = self.enums[*eid].variants.iter().position(|v| v.name == name.name) {
+                    self.add_ref(Sym::Variant(*eid, vi), name.span);
+                    if !self.enums[*eid].variants[vi].fields.is_empty() {
+                        let n = self.enums[*eid].variants[vi].fields.len();
+                        self.err(Diagnostic::new(
+                            "E0102",
+                            format!("`{}` holds {} value{}, so it must be called", name.name, n, if n == 1 { "" } else { "s" }),
+                            span,
+                            "add the values in parentheses",
+                        ));
+                        return ir::Expr::poison(span);
+                    }
+                    return self.mk(K::Variant(*eid, vi, vec![]), Ty::Enum(*eid), span);
+                }
+                return self.unknown_variant(*eid, name);
+            }
+            let tn = self.show(&t);
+            self.err(Diagnostic::new("E0103", format!("`{}` has no constant `{}`", tn, name.name), name.span, "call a function with `()`, or use a value of this type"));
+            return ir::Expr::poison(span);
+        }
+        let b = self.expr(base, None);
+        let b = self.auto_deref(b);
+        match &b.ty.clone() {
+            Ty::Struct(sid) => {
+                if let Some(fi) = self.structs[*sid].fields.iter().position(|f| f.name == name.name) {
+                    self.add_ref(Sym::Field(*sid, fi), name.span);
+                    let t = self.structs[*sid].fields[fi].ty.clone();
+                    return self.mk(K::Field(Box::new(b), fi), t, span);
+                }
+                if self.structs[*sid].methods.contains_key(&name.name) {
+                    self.err(Diagnostic::new("E0103", format!("`{}` is a method, so it must be called", name.name), name.span, "add `()`"));
+                    return ir::Expr::poison(span);
+                }
+                let candidates: Vec<(String, Option<Span>)> = self.structs[*sid].fields.iter().map(|f| (f.name.clone(), Some(f.span))).collect();
+                let sname = self.structs[*sid].name.clone();
+                let mut d = Diagnostic::new("E0103", format!("`{}` has no field `{}`", sname, name.name), name.span, "unknown field");
+                if let Some((best, at)) = closest(&name.name, &candidates) {
+                    if let Some(at) = at {
+                        d = d.related(at, "a similar field is declared here");
+                    }
+                    let line = self.line_of(name.span);
+                    d = d.suggestion(format!("change `{}` to `{}` on line {}", name.name, best, line), vec![edit(name.span, best.clone())]);
+                }
+                self.err(d);
+                ir::Expr::poison(span)
+            }
+            Ty::Error if name.name == "message" => self.mk(K::ErrorMessage(Box::new(b)), Ty::String, span),
+            Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
+            Ty::Poison => ir::Expr::poison(span),
+            other => {
+                let shown = self.show(other);
+                let hint = if matches!(other, Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(..)) {
+                    "the only field is `len`".to_string()
+                } else {
+                    "unknown field".to_string()
+                };
+                self.err(Diagnostic::new("E0103", format!("`{}` has no field `{}`", shown, name.name), name.span, hint));
+                ir::Expr::poison(span)
+            }
+        }
+    }
+
+    fn unknown_variant(&mut self, eid: usize, name: &ast::Ident) -> ir::Expr {
+        let candidates: Vec<(String, Option<Span>)> = self.enums[eid].variants.iter().map(|v| (v.name.clone(), Some(v.span))).collect();
+        let ename = self.enums[eid].name.clone();
+        let mut d = Diagnostic::new("E0103", format!("`{}` has no variant `{}`", ename, name.name), name.span, "unknown variant");
+        if let Some((best, at)) = closest(&name.name, &candidates) {
+            if let Some(at) = at {
+                d = d.related(at, "a similar variant is declared here");
+            }
+            let line = self.line_of(name.span);
+            d = d.suggestion(format!("change `{}` to `{}` on line {}", name.name, best, line), vec![edit(name.span, best.clone())]);
+        }
+        self.err(d);
+        ir::Expr::poison(name.span)
+    }
+
+    fn index(&mut self, base: &ast::Expr, idx: &ast::Expr, span: Span) -> ir::Expr {
+        let b = self.expr(base, None);
+        let b = self.auto_deref(b);
+        let range = match &idx.kind {
+            ast::ExprKind::Range { lo, hi, inclusive } => Some((lo, hi, *inclusive)),
+            ast::ExprKind::Paren(inner) => match &inner.kind {
+                ast::ExprKind::Range { lo, hi, inclusive } => Some((lo, hi, *inclusive)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((lo, hi, inclusive)) = range {
+            let l = self.expr_as(lo, &I64);
+            let h = self.expr_as(hi, &I64);
+            let ty = match &b.ty {
+                Ty::Str | Ty::String => Ty::Str,
+                Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => Ty::Slice(e.clone()),
+                Ty::Poison => return ir::Expr::poison(span),
+                other => {
+                    let shown = self.show(other);
+                    self.err(Diagnostic::new("E0104", format!("`{}` cannot be sliced", shown), base.span, "expected text, a list, an array or a slice"));
+                    return ir::Expr::poison(span);
+                }
+            };
+            return self.mk(K::SliceRange(Box::new(b), Box::new(l), Box::new(h), inclusive), ty, span);
+        }
+        let i = self.expr_as(idx, &I64);
+        let ty = match &b.ty {
+            Ty::Str | Ty::String => Ty::Int(IntKind::U8),
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+            Ty::Poison => return ir::Expr::poison(span),
+            other => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0104", format!("`{}` cannot be indexed", shown), base.span, "expected text, a list, an array or a slice"));
+                return ir::Expr::poison(span);
+            }
+        };
+        self.mk(K::Index(Box::new(b), Box::new(i)), ty, span)
+    }
+
+    fn unary(&mut self, op: UnOp, x: &ast::Expr, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        match op {
+            UnOp::Neg => {
+                if let ast::ExprKind::Int(text) = &x.kind {
+                    return self.int_literal(text, true, span, exp);
+                }
+                if let ast::ExprKind::Float(text) = &x.kind {
+                    let mut v = self.expr(x, exp);
+                    if let K::Float(_) = v.kind {
+                        v.kind = K::Float(format!("-{}", text.replace('_', "")));
+                        v.span = span;
+                    }
+                    return v;
+                }
+                let v = self.expr(x, exp);
+                let ok = match &v.ty {
+                    Ty::Int(k) => k.signed(),
+                    Ty::F32 | Ty::F64 | Ty::Poison => true,
+                    _ => false,
+                };
+                if !ok {
+                    let shown = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0104", format!("`-` cannot be used on `{}`", shown), span, "expected a signed integer or a float"));
+                    return ir::Expr::poison(span);
+                }
+                let t = v.ty.clone();
+                self.mk(K::Unary(op, Box::new(v)), t, span)
+            }
+            UnOp::Not => {
+                let v = self.expr_as(x, &Ty::Bool);
+                self.mk(K::Unary(op, Box::new(v)), Ty::Bool, span)
+            }
+            UnOp::BitNot => {
+                let v = self.expr(x, exp);
+                if !v.ty.is_int() && !v.ty.is_poison() {
+                    let shown = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0104", format!("`~` cannot be used on `{}`", shown), span, "expected an integer"));
+                    return ir::Expr::poison(span);
+                }
+                let t = v.ty.clone();
+                self.mk(K::Unary(op, Box::new(v)), t, span)
+            }
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: &ast::Expr, r: &ast::Expr, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        match op {
+            BinOp::And | BinOp::Or => {
+                let a = self.expr_as(l, &Ty::Bool);
+                let b = self.expr_as(r, &Ty::Bool);
+                self.mk(K::Binary(op, Box::new(a), Box::new(b)), Ty::Bool, span)
+            }
+            BinOp::Coalesce => {
+                let a = self.expr(l, None);
+                let inner = match &a.ty {
+                    Ty::Option(t) | Ty::Result(t, _) => (**t).clone(),
+                    Ty::Poison => return ir::Expr::poison(span),
+                    other => {
+                        let shown = self.show(other);
+                        self.err(Diagnostic::new(
+                            "E0104",
+                            format!("`??` needs an optional or a `Result` on its left, found `{}`", shown),
+                            l.span,
+                            "this always has a value",
+                        ));
+                        return ir::Expr::poison(span);
+                    }
+                };
+                let b = self.expr_as(r, &inner);
+                let owned = self.is_owned(&inner);
+                let borrow = owned && (self.category(&a) != Cat::Owned || self.category(&b) != Cat::Owned);
+                let (a, b) = if borrow || !owned { (a, b) } else { (self.consume(a), self.consume(b)) };
+                let a = if !borrow && !owned { a } else { a };
+                self.mk(K::Coalesce(Box::new(a), Box::new(b), borrow), inner, span)
+            }
+            _ => {
+                let (mut a, mut b) = if op.is_comparison() { self.unify_pair(l, r, None) } else { self.unify_pair(l, r, exp) };
+                if a.ty.is_poison() || b.ty.is_poison() {
+                    return ir::Expr::poison(span);
+                }
+                // Text compares as text whether owned or viewed.
+                if op.is_comparison() {
+                    if a.ty == Ty::String {
+                        a = self.coerce(a, &Ty::Str);
+                    }
+                    if b.ty == Ty::String {
+                        b = self.coerce(b, &Ty::Str);
+                    }
+                }
+                let shifts = matches!(op, BinOp::Shl | BinOp::Shr);
+                if a.ty != b.ty && !(shifts && a.ty.is_int() && b.ty.is_int()) {
+                    let lt = self.show(&a.ty);
+                    let rt = self.show(&b.ty);
+                    let mut d = Diagnostic::new(
+                        "E0104",
+                        format!("`{}` needs two values of the same type, found `{}` and `{}`", op.text(), lt, rt),
+                        r.span,
+                        format!("this is {} `{}`", article(&rt), rt),
+                    )
+                    .related(l.span, format!("this is {} `{}`", article(&lt), lt));
+                    if a.ty.is_numeric() && b.ty.is_numeric() {
+                        let text = self.text(r.span);
+                        d = d.suggestion(format!("convert the right side: add ` as {}` after `{}`", lt, text), vec![edit(Span::empty_at(r.span.hi), format!(" as {}", lt))]);
+                    }
+                    self.err(d);
+                    return ir::Expr::poison(span);
+                }
+                let t = a.ty.clone();
+                let ok = match op {
+                    BinOp::Eq | BinOp::Ne => self.comparable(&t),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => t.is_numeric() || matches!(t, Ty::Char | Ty::Str),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => t.is_numeric(),
+                    BinOp::AddWrap | BinOp::SubWrap | BinOp::MulWrap | BinOp::Shl | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => t.is_int(),
+                    _ => false,
+                };
+                if !ok {
+                    let shown = self.show(&t);
+                    let hint = match op {
+                        BinOp::Add if t == Ty::Str => "build text with interpolation: \"{a}{b}\"".to_string(),
+                        BinOp::AddWrap | BinOp::SubWrap | BinOp::MulWrap => "wrapping arithmetic needs integers".to_string(),
+                        _ => format!("`{}` does not support `{}`", shown, op.text()),
+                    };
+                    self.err(Diagnostic::new("E0104", format!("`{}` cannot be used on `{}`", op.text(), shown), span, hint));
+                    return ir::Expr::poison(span);
+                }
+                let rt = if op.is_comparison() { Ty::Bool } else { t };
+                self.mk(K::Binary(op, Box::new(a), Box::new(b)), rt, span)
+            }
+        }
+    }
+
+    fn comparable(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Void | Ty::Never | Ty::Range(_) => false,
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
+            Ty::Result(a, b) => self.comparable(a) && self.comparable(b),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t)),
+            Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.comparable(&f.ty)),
+            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.comparable(&f.ty))),
+            _ => true,
+        }
+    }
+
+    fn cast(&mut self, x: &ast::Expr, t: &ast::TypeExpr, span: Span) -> ir::Expr {
+        let target = self.resolve_type(t);
+        if let (ast::ExprKind::Int(text), Ty::Int(_)) = (&x.kind, &target) {
+            return self.int_literal(text, false, span, Some(&target));
+        }
+        let v = self.expr(x, None);
+        if v.ty.is_poison() || target.is_poison() {
+            return ir::Expr::poison(span);
+        }
+        let ok = (v.ty.is_numeric() && target.is_numeric())
+            || (v.ty == Ty::Char && target.is_int())
+            || (v.ty.is_int() && target == Ty::Char)
+            || v.ty == target;
+        if !ok {
+            let from = self.show(&v.ty);
+            let to = self.show(&target);
+            self.err(Diagnostic::new(
+                "E0104",
+                format!("cannot convert `{}` to `{}` with `as`", from, to),
+                span,
+                "`as` converts between numbers, and between integers and `char`",
+            ));
+            return ir::Expr::poison(span);
+        }
+        self.mk(K::Cast(Box::new(v)), target, span)
+    }
+
+    fn try_expr(&mut self, x: &ast::Expr, span: Span) -> ir::Expr {
+        let v = self.expr(x, None);
+        let ret = self.cur.ret.clone();
+        let inner = match (&v.ty, &ret) {
+            (Ty::Poison, _) | (_, Ty::Poison) => return ir::Expr::poison(span),
+            (Ty::Option(t), Ty::Option(_)) => (**t).clone(),
+            (Ty::Result(t, e1), Ty::Result(_, e2)) => {
+                if e1 != e2 {
+                    let a = self.show(e1);
+                    let b = self.show(&ret);
+                    let mut d = Diagnostic::new("E0121", format!("`?` cannot pass {} `{}` error to a function that returns `{}`", article(&a), a, b), span, "the error types differ");
+                    if let Some(rs) = self.cur.ret_span {
+                        d = d.related(rs, "declared return type");
+                    }
+                    self.err(d);
+                    return ir::Expr::poison(span);
+                }
+                (**t).clone()
+            }
+            (Ty::Option(_), _) | (Ty::Result(_, _), _) => {
+                let what = if matches!(v.ty, Ty::Option(_)) { "an optional" } else { "a `Result`" };
+                let needs = if matches!(v.ty, Ty::Option(_)) { "an optional" } else { "a `Result`" };
+                let fname = self.cur.fn_name.clone();
+                let mut d = Diagnostic::new(
+                    "E0404",
+                    format!("`?` on {} needs a function that returns {}", what, needs),
+                    span,
+                    format!("`{}` does not return {}", fname, needs),
+                );
+                if let Some(rs) = self.cur.ret_span {
+                    d = d.related(rs, "declared return type");
+                }
+                self.err(d);
+                return ir::Expr::poison(span);
+            }
+            (other, _) => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0101", format!("`?` needs an optional or a `Result`, found `{}`", shown), span, "this always has a value"));
+                return ir::Expr::poison(span);
+            }
+        };
+        let v = self.consume(v);
+        self.mk(K::Try(Box::new(v)), inner, span)
+    }
+
+    fn block_value(&mut self, b: &ast::Block, exp: Option<&Ty>) -> ir::Expr {
+        let span = b.span;
+        self.push_scope();
+        let mut stmts = vec![];
+        let n = b.stmts.len();
+        let mut tail = None;
+        for (i, s) in b.stmts.iter().enumerate() {
+            if i + 1 == n {
+                if let ast::Stmt::Expr(e) = s {
+                    if !matches!(e.kind, ast::ExprKind::If(_) | ast::ExprKind::Match(_)) || exp.is_some() {
+                        let v = self.expr(e, exp);
+                        tail = Some(v);
+                        continue;
+                    }
+                }
+            }
+            self.stmt(s, &mut stmts);
+        }
+        self.pop_scope();
+        let block = ir::Block { stmts };
+        match tail {
+            Some(t) if block.stmts.is_empty() => t,
+            Some(t) => {
+                let ty = t.ty.clone();
+                self.mk(K::Block(Box::new(block), Some(Box::new(t))), ty, span)
+            }
+            None => {
+                let ty = if always_returns(&block) { Ty::Never } else { Ty::Void };
+                self.mk(K::Block(Box::new(block), None), ty, span)
+            }
+        }
+    }
+
+    fn unify_branches(&mut self, values: Vec<ir::Expr>, exp: Option<&Ty>, span: Span) -> (Vec<ir::Expr>, Ty) {
+        let ty = match exp {
+            Some(t) if !t.is_poison() => t.clone(),
+            _ => values.iter().map(|v| v.ty.clone()).find(|t| *t != Ty::Never).unwrap_or(Ty::Never),
+        };
+        let mut out = vec![];
+        for v in values {
+            if exp.is_none() && v.ty != ty && v.ty != Ty::Never && !v.ty.is_poison() && !ty.is_poison() && !self.can_coerce(&v.ty, &ty) {
+                let a = self.show(&ty);
+                let b = self.show(&v.ty);
+                self.err(
+                    Diagnostic::new("E0101", format!("the branches have different types: `{}` and `{}`", a, b), v.span, format!("this is {} `{}`", article(&b), b))
+                        .related(span, "every branch must give the same type"),
+                );
+                out.push(v);
+                continue;
+            }
+            let v = self.coerce(v, &ty);
+            let v = self.consume(v);
+            out.push(v);
+        }
+        (out, ty)
+    }
+
+    fn if_value(&mut self, ifx: &ast::IfExpr, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let cond = match &ifx.cond {
+            ast::Cond::Expr(e) => self.expr_as(e, &Ty::Bool),
+            ast::Cond::Let { kw, .. } => {
+                self.err(unsupported("`if const` used as a value", *kw));
+                return ir::Expr::poison(span);
+            }
+        };
+        let then = self.block_value(&ifx.then, exp);
+        let els = match &ifx.else_ {
+            Some(ast::Else::Block(b)) => {
+                let e2 = if exp.is_none() && then.ty != Ty::Never { Some(then.ty.clone()) } else { exp.cloned() };
+                self.block_value(b, e2.as_ref())
+            }
+            Some(ast::Else::If(inner)) => {
+                let e2 = if exp.is_none() && then.ty != Ty::Never { Some(then.ty.clone()) } else { exp.cloned() };
+                self.if_value(inner, inner.span, e2.as_ref())
+            }
+            None => {
+                self.err(Diagnostic::new("E0122", "an `if` used as a value needs an `else`", span, "add `else { ... }` with a value"));
+                return ir::Expr::poison(span);
+            }
+        };
+        let (mut vals, ty) = self.unify_branches(vec![then, els], exp, span);
+        let els = vals.pop().unwrap();
+        let then = vals.pop().unwrap();
+        self.mk(K::If(Box::new(cond), Box::new(then), Box::new(els)), ty, span)
+    }
+
+    /// `mode` is None for a `match` statement, or Some(expected type) for a `match` value.
+    fn check_match(&mut self, m: &ast::MatchExpr, mode: Option<Option<&Ty>>, span: Span) -> ir::Match {
+        let scrut = self.expr(&m.scrutinee, None);
+        let sty = scrut.ty.clone();
+        let mut arms = vec![];
+        let mut values = vec![];
+        let mut first_ty: Option<Ty> = None;
+        for arm in &m.arms {
+            self.push_scope();
+            let mut pats = vec![];
+            for p in &arm.pats {
+                if arm.pats.len() > 1 && pattern_binds(p) {
+                    self.err(unsupported("names bound inside `|` alternatives", p.span()));
+                }
+                pats.push(self.pattern(p, &sty));
+            }
+            let body = match mode {
+                None => match &arm.body {
+                    ast::ArmBody::Expr(e) => {
+                        let mut stmts = vec![];
+                        self.stmt(&ast::Stmt::Expr(e.clone()), &mut stmts);
+                        ir::ArmBody::Block(ir::Block { stmts })
+                    }
+                    ast::ArmBody::Block(b) => ir::ArmBody::Block(self.block(b)),
+                },
+                Some(exp) => {
+                    let e2 = match (exp, &first_ty) {
+                        (Some(t), _) => Some(t.clone()),
+                        (None, Some(t)) => Some(t.clone()),
+                        _ => None,
+                    };
+                    let v = match &arm.body {
+                        ast::ArmBody::Expr(e) => self.expr(e, e2.as_ref()),
+                        ast::ArmBody::Block(b) => self.block_value(b, e2.as_ref()),
+                    };
+                    if first_ty.is_none() && v.ty != Ty::Never {
+                        first_ty = Some(v.ty.clone());
+                    }
+                    values.push(v);
+                    ir::ArmBody::Expr(ir::Expr::poison(arm.span))
+                }
+            };
+            self.pop_scope();
+            arms.push(ir::Arm { pats, body });
+        }
+        let mut ty = Ty::Void;
+        if let Some(exp) = mode {
+            let (vals, t) = self.unify_branches(values, exp, span);
+            for (arm, v) in arms.iter_mut().zip(vals) {
+                arm.body = ir::ArmBody::Expr(v);
+            }
+            ty = t;
+        }
+        if !sty.is_poison() {
+            self.check_exhaustive(&arms, &sty, m.head);
+        }
+        ir::Match { scrut, arms, ty }
+    }
+
+    fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
+        let rows: Vec<ir::Pat> = arms.iter().flat_map(|a| a.pats.iter().cloned()).collect();
+        let layouts = exhaust::TypeInfo {
+            enum_variants: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
+            enum_names: self.enums.iter().map(|e| e.variants.iter().map(|v| v.name.clone()).collect()).collect(),
+        };
+        if let Some(w) = exhaust::missing(&rows, sty, &layouts) {
+            let shown_ty = self.show(sty);
+            let (message, label, related) = match (&w, sty) {
+                (exhaust::Witness::Variant(eid, vi, _), Ty::Enum(_)) => {
+                    let vname = self.enums[*eid].variants[*vi].name.clone();
+                    let text = w.render(&layouts);
+                    let _ = vname;
+                    (
+                        format!("`match` does not handle `{}`", text),
+                        format!("every variant of `{}` must be handled", shown_ty),
+                        Some((self.enums[*eid].variants[*vi].span, "variant declared here")),
+                    )
+                }
+                (exhaust::Witness::Wild, _) => (
+                    format!("`match` does not handle every value of `{}`", shown_ty),
+                    "add a `_ =>` arm for the remaining values".to_string(),
+                    None,
+                ),
+                _ => {
+                    let text = w.render(&layouts);
+                    let rel = w.first_variant().map(|(e, v)| (self.enums[e].variants[v].span, "variant declared here"));
+                    (format!("`match` does not handle `{}`", text), format!("every case of `{}` must be handled", shown_ty), rel)
+                }
+            };
+            let mut d = Diagnostic::new("E0401", message, head, label);
+            if let Some((s, n)) = related {
+                d = d.related(s, n);
+            }
+            self.err(d);
+        }
+    }
+
+    fn pattern(&mut self, p: &ast::Pattern, ty: &Ty) -> ir::Pat {
+        if ty.is_poison() {
+            // Still declare bindings so the arm body checks.
+            if let ast::Pattern::Bind(n) = p {
+                return ir::Pat::Bind(self.new_local(&n.name, Ty::Poison, LocalKind::View, false, n.span, None));
+            }
+            if let ast::Pattern::Variant { args: Some(args), .. } = p {
+                for a in args {
+                    self.pattern(a, &Ty::Poison);
+                }
+            }
+            return ir::Pat::Wild;
+        }
+        let shown = self.show(ty);
+        let mismatch = |c: &mut Self, what: &str, span: Span| {
+            c.err(Diagnostic::new("E0101", format!("{} cannot match a value of type `{}`", what, shown), span, "pattern of the wrong type"));
+            ir::Pat::Wild
+        };
+        match p {
+            ast::Pattern::Wild(_) => ir::Pat::Wild,
+            ast::Pattern::Bind(n) => {
+                let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
+                ir::Pat::Bind(self.new_local(&n.name, ty.clone(), kind, false, n.span, None))
+            }
+            ast::Pattern::Int { text, neg, span } => match ty {
+                Ty::Int(k) => {
+                    let v = parse_int_literal(text).unwrap_or(0) as i128;
+                    let v = if *neg { -v } else { v };
+                    if v < k.min() || v > k.max() {
+                        self.err(Diagnostic::new("E0105", format!("`{}` does not fit in `{}`", self.text(*span), k.name()), *span, "this case can never match"));
+                    }
+                    ir::Pat::Int(v)
+                }
+                _ => mismatch(self, "a number", *span),
+            },
+            ast::Pattern::Char(c, span) => match ty {
+                Ty::Char => ir::Pat::Char(*c),
+                Ty::Int(IntKind::U8) if *c < 128 => ir::Pat::Int(*c as i128),
+                _ => mismatch(self, "a character", *span),
+            },
+            ast::Pattern::Str(s, span) => match ty {
+                Ty::Str | Ty::String => ir::Pat::Str(s.clone()),
+                _ => mismatch(self, "a string", *span),
+            },
+            ast::Pattern::Bool(b, span) => match ty {
+                Ty::Bool => ir::Pat::Bool(*b),
+                _ => mismatch(self, "`true` or `false`", *span),
+            },
+            ast::Pattern::Tuple(items, span) => match ty {
+                Ty::Tuple(ts) if ts.len() == items.len() => {
+                    let ts = ts.clone();
+                    ir::Pat::Tuple(items.iter().zip(ts.iter()).map(|(p, t)| self.pattern(p, t)).collect())
+                }
+                _ => mismatch(self, "a tuple", *span),
+            },
+            ast::Pattern::Variant { name, args, span } => {
+                let one_arg = |c: &mut Self, args: &Option<Vec<ast::Pattern>>, inner: &Ty| -> ir::Pat {
+                    match args {
+                        Some(a) if a.len() == 1 => c.pattern(&a[0], inner),
+                        None => ir::Pat::Wild,
+                        Some(a) => {
+                            c.err(Diagnostic::new("E0102", format!("`{}` holds one value, found {} patterns", name.name, a.len()), *span, "expected one pattern"));
+                            ir::Pat::Wild
+                        }
+                    }
+                };
+                match (ty, name.name.as_str()) {
+                    (Ty::Option(inner), "Some") => {
+                        let inner = (**inner).clone();
+                        ir::Pat::Some(Box::new(one_arg(self, args, &inner)))
+                    }
+                    (Ty::Option(_), "None") => ir::Pat::None,
+                    (Ty::Result(v, _), "Ok") => {
+                        let v = (**v).clone();
+                        ir::Pat::Ok(Box::new(one_arg(self, args, &v)))
+                    }
+                    (Ty::Result(_, e), "Err") => {
+                        let e = (**e).clone();
+                        ir::Pat::Err(Box::new(one_arg(self, args, &e)))
+                    }
+                    (Ty::Enum(eid), _) => {
+                        let eid = *eid;
+                        let Some(vi) = self.enums[eid].variants.iter().position(|v| v.name == name.name) else {
+                            self.unknown_variant(eid, name);
+                            return ir::Pat::Wild;
+                        };
+                        self.add_ref(Sym::Variant(eid, vi), name.span);
+                        let ftys: Vec<Ty> = self.enums[eid].variants[vi].fields.iter().map(|f| f.ty.clone()).collect();
+                        let sub = match args {
+                            None => ftys.iter().map(|_| ir::Pat::Wild).collect(),
+                            Some(a) if a.len() == ftys.len() => a.iter().zip(ftys.iter()).map(|(p, t)| self.pattern(p, t)).collect(),
+                            Some(a) => {
+                                let n = ftys.len();
+                                self.err(Diagnostic::new(
+                                    "E0102",
+                                    format!("`{}` holds {} value{}, found {} pattern{}", name.name, n, if n == 1 { "" } else { "s" }, a.len(), if a.len() == 1 { "" } else { "s" }),
+                                    *span,
+                                    format!("expected {} pattern{}", n, if n == 1 { "" } else { "s" }),
+                                ));
+                                ftys.iter().map(|_| ir::Pat::Wild).collect()
+                            }
+                        };
+                        ir::Pat::Variant { enum_id: eid, index: vi, args: sub }
+                    }
+                    _ => mismatch(self, &format!("`{}`", name.name), *span),
+                }
+            }
+        }
+    }
+
+    fn struct_lit(&mut self, ty: &ast::Expr, fields: &[(ast::Ident, ast::Expr)], span: Span) -> ir::Expr {
+        let sid = match &ty.kind {
+            ast::ExprKind::Name(n) => match self.globals.get(&n.name).copied() {
+                Some(Sym::Struct(id)) => {
+                    self.add_ref(Sym::Struct(id), n.span);
+                    id
+                }
+                Some(Sym::Enum(_)) => {
+                    self.err(Diagnostic::new("E0101", format!("`{}` is an enum; create a variant with `{}.Variant(...)`", n.name, n.name), n.span, "not a struct"));
+                    return ir::Expr::poison(span);
+                }
+                _ => {
+                    let fake = ast::TypeExpr::Named { name: n.clone(), args: vec![], span: n.span };
+                    self.resolve_type(&fake);
+                    for (_, v) in fields {
+                        self.expr(v, None);
+                    }
+                    return ir::Expr::poison(span);
+                }
+            },
+            _ => {
+                self.err(unsupported("generic structs", ty.span));
+                return ir::Expr::poison(span);
+            }
+        };
+        let mut given: HashMap<String, (Span, ir::Expr)> = HashMap::new();
+        for (name, value) in fields {
+            let Some(fi) = self.structs[sid].fields.iter().position(|f| f.name == name.name) else {
+                let candidates: Vec<(String, Option<Span>)> = self.structs[sid].fields.iter().map(|f| (f.name.clone(), Some(f.span))).collect();
+                let sname = self.structs[sid].name.clone();
+                let mut d = Diagnostic::new("E0103", format!("`{}` has no field `{}`", sname, name.name), name.span, "unknown field");
+                if let Some((best, at)) = closest(&name.name, &candidates) {
+                    if let Some(at) = at {
+                        d = d.related(at, "a similar field is declared here");
+                    }
+                    let line = self.line_of(name.span);
+                    d = d.suggestion(format!("change `{}` to `{}` on line {}", name.name, best, line), vec![edit(name.span, best.clone())]);
+                }
+                self.err(d);
+                self.expr(value, None);
+                continue;
+            };
+            self.add_ref(Sym::Field(sid, fi), name.span);
+            if let Some((prev, _)) = given.get(&name.name) {
+                let prev = *prev;
+                self.err(Diagnostic::new("E0112", format!("field `{}` is given twice", name.name), name.span, "given again here").related(prev, "first given here"));
+                continue;
+            }
+            let fty = self.structs[sid].fields[fi].ty.clone();
+            let v = self.expr_as(value, &fty);
+            let v = self.consume(v);
+            given.insert(name.name.clone(), (name.span, v));
+        }
+        let mut values = vec![];
+        let mut missing = vec![];
+        let nfields = self.structs[sid].fields.len();
+        for fi in 0..nfields {
+            let fname = self.structs[sid].fields[fi].name.clone();
+            if let Some((_, v)) = given.remove(&fname) {
+                values.push(v);
+            } else if let Some(def) = self.structs[sid].fields[fi].default {
+                let fty = self.structs[sid].fields[fi].ty.clone();
+                let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                let mut v = self.expr_as(def, &fty);
+                self.cur = saved;
+                v.span = span;
+                values.push(v);
+            } else {
+                missing.push(fname);
+                values.push(ir::Expr::poison(span));
+            }
+        }
+        if !missing.is_empty() {
+            let sname = self.structs[sid].name.clone();
+            let list = missing.iter().map(|m| format!("`{}`", m)).collect::<Vec<_>>();
+            let msg = if list.len() == 1 {
+                format!("missing field {} in `{}`", list[0], sname)
+            } else {
+                format!("missing fields {} in `{}`", join_and(&list), sname)
+            };
+            let decl_span = self.structs[sid].span;
+            self.err(Diagnostic::new("E0106", msg, span, "every field without a default must be given").related(decl_span, "declared here"));
+            return ir::Expr::poison(span);
+        }
+        self.mk(K::StructLit(sid, values), Ty::Struct(sid), span)
+    }
+
+    fn list_literal(&mut self, items: &[ast::Expr], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let target = exp.map(|t| match t {
+            Ty::Option(inner) => (**inner).clone(),
+            other => other.clone(),
+        });
+        let (elem_exp, kind) = match &target {
+            Some(Ty::List(e)) => (Some((**e).clone()), 0),
+            Some(Ty::Slice(e)) | Some(Ty::Array(e, _)) => (Some((**e).clone()), 1),
+            _ => (None, 1),
+        };
+        let mut out = vec![];
+        let mut elem_ty = elem_exp.clone();
+        for it in items {
+            let x = match &elem_ty {
+                Some(t) => self.expr_as(it, &t.clone()),
+                None => {
+                    let x = self.expr(it, None);
+                    elem_ty = Some(x.ty.clone());
+                    x
+                }
+            };
+            let x = self.consume(x);
+            out.push(x);
+        }
+        let Some(elem) = elem_ty else {
+            self.err(Diagnostic::new("E0107", "cannot tell the element type of an empty list", span, "add a type annotation, as in `const items: List<i64> = []`"));
+            return ir::Expr::poison(span);
+        };
+        if kind == 0 {
+            return self.mk(K::ListLit(out), Ty::List(Box::new(elem)), span);
+        }
+        if let Some(Ty::Array(_, n)) = &target {
+            if *n as usize != items.len() {
+                self.err(Diagnostic::new("E0101", format!("expected {} values, found {}", n, items.len()), span, "wrong number of values"));
+            }
+        }
+        if items.is_empty() {
+            self.err(unsupported("empty arrays", span));
+            return ir::Expr::poison(span);
+        }
+        let n = out.len() as u64;
+        self.mk(K::Array(out), Ty::Array(Box::new(elem), n), span)
+    }
+
+    // ---------- calls ----------
+
+    fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        match &callee.kind {
+            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => {
+                match n.name.as_str() {
+                    "print" | "eprint" => {
+                        let b = if n.name == "print" { Builtin::Print } else { Builtin::Eprint };
+                        if args.len() > 1 {
+                            self.err(Diagnostic::new("E0102", format!("`{}` takes one value, found {}", n.name, args.len()), span, "use interpolation to show several values: \"{a} {b}\""));
+                            return ir::Expr::poison(span);
+                        }
+                        let mut out = vec![];
+                        for a in args {
+                            self.no_named(a);
+                            let v = self.expr(&a.value, None);
+                            if v.ty == Ty::Void {
+                                self.err(Diagnostic::new("E0101", "this expression has no value to print", a.value.span, "it returns `void`"));
+                            }
+                            out.push(ir::Arg { expr: v, mode: ParamMode::Read });
+                        }
+                        return self.mk(K::Builtin(b, out), Ty::Void, span);
+                    }
+                    "panic" => {
+                        let v = self.single_arg(args, &n.name, span);
+                        let Some(a) = v else { return ir::Expr::poison(span) };
+                        let x = self.expr_as(&a.value, &Ty::Str);
+                        return self.mk(K::Builtin(Builtin::Panic, vec![ir::Arg { expr: x, mode: ParamMode::Read }]), Ty::Never, span);
+                    }
+                    "error" => {
+                        let Some(a) = self.single_arg(args, &n.name, span) else { return ir::Expr::poison(span) };
+                        let x = self.expr_as(&a.value, &Ty::String);
+                        let x = self.consume(x);
+                        return self.mk(K::ErrorNew(Box::new(x)), Ty::Error, span);
+                    }
+                    "Some" => {
+                        let Some(a) = self.single_arg(args, &n.name, span) else { return ir::Expr::poison(span) };
+                        let inner = match exp {
+                            Some(Ty::Option(t)) => Some((**t).clone()),
+                            _ => None,
+                        };
+                        let x = match &inner {
+                            Some(t) => self.expr_as(&a.value, t),
+                            None => self.expr(&a.value, None),
+                        };
+                        let x = self.consume(x);
+                        let t = Ty::Option(Box::new(x.ty.clone()));
+                        return self.mk(K::Coerce(Coerce::Some, Box::new(x)), t, span);
+                    }
+                    "Ok" | "Err" => {
+                        let Some(a) = self.single_arg(args, &n.name, span) else { return ir::Expr::poison(span) };
+                        let Some(Ty::Result(v, e)) = exp else {
+                            self.err(Diagnostic::new("E0107", format!("cannot tell which `Result` type `{}` makes", n.name), span, "use it where a `Result` is expected, such as a `return`"));
+                            return ir::Expr::poison(span);
+                        };
+                        let (inner, co) = if n.name == "Ok" { ((**v).clone(), Coerce::Ok) } else { ((**e).clone(), Coerce::Err) };
+                        let rt = Ty::Result(v.clone(), e.clone());
+                        let x = self.expr_as(&a.value, &inner);
+                        let x = self.consume(x);
+                        return self.mk(K::Coerce(co, Box::new(x)), rt, span);
+                    }
+                    "size_of" | "ref_count" | "same" => {
+                        self.err(unsupported(&format!("`{}`", n.name), n.span));
+                        return ir::Expr::poison(span);
+                    }
+                    _ => {}
+                }
+                match self.globals.get(&n.name).copied() {
+                    Some(Sym::Fn(f)) => {
+                        self.add_ref(Sym::Fn(f), n.span);
+                        if self.fns[f].owner.is_some() {
+                            return ir::Expr::poison(span);
+                        }
+                        let a = self.call_args(f, args, span, None);
+                        let t = self.fns[f].ret.clone();
+                        self.mk(K::Call(f, a), t, span)
+                    }
+                    Some(Sym::Struct(_)) | Some(Sym::Enum(_)) => {
+                        self.err(Diagnostic::new("E0101", format!("`{}` is a type and cannot be called", n.name), n.span, "write a struct literal: `Name { field: value }`"));
+                        ir::Expr::poison(span)
+                    }
+                    Some(Sym::Const(_)) => {
+                        self.err(Diagnostic::new("E0101", format!("`{}` is a constant and cannot be called", n.name), n.span, "not a function"));
+                        ir::Expr::poison(span)
+                    }
+                    _ => {
+                        self.unknown_name(n);
+                        for a in args {
+                            self.expr(&a.value, None);
+                        }
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
+            ast::ExprKind::Name(n) => {
+                self.err(unsupported("calling a value held in a variable", n.span));
+                ir::Expr::poison(span)
+            }
+            ast::ExprKind::Field(base, name) => {
+                if let Some(m) = self.module_of(base) {
+                    return self.module_call(&m, name, args, span);
+                }
+                if let ast::ExprKind::TypePath { name: tname, args: targs } = &base.kind {
+                    let t = ast::TypeExpr::Named { name: tname.clone(), args: targs.clone(), span: base.span };
+                    let ty = self.resolve_type(&t);
+                    return self.static_call(ty, base.span, name, args, span, exp);
+                }
+                if let Some(ty) = self.type_of_name(base) {
+                    if let ast::ExprKind::Name(tn) = &base.kind {
+                        match &ty {
+                            Ty::Struct(id) => self.add_ref(Sym::Struct(*id), tn.span),
+                            Ty::Enum(id) => self.add_ref(Sym::Enum(*id), tn.span),
+                            _ => {}
+                        }
+                    }
+                    return self.static_call(ty, base.span, name, args, span, exp);
+                }
+                self.method_call(base, name, args, span, exp)
+            }
+            _ => {
+                self.err(unsupported("calling this kind of expression", callee.span));
+                ir::Expr::poison(span)
+            }
+        }
+    }
+
+    fn no_named(&mut self, a: &ast::Arg) {
+        if let Some(n) = &a.name {
+            self.err(Diagnostic::new("E0103", "this function's arguments cannot be named", n.span, "remove the name"));
+        }
+        if let Some(m) = a.mut_span {
+            self.err(Diagnostic::new("E0203", "this argument is not modified, so it must not say `mut`", m, "remove `mut`").fix(
+                "remove `mut`",
+                vec![edit(Span { lo: m.lo, hi: a.value.span.lo }, "")],
+            ));
+        }
+    }
+
+    fn single_arg<'b>(&mut self, args: &'b [ast::Arg], name: &str, span: Span) -> Option<&'b ast::Arg> {
+        if args.len() != 1 {
+            self.err(Diagnostic::new("E0102", format!("`{}` takes one value, found {}", name, args.len()), span, "expected exactly one value"));
+            for a in args {
+                self.expr(&a.value, None);
+            }
+            return None;
+        }
+        self.no_named(&args[0]);
+        Some(&args[0])
+    }
+
+    fn arity_error(&mut self, what: &str, want: usize, got: usize, span: Span) {
+        self.err(Diagnostic::new(
+            "E0102",
+            format!("{} takes {} argument{}, found {}", what, want, if want == 1 { "" } else { "s" }, got),
+            span,
+            format!("expected {} argument{}", want, if want == 1 { "" } else { "s" }),
+        ));
+    }
+
+    /// Matches arguments to a user function's parameters, checking each in its mode.
+    fn call_args(&mut self, f: usize, args: &[ast::Arg], span: Span, receiver: Option<ir::Arg>) -> Vec<ir::Arg> {
+        let fname = self.fns[f].name.clone();
+        let skip = if receiver.is_some() { 1 } else { 0 };
+        let nparams = self.fns[f].params.len() - skip.min(self.fns[f].params.len());
+        let mut slots: Vec<Option<&ast::Arg>> = vec![None; nparams];
+        let mut pos = 0;
+        let mut ok = true;
+        for a in args {
+            match &a.name {
+                None => {
+                    if pos >= nparams {
+                        ok = false;
+                        break;
+                    }
+                    slots[pos] = Some(a);
+                    pos += 1;
+                }
+                Some(n) => {
+                    let idx = self.fns[f].params[skip..].iter().position(|p| p.name == n.name);
+                    match idx {
+                        Some(i) if slots[i].is_none() => slots[i] = Some(a),
+                        Some(_) => {
+                            self.err(Diagnostic::new("E0102", format!("`{}` is given twice", n.name), n.span, "given again here"));
+                        }
+                        None => {
+                            let cands: Vec<(String, Option<Span>)> = self.fns[f].params[skip..].iter().map(|p| (p.name.clone(), Some(p.name_span))).collect();
+                            let mut d = Diagnostic::new("E0103", format!("`{}` has no parameter named `{}`", fname, n.name), n.span, "unknown parameter");
+                            if let Some((best, at)) = closest(&n.name, &cands) {
+                                if let Some(at) = at {
+                                    d = d.related(at, "a similar parameter is declared here");
+                                }
+                                let line = self.line_of(n.span);
+                                d = d.suggestion(format!("change `{}` to `{}` on line {}", n.name, best, line), vec![edit(n.span, best.clone())]);
+                            }
+                            self.err(d);
+                        }
+                    }
+                }
+            }
+        }
+        if !ok {
+            self.arity_error(&format!("`{}`", fname), nparams, args.len(), span);
+            return vec![];
+        }
+        let mut out: Vec<ir::Arg> = vec![];
+        if let Some(r) = receiver {
+            out.push(r);
+        }
+        for i in 0..nparams {
+            let p_name = self.fns[f].params[skip + i].name.clone();
+            let p_mode = self.fns[f].params[skip + i].mode;
+            let p_ty = self.fns[f].params[skip + i].ty.clone();
+            let p_span = self.fns[f].params[skip + i].span;
+            let p_default = self.fns[f].params[skip + i].default;
+            match slots[i] {
+                Some(a) => {
+                    let arg = self.check_arg(&fname, &p_name, p_mode, &p_ty, p_span, a);
+                    out.push(arg);
+                }
+                None => match p_default {
+                    Some(def) => {
+                        let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                        let mut v = self.expr_as(def, &p_ty);
+                        self.cur = saved;
+                        v.span = span;
+                        out.push(ir::Arg { expr: v, mode: if p_mode == ParamMode::Mut { ParamMode::Read } else { p_mode } });
+                    }
+                    None => {
+                        self.err(
+                            Diagnostic::new("E0102", format!("missing argument `{}` for `{}`", p_name, fname), span, format!("`{}` is needed", p_name))
+                                .related(p_span, "parameter declared here"),
+                        );
+                        out.push(ir::Arg { expr: ir::Expr::poison(span), mode: p_mode });
+                    }
+                },
+            }
+        }
+        // Mutable arguments must not overlap any other argument.
+        let roots: Vec<(Option<usize>, ParamMode, Span)> = out.iter().map(|a| (place_root(&a.expr), a.mode, a.expr.span)).collect();
+        for (i, (ri, mi, si)) in roots.iter().enumerate() {
+            if *mi != ParamMode::Mut {
+                continue;
+            }
+            let Some(ri) = ri else { continue };
+            for (j, (rj, mj, sj)) in roots.iter().enumerate() {
+                if i != j && *rj == Some(*ri) && !(*mj == ParamMode::Read && is_plain_copy(&out[j].expr.ty, self)) {
+                    let name = self.cur.locals[*ri].name.clone();
+                    self.err(
+                        Diagnostic::new("E0208", format!("`{}` is passed as `mut` and also as another argument", name), *si, "passed as `mut` here")
+                            .related(*sj, "also passed here"),
+                    );
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn check_arg(&mut self, fname: &str, pname: &str, mode: ParamMode, pty: &Ty, pspan: Span, a: &ast::Arg) -> ir::Arg {
+        match mode {
+            ParamMode::Mut => {
+                let v = self.expr(&a.value, Some(pty));
+                if a.mut_span.is_none() {
+                    let text = self.text(a.value.span);
+                    let line = self.line_of(a.value.span);
+                    self.err(
+                        Diagnostic::new("E0202", format!("`{}` modifies its argument, so the call must say `mut`", fname), a.value.span, "passed without `mut`")
+                            .related(pspan, "declared `mut` here")
+                            .fix(format!("change `{}` to `mut {}` on line {}", text, text, line), vec![edit(a.value.span, format!("mut {}", text))]),
+                    );
+                }
+                if v.ty != *pty && !v.ty.is_poison() && !pty.is_poison() {
+                    let want = self.show(pty);
+                    let found = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0101", format!("expected `{}`, found `{}`", want, found), a.value.span, format!("`{}` needs exactly {} `{}`", pname, article(&want), want)));
+                    return ir::Arg { expr: ir::Expr::poison(a.value.span), mode };
+                }
+                if !is_place(&v) && !v.ty.is_poison() {
+                    self.err(Diagnostic::new("E0205", "only a variable or one of its fields can be passed as `mut`", a.value.span, "this is a temporary value"));
+                    return ir::Arg { expr: ir::Expr::poison(a.value.span), mode };
+                }
+                if a.mut_span.is_some() {
+                    self.check_mutable(&v, a.value.span, Some(&format!("`{}` modifies it here", fname)));
+                }
+                ir::Arg { expr: v, mode }
+            }
+            _ => {
+                if let Some(m) = a.mut_span {
+                    let _ = pname;
+                    self.err(
+                        Diagnostic::new("E0203", format!("`{}` does not modify this argument, so the call must not say `mut`", fname), m, "remove `mut`")
+                            .related(pspan, "declared without `mut` here")
+                            .fix("remove `mut`", vec![edit(Span { lo: m.lo, hi: a.value.span.lo }, "")]),
+                    );
+                }
+                let v = self.expr_as(&a.value, pty);
+                let v = if mode == ParamMode::Own { self.consume(v) } else { v };
+                ir::Arg { expr: v, mode }
+            }
+        }
+    }
+
+    fn module_call(&mut self, m: &str, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if m == "os" {
+            if name.name == "args" {
+                if !args.is_empty() {
+                    self.arity_error("`os.args`", 0, args.len(), span);
+                }
+                return self.mk(K::Builtin(Builtin::OsArgs, vec![]), Ty::Slice(Box::new(Ty::Str)), span);
+            }
+            self.err(Diagnostic::new("E0505", format!("module `os` has no function `{}`", name.name), name.span, "this compiler provides `os.args()`"));
+            return ir::Expr::poison(span);
+        }
+        let (b, n) = match name.name.as_str() {
+            "sqrt" => (Builtin::MathSqrt, 1),
+            "abs" => (Builtin::MathAbs, 1),
+            "floor" => (Builtin::MathFloor, 1),
+            "ceil" => (Builtin::MathCeil, 1),
+            "round" => (Builtin::MathRound, 1),
+            "sin" => (Builtin::MathSin, 1),
+            "cos" => (Builtin::MathCos, 1),
+            "tan" => (Builtin::MathTan, 1),
+            "exp" => (Builtin::MathExp, 1),
+            "ln" => (Builtin::MathLn, 1),
+            "pow" => (Builtin::MathPow, 2),
+            "min" => (Builtin::MathMin, 2),
+            "max" => (Builtin::MathMax, 2),
+            _ => {
+                self.err(Diagnostic::new("E0505", format!("module `math` has no function `{}`", name.name), name.span, "not provided"));
+                return ir::Expr::poison(span);
+            }
+        };
+        if args.len() != n {
+            self.arity_error(&format!("`math.{}`", name.name), n, args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        // f64 by default; f32 when the first argument is f32.
+        let first = self.expr(&args[0].value, None);
+        let t = if first.ty == Ty::F32 { Ty::F32 } else { Ty::F64 };
+        let first = self.coerce(first, &t);
+        let mut out = vec![ir::Arg { expr: first, mode: ParamMode::Read }];
+        for a in &args[1..] {
+            self.no_named(a);
+            let x = self.expr_as(&a.value, &t);
+            out.push(ir::Arg { expr: x, mode: ParamMode::Read });
+        }
+        self.mk(K::Builtin(b, out), t, span)
+    }
+
+    fn static_call(&mut self, ty: Ty, ty_span: Span, name: &ast::Ident, args: &[ast::Arg], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let shown = self.show(&ty);
+        match &ty {
+            Ty::Int(_) | Ty::F32 | Ty::F64 if name.name == "parse" => {
+                let Some(a) = self.single_arg(args, "parse", span) else { return ir::Expr::poison(span) };
+                let x = self.expr_as(&a.value, &Ty::Str);
+                let rt = Ty::Result(Box::new(ty.clone()), Box::new(Ty::Error));
+                return self.mk(K::Builtin(Builtin::Parse, vec![ir::Arg { expr: x, mode: ParamMode::Read }]), rt, span);
+            }
+            Ty::String if name.name == "new" => {
+                if !args.is_empty() {
+                    self.arity_error("`String.new`", 0, args.len(), span);
+                }
+                return self.mk(K::Builtin(Builtin::StringNew, vec![]), Ty::String, span);
+            }
+            Ty::List(elem) => {
+                let mut elem = (**elem).clone();
+                if elem.is_poison() {
+                    if let Some(Ty::List(e)) = exp.map(|t| match t {
+                        Ty::Option(i) => &**i,
+                        o => o,
+                    }) {
+                        elem = (**e).clone();
+                    }
+                }
+                let lt = Ty::List(Box::new(elem.clone()));
+                match name.name.as_str() {
+                    "new" => {
+                        if !args.is_empty() {
+                            self.arity_error("`List.new`", 0, args.len(), span);
+                        }
+                        if elem.is_poison() {
+                            return self.infer_error(span, "List");
+                        }
+                        return self.mk(K::Builtin(Builtin::ListNew, vec![]), lt, span);
+                    }
+                    "with_capacity" => {
+                        let Some(a) = self.single_arg(args, "with_capacity", span) else { return ir::Expr::poison(span) };
+                        let n = self.expr_as(&a.value, &I64);
+                        if elem.is_poison() {
+                            return self.infer_error(span, "List");
+                        }
+                        return self.mk(K::Builtin(Builtin::ListWithCapacity, vec![ir::Arg { expr: n, mode: ParamMode::Read }]), lt, span);
+                    }
+                    "filled" => {
+                        if args.len() != 2 {
+                            self.arity_error("`List.filled`", 2, args.len(), span);
+                            return ir::Expr::poison(span);
+                        }
+                        let v = if elem.is_poison() { self.expr(&args[0].value, None) } else { self.expr_as(&args[0].value, &elem) };
+                        let elem = v.ty.clone();
+                        if self.is_owned(&elem) {
+                            self.err(unsupported("`List.filled` with owned values", args[0].value.span));
+                            return ir::Expr::poison(span);
+                        }
+                        let n = self.expr_as(&args[1].value, &I64);
+                        let lt = Ty::List(Box::new(elem));
+                        return self.mk(
+                            K::Builtin(Builtin::ListFilled, vec![ir::Arg { expr: v, mode: ParamMode::Read }, ir::Arg { expr: n, mode: ParamMode::Read }]),
+                            lt,
+                            span,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Ty::Boxed(inner) if name.name == "new" => {
+                let mut inner = (**inner).clone();
+                if inner.is_poison() {
+                    match exp {
+                        Some(Ty::Boxed(t)) => inner = (**t).clone(),
+                        Some(Ty::Option(o)) => {
+                            if let Ty::Boxed(t) = &**o {
+                                inner = (**t).clone()
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(a) = self.single_arg(args, "Box.new", span) else { return ir::Expr::poison(span) };
+                let v = if inner.is_poison() { self.expr(&a.value, None) } else { self.expr_as(&a.value, &inner) };
+                let v = self.consume(v);
+                let t = Ty::Boxed(Box::new(v.ty.clone()));
+                return self.mk(K::Builtin(Builtin::BoxNew, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), t, span);
+            }
+            Ty::Struct(sid) => {
+                if let Some(&f) = self.structs[*sid].methods.get(&name.name) {
+                    self.add_ref(Sym::Fn(f), name.span);
+                    if self.fns[f].params.first().map(|p| p.is_self).unwrap_or(false) {
+                        self.err(Diagnostic::new(
+                            "E0109",
+                            format!("`{}` takes `self`, so it must be called on a value", name.name),
+                            span,
+                            format!("call it as `value.{}(...)`", name.name),
+                        ));
+                        return ir::Expr::poison(span);
+                    }
+                    let a = self.call_args(f, args, span, None);
+                    let t = self.fns[f].ret.clone();
+                    return self.mk(K::Call(f, a), t, span);
+                }
+            }
+            Ty::Enum(eid) => {
+                let eid = *eid;
+                if let Some(vi) = self.enums[eid].variants.iter().position(|v| v.name == name.name) {
+                    self.add_ref(Sym::Variant(eid, vi), name.span);
+                    let ftys: Vec<(String, Ty)> = self.enums[eid].variants[vi].fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                    if args.len() != ftys.len() {
+                        self.arity_error(&format!("`{}`", name.name), ftys.len(), args.len(), span);
+                        return ir::Expr::poison(span);
+                    }
+                    let mut slots: Vec<Option<ir::Expr>> = vec![None; ftys.len()];
+                    for (i, a) in args.iter().enumerate() {
+                        let idx = match &a.name {
+                            Some(n) => match ftys.iter().position(|(fname, _)| *fname == n.name) {
+                                Some(j) => j,
+                                None => {
+                                    self.err(Diagnostic::new("E0103", format!("`{}` has no field `{}`", name.name, n.name), n.span, "unknown field"));
+                                    continue;
+                                }
+                            },
+                            None => i,
+                        };
+                        let x = self.expr_as(&a.value, &ftys[idx].1);
+                        let x = self.consume(x);
+                        slots[idx] = Some(x);
+                    }
+                    let vals = slots.into_iter().map(|s| s.unwrap_or_else(|| ir::Expr::poison(span))).collect();
+                    return self.mk(K::Variant(eid, vi, vals), Ty::Enum(eid), span);
+                }
+                if let Some(&f) = self.enums[eid].methods.get(&name.name) {
+                    self.add_ref(Sym::Fn(f), name.span);
+                    let a = self.call_args(f, args, span, None);
+                    let t = self.fns[f].ret.clone();
+                    return self.mk(K::Call(f, a), t, span);
+                }
+                return self.unknown_variant(eid, name);
+            }
+            Ty::Poison => return ir::Expr::poison(span),
+            _ => {}
+        }
+        let _ = ty_span;
+        self.err(Diagnostic::new("E0103", format!("`{}` has no function `{}`", shown, name.name), name.span, "unknown function"));
+        ir::Expr::poison(span)
+    }
+
+    fn infer_error(&mut self, span: Span, what: &str) -> ir::Expr {
+        self.err(Diagnostic::new(
+            "E0107",
+            format!("cannot tell the element type of this `{}`", what),
+            span,
+            format!("write it out, as in `{}<i64>.new()`, or add a type annotation", what),
+        ));
+        ir::Expr::poison(span)
+    }
+
+    fn method_call(&mut self, base: &ast::Expr, name: &ast::Ident, args: &[ast::Arg], span: Span, _exp: Option<&Ty>) -> ir::Expr {
+        let recv = self.expr(base, None);
+        let recv = self.auto_deref(recv);
+        let rty = recv.ty.clone();
+        let m = name.name.as_str();
+        if rty.is_poison() {
+            for a in args {
+                self.expr(&a.value, None);
+            }
+            return ir::Expr::poison(span);
+        }
+        // User methods.
+        let user = match &rty {
+            Ty::Struct(sid) => self.structs[*sid].methods.get(m).copied(),
+            Ty::Enum(eid) => self.enums[*eid].methods.get(m).copied(),
+            _ => None,
+        };
+        if let Some(f) = user {
+            self.add_ref(Sym::Fn(f), name.span);
+            let first = self.fns[f].params.first();
+            let Some(selfp) = first.filter(|p| p.is_self) else {
+                let tn = self.show(&rty);
+                self.err(Diagnostic::new("E0109", format!("`{}` does not take `self`", m), name.span, format!("call it as `{}.{}(...)`", tn, m)));
+                return ir::Expr::poison(span);
+            };
+            let mode = selfp.mode;
+            let r = match mode {
+                ParamMode::Read => recv,
+                ParamMode::Mut => {
+                    if !is_place(&recv) {
+                        self.err(Diagnostic::new("E0205", format!("`{}` modifies its receiver, which must be a variable", m), base.span, "this is a temporary value"));
+                        return ir::Expr::poison(span);
+                    }
+                    self.check_mutable(&recv, base.span, Some(&format!("`{}` modifies it here", m)));
+                    recv
+                }
+                ParamMode::Own => self.consume(recv),
+            };
+            let a = self.call_args(f, args, span, Some(ir::Arg { expr: r, mode }));
+            let t = self.fns[f].ret.clone();
+            return self.mk(K::Call(f, a), t, span);
+        }
+        let read = |e: ir::Expr| ir::Arg { expr: e, mode: ParamMode::Read };
+        // `.copy()` exists on every type.
+        if m == "copy" {
+            if !args.is_empty() {
+                self.arity_error("`copy`", 0, args.len(), span);
+            }
+            let t = match &rty {
+                Ty::Str => Ty::String,
+                Ty::Slice(e) => Ty::List(e.clone()),
+                other => other.clone(),
+            };
+            return self.mk(K::Builtin(Builtin::Copy, vec![read(recv)]), t, span);
+        }
+        let text_like = matches!(rty, Ty::Str | Ty::String);
+        if text_like {
+            let as_str = |c: &mut Self, r: ir::Expr| c.coerce(r, &Ty::Str);
+            let simple: Option<(Builtin, Option<Ty>, Ty)> = match m {
+                "is_empty" => Some((Builtin::StrIsEmpty, None, Ty::Bool)),
+                "starts_with" => Some((Builtin::StrStartsWith, Some(Ty::Str), Ty::Bool)),
+                "ends_with" => Some((Builtin::StrEndsWith, Some(Ty::Str), Ty::Bool)),
+                "contains" => Some((Builtin::StrContains, Some(Ty::Str), Ty::Bool)),
+                "contains_char" => Some((Builtin::StrContainsChar, Some(Ty::Char), Ty::Bool)),
+                "find" => Some((Builtin::StrFind, Some(Ty::Str), Ty::Option(Box::new(I64)))),
+                "trim" => Some((Builtin::StrTrim, None, Ty::Str)),
+                "to_upper" => Some((Builtin::StrToUpper, None, Ty::String)),
+                "to_lower" => Some((Builtin::StrToLower, None, Ty::String)),
+                _ => None,
+            };
+            if let Some((b, arg, rt)) = simple {
+                let r = as_str(self, recv);
+                let mut out = vec![read(r)];
+                match arg {
+                    Some(at) => {
+                        let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                        let x = self.expr_as(&a.value, &at);
+                        out.push(read(x));
+                    }
+                    None => {
+                        if !args.is_empty() {
+                            self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                        }
+                    }
+                }
+                return self.mk(K::Builtin(b, out), rt, span);
+            }
+            if rty == Ty::String {
+                let mutating: Option<(Builtin, Option<Ty>)> = match m {
+                    "push" => Some((Builtin::StringPush, Some(Ty::Str))),
+                    "push_char" => Some((Builtin::StringPushChar, Some(Ty::Char))),
+                    "clear" => Some((Builtin::StringClear, None)),
+                    _ => None,
+                };
+                if let Some((b, arg)) = mutating {
+                    if !self.mutable_receiver(&recv, base.span, m) {
+                        return ir::Expr::poison(span);
+                    }
+                    let mut out = vec![ir::Arg { expr: recv, mode: ParamMode::Mut }];
+                    if let Some(at) = arg {
+                        let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                        let x = self.expr_as(&a.value, &at);
+                        out.push(read(x));
+                    } else if !args.is_empty() {
+                        self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                    }
+                    return self.mk(K::Builtin(b, out), Ty::Void, span);
+                }
+            }
+            if matches!(m, "split" | "lines" | "chars" | "bytes") {
+                self.err(unsupported(&format!("text iterators (`.{}()`)", m), name.span));
+                return ir::Expr::poison(span);
+            }
+        }
+        match &rty {
+            Ty::List(elem) => {
+                let elem = (**elem).clone();
+                let spec: Option<(Builtin, Vec<(Ty, ParamMode)>, Ty, bool)> = match m {
+                    "push" => Some((Builtin::ListPush, vec![(elem.clone(), ParamMode::Own)], Ty::Void, true)),
+                    "pop" => Some((Builtin::ListPop, vec![], Ty::Option(Box::new(elem.clone())), true)),
+                    "clear" => Some((Builtin::ListClear, vec![], Ty::Void, true)),
+                    "reverse" => Some((Builtin::ListReverse, vec![], Ty::Void, true)),
+                    "swap" => Some((Builtin::ListSwap, vec![(I64, ParamMode::Read), (I64, ParamMode::Read)], Ty::Void, true)),
+                    "insert" => Some((Builtin::ListInsert, vec![(I64, ParamMode::Read), (elem.clone(), ParamMode::Own)], Ty::Void, true)),
+                    "remove" => Some((Builtin::ListRemove, vec![(I64, ParamMode::Read)], elem.clone(), true)),
+                    "sort" => Some((Builtin::ListSort, vec![], Ty::Void, true)),
+                    "contains" => Some((Builtin::ListContains, vec![(elem.clone(), ParamMode::Read)], Ty::Bool, false)),
+                    _ => None,
+                };
+                if let Some((b, params, rt, mutating)) = spec {
+                    if b == Builtin::ListSort && !(elem.is_numeric() || matches!(elem, Ty::Char | Ty::Str | Ty::Bool)) {
+                        let shown = self.show(&elem);
+                        self.err(unsupported(&format!("sorting lists of `{}`", shown), name.span));
+                        return ir::Expr::poison(span);
+                    }
+                    if b == Builtin::ListContains && !self.comparable(&elem) {
+                        let shown = self.show(&elem);
+                        self.err(Diagnostic::new("E0104", format!("`{}` values cannot be compared", shown), name.span, "`contains` needs `==`"));
+                        return ir::Expr::poison(span);
+                    }
+                    if mutating && !self.mutable_receiver(&recv, base.span, m) {
+                        return ir::Expr::poison(span);
+                    }
+                    if args.len() != params.len() {
+                        self.arity_error(&format!("`{}`", m), params.len(), args.len(), span);
+                        return ir::Expr::poison(span);
+                    }
+                    let mut out = vec![ir::Arg { expr: recv, mode: if mutating { ParamMode::Mut } else { ParamMode::Read } }];
+                    for (a, (pt, pm)) in args.iter().zip(params) {
+                        self.no_named(a);
+                        let x = self.expr_as(&a.value, &pt);
+                        let x = if pm == ParamMode::Own { self.consume(x) } else { x };
+                        out.push(ir::Arg { expr: x, mode: pm });
+                    }
+                    return self.mk(K::Builtin(b, out), rt, span);
+                }
+            }
+            Ty::Slice(elem) | Ty::Array(elem, _) if m == "contains" => {
+                let elem = (**elem).clone();
+                let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                let r = if let Ty::Array(..) = rty { self.coerce(recv, &Ty::Slice(Box::new(elem.clone()))) } else { recv };
+                let x = self.expr_as(&a.value, &elem);
+                return self.mk(K::Builtin(Builtin::ListContains, vec![read(r), read(x)]), Ty::Bool, span);
+            }
+            Ty::Result(_, _) if m == "is_ok" || m == "is_error" => {
+                if !args.is_empty() {
+                    self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                }
+                let b = if m == "is_ok" { Builtin::IsOk } else { Builtin::IsError };
+                return self.mk(K::Builtin(b, vec![read(recv)]), Ty::Bool, span);
+            }
+            Ty::Option(_) if m == "is_some" || m == "is_none" => {
+                if !args.is_empty() {
+                    self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                }
+                let b = if m == "is_some" { Builtin::IsSome } else { Builtin::IsNone };
+                return self.mk(K::Builtin(b, vec![read(recv)]), Ty::Bool, span);
+            }
+            _ => {}
+        }
+        if m == "iter" {
+            self.err(unsupported("iterator chains", name.span));
+            return ir::Expr::poison(span);
+        }
+        let shown = self.show(&rty);
+        self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, "unknown method"));
+        for a in args {
+            self.expr(&a.value, None);
+        }
+        ir::Expr::poison(span)
+    }
+
+    fn mutable_receiver(&mut self, recv: &ir::Expr, span: Span, m: &str) -> bool {
+        if !is_place(recv) {
+            self.err(Diagnostic::new("E0205", format!("`{}` modifies its receiver, which must be a variable", m), span, "this is a temporary value"));
+            return false;
+        }
+        self.check_mutable(recv, span, Some(&format!("`{}` modifies it here", m)))
+    }
+}
+
+// ---------- helpers ----------
+
+fn unsupported(what: &str, span: Span) -> Diagnostic {
+    Diagnostic::new("E0900", format!("{} are not supported by this compiler yet", what), span, "not supported yet")
+}
+
+fn join_and(items: &[String]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        _ => format!("{} and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
+    }
+}
+
+fn closest(name: &str, candidates: &[(String, Option<Span>)]) -> Option<(String, Option<Span>)> {
+    let limit = (name.chars().count() / 3).max(1);
+    let mut best: Option<(usize, &(String, Option<Span>))> = None;
+    for c in candidates {
+        if c.0 == name {
+            continue;
+        }
+        let d = edit_distance(name, &c.0);
+        if d <= limit && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+            best = Some((d, c));
+        }
+    }
+    best.map(|(_, c)| c.clone())
+}
+
+fn fallback_literal(t: &Ty) -> Option<&'static str> {
+    match t {
+        Ty::Int(_) => Some("0"),
+        Ty::F32 | Ty::F64 => Some("0.0"),
+        Ty::Bool => Some("false"),
+        Ty::Str | Ty::String => Some("\"\""),
+        _ => None,
+    }
+}
+
+fn pattern_binds(p: &ast::Pattern) -> bool {
+    match p {
+        ast::Pattern::Bind(_) => true,
+        ast::Pattern::Variant { args: Some(a), .. } | ast::Pattern::Tuple(a, _) => a.iter().any(pattern_binds),
+        _ => false,
+    }
+}
+
+fn is_plain_copy(t: &Ty, c: &Checker) -> bool {
+    !c.is_owned(t) && !is_view_type(t)
+}
+
+pub fn is_place(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Local(_) => true,
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => is_place(b),
+        K::Index(b, _) => is_place(b) || matches!(b.ty, Ty::Slice(_)),
+        _ => false,
+    }
+}
+
+pub fn place_root(e: &ir::Expr) -> Option<usize> {
+    match &e.kind {
+        K::Local(id) => Some(*id),
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => place_root(b),
+        K::Coerce(_, b) => place_root(b),
+        _ => None,
+    }
+}
+
+/// Whether a place reaches its data through a view (a slice), which cannot be modified.
+fn through_view(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Index(b, _) => matches!(b.ty, Ty::Slice(_) | Ty::Str) || through_view(b),
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => through_view(b),
+        _ => false,
+    }
+}
+
+fn is_const_expr(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::MathConst(_) | K::Poison => true,
+        K::Unary(_, x) | K::Cast(x) => is_const_expr(x),
+        K::Binary(_, a, b) => is_const_expr(a) && is_const_expr(b),
+        K::Tuple(items) | K::Array(items) => items.iter().all(is_const_expr),
+        _ => false,
+    }
+}
+
+pub fn always_returns(b: &ir::Block) -> bool {
+    b.stmts.last().map(stmt_returns).unwrap_or(false)
+}
+
+fn stmt_returns(s: &ir::Stmt) -> bool {
+    match s {
+        ir::Stmt::Return(_) => true,
+        ir::Stmt::Expr(e) => expr_diverges(e),
+        ir::Stmt::If { then, els: Some(els), .. } => always_returns(then) && always_returns(els),
+        ir::Stmt::Match(m) => {
+            !m.arms.is_empty()
+                && m.arms.iter().all(|a| match &a.body {
+                    ir::ArmBody::Block(b) => always_returns(b),
+                    ir::ArmBody::Expr(e) => expr_diverges(e),
+                })
+        }
+        ir::Stmt::While { cond, body } => matches!(cond.kind, K::Bool(true)) && !contains_break(body),
+        _ => false,
+    }
+}
+
+fn expr_diverges(e: &ir::Expr) -> bool {
+    e.ty == Ty::Never
+}
+
+fn contains_break(b: &ir::Block) -> bool {
+    b.stmts.iter().any(|s| match s {
+        ir::Stmt::Break => true,
+        ir::Stmt::If { then, els, .. } => contains_break(then) || els.as_ref().map(contains_break).unwrap_or(false),
+        ir::Stmt::Match(m) => m.arms.iter().any(|a| matches!(&a.body, ir::ArmBody::Block(b) if contains_break(b))),
+        _ => false,
+    })
+}

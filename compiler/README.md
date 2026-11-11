@@ -1,0 +1,189 @@
+# The Uni compiler
+
+`uni` turns one `.uni` file into one C file and hands it to the system C
+compiler. It is written in Rust with no dependencies.
+
+```
+cargo build --release          # builds compiler/target/release/uni
+cargo test                     # the acceptance tests below
+```
+
+From the repository root:
+
+```
+compiler/target/release/uni run examples/01_hello.uni
+compiler/target/release/uni check --json examples/errors/naming.uni
+compiler/target/release/uni build --release --cpu native bench/uni/bench.uni -o bench
+python3 bench/run.py           # finds compiler/target/release/uni and applies the C-parity gate
+```
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `uni run FILE.uni [ARGS...]` | Build in debug mode and run; exits with the program's status |
+| `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable |
+| `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
+| `uni check FILE.uni [--json]` | Report errors without building (SPEC.md section 18) |
+| `uni test FILE.uni` | Build the `test` blocks in debug mode and run them |
+
+`uni fmt`, `uni fix` and `uni explain` come with the tooling milestone.
+
+Debug builds use `-O0 -g` and contain the checks of SPEC.md section 15. Release
+builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
+reference; `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
+
+The C compiler is `$UNI_CC` if set, otherwise the first of `clang`, `cc` and
+`gcc` that runs. `$UNI_CFLAGS` adds flags, which is how the compiler's own
+output is checked with sanitizers:
+
+```
+UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" uni run examples/11_ownership.uni
+```
+
+## What it supports
+
+Every runnable example except the ones listed below, all of `examples/errors/`,
+and `bench/uni/bench.uni`:
+
+- Bindings, top-level constants, every operator of section 6, `as`, literal
+  typing from context, wrapping operators.
+- `if`/`match` as statements and values, `while`, `for` over ranges (with
+  `.step`), arrays, lists and slices, `for i, x`, `for mut x`, `break`,
+  `continue`, `assert`, `panic`.
+- Functions with default and named arguments, `mut` and `own` parameters,
+  tuples, recursion.
+- Structs with defaults and methods (`self`, `mut self`, `own self`, static);
+  enums with and without payloads; exhaustive `match` with literal, variant,
+  tuple, `_` and `|` patterns.
+- `T?`, `??`, `if const`, `?`, `!`; `Result<T>`, `Result<T, E>`, `error(...)`,
+  `Ok`/`Err`, `is_ok`/`is_error`, and a failing `main`.
+- Ownership: moves, `.copy()`, drops at scope end and on every early exit,
+  `Box<T>`, `Box<T>?` as a nullable pointer.
+- `String`, `str` (slicing, indexing, `len`, `find`, `trim`, `starts_with`,
+  `contains`, `to_upper`, ...), `List<T>` (`push`, `pop`, `insert`, `remove`,
+  `swap`, `reverse`, `sort`, `contains`, `filled`, `with_capacity`), fixed
+  arrays and slices.
+- Printing and interpolation of every supported type, with the format specs.
+- `import math` (`sqrt`, `abs`, `floor`, `ceil`, `round`, `pow`, `sin`, `cos`,
+  `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
+  `import os` (`os.args()`).
+- `@reorder`, `@inline`, `@noinline`; `test` blocks.
+
+Not yet, each reported as `E0900` rather than miscompiled: `Map` and `Set`,
+text iterators (`split`, `lines`, `chars`, `bytes`), closures, trailing blocks
+and iterator chains, generics, interfaces and `any`, `shared`/`weak`, `unsafe`,
+raw pointers, `Arena` and `defer`, C imports and `extern`, returned views
+(`&T`), type aliases, `async`, and modules other than `math` and `os`. That
+leaves examples 09, 10, 12, 13, 14, 15, 16 and 17 for later milestones.
+
+Known gaps in checking:
+
+- The view rules of section 10.3 are partly enforced: views cannot be stored in
+  fields (E0302) and a function cannot return a view of its own locals or of a
+  temporary (E0304), but an owner is not yet frozen while a view of it is in use.
+- Debug builds do not yet emit `#line` directives, so a C debugger shows the
+  generated C.
+
+## Errors
+
+Codes follow SPEC.md section 18. The first eight have worked examples in
+`examples/errors/`; the rest follow the same format.
+
+| Code | Problem |
+|---|---|
+| E0001 | Syntax error |
+| E0003 | A name is in the wrong case (safe fix: rename every use) |
+| E0006 | Unknown or unsupported attribute |
+| E0101 | Type mismatch |
+| E0102 | Wrong number of arguments or pattern fields |
+| E0103 | Unknown field, method, variant or parameter |
+| E0104 | An operator or method used on the wrong type |
+| E0105 | A literal does not fit its type |
+| E0106 | Missing struct field |
+| E0107 | A type cannot be inferred (`None`, `[]`, `List.new()`) |
+| E0109 | `self` method called as static, or the reverse |
+| E0110 | Unknown name (suggestion: the closest name) |
+| E0111 | Unknown type |
+| E0112 | A name declared twice |
+| E0113 | An enum with no variants |
+| E0114 | `self` outside a method |
+| E0115 | Wrong number of type arguments |
+| E0116 | `Result<T, T>` needs explicit `Ok`/`Err` |
+| E0117 | A `Result` silently dropped |
+| E0118 | A `Result` used where its value is expected |
+| E0119 | A type that contains itself |
+| E0120 | A top-level constant not known at compile time |
+| E0121 | `?` with a different error type |
+| E0122 | `if` used as a value without `else` |
+| E0125 | An optional used where its value is expected |
+| E0126 | A format spec on the wrong type |
+| E0201 | Modifying a `const` binding (safe fix: `var`) |
+| E0202 | A `mut` parameter passed without `mut` (safe fix) |
+| E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |
+| E0204 | Modifying a read-only parameter |
+| E0205 | Assigning to or passing as `mut` something that is not a place |
+| E0206 | Modifying through a view |
+| E0207 | `for mut` over a range |
+| E0208 | A `mut` argument that overlaps another argument |
+| E0301 | Use of a moved value |
+| E0302 | A view type stored in a field |
+| E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
+| E0304 | Returning a view of a local or a temporary |
+| E0305 | A view variable given an owned value |
+| E0401 | `match` does not cover a case |
+| E0402 | A function that does not return on every path |
+| E0403 | `break` or `continue` outside a loop |
+| E0404 | `?` in a function that cannot return the failure |
+| E0501 | Unknown module |
+| E0502 | No `main` |
+| E0503 | `main` with the wrong signature |
+| E0504 | A module used without `import` (safe fix) |
+| E0505 | Unknown item in a module |
+| E0900 | A feature this compiler does not support yet |
+
+A debug-build check that fails prints `panic: <what happened>` and the
+`--> file:line:col` of the operation to standard error, and exits with status
+101. Inside `uni test` it fails only the current test.
+
+## How it works
+
+| File | Stage |
+|---|---|
+| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation |
+| `parser.rs` | The grammar of section 23 into `ast.rs` |
+| `check.rs` | Names, types, literal typing, implicit conversions and naming rules; lowers to the typed IR in `ir.rs`, where every move, view and conversion is explicit |
+| `exhaust.rs` | `match` exhaustiveness |
+| `moves.rs` | Use after move, flow-sensitive, one function at a time |
+| `codegen.rs` | C following section 17; `runtime.h` is included at the top of every program |
+| `diag.rs` | The error format: text and JSON |
+
+Generated code follows the rules that make C parity possible:
+
+- Plain values stay plain C values; read-only parameters up to 16 bytes go by
+  value, larger ones and `mut` parameters by pointer (`mut` as `restrict`).
+- `[T]` and `str` are `{ptr, len}` passed by value; `List<T>` is
+  `{ptr, len, cap}`; `List<T>.filled` with a zero value is `calloc`.
+- `Box<T>` is a pointer and `Box<T>?` a nullable pointer, so the `trees`
+  benchmark allocates exactly what the C version does.
+- A move copies the value and zeroes the source, and every drop function
+  accepts a zeroed value, so no drop flags are needed. The C compiler removes
+  the extra stores.
+- Owned temporaries live to the end of their statement (to the end of the block
+  when bound by `const`/`var`) and are dropped on every exit path.
+- Arguments and operands with side effects are evaluated left to right; C
+  leaves that order unspecified, so the generator sequences them.
+- `@reorder` enables reassociation and contraction for one function
+  (`#pragma clang fp`, or `optimize` attributes under GCC).
+- Debug checks are emitted only in debug builds; release builds contain none.
+
+## Tests
+
+`cargo test` runs `tests/examples.rs`:
+
+- every supported example against its `.out`, `.err` and `.test.out`;
+- every `examples/errors/` file against its `.expected` text and `.json`;
+- every fix those errors offer, applied to the file, must make it compile;
+- the unsupported examples must fail with `E0900`, not crash;
+- `tests/programs/*.uni` against their `.out`;
+- each debug-build trap.

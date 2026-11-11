@@ -32,9 +32,10 @@ is missing is skipped.
 
 ## The gate
 
-Once a `uni` compiler exists (`compiler/target/release/uni`, `uni` on the
-`PATH`, or the path in the `UNI` environment variable), `run.py` compares Uni
-with C on every kernel and exits with status 1 if any of these is true:
+`run.py` finds the compiler at `compiler/target/release/uni` (build it with
+`cargo build --release` in `compiler/`), on the `PATH`, or at the path in the
+`UNI` environment variable. It compares Uni with C on every kernel and exits
+with status 1 if any of these is true:
 
 - Uni's best time is more than 2% above C's best time;
 - Uni's peak memory is more than 1% above C's;
@@ -43,9 +44,14 @@ with C on every kernel and exits with status 1 if any of these is true:
 The 2% and 1% are allowances for measurement noise, not for a real gap. They
 can be tightened with `--time-tolerance` and `--memory-tolerance`.
 
-C and Uni are built with the same flags (`-O3 -mcpu=native -ffp-contract=off`),
-so the comparison is between the two languages, not two sets of compiler
-options.
+C and Uni are built with the same flags (`-O3 -mcpu=native -ffp-contract=off`;
+on x86 the CPU flag is spelled `-march=native`), so the comparison is between
+the two languages, not two sets of compiler options.
+
+Each round runs every language once, so a machine that speeds up or slows down
+during the measurement affects all of them equally. Even so, the 2% allowance
+assumes a quiet machine: on a shared cloud VM, runs of the same binary can vary
+by 10% or more, and the gate should be judged on a dedicated one.
 
 `dot_reorder` is the same loop as `dot` with the `@reorder` attribute. It is
 compared with C built with `-ffast-math`, the only way plain C can reorder a
