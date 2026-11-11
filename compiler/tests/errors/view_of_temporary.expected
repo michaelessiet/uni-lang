@@ -1,0 +1,5 @@
+error[E0305]: `label` would refer to a value that is freed at the end of this statement
+  --> compiler/tests/errors/view_of_temporary.uni:4:13
+   |
+ 4 |     label = "item {n}"
+   |             ^^^^^^^^^^ this is a new value, and `str` is a view; make the variable a `String` to keep it

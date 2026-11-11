@@ -1,0 +1,8 @@
+fn close(): Result<void> {
+    return error("cannot close")
+}
+
+fn main(): Result<void> {
+    defer close()?
+    print("working")
+}

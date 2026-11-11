@@ -1,0 +1,7 @@
+unsafe fn first(p: *i64): i64 {
+    return p.*
+}
+
+fn main() {
+    print(first(null))
+}

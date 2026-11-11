@@ -1,0 +1,5 @@
+error[E0406]: `?` cannot be used in `defer`
+  --> compiler/tests/errors/try_in_defer.uni:6:11
+   |
+ 6 |     defer close()?
+   |           ^^^^^^^^ the deferred code runs while the block is already exiting; handle the error here

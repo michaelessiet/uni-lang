@@ -1,0 +1,6 @@
+fn main() {
+    const n = 3
+    var label = "start"
+    label = "item {n}"
+    print(label)
+}

@@ -22,6 +22,7 @@ const RUNNABLE: &[&str] = &[
     "13_shared",
     "14_closures",
     "15_generics_interfaces",
+    "16_unsafe",
     "18_reorder",
     "19_tests",
     "20_calculator",
@@ -29,7 +30,7 @@ const RUNNABLE: &[&str] = &[
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
-const NOT_YET: &[&str] = &["16_unsafe", "17_c_interop"];
+const NOT_YET: &[&str] = &["17_c_interop"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()

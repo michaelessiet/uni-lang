@@ -50,6 +50,8 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
         Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) => (8, 8),
         Ty::Map(..) => (64, 8),
         Ty::Set(_) => (56, 8),
+        Ty::Ptr(_) => (8, 8),
+        Ty::Arena => (24, 8),
         Ty::Iter(_) => (0, 1),
         Ty::Bool => (1, 1),
         Ty::Void | Ty::Never | Ty::Poison => (0, 1),
@@ -466,6 +468,8 @@ impl<'a> Gen<'a> {
             Ty::Task(e) => format!("Task_{}", self.mangle(e)),
             Ty::Map(k, v) => format!("Map_{}_{}", self.mangle(k), self.mangle(v)),
             Ty::Set(e) => format!("Set_{}", self.mangle(e)),
+            Ty::Ptr(e) => format!("Ptr_{}", self.mangle(e)),
+            Ty::Arena => "Arena".into(),
         }
     }
 
@@ -501,6 +505,9 @@ impl<'a> Gen<'a> {
             Ty::Param(_) | Ty::Any(_) | Ty::Iter(_) => "void".into(),
             Ty::Shared(e, _) | Ty::Weak(e, _) => format!("{} *", self.rc_type(e)),
             Ty::Task(_) => "uni_task *".into(),
+            Ty::Ptr(e) if matches!(**e, Ty::Never | Ty::Void) => "void *".into(),
+            Ty::Ptr(e) => format!("{} *", self.c_type_ptr(e)),
+            Ty::Arena => "uni_arena".into(),
             Ty::Option(e) if is_ptr_box(&e) => self.c_type(e),
             _ => {
                 let name = format!("uni_{}", self.mangle(t));
@@ -874,7 +881,7 @@ impl<'a> Gen<'a> {
 
     fn eq_expr(&mut self, t: &Ty, a: &str, b: &str) -> String {
         match t {
-            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char => format!("({} == {})", a, b),
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Ptr(_) => format!("({} == {})", a, b),
             Ty::Enum(id) if self.is_plain_enum(*id) => format!("({} == {})", a, b),
             Ty::Str => format!("uni_str_eq({}, {})", a, b),
             Ty::String => format!("uni_str_eq(uni_as_str({}), uni_as_str({}))", a, b),
@@ -1004,6 +1011,8 @@ impl<'a> Gen<'a> {
                 Ty::Fn(..) => b.push_str(&w("fn")),
                 Ty::Weak(..) => b.push_str(&w("weak")),
                 Ty::Task(_) => b.push_str(&w("task")),
+                Ty::Arena => b.push_str(&w("Arena")),
+                Ty::Ptr(_) => b.push_str(&format!("    if (!x) {} else {{ {} uni_fmt_hex(o, (uint64_t)(uintptr_t)x); }}\n", Gen::lit_write("o", "null"), Gen::lit_write("o", "0x"))),
                 Ty::Shared(e, _) => {
                     let f = g.fmt_stmt(e, "o", "x->value", "nested");
                     b.push_str(&format!("    {}\n", f));
@@ -1576,6 +1585,7 @@ impl<'a> Gen<'a> {
     fn hash_expr(&mut self, t: &Ty, v: &str) -> String {
         match t {
             Ty::Int(_) | Ty::Bool | Ty::Char => format!("uni_hash_mix((uint64_t)({}))", v),
+            Ty::Ptr(_) => format!("uni_hash_mix((uint64_t)(uintptr_t)({}))", v),
             Ty::Enum(id) if self.is_plain_enum(*id) => format!("uni_hash_mix((uint64_t)({}))", v),
             Ty::Str => format!("uni_hash_str({})", v),
             Ty::String => format!("uni_hash_str(uni_as_str({}))", v),
@@ -2268,12 +2278,48 @@ impl<'a> Gen<'a> {
         let scope = self.scopes.pop().unwrap();
         if !always_returns(b) {
             for (n, t) in scope.drops.iter().rev() {
-                let d = self.drop_stmt(t, &format!("&{}", n));
+                let d = self.exit_stmt(n, t);
                 if !d.is_empty() {
                     self.line(&d);
                 }
             }
         }
+    }
+
+    /// What leaving a scope does for one entry: drop a value, or run a `defer`.
+    fn exit_stmt(&mut self, n: &str, t: &Ty) -> String {
+        if *t == Ty::Never {
+            return n.to_string();
+        }
+        self.drop_stmt(t, &format!("&{}", n))
+    }
+
+    /// An expression as a statement of its own, with its own temporaries.
+    fn standalone(&mut self, e: &ir::Expr) -> String {
+        self.temps.push(vec![]);
+        let v = self.expr(e);
+        let temps = self.temps.pop().unwrap();
+        let mut code = String::from("{ ");
+        for (n, t, _) in &temps {
+            code.push_str(&self.temp_decl(n, t));
+            code.push(' ');
+        }
+        if self.owned(&e.ty) {
+            let ct = self.c_type(&e.ty);
+            let r = self.fresh_name("r");
+            let d = self.drop_stmt(&e.ty, &format!("&{}", r));
+            code.push_str(&format!("{} {} = {}; {} ", ct, r, v, d));
+        } else {
+            code.push_str(&format!("(void)({}); ", v));
+        }
+        for (n, t, d) in temps.iter().rev() {
+            if *d {
+                code.push_str(&self.drop_stmt(t, &format!("&{}", n)));
+                code.push(' ');
+            }
+        }
+        code.push('}');
+        code
     }
 
     fn cleanup(&mut self, kind: Exit) -> Vec<String> {
@@ -2299,7 +2345,7 @@ impl<'a> Gen<'a> {
         }
         let mut out = vec![];
         for (n, t) in items {
-            let d = self.drop_stmt(&t, &format!("&{}", n));
+            let d = self.exit_stmt(&n, &t);
             if !d.is_empty() {
                 out.push(d);
             }
@@ -2537,6 +2583,11 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::Match(m) => self.match_code(m, None),
+            Stmt::Defer(e) => {
+                // Written out again at every exit of the block, after the values declared since.
+                let code = self.standalone(e);
+                self.scopes.last_mut().unwrap().drops.push((code, Ty::Never));
+            }
             Stmt::Block(b) => {
                 self.line("{");
                 self.ind += 1;
@@ -2668,7 +2719,8 @@ impl<'a> Gen<'a> {
         let ct = self.c_type(&ty);
         match op {
             None => {
-                let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View).unwrap_or(false);
+                let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View).unwrap_or(false)
+                    || crate::check::through_pointer(place);
                 if self.owned(&ty) && !target_view {
                     let v = self.expr(value);
                     let pl = self.place(place);
@@ -2834,7 +2886,7 @@ impl<'a> Gen<'a> {
                 let scope = self.scopes.pop().unwrap();
                 if !(always_returns(b) && tail.is_none()) {
                     for (n, t) in scope.drops.iter().rev() {
-                        let d = self.drop_stmt(t, &format!("&{}", n));
+                        let d = self.exit_stmt(n, t);
                         if !d.is_empty() {
                             self.line(&d);
                         }
@@ -3333,6 +3385,12 @@ impl<'a> Gen<'a> {
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
             K::Await(_) => unreachable!("`await` is lifted into statements by the checker"),
+            K::Null => {
+                let ct = self.c_type(&e.ty);
+                format!("(({})0)", ct)
+            }
+            K::AddrOf(x) => format!("(&{})", self.lvalue(x)),
+            K::Deref(x) => format!("(*{})", self.expr(x)),
             K::Closure(c) => self.closure_value(c, &e.ty),
             K::SharedNew(v) => {
                 let f = self.rc_helper("new", &v.ty);
@@ -3405,6 +3463,11 @@ impl<'a> Gen<'a> {
     }
 
     fn index(&mut self, b: &ir::Expr, i: &ir::Expr, span: Span) -> String {
+        if let Ty::Ptr(_) = &b.ty {
+            let p = self.expr(b);
+            let idx = self.expr(i);
+            return format!("({})[{}]", p, idx);
+        }
         if let Ty::Map(..) = &b.ty {
             let f = self.map_helper(&b.ty.clone(), "at");
             let m = self.lvalue(b);
@@ -3534,6 +3597,9 @@ impl<'a> Gen<'a> {
         let ct = self.c_type(to);
         if from == to {
             return v;
+        }
+        if matches!(from, Ty::Ptr(_)) || matches!(to, Ty::Ptr(_)) {
+            return format!("(({})(uintptr_t)({}))", ct, v);
         }
         if !self.debug() {
             return format!("(({})({}))", ct, v);
@@ -3935,6 +4001,24 @@ impl<'a> Gen<'a> {
                 let f = self.spawn_helper(&args[0].expr.ty.clone(), &rt);
                 format!("{}({})", f, arg(self, 0))
             }
+            Builtin::Alloc => {
+                let Ty::Ptr(t) = ty else { unreachable!() };
+                let et = self.c_type(t);
+                format!("(({} *)uni_alloc_array({}, sizeof({}), {}))", et, arg(self, 0), et, self.loc(span))
+            }
+            Builtin::Free => format!("free((void *)({}))", arg(self, 0)),
+            Builtin::SizeOf => {
+                let Ty::Ptr(t) = &args[0].expr.ty else { unreachable!() };
+                let et = self.c_type(t);
+                format!("((int64_t)sizeof({}))", et)
+            }
+            Builtin::ArenaNew => format!("uni_arena_new({})", arg(self, 0)),
+            Builtin::ArenaAlloc => {
+                let Ty::Ptr(t) = ty else { unreachable!() };
+                let et = self.c_type(t);
+                format!("(({} *)uni_arena_alloc({}, {}, sizeof({}), _Alignof({}), {}))", et, arg(self, 0), arg(self, 1), et, et, self.loc(span))
+            }
+            Builtin::ArenaRelease => format!("uni_arena_release({})", arg(self, 0)),
             Builtin::MapNew => {
                 let ct = self.c_type(ty);
                 format!("(({}){{0}})", ct)

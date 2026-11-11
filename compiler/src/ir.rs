@@ -68,6 +68,8 @@ pub enum Stmt {
     ForSource { source: IterSource, first: Option<LocalId>, second: Option<LocalId>, seq: Expr, body: Block },
     /// Statements in their own scope.
     Block(Block),
+    /// `defer expr`: evaluated whenever the enclosing block exits.
+    Defer(Expr),
     Match(Box<Match>),
     Return(Option<Expr>),
     /// Waits for a task inside an async function, storing its result in `dest`. After
@@ -230,6 +232,15 @@ pub enum Builtin {
     MapClear,
     SetInsert,
     SetRemove,
+    /// `alloc<T>(count)`: the result type says `T`.
+    Alloc,
+    Free,
+    /// `size_of<T>()`: the argument is a `null` of type `*T`.
+    SizeOf,
+    ArenaNew,
+    /// `arena.alloc<T>(count)`
+    ArenaAlloc,
+    ArenaRelease,
 }
 
 #[derive(Clone, Debug)]
@@ -364,6 +375,12 @@ pub enum ExprKind {
     HandleCopy(Box<Expr>, bool),
     /// `await task`; replaced by `Stmt::Await` before code generation.
     Await(Box<Expr>),
+    /// `&place`
+    AddrOf(Box<Expr>),
+    /// `pointer.*`
+    Deref(Box<Expr>),
+    /// `null`, of the pointer type it is used as
+    Null,
     /// A closure literal, lifted into its own function.
     Closure(Box<ClosureLit>),
     /// A call through a `fn` value; arguments are read-only.
@@ -542,6 +559,7 @@ pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
             walk_block_mut(body, f);
         }
         Stmt::Block(b) => walk_block_mut(b, f),
+        Stmt::Defer(e) => walk_expr_mut(e, f),
         Stmt::Match(m) => walk_match_mut(m, f),
         Stmt::Return(e) => {
             if let Some(e) = e {
@@ -586,6 +604,8 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | ExprKind::WeakNew(b)
         | ExprKind::HandleCopy(b, _)
         | ExprKind::Await(b)
+        | ExprKind::AddrOf(b)
+        | ExprKind::Deref(b)
         | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
             walk_expr_mut(a, f);

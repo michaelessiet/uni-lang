@@ -90,6 +90,8 @@ struct FnInfo<'a> {
     is_async: bool,
     /// Marked `@blocking`: it may wait on I/O.
     blocking: bool,
+    /// `unsafe fn`: callable only from unsafe code.
+    is_unsafe: bool,
 }
 
 /// Whether code may call `@blocking` functions.
@@ -166,6 +168,8 @@ struct Ctx {
     local_loops: Vec<u32>,
     is_async: bool,
     blocking: Blocking,
+    /// Inside an `unsafe` block or an `unsafe fn`.
+    unsafe_ok: bool,
 }
 
 impl Ctx {
@@ -188,6 +192,7 @@ impl Ctx {
             local_loops: vec![],
             is_async: false,
             blocking: Blocking::Allowed,
+            unsafe_ok: false,
         }
     }
 }
@@ -252,7 +257,7 @@ impl<'a> TypeNames for Checker<'a> {
 
 const PRELUDE: &[&str] = &[
     "print", "eprint", "error", "panic", "Some", "None", "Ok", "Err", "String", "List", "Map", "Set", "Box", "Result", "Error",
-    "ref_count", "same", "size_of", "spawn", "Task",
+    "ref_count", "same", "size_of", "spawn", "Task", "alloc", "free", "Arena",
 ];
 
 const BUILTIN_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str"];
@@ -341,7 +346,7 @@ fn parse_int_literal(text: &str) -> Option<u128> {
 
 fn is_untyped_literal(e: &ast::Expr) -> bool {
     match &e.kind {
-        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
+        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) | ast::ExprKind::Null => true,
         ast::ExprKind::Unary(UnOp::Neg, x) | ast::ExprKind::Paren(x) => is_untyped_literal(x),
         ast::ExprKind::Binary(op, l, r) => {
             matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) && is_untyped_literal(l) && is_untyped_literal(r)
@@ -963,6 +968,7 @@ impl<'a> Checker<'a> {
                         ret_ref: false,
                         is_async: false,
                         blocking: false,
+                        is_unsafe: false,
                     });
                     let _ = id;
                 }
@@ -1000,9 +1006,6 @@ impl<'a> Checker<'a> {
             _ => vec![],
         };
         tparams.extend(self.new_tparams(&f.generics));
-        if f.is_unsafe {
-            self.err(unsupported("`unsafe` functions", f.span));
-        }
         if let Some(s) = f.ret_ref {
             if f.ret_mut {
                 self.err(unsupported("returned mutable views (`&mut T`)", s));
@@ -1038,6 +1041,7 @@ impl<'a> Checker<'a> {
             ret_ref: f.ret_ref.is_some() && !f.ret_mut,
             is_async: f.is_async,
             blocking: f.attrs.iter().any(|a| a.name == "blocking"),
+            is_unsafe: f.is_unsafe,
         });
         if f.is_async {
             self.uses_async = true;
@@ -1303,6 +1307,7 @@ impl<'a> Checker<'a> {
                 Ty::Poison
             }
             ast::TypeExpr::Optional(inner, _) => Ty::Option(Box::new(self.resolve_type(inner))),
+            ast::TypeExpr::Ptr(inner, _) => Ty::Ptr(Box::new(self.resolve_type(inner))),
             ast::TypeExpr::Slice(inner, _) => Ty::Slice(Box::new(self.resolve_type(inner))),
             ast::TypeExpr::Tuple(items, _) => Ty::Tuple(items.iter().map(|t| self.resolve_type(t)).collect()),
             ast::TypeExpr::Array(inner, n, _) => {
@@ -1415,6 +1420,10 @@ impl<'a> Checker<'a> {
                         let v = self.resolve_type(&args[0]);
                         let e = self.resolve_type(&args[1]);
                         return Ty::Result(Box::new(v), Box::new(e));
+                    }
+                    "Arena" => {
+                        arity(self, 0);
+                        return Ty::Arena;
                     }
                     "Task" => {
                         if !arity(self, 1) {
@@ -1724,6 +1733,7 @@ impl<'a> Checker<'a> {
         self.cur = Ctx { ret: ret.clone(), ret_span, fn_name: name.clone(), ..Ctx::global() };
         let is_async = self.fns[fid].is_async;
         self.cur.is_async = is_async;
+        self.cur.unsafe_ok = self.fns[fid].is_unsafe;
         self.cur.blocking = if is_async {
             Blocking::Async
         } else if self.fns[fid].blocking || test_name.is_some() || (name == "main" && self.fns[fid].owner.is_none() && test_name.is_none()) {
@@ -1844,6 +1854,29 @@ impl<'a> Checker<'a> {
 
     fn stmt(&mut self, s: &ast::Stmt, out: &mut Vec<ir::Stmt>) {
         match s {
+            ast::Stmt::Unsafe { body, .. } => {
+                let saved = std::mem::replace(&mut self.cur.unsafe_ok, true);
+                let b = self.block(body);
+                self.cur.unsafe_ok = saved;
+                out.push(ir::Stmt::Block(b));
+            }
+            ast::Stmt::Defer { expr, span } => {
+                let e = self.expr(expr, None);
+                let mut early = None;
+                let mut copy = e.clone();
+                ir::walk_expr_mut(&mut copy, &mut |x| {
+                    if matches!(x.kind, K::Try(_)) && early.is_none() {
+                        early = Some(x.span);
+                    }
+                });
+                if let Some(at) = early {
+                    self.err(Diagnostic::new("E0406", "`?` cannot be used in `defer`", at, "the deferred code runs while the block is already exiting; handle the error here"));
+                }
+                if self.cur.is_async && has_await(&e) {
+                    self.err(Diagnostic::new("E0707", "`await` cannot be used in `defer`", *span, "the deferred code also runs when the task is cancelled"));
+                }
+                out.push(ir::Stmt::Defer(e));
+            }
             ast::Stmt::Let { kw, is_var, binding, ty, value } => self.let_stmt(*kw, *is_var, binding, ty.as_ref(), value, out),
             ast::Stmt::Assign { target, op, op_span, value } => self.assign(target, *op, *op_span, value, out),
             ast::Stmt::Expr(e) => match &e.kind {
@@ -2057,6 +2090,10 @@ impl<'a> Checker<'a> {
 
     /// Checks that `target` can be modified; reports E0201 and friends otherwise.
     fn check_mutable(&mut self, target: &ir::Expr, span: Span, action: Option<&str>) -> bool {
+        // Memory behind a raw pointer can always be written; nothing checks it.
+        if through_pointer(target) {
+            return true;
+        }
         // `shared mut` data may be changed through any handle; `shared` data never.
         match through_shared(target) {
             Some(true) => return true,
@@ -2167,6 +2204,17 @@ impl<'a> Checker<'a> {
                     if self.category(&v) == Cat::Owned {
                         self.err(Diagnostic::new("E0305", "a view cannot take ownership of a new value", value.span, "this value would have no owner"));
                     }
+                    v
+                } else if is_view_type(&ty) && !through_pointer(&place) && self.view_sources(&v).contains(&ViewSource::Temp) {
+                    // A temporary lives until the end of the statement, so the view would outlive it.
+                    let shown = self.show(&ty);
+                    let owned = self.show(&self.owned_version(&ty));
+                    self.err(Diagnostic::new(
+                        "E0305",
+                        format!("`{}` would refer to a value that is freed at the end of this statement", self.text(target.span)),
+                        value.span,
+                        format!("this is a new value, and `{}` is a view; make the variable a `{}` to keep it", shown, owned),
+                    ));
                     v
                 } else {
                     self.consume(v)
@@ -2634,7 +2682,7 @@ impl<'a> Checker<'a> {
             },
             K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _) | K::SliceRange(..) => Cat::View,
             K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
-            K::Coerce(Coerce::SharedDeref, _) => Cat::View,
+            K::Coerce(Coerce::SharedDeref, _) | K::Deref(_) => Cat::View,
             // The slot of a value inside a map.
             K::Builtin(Builtin::MapSlot, args) => match self.category(&args[0].expr) {
                 Cat::Place { root, .. } => Cat::Place { root, bare: false, indexed: true },
@@ -3093,6 +3141,43 @@ impl<'a> Checker<'a> {
                 self.mk(K::Match(Box::new(m)), ty, span)
             }
             ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span, exp),
+            ast::ExprKind::Null => {
+                let t = match exp {
+                    Some(t @ Ty::Ptr(_)) => t.clone(),
+                    _ => Ty::Ptr(Box::new(Ty::Never)),
+                };
+                self.mk(K::Null, t, span)
+            }
+            ast::ExprKind::AddrOf(x) => {
+                self.need_unsafe("taking an address with `&`", span);
+                let v = self.expr(x, None);
+                if v.ty.is_poison() {
+                    return ir::Expr::poison(span);
+                }
+                if !is_place(&v) {
+                    self.err(Diagnostic::new("E0205", "only a variable, a field or an element has an address", x.span, "this is a temporary value"));
+                    return ir::Expr::poison(span);
+                }
+                let t = Ty::Ptr(Box::new(v.ty.clone()));
+                self.mk(K::AddrOf(Box::new(v)), t, span)
+            }
+            ast::ExprKind::Deref(x) => {
+                self.need_unsafe("`.*`", span);
+                let v = self.expr(x, None);
+                match v.ty.clone() {
+                    Ty::Ptr(t) => self.mk(K::Deref(Box::new(v)), *t, span),
+                    Ty::Poison => ir::Expr::poison(span),
+                    other => {
+                        let shown = self.show(&other);
+                        self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer, found `{}`", shown), x.span, "only raw pointers are dereferenced with `.*`"));
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
+            ast::ExprKind::GenericField(_, name, _) => {
+                self.err(Diagnostic::new("E0001", format!("`{}` with type arguments must be called", name.name), span, "add the arguments, as in `arena.alloc<T>(count)`"));
+                ir::Expr::poison(span)
+            }
             ast::ExprKind::CollectionLit { ty, entries } => {
                 let t = match &ty.kind {
                     ast::ExprKind::TypePath { name, args } => self.resolve_type(&ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: ty.span }),
@@ -3365,6 +3450,7 @@ impl<'a> Checker<'a> {
                     "List" => Some(Ty::List(Box::new(Ty::Poison))),
                     "Map" => Some(Ty::Map(Box::new(Ty::Poison), Box::new(Ty::Poison))),
                     "Set" => Some(Ty::Set(Box::new(Ty::Poison))),
+                    "Arena" => Some(Ty::Arena),
                     "Box" => Some(Ty::Boxed(Box::new(Ty::Poison))),
                     _ => match self.globals.get(&n.name) {
                         Some(Sym::Struct(id)) => Some(Ty::Struct(*id)),
@@ -3460,6 +3546,25 @@ impl<'a> Checker<'a> {
             }
             Ty::Error if name.name == "message" => self.mk(K::ErrorMessage(Box::new(b)), Ty::String, span),
             Ty::Str | Ty::String | Ty::List(_) | Ty::Slice(_) | Ty::Array(_, _) | Ty::Map(..) | Ty::Set(_) if name.name == "len" => self.mk(K::Len(Box::new(b)), I64, span),
+            Ty::Ptr(inner) if matches!(**inner, Ty::Struct(_)) => {
+                // `p.field` reads through the pointer.
+                self.need_unsafe("reading through a pointer", span);
+                let t = (**inner).clone();
+                let bs = b.span;
+                let d = self.mk(K::Deref(Box::new(b)), t, bs);
+                let Ty::Struct(sid) = d.ty else { unreachable!() };
+                match self.structs[sid].fields.iter().position(|f| f.name == name.name) {
+                    Some(i) => {
+                        let ft = self.structs[sid].fields[i].ty.clone();
+                        self.mk(K::Field(Box::new(d), i), ft, span)
+                    }
+                    None => {
+                        let sname = self.structs[sid].name.clone();
+                        self.err(Diagnostic::new("E0103", format!("`{}` has no field `{}`", sname, name.name), name.span, "unknown field"));
+                        ir::Expr::poison(span)
+                    }
+                }
+            }
             Ty::Poison => ir::Expr::poison(span),
             other => {
                 let shown = self.show(other);
@@ -3519,6 +3624,12 @@ impl<'a> Checker<'a> {
             let (k, v) = ((**k).clone(), (**v).clone());
             let key = self.expr_as(idx, &Self::lookup_ty(&k));
             return self.mk(K::Index(Box::new(b), Box::new(key)), v, span);
+        }
+        if let Ty::Ptr(t) = &b.ty {
+            let t = (**t).clone();
+            self.need_unsafe("indexing a pointer", span);
+            let i = self.expr_as(idx, &I64);
+            return self.mk(K::Index(Box::new(b), Box::new(i)), t, span);
         }
         let i = self.expr_as(idx, &I64);
         let ty = match &b.ty {
@@ -3756,6 +3867,15 @@ impl<'a> Checker<'a> {
         self.err(Diagnostic::new("E0130", format!("`{}` cannot be {}", shown, what), span, why));
     }
 
+    /// Reports E0601 unless the code is inside `unsafe`.
+    fn need_unsafe(&mut self, what: &str, span: Span) -> bool {
+        if self.cur.unsafe_ok {
+            return true;
+        }
+        self.err(Diagnostic::new("E0601", format!("{} needs `unsafe`", what), span, "put it inside an `unsafe { }` block, or in an `unsafe fn`"));
+        false
+    }
+
     /// The form a map key or set element is looked up by: `str` for `String`.
     fn lookup_ty(t: &Ty) -> Ty {
         if *t == Ty::String {
@@ -3774,7 +3894,12 @@ impl<'a> Checker<'a> {
         if v.ty.is_poison() || target.is_poison() {
             return ir::Expr::poison(span);
         }
-        let ok = (v.ty.is_numeric() && target.is_numeric())
+        let pointers = matches!((&v.ty, &target), (Ty::Ptr(_), Ty::Ptr(_)) | (Ty::Ptr(_), Ty::Int(IntKind::U64 | IntKind::I64)) | (Ty::Int(IntKind::U64 | IntKind::I64), Ty::Ptr(_)));
+        if pointers {
+            self.need_unsafe("converting a pointer with `as`", span);
+        }
+        let ok = pointers
+            || (v.ty.is_numeric() && target.is_numeric())
             || (v.ty == Ty::Char && target.is_int())
             || (v.ty.is_int() && target == Ty::Char)
             || v.ty == target;
@@ -4420,9 +4545,23 @@ impl<'a> Checker<'a> {
                         let (b, t) = if n.name == "same" { (Builtin::Same, Ty::Bool) } else { (Builtin::RefCount, I64) };
                         return self.mk(K::Builtin(b, out), t, span);
                     }
-                    "size_of" => {
-                        self.err(unsupported("`size_of`", n.span));
+                    "size_of" | "alloc" if !matches!(self.globals.get(&n.name), Some(Sym::Fn(_))) => {
+                        self.err(Diagnostic::new("E0115", format!("`{}` needs the type written out", n.name), n.span, if n.name == "alloc" { "as in `alloc<i64>(count)`" } else { "as in `size_of<i64>()`" }));
+                        for a in args {
+                            self.expr(&a.value, None);
+                        }
                         return ir::Expr::poison(span);
+                    }
+                    "free" if !matches!(self.globals.get(&n.name), Some(Sym::Fn(_))) => {
+                        self.need_unsafe("`free`", span);
+                        let Some(a) = self.single_arg(args, "free", span) else { return ir::Expr::poison(span) };
+                        let p = self.expr(&a.value, None);
+                        if !matches!(p.ty, Ty::Ptr(_) | Ty::Poison) {
+                            let shown = self.show(&p.ty);
+                            self.err(Diagnostic::new("E0101", format!("`free` needs a pointer, found `{}`", shown), a.value.span, "it frees memory from `alloc`"));
+                            return ir::Expr::poison(span);
+                        }
+                        return self.mk(K::Builtin(Builtin::Free, vec![ir::Arg { expr: p, mode: ParamMode::Read }]), Ty::Void, span);
                     }
                     _ => {}
                 }
@@ -4473,6 +4612,48 @@ impl<'a> Checker<'a> {
                     return self.static_call(ty, base.span, name, args, span, exp);
                 }
                 self.method_call(base, name, args, span, exp)
+            }
+            ast::ExprKind::TypePath { name, args: targs } if matches!(name.name.as_str(), "alloc" | "size_of") && !matches!(self.globals.get(&name.name), Some(Sym::Fn(_))) => {
+                if targs.len() != 1 {
+                    self.err(Diagnostic::new("E0115", format!("`{}` takes 1 type argument, found {}", name.name, targs.len()), callee.span, "wrong number of type arguments"));
+                    return ir::Expr::poison(span);
+                }
+                let t = self.resolve_type(&targs[0]);
+                let null = self.mk(K::Null, Ty::Ptr(Box::new(t.clone())), name.span);
+                if name.name == "size_of" {
+                    if !args.is_empty() {
+                        self.arity_error("`size_of`", 0, args.len(), span);
+                    }
+                    return self.mk(K::Builtin(Builtin::SizeOf, vec![ir::Arg { expr: null, mode: ParamMode::Read }]), I64, span);
+                }
+                self.need_unsafe("`alloc`", span);
+                let Some(a) = self.single_arg(args, "alloc", span) else { return ir::Expr::poison(span) };
+                let n = self.expr_as(&a.value, &I64);
+                self.mk(K::Builtin(Builtin::Alloc, vec![ir::Arg { expr: n, mode: ParamMode::Read }]), Ty::Ptr(Box::new(t)), span)
+            }
+            ast::ExprKind::GenericField(base, name, targs) => {
+                let recv = self.expr(base, None);
+                if recv.ty.is_poison() {
+                    return ir::Expr::poison(span);
+                }
+                if recv.ty != Ty::Arena || name.name != "alloc" {
+                    let shown = self.show(&recv.ty);
+                    self.err(Diagnostic::new("E0103", format!("`{}.{}` does not take type arguments", shown, name.name), name.span, "only `alloc` on an `Arena` does"));
+                    return ir::Expr::poison(span);
+                }
+                self.need_unsafe("`Arena.alloc`", span);
+                if targs.len() != 1 {
+                    self.err(Diagnostic::new("E0115", format!("`alloc` takes 1 type argument, found {}", targs.len()), name.span, "as in `arena.alloc<i64>(count)`"));
+                    return ir::Expr::poison(span);
+                }
+                if !self.mutable_receiver(&recv, base.span, "alloc") {
+                    return ir::Expr::poison(span);
+                }
+                self.check_mutable(&recv, base.span, Some("`alloc` takes memory from it"));
+                let t = self.resolve_type(&targs[0]);
+                let Some(a) = self.single_arg(args, "alloc", span) else { return ir::Expr::poison(span) };
+                let n = self.expr_as(&a.value, &I64);
+                self.mk(K::Builtin(Builtin::ArenaAlloc, vec![ir::Arg { expr: recv, mode: ParamMode::Mut }, ir::Arg { expr: n, mode: ParamMode::Read }]), Ty::Ptr(Box::new(t)), span)
             }
             ast::ExprKind::TypePath { name, args: targs } => {
                 // `largest<i64>(items)`: type arguments written out.
@@ -4589,6 +4770,7 @@ impl<'a> Checker<'a> {
             ret_ref: false,
             is_async: false,
             blocking: false,
+            is_unsafe: false,
         });
         self.out.push(None);
         let infer = exp_ret.is_none();
@@ -4600,6 +4782,7 @@ impl<'a> Checker<'a> {
             infer_ret: infer,
             tparams: tparams.clone(),
             blocking,
+            unsafe_ok: self.cur.unsafe_ok,
             ..Ctx::global()
         };
         let saved = std::mem::replace(&mut self.cur, ctx);
@@ -4769,6 +4952,10 @@ impl<'a> Checker<'a> {
         }
         let ret = self.fns[f].ret.clone();
         let ret = self.subst(&ret, &subst);
+        if self.fns[f].is_unsafe && !self.cur.unsafe_ok {
+            let fname = self.fns[f].name.clone();
+            self.err(Diagnostic::new("E0602", format!("`{}` is an unsafe function", fname), span, "call it inside an `unsafe { }` block, or from an `unsafe fn`"));
+        }
         if self.fns[f].blocking {
             let fname = self.fns[f].name.clone();
             self.blocking_call(&fname, span);
@@ -4845,7 +5032,7 @@ impl<'a> Checker<'a> {
     fn sendable(&self, t: &Ty, seen: &mut HashSet<usize>) -> bool {
         match t {
             Ty::Shared(e, false) => self.sendable(e, seen),
-            Ty::Shared(_, true) | Ty::Weak(..) | Ty::Fn(..) | Ty::Task(_) | Ty::Str | Ty::Slice(_) | Ty::Iter(_) | Ty::Param(_) | Ty::Any(_) => false,
+            Ty::Shared(_, true) | Ty::Weak(..) | Ty::Fn(..) | Ty::Task(_) | Ty::Str | Ty::Slice(_) | Ty::Iter(_) | Ty::Param(_) | Ty::Any(_) | Ty::Ptr(_) | Ty::Arena => false,
             Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => self.sendable(e, seen),
             Ty::Result(a, b) | Ty::Map(a, b) => self.sendable(a, seen) && self.sendable(b, seen),
             Ty::Tuple(ts) => ts.iter().all(|t| self.sendable(t, seen)),
@@ -5527,6 +5714,12 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
+            Ty::Arena if name.name == "new" => {
+                self.need_unsafe("`Arena`", span);
+                let Some(a) = self.single_arg(args, "Arena.new", span) else { return ir::Expr::poison(span) };
+                let n = self.expr_as(&a.value, &I64);
+                return self.mk(K::Builtin(Builtin::ArenaNew, vec![ir::Arg { expr: n, mode: ParamMode::Read }]), Ty::Arena, span);
+            }
             Ty::Map(..) | Ty::Set(_) if name.name == "new" => {
                 if !args.is_empty() {
                     self.arity_error(&format!("`{}.new`", if matches!(ty, Ty::Map(..)) { "Map" } else { "Set" }), 0, args.len(), span);
@@ -5667,6 +5860,38 @@ impl<'a> Checker<'a> {
         if let Ty::Iter(_) = &rty {
             return self.iter_method(recv, name, args, span);
         }
+        if rty == Ty::Arena {
+            match m {
+                "release" => {
+                    self.need_unsafe("`Arena.release`", span);
+                    if !args.is_empty() {
+                        self.arity_error("`release`", 0, args.len(), span);
+                    }
+                    if !self.mutable_receiver(&recv, base.span, m) {
+                        return ir::Expr::poison(span);
+                    }
+                    self.check_mutable(&recv, base.span, Some("`release` frees its memory"));
+                    return self.mk(K::Builtin(Builtin::ArenaRelease, vec![ir::Arg { expr: recv, mode: ParamMode::Mut }]), Ty::Void, span);
+                }
+                "alloc" => {
+                    self.err(Diagnostic::new("E0115", "`alloc` needs the type written out", name.span, "as in `arena.alloc<i64>(count)`"));
+                    return ir::Expr::poison(span);
+                }
+                _ => {
+                    self.err(Diagnostic::new("E0103", format!("an `Arena` has no method `{}`", m), name.span, "arenas have `alloc<T>(count)` and `release()`"));
+                    return ir::Expr::poison(span);
+                }
+            }
+        }
+        // A method of the value a pointer points at.
+        let (recv, rty) = if let Ty::Ptr(inner) = &rty {
+            self.need_unsafe("calling a method through a pointer", span);
+            let t = (**inner).clone();
+            let s = recv.span;
+            (self.mk(K::Deref(Box::new(recv)), t.clone(), s), t)
+        } else {
+            (recv, rty)
+        };
         if let Ty::Task(_) = &rty {
             match m {
                 "cancel" | "is_done" => {
@@ -6076,10 +6301,21 @@ pub fn is_place(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) => true,
         K::Builtin(Builtin::MapSlot, args) => is_place(&args[0].expr),
+        K::Deref(_) => true,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => is_place(b),
         // Whatever a handle points at can be named, whether the handle is a variable or not.
         K::Coerce(Coerce::SharedDeref, _) => true,
-        K::Index(b, _) => is_place(b) || matches!(b.ty, Ty::Slice(_)),
+        K::Index(b, _) => is_place(b) || matches!(b.ty, Ty::Slice(_) | Ty::Ptr(_)),
+        _ => false,
+    }
+}
+
+/// Whether a place is memory reached through a raw pointer.
+pub fn through_pointer(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Deref(_) => true,
+        K::Index(b, _) => matches!(b.ty, Ty::Ptr(_)) || through_pointer(b),
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Coerce(Coerce::BoxDeref, b) => through_pointer(b),
         _ => false,
     }
 }

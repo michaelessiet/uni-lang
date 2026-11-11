@@ -280,6 +280,8 @@ impl<'a> Mc<'a> {
                 self.looped(st, |mc, s| mc.block(body, s));
             }
             ir::Stmt::Block(b) => self.block(b, st),
+            // Checked where it is written: it may only use what is still there then.
+            ir::Stmt::Defer(e) => self.expr(e, st),
             ir::Stmt::Match(m) => self.match_(m, st),
             ir::Stmt::Return(e) => {
                 if let Some(e) = e {
@@ -347,6 +349,8 @@ impl<'a> Mc<'a> {
             | K::Unwrap(b)
             | K::ErrorNew(b)
             | K::WeakNew(b)
+            | K::AddrOf(b)
+            | K::Deref(b)
             | K::HandleCopy(b, _) => {
                 self.expr(b, st)
             }

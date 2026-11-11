@@ -266,7 +266,9 @@ fn cleanup_newlines(tokens: Vec<Token>, end: usize) -> Vec<Token> {
         let t = &tokens[i];
         if t.tok == Tok::Newline {
             let prev = out.last();
-            if prev.is_none() || prev.map(|p| p.tok == Tok::Newline || continues_line(&p.tok)).unwrap_or(false) {
+            // `p.*` ends an expression even though `*` is also an operator.
+            let deref = out.len() >= 2 && out[out.len() - 1].tok == Tok::Star && out[out.len() - 2].tok == Tok::Dot;
+            if prev.is_none() || prev.map(|p| p.tok == Tok::Newline || (continues_line(&p.tok) && !deref)).unwrap_or(false) {
                 continue;
             }
             // Look past further newlines for a token that continues this line.

@@ -91,6 +91,67 @@ static inline void *uni_alloc_zeroed(size_t count, size_t size) {
     return p;
 }
 
+/* `alloc<T>(count)`: uninitialized memory for `count` values. */
+static void *uni_alloc_array(int64_t count, size_t elem, int line, int col) {
+    if (count < 0) uni_trap(line, col, "cannot allocate %lld values", (long long)count);
+    if (elem && (uint64_t)count > SIZE_MAX / elem) uni_oom();
+    size_t n = (size_t)count * elem;
+    return uni_alloc(n ? n : 1);
+}
+
+/* ---------- arenas ---------- */
+
+typedef struct uni_arena_chunk {
+    struct uni_arena_chunk *prev;
+    size_t size;
+} uni_arena_chunk;
+
+typedef struct uni_arena {
+    uni_arena_chunk *chunk;
+    uint8_t *ptr, *end;
+} uni_arena;
+
+static void uni_arena_grow(uni_arena *a, size_t need) {
+    size_t size = need < 4096 ? 4096 : need;
+    if (a->chunk && size < a->chunk->size * 2) size = a->chunk->size * 2;
+    uni_arena_chunk *c = (uni_arena_chunk *)uni_alloc(sizeof(uni_arena_chunk) + size);
+    c->prev = a->chunk;
+    c->size = size;
+    a->chunk = c;
+    a->ptr = (uint8_t *)(c + 1);
+    a->end = a->ptr + size;
+}
+
+static uni_arena uni_arena_new(int64_t bytes) {
+    uni_arena a = {0};
+    uni_arena_grow(&a, bytes > 0 ? (size_t)bytes : 0);
+    return a;
+}
+
+static void *uni_arena_alloc(uni_arena *a, int64_t count, size_t elem, size_t align, int line, int col) {
+    if (count < 0) uni_trap(line, col, "cannot allocate %lld values", (long long)count);
+    if (elem && (uint64_t)count > SIZE_MAX / elem / 2) uni_oom();
+    size_t n = (size_t)count * elem;
+    uintptr_t p = ((uintptr_t)a->ptr + align - 1) & ~(uintptr_t)(align - 1);
+    if (!a->chunk || p + n > (uintptr_t)a->end) {
+        uni_arena_grow(a, n + align);
+        p = ((uintptr_t)a->ptr + align - 1) & ~(uintptr_t)(align - 1);
+    }
+    a->ptr = (uint8_t *)(p + n);
+    return (void *)p;
+}
+
+static void uni_arena_release(uni_arena *a) {
+    uni_arena_chunk *c = a->chunk;
+    while (c) {
+        uni_arena_chunk *prev = c->prev;
+        free(c);
+        c = prev;
+    }
+    a->chunk = NULL;
+    a->ptr = a->end = NULL;
+}
+
 static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
     int64_t c = *cap > 0 ? *cap : 4;
     while (c < need) c *= 2;

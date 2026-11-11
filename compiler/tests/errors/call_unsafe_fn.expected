@@ -1,0 +1,5 @@
+error[E0602]: `first` is an unsafe function
+  --> compiler/tests/errors/call_unsafe_fn.uni:6:11
+   |
+ 6 |     print(first(null))
+   |           ^^^^^^^^^^^ call it inside an `unsafe { }` block, or from an `unsafe fn`

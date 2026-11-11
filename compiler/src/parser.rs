@@ -486,8 +486,8 @@ impl<'a> Parser<'a> {
             }
             Tok::Star => {
                 self.advance();
-                self.ty()?;
-                TypeExpr::Unsupported("raw pointers", lo.to(self.prev_span()))
+                let inner = self.ty_atom()?;
+                TypeExpr::Ptr(Box::new(inner), lo.to(self.prev_span()))
             }
             Tok::Shared | Tok::Weak => {
                 let weak = self.at(&Tok::Weak);
@@ -643,8 +643,16 @@ impl<'a> Parser<'a> {
                 let cond = self.expr()?;
                 Ok(Stmt::Assert { cond, span: lo.to(self.prev_span()) })
             }
-            Tok::Defer => Err(unsupported("`defer` statements", lo)),
-            Tok::Unsafe => Err(unsupported("`unsafe` blocks", lo)),
+            Tok::Defer => {
+                self.advance();
+                let expr = self.expr()?;
+                Ok(Stmt::Defer { expr, span: lo.to(self.prev_span()) })
+            }
+            Tok::Unsafe => {
+                self.advance();
+                let body = self.block()?;
+                Ok(Stmt::Unsafe { body })
+            }
             _ => {
                 let target = self.expr()?;
                 let op = match self.peek() {
@@ -979,7 +987,12 @@ impl<'a> Parser<'a> {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
-            Tok::Amp => return Err(unsupported("raw pointers (`&x`)", lo)),
+            Tok::Amp => {
+                self.advance();
+                let e = self.unary()?;
+                let span = lo.to(e.span);
+                return Ok(Expr { kind: ExprKind::AddrOf(Box::new(e)), span });
+            }
             _ => return self.postfix(),
         };
         self.advance();
@@ -1064,7 +1077,11 @@ impl<'a> Parser<'a> {
                             let span = e.span.to(s);
                             e = Expr { kind: ExprKind::TupleField(Box::new(e), n, s), span };
                         }
-                        Tok::Star => return Err(unsupported("raw pointers (`p.*`)", self.span())),
+                        Tok::Star => {
+                            let s = self.advance().span;
+                            let span = e.span.to(s);
+                            e = Expr { kind: ExprKind::Deref(Box::new(e)), span };
+                        }
                         // After a dot a keyword is just a name, as in `items.iter().any(f)`.
                         ref t if lexer::token_text(t).chars().all(|c| c.is_ascii_lowercase()) && *t != Tok::Newline => {
                             let text = lexer::token_text(t).to_string();
@@ -1077,6 +1094,20 @@ impl<'a> Parser<'a> {
                             let name = self.ident()?;
                             let span = e.span.to(name.span);
                             e = Expr { kind: ExprKind::Field(Box::new(e), name), span };
+                        }
+                    }
+                    // `arena.alloc<Token>(n)`: a method with type arguments.
+                    if let ExprKind::Field(..) = &e.kind {
+                        if self.at(&Tok::Lt) {
+                            if let Some(args) = self.try_type_args() {
+                                if self.at(&Tok::LParen) {
+                                    let ExprKind::Field(b, name) = e.kind else { unreachable!() };
+                                    let span = b.span.to(self.prev_span());
+                                    e = Expr { kind: ExprKind::GenericField(b, name, args), span };
+                                } else {
+                                    return Err(Diagnostic::new("E0001", "type arguments here must be followed by a call", self.span(), "expected `(`"));
+                                }
+                            }
                         }
                     }
                 }
@@ -1176,7 +1207,10 @@ impl<'a> Parser<'a> {
                 ExprKind::Str(out)
             }
             Tok::CStr(_) => return Err(unsupported("C strings", lo)),
-            Tok::Null => return Err(unsupported("raw pointers (`null`)", lo)),
+            Tok::Null => {
+                self.advance();
+                ExprKind::Null
+            }
             Tok::Shared | Tok::Weak => {
                 let weak = self.at(&Tok::Weak);
                 self.advance();

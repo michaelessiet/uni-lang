@@ -256,6 +256,11 @@ defer file.close()              // runs when the enclosing block exits
   returns in every branch.
 - In the header of `if`, `while`, `for` and `match`, a `{` always opens the
   body. Wrap a struct literal or a trailing-block call in parentheses there.
+- `defer expr` runs `expr` whenever the enclosing block exits: at its end,
+  and on `return`, `break`, `continue` and `?` out of it, and when a task is
+  cancelled. Deferred expressions and the drops of values declared in the
+  block run in reverse order of declaration, after a `return` value has been
+  computed. A deferred expression cannot use `?` (E0406) or `await`.
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds.
 - `panic("message")` stops the program in every build.
@@ -707,10 +712,20 @@ Inside an `unsafe { }` block or an `unsafe fn` you may additionally:
 - use `Arena`: `Arena.new(bytes)`, `arena.alloc<T>(count)` and
   `arena.release()`, which frees everything at once;
 - call C functions and `extern` functions;
-- cast between pointer types with `as`.
+- cast between pointer types, and between pointers and `u64` or `i64`, with
+  `as`.
 
 Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
-an `unsafe` block.
+an `unsafe` block (E0602); the operations above outside one are E0601. Pointer
+types, `null` and comparing pointers need no `unsafe`.
+
+- `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
+  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
+  free what you stored with `free`, or by hand for owned fields.
+- `p.field` and `p.method()` reach the value behind a pointer to a struct.
+- `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
+  from it and adds blocks as needed. Nothing is freed before `release()`.
+- A pointer prints as its address (`0x...`), or `null`.
 
 **C headers.**
 

@@ -69,6 +69,10 @@ and `bench/uni/bench.uni`:
   included only in programs that use them), with literals, `map[key]`,
   `get_or_insert`, iteration and printing. Each key type gets its own hash and
   lookup code; lookups on `String` keys take a `str` and allocate nothing.
+- `unsafe` blocks and `unsafe fn`, raw pointers (`*T`, `&x`, `p.*`, `p[i]`,
+  `p.field`, `null`, casts), `alloc<T>`, `free`, `size_of<T>`, `Arena`, and
+  `defer`, which runs on every way out of its block and when a task is
+  cancelled.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
@@ -107,10 +111,9 @@ and `bench/uni/bench.uni`:
   handles a spawned closure captures or returns.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic enums and
-interfaces, `Display` and `Iterator` bounds, `unsafe`, raw pointers, `Arena`
-and `defer`, C imports and `extern`, `&mut T` returns, type aliases, `async`
-closures, nested tuple bindings, and modules other than `math`, `os` and
-`time`. That leaves examples 16 and 17 for later. Trailing blocks need
+interfaces, `Display` and `Iterator` bounds, C imports and `extern`, `&mut T`
+returns, type aliases, `async` closures, nested tuple bindings, and modules
+other than `math`, `os` and `time`. That leaves example 17 for later. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
@@ -186,7 +189,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
 | E0304 | Returning a view of a local or a temporary |
-| E0305 | A view variable given an owned value |
+| E0305 | A view variable given an owned value, or assigned a temporary |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
 | E0401 | `match` does not cover a case |
@@ -194,11 +197,14 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0403 | `break` or `continue` outside a loop |
 | E0404 | `?` in a function that cannot return the failure |
 | E0405 | `return` inside a trailing block or an iterator closure |
+| E0406 | `?` inside `defer` |
 | E0501 | Unknown module |
 | E0502 | No `main` |
 | E0503 | `main` with the wrong signature |
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module |
+| E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
+| E0602 | Calling an `unsafe fn` outside `unsafe` |
 | E0701 | `await` outside an `async fn`, or inside a closure |
 | E0702 | Calling a blocking function from one not marked `@blocking` (safe fix) |
 | E0703 | An `async fn` that blocks, or is marked `@blocking` |

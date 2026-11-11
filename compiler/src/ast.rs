@@ -23,7 +23,9 @@ pub enum TypeExpr {
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
     /// `shared T`, `shared mut T`, `weak T`, `weak mut T`
     Handle { weak: bool, mutable: bool, inner: Box<TypeExpr>, span: Span },
-    /// A type form this compiler does not support yet: `fn(..)`, `*T`, `shared T`.
+    /// `*T`, a raw pointer
+    Ptr(Box<TypeExpr>, Span),
+    /// A type form this compiler does not support yet.
     Unsupported(&'static str, Span),
 }
 
@@ -39,6 +41,7 @@ impl TypeExpr {
             | TypeExpr::Any(_, span)
             | TypeExpr::Fn(_, _, span)
             | TypeExpr::Handle { span, .. }
+            | TypeExpr::Ptr(_, span)
             | TypeExpr::Unsupported(_, span) => *span,
         }
     }
@@ -196,6 +199,10 @@ pub enum Stmt {
     Break(Span),
     Continue(Span),
     Assert { cond: Expr, span: Span },
+    /// `defer expr`: runs when the enclosing block exits.
+    Defer { expr: Expr, span: Span },
+    /// `unsafe { ... }`
+    Unsafe { body: Block },
 }
 
 #[derive(Clone, Debug)]
@@ -379,6 +386,14 @@ pub enum ExprKind {
     Handle { weak: bool, mutable: bool, value: Box<Expr> },
     /// `await task`
     Await(Box<Expr>),
+    /// `&x`: the address of a place
+    AddrOf(Box<Expr>),
+    /// `p.*`
+    Deref(Box<Expr>),
+    /// `null`
+    Null,
+    /// `value.method<T>`, called with explicit type arguments
+    GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
 }
 
 #[derive(Clone, Debug)]
