@@ -82,6 +82,11 @@ and `bench/uni/bench.uni`:
   written in C, so they cost nothing extra. An `extern fn` gets its own C
   name bound to the symbol with an assembler label, so it never conflicts
   with a header's declaration of the same function.
+- The `io`, `fs`, `os` and `process` modules (`runtime_std.h`, included only
+  in programs that use them), on POSIX: files with `stdio`, directories with
+  `dirent`, programs with `posix_spawnp`. Each runtime function reports
+  success and writes its value and error message through pointers, and the
+  generated code wraps them in a `Result`.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
@@ -122,8 +127,8 @@ and `bench/uni/bench.uni`:
 Not yet, each reported as `E0900` rather than miscompiled: generic enums and
 interfaces, `Display` and `Iterator` bounds, `&mut T` returns, type aliases,
 `async` closures, nested tuple bindings, `@export`, fields of C structs,
-function pointers to and from C, and Uni modules other than `math`, `os` and
-`time`. Every runnable example compiles. Trailing blocks need
+function pointers to and from C, modules written in Uni (`import geometry`),
+and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:

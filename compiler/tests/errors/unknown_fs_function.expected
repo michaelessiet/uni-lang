@@ -1,0 +1,5 @@
+error[E0505]: module `fs` has no function `read`
+  --> compiler/tests/errors/unknown_fs_function.uni:4:14
+   |
+ 4 |     print(fs.read("notes.txt"))
+   |              ^^^^ it has `read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`

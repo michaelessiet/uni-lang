@@ -241,10 +241,40 @@ pub enum Builtin {
     /// `arena.alloc<T>(count)`
     ArenaAlloc,
     ArenaRelease,
+    /// A function of the `io`, `fs`, `os` or `process` modules.
+    Std(StdFn),
+    /// `list.first()` and `list.last()`: a view of the element, if there is one.
+    ListFirst,
+    ListLast,
     /// `text.to_c()`
     ToC,
     /// `cstring.ptr`
     CStringPtr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StdFn {
+    IoReadLine,
+    IoReadAll,
+    IoWrite,
+    IoEwrite,
+    IoFlush,
+    FsReadText,
+    FsReadBytes,
+    FsWriteText,
+    FsWriteBytes,
+    FsAppendText,
+    FsExists,
+    FsIsDir,
+    FsListDir,
+    FsCreateDir,
+    FsRemove,
+    FsRename,
+    OsEnv,
+    OsExit,
+    OsCwd,
+    ProcessRun,
+    ProcessOutput,
 }
 
 #[derive(Clone, Debug)]

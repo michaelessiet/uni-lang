@@ -12,6 +12,7 @@ use crate::types::{IntKind, Ty};
 pub const RUNTIME: &str = include_str!("runtime.h");
 pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
 pub const RUNTIME_MAP: &str = include_str!("runtime_map.h");
+pub const RUNTIME_STD: &str = include_str!("runtime_std.h");
 
 // ---------- layout ----------
 
@@ -201,6 +202,8 @@ struct Gen<'a> {
     resume_points: usize,
     /// A map or set type was generated, so the map runtime is included.
     uses_map: bool,
+    /// A function of `io`, `fs`, `os` or `process` is called.
+    uses_std: bool,
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
@@ -231,6 +234,7 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         frame_fields: vec![],
         resume_points: 0,
         uses_map: false,
+        uses_std: false,
     };
     g.weak_types = weak_types(p);
     g.atomic_types = atomic_types(p);
@@ -335,7 +339,7 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::SliceRange(..)
         | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _)
         | K::Coalesce(_, _, true)
-        | K::Builtin(Builtin::MapGet | Builtin::MapSlot, _) => false,
+        | K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, _) => false,
         K::Unwrap(b) => produces_new(p, b),
         _ => true,
     }
@@ -1187,6 +1191,61 @@ impl<'a> Gen<'a> {
 
     // ---------- tasks ----------
 
+    /// A call into `runtime_std.h`, with its success and failure wrapped as a `Result` or optional.
+    fn std_call(&mut self, f: ir::StdFn, a: &[String], ty: &Ty) -> String {
+        use ir::StdFn as F;
+        let rt = self.c_type(ty);
+        let (v, e, r) = (self.fresh_name("v"), self.fresh_name("e"), self.fresh_name("r"));
+        // `call` gets the addresses to write the value and the error message to.
+        let result = |value: Option<&str>, copy: bool, call: String| -> String {
+            let decl = match value {
+                Some(t) => format!("{} {} = {{0}}; ", t, v),
+                None => String::new(),
+            };
+            let ok = match value {
+                Some(_) if copy => format!("memcpy(&{}.ok, &{}, sizeof {});", r, v, v),
+                Some(_) => format!("{}.ok = {};", r, v),
+                None => String::new(),
+            };
+            format!("({{ {}uni_String {} = {{0}}; {} {} = {{0}}; if ({}) {{ {} }} else {{ {}.is_err = true; {}.err.message = {}; }} {}; }})", decl, e, rt, r, call, ok, r, r, e, r)
+        };
+        let vr = format!("&{}", v);
+        let er = format!("&{}", e);
+        match f {
+            F::FsReadText => result(Some("uni_String"), false, format!("uni_fs_read({}, true, {}, {})", a[0], vr, er)),
+            F::FsReadBytes => result(Some("uni_String"), true, format!("uni_fs_read({}, false, {}, {})", a[0], vr, er)),
+            F::FsWriteText | F::FsAppendText => {
+                let append = f == F::FsAppendText;
+                result(None, false, format!("uni_fs_write({}, {}, {}, {})", a[0], a[1], append, er))
+            }
+            F::FsWriteBytes => {
+                let b = self.fresh_name("b");
+                let call = result(None, false, format!("uni_fs_write({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, false, {})", a[0], b, b, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+            }
+            F::FsExists => format!("uni_fs_exists({})", a[0]),
+            F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
+            F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
+            F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
+            F::FsRemove => result(None, false, format!("uni_fs_remove({}, {})", a[0], er)),
+            F::FsRename => result(None, false, format!("uni_fs_rename({}, {}, {})", a[0], a[1], er)),
+            F::OsCwd => result(Some("uni_String"), false, format!("uni_os_cwd({}, {})", vr, er)),
+            F::ProcessRun => result(Some("int64_t"), false, format!("uni_process_run({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::ProcessOutput => result(Some("uni_String"), false, format!("uni_process_output({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::IoReadLine | F::OsEnv => {
+                let call = if f == F::IoReadLine { format!("uni_io_read_line({})", vr) } else { format!("uni_os_env({}, {})", a[0], vr) };
+                format!("({{ uni_String {} = {{0}}; {} {} = {{0}}; if ({}) {{ {}.has = true; {}.value = {}; }} else uni_string_drop(&{}); {}; }})", v, rt, r, call, r, r, v, v, r)
+            }
+            F::IoReadAll => "uni_io_read_all()".into(),
+            F::IoWrite | F::IoEwrite => {
+                let o = if f == F::IoWrite { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                format!("({{ uni_str {} = {}; uni_write({}, {}.ptr, {}.len); }})", v, a[0], o, v, v)
+            }
+            F::IoFlush => "((void)fflush(stdout))".into(),
+            F::OsExit => format!("uni_os_exit({})", a[0]),
+        }
+    }
+
     /// A function that frees a result of type `t` held behind a `void *`, or `NULL`.
     fn result_drop(&mut self, t: &Ty) -> String {
         if !self.owned(t) {
@@ -2004,6 +2063,9 @@ impl<'a> Gen<'a> {
         }
         if self.uses_map {
             out.push_str(RUNTIME_MAP);
+        }
+        if self.uses_std {
+            out.push_str(RUNTIME_STD);
         }
         if !self.p.c_headers.is_empty() {
             out.push_str("\n/* ---------- imported C headers ---------- */\n");
@@ -3292,6 +3354,10 @@ impl<'a> Gen<'a> {
                         _ => String::new(),
                     };
                     let vb = self.expr(b);
+                    if e.ty == Ty::Void {
+                        // `result ?? fallback` on a `Result<void>`: the fallback runs on an error.
+                        return format!("({{ {} {} = {}; if (!({})) {{ {} (void)({}); }} }})", at, c, va, has, drop_err, vb);
+                    }
                     format!("({{ {} {} = {}; {} {}; if ({}) {} = {}; else {{ {} {} = {}; }} {}; }})", at, c, va, rt, v, has, v, val, drop_err, v, vb, v)
                 }
             }
@@ -3798,11 +3864,16 @@ impl<'a> Gen<'a> {
             }
             "filled" => {
                 let lt2 = lt.clone();
+                // Owned values are copied for every element but the last, which takes the value itself.
+                let fill = if self.owned(&elem) {
+                    let c = self.copy_expr(&elem, "v");
+                    let d = self.drop_stmt(&elem, "&v");
+                    format!("    for (int64_t i = 0; i + 1 < n; i++) l.ptr[i] = {};\n    if (n > 0) l.ptr[n - 1] = v; else {{ {} }}\n", c, d)
+                } else {
+                    "    for (int64_t i = 0; i < n; i++) l.ptr[i] = v;\n".to_string()
+                };
                 self.helper(&name, format!("static {} {}({} v, int64_t n)", lt, name, et), move |_| {
-                    format!(
-                        "    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.len = n; l.cap = n; }}\n    for (int64_t i = 0; i < n; i++) l.ptr[i] = v;\n    return l;\n",
-                        lt2
-                    )
+                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.len = n; l.cap = n; }}\n{}    return l;\n", lt2, fill)
                 })
             }
             "clear" => {
@@ -4036,6 +4107,23 @@ impl<'a> Gen<'a> {
                 let rt = (**rt).clone();
                 let f = self.spawn_helper(&args[0].expr.ty.clone(), &rt);
                 format!("{}({})", f, arg(self, 0))
+            }
+            Builtin::Std(f) => {
+                self.uses_std = true;
+                let a: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                self.std_call(f, &a, ty)
+            }
+            Builtin::ListFirst | Builtin::ListLast => {
+                let lt = self.c_type(&args[0].expr.ty);
+                let ot = self.c_type(ty);
+                let l = arg(self, 0);
+                let n = self.fresh_name("l");
+                let at = if b == Builtin::ListFirst { "0".to_string() } else { format!("{}.len - 1", n) };
+                if ty.is_nullable_ptr_option() {
+                    format!("({{ {} {} = {}; {}.len ? {}.ptr[{}] : NULL; }})", lt, n, l, n, n, at)
+                } else {
+                    format!("({{ {} {} = {}; {} _o = {{0}}; if ({}.len) {{ _o.has = true; _o.value = {}.ptr[{}]; }} _o; }})", lt, n, l, ot, n, n, at)
+                }
             }
             Builtin::ToC => format!("uni_str_to_c({})", arg(self, 0)),
             Builtin::CStringPtr => format!("((uint8_t *)({}).ptr)", arg(self, 0)),

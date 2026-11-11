@@ -36,6 +36,7 @@ say. Run all commands from the repository root.
 | `19_tests` | `test` blocks |
 | `20_calculator` | A complete small program: parser, tree, evaluator |
 | `21_async` | `async fn`, `await`, `spawn`, `time.sleep`, cancellation |
+| `22_files` | `fs`, `os.env`, `process`, `defer` for cleanup |
 
 ## Programs that must not compile
 

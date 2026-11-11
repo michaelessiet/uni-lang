@@ -371,6 +371,52 @@ fn literal_target(t: &Ty) -> &Ty {
     }
 }
 
+const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process"];
+
+/// The functions of the `io`, `fs`, `os` and `process` modules: parameters, result, and
+/// whether they may wait (`@blocking`).
+fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
+    use ir::StdFn as F;
+    let res = |t: Ty| Ty::Result(Box::new(t), Box::new(Ty::Error));
+    let bytes = Ty::Slice(Box::new(Ty::Int(IntKind::U8)));
+    let strs = Ty::Slice(Box::new(Ty::Str));
+    Some(match (m, name) {
+        ("io", "read_line") => (F::IoReadLine, vec![], Ty::Option(Box::new(Ty::String)), true),
+        ("io", "read_all") => (F::IoReadAll, vec![], Ty::String, true),
+        ("io", "write") => (F::IoWrite, vec![Ty::Str], Ty::Void, false),
+        ("io", "ewrite") => (F::IoEwrite, vec![Ty::Str], Ty::Void, false),
+        ("io", "flush") => (F::IoFlush, vec![], Ty::Void, false),
+        ("fs", "read_text") => (F::FsReadText, vec![Ty::Str], res(Ty::String), true),
+        ("fs", "read_bytes") => (F::FsReadBytes, vec![Ty::Str], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
+        ("fs", "write_text") => (F::FsWriteText, vec![Ty::Str, Ty::Str], res(Ty::Void), true),
+        ("fs", "write_bytes") => (F::FsWriteBytes, vec![Ty::Str, bytes], res(Ty::Void), true),
+        ("fs", "append_text") => (F::FsAppendText, vec![Ty::Str, Ty::Str], res(Ty::Void), true),
+        ("fs", "exists") => (F::FsExists, vec![Ty::Str], Ty::Bool, true),
+        ("fs", "is_dir") => (F::FsIsDir, vec![Ty::Str], Ty::Bool, true),
+        ("fs", "list_dir") => (F::FsListDir, vec![Ty::Str], res(Ty::List(Box::new(Ty::String))), true),
+        ("fs", "create_dir") => (F::FsCreateDir, vec![Ty::Str], res(Ty::Void), true),
+        ("fs", "remove") => (F::FsRemove, vec![Ty::Str], res(Ty::Void), true),
+        ("fs", "rename") => (F::FsRename, vec![Ty::Str, Ty::Str], res(Ty::Void), true),
+        ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
+        ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
+        ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
+        ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
+        ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
+        _ => return None,
+    })
+}
+
+/// What a module offers, for the error when a name is not there.
+fn std_names(m: &str) -> &'static str {
+    match m {
+        "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
+        "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
+        "os" => "`args`, `env`, `exit` and `cwd`",
+        "process" => "`run` and `output`",
+        _ => "",
+    }
+}
+
 pub fn is_view_type(t: &Ty) -> bool {
     match t {
         Ty::Str | Ty::Slice(_) => true,
@@ -1000,12 +1046,12 @@ impl<'a> Checker<'a> {
                     }
                     let path: Vec<&str> = imp.path.iter().map(|i| i.name.as_str()).collect();
                     let name = path.join(".");
-                    if name != "math" && name != "os" && name != "time" {
+                    if !STD_MODULES.contains(&name.as_str()) {
                         self.err(Diagnostic::new(
                             "E0501",
                             format!("unknown module `{}`", name),
                             imp.span,
-                            "this compiler provides the `math`, `os` and `time` modules",
+                            "the standard library has `math`, `os`, `time`, `io`, `fs` and `process`",
                         ));
                         continue;
                     }
@@ -2726,7 +2772,7 @@ impl<'a> Checker<'a> {
                 _ => Cat::View,
             },
             // A value still inside the map.
-            K::Builtin(Builtin::MapGet, _) if self.is_owned(&e.ty) => Cat::View,
+            K::Builtin(Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, _) if self.is_owned(&e.ty) => Cat::View,
             _ => Cat::Owned,
         }
     }
@@ -2846,7 +2892,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Block(_, Some(tail)) => self.collect_sources(tail, out),
-            K::Builtin(Builtin::StrTrim | Builtin::MapGet | Builtin::MapSlot, args) => self.collect_sources(&args[0].expr, out),
+            K::Builtin(Builtin::StrTrim | Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.collect_sources(&args[0].expr, out),
             // The values of a chain come from what it iterates, unless a step made new ones.
             K::Iter(l) => {
                 if l.stages.iter().all(|s| s.kind != ir::StageKind::Map) {
@@ -3508,7 +3554,7 @@ impl<'a> Checker<'a> {
 
     fn module_of(&mut self, base: &ast::Expr) -> Option<String> {
         if let ast::ExprKind::Name(n) = &base.kind {
-            if (n.name == "math" || n.name == "os" || n.name == "time") && self.lookup_local(&n.name).is_none() {
+            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
                 if !self.modules.contains_key(&n.name) {
                     self.err(
                         Diagnostic::new("E0504", format!("module `{}` is not imported", n.name), n.span, "used here")
@@ -4621,6 +4667,11 @@ impl<'a> Checker<'a> {
             }
         }
         if items.is_empty() {
+            if let Some(Ty::Slice(_)) = &target {
+                // An empty slice: a view of an empty list, which allocates nothing.
+                let list = self.mk(K::ListLit(vec![]), Ty::List(Box::new(elem.clone())), span);
+                return self.mk(K::Coerce(Coerce::ListSlice, Box::new(list)), Ty::Slice(Box::new(elem)), span);
+            }
             self.err(unsupported("empty arrays", span));
             return ir::Expr::poison(span);
         }
@@ -5780,15 +5831,34 @@ impl<'a> Checker<'a> {
             }
             return self.mk(K::Builtin(b, out), rt, span);
         }
-        if m == "os" {
-            if name.name == "args" {
-                if !args.is_empty() {
-                    self.arity_error("`os.args`", 0, args.len(), span);
-                }
-                return self.mk(K::Builtin(Builtin::OsArgs, vec![]), Ty::Slice(Box::new(Ty::Str)), span);
+        if m == "os" && name.name == "args" {
+            if !args.is_empty() {
+                self.arity_error("`os.args`", 0, args.len(), span);
             }
-            self.err(Diagnostic::new("E0505", format!("module `os` has no function `{}`", name.name), name.span, "this compiler provides `os.args()`"));
-            return ir::Expr::poison(span);
+            return self.mk(K::Builtin(Builtin::OsArgs, vec![]), Ty::Slice(Box::new(Ty::Str)), span);
+        }
+        if m != "math" {
+            let Some((f, params, rt, blocking)) = std_fn(m, &name.name) else {
+                self.err(Diagnostic::new("E0505", format!("module `{}` has no function `{}`", m, name.name), name.span, format!("it has {}", std_names(m))));
+                for a in args {
+                    self.expr(&a.value, None);
+                }
+                return ir::Expr::poison(span);
+            };
+            if blocking {
+                self.blocking_call(&format!("{}.{}", m, name.name), span);
+            }
+            if args.len() != params.len() {
+                self.arity_error(&format!("`{}.{}`", m, name.name), params.len(), args.len(), span);
+                return ir::Expr::poison(span);
+            }
+            let mut out = vec![];
+            for (a, t) in args.iter().zip(&params) {
+                self.no_named(a);
+                let x = self.expr_as(&a.value, t);
+                out.push(ir::Arg { expr: x, mode: ParamMode::Read });
+            }
+            return self.mk(K::Builtin(Builtin::Std(f), out), rt, span);
         }
         let (b, n) = match name.name.as_str() {
             "sqrt" => (Builtin::MathSqrt, 1),
@@ -5877,14 +5947,17 @@ impl<'a> Checker<'a> {
                         }
                         let v = if elem.is_poison() { self.expr(&args[0].value, None) } else { self.expr_as(&args[0].value, &elem) };
                         let elem = v.ty.clone();
-                        if self.is_owned(&elem) {
-                            self.err(unsupported("`List.filled` with owned values", args[0].value.span));
+                        if self.contains_fn(&elem) {
+                            let shown = self.show(&elem);
+                            self.err(Diagnostic::new("E0138", format!("`List.filled` copies its value, and `{}` cannot be copied", shown), args[0].value.span, "it holds a closure or a task"));
                             return ir::Expr::poison(span);
                         }
+                        // An owned value is copied for every element but the last, which takes it.
+                        let (v, mode) = if self.is_owned(&elem) { (self.consume(v), ParamMode::Own) } else { (v, ParamMode::Read) };
                         let n = self.expr_as(&args[1].value, &I64);
                         let lt = Ty::List(Box::new(elem));
                         return self.mk(
-                            K::Builtin(Builtin::ListFilled, vec![ir::Arg { expr: v, mode: ParamMode::Read }, ir::Arg { expr: n, mode: ParamMode::Read }]),
+                            K::Builtin(Builtin::ListFilled, vec![ir::Arg { expr: v, mode }, ir::Arg { expr: n, mode: ParamMode::Read }]),
                             lt,
                             span,
                         );
@@ -6252,6 +6325,8 @@ impl<'a> Checker<'a> {
                     "insert" => Some((Builtin::ListInsert, vec![(I64, ParamMode::Read), (elem.clone(), ParamMode::Own)], Ty::Void, true)),
                     "remove" => Some((Builtin::ListRemove, vec![(I64, ParamMode::Read)], elem.clone(), true)),
                     "sort" => Some((Builtin::ListSort, vec![], Ty::Void, true)),
+                    "first" => Some((Builtin::ListFirst, vec![], Ty::Option(Box::new(elem.clone())), false)),
+                    "last" => Some((Builtin::ListLast, vec![], Ty::Option(Box::new(elem.clone())), false)),
                     "contains" => Some((Builtin::ListContains, vec![(elem.clone(), ParamMode::Read)], Ty::Bool, false)),
                     "sort_by" => Some((Builtin::ListSortBy, vec![(Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool)), ParamMode::Read)], Ty::Void, true)),
                     "retain" => Some((Builtin::ListRetain, vec![(Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool)), ParamMode::Read)], Ty::Void, true)),
@@ -6291,6 +6366,15 @@ impl<'a> Checker<'a> {
             }
             Ty::Map(..) | Ty::Set(_) => {
                 return self.collection_method(recv, &rty, base, name, args, span);
+            }
+            Ty::Slice(elem) | Ty::Array(elem, _) if m == "first" || m == "last" => {
+                if !args.is_empty() {
+                    self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+                }
+                let elem = (**elem).clone();
+                let r = if let Ty::Array(..) = rty { self.coerce(recv, &Ty::Slice(Box::new(elem.clone()))) } else { recv };
+                let b = if m == "first" { Builtin::ListFirst } else { Builtin::ListLast };
+                return self.mk(K::Builtin(b, vec![read(r)]), Ty::Option(Box::new(elem)), span);
             }
             Ty::Slice(elem) | Ty::Array(elem, _) if m == "contains" => {
                 let elem = (**elem).clone();

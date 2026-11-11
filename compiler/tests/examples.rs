@@ -28,6 +28,7 @@ const RUNNABLE: &[&str] = &[
     "19_tests",
     "20_calculator",
     "21_async",
+    "22_files",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
@@ -250,6 +251,28 @@ fn debug_traps() {
         assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `io.read_line` and `io.read_all` with input piped in.
+#[test]
+fn standard_input() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("uni-stdin-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("stdin.uni");
+    let src = "import io\n\nfn main() {\n    var total = 0\n    while true {\n        const line = io.read_line() ?? \"end\"\n        if line == \"end\" {\n            break\n        }\n        total += i64.parse(line) ?? 0\n    }\n    print(total)\n    print(io.read_all().lines().count())\n    print(io.read_line())\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(["run", path.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run uni");
+    child.stdin.take().unwrap().write_all(b"1\r\n2\nx\n39\nend\nrest one\nrest two\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n2\nNone\n", "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 // ---------- a small JSON reader for comparing diagnostics ----------

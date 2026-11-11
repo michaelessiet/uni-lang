@@ -50,10 +50,9 @@ python3 bench/run.py
 3. The rest of the core language: closures, interfaces, async. (Done:
    generics, interfaces, `any`, returned views, closures, iterator chains,
    `shared`/`weak`, and `async`/`await`/`spawn` with cancellable tasks.)
-4. Standard library and C interop. (In progress: `Map`, `Set`, text
-   iterators, `unsafe`, raw pointers, `Arena`, `defer` and C headers are done;
-   every example compiles. Files, processes and the rest of the library
-   remain.)
+4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
+   `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
+   `os` and `process` modules. Networking waits for async I/O.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`.
 6. Package manager.
 7. Desktop platform layer and renderer (macOS, Windows, Linux).

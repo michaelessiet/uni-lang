@@ -611,6 +611,8 @@ pub fn area(shape: Shape): f64 { ... }      // visible to other modules
 - A program starts at `fn main()` or `fn main(): Result<void>`.
 - Command-line arguments come from the `os` module: `os.args()` returns a
   `[str]` whose first element is the program name.
+- The standard library modules are `math`, `os`, `time` (section 21), `io`,
+  `fs` and `process` (section 13).
 
 ## 13. Strings, collections and printing [std]
 
@@ -648,9 +650,10 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`.
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
-`List<T>.filled(value, count)`, `len`, `list[i]`, `push`, `pop`, `insert`,
+`List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
-`retain`, `reverse`, `iter`. `sort_by(less)` takes a closure that returns
+`retain`, `reverse`, `iter`. `first` and `last` give an optional view of an
+element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
 
@@ -686,6 +689,43 @@ over with `for`. Chains compile to plain loops.
 `lines()` splits at `\n`, drops a `\r` before it, and gives no last empty
 line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
 values.
+
+**Files, input and other programs.** Everything that waits on the operating
+system is `@blocking` (section 21), and everything that can fail returns a
+`Result` whose message names the operation, the path and the reason:
+`cannot read "notes.txt": No such file or directory`. Paths are `str`.
+
+| `io` | |
+|---|---|
+| `io.read_line(): String?` | The next line of standard input without its line ending; `None` at the end. `@blocking` |
+| `io.read_all(): String` | The rest of standard input. `@blocking` |
+| `io.write(text)`, `io.ewrite(text)` | Text to standard output or error, without a newline |
+| `io.flush()` | Writes out what standard output has buffered |
+
+| `fs` (all `@blocking`) | |
+|---|---|
+| `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
+| `fs.read_bytes(path): Result<List<u8>>` | |
+| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file |
+| `fs.exists(path): bool`, `fs.is_dir(path): bool` | |
+| `fs.list_dir(path): Result<List<String>>` | Entry names, sorted, without `.` and `..` |
+| `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
+| `fs.remove(path)`, `fs.rename(from, to)` | `Result<void>`; `remove` takes a file or an empty directory |
+
+| `os` | |
+|---|---|
+| `os.args(): [str]` | Command-line arguments |
+| `os.env(name): String?` | An environment variable |
+| `os.cwd(): Result<String>` | The current directory |
+| `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
+
+| `process` (all `@blocking`) | |
+|---|---|
+| `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it |
+| `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0 |
+
+`result ?? fallback` on a `Result<void>` runs `fallback` when there is an
+error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 ## 14. Unsafe code and C interop [core]
 

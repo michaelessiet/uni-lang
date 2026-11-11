@@ -1,0 +1,51 @@
+// Files, the environment and other programs. Everything here may wait, so any function
+// that does it is `@blocking` (`main` may block without saying so).
+import fs
+import os
+import process
+
+struct Entry {
+    name: String
+    hours: f64
+}
+
+@blocking
+fn load(path: str): Result<List<Entry>> {
+    var entries = List<Entry>.new()
+    for line in fs.read_text(path)?.lines() {
+        const fields = line.split(",").to_list()
+        if fields.len != 2 {
+            return error("bad line in {path}: \"{line}\"")
+        }
+        entries.push(Entry { name: fields[0].copy(), hours: f64.parse(fields[1])? })
+    }
+    return entries
+}
+
+fn main(): Result<void> {
+    const dir = "{os.env("TMPDIR") ?? "/tmp"}/uni-example-22"
+    fs.create_dir(dir)?
+    defer fs.remove(dir) ?? print("could not remove {dir}")
+
+    const path = "{dir}/hours.csv"
+    fs.write_text(path, "ana,7.5\nben,6\n")?
+    fs.append_text(path, "cy,8.25\n")?
+    defer fs.remove(path) ?? print("could not remove {path}")
+
+    var total = 0.0
+    for e in load(path)? {
+        print("{e.name:<4} {e.hours:5.2}")
+        total += e.hours
+    }
+    print("total {total}")
+    print(fs.list_dir(dir)?)
+
+    match fs.read_text("{dir}/missing.csv") {
+        Ok(_) => print("unexpected"),
+        Err(e) => print("missing file reported: {e.message.starts_with("cannot read")}"),
+    }
+
+    const greeting = process.output("echo", ["hello from", "echo"])?
+    print(greeting.trim())
+    print("exit status {process.run("sh", ["-c", "exit 3"])?}")
+}
