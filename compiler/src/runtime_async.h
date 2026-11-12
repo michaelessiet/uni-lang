@@ -288,6 +288,8 @@ struct uni_io {
     short events;
     int (*attempt)(uni_io *);
     void (*cleanup)(uni_io *);     /* frees what a cancelled operation holds */
+    void (*expire)(uni_io *);      /* finishes it with a timeout error */
+    int64_t deadline;              /* on the monotonic clock in milliseconds; 0 for none */
     int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
 };
 
@@ -326,40 +328,73 @@ static uni_task *uni_io_start(uni_io *io) {
 /* The same operation outside the event loop: this thread waits in `poll()`. */
 static void uni_io_block(uni_io *io) {
     while (!io->attempt(io)) {
+        int timeout = -1;
+        if (io->deadline) {
+            int64_t left = io->deadline - uni_now_ms();
+            if (left <= 0) {
+                io->expire(io);
+                return;
+            }
+            timeout = (int)(left > 1000000 ? 1000000 : left);
+        }
         struct pollfd p = {io->fd, io->events, 0};
-        while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
+        while (poll(&p, 1, timeout) < 0 && errno == EINTR) {}
     }
 }
 
-/* Sleeps until a socket is ready, another thread wakes the loop, or `timeout_ms` passes (-1:
- * no limit), then finishes the operations that can go on. */
+/* The milliseconds until the first operation's deadline, or -1. */
+static int uni_io_next_deadline(void) {
+    int64_t first = 0;
+    for (int64_t i = 0; i < uni_io_count; i++) {
+        int64_t d = uni_io_waiting[i]->deadline;
+        if (d && (!first || d < first)) first = d;
+    }
+    if (!first) return -1;
+    int64_t left = first - uni_now_ms();
+    return left <= 0 ? 0 : (int)(left > 1000000 ? 1000000 : left);
+}
+
+/* Sleeps until a socket is ready, another thread wakes the loop, a deadline passes or
+ * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. */
 static void uni_io_wait(int timeout_ms) {
     static struct pollfd *fds;
-    static int64_t cap;
+    static uni_io **snap;
+    static int64_t cap, snap_cap;
     int64_t n = uni_io_count + 1;
     if (n > cap) uni_grow((void **)&fds, &cap, n, sizeof *fds);
+    if (n > snap_cap) uni_grow((void **)&snap, &snap_cap, n, sizeof *snap);
+    int dl = uni_io_next_deadline();
+    if (dl >= 0 && (timeout_ms < 0 || dl < timeout_ms)) timeout_ms = dl;
     fds[0] = (struct pollfd){uni_wake_fds[0], POLLIN, 0};
-    for (int64_t i = 0; i < uni_io_count; i++) fds[i + 1] = (struct pollfd){uni_io_waiting[i]->fd, uni_io_waiting[i]->events, 0};
-    if (poll(fds, (nfds_t)n, timeout_ms) <= 0) return;
-    if (fds[0].revents) {
-        char buf[64];
-        while (read(uni_wake_fds[0], buf, sizeof buf) > 0) {}
+    for (int64_t i = 0; i < uni_io_count; i++) {
+        snap[i] = uni_io_waiting[i];
+        fds[i + 1] = (struct pollfd){snap[i]->fd, snap[i]->events, 0};
     }
-    /* Ready operations are collected first: finishing one changes the list. */
-    int64_t ready = 0;
-    for (int64_t i = 1; i < n; i++) {
-        if (fds[i].revents) fds[ready++] = fds[i];
-    }
-    for (int64_t i = 0; i < ready; i++) {
-        for (int64_t j = 0; j < uni_io_count; j++) {
-            uni_io *io = uni_io_waiting[j];
-            if (io->fd == fds[i].fd && io->events == fds[i].events) {
-                if (io->attempt(io)) {
-                    uni_io_unlist(io);
-                    uni_task_finish(&io->hdr);
-                }
-                break;
+    int64_t listed = uni_io_count;
+    int got = poll(fds, (nfds_t)n, timeout_ms);
+    if (got > 0) {
+        if (fds[0].revents) {
+            char buf[64];
+            while (read(uni_wake_fds[0], buf, sizeof buf) > 0) {}
+        }
+        /* Finishing an operation only takes it off the list, so the snapshot stays valid. */
+        for (int64_t i = 0; i < listed; i++) {
+            uni_io *io = snap[i];
+            if (fds[i + 1].revents && io->slot >= 0 && io->attempt(io)) {
+                uni_io_unlist(io);
+                uni_task_finish(&io->hdr);
             }
+        }
+    }
+    int64_t now = uni_now_ms();
+    for (int64_t i = 0; i < uni_io_count;) {
+        uni_io *io = uni_io_waiting[i];
+        if (io->deadline && io->deadline <= now) {
+            uni_io_unlist(io);
+            io->expire(io);
+            uni_task_finish(&io->hdr);
+        } else {
+            i++;
         }
     }
 }

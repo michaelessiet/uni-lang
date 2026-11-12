@@ -1,0 +1,46 @@
+import time
+
+struct Req {
+    path: String
+}
+
+struct Counter {
+    hits: shared mut List<i64>
+    name: String
+}
+
+async fn handle(req: Req): String {
+    await time.sleep(1)
+    return "handled {req.path}"
+}
+
+async fn shout(text: str, times: i64): String {
+    await time.sleep(1)
+    return text.to_upper().repeat(times)
+}
+
+async fn run_all(own handlers: List<fn(Req): Task<String>>, path: str): List<String> {
+    var out: List<String> = []
+    for h in handlers {
+        out.push(await h(Req { path: path.copy() }))
+    }
+    return out
+}
+
+async fn main() {
+    const f: fn(Req): Task<String> = handle
+    const g = shout
+    print(await f(Req { path: "/a".copy() }))
+    print(await g("hi", 2))
+    const shared_f = shared handle
+    print(await shared_f(Req { path: "/b".copy() }))
+    print(await run_all([handle, handle], "/c"))
+    const c = Counter { hits: shared mut [1], name: "c".copy() }
+    const d = c.copy()
+    d.hits.push(2)
+    print(c.hits)
+    const deep = c.hits.copy()
+    deep.push(3)
+    print(c.hits)
+    print(deep)
+}

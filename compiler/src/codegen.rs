@@ -830,11 +830,10 @@ impl<'a> Gen<'a> {
             let mut b = String::new();
             match &t {
                 Ty::Error => b.push_str("    x.message = uni_string_copy(x.message);\n"),
+                // Inside a copied value, a handle is copied: the copy shares the object.
                 Ty::Shared(e, _) => {
-                    // A deep copy: a new object with a copy of the value.
-                    let c = g.copy_expr(e, "x->value");
-                    let new = g.rc_helper("new", e);
-                    b.push_str(&format!("    if (!x) return x;\n    return {}({});\n", new, c));
+                    let inc = g.rc_helper("inc", e);
+                    b.push_str(&format!("    return {}(x);\n", inc));
                     return b;
                 }
                 Ty::Weak(e, _) => {
@@ -1292,32 +1291,37 @@ impl<'a> Gen<'a> {
             F::SysRandomU64 => "uni_sys_random_u64()".into(),
             F::SysUnixMs => "uni_sys_unix_ms()".into(),
             F::SysUtcOffset => format!("uni_sys_utc_offset_min({})", a[0]),
-            F::SysTcpConnect | F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, {}, {}, {})", a[0], a[1], f == F::SysTcpListen, vr, er)),
-            F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {})", a[0], vr, er)),
+            F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, true, 0, {}, {})", a[0], a[1], vr, er)),
+            F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysLocalPort => format!("uni_sys_local_port({})", a[0]),
-            F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
-            F::SysWrite => result(None, false, format!("uni_sys_write({}, {}, {}, {})", a[0], a[1], a[2], er)),
+            F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], vr, er)),
+            F::SysWrite => result(None, false, format!("uni_sys_write({}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], er)),
             F::SysWriteBytes => {
                 let b = self.fresh_name("b");
-                let call = result(None, false, format!("uni_sys_write({}, {}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], a[1], b, b, er));
+                let call = result(None, false, format!("uni_sys_write({}, {}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {})", a[0], a[1], b, b, a[3], er));
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[2], b, a[2], call)
             }
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
-            F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysTlsServerFree => format!("uni_sys_tls_server_free({})", a[0]),
-            F::SysTlsAccept => result(Some("int64_t"), false, format!("uni_sys_tls_accept({}, {}, {}, {})", a[0], a[1], vr, er)),
-            F::SysConnectAsync | F::SysAcceptAsync | F::SysReadAsync | F::SysWriteAsync | F::SysTlsConnectAsync | F::SysTlsAcceptAsync => {
+            F::SysTlsAccept => result(Some("int64_t"), false, format!("uni_sys_tls_accept({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysConnectAsync | F::SysAcceptAsync | F::SysReadAsync | F::SysWriteAsync | F::SysWriteBytesAsync | F::SysTlsConnectAsync | F::SysTlsAcceptAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 let op = "&_t->op";
                 let start = match f {
-                    F::SysConnectAsync => format!("uni_netop_connect({}, {}, {})", op, a[0], a[1]),
-                    F::SysAcceptAsync => format!("(uni_netop_accept({}, {}), uni_netop_start({}, true))", op, a[0], op),
-                    F::SysReadAsync => format!("(uni_netop_read({}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], op),
-                    F::SysWriteAsync => format!("(uni_netop_write({}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], op),
-                    F::SysTlsConnectAsync => format!("uni_netop_start({}, uni_netop_tls_connect({}, {}, {}))", op, op, a[0], a[1]),
-                    _ => format!("uni_netop_start({}, uni_netop_tls_accept({}, {}, {}))", op, op, a[0], a[1]),
+                    F::SysConnectAsync => format!("uni_netop_connect({}, {}, {}, {})", op, a[0], a[1], a[2]),
+                    F::SysAcceptAsync => format!("(uni_netop_accept({}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], op),
+                    F::SysReadAsync => format!("(uni_netop_read({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),
+                    F::SysWriteAsync => format!("(uni_netop_write({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),
+                    F::SysWriteBytesAsync => format!(
+                        "(({{ __typeof__({}) _b = {}; uni_netop_write({}, {}, {}, (uni_str){{ (const uint8_t *)_b.ptr, _b.len }}, {}); }}), uni_netop_start({}, true))",
+                        a[2], a[2], op, a[0], a[1], a[3], op
+                    ),
+                    F::SysTlsConnectAsync => format!("uni_netop_start({}, uni_netop_tls_connect({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
+                    _ => format!("uni_netop_start({}, uni_netop_tls_accept({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                 };
                 format!(
                     "({{ struct {} *_t = (struct {} *)uni_task_new(sizeof *_t, NULL); _t->op.io.hdr.result = &_t->result; _t->op.io.hdr.drop_result = {}; _t->op.finish = {}; {}; }})",
@@ -1517,20 +1521,68 @@ impl<'a> Gen<'a> {
 
     /// A named function with the calling convention of `fn` values: an environment first, and
     /// every argument by value.
-    fn fn_wrapper(&mut self, fid: usize) -> String {
-        let f = &self.p.fns[fid];
+    /// A copy of `v`, of type `t`, as a value of type `ty`: text and slices become owned, and a
+    /// handle becomes another handle to the same object.
+    fn copy_to(&mut self, t: &Ty, ty: &Ty, v: &str) -> String {
+        let (t, v) = (t.clone(), v.to_string());
+        match &t {
+            Ty::Shared(i, _) => {
+                let f = self.rc_helper("inc", &(**i).clone());
+                return format!("{}({})", f, v);
+            }
+            Ty::Mutex(_) => return format!("uni_mutex_inc({})", v),
+            Ty::Channel(_) => return format!("uni_chan_inc({})", v),
+            _ => {}
+        }
+        // In generic code `x.copy()` keeps the type `T`, even when `T` is a view.
+        if *ty == t {
+            return self.copy_expr(&t, &v);
+        }
+        match &t {
+            Ty::Str => format!("uni_str_to_string({})", v),
+            Ty::Slice(e) => {
+                let lt = Ty::List(e.clone());
+                let lct = self.c_type(&lt);
+                let sct = self.c_type(&t);
+                let c = self.copy_expr(e, "s.ptr[i]");
+                let name = format!("uni_slice_to_list_{}", self.mangle(e));
+                let lct2 = lct.clone();
+                self.helper(&name, format!("static {} {}({} s)", lct, name, sct), move |_| {
+                    format!(
+                        "    {} r = {{0}};\n    if (s.len > 0) {{ r.ptr = uni_alloc(sizeof *r.ptr * (size_t)s.len); r.cap = s.len; }}\n    for (int64_t i = 0; i < s.len; i++) r.ptr[i] = {};\n    r.len = s.len;\n    return r;\n",
+                        lct2, c
+                    )
+                });
+                format!("{}({})", name, v)
+            }
+            _ => self.copy_expr(&t, &v),
+        }
+    }
+
+    /// `fty` is the value's type: an async function's task keeps copies of what it is given.
+    fn fn_wrapper(&mut self, fid: usize, fty: &Ty) -> String {
+        let f = self.p.fns[fid].clone();
         let name = format!("uni_fnval_{}", f.c_name);
-        let rt = self.c_type(&f.ret);
+        let Ty::Fn(pts, _) = fty else { unreachable!() };
+        let rt = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
         let mut params = vec!["void *env".to_string()];
         let mut args = vec![];
         for (i, &p) in f.params.iter().enumerate() {
             let l = &f.locals[p];
-            let ct = self.c_type(&l.ty);
+            let pt = pts.get(i).cloned().unwrap_or_else(|| l.ty.clone());
+            let ct = self.c_type(&pt);
             params.push(format!("{} a{}", ct, i));
-            args.push(if l.by_ref { format!("&a{}", i) } else { format!("a{}", i) });
+            let a = format!("a{}", i);
+            args.push(if f.is_async && self.owned(&l.ty) {
+                self.copy_to(&pt, &l.ty, &a)
+            } else if l.by_ref {
+                format!("&{}", a)
+            } else {
+                a
+            });
         }
         let call = format!("{}({})", f.c_name, args.join(", "));
-        let body = if f.ret == Ty::Void { format!("    (void)env;\n    {};\n", call) } else { format!("    (void)env;\n    return {};\n", call) };
+        let body = if f.ret == Ty::Void && !f.is_async { format!("    (void)env;\n    {};\n", call) } else { format!("    (void)env;\n    return {};\n", call) };
         self.helper(&name, format!("static {} {}({})", rt, name, params.join(", ")), move |_| body)
     }
 
@@ -3774,7 +3826,7 @@ impl<'a> Gen<'a> {
             }
             K::CallValue(f, args) => self.call_value(f, args),
             K::FnRef(fid, _) => {
-                let w = self.fn_wrapper(*fid);
+                let w = self.fn_wrapper(*fid, &e.ty);
                 let ft = self.c_type(&e.ty);
                 format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, w)
             }
@@ -4259,29 +4311,16 @@ impl<'a> Gen<'a> {
             Builtin::Copy => {
                 let t = args[0].expr.ty.clone();
                 let v = arg(self, 0);
-                // In generic code `x.copy()` keeps the type `T`, even when `T` is a view.
-                if *ty == t {
-                    return self.copy_expr(&t, &v);
+                // `handle.copy()` itself makes a new object with a copy of the value.
+                if let Ty::Shared(e, _) = &t {
+                    let e = (**e).clone();
+                    let name = format!("uni_deepcopy_{}", self.mangle(&t));
+                    let ct = self.c_type(&t);
+                    let c = self.copy_expr(&e, "x->value");
+                    let new = self.rc_helper("new", &e);
+                    return format!("{}({})", self.helper(&name, format!("static {} {}({} x)", ct, name, ct), move |_| format!("    if (!x) return x;\n    return {}({});\n", new, c)), v);
                 }
-                match &t {
-                    Ty::Str => format!("uni_str_to_string({})", v),
-                    Ty::Slice(e) => {
-                        let lt = Ty::List(e.clone());
-                        let lct = self.c_type(&lt);
-                        let sct = self.c_type(&t);
-                        let c = self.copy_expr(e, "s.ptr[i]");
-                        let name = format!("uni_slice_to_list_{}", self.mangle(e));
-                        let lct2 = lct.clone();
-                        self.helper(&name, format!("static {} {}({} s)", lct, name, sct), move |_| {
-                            format!(
-                                "    {} r = {{0}};\n    if (s.len > 0) {{ r.ptr = uni_alloc(sizeof *r.ptr * (size_t)s.len); r.cap = s.len; }}\n    for (int64_t i = 0; i < s.len; i++) r.ptr[i] = {};\n    r.len = s.len;\n    return r;\n",
-                                lct2, c
-                            )
-                        });
-                        format!("{}({})", name, v)
-                    }
-                    _ => self.copy_expr(&t, &v),
-                }
+                self.copy_to(&t, ty, &v)
             }
             Builtin::Parse => {
                 let Ty::Result(inner, _) = ty else { unreachable!() };

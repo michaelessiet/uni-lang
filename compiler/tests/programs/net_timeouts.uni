@@ -1,0 +1,34 @@
+import net
+import time
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const t0 = time.now_ms()
+    const none = await l.accept(timeout_ms: 30)
+    print("accept: {none.is_error()} {none.err()?.message}")
+    if const e = none.err() {
+        print(net.is_timeout(e))
+    }
+    const client = await net.connect("127.0.0.1", l.port, timeout_ms: 1000)?
+    const server_side = await l.accept()?
+    const quiet = client.with_timeout(40)
+    const r = await quiet.read()
+    match r {
+        Ok(_) => print("unexpected data"),
+        Err(e) => print("read: {e.message} {net.is_timeout(e)}"),
+    }
+    const elapsed = time.now_ms() - t0
+    print(elapsed >= 70 && elapsed < 1000)
+    await server_side.write("late")?
+    print(String.from_utf8(await quiet.read()?))
+    const blocking = spawn(() => {
+        return match quiet.read_blocking() {
+            Ok(_) => "data".copy(),
+            Err(e) => e.message.copy(),
+        }
+    })
+    print(await blocking)
+    client.close()
+    server_side.close()
+    l.close()
+}

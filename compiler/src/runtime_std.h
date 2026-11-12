@@ -693,31 +693,53 @@ static void uni_netop_cleanup(uni_io *io) {
     op->ssl = NULL;
 }
 
-static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls) {
+static const char *uni_netop_what(int kind) {
+    switch (kind) {
+    case UNI_OP_READ: return "read from the connection";
+    case UNI_OP_WRITE: return "write to the connection";
+    case UNI_OP_ACCEPT: return "accept a connection";
+    default: return "start TLS";
+    }
+}
+
+/* The deadline passed: the operation fails with `timed out`. */
+static void uni_netop_expire(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) {
+        uni_ssl.SSL_free(op->ssl);
+        op->ssl = NULL;
+    }
+    uni_netop_fail(op, uni_netop_what(op->kind), "timed out");
+}
+
+/* `timeout_ms` of 0 or less means no limit. */
+static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int64_t timeout_ms) {
     op->kind = kind;
     op->io.fd = (int)fd;
     op->io.attempt = uni_netop_attempt;
     op->io.cleanup = uni_netop_cleanup;
+    op->io.expire = uni_netop_expire;
+    op->io.deadline = timeout_ms > 0 ? uni_now_ms() + timeout_ms : 0;
     op->ssl = (void *)(intptr_t)tls;
 }
 
-static void uni_netop_read(uni_netop *op, int64_t fd, int64_t tls, int64_t max) {
-    uni_netop_init(op, UNI_OP_READ, fd, tls);
+static void uni_netop_read(uni_netop *op, int64_t fd, int64_t tls, int64_t max, int64_t timeout_ms) {
+    uni_netop_init(op, UNI_OP_READ, fd, tls, timeout_ms);
     op->max = max > 0 ? max : 65536;
 }
 
-static void uni_netop_write(uni_netop *op, int64_t fd, int64_t tls, uni_str data) {
-    uni_netop_init(op, UNI_OP_WRITE, fd, tls);
+static void uni_netop_write(uni_netop *op, int64_t fd, int64_t tls, uni_str data, int64_t timeout_ms) {
+    uni_netop_init(op, UNI_OP_WRITE, fd, tls, timeout_ms);
     uni_string_push(&op->data, data);
 }
 
-static void uni_netop_accept(uni_netop *op, int64_t fd) {
-    uni_netop_init(op, UNI_OP_ACCEPT, fd, 0);
+static void uni_netop_accept(uni_netop *op, int64_t fd, int64_t timeout_ms) {
+    uni_netop_init(op, UNI_OP_ACCEPT, fd, 0, timeout_ms);
 }
 
 /* The TLS client side of a connection, checking the certificate is for `host`. */
-static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host) {
-    uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0);
+static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
+    uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
     op->host = uni_cpath(host);
     if (!uni_ssl_ready(&op->err)) return false;
     op->ssl = uni_ssl.SSL_new(uni_ssl.client_ctx);
@@ -732,8 +754,8 @@ static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host) {
     return true;
 }
 
-static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd) {
-    uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0);
+static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd, int64_t timeout_ms) {
+    uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0, timeout_ms);
     if (!uni_ssl_ready(&op->err)) return false;
     op->ssl = uni_ssl.SSL_new((void *)(intptr_t)ctx);
     uni_ssl.SSL_set_fd(op->ssl, (int)fd);
@@ -752,27 +774,27 @@ static bool uni_netop_run(uni_netop *op, int64_t *ival, uni_String *val, uni_Str
     return true;
 }
 
-static bool uni_sys_read(int64_t fd, int64_t tls, int64_t max, uni_String *out, uni_String *err) {
+static bool uni_sys_read(int64_t fd, int64_t tls, int64_t max, int64_t timeout_ms, uni_String *out, uni_String *err) {
     uni_netop op = {0};
-    uni_netop_read(&op, fd, tls, max);
+    uni_netop_read(&op, fd, tls, max, timeout_ms);
     return uni_netop_run(&op, NULL, out, err);
 }
 
-static bool uni_sys_write(int64_t fd, int64_t tls, uni_str data, uni_String *err) {
+static bool uni_sys_write(int64_t fd, int64_t tls, uni_str data, int64_t timeout_ms, uni_String *err) {
     uni_netop op = {0};
-    uni_netop_write(&op, fd, tls, data);
+    uni_netop_write(&op, fd, tls, data, timeout_ms);
     return uni_netop_run(&op, NULL, NULL, err);
 }
 
-static bool uni_sys_tcp_accept(int64_t fd, int64_t *out, uni_String *err) {
+static bool uni_sys_tcp_accept(int64_t fd, int64_t timeout_ms, int64_t *out, uni_String *err) {
     uni_netop op = {0};
-    uni_netop_accept(&op, fd);
+    uni_netop_accept(&op, fd, timeout_ms);
     return uni_netop_run(&op, out, NULL, err);
 }
 
-static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t *out, uni_String *err) {
+static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t timeout_ms, int64_t *out, uni_String *err) {
     uni_netop op = {0};
-    if (!uni_netop_tls_connect(&op, fd, host)) {
+    if (!uni_netop_tls_connect(&op, fd, host, timeout_ms)) {
         free(op.host);
         *err = op.err;
         return false;
@@ -780,9 +802,9 @@ static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t *out, uni_Stri
     return uni_netop_run(&op, out, NULL, err);
 }
 
-static bool uni_sys_tls_accept(int64_t ctx, int64_t fd, int64_t *out, uni_String *err) {
+static bool uni_sys_tls_accept(int64_t ctx, int64_t fd, int64_t timeout_ms, int64_t *out, uni_String *err) {
     uni_netop op = {0};
-    if (!uni_netop_tls_accept(&op, ctx, fd)) {
+    if (!uni_netop_tls_accept(&op, ctx, fd, timeout_ms)) {
         *err = op.err;
         return false;
     }
@@ -791,7 +813,7 @@ static bool uni_sys_tls_accept(int64_t ctx, int64_t fd, int64_t *out, uni_String
 
 /* Resolves `host` and connects (`listen == false`) or binds and listens; the socket does not
  * block, and connecting waits in `poll()`. */
-static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *out, uni_String *err) {
+static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t timeout_ms, int64_t *out, uni_String *err) {
     const char *what = listen_ ? "listen on" : "connect to";
     if (port < 0 || port > 65535) {
         *err = uni_net_error(what, host, port, "the port must be from 0 to 65535");
@@ -826,10 +848,12 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *
             int r = connect(fd, a->ai_addr, a->ai_addrlen);
             if (r != 0 && errno == EINPROGRESS) {
                 struct pollfd pf = {fd, POLLOUT, 0};
-                while (poll(&pf, 1, -1) < 0 && errno == EINTR) {}
+                int ready;
+                while ((ready = poll(&pf, 1, timeout_ms > 0 ? (int)timeout_ms : -1)) < 0 && errno == EINTR) {}
                 socklen_t n = sizeof code;
                 code = 0;
-                getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &n);
+                if (ready == 0) code = ETIMEDOUT;
+                else getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &n);
                 r = code == 0 ? 0 : -1;
                 errno = code;
             }
@@ -856,7 +880,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *
 static void uni_netop_connect_run(uni_task *t) {
     uni_netop *op = (uni_netop *)t;
     uni_str host = {(const uint8_t *)op->host, (int64_t)strlen(op->host)};
-    op->ok = uni_sys_tcp_open(host, op->port, false, &op->ival, &op->err);
+    op->ok = uni_sys_tcp_open(host, op->port, false, op->max, &op->ival, &op->err);
     free(op->host);
     op->host = NULL;
     op->finish(op);
@@ -867,8 +891,9 @@ static void uni_netop_connect_drop(uni_task *t) {
     if (t->cancelled && op->ok) close((int)op->ival);
 }
 
-static uni_task *uni_netop_connect(uni_netop *op, uni_str host, int64_t port) {
+static uni_task *uni_netop_connect(uni_netop *op, uni_str host, int64_t port, int64_t timeout_ms) {
     op->kind = UNI_OP_CONNECT;
+    op->max = timeout_ms;
     op->host = uni_cpath(host);
     op->port = port;
     op->io.hdr.run_job = uni_netop_connect_run;

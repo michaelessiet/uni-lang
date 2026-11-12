@@ -463,27 +463,29 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "random_u64") => (F::SysRandomU64, vec![], Ty::Int(IntKind::U64), false),
         ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
         ("sys", "utc_offset_min") => (F::SysUtcOffset, vec![I64], I64, false),
-        ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64], res(I64), true),
+        // The last `i64` of a network operation is its timeout in milliseconds; 0 for none.
+        ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64, I64], res(I64), true),
         ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), false),
-        ("sys", "tcp_accept") => (F::SysTcpAccept, vec![I64], res(I64), true),
+        ("sys", "tcp_accept") => (F::SysTcpAccept, vec![I64, I64], res(I64), true),
         ("sys", "local_port") => (F::SysLocalPort, vec![I64], I64, false),
         // Connections are a socket and a TLS session (0 for none).
-        ("sys", "read") => (F::SysRead, vec![I64, I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
-        ("sys", "write") => (F::SysWrite, vec![I64, I64, Ty::Str], res(Ty::Void), true),
-        ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone()], res(Ty::Void), true),
+        ("sys", "read") => (F::SysRead, vec![I64, I64, I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
+        ("sys", "write") => (F::SysWrite, vec![I64, I64, Ty::Str, I64], res(Ty::Void), true),
+        ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone(), I64], res(Ty::Void), true),
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
-        ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str], res(I64), true),
+        ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
         ("sys", "tls_server_free") => (F::SysTlsServerFree, vec![I64], Ty::Void, false),
-        ("sys", "tls_accept") => (F::SysTlsAccept, vec![I64, I64], res(I64), true),
+        ("sys", "tls_accept") => (F::SysTlsAccept, vec![I64, I64, I64], res(I64), true),
         // Tasks for async code.
-        ("sys", "connect_async") => (F::SysConnectAsync, vec![Ty::Str, I64], task(res(I64)), false),
-        ("sys", "accept_async") => (F::SysAcceptAsync, vec![I64], task(res(I64)), false),
-        ("sys", "read_async") => (F::SysReadAsync, vec![I64, I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
-        ("sys", "write_async") => (F::SysWriteAsync, vec![I64, I64, Ty::Str], task(res(Ty::Void)), false),
-        ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str], task(res(I64)), false),
-        ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64], task(res(I64)), false),
+        ("sys", "connect_async") => (F::SysConnectAsync, vec![Ty::Str, I64, I64], task(res(I64)), false),
+        ("sys", "accept_async") => (F::SysAcceptAsync, vec![I64, I64], task(res(I64)), false),
+        ("sys", "read_async") => (F::SysReadAsync, vec![I64, I64, I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
+        ("sys", "write_async") => (F::SysWriteAsync, vec![I64, I64, Ty::Str, I64], task(res(Ty::Void)), false),
+        ("sys", "write_bytes_async") => (F::SysWriteBytesAsync, vec![I64, I64, bytes.clone(), I64], task(res(Ty::Void)), false),
+        ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
+        ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64, I64], task(res(I64)), false),
         _ => return None,
     })
 }
@@ -4076,8 +4078,8 @@ impl<'a> Checker<'a> {
     /// A named function used as a value, as in `items.sort_by(shorter)`.
     fn fn_value(&mut self, f: usize, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let info = &self.fns[f];
-        let why = if info.is_async {
-            Some("it is `async`; call it to start a task, or wrap the call in a closure")
+        let why = if info.is_async && info.params.iter().any(|p| p.mode != ParamMode::Read || (p.copied.is_none() && !is_plain_copy(&p.ty, self))) {
+            Some("it is `async` and takes an argument it cannot copy for its task; wrap the call in a closure")
         } else if info.is_extern {
             Some("it is an `extern fn`; wrap the call in a closure inside `unsafe`")
         } else if info.blocking {
@@ -4094,7 +4096,8 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         let params: Vec<Ty> = info.params.iter().map(|p| p.ty.clone()).collect();
-        let ret = info.ret.clone();
+        // Calling an async function as a value starts its task.
+        let ret = if info.is_async { Ty::Task(Box::new(info.ret.clone())) } else { info.ret.clone() };
         let tparams = info.tparams.clone();
         let mut subst = HashMap::new();
         if !tparams.is_empty() {
@@ -4708,7 +4711,8 @@ impl<'a> Checker<'a> {
     fn contains_fn_in(&self, t: &Ty, seen: &mut HashSet<usize>) -> bool {
         match t {
             Ty::Fn(..) | Ty::Task(_) => true,
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Shared(e, _) | Ty::Set(e) => self.contains_fn_in(e, seen),
+            // Copying a handle does not copy what it points at.
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => self.contains_fn_in(e, seen),
             Ty::Result(a, b) | Ty::Map(a, b) => self.contains_fn_in(a, seen) || self.contains_fn_in(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.contains_fn_in(t, seen)),
             Ty::Struct(id) => seen.insert(*id) && self.structs[*id].fields.iter().any(|f| self.contains_fn_in(&f.ty, seen)),
@@ -7139,7 +7143,11 @@ impl<'a> Checker<'a> {
         let recv = self.expr(base, None);
         // `.copy()` of a handle copies the shared object, not just the value behind it.
         if name.name == "copy" && args.is_empty() && matches!(recv.ty, Ty::Shared(..) | Ty::Weak(..)) {
-            if self.contains_fn(&recv.ty) {
+            let inner = match &recv.ty {
+                Ty::Shared(i, _) | Ty::Weak(i, _) => (**i).clone(),
+                _ => unreachable!(),
+            };
+            if self.contains_fn(&inner) && matches!(recv.ty, Ty::Shared(..)) {
                 let shown = self.show(&recv.ty);
                 self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), name.span, "a closure's captured values cannot be copied"));
                 return ir::Expr::poison(span);
@@ -7545,6 +7553,33 @@ impl<'a> Checker<'a> {
                 let r = if let Ty::Array(..) = rty { self.coerce(recv, &Ty::Slice(Box::new(elem.clone()))) } else { recv };
                 let x = self.expr_as(&a.value, &elem);
                 return self.mk(K::Builtin(Builtin::ListContains, vec![read(r), read(x)]), Ty::Bool, span);
+            }
+            // `r.ok()` and `r.err()`: one side of a `Result` as an optional (a copy).
+            Ty::Result(a, b) if (m == "ok" || m == "err") && args.is_empty() => {
+                let inner = if m == "ok" { (**a).clone() } else { (**b).clone() };
+                if inner == Ty::Void {
+                    self.err(Diagnostic::new("E0103", "a `Result<void>` has no value to take", name.span, "use `is_ok()`"));
+                    return ir::Expr::poison(span);
+                }
+                self.push_scope();
+                let kind = if self.is_owned(&inner) { LocalKind::View } else { LocalKind::Owning };
+                let id = self.hidden_local("part", inner.clone(), kind, false, span);
+                let srcs = self.view_sources(&recv);
+                self.cur.locals[id].sources = srcs;
+                self.pop_scope();
+                let x = self.mk(K::Local(id), inner.clone(), span);
+                let x = if self.is_owned(&inner) { self.mk(K::Builtin(Builtin::Copy, vec![read(x)]), inner.clone(), span) } else { x };
+                let ot = Ty::Option(Box::new(inner));
+                let some = self.coerce(x, &ot);
+                let pat = if m == "ok" { ir::Pat::Ok(Box::new(ir::Pat::Bind(id))) } else { ir::Pat::Err(Box::new(ir::Pat::Bind(id))) };
+                let none = self.mk(K::NoneLit, ot.clone(), span);
+                let mt = ir::Match {
+                    scrut: recv,
+                    arms: vec![ir::Arm { pats: vec![pat], body: ir::ArmBody::Expr(some) }, ir::Arm { pats: vec![ir::Pat::Wild], body: ir::ArmBody::Expr(none) }],
+                    ty: ot.clone(),
+                    by_ref: false,
+                };
+                return self.mk(K::Match(Box::new(mt)), ot, span);
             }
             Ty::Result(_, _) if m == "is_ok" || m == "is_error" => {
                 if !args.is_empty() {
