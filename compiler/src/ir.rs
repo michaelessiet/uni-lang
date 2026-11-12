@@ -204,6 +204,8 @@ pub enum Builtin {
     Spawn,
     Sleep,
     SleepBlocking,
+    /// `task.wait()`
+    TaskWait,
     /// `Mutex.new(value)`
     MutexNew,
     /// `m.lock()`: the value's place, held until the expression that uses it is done.

@@ -260,6 +260,8 @@ pub struct Checker<'a> {
     next_public: bool,
     enum_instances: HashMap<(usize, Vec<Ty>), usize>,
     visiting: std::cell::RefCell<HashSet<(u8, usize)>>,
+    /// What the next `ExprKind::Placeholder` stands for.
+    placeholder: Option<ir::Expr>,
     /// `type` aliases, and whether each is being resolved (to catch one that refers to itself).
     aliases: Vec<(&'a ast::AliasDecl, bool)>,
     /// While an alias is resolved: what its type parameters stand for.
@@ -526,6 +528,7 @@ impl<'a> Checker<'a> {
             next_public: false,
             enum_instances: HashMap::new(),
             visiting: std::cell::RefCell::new(HashSet::new()),
+            placeholder: None,
             aliases: vec![],
             alias_args: HashMap::new(),
             display_types: HashSet::new(),
@@ -3702,6 +3705,15 @@ impl<'a> Checker<'a> {
                 self.err(Diagnostic::new("E0101", format!("`{}` is a type, not a value", self.text(span)), span, "call one of its functions, as in `List<i64>.new()`").related(name.span, "this type"));
                 ir::Expr::poison(span)
             }
+            ast::ExprKind::Placeholder => self.placeholder.take().unwrap_or_else(|| ir::Expr::poison(span)),
+            // `a?.b.c()`: the first `?` in the chain decides whether the rest runs.
+            ast::ExprKind::Field(..) | ast::ExprKind::Call { .. } | ast::ExprKind::Index(..) | ast::ExprKind::TupleField(..) if chain_try(e).is_some() => {
+                let t = chain_try(e).unwrap();
+                let ast::ExprKind::Try(inner) = &t.kind else { unreachable!() };
+                let (inner, tspan) = ((**inner).clone(), t.span);
+                let whole = e.clone();
+                self.chain(&inner, tspan, span, move |p| replace_node(&whole, tspan, p).kind)
+            }
             ast::ExprKind::Field(base, name) => self.field(base, name, span, exp),
             ast::ExprKind::TupleField(base, n, nspan) => {
                 let b = self.expr(base, None);
@@ -4896,8 +4908,67 @@ impl<'a> Checker<'a> {
         self.mk(K::Cast(Box::new(v)), target, span)
     }
 
+    /// `base?.rest`: on an optional, `None` when `base` is `None` and otherwise `rest` applied to
+    /// its value (an optional result is not wrapped again). On anything else, `?` returns early
+    /// as usual and `rest` applies to what is left.
+    fn chain(&mut self, base: &ast::Expr, try_span: Span, span: Span, rest: impl FnOnce(ast::Expr) -> ast::ExprKind) -> ir::Expr {
+        let v = self.expr(base, None);
+        let Ty::Option(inner) = v.ty.clone() else {
+            let t = self.try_value(v, try_span);
+            self.placeholder = Some(t);
+            let e = ast::Expr { kind: rest(ast::Expr { kind: ast::ExprKind::Placeholder, span: try_span }), span };
+            return self.expr(&e, None);
+        };
+        let inner = *inner;
+        self.push_scope();
+        let kind = if self.is_owned(&inner) { LocalKind::View } else { LocalKind::Owning };
+        let id = self.hidden_local("opt", inner.clone(), kind, false, base.span);
+        let srcs = self.view_sources(&v);
+        self.cur.locals[id].sources = srcs;
+        self.placeholder = Some(self.mk(K::Local(id), inner, base.span));
+        let e = ast::Expr { kind: rest(ast::Expr { kind: ast::ExprKind::Placeholder, span: base.span }), span };
+        let body = self.expr(&e, None);
+        self.pop_scope();
+        if body.ty.is_poison() {
+            return ir::Expr::poison(span);
+        }
+        // A value that lives inside the optional is copied out, as a `match` arm would need.
+        let body = if self.is_owned(&body.ty) && self.category(&body) != Cat::Owned && !self.contains_fn(&body.ty) {
+            let t = self.owned_version(&body.ty);
+            let s = body.span;
+            self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: body, mode: ParamMode::Read }]), t, s)
+        } else {
+            body
+        };
+        let (body, ty) = match &body.ty {
+            Ty::Void => (body, Ty::Void),
+            Ty::Option(_) => {
+                let t = body.ty.clone();
+                (self.consume(body), t)
+            }
+            t => {
+                let ot = Ty::Option(Box::new(t.clone()));
+                let b = self.coerce(body, &ot);
+                (self.consume(b), ot)
+            }
+        };
+        let none = if ty == Ty::Void { ir::ArmBody::Block(ir::Block { stmts: vec![] }) } else { ir::ArmBody::Expr(self.mk(K::NoneLit, ty.clone(), span)) };
+        let some = if ty == Ty::Void { ir::ArmBody::Block(ir::Block { stmts: vec![ir::Stmt::Expr(body)] }) } else { ir::ArmBody::Expr(body) };
+        let m = ir::Match {
+            scrut: v,
+            arms: vec![ir::Arm { pats: vec![ir::Pat::Some(Box::new(ir::Pat::Bind(id)))], body: some }, ir::Arm { pats: vec![ir::Pat::Wild], body: none }],
+            ty: ty.clone(),
+            by_ref: false,
+        };
+        self.mk(K::Match(Box::new(m)), ty, span)
+    }
+
     fn try_expr(&mut self, x: &ast::Expr, span: Span) -> ir::Expr {
         let v = self.expr(x, None);
+        self.try_value(v, span)
+    }
+
+    fn try_value(&mut self, v: ir::Expr, span: Span) -> ir::Expr {
         let ret = self.cur.ret.clone();
         let inner = match (&v.ty, &ret) {
             (Ty::Poison, _) | (_, Ty::Poison) => return ir::Expr::poison(span),
@@ -7063,6 +7134,20 @@ impl<'a> Checker<'a> {
         };
         if let Ty::Task(_) = &rty {
             match m {
+                "wait" => {
+                    if !args.is_empty() {
+                        self.arity_error("`wait`", 0, args.len(), span);
+                    }
+                    if self.cur.is_async {
+                        self.err(Diagnostic::new("E0703", "`wait()` would stop every other task", span, "in an async function, write `await` instead"));
+                        return ir::Expr::poison(span);
+                    }
+                    self.blocking_call("wait", span);
+                    let Ty::Task(inner) = &rty else { unreachable!() };
+                    let inner = (**inner).clone();
+                    let r = self.consume(recv);
+                    return self.mk(K::Builtin(Builtin::TaskWait, vec![ir::Arg { expr: r, mode: ParamMode::Own }]), inner, span);
+                }
                 "cancel" | "is_done" => {
                     if !args.is_empty() {
                         self.arity_error(&format!("`{}`", m), 0, args.len(), span);
@@ -7074,7 +7159,7 @@ impl<'a> Checker<'a> {
                     return self.mk(K::Builtin(Builtin::TaskIsDone, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), Ty::Bool, span);
                 }
                 _ => {
-                    self.err(Diagnostic::new("E0103", format!("a task has no method `{}`", m), name.span, "tasks have `cancel()` and `is_done()`; `await` gives the result"));
+                    self.err(Diagnostic::new("E0103", format!("a task has no method `{}`", m), name.span, "tasks have `cancel()`, `is_done()` and `wait()`; `await` gives the result"));
                     return ir::Expr::poison(span);
                 }
             }
@@ -7562,6 +7647,45 @@ fn fallback_literal(t: &Ty) -> Option<&'static str> {
         Ty::Str | Ty::String => Some("\"\""),
         _ => None,
     }
+}
+
+/// The innermost `x?` that a chain of fields, calls and indexing starts from, as in `a?.b.c()`.
+fn chain_try(e: &ast::Expr) -> Option<&ast::Expr> {
+    let base = match &e.kind {
+        ast::ExprKind::Field(b, _) | ast::ExprKind::Index(b, _) | ast::ExprKind::TupleField(b, _, _) => b,
+        ast::ExprKind::Call { callee, .. } => match &callee.kind {
+            ast::ExprKind::Field(b, _) => b,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if let ast::ExprKind::Try(inner) = &base.kind {
+        return chain_try_inner(inner).or(Some(base));
+    }
+    chain_try(base)
+}
+
+fn chain_try_inner(e: &ast::Expr) -> Option<&ast::Expr> {
+    match &e.kind {
+        ast::ExprKind::Try(inner) => chain_try_inner(inner).or(Some(e)),
+        _ => chain_try(e),
+    }
+}
+
+/// `e` with the node at `span` (in its chain) replaced by `with`.
+fn replace_node(e: &ast::Expr, span: Span, with: ast::Expr) -> ast::Expr {
+    if e.span == span && matches!(e.kind, ast::ExprKind::Try(_)) {
+        return with;
+    }
+    let kind = match &e.kind {
+        ast::ExprKind::Field(b, n) => ast::ExprKind::Field(Box::new(replace_node(b, span, with)), n.clone()),
+        ast::ExprKind::Index(b, i) => ast::ExprKind::Index(Box::new(replace_node(b, span, with)), i.clone()),
+        ast::ExprKind::TupleField(b, n, s) => ast::ExprKind::TupleField(Box::new(replace_node(b, span, with)), *n, *s),
+        ast::ExprKind::Try(b) => ast::ExprKind::Try(Box::new(replace_node(b, span, with))),
+        ast::ExprKind::Call { callee, args } => ast::ExprKind::Call { callee: Box::new(replace_node(callee, span, with)), args: args.clone() },
+        other => other.clone(),
+    };
+    ast::Expr { kind, span: e.span }
 }
 
 fn pattern_mut_binds(p: &ast::Pattern) -> bool {

@@ -1,0 +1,26 @@
+fn fib(n: i64): i64 {
+    return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main() {
+    var tasks: List<Task<i64>> = []
+    for i in 20..24 {
+        tasks.push(spawn(() => fib(i)))
+    }
+    const words = spawn(() => {
+        const inner = spawn(() => "nested".copy())
+        return "{inner.wait()} done"
+    })
+    var total = 0
+    while const t = tasks.pop() {
+        total += t.wait()
+    }
+    print(total)
+    print(words.wait())
+    const nothing = spawn(() => print("side effect"))
+    nothing.wait()
+    const slow = spawn(() => fib(25))
+    while !slow.is_done() {
+    }
+    print(slow.wait())
+}

@@ -375,6 +375,8 @@ pub enum UnOp {
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    /// A value the checker has already evaluated; never written in source.
+    Placeholder,
     Int(String),
     Float(String),
     Str(Vec<StrPart>),

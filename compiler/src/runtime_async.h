@@ -23,6 +23,7 @@ struct uni_task {
     int refs;                      /* the handle and the scheduler */
     bool done, cancelled, result_taken, queued;
     bool wake;                     /* finished by another task or thread, not a worker job */
+    bool job_done;                 /* worker jobs: the closure has returned (under `uni_mu`) */
 };
 
 static uni_task *uni_ready_head, *uni_ready_tail;
@@ -67,8 +68,9 @@ static uni_task *uni_pop_ready(void) {
     return t;
 }
 
+/* Atomic, because `wait()` on a worker thread may drop a handle while the loop drops its own. */
 static void uni_task_release(uni_task *t) {
-    if (--t->refs == 0) free(t);
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t);
 }
 
 /* Marks a task finished, wakes whoever awaits it, and drops the scheduler's reference. */
@@ -169,8 +171,11 @@ static uni_task *uni_sleep(int64_t ms) {
 
 /* ---------- worker threads ---------- */
 
+static _Thread_local bool uni_is_worker;
+
 static void *uni_worker_main(void *arg) {
     (void)arg;
+    uni_is_worker = true;
     pthread_mutex_lock(&uni_mu);
     for (;;) {
         while (!uni_jobs_head) pthread_cond_wait(&uni_work_cv, &uni_mu);
@@ -180,9 +185,10 @@ static void *uni_worker_main(void *arg) {
         pthread_mutex_unlock(&uni_mu);
         j->run_job(j);
         pthread_mutex_lock(&uni_mu);
+        j->job_done = true;
         j->next = uni_done_head;
         uni_done_head = j;
-        pthread_cond_signal(&uni_done_cv);
+        pthread_cond_broadcast(&uni_done_cv);
     }
     return NULL;
 }
@@ -228,6 +234,31 @@ static void uni_take_completions(void) {
         uni_task_finish(d);
         d = next;
     }
+}
+
+/* `task.wait()`, outside async code: blocks until a spawned job has returned. Its result is
+ * then taken by the caller, and the handle given up. */
+static void uni_task_wait(uni_task *t, int line, int col) {
+    if (!t->run_job) uni_trap(line, col, "`wait()` works on tasks from `spawn`");
+    pthread_mutex_lock(&uni_mu);
+    while (!t->job_done) pthread_cond_wait(&uni_done_cv, &uni_mu);
+    pthread_mutex_unlock(&uni_mu);
+}
+
+static void uni_task_wait_done(uni_task *t) {
+    t->result_taken = true;
+    uni_task_release(t);
+    /* Outside a worker, nothing else frees finished jobs when no event loop runs. */
+    if (!uni_is_worker) uni_take_completions();
+}
+
+static bool uni_task_is_done(uni_task *t) {
+    if (t->done) return true;
+    if (!t->run_job) return false;
+    pthread_mutex_lock(&uni_mu);
+    bool d = t->job_done;
+    pthread_mutex_unlock(&uni_mu);
+    return d;
 }
 
 /* ---------- the event loop ---------- */

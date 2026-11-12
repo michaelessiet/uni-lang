@@ -1,0 +1,57 @@
+struct Address {
+    city: String
+    zip: i64?
+}
+
+struct User {
+    name: String
+    address: Address?
+
+    fn shout(self): String {
+        return self.name.to_upper()
+    }
+}
+
+fn find(users: [User], name: str): User? {
+    for u in users {
+        if u.name == name {
+            return u.copy()
+        }
+    }
+    return None
+}
+
+fn first_word(text: str?): str? {
+    return text?.split(" ").to_list().first()
+}
+
+fn fs_len(): Result<i64> {
+    return i64.parse("41")? + 1
+}
+
+fn main(): Result<void> {
+    const users = [
+        User { name: "ada".copy(), address: Some(Address { city: "London".copy(), zip: None }) },
+        User { name: "bob".copy(), address: None },
+    ]
+    const ada = find(users, "ada")
+    print(ada?.name)
+    print(ada?.address?.city)
+    print(ada?.address?.zip)
+    print(ada?.shout())
+    print(find(users, "bob")?.address?.city)
+    print(find(users, "zed")?.name ?? "nobody".copy())
+    const city = ada?.address?.city ?? "?".copy()
+    print(city.len)
+    var log: List<String> = []
+    const maybe: User? = None
+    print(maybe?.name.len)
+    print(ada?.name.len)
+    print(ada?.address?.city.to_upper())
+    print(first_word("hello world"))
+    print(first_word(None))
+    print(fs_len()?)
+    var names: List<String> = []
+    ada?.name.len
+    log.push("x".copy())
+}

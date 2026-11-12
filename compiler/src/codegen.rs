@@ -4449,7 +4449,17 @@ impl<'a> Gen<'a> {
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
             Builtin::NowMs => "uni_now_ms()".into(),
             Builtin::TaskCancel => format!("({{ uni_task *_c = {}; uni_task_drop(&_c); }})", arg(self, 0)),
-            Builtin::TaskIsDone => format!("(({})->done)", arg(self, 0)),
+            Builtin::TaskIsDone => format!("uni_task_is_done({})", arg(self, 0)),
+            Builtin::TaskWait => {
+                let t = arg(self, 0);
+                let loc = self.loc(span);
+                if *ty == Ty::Void {
+                    format!("({{ uni_task *_t = {}; uni_task_wait(_t, {}); uni_task_wait_done(_t); }})", t, loc)
+                } else {
+                    let rt = self.c_type(ty);
+                    format!("({{ uni_task *_t = {}; uni_task_wait(_t, {}); {} _r = *({} *)_t->result; uni_task_wait_done(_t); _r; }})", t, loc, rt, rt)
+                }
+            }
             Builtin::Same => format!("({} == {})", arg(self, 0), arg(self, 1)),
             Builtin::BoxNew => {
                 let Ty::Boxed(inner) = ty else { unreachable!() };
