@@ -1284,6 +1284,26 @@ impl<'a> Gen<'a> {
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
             F::FsExists => format!("uni_fs_exists({})", a[0]),
+            F::StringFromUtf8 => {
+                let b = self.fresh_name("b");
+                let call = result(Some("uni_String"), false, format!("uni_string_from_utf8((uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {})", b, b, vr, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[0], b, a[0], call)
+            }
+            F::SysRandomU64 => "uni_sys_random_u64()".into(),
+            F::SysUnixMs => "uni_sys_unix_ms()".into(),
+            F::SysUtcOffset => format!("uni_sys_utc_offset_min({})", a[0]),
+            F::SysTcpConnect | F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, {}, {}, {})", a[0], a[1], f == F::SysTcpListen, vr, er)),
+            F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {})", a[0], vr, er)),
+            F::SysLocalPort => format!("uni_sys_local_port({})", a[0]),
+            F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysWrite => result(None, false, format!("uni_sys_write({}, {}, {})", a[0], a[1], er)),
+            F::SysWriteBytes => {
+                let b = self.fresh_name("b");
+                let call = result(None, false, format!("uni_sys_write({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], b, b, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+            }
+            F::SysClose => format!("uni_sys_close({})", a[0]),
+            F::SysShutdownWrite => format!("uni_sys_shutdown_write({})", a[0]),
             F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
             F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
@@ -2967,7 +2987,7 @@ impl<'a> Gen<'a> {
         let ct = self.c_type(&ty);
         match op {
             None => {
-                let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View).unwrap_or(false)
+                let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View && !(self.local(r).by_ref && self.local(r).mutable)).unwrap_or(false)
                     || crate::check::through_pointer(place);
                 if self.owned(&ty) && !target_view {
                     let v = self.expr(value);
@@ -3064,12 +3084,21 @@ impl<'a> Gen<'a> {
 
     fn match_code(&mut self, m: &ir::Match, target: Option<&str>) {
         let st = self.c_type(&m.scrut.ty);
-        let s = self.fresh_name("m");
-        let v = self.borrow(&m.scrut);
-        let v = self.lock_scope(&m.scrut, v);
-        let s = self.lname(&s);
-        let d = self.decl(&st, s.trim_start_matches("F->"), &v);
-        self.line(&format!("{{ {}", d));
+        let s0 = self.fresh_name("m");
+        let s;
+        if m.by_ref {
+            // Matched in place, so that `mut` bindings change the value itself.
+            let v = format!("&{}", self.lvalue(&m.scrut));
+            let d = self.decl(&format!("{} *", st), &s0, &v);
+            self.line(&format!("{{ {}", d));
+            s = format!("(*{})", self.lname(&s0));
+        } else {
+            let v = self.borrow(&m.scrut);
+            let v = self.lock_scope(&m.scrut, v);
+            s = self.lname(&s0);
+            let d = self.decl(&st, &s0, &v);
+            self.line(&format!("{{ {}", d));
+        }
         let n = m.arms.len();
         for (i, arm) in m.arms.iter().enumerate() {
             let last = i + 1 == n;
@@ -3236,7 +3265,7 @@ impl<'a> Gen<'a> {
             Pat::Bind(id) => {
                 let l = self.local(*id);
                 let ct = self.c_type(&l.ty);
-                let d = self.decl(&ct, &l.c_name, v);
+                let d = if l.by_ref { self.decl(&format!("{} *", ct), &l.c_name, &format!("&{}", v)) } else { self.decl(&ct, &l.c_name, v) };
                 out.push(d);
             }
             Pat::Variant { enum_id, index, args } => {
@@ -4520,6 +4549,26 @@ impl<'a> Gen<'a> {
             }
             Builtin::StrTrim => format!("uni_str_trim({})", arg(self, 0)),
             Builtin::StrToUpper => format!("uni_str_to_upper({})", arg(self, 0)),
+            Builtin::StrReplace => format!("uni_str_replace({}, {}, {})", arg(self, 0), arg(self, 1), arg(self, 2)),
+            Builtin::StrRepeat => format!("uni_str_repeat({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrJoin => {
+                let Ty::Slice(e) = &args[0].expr.ty else { unreachable!() };
+                let item = if **e == Ty::String { "uni_as_str(_s.ptr[_i])" } else { "_s.ptr[_i]" };
+                format!(
+                    "({{ __typeof__({}) _s = {}; uni_str _sep = {}; uni_String _r = {{0}}; for (int64_t _i = 0; _i < _s.len; _i++) {{ if (_i) uni_string_push(&_r, _sep); uni_string_push(&_r, {}); }} _r; }})",
+                    arg(self, 0), arg(self, 0), arg(self, 1), item
+                )
+            }
+            Builtin::ListExtend => {
+                let lt = args[0].expr.ty.clone();
+                let Ty::List(e) = &lt else { unreachable!() };
+                let e = (**e).clone();
+                let push = self.list_helper(&lt, "push");
+                let c = self.copy_expr(&e, "_o.ptr[_i]");
+                let l = arg(self, 0);
+                let o = arg(self, 1);
+                format!("({{ __typeof__({}) _o = {}; for (int64_t _i = 0; _i < _o.len; _i++) {}({}, {}); }})", o, o, push, l, c)
+            }
             Builtin::StrToLower => format!("uni_str_to_lower({})", arg(self, 0)),
         }
     }

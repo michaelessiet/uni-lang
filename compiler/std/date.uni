@@ -1,0 +1,261 @@
+// Dates and times on the proleptic Gregorian calendar, to the millisecond.
+import sys
+
+pub enum Weekday implements Display {
+    Monday
+    Tuesday
+    Wednesday
+    Thursday
+    Friday
+    Saturday
+    Sunday
+
+    pub fn display(self): String {
+        return match self {
+            Monday => "Monday",
+            Tuesday => "Tuesday",
+            Wednesday => "Wednesday",
+            Thursday => "Thursday",
+            Friday => "Friday",
+            Saturday => "Saturday",
+            Sunday => "Sunday",
+        }
+    }
+}
+
+// A moment as a calendar shows it: in UTC, or at `offset_min` minutes east of UTC.
+pub struct DateTime implements Display {
+    year: i64
+    month: i64
+    day: i64
+    hour: i64 = 0
+    minute: i64 = 0
+    second: i64 = 0
+    ms: i64 = 0
+    offset_min: i64 = 0
+
+    // Milliseconds since 1970-01-01T00:00:00Z.
+    pub fn unix_ms(self): i64 {
+        const days = days_from_civil(self.year, self.month, self.day)
+        const secs = days * 86400 + self.hour * 3600 + self.minute * 60 + self.second - self.offset_min * 60
+        return secs * 1000 + self.ms
+    }
+
+    pub fn weekday(self): Weekday {
+        const days = days_from_civil(self.year, self.month, self.day)
+        return match floor_mod(days + 3, 7) {
+            0 => Weekday.Monday,
+            1 => Weekday.Tuesday,
+            2 => Weekday.Wednesday,
+            3 => Weekday.Thursday,
+            4 => Weekday.Friday,
+            5 => Weekday.Saturday,
+            _ => Weekday.Sunday,
+        }
+    }
+
+    // The day of the year, from 1.
+    pub fn day_of_year(self): i64 {
+        return days_from_civil(self.year, self.month, self.day) - days_from_civil(self.year, 1, 1) + 1
+    }
+
+    pub fn add_ms(self, ms: i64): DateTime {
+        return at_offset(self.unix_ms() + ms, self.offset_min)
+    }
+
+    pub fn add_days(self, days: i64): DateTime {
+        return self.add_ms(days * 86400000)
+    }
+
+    // The same moment in UTC.
+    pub fn to_utc(self): DateTime {
+        return at_offset(self.unix_ms(), 0)
+    }
+
+    // ISO 8601, as in `2024-03-09T14:05:00.250Z` or `2024-03-09T15:05:00+01:00`.
+    pub fn to_iso(self): String {
+        var s = "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}T{pad(self.hour, 2)}:{pad(self.minute, 2)}:{pad(self.second, 2)}"
+        if self.ms != 0 {
+            s.push(".{pad(self.ms, 3)}")
+        }
+        if self.offset_min == 0 {
+            s.push("Z")
+        } else {
+            const sign = if self.offset_min < 0 { "-" } else { "+" }
+            const off = if self.offset_min < 0 { -self.offset_min } else { self.offset_min }
+            s.push("{sign}{pad(off / 60, 2)}:{pad(off % 60, 2)}")
+        }
+        return s
+    }
+
+    // `YYYY-MM-DD`
+    pub fn date_text(self): String {
+        return "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}"
+    }
+
+    pub fn display(self): String {
+        return self.to_iso()
+    }
+}
+
+// The current moment in UTC.
+pub fn now(): DateTime {
+    return from_unix_ms(sys.unix_ms())
+}
+
+// The current moment in the computer's time zone.
+pub fn now_local(): DateTime {
+    const ms = sys.unix_ms()
+    return at_offset(ms, sys.utc_offset_min(ms))
+}
+
+// Milliseconds since 1970-01-01T00:00:00Z, now.
+pub fn unix_ms(): i64 {
+    return sys.unix_ms()
+}
+
+pub fn from_unix_ms(ms: i64): DateTime {
+    return at_offset(ms, 0)
+}
+
+// A moment at `offset_min` minutes east of UTC.
+pub fn at_offset(unix_ms: i64, offset_min: i64): DateTime {
+    const local = unix_ms + offset_min * 60000
+    const days = floor_div(local, 86400000)
+    const rest = local - days * 86400000
+    const (y, m, d) = civil_from_days(days)
+    return DateTime {
+        year: y,
+        month: m,
+        day: d,
+        hour: rest / 3600000,
+        minute: rest / 60000 % 60,
+        second: rest / 1000 % 60,
+        ms: rest % 1000,
+        offset_min: offset_min,
+    }
+}
+
+// A calendar date at midnight UTC; an error if there is no such day.
+pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime> {
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
+        return error("there is no date {year}-{pad(month, 2)}-{pad(day, 2)}")
+    }
+    return DateTime { year: year, month: month, day: day }
+}
+
+// Reads ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional
+// `.250` milliseconds and `Z` or `+01:00`. A time without a zone is taken as UTC.
+pub fn parse(text: str): Result<DateTime> {
+    const t = text.trim()
+    const bad = "invalid date: \"{t}\""
+    if t.len < 10 || t[4] != 45 || t[7] != 45 {
+        return error(bad)
+    }
+    var d = ymd(digits(t, 0, 4) ?? -1, digits(t, 5, 2) ?? -1, digits(t, 8, 2) ?? -1)?
+    if t.len == 10 {
+        return d
+    }
+    if (t[10] != 84 && t[10] != 32) || t.len < 16 || t[13] != 58 {
+        return error(bad)
+    }
+    d.hour = digits(t, 11, 2) ?? 99
+    d.minute = digits(t, 14, 2) ?? 99
+    var i = 16
+    if i < t.len && t[i] == 58 {
+        d.second = digits(t, i + 1, 2) ?? 99
+        i += 3
+        if i < t.len && t[i] == 46 {
+            d.ms = digits(t, i + 1, 3) ?? -1
+            i += 4
+        }
+    }
+    if d.hour > 23 || d.minute > 59 || d.second > 60 || d.ms < 0 {
+        return error(bad)
+    }
+    if i == t.len {
+        return d
+    }
+    if t[i] == 90 && i + 1 == t.len {
+        return d
+    }
+    if (t[i] == 43 || t[i] == 45) && i + 6 == t.len && t[i + 3] == 58 {
+        const h = digits(t, i + 1, 2) ?? 99
+        const m = digits(t, i + 4, 2) ?? 99
+        if h > 23 || m > 59 {
+            return error(bad)
+        }
+        d.offset_min = if t[i] == 45 { -(h * 60 + m) } else { h * 60 + m }
+        return d
+    }
+    return error(bad)
+}
+
+pub fn is_leap_year(year: i64): bool {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub fn days_in_month(year: i64, month: i64): i64 {
+    return match month {
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+// Days since 1970-01-01 (after Howard Hinnant's `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64): i64 {
+    const y = if month <= 2 { year - 1 } else { year }
+    const era = floor_div(y, 400)
+    const yoe = y - era * 400
+    const mp = if month > 2 { month - 3 } else { month + 9 }
+    const doy = (153 * mp + 2) / 5 + day - 1
+    const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civil_from_days(days: i64): (i64, i64, i64) {
+    const z = days + 719468
+    const era = floor_div(z, 146097)
+    const doe = z - era * 146097
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    const mp = (5 * doy + 2) / 153
+    const d = doy - (153 * mp + 2) / 5 + 1
+    const m = if mp < 10 { mp + 3 } else { mp - 9 }
+    const y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    return (y, m, d)
+}
+
+fn floor_div(a: i64, b: i64): i64 {
+    const q = a / b
+    return if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+fn floor_mod(a: i64, b: i64): i64 {
+    return a - floor_div(a, b) * b
+}
+
+// The number written in `n` decimal digits at `start`, if they are all digits.
+fn digits(t: str, start: i64, n: i64): i64? {
+    if start + n > t.len {
+        return None
+    }
+    var v = 0
+    for i in start..start + n {
+        const c = t[i]
+        if c < 48 || c > 57 {
+            return None
+        }
+        v = v * 10 + (c - 48) as i64
+    }
+    return v
+}
+
+fn pad(n: i64, width: i64): String {
+    var s = "{n}"
+    while s.len < width {
+        s = "0{s}"
+    }
+    return s
+}

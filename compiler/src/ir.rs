@@ -94,6 +94,8 @@ pub struct Match {
     pub scrut: Expr,
     pub arms: Vec<Arm>,
     pub ty: Ty,
+    /// A pattern binds with `mut`, so the scrutinee is matched in place.
+    pub by_ref: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +230,11 @@ pub enum Builtin {
     StrFind,
     StrTrim,
     StrToUpper,
+    StrReplace,
+    StrRepeat,
+    /// `items.join(sep)` on a slice of text.
+    StrJoin,
+    ListExtend,
     StrToLower,
     /// `Map<K, V>.new()` and `Set<T>.new()`
     MapNew,
@@ -288,6 +295,19 @@ pub enum StdFn {
     OsCwd,
     ProcessRun,
     ProcessOutput,
+    StringFromUtf8,
+    SysRandomU64,
+    SysUnixMs,
+    SysUtcOffset,
+    SysTcpConnect,
+    SysTcpListen,
+    SysTcpAccept,
+    SysLocalPort,
+    SysRead,
+    SysWrite,
+    SysWriteBytes,
+    SysClose,
+    SysShutdownWrite,
 }
 
 #[derive(Clone, Debug)]

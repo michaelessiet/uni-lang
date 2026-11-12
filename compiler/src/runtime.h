@@ -397,6 +397,33 @@ static uni_String uni_str_to_upper(uni_str a) {
     return s;
 }
 
+static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
+    uni_String s = {0};
+    if (from.len == 0) {
+        uni_string_push(&s, a);
+        return s;
+    }
+    int64_t i = 0, start = 0;
+    while (i + from.len <= a.len) {
+        if (memcmp(a.ptr + i, from.ptr, (size_t)from.len) == 0) {
+            uni_string_push(&s, (uni_str){a.ptr + start, i - start});
+            uni_string_push(&s, to);
+            i += from.len;
+            start = i;
+        } else {
+            i++;
+        }
+    }
+    uni_string_push(&s, (uni_str){a.ptr + start, a.len - start});
+    return s;
+}
+
+static uni_String uni_str_repeat(uni_str a, int64_t n) {
+    uni_String s = {0};
+    for (int64_t i = 0; i < n; i++) uni_string_push(&s, a);
+    return s;
+}
+
 static uni_String uni_str_to_lower(uni_str a) {
     uni_String s = uni_str_to_string(a);
     for (int64_t i = 0; i < s.len; i++)

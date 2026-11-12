@@ -1,0 +1,86 @@
+// TCP connections. Every call that talks to the network may wait, so it is `@blocking`: call
+// it from `main`, a `test`, or a worker thread started with `spawn`.
+import sys
+
+// One end of a TCP connection. Close it when done; copies refer to the same connection.
+pub struct Conn {
+    fd: i64
+
+    // Up to `max` bytes as they arrive; an empty list once the other side has finished.
+    @blocking
+    pub fn read(self, max: i64 = 65536): Result<List<u8>> {
+        return sys.read(self.fd, max)
+    }
+
+    // Everything until the other side finishes.
+    @blocking
+    pub fn read_all(self): Result<List<u8>> {
+        var all = List<u8>.new()
+        while true {
+            const part = sys.read(self.fd, 65536)?
+            if part.len == 0 {
+                break
+            }
+            all.extend(part)
+        }
+        return all
+    }
+
+    // Everything until the other side finishes, as text.
+    @blocking
+    pub fn read_text(self): Result<String> {
+        const all = self.read_all()?
+        return String.from_utf8(all)
+    }
+
+    @blocking
+    pub fn write(self, text: str): Result<void> {
+        return sys.write(self.fd, text)
+    }
+
+    @blocking
+    pub fn write_bytes(self, data: [u8]): Result<void> {
+        return sys.write_bytes(self.fd, data)
+    }
+
+    // Tells the other side nothing more will be written; reading still works.
+    pub fn finish_writing(self) {
+        sys.shutdown_write(self.fd)
+    }
+
+    pub fn close(self) {
+        sys.close(self.fd)
+    }
+}
+
+// A socket that waits for connections.
+pub struct Listener {
+    fd: i64
+    // The port it listens on; useful after `listen(host, 0)` picked a free one.
+    port: i64
+
+    @blocking
+    pub fn accept(self): Result<Conn> {
+        const fd = sys.tcp_accept(self.fd)?
+        return Conn { fd: fd }
+    }
+
+    pub fn close(self) {
+        sys.close(self.fd)
+    }
+}
+
+// Connects to `host` (a name or an address) on `port`.
+@blocking
+pub fn connect(host: str, port: i64): Result<Conn> {
+    const fd = sys.tcp_connect(host, port)?
+    return Conn { fd: fd }
+}
+
+// Listens on `port` of `host` ("" for every address, "127.0.0.1" for this computer only).
+// Port 0 picks a free port.
+@blocking
+pub fn listen(host: str, port: i64): Result<Listener> {
+    const fd = sys.tcp_listen(host, port)?
+    return Listener { fd: fd, port: sys.local_port(fd) }
+}

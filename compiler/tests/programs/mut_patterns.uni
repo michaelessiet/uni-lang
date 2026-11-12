@@ -1,0 +1,37 @@
+enum Shape {
+    Circle(radius: f64)
+    Group(items: List<Shape>, name: String)
+
+    fn grow(mut self, by: f64) {
+        match self {
+            Circle(mut r) => {
+                r *= by
+            }
+            Group(mut items, mut name) => {
+                for mut s in items {
+                    s.grow(by)
+                }
+                name.push("+")
+            }
+        }
+    }
+}
+
+fn main() {
+    var g = Shape.Group([Shape.Circle(1.0), Shape.Group([Shape.Circle(2.0)], "inner".copy())], "outer".copy())
+    g.grow(2.0)
+    print(g)
+    var stack: List<String> = ["a".copy(), "b".copy()]
+    while const top = stack.pop() {
+        print(top)
+    }
+    var opt: (i64, String)? = Some((1, "x".copy()))
+    match opt {
+        Some((mut n, mut s)) => {
+            n += 41
+            s = "replaced".copy()
+        }
+        None => {}
+    }
+    print(opt)
+}

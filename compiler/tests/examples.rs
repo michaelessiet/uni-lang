@@ -231,6 +231,17 @@ fn regression_programs() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// The standard library's own Uni sources follow `uni fmt`.
+#[test]
+fn std_sources_formatted() {
+    for entry in std::fs::read_dir(root().join("compiler/std")).unwrap() {
+        let path = entry.unwrap().path();
+        let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        let out = uni(&["fmt", "--check", &rel]);
+        assert!(out.status.success(), "{} is not formatted:\n{}", rel, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 #[test]
 fn debug_traps() {
     let dir = std::env::temp_dir().join(format!("uni-trap-test-{}", std::process::id()));

@@ -49,11 +49,16 @@ python3 bench/run.py
    the C-parity gate and the error format in place from the first day. (Done.)
 3. The rest of the core language: closures, interfaces, async. (Done:
    generics, interfaces, `any`, returned views, closures, iterator chains,
-   `shared`/`weak`, and `async`/`await`/`spawn` with cancellable tasks.)
+   `shared`/`weak`, `async`/`await`/`spawn` with cancellable tasks, generic
+   enums, type aliases, functions as values, `Display`, `Mutex` and
+   `Channel`, `while const` and `mut` pattern bindings.)
 4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
    `os` and `process` modules, and programs of several files with `import`
-   and `pub`. Networking waits for async I/O.)
+   and `pub`. The `random`, `date`, `json`, `net` (TCP) and `http` modules are
+   written in Uni and built into the compiler. Still to come: TLS for
+   `https`, and network I/O on the async event loop instead of worker
+   threads.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
    `uni fix`, `uni explain` for every error code, and `check` and `test` on
    folders with `--filter`.)

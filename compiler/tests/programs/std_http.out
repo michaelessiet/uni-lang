@@ -1,0 +1,9 @@
+200 OK (41 bytes)
+Some("application/json")
+"Ada L"
+{"method":"POST","name":"nobody","body":"{\"x\": 1}"}
+404 false no page /missing
+Err(Error { message: "cannot fetch https://example.com: https is not supported yet" })
+Err(Error { message: "cannot connect to 127.0.0.1:1: Connection refused" })
+a%20b%26c%2F%C3%A9
+a b&c/é

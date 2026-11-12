@@ -15,7 +15,24 @@ use crate::pkg::Packages;
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys"];
+
+/// Modules of the standard library written in Uni, built into the compiler. Like the others,
+/// no file can replace them. They reach the operating system through the internal `sys` module.
+pub const STD_SOURCES: &[(&str, &str)] = &[
+    ("random", include_str!("../std/random.uni")),
+    ("date", include_str!("../std/date.uni")),
+    ("json", include_str!("../std/json.uni")),
+    ("net", include_str!("../std/net.uni")),
+    ("http", include_str!("../std/http.uni")),
+];
+
+pub fn std_source(name: &str) -> Option<&'static str> {
+    STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// The C prefix of the standard library's modules written in Uni, which alone may use `sys`.
+pub const STD_PREFIX: &str = "std_";
 
 pub struct Module {
     /// The dotted path the module is imported by, for messages; empty for the entry file.
@@ -98,6 +115,28 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
         let in_project = canon(&here) == project;
         for (name, package, span) in wanted {
             let dotted = name.join(".");
+            if !package && name.len() == 1 {
+                if let Some(text) = std_source(&name[0]) {
+                    let key = PathBuf::from(format!("<std>/{}.uni", dotted));
+                    if let Some(&m) = by_file.get(&key) {
+                        mods[i].links.insert(span.lo, m);
+                        continue;
+                    }
+                    let idx = mods.len();
+                    mods[i].links.insert(span.lo, idx);
+                    by_file.insert(key.clone(), idx);
+                    let (lo, hi) = src.add_file(key.display().to_string(), text);
+                    let c_prefix = format!("{}{}__", STD_PREFIX, dotted);
+                    match crate::parser::parse_range(&src.text, lo, hi) {
+                        Ok(p) => mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() }),
+                        Err(d) => {
+                            diags.push(d);
+                            mods.push(empty(dotted, PathBuf::from("<std>"), c_prefix));
+                        }
+                    }
+                    continue;
+                }
+            }
             // The file, the root of its package, and its name for messages.
             let (file, mod_root, display) = if package {
                 let dep = &name[0];

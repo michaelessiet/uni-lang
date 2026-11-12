@@ -313,3 +313,211 @@ static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *
     }
     return true;
 }
+
+/* ---------- `sys`: what the standard library's Uni modules ask of the operating system ---------- */
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <time.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
+/* No `SIGPIPE` when the other side has closed, and not inherited by child processes. */
+static void uni_sock_setup(int fd) {
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+}
+
+/* Randomness from the operating system, mixed into a per-thread generator. */
+static uint64_t uni_sys_random_u64(void) {
+    static _Thread_local uint64_t s[2];
+    static _Thread_local bool seeded;
+    if (!seeded) {
+        int fd = open("/dev/urandom", O_RDONLY);
+        bool ok = fd >= 0 && read(fd, s, sizeof s) == (ssize_t)sizeof s;
+        if (fd >= 0) close(fd);
+        if (!ok) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            s[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec;
+            s[1] = (uint64_t)(uintptr_t)&ts ^ 0xD1B54A32D192ED03ull;
+        }
+        if (!s[0] && !s[1]) s[1] = 1;
+        seeded = true;
+    }
+    /* xorshift128+ */
+    uint64_t a = s[0], b = s[1];
+    s[0] = b;
+    a ^= a << 23;
+    s[1] = a ^ b ^ (a >> 17) ^ (b >> 26);
+    return s[1] + b;
+}
+
+static int64_t uni_sys_unix_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Minutes east of UTC for local time at `unix_ms`. */
+static int64_t uni_sys_utc_offset_min(int64_t unix_ms) {
+    time_t t = (time_t)(unix_ms / 1000);
+    struct tm lt;
+    if (!localtime_r(&t, &lt)) return 0;
+    return (int64_t)lt.tm_gmtoff / 60;
+}
+
+static uni_String uni_net_error(const char *what, uni_str host, int64_t port, const char *reason) {
+    uni_String e = {0};
+    uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
+    uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
+    if (host.ptr) {
+        char p[32];
+        int n = snprintf(p, sizeof p, ":%lld", (long long)port);
+        uni_string_push(&e, (uni_str){(const uint8_t *)" ", 1});
+        uni_string_push(&e, host);
+        uni_string_push(&e, (uni_str){(const uint8_t *)p, n});
+    }
+    if (reason) {
+        uni_string_push(&e, (uni_str){(const uint8_t *)": ", 2});
+        uni_string_push(&e, (uni_str){(const uint8_t *)reason, (int64_t)strlen(reason)});
+    }
+    return e;
+}
+
+/* Resolves `host` and connects (`listen == false`) or binds and listens. */
+static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *out, uni_String *err) {
+    const char *what = listen_ ? "listen on" : "connect to";
+    if (port < 0 || port > 65535) {
+        *err = uni_net_error(what, host, port, "the port must be from 0 to 65535");
+        return false;
+    }
+    char *h = uni_cpath(host);
+    char p[16];
+    snprintf(p, sizeof p, "%lld", (long long)port);
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (listen_) hints.ai_flags = AI_PASSIVE;
+    int rc = getaddrinfo(host.len ? h : NULL, p, &hints, &res);
+    free(h);
+    if (rc != 0) {
+        *err = uni_net_error(what, host, port, gai_strerror(rc));
+        return false;
+    }
+    int fd = -1, code = 0;
+    for (struct addrinfo *a = res; a; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) {
+            code = errno;
+            continue;
+        }
+        uni_sock_setup(fd);
+        if (listen_) {
+            int one = 1;
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
+        } else {
+            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+                int one = 1;
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                break;
+            }
+        }
+        code = errno;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) {
+        *err = uni_net_error(what, host, port, strerror(code ? code : ECONNREFUSED));
+        return false;
+    }
+    *out = fd;
+    return true;
+}
+
+static bool uni_sys_tcp_accept(int64_t fd, int64_t *out, uni_String *err) {
+    for (;;) {
+        int c = accept((int)fd, NULL, NULL);
+        if (c >= 0) {
+            uni_sock_setup(c);
+            int one = 1;
+            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            *out = c;
+            return true;
+        }
+        if (errno == EINTR || errno == ECONNABORTED) continue;
+        *err = uni_net_error("accept a connection", (uni_str){0}, 0, strerror(errno));
+        return false;
+    }
+}
+
+static int64_t uni_sys_local_port(int64_t fd) {
+    struct sockaddr_storage a;
+    socklen_t n = sizeof a;
+    if (getsockname((int)fd, (struct sockaddr *)&a, &n) != 0) return -1;
+    if (a.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&a)->sin_port);
+    if (a.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&a)->sin6_port);
+    return -1;
+}
+
+/* Up to `max` bytes; none at the end of the stream. */
+static bool uni_sys_read(int64_t fd, int64_t max, uni_String *out, uni_String *err) {
+    if (max <= 0) max = 65536;
+    uni_String b = {0};
+    b.ptr = (uint8_t *)uni_alloc((size_t)max);
+    b.cap = max;
+    for (;;) {
+        ssize_t n = recv((int)fd, b.ptr, (size_t)max, 0);
+        if (n >= 0) {
+            b.len = n;
+            *out = b;
+            return true;
+        }
+        if (errno == EINTR) continue;
+        free(b.ptr);
+        *err = uni_net_error("read from the connection", (uni_str){0}, 0, strerror(errno));
+        return false;
+    }
+}
+
+static bool uni_sys_write(int64_t fd, uni_str data, uni_String *err) {
+    int64_t done = 0;
+    while (done < data.len) {
+        ssize_t n = send((int)fd, data.ptr + done, (size_t)(data.len - done), MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            *err = uni_net_error("write to the connection", (uni_str){0}, 0, strerror(errno));
+            return false;
+        }
+        done += n;
+    }
+    return true;
+}
+
+static void uni_sys_close(int64_t fd) {
+    if (fd >= 0) close((int)fd);
+}
+
+static void uni_sys_shutdown_write(int64_t fd) {
+    shutdown((int)fd, SHUT_WR);
+}
+
+static bool uni_string_from_utf8(uni_str b, uni_String *out, uni_String *err) {
+    if (!uni_utf8_valid(b.ptr, b.len)) {
+        uni_string_push(err, (uni_str){(const uint8_t *)"the bytes are not valid UTF-8", 29});
+        return false;
+    }
+    uni_String s = {0};
+    uni_string_push(&s, (uni_str){b.ptr, b.len});
+    *out = s;
+    return true;
+}

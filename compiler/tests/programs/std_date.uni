@@ -1,0 +1,21 @@
+import date
+
+fn main(): Result<void> {
+    const d = date.from_unix_ms(0)
+    print(d)
+    print(d.weekday())
+    const t = date.parse("2024-02-29T23:59:30.250+01:00")?
+    print(t)
+    print(t.to_utc())
+    print(t.unix_ms())
+    print(t.add_days(1).date_text())
+    print(date.parse("2023-02-29"))
+    print(date.parse("nope"))
+    const n = date.now()
+    print(n.year >= 2024)
+    print(date.from_unix_ms(-1))
+    print(date.ymd(2000, 12, 31)?.day_of_year())
+    print(date.days_in_month(1900, 2))
+    const back = date.parse(n.to_iso())?
+    print(back.unix_ms() == n.unix_ms())
+}

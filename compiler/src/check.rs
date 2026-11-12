@@ -453,6 +453,19 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
         ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
         ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
+        // Internal to the standard library's Uni modules.
+        ("sys", "random_u64") => (F::SysRandomU64, vec![], Ty::Int(IntKind::U64), false),
+        ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
+        ("sys", "utc_offset_min") => (F::SysUtcOffset, vec![I64], I64, false),
+        ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64], res(I64), true),
+        ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), true),
+        ("sys", "tcp_accept") => (F::SysTcpAccept, vec![I64], res(I64), true),
+        ("sys", "local_port") => (F::SysLocalPort, vec![I64], I64, false),
+        ("sys", "read") => (F::SysRead, vec![I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
+        ("sys", "write") => (F::SysWrite, vec![I64, Ty::Str], res(Ty::Void), true),
+        ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, bytes.clone()], res(Ty::Void), true),
+        ("sys", "close") => (F::SysClose, vec![I64], Ty::Void, false),
+        ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64], Ty::Void, false),
         _ => return None,
     })
 }
@@ -1434,12 +1447,12 @@ impl<'a> Checker<'a> {
                         self.err(Diagnostic::new("E0505", format!("`{}` is a standard library module; use its items as `{}.name`", name, name), imp.span, "standard modules are used through their name"));
                         continue;
                     }
-                    if !STD_MODULES.contains(&name.as_str()) {
+                    if !STD_MODULES.contains(&name.as_str()) || (name == "sys" && !self.c_prefix().starts_with(crate::modules::STD_PREFIX)) {
                         self.err(Diagnostic::new(
                             "E0501",
                             format!("unknown module `{}`", name),
                             imp.span,
-                            "the standard library has `math`, `os`, `time`, `io`, `fs` and `process`",
+                            "the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `net` and `http`",
                         ));
                         continue;
                     }
@@ -2735,7 +2748,8 @@ impl<'a> Checker<'a> {
                 self.err(d);
                 false
             }
-            LocalKind::View if !is_bare => {
+            // `for mut` elements and `mut` pattern bindings point into a value that may change.
+            LocalKind::View if !is_bare && !(l.by_ref && l.mutable) => {
                 self.err(Diagnostic::new(
                     "E0206",
                     format!("`{}` is a view and cannot be modified", l.name),
@@ -2769,7 +2783,8 @@ impl<'a> Checker<'a> {
         let v = self.expr_as(value, &ty);
         let v = match op {
             None => {
-                let target_view = place_root(&place).map(|r| self.cur.locals[r].kind == LocalKind::View).unwrap_or(false);
+                // A `mut` binding or `for mut` element is a place in owned data, not a view to rebind.
+                let target_view = place_root(&place).map(|r| self.cur.locals[r].kind == LocalKind::View && !(self.cur.locals[r].by_ref && self.cur.locals[r].mutable)).unwrap_or(false);
                 if target_view && self.is_owned(&ty) {
                     if self.category(&v) == Cat::Owned {
                         self.err(Diagnostic::new("E0305", "a view cannot take ownership of a new value", value.span, "this value would have no owner"));
@@ -4270,7 +4285,8 @@ impl<'a> Checker<'a> {
 
     fn module_of(&mut self, base: &ast::Expr) -> Option<String> {
         if let ast::ExprKind::Name(n) = &base.kind {
-            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
+            let internal = n.name == "sys" && !self.c_prefix().starts_with(crate::modules::STD_PREFIX);
+            if STD_MODULES.contains(&n.name.as_str()) && !internal && self.lookup_local(&n.name).is_none() {
                 if !self.modules.contains_key(&n.name) {
                     self.err(
                         Diagnostic::new("E0504", format!("module `{}` is not imported", n.name), n.span, "used here")
@@ -5025,6 +5041,10 @@ impl<'a> Checker<'a> {
         if self.is_owned(&sty) {
             self.no_locked_view(&scrut);
         }
+        let by_ref = m.arms.iter().any(|a| a.pats.iter().any(pattern_mut_binds));
+        if by_ref {
+            self.check_mutable(&scrut, m.scrutinee.span, Some("changed by a `mut` binding"));
+        }
         let mut arms = vec![];
         let mut values = vec![];
         let mut first_ty: Option<Ty> = None;
@@ -5077,7 +5097,7 @@ impl<'a> Checker<'a> {
         if !sty.is_poison() {
             self.check_exhaustive(&arms, &sty, m.head);
         }
-        ir::Match { scrut, arms, ty }
+        ir::Match { scrut, arms, ty, by_ref }
     }
 
     fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
@@ -5121,7 +5141,7 @@ impl<'a> Checker<'a> {
     fn pattern(&mut self, p: &ast::Pattern, ty: &Ty) -> ir::Pat {
         if ty.is_poison() {
             // Still declare bindings so the arm body checks.
-            if let ast::Pattern::Bind(n) = p {
+            if let ast::Pattern::Bind(n) | ast::Pattern::MutBind(n) = p {
                 return ir::Pat::Bind(self.new_local(&n.name, Ty::Poison, LocalKind::View, false, n.span, None));
             }
             if let ast::Pattern::Variant { args: Some(args), .. } = p {
@@ -5141,6 +5161,13 @@ impl<'a> Checker<'a> {
             ast::Pattern::Bind(n) => {
                 let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
                 ir::Pat::Bind(self.new_local(&n.name, ty.clone(), kind, false, n.span, None))
+            }
+            // The matched value is reached through a pointer, so the binding changes it in place.
+            ast::Pattern::MutBind(n) => {
+                let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
+                let id = self.new_local(&n.name, ty.clone(), kind, true, n.span, None);
+                self.cur.locals[id].by_ref = true;
+                ir::Pat::Bind(id)
             }
             ast::Pattern::Int { text, neg, span } => match ty {
                 Ty::Int(k) => {
@@ -6717,6 +6744,12 @@ impl<'a> Checker<'a> {
                 let rt = Ty::Result(Box::new(ty.clone()), Box::new(Ty::Error));
                 return self.mk(K::Builtin(Builtin::Parse, vec![ir::Arg { expr: x, mode: ParamMode::Read }]), rt, span);
             }
+            Ty::String if name.name == "from_utf8" => {
+                let Some(a) = self.single_arg(args, "String.from_utf8", span) else { return ir::Expr::poison(span) };
+                let x = self.expr_as(&a.value, &Ty::Slice(Box::new(Ty::Int(IntKind::U8))));
+                let rt = Ty::Result(Box::new(Ty::String), Box::new(Ty::Error));
+                return self.mk(K::Builtin(Builtin::Std(ir::StdFn::StringFromUtf8), vec![ir::Arg { expr: x, mode: ParamMode::Read }]), rt, span);
+            }
             Ty::String if name.name == "new" => {
                 if !args.is_empty() {
                     self.arity_error("`String.new`", 0, args.len(), span);
@@ -7191,10 +7224,25 @@ impl<'a> Checker<'a> {
                 "find" => Some((Builtin::StrFind, Some(Ty::Str), Ty::Option(Box::new(I64)))),
                 "trim" => Some((Builtin::StrTrim, None, Ty::Str)),
                 "to_upper" => Some((Builtin::StrToUpper, None, Ty::String)),
+                "repeat" => Some((Builtin::StrRepeat, Some(I64), Ty::String)),
                 "to_c" => Some((Builtin::ToC, None, Ty::CString)),
                 "to_lower" => Some((Builtin::StrToLower, None, Ty::String)),
                 _ => None,
             };
+            if m == "replace" {
+                if args.len() != 2 {
+                    self.arity_error("`replace`", 2, args.len(), span);
+                    return ir::Expr::poison(span);
+                }
+                let r = as_str(self, recv);
+                let mut out = vec![read(r)];
+                for a in args {
+                    self.no_named(a);
+                    let x = self.expr_as(&a.value, &Ty::Str);
+                    out.push(read(x));
+                }
+                return self.mk(K::Builtin(Builtin::StrReplace, out), Ty::String, span);
+            }
             if let Some((b, arg, rt)) = simple {
                 let r = as_str(self, recv);
                 let mut out = vec![read(r)];
@@ -7257,9 +7305,33 @@ impl<'a> Checker<'a> {
                 return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
             }
         }
+        if m == "join" {
+            if let Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) = &rty {
+                if matches!(**e, Ty::Str | Ty::String) {
+                    let st = Ty::Slice(e.clone());
+                    let r = self.coerce(recv, &st);
+                    let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                    let x = self.expr_as(&a.value, &Ty::Str);
+                    return self.mk(K::Builtin(Builtin::StrJoin, vec![read(r), read(x)]), Ty::String, span);
+                }
+            }
+        }
         match &rty {
             Ty::List(elem) => {
                 let elem = (**elem).clone();
+                if m == "extend" {
+                    if !self.mutable_receiver(&recv, base.span, m) {
+                        return ir::Expr::poison(span);
+                    }
+                    if self.contains_fn(&elem) {
+                        let shown = self.show(&elem);
+                        self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), name.span, "`extend` copies the elements"));
+                        return ir::Expr::poison(span);
+                    }
+                    let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+                    let x = self.expr_as(&a.value, &Ty::Slice(Box::new(elem.clone())));
+                    return self.mk(K::Builtin(Builtin::ListExtend, vec![ir::Arg { expr: recv, mode: ParamMode::Mut }, read(x)]), Ty::Void, span);
+                }
                 let spec: Option<(Builtin, Vec<(Ty, ParamMode)>, Ty, bool)> = match m {
                     "push" => Some((Builtin::ListPush, vec![(elem.clone(), ParamMode::Own)], Ty::Void, true)),
                     "pop" => Some((Builtin::ListPop, vec![], Ty::Option(Box::new(elem.clone())), true)),
@@ -7492,9 +7564,17 @@ fn fallback_literal(t: &Ty) -> Option<&'static str> {
     }
 }
 
+fn pattern_mut_binds(p: &ast::Pattern) -> bool {
+    match p {
+        ast::Pattern::MutBind(_) => true,
+        ast::Pattern::Variant { args: Some(a), .. } | ast::Pattern::Tuple(a, _) => a.iter().any(pattern_mut_binds),
+        _ => false,
+    }
+}
+
 fn pattern_binds(p: &ast::Pattern) -> bool {
     match p {
-        ast::Pattern::Bind(_) => true,
+        ast::Pattern::Bind(_) | ast::Pattern::MutBind(_) => true,
         ast::Pattern::Variant { args: Some(a), .. } | ast::Pattern::Tuple(a, _) => a.iter().any(pattern_binds),
         _ => false,
     }
@@ -7792,7 +7872,7 @@ impl<'a> Checker<'a> {
                 out.push(ir::Stmt::Block(b));
             }
             ir::Stmt::Match(m) => {
-                let ir::Match { scrut, arms, ty } = *m;
+                let ir::Match { scrut, arms, ty, by_ref } = *m;
                 let scrut = self.lift_expr(scrut, out);
                 let mut new_arms = vec![];
                 for arm in arms {
@@ -7807,7 +7887,7 @@ impl<'a> Checker<'a> {
                     };
                     new_arms.push(ir::Arm { pats: arm.pats, body });
                 }
-                out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: new_arms, ty })));
+                out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: new_arms, ty, by_ref })));
             }
             ir::Stmt::Return(Some(e)) => {
                 let e = self.lift_expr(e, out);
@@ -7954,7 +8034,7 @@ impl<'a> Checker<'a> {
                 K::If(Box::new(self.lift_expr(*c, out)), a, b)
             }
             K::Match(m) => {
-                let ir::Match { scrut, arms, ty: mty } = *m;
+                let ir::Match { scrut, arms, ty: mty, by_ref } = *m;
                 if arms.iter().any(|a| match &a.body {
                     ir::ArmBody::Expr(x) => has_await(x),
                     ir::ArmBody::Block(b) => has_await(&self.mk(K::Block(Box::new(b.clone()), None), Ty::Void, span)),
@@ -7962,7 +8042,7 @@ impl<'a> Checker<'a> {
                     self.await_in_branch(span);
                 }
                 let scrut = self.lift_expr(scrut, out);
-                K::Match(Box::new(ir::Match { scrut, arms, ty: mty }))
+                K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
             }
             K::Block(b, t) => {
                 self.await_in_branch(span);

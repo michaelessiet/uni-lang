@@ -399,6 +399,9 @@ match s {
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
+- A binding written `mut name` changes the matched value in place; the
+  scrutinee must be something that can be modified:
+  `match self { Group(mut items) => items.push(x), _ => {} }`.
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
   union.
 - Enums may be generic. Type arguments are inferred from the payloads or the
@@ -772,15 +775,19 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`.
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
 | `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String` |
+| `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
 | `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
+`String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
+A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
 `List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
-`retain`, `reverse`, `iter`. `first` and `last` give an optional view of an
+`retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
+another list's elements. `first` and `last` give an optional view of an
 element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
@@ -854,6 +861,70 @@ system is `@blocking` (section 21), and everything that can fail returns a
 
 `result ?? fallback` on a `Result<void>` runs `fallback` when there is an
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
+
+**Modules written in Uni.** `random`, `date`, `json`, `net` and `http` are
+ordinary Uni source, built into the compiler and imported like the others.
+The functions that wait on the network are `@blocking`: call them from a
+`main` that is not async, from tests, or on a worker thread with `spawn`.
+
+| `random` | |
+|---|---|
+| `random.int(lo, hi)`, `random.float()`, `random.coin()` | From the operating system's randomness: an integer in `lo..hi`, a float in `[0, 1)`, a `bool` |
+| `random.shuffle(mut items)` | Puts a list in a random order |
+| `random.seeded(seed)`, `random.new()` | A `Rng` with the same methods (`int`, `float`, `coin`, `next_u64`), reproducible from its seed |
+
+| `date` | |
+|---|---|
+| `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
+| `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
+| `date.ymd(y, m, d): Result<DateTime>`, `date.parse(text): Result<DateTime>` | From parts, or ISO 8601 text such as `2024-03-09T14:05:00.250+01:00` |
+| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min` | Fields |
+| `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
+| `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
+| `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
+
+| `json` | |
+|---|---|
+| `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
+| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
+
+| `net` (TCP) | |
+|---|---|
+| `net.connect(host, port): Result<Conn>` | `@blocking` |
+| `net.listen(host, port): Result<Listener>` | `host` `""` listens on every address; port 0 picks a free one, kept in `l.port` |
+| `l.accept(): Result<Conn>`, `l.close()` | |
+| `c.read(max): Result<List<u8>>`, `c.read_all()`, `c.read_text()` | `read` gives an empty list at the end of the stream |
+| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+
+| `http` (HTTP/1.1; `https` is not supported yet) | |
+|---|---|
+| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Result<Response>`; `@blocking` |
+| `Response { status, headers, body }`, `r.ok()`, `r.header(name)` | Header names are lower case; lookups ignore case |
+| `http.listen(port): Result<Server>`, `s.port()`, `s.handle_one(handler)`, `s.run(handler)` | A server that answers one connection at a time with `handler: fn(Request): Response` |
+| `Request { method, target, headers, body }`, `req.path()`, `req.query(name)`, `req.header(name)` | |
+| `http.respond(status, body, content_type)` | A response; the content type defaults to plain text |
+| `http.encode(text)`, `http.decode(text)` | Percent-encoding for queries |
+
+```uni
+import http
+import json
+
+fn hello(req: http.Request): http.Response {
+    var v = json.object()
+    v.set("hello", json.text(req.query("name") ?? "world"))
+    return http.respond(200, v.to_json(), "application/json")
+}
+
+fn main(): Result<void> {
+    const server = http.listen(8080)?
+    print("listening on http://localhost:{server.port()}/")
+    server.run(hello)?
+}
+```
 
 ## 14. Unsafe code and C interop [core]
 

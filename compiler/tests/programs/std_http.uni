@@ -1,0 +1,35 @@
+import http
+import json
+
+fn hello(req: http.Request): http.Response {
+    if req.path() == "/echo" {
+        var v = json.object()
+        v.set("method", json.text(req.method))
+        v.set("name", json.text(req.query("name") ?? "nobody"))
+        v.set("body", json.text(req.body))
+        return http.respond(200, v.to_json(), "application/json")
+    }
+    return http.respond(404, "no page {req.path()}\n")
+}
+
+fn main(): Result<void> {
+    const server = http.listen(0)?
+    const port = server.port()
+    const worker = spawn(() => {
+        for _ in 0..3 {
+            const r = server.handle_one(hello)
+        }
+    })
+    const a = http.get("http://127.0.0.1:{port}/echo?name=Ada%20L")?
+    print(a)
+    print(a.header("Content-Type"))
+    print(json.parse(a.body)?.get("name"))
+    const b = http.post("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
+    print(b.body)
+    const c = http.get("http://127.0.0.1:{port}/missing")?
+    print("{c.status} {c.ok()} {c.body.trim()}")
+    print(http.get("https://example.com"))
+    print(http.get("http://127.0.0.1:1/"))
+    print(http.encode("a b&c/é"))
+    print(http.decode("a+b%26c%2F%C3%A9"))
+}

@@ -1,0 +1,15 @@
+fn main() {
+    print("a-b-c".replace("-", ", "))
+    print("ab".repeat(3))
+    const words: List<String> = ["x".copy(), "y".copy(), "z".copy()]
+    print(words.join(" + "))
+    print(["p", "q"].join(""))
+    var nums: List<i64> = [1, 2]
+    nums.extend([3, 4])
+    var names: List<String> = []
+    names.extend(words)
+    print(nums)
+    print(names)
+    print(String.from_utf8([104, 105]))
+    print(String.from_utf8([255]))
+}

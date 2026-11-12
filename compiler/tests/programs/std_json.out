@@ -1,0 +1,21 @@
+{"name":"Ada","age":36,"langs":["en","fr"],"ok":true,"pi":3.25,"none":null,"esc":"a\"b\né😀"}
+"Ada"
+Some(36)
+"fr"
+null
+a"b
+é😀
+{
+  "id": 7,
+  "tags": [
+    "x",
+    false
+  ],
+  "nested": {}
+}
+Err(Error { message: "invalid JSON at byte 6: expected a value" })
+Err(Error { message: "invalid JSON at byte 5: expected `:`" })
+Ok([])
+Ok(null)
+Ok(-0.0005)
+Err(Error { message: "invalid JSON at byte 4: a control character inside a string" })

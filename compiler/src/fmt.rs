@@ -196,6 +196,10 @@ fn space_between(toks: &[Token], src: &str, p: usize, i: usize, pp: Option<&Tok>
     if *a == Tok::Gt && *b == Tok::Eq && toks[p].span.hi == toks[i].span.lo {
         return false;
     }
+    // Likewise `>>` is two `>` side by side; outside type arguments it is a shift.
+    if *a == Tok::Gt && *b == Tok::Gt && toks[p].span.hi == toks[i].span.lo && generic_depth == 0 {
+        return false;
+    }
     // After `.`, a keyword is a name: `items.iter().any(f)`.
     let a_is_name = matches!(pp, Some(Tok::Dot)) && lexer::token_text(a).chars().all(|c| c.is_ascii_lowercase()) && !lexer::token_text(a).is_empty();
     // Whether `a`, an operator that can be prefix, is used as one here.

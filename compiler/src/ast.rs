@@ -269,6 +269,8 @@ pub enum ArmBody {
 pub enum Pattern {
     Wild(Span),
     Bind(Ident),
+    /// `mut name`: a binding that changes the matched value in place.
+    MutBind(Ident),
     Int { text: String, neg: bool, span: Span },
     Str(String, Span),
     Char(u32, Span),
@@ -281,7 +283,7 @@ impl Pattern {
     pub fn span(&self) -> Span {
         match self {
             Pattern::Wild(s) | Pattern::Str(_, s) | Pattern::Char(_, s) | Pattern::Bool(_, s) | Pattern::Tuple(_, s) => *s,
-            Pattern::Bind(i) => i.span,
+            Pattern::Bind(i) | Pattern::MutBind(i) => i.span,
             Pattern::Int { span, .. } | Pattern::Variant { span, .. } => *span,
         }
     }

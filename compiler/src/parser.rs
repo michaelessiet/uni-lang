@@ -846,6 +846,10 @@ impl<'a> Parser<'a> {
                 Ok(Pattern::Variant { name, args, span: lo.to(self.prev_span()) })
             }
             Tok::Ident(_) => Ok(Pattern::Bind(self.ident()?)),
+            Tok::Mut => {
+                self.advance();
+                Ok(Pattern::MutBind(self.ident()?))
+            }
             Tok::Minus => {
                 self.advance();
                 match self.peek().clone() {
