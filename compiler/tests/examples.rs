@@ -30,6 +30,7 @@ const RUNNABLE: &[&str] = &[
     "21_async",
     "22_files",
     "23_modules",
+    "24_notes_service",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.

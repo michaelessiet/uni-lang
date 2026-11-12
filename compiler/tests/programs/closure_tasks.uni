@@ -1,0 +1,23 @@
+import http
+
+struct App {
+    greeting: String
+    hits: Mutex<i64>
+}
+
+async fn hello(req: http.Request, app: shared App): http.Response {
+    app.hits.lock() += 1
+    return http.text(200, "{app.greeting} #{app.hits.lock()}")
+}
+
+async fn main(): Result<void> {
+    const app = shared App { greeting: "hi".copy(), hits: Mutex.new(0) }
+    var r = http.Router {}
+    r.get("/", (req) => hello(req, app))
+    const server = http.listen(0)?
+    const running = server.serve(r)
+    print((await http.get("http://127.0.0.1:{server.port()}/")?).text())
+    print((await http.get("http://127.0.0.1:{server.port()}/")?).text())
+    server.stop()
+    await running?
+}

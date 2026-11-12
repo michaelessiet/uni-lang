@@ -69,6 +69,9 @@ python3 bench/run.py
 6. Package manager. (Done: git dependencies in `uni.toml`, minimal version
    selection, `uni.lock` with hashes, `import pkg`, and `uni new`, `add`,
    `remove`, `update`, `fetch`, `deps`. A registry can come later.)
+   Next, before step 7: building real programs in Uni and fixing what they
+   find ([docs/dogfooding.md](docs/dogfooding.md)). The first is
+   `examples/24_notes_service`, the end-to-end test of the language.
 7. Desktop platform layer and renderer (macOS, Windows, Linux).
 8. UI toolkit: layout, text, widgets, accessibility.
 9. iOS and Android.

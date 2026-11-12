@@ -38,6 +38,7 @@ say. Run all commands from the repository root.
 | `21_async` | `async fn`, `await`, `spawn`, `time.sleep`, cancellation |
 | `22_files` | `fs`, `os.env`, `process`, `defer` for cleanup |
 | `23_modules/` | A program in several files: `import`, `pub`, `uni.toml` |
+| `24_notes_service/` | The end-to-end test: an HTTP service with a router, middleware, signed-cookie sessions, a JSON API, WebSocket live updates, static files and a store saved to disk, driven by a scripted client; `test` blocks in its modules |
 
 ## Programs that must not compile
 

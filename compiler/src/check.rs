@@ -6153,7 +6153,9 @@ impl<'a> Checker<'a> {
             self.blocking_call(&fname, span);
         }
         if self.fns[f].is_async {
-            if !self.cur.is_async {
+            // A closure may start a task and give it back, as a handler with state does:
+            // `(req) => serve(req, app)`.
+            if !self.cur.is_async && self.cur.fn_name != "closure" {
                 if self.bad_await {
                     return ir::Expr::poison(span);
                 }

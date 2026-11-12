@@ -1,0 +1,102 @@
+// The notes, kept in memory and saved to a JSON file after every change.
+import fs
+import json
+import notes.note.{Note, Draft, from_json}
+
+struct State {
+    next_id: i64 = 1
+    notes: Map<i64, Note> = Map<i64, Note>.new()
+}
+
+// Copies of a store refer to the same notes.
+pub struct Store {
+    path: String
+    state: Mutex<State>
+
+    pub fn create(self, author: str, draft: Draft): Note {
+        const id = self.state.lock().next_id
+        self.state.lock().next_id += 1
+        const n = Note { id: id, title: draft.title.copy(), body: draft.body.copy(), author: author.copy(), tags: draft.tags.copy() }
+        self.state.lock().notes[id] = n.copy()
+        return n
+    }
+
+    pub fn get(self, id: i64): Note? {
+        return self.state.lock().notes.get(id).copy()
+    }
+
+    // Changes a note its author owns; `None` when there is no such note of theirs.
+    pub fn update(self, id: i64, author: str, draft: Draft): Note? {
+        const current = self.get(id)?
+        if current.author != author {
+            return None
+        }
+        const n = Note { id: id, title: draft.title.copy(), body: draft.body.copy(), author: author.copy(), tags: draft.tags.copy() }
+        self.state.lock().notes[id] = n.copy()
+        return n
+    }
+
+    pub fn remove(self, id: i64, author: str): bool {
+        if const n = self.get(id) {
+            if n.author == author {
+                const gone = self.state.lock().notes.remove(id)
+                return true
+            }
+        }
+        return false
+    }
+
+    // The notes, oldest first, that match `query` ("" for all).
+    pub fn list(self, query: str): List<Note> {
+        const all = self.state.lock().notes.copy()
+        var out: List<Note> = []
+        for _, n in all {
+            if query.len == 0 || n.matches(query) {
+                out.push(n.copy())
+            }
+        }
+        return out
+    }
+
+    pub fn count(self): i64 {
+        return self.state.lock().notes.len
+    }
+
+    pub fn to_json(self): json.Value {
+        var arr = json.array()
+        for n in self.list("") {
+            arr.push(n.to_json())
+        }
+        var v = json.object()
+        v.set("next_id", json.int(self.state.lock().next_id))
+        v.set("notes", arr)
+        return v
+    }
+
+    // Writes the file on a worker thread, so the server goes on meanwhile.
+    pub async fn save(self): Result<void> {
+        const text = self.to_json().pretty()
+        const path = self.path.copy()
+        return await spawn(() => fs.write_text(path, text))
+    }
+}
+
+// A store backed by `path`, with the notes already there.
+pub async fn open(path: str): Result<Store> {
+    const store = Store { path: path.copy(), state: Mutex.new(State {}) }
+    const p = path.copy()
+    const text = await spawn(() => if fs.exists(p) { fs.read_text(p) } else { Ok("".copy()) })
+    const content = text?
+    if content.len == 0 {
+        return store
+    }
+    const v = json.parse(content)?
+    const saved = v.get("notes")
+    for i in 0..saved.len() {
+        if const n = from_json(saved.at(i)) {
+            store.state.lock().notes[n.id] = n.copy()
+        }
+    }
+    store.state.lock().next_id = v.get("next_id").as_int() ?? 1
+    return store
+}

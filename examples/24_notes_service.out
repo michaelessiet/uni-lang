@@ -1,0 +1,37 @@
+page: 200 Some("text/html; charset=utf-8") true
+without a session: 401 {"error":"log in first"}
+bad name: 400 {"error":"a name is 1 to 20 letters, digits or _"}
+login: 200 {"user":"ada"}
+cookie is signed: true
+forged session: 401 {"error":"log in first"}
+live: Ok(Some(welcome))
+not JSON: 422 {"error":"the body must be a JSON object"}
+no title: 422 {"error":"a note needs a title"}
+create: 201 {"id":1,"title":"Groceries","body":"milk, eggs","author":"ada","tags":["home"]}
+location: Some("/api/notes/1")
+live: Ok(Some(created 1 Groceries))
+live: Ok(Some(created 2 Ideas))
+live: Ok(Some(created 3 Bob's))
+created: 201 201 201
+list: 200 [{"id":1,"title":"Groceries","body":"milk, eggs","author":"ada","tags":["home"]},{"id":2,"title":"Ideas","body":"a language","author":"ada","tags":[]},{"id":3,"title":"Bob's","body":"mine","author":"bob","tags":[]}]
+search: 200 [{"id":1,"title":"Groceries","body":"milk, eggs","author":"ada","tags":["home"]}]
+search by tag: 200 [{"id":1,"title":"Groceries","body":"milk, eggs","author":"ada","tags":["home"]}]
+one: 200 {"id":2,"title":"Ideas","body":"a language","author":"ada","tags":[]}
+missing: 404 {"error":"no note 99"}
+bad id: 400 {"error":"a note id is a number"}
+wrong method: 405 method not allowed
+
+update: 200 {"id":2,"title":"Ideas","body":"a better language","author":"ada","tags":[]}
+live: Ok(Some(updated 2))
+update another's: 404 {"error":"no note 3 of yours"}
+delete another's: 404 {"error":"no note 1 of yours"}
+delete: 204 0
+live: Ok(Some(deleted 3))
+batch: 25 created
+too large: 413 the request body is too large
+
+stats: 200 {"notes":27,"listeners":1}
+live: Ok(Some(pong))
+live: Ok(None)
+server stopped
+after a restart: 27 notes, next id 29

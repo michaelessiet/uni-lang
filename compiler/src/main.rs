@@ -527,7 +527,9 @@ fn cmd_test(args: &[String]) -> i32 {
     // Every file with tests, each built as the start of a program.
     let (mut passed, mut failed, mut broken, mut count) = (0, 0, 0, 0);
     for (file, root) in files {
-        let has_tests = std::fs::read_to_string(&file).map(|t| t.lines().any(|l| l.starts_with("test \""))).unwrap_or(false);
+        // Files whose tests the filter leaves out are not built or counted.
+        let wanted = |l: &str| l.starts_with("test \"") && filter.as_deref().map(|f| l.contains(f)).unwrap_or(true);
+        let has_tests = std::fs::read_to_string(&file).map(|t| t.lines().any(wanted)).unwrap_or(false);
         if !has_tests {
             continue;
         }

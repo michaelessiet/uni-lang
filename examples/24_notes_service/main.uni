@@ -1,0 +1,48 @@
+// A notes service, and the end-to-end test of the language: a router with middleware and
+// path parameters, sessions in signed cookies, a JSON API, live updates over WebSockets,
+// static files, a store saved to disk on a worker thread, and a graceful stop. `scenario.uni`
+// then plays a client against it and prints what happens.
+//
+// Run from the repository root: uni run examples/24_notes_service
+import crypto
+import encoding
+import fs
+import http
+import os
+import notes.store
+import scenario
+import web.api
+import web.live
+
+async fn main(): Result<void> {
+    const dir = os.env("TMPDIR") ?? "/tmp".copy()
+    const data = "{dir}/uni-notes-{encoding.hex(crypto.random_bytes(6))}.json"
+    const notes = await store.open(data)?
+    const app = shared api.App { store: notes, hub: live.hub(), secret: crypto.random_bytes(32) }
+
+    var r = http.Router {}
+    r.use((req, next) => api.guard(req, next, app))
+    r.post("/login", (req) => api.login(req, app))
+    r.get("/api/notes", (req) => api.list(req, app))
+    r.post("/api/notes", (req) => api.create(req, app))
+    r.get("/api/notes/:id", (req) => api.show(req, app))
+    r.put("/api/notes/:id", (req) => api.update(req, app))
+    r.delete("/api/notes/:id", (req) => api.remove(req, app))
+    r.get("/api/stats", (req) => api.stats(req, app))
+    r.websocket("/live", (ws) => live.serve(ws, app.hub))
+    r.static_files("/", "examples/24_notes_service/public")
+
+    const server = http.listen(0, http.Config { max_body: 65536 })?
+    const running = server.serve(r)
+    const result = await scenario.run("http://127.0.0.1:{server.port()}", "ws://127.0.0.1:{server.port()}")
+    server.stop()
+    await running?
+    print("server stopped")
+
+    // What was saved is there when the service starts again.
+    const again = await store.open(data)?
+    print("after a restart: {again.count()} notes, next id {again.to_json().get("next_id")}")
+    const path = data.copy()
+    const removed = await spawn(() => fs.remove(path))
+    return result
+}

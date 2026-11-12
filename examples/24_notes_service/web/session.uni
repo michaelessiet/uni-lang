@@ -1,0 +1,55 @@
+// Sessions as signed cookies: `name.signature`, where the signature is an HMAC of the name
+// with the server's secret, so a client cannot claim another name.
+import crypto
+import encoding
+
+pub fn sign(user: str, secret: [u8]): String {
+    const mac = crypto.hmac_sha256(secret, user.bytes().to_list())
+    return "{user}.{encoding.base64url(mac)}"
+}
+
+// The user a token names, if its signature is right.
+pub fn verify(token: str, secret: [u8]): String? {
+    var dot = -1
+    for i in 0..token.len {
+        if token[i] == 46 {
+            dot = i
+        }
+    }
+    if dot <= 0 {
+        return None
+    }
+    const user = token[0..dot]
+    const given = encoding.base64_decode(token[dot + 1..token.len]).ok()?
+    const want = crypto.hmac_sha256(secret, user.bytes().to_list())
+    return if crypto.equal(given, want) { Some(user.copy()) } else { None }
+}
+
+// A user name: 1 to 20 letters, digits or `_`.
+pub fn valid_name(name: str): bool {
+    if name.len == 0 || name.len > 20 {
+        return false
+    }
+    for c in name.bytes() {
+        const ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
+        if !ok {
+            return false
+        }
+    }
+    return true
+}
+
+test "a signed name verifies, and a changed one does not" {
+    const secret: List<u8> = [1, 2, 3]
+    const token = sign("ada", secret)
+    assert verify(token, secret) == Some("ada".copy())
+    assert verify(token.replace("ada", "bob"), secret) == None
+    assert verify(token, [9]) == None
+    assert verify("nodot", secret) == None
+}
+
+test "names are checked" {
+    assert valid_name("ada_1")
+    assert !valid_name("")
+    assert !valid_name("a b")
+}

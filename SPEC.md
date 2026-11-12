@@ -1395,7 +1395,9 @@ closure. Its operand must be a task (E0708). It may appear anywhere in an
 expression except in a part that may not run, such as the right side of `&&`,
 `||` or `??` or a branch of an `if` expression (E0707); there, move it into its
 own statement. An `async fn` can only be called from another `async fn`
-(E0704); `main` may be `async fn main()` or `async fn main(): Result<void>`.
+(E0704), or from a closure, which gives the task back to its caller as in
+`r.get("/notes", (req) => list_notes(req, app))`; this is how a handler reaches
+state, since there are no mutable globals. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is

@@ -1,0 +1,7 @@
+examples/24_notes_service/notes/note.uni
+ok      a note survives a trip through JSON
+ok      drafts are checked
+examples/24_notes_service/web/session.uni
+ok      a signed name verifies, and a changed one does not
+ok      names are checked
+4 passed, 0 failed (in 2 files)
