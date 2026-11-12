@@ -1,0 +1,7 @@
+fn bump(mut n: i64) {
+    n += 1
+}
+
+fn main() {
+    const f = bump
+}

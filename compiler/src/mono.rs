@@ -13,13 +13,21 @@ struct Mono {
     p: Program,
     fn_inst: HashMap<(FnId, Vec<Ty>), FnId>,
     struct_inst: HashMap<(usize, Vec<Ty>), usize>,
+    enum_inst: HashMap<(usize, Vec<Ty>), usize>,
     fn_subst: HashMap<FnId, HashMap<u32, Ty>>,
     queue: Vec<FnId>,
     vtables: HashMap<(Ty, usize), Vec<FnId>>,
 }
 
 pub fn monomorphize(p: Program) -> Program {
-    let mut m = Mono { p, fn_inst: HashMap::new(), struct_inst: HashMap::new(), fn_subst: HashMap::new(), queue: vec![], vtables: HashMap::new() };
+    let mut m = Mono { p, fn_inst: HashMap::new(), struct_inst: HashMap::new(), enum_inst: HashMap::new(), fn_subst: HashMap::new(), queue: vec![], vtables: HashMap::new() };
+    for (id, e) in m.p.enums.iter().enumerate() {
+        if let Some((t, args)) = &e.template {
+            if *t != id {
+                m.enum_inst.insert((*t, args.clone()), id);
+            }
+        }
+    }
     for (id, s) in m.p.structs.iter().enumerate() {
         if let Some((t, args)) = &s.template {
             if *t != id {
@@ -32,9 +40,31 @@ pub fn monomorphize(p: Program) -> Program {
             m.rewrite(f, &HashMap::new());
         }
     }
-    while let Some(f) = m.queue.pop() {
-        let subst = m.fn_subst[&f].clone();
-        m.rewrite(f, &subst);
+    // Instantiating functions can make new struct instances, whose `display` methods are
+    // instantiated in turn, until nothing new appears.
+    loop {
+        while let Some(f) = m.queue.pop() {
+            let subst = m.fn_subst[&f].clone();
+            m.rewrite(f, &subst);
+        }
+        let mut added = false;
+        for id in 0..m.p.structs.len() {
+            if m.p.structs[id].display && m.p.structs[id].display_fn.is_none() && !m.p.structs[id].is_abstract() {
+                let f = m.method_of(&Ty::Struct(id), "display");
+                m.p.structs[id].display_fn = f;
+                added = true;
+            }
+        }
+        for id in 0..m.p.enums.len() {
+            if m.p.enums[id].display && m.p.enums[id].display_fn.is_none() && !m.p.enums[id].is_abstract() {
+                let f = m.method_of(&Ty::Enum(id), "display");
+                m.p.enums[id].display_fn = f;
+                added = true;
+            }
+        }
+        if !added && m.queue.is_empty() {
+            break;
+        }
     }
     let mut vt: Vec<(Ty, usize, Vec<FnId>)> = m.vtables.into_iter().map(|((t, i), fs)| (t, i, fs)).collect();
     vt.sort_by_key(|v| v.2.first().copied().unwrap_or(0));
@@ -61,7 +91,7 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Result(a, b) => format!("Res_{}_{}", mangle(p, a), mangle(p, b)),
         Ty::Tuple(ts) => format!("Tup{}_{}", ts.len(), ts.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_")),
         Ty::Struct(id) => struct_c_name(p, *id),
-        Ty::Enum(id) => p.enums[*id].name.clone(),
+        Ty::Enum(id) => enum_c_name(p, *id),
         Ty::Any(i) => format!("any_{}", p.interfaces[*i].name),
         Ty::Param(n) => format!("P{}", n),
         Ty::Shared(e, _) => format!("Rc_{}", mangle(p, e)),
@@ -75,6 +105,15 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::CString => "CString".into(),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
+    }
+}
+
+/// `Tree<i64>` becomes `Tree_i64`.
+pub fn enum_c_name(p: &Program, id: usize) -> String {
+    let e = &p.enums[id];
+    match &e.template {
+        Some((t, args)) if *t != id => format!("{}_{}", p.enums[*t].name, args.iter().map(|a| mangle(p, a)).collect::<Vec<_>>().join("_")),
+        _ => e.name.clone(),
     }
 }
 
@@ -92,6 +131,10 @@ fn finalize(p: &mut Program) {
     let names: Vec<String> = (0..p.structs.len()).map(|i| struct_c_name(p, i)).collect();
     for (s, n) in p.structs.iter_mut().zip(names) {
         s.c_name = n;
+    }
+    let names: Vec<String> = (0..p.enums.len()).map(|i| enum_c_name(p, i)).collect();
+    for (e, n) in p.enums.iter_mut().zip(names) {
+        e.name = n;
     }
     let layouts = Layouts {
         structs: p.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
@@ -145,13 +188,51 @@ impl Mono {
                 }
                 _ => t.clone(),
             },
+            Ty::Enum(id) => match self.p.enums[*id].template.clone() {
+                Some((tid, args)) if !map.is_empty() && args.iter().any(|a| a.has_params() || self.mentions_struct_params(a)) => {
+                    let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
+                    Ty::Enum(self.enum_instance(tid, new))
+                }
+                _ => t.clone(),
+            },
             other => other.clone(),
         }
+    }
+
+    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+        let params = self.p.enums[tid].tparams.clone();
+        if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
+            return tid;
+        }
+        if let Some(&id) = self.enum_inst.get(&(tid, args.clone())) {
+            return id;
+        }
+        let id = self.p.enums.len();
+        self.enum_inst.insert((tid, args.clone()), id);
+        let map: HashMap<u32, Ty> = params.iter().cloned().zip(args.iter().cloned()).collect();
+        let template = self.p.enums[tid].clone();
+        self.p.enums.push(ir::EnumDef {
+            name: String::new(),
+            template: Some((tid, args)),
+            tparams: vec![],
+            variants: vec![],
+            methods: template.methods.clone(),
+            display: template.display,
+            display_fn: None,
+        });
+        let variants = template
+            .variants
+            .iter()
+            .map(|v| ir::VariantDef { name: v.name.clone(), fields: v.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: self.subst(&f.ty, &map) }).collect() })
+            .collect();
+        self.p.enums[id].variants = variants;
+        id
     }
 
     fn mentions_struct_params(&self, t: &Ty) -> bool {
         match t {
             Ty::Struct(id) => self.p.structs[*id].is_abstract(),
+            Ty::Enum(id) => self.p.enums[*id].is_abstract(),
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.mentions_struct_params(e),
             Ty::Result(a, b) => self.mentions_struct_params(a) || self.mentions_struct_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_struct_params(t)),
@@ -178,6 +259,8 @@ impl Mono {
             template: Some((tid, args)),
             tparams: vec![],
             methods: template.methods.clone(),
+            display: template.display,
+            display_fn: None,
         });
         let fields = template.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: self.subst(&f.ty, &map) }).collect();
         self.p.structs[id].fields = fields;
@@ -215,7 +298,14 @@ impl Mono {
                 };
                 Some(self.fn_instance(f, targs))
             }
-            Ty::Enum(id) => self.p.enums[*id].methods.get(name).copied(),
+            Ty::Enum(id) => {
+                let f = *self.p.enums[*id].methods.get(name)?;
+                let targs = match &self.p.enums[*id].template {
+                    Some((t, args)) if *t != *id => args.clone(),
+                    _ => vec![],
+                };
+                Some(self.fn_instance(f, targs))
+            }
             _ => None,
         }
     }
@@ -230,6 +320,11 @@ impl Mono {
             e.ty = self.subst(&e.ty, map);
             match &mut e.kind {
                 K::Call(callee, targs, _) if !targs.is_empty() => {
+                    let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
+                    *callee = self.fn_instance(*callee, concrete);
+                    targs.clear();
+                }
+                K::FnRef(callee, targs) if !targs.is_empty() => {
                     let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
                     *callee = self.fn_instance(*callee, concrete);
                     targs.clear();

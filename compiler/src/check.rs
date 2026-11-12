@@ -23,6 +23,8 @@ enum Sym {
     TParam(u32),
     /// `import a.b`: another file of the program.
     Module(usize),
+    /// `type Name = ...`
+    Alias(usize),
 }
 
 struct FieldInfo<'a> {
@@ -63,6 +65,11 @@ struct EnumInfo<'a> {
     owned: bool,
     decl: &'a ast::EnumDecl,
     implements: Vec<usize>,
+    /// As for structs: the type parameters of a generic enum, the template and type arguments of
+    /// an instance, and whether an instance's variants have been filled in.
+    tparams: Vec<u32>,
+    template: Option<(usize, Vec<Ty>)>,
+    filled: bool,
 }
 
 struct ParamInfo<'a> {
@@ -251,6 +258,14 @@ pub struct Checker<'a> {
     bad_await: bool,
     /// Whether the item being collected is `pub`.
     next_public: bool,
+    enum_instances: HashMap<(usize, Vec<Ty>), usize>,
+    visiting: std::cell::RefCell<HashSet<(u8, usize)>>,
+    /// `type` aliases, and whether each is being resolved (to catch one that refers to itself).
+    aliases: Vec<(&'a ast::AliasDecl, bool)>,
+    /// While an alias is resolved: what its type parameters stand for.
+    alias_args: HashMap<String, Ty>,
+    /// Types that implement `Display`: (is a struct, id).
+    display_types: HashSet<(bool, usize)>,
     /// `import c`: headers, libraries, the names the C namespaces go by, and what the
     /// headers declare, read when first needed.
     c_headers: Vec<String>,
@@ -405,7 +420,7 @@ fn item_span(item: &ast::Item) -> Span {
         ast::Item::Test(t) => t.span,
         ast::Item::Import(i) => i.span,
         ast::Item::Interface(i) => i.name.span,
-        ast::Item::Unsupported(_, s) => *s,
+        ast::Item::Alias(a) => a.name.span,
     }
 }
 
@@ -496,6 +511,11 @@ impl<'a> Checker<'a> {
             spawn_closure: false,
             bad_await: false,
             next_public: false,
+            enum_instances: HashMap::new(),
+            visiting: std::cell::RefCell::new(HashSet::new()),
+            aliases: vec![],
+            alias_args: HashMap::new(),
+            display_types: HashSet::new(),
             c_headers: vec![],
             c_links: vec![],
             c_aliases: HashMap::new(),
@@ -625,6 +645,8 @@ impl<'a> Checker<'a> {
                 template: s.template.clone(),
                 tparams: s.tparams.clone(),
                 methods: s.methods.clone(),
+                display: false,
+                display_fn: None,
             })
             .collect();
         let enums = self
@@ -632,6 +654,8 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|e| ir::EnumDef {
                 name: format!("{}{}", self.prefix_of(e.span), e.name),
+                template: e.template.clone(),
+                tparams: e.tparams.clone(),
                 variants: e
                     .variants
                     .iter()
@@ -641,8 +665,26 @@ impl<'a> Checker<'a> {
                     })
                     .collect(),
                 methods: e.methods.clone(),
+                display: false,
+                display_fn: None,
             })
             .collect();
+        let mut structs: Vec<ir::StructDef> = structs;
+        let mut enums: Vec<ir::EnumDef> = enums;
+        for (i, s) in structs.iter_mut().enumerate() {
+            let t = match &s.template {
+                Some((t, _)) => *t,
+                None => i,
+            };
+            s.display = self.display_types.contains(&(true, t));
+        }
+        for (i, e) in enums.iter_mut().enumerate() {
+            let t = match &e.template {
+                Some((t, _)) => *t,
+                None => i,
+            };
+            e.display = self.display_types.contains(&(false, t));
+        }
         let interfaces = self
             .ifaces
             .iter()
@@ -842,7 +884,9 @@ impl<'a> Checker<'a> {
                         "Eq" => bounds.push(Bound::Eq),
                         "Ord" => bounds.push(Bound::Ord),
                         "Hash" => bounds.push(Bound::Hash),
-                        "Display" | "Iterator" => self.err(unsupported(&format!("the `{}` interface", name.name), name.span)),
+                        // Every type can be printed, so `T: Display` asks for nothing more.
+                        "Display" => {}
+                        "Iterator" => self.err(unsupported("the `Iterator` interface", name.span)),
                         other => match self.globals.get(other).copied() {
                             Some(Sym::Iface(i)) => {
                                 self.add_ref(Sym::Iface(i), name.span);
@@ -909,6 +953,92 @@ impl<'a> Checker<'a> {
     }
 
     /// The type parameters of a struct or its instance, mapped to the instance's arguments.
+    fn enum_subst(&self, eid: usize) -> HashMap<u32, Ty> {
+        match &self.enums[eid].template {
+            Some((tid, args)) => self.enums[*tid].tparams.iter().cloned().zip(args.iter().cloned()).collect(),
+            None => HashMap::new(),
+        }
+    }
+
+    /// The enum for `Template<args>`, created on first use.
+    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+        let params = self.enums[tid].tparams.clone();
+        if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
+            return tid;
+        }
+        if let Some(&id) = self.enum_instances.get(&(tid, args.clone())) {
+            return id;
+        }
+        let id = self.enums.len();
+        self.enum_instances.insert((tid, args.clone()), id);
+        let shown: Vec<String> = args.iter().map(|a| self.show(a)).collect();
+        let t = &self.enums[tid];
+        let info = EnumInfo {
+            name: format!("{}<{}>", t.decl.name.name, shown.join(", ")),
+            span: t.span,
+            variants: vec![],
+            methods: t.methods.clone(),
+            owned: false,
+            decl: t.decl,
+            implements: t.implements.clone(),
+            tparams: vec![],
+            template: Some((tid, args)),
+            filled: false,
+        };
+        self.enums.push(info);
+        if self.fields_resolved {
+            self.fill_enum_instance(id);
+        }
+        id
+    }
+
+    fn fill_enum_instance(&mut self, id: usize) {
+        if self.enums[id].filled {
+            return;
+        }
+        self.enums[id].filled = true;
+        let Some((tid, _)) = self.enums[id].template.clone() else { return };
+        let map = self.enum_subst(id);
+        let tv: Vec<(String, Span, Vec<(String, Span, Ty, Span, Option<&'a ast::Expr>)>)> = self.enums[tid]
+            .variants
+            .iter()
+            .map(|v| (v.name.clone(), v.span, v.fields.iter().map(|f| (f.name.clone(), f.span, f.ty.clone(), f.ty_span, f.default)).collect()))
+            .collect();
+        let mut variants = vec![];
+        for (name, span, fields) in tv {
+            let fields = fields.into_iter().map(|(n, s, t, ts, d)| FieldInfo { name: n, span: s, ty: self.subst(&t, &map), ty_span: ts, default: d }).collect();
+            variants.push(VariantInfo { name, span, fields });
+        }
+        let owned = variants.iter().any(|v: &VariantInfo| v.fields.iter().any(|f| self.is_owned(&f.ty)));
+        self.enums[id].variants = variants;
+        self.enums[id].owned = owned;
+        self.enums[id].methods = self.enums[tid].methods.clone();
+        self.enums[id].implements = self.enums[tid].implements.clone();
+    }
+
+    /// The instance a generic enum's variant belongs to, from the expected type; `None` when it
+    /// has to be inferred from the values.
+    fn enum_target(&self, eid: usize, exp: Option<&Ty>) -> Option<usize> {
+        if self.enums[eid].tparams.is_empty() {
+            return Some(eid);
+        }
+        if let Some(Ty::Enum(e)) = exp.map(|t| match t {
+            Ty::Option(i) => &**i,
+            Ty::Result(i, _) => &**i,
+            o => o,
+        }) {
+            if self.enums[*e].template.as_ref().map(|(t, _)| *t == eid).unwrap_or(false) {
+                return Some(*e);
+            }
+        }
+        // Inside the enum's own methods its parameters are in scope.
+        let params = &self.enums[eid].tparams;
+        if params.iter().all(|p| self.generic_scope.values().any(|q| q == p)) {
+            return Some(eid);
+        }
+        None
+    }
+
     fn struct_subst(&self, sid: usize) -> HashMap<u32, Ty> {
         match &self.structs[sid].template {
             Some((tid, args)) => self.structs[*tid].tparams.iter().cloned().zip(args.iter().cloned()).collect(),
@@ -1012,6 +1142,13 @@ impl<'a> Checker<'a> {
                 }
                 None => t.clone(),
             },
+            Ty::Enum(id) => match self.enums[*id].template.clone() {
+                Some((tid, args)) => {
+                    let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
+                    Ty::Enum(self.enum_instance(tid, new))
+                }
+                None => t.clone(),
+            },
             other => other.clone(),
         }
     }
@@ -1026,6 +1163,7 @@ impl<'a> Checker<'a> {
             Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Set(e) => self.mentions_params(e),
             Ty::Map(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
+            Ty::Enum(id) => self.enums[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
             _ => false,
         }
     }
@@ -1064,12 +1202,16 @@ impl<'a> Checker<'a> {
             todo.push((true, sid, &self.structs[sid].decl.implements));
         }
         for eid in 0..self.enums.len() {
+            if self.enums[eid].template.as_ref().map(|(t, _)| *t != eid).unwrap_or(false) {
+                continue;
+            }
             todo.push((false, eid, &self.enums[eid].decl.implements));
         }
         for (is_struct, id, list) in todo {
             let at = if is_struct { self.structs[id].span } else { self.enums[id].span };
             self.enter(self.module_at(at));
             let mut ids = vec![];
+            let mut display: Option<Span> = None;
             for t in list {
                 match t {
                     ast::TypeExpr::Named { name, args, .. } if args.is_empty() => match self.globals.get(&name.name).copied() {
@@ -1078,6 +1220,7 @@ impl<'a> Checker<'a> {
                             ids.push((i, name.span));
                         }
                         _ if matches!(name.name.as_str(), "Eq" | "Ord" | "Hash") => {}
+                        _ if name.name == "Display" => display = Some(name.span),
                         _ => self.err(Diagnostic::new("E0111", format!("unknown interface `{}`", name.name), name.span, "not declared")),
                     },
                     ast::TypeExpr::Qualified(m, n, args, _) if args.is_empty() => {
@@ -1128,6 +1271,23 @@ impl<'a> Checker<'a> {
             } else {
                 self.enums[id].implements = list;
             }
+            // `implements Display`: a method `display(self): String` decides how it prints.
+            if let Some(dspan) = display {
+                match methods.get("display").copied() {
+                    None => self.err(
+                        Diagnostic::new("E0131", format!("`{}` implements `Display` but has no method `display`", tname), tspan, "add `fn display(self): String`")
+                            .related(dspan, "`Display` listed here"),
+                    ),
+                    Some(f) => {
+                        let ok = self.fns[f].params.len() == 1 && self.fns[f].params[0].is_self && self.fns[f].params[0].mode == ParamMode::Read && self.fns[f].ret == Ty::String;
+                        if !ok {
+                            let fspan = self.fns[f].span;
+                            self.err(Diagnostic::new("E0132", format!("`display` in `{}` does not match `Display`", tname), fspan, "expected `fn display(self): String`"));
+                        }
+                    }
+                }
+                self.display_types.insert((is_struct, id));
+            }
         }
         // Instances created so far take their template's interfaces.
         for sid in 0..self.structs.len() {
@@ -1164,6 +1324,7 @@ impl<'a> Checker<'a> {
             Sym::Iface(i) => self.ifaces[i].span,
             Sym::TParam(p) => self.tparams[p as usize].span,
             Sym::Module(_) => Span::default(),
+            Sym::Alias(i) => self.aliases[i].0.name.span,
         }
     }
 
@@ -1191,10 +1352,9 @@ impl<'a> Checker<'a> {
                     self.declare(&s.name, Sym::Struct(id));
                 }
                 ast::Item::Enum(e) => {
-                    if !e.generics.is_empty() {
-                        self.err(unsupported("generic enums", e.name.span));
-                    }
                     let id = self.enums.len();
+                    let tparams = self.new_tparams(&e.generics);
+                    let template = if tparams.is_empty() { None } else { Some((id, tparams.iter().map(|p| Ty::Param(*p)).collect())) };
                     self.enums.push(EnumInfo {
                         name: e.name.name.clone(),
                         span: e.name.span,
@@ -1203,6 +1363,9 @@ impl<'a> Checker<'a> {
                         owned: false,
                         decl: e,
                         implements: vec![],
+                        tparams,
+                        template,
+                        filled: true,
                     });
                     self.declare(&e.name, Sym::Enum(id));
                 }
@@ -1284,14 +1447,51 @@ impl<'a> Checker<'a> {
                     }
                     self.modules.insert(name, imp.span);
                 }
-                ast::Item::Unsupported(what, span) => self.err(unsupported(what, *span)),
+                ast::Item::Alias(a) => {
+                    let id = self.aliases.len();
+                    self.aliases.push((a, false));
+                    self.declare(&a.name, Sym::Alias(id));
+                }
             }
         }
+    }
+
+    /// The type an alias stands for, with `args` for its type parameters.
+    fn alias_type(&mut self, i: usize, args: &[ast::TypeExpr], span: Span) -> Ty {
+        let decl = self.aliases[i].0;
+        if decl.generics.len() != args.len() {
+            let want = decl.generics.len();
+            self.err(Diagnostic::new(
+                "E0115",
+                format!("`{}` takes {} type argument{}, found {}", decl.name.name, want, if want == 1 { "" } else { "s" }, args.len()),
+                span,
+                "wrong number of type arguments",
+            ));
+            return Ty::Poison;
+        }
+        if self.aliases[i].1 {
+            self.err(Diagnostic::new("E0119", format!("the type alias `{}` is defined in terms of itself", decl.name.name), decl.name.span, "an alias names a type; it cannot contain itself"));
+            return Ty::Poison;
+        }
+        // The arguments are types of the place that uses the alias.
+        let targs: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
+        let map: HashMap<String, Ty> = decl.generics.iter().map(|g| g.name.name.clone()).zip(targs).collect();
+        let prev = self.enter(self.module_at(decl.name.span));
+        let saved_args = std::mem::replace(&mut self.alias_args, map);
+        let saved_scope = std::mem::take(&mut self.generic_scope);
+        self.aliases[i].1 = true;
+        let t = self.resolve_type(&decl.ty);
+        self.aliases[i].1 = false;
+        self.generic_scope = saved_scope;
+        self.alias_args = saved_args;
+        self.enter(prev);
+        t
     }
 
     fn push_fn(&mut self, f: &'a ast::FnDecl, owner: Option<(Ty, String)>) -> usize {
         let mut tparams = match &owner {
             Some((Ty::Struct(sid), _)) => self.structs[*sid].tparams.clone(),
+            Some((Ty::Enum(eid), _)) => self.enums[*eid].tparams.clone(),
             _ => vec![],
         };
         tparams.extend(self.new_tparams(&f.generics));
@@ -1388,8 +1588,12 @@ impl<'a> Checker<'a> {
         }
         self.generic_scope.clear();
         for eid in 0..self.enums.len() {
+            if self.enums[eid].template.as_ref().map(|(t, _)| *t != eid).unwrap_or(false) {
+                continue;
+            }
             let decl = self.enums[eid].decl;
             self.enter(self.module_at(decl.name.span));
+            self.generic_scope = self.scope_of(&self.enums[eid].tparams.clone());
             let mut variants = vec![];
             let mut seen: HashSet<String> = HashSet::new();
             for v in &decl.variants {
@@ -1423,6 +1627,9 @@ impl<'a> Checker<'a> {
         self.fields_resolved = true;
         for id in 0..self.structs.len() {
             self.fill_instance(id, None);
+        }
+        for id in 0..self.enums.len() {
+            self.fill_enum_instance(id);
         }
         loop {
             let mut changed = false;
@@ -1657,6 +1864,12 @@ impl<'a> Checker<'a> {
                     self.add_ref(Sym::TParam(p), name.span);
                     return Ty::Param(p);
                 }
+                if let Some(t) = self.alias_args.get(n) {
+                    return t.clone();
+                }
+                if let Some(Sym::Alias(i)) = self.globals.get(n).copied() {
+                    return self.alias_type(i, args, *span);
+                }
                 let arity = |c: &mut Self, want: usize| -> bool {
                     if args.len() != want {
                         c.err(Diagnostic::new(
@@ -1783,7 +1996,21 @@ impl<'a> Checker<'a> {
                     }
                     Some(Sym::Enum(id)) => {
                         self.add_ref(Sym::Enum(id), name.span);
-                        Ty::Enum(id)
+                        let want = self.enums[id].tparams.len();
+                        if want == 0 {
+                            if !args.is_empty() {
+                                arity(self, 0);
+                            }
+                            return Ty::Enum(id);
+                        }
+                        if !arity(self, want) {
+                            return Ty::Poison;
+                        }
+                        let targs: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
+                        if targs.iter().any(|t| t.is_poison()) {
+                            return Ty::Poison;
+                        }
+                        Ty::Enum(self.enum_instance(id, targs))
                     }
                     Some(Sym::Iface(i)) => {
                         self.err(Diagnostic::new(
@@ -1868,6 +2095,9 @@ impl<'a> Checker<'a> {
             }
         }
         for (i, e) in self.enums.iter().enumerate() {
+            if e.template.as_ref().map(|(t, _)| *t != i).unwrap_or(false) {
+                continue;
+            }
             if !is_pascal(&e.name) {
                 todo.push(("type".into(), "PascalCase".into(), e.name.clone(), e.span, get(self, Sym::Enum(i)), to_pascal(&e.name)));
             }
@@ -3513,6 +3743,7 @@ impl<'a> Checker<'a> {
                 let t = match &ty.kind {
                     ast::ExprKind::TypePath { name, args } => self.resolve_type(&ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: ty.span }),
                     ast::ExprKind::Name(n) if (n.name == "Map" || n.name == "Set") && exp.map(|e| matches!(e, Ty::Map(..) | Ty::Set(_))).unwrap_or(false) => exp.unwrap().clone(),
+                    ast::ExprKind::Name(n) if matches!(self.globals.get(&n.name), Some(Sym::Alias(_))) => self.type_of_name(ty).unwrap_or(Ty::Poison),
                     _ => {
                         self.err(Diagnostic::new("E0101", format!("`{}` is not a map or set type", self.text(ty.span)), ty.span, "write the type in full, as in `Map<String, i64> { \"a\": 1 }`"));
                         for (k, v) in entries {
@@ -3722,8 +3953,7 @@ impl<'a> Checker<'a> {
             }
             Sym::Fn(f) => {
                 self.add_ref(Sym::Fn(f), span);
-                self.err(unsupported("functions used as values", span));
-                ir::Expr::poison(span)
+                self.fn_value(f, id, span, exp)
             }
             Sym::Struct(_) | Sym::Enum(_) => {
                 self.err(Diagnostic::new("E0101", format!("`{}` is a type, not a value", id.name), span, "write a struct literal or call one of its functions"));
@@ -3734,6 +3964,53 @@ impl<'a> Checker<'a> {
                 ir::Expr::poison(span)
             }
         }
+    }
+
+    /// A named function used as a value, as in `items.sort_by(shorter)`.
+    fn fn_value(&mut self, f: usize, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let info = &self.fns[f];
+        let why = if info.is_async {
+            Some("it is `async`; call it to start a task, or wrap the call in a closure")
+        } else if info.is_extern {
+            Some("it is an `extern fn`; wrap the call in a closure inside `unsafe`")
+        } else if info.blocking {
+            Some("it is `@blocking`, which a `fn` value cannot say; wrap the call in a closure")
+        } else if info.ret_ref {
+            Some("it returns a view (`&T`)")
+        } else if info.params.iter().any(|p| p.mode != ParamMode::Read) {
+            Some("it has a `mut` or `own` parameter, and `fn` values take their arguments read-only")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.err(Diagnostic::new("E0139", format!("`{}` cannot be used as a value", id.name), span, why));
+            return ir::Expr::poison(span);
+        }
+        let params: Vec<Ty> = info.params.iter().map(|p| p.ty.clone()).collect();
+        let ret = info.ret.clone();
+        let tparams = info.tparams.clone();
+        let mut subst = HashMap::new();
+        if !tparams.is_empty() {
+            // The type arguments come from the `fn` type the value is used as.
+            if let Some(Ty::Fn(eps, er)) = exp.map(|t| match t {
+                Ty::Option(i) => &**i,
+                o => o,
+            }) {
+                let (eps, er) = (eps.clone(), er.clone());
+                for (p, e) in params.iter().zip(&eps) {
+                    self.unify(p, e, &mut subst, &tparams);
+                }
+                self.unify(&ret, &er, &mut subst, &tparams);
+            }
+            if tparams.iter().any(|p| !subst.contains_key(p)) {
+                self.err(Diagnostic::new("E0107", format!("cannot tell the type arguments of `{}` here", id.name), span, format!("use it where a `fn` type is expected, or write them out in a closure: `(x) => {}(x)`", id.name)));
+                return ir::Expr::poison(span);
+            }
+        }
+        let params: Vec<Ty> = params.iter().map(|t| self.subst(t, &subst)).collect();
+        let ret = self.subst(&ret, &subst);
+        let targs: Vec<Ty> = tparams.iter().map(|p| subst[p].clone()).collect();
+        self.mk(K::FnRef(f, targs), Ty::Fn(params, Box::new(ret)), span)
     }
 
     fn name_value(&mut self, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
@@ -3819,6 +4096,7 @@ impl<'a> Checker<'a> {
         };
         let Some(sym) = self.module_item(idx, n) else { return Ty::Poison };
         match sym {
+            Sym::Alias(i) => self.alias_type(i, args, span),
             Sym::Struct(id) => {
                 self.add_ref(Sym::Struct(id), n.span);
                 let want = self.structs[id].tparams.len();
@@ -3931,12 +4209,17 @@ impl<'a> Checker<'a> {
                     "Set" => Some(Ty::Set(Box::new(Ty::Poison))),
                     "Arena" => Some(Ty::Arena),
                     "Box" => Some(Ty::Boxed(Box::new(Ty::Poison))),
-                    _ => match self.globals.get(&n.name) {
-                        Some(Sym::Struct(id)) => Some(Ty::Struct(*id)),
-                        Some(Sym::Enum(id)) => Some(Ty::Enum(*id)),
+                    _ => match self.globals.get(&n.name).copied() {
+                        Some(Sym::Struct(id)) => Some(Ty::Struct(id)),
+                        Some(Sym::Enum(id)) => Some(Ty::Enum(id)),
+                        Some(Sym::Alias(i)) => Some(self.alias_type(i, &[], n.span)),
                         _ => None,
                     },
                 }
+            }
+            // `Tree<str>.Leaf`
+            ast::ExprKind::TypePath { name, args } if matches!(self.globals.get(&name.name), Some(Sym::Enum(_))) && self.lookup_local(&name.name).is_none() => {
+                Some(self.resolve_type(&ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: base.span }))
             }
             _ => None,
         }
@@ -3995,6 +4278,17 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         if let Some(t) = self.type_of_name(base) {
+            let t = match t {
+                Ty::Enum(tid) if !self.enums[tid].tparams.is_empty() => match self.enum_target(tid, _exp) {
+                    Some(i) => Ty::Enum(i),
+                    None => {
+                        let n = self.enums[tid].decl.name.name.clone();
+                        self.err(Diagnostic::new("E0107", format!("cannot tell the type arguments of `{}` here", n), span, format!("write them out, as in `{}<i64>.{}`, or add a type annotation", n, name.name)));
+                        return ir::Expr::poison(span);
+                    }
+                },
+                other => other,
+            };
             if let Ty::Enum(eid) = &t {
                 if let ast::ExprKind::Name(tn) = &base.kind {
                     self.add_ref(Sym::Enum(*eid), tn.span);
@@ -4308,9 +4602,20 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) | Ty::Map(a, b) => self.contains_fn_in(a, seen) || self.contains_fn_in(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.contains_fn_in(t, seen)),
             Ty::Struct(id) => seen.insert(*id) && self.structs[*id].fields.iter().any(|f| self.contains_fn_in(&f.ty, seen)),
-            Ty::Enum(id) => self.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| self.contains_fn_in(&f.ty, seen))),
+            Ty::Enum(id) => seen.insert(usize::MAX - *id) && self.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| self.contains_fn_in(&f.ty, seen))),
             _ => false,
         }
+    }
+
+    /// Asks a question about a struct or enum that may contain itself (through a `Box`): while
+    /// it is being answered, the type is assumed to have the property.
+    fn guarded(&self, key: (u8, usize), f: impl FnOnce() -> bool) -> bool {
+        if !self.visiting.borrow_mut().insert(key) {
+            return true;
+        }
+        let r = f();
+        self.visiting.borrow_mut().remove(&key);
+        r
     }
 
     fn orderable(&self, t: &Ty) -> bool {
@@ -4318,8 +4623,8 @@ impl<'a> Checker<'a> {
             Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Str | Ty::String | Ty::Poison => true,
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.orderable(e),
             Ty::Tuple(ts) => ts.iter().all(|t| self.orderable(t)),
-            Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.orderable(&f.ty)),
-            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.orderable(&f.ty))),
+            Ty::Struct(id) => self.guarded((0, *id), || self.structs[*id].fields.iter().all(|f| self.orderable(&f.ty))),
+            Ty::Enum(id) => self.guarded((1, *id), || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.orderable(&f.ty)))),
             Ty::Param(p) => self.tparams[*p as usize].bounds.contains(&Bound::Ord),
             Ty::Shared(e, _) => self.orderable(e),
             _ => false,
@@ -4334,8 +4639,8 @@ impl<'a> Checker<'a> {
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
             Ty::Result(a, b) => self.comparable(a) && self.comparable(b),
             Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t)),
-            Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.comparable(&f.ty)),
-            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.comparable(&f.ty))),
+            Ty::Struct(id) => self.guarded((0, *id), || self.structs[*id].fields.iter().all(|f| self.comparable(&f.ty))),
+            Ty::Enum(id) => self.guarded((1, *id), || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.comparable(&f.ty)))),
             _ => true,
         }
     }
@@ -4349,8 +4654,8 @@ impl<'a> Checker<'a> {
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Option(e) => self.hashable(e),
             Ty::Result(a, b) => self.hashable(a) && self.hashable(b),
             Ty::Tuple(ts) => ts.iter().all(|t| self.hashable(t)),
-            Ty::Struct(id) => self.structs[*id].fields.iter().all(|f| self.hashable(&f.ty)),
-            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.hashable(&f.ty))),
+            Ty::Struct(id) => self.guarded((0, *id), || self.structs[*id].fields.iter().all(|f| self.hashable(&f.ty))),
+            Ty::Enum(id) => self.guarded((1, *id), || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.hashable(&f.ty)))),
             Ty::Shared(..) => false,
             other => self.comparable(other),
         }
@@ -4879,6 +5184,20 @@ impl<'a> Checker<'a> {
 
     fn struct_lit(&mut self, ty: &ast::Expr, fields: &[(ast::Ident, ast::Expr)], span: Span, exp: Option<&Ty>) -> ir::Expr {
         let sid = match &ty.kind {
+            ast::ExprKind::Name(n) if matches!(self.globals.get(&n.name), Some(Sym::Alias(_))) => match self.type_of_name(ty) {
+                Some(Ty::Struct(id)) => id,
+                Some(Ty::Poison) => return ir::Expr::poison(span),
+                Some(t @ (Ty::Map(..) | Ty::Set(_))) => {
+                    let entries: Vec<(ast::Expr, Option<&ast::Expr>)> =
+                        fields.iter().map(|(n, v)| (ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span }, Some(v))).collect();
+                    let refs: Vec<(&ast::Expr, Option<&ast::Expr>)> = entries.iter().map(|(k, v)| (k, *v)).collect();
+                    return self.map_literal(t, &refs, span);
+                }
+                _ => {
+                    self.err(Diagnostic::new("E0101", format!("`{}` is not a struct", n.name), ty.span, "a struct literal needs a struct type"));
+                    return ir::Expr::poison(span);
+                }
+            },
             ast::ExprKind::Field(..) | ast::ExprKind::GenericField(..) => match self.type_of_name(ty) {
                 Some(Ty::Struct(id)) => id,
                 Some(Ty::Poison) => {
@@ -5691,7 +6010,7 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) | Ty::Map(a, b) => self.sendable(a, seen) && self.sendable(b, seen),
             Ty::Tuple(ts) => ts.iter().all(|t| self.sendable(t, seen)),
             Ty::Struct(id) => !seen.insert(*id) || self.structs[*id].fields.iter().all(|f| self.sendable(&f.ty, seen)),
-            Ty::Enum(id) => self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.sendable(&f.ty, seen))),
+            Ty::Enum(id) => !seen.insert(usize::MAX - *id) || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.sendable(&f.ty, seen))),
             _ => true,
         }
     }
@@ -5781,6 +6100,15 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            (Ty::Enum(a), Ty::Enum(b)) => {
+                if let (Some((ta, xs)), Some((tb, ys))) = (&self.enums[*a].template, &self.enums[*b].template) {
+                    if ta == tb {
+                        for (x, y) in xs.iter().zip(ys) {
+                            self.unify(x, y, subst, own);
+                        }
+                    }
+                }
+            }
             (Ty::Str, Ty::String) => {}
             (p, Ty::Boxed(inner)) if !matches!(p, Ty::Boxed(_)) => self.unify(p, inner, subst, own),
             _ => {}
@@ -5797,6 +6125,7 @@ impl<'a> Checker<'a> {
             Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Set(e) => self.unbound(e, subst, own),
             Ty::Map(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
+            Ty::Enum(id) => self.enums[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
             _ => false,
         }
     }
@@ -6457,6 +6786,50 @@ impl<'a> Checker<'a> {
                     return self.call_expr(f, args, span, None, sub);
                 }
             }
+            Ty::Enum(eid) if !self.enums[*eid].tparams.is_empty() && self.enums[*eid].variants.iter().any(|v| v.name == name.name) && self.enum_target(*eid, exp) != Some(*eid) => {
+                // `Tree.Node(1, ...)`: the type arguments come from the expected type, or else
+                // from the values given.
+                let tid = *eid;
+                let inst = match self.enum_target(tid, exp) {
+                    Some(i) => i,
+                    None => {
+                        let vi = self.enums[tid].variants.iter().position(|v| v.name == name.name).unwrap();
+                        let ftys: Vec<Ty> = self.enums[tid].variants[vi].fields.iter().map(|f| f.ty.clone()).collect();
+                        let params = self.enums[tid].tparams.clone();
+                        let mut subst = HashMap::new();
+                        for (a, ft) in args.iter().zip(&ftys) {
+                            // Literals are typed later, with the type found from the others.
+                            if is_untyped_literal(&a.value) {
+                                continue;
+                            }
+                            // Looked at for its type only: it is checked again below, against the
+                            // instance's field type, which reports any error once.
+                            let before = self.diags.len();
+                            let v = self.expr(&a.value, None);
+                            self.unify(ft, &v.ty, &mut subst, &params);
+                            self.diags.truncate(before);
+                        }
+                        for (a, ft) in args.iter().zip(&ftys) {
+                            if is_untyped_literal(&a.value) {
+                                if let Ty::Param(p) = ft {
+                                    if !subst.contains_key(p) {
+                                        let v = self.expr(&a.value, None);
+                                        subst.insert(*p, v.ty.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if params.iter().any(|p| !subst.contains_key(p)) {
+                            let n = self.enums[tid].decl.name.name.clone();
+                            self.err(Diagnostic::new("E0107", format!("cannot tell the type arguments of `{}` here", n), span, format!("write them out, as in `{}<i64>.{}(...)`, or add a type annotation", n, name.name)));
+                            return ir::Expr::poison(span);
+                        }
+                        let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
+                        self.enum_instance(tid, targs)
+                    }
+                };
+                return self.static_call(Ty::Enum(inst), ty_span, name, args, span, exp);
+            }
             Ty::Enum(eid) => {
                 let eid = *eid;
                 if let Some(vi) = self.enums[eid].variants.iter().position(|v| v.name == name.name) {
@@ -6487,7 +6860,8 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(&f) = self.enums[eid].methods.get(&name.name) {
                     self.add_ref(Sym::Fn(f), name.span);
-                    return self.call_expr(f, args, span, None, HashMap::new());
+                    let sub = self.enum_subst(eid);
+                    return self.call_expr(f, args, span, None, sub);
                 }
                 return self.unknown_variant(eid, name);
             }
@@ -6633,6 +7007,7 @@ impl<'a> Checker<'a> {
             };
             let sub = match &rty {
                 Ty::Struct(sid) => self.struct_subst(*sid),
+                Ty::Enum(eid) => self.enum_subst(*eid),
                 _ => HashMap::new(),
             };
             return self.call_expr(f, args, span, Some(ir::Arg { expr: r, mode }), sub);

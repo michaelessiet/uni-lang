@@ -1,0 +1,5 @@
+error[E0107]: cannot tell the type arguments of `Tree` here
+  --> compiler/tests/errors/enum_type_args.uni:7:15
+   |
+ 7 |     const t = Tree.Leaf
+   |               ^^^^^^^^^ write them out, as in `Tree<i64>.Leaf`, or add a type annotation

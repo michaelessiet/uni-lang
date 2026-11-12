@@ -280,9 +280,12 @@ impl<'a> Parser<'a> {
                 Ok(Item::Interface(InterfaceDecl { name, generics, methods }))
             }
             Tok::Type => {
-                let lo = self.span();
-                self.skip_line();
-                Ok(Item::Unsupported("type aliases", lo))
+                self.advance();
+                let name = self.ident()?;
+                let generics = self.generics()?;
+                self.expect(Tok::Eq)?;
+                let ty = self.ty()?;
+                Ok(Item::Alias(AliasDecl { name, generics, ty }))
             }
             Tok::Extern => {
                 let lo = self.advance().span;
@@ -295,11 +298,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_line(&mut self) {
-        while !matches!(self.peek(), Tok::Newline | Tok::Eof) {
-            self.advance();
-        }
-    }
 
     fn generics(&mut self) -> PResult<Vec<Generic>> {
         let mut out = vec![];

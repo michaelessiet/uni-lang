@@ -1016,6 +1016,20 @@ impl<'a> Gen<'a> {
         }
         let proto = format!("static void {}(uni_out *o, {} x, bool nested)", name, ct);
         let t = t.clone();
+        // `implements Display`: the type's own `display` method says how it prints.
+        let display = match &t {
+            Ty::Struct(id) => self.p.structs[*id].display_fn,
+            Ty::Enum(id) => self.p.enums[*id].display_fn,
+            _ => None,
+        };
+        if let Some(f) = display {
+            let fname = self.p.fns[f].c_name.clone();
+            let by_ref = self.p.fns[f].params.first().map(|&p| self.p.fns[f].locals[p].by_ref).unwrap_or(false);
+            let arg = if by_ref { "&x" } else { "x" };
+            return self.helper(&name, proto, move |_| {
+                format!("    (void)nested;\n    uni_String s = {}({});\n    uni_write_str(o, uni_as_str(s));\n    uni_string_drop(&s);\n", fname, arg)
+            });
+        }
         self.helper(&name, proto, move |g| {
             let mut b = String::from("    (void)nested;\n");
             let w = |s: &str| format!("    {}\n", Gen::lit_write("o", s));
@@ -1353,6 +1367,25 @@ impl<'a> Gen<'a> {
             self.defs.push_str(&format!("struct {} {{ {}}};\n", name, fields));
         }
         name
+    }
+
+    /// A named function with the calling convention of `fn` values: an environment first, and
+    /// every argument by value.
+    fn fn_wrapper(&mut self, fid: usize) -> String {
+        let f = &self.p.fns[fid];
+        let name = format!("uni_fnval_{}", f.c_name);
+        let rt = self.c_type(&f.ret);
+        let mut params = vec!["void *env".to_string()];
+        let mut args = vec![];
+        for (i, &p) in f.params.iter().enumerate() {
+            let l = &f.locals[p];
+            let ct = self.c_type(&l.ty);
+            params.push(format!("{} a{}", ct, i));
+            args.push(if l.by_ref { format!("&a{}", i) } else { format!("a{}", i) });
+        }
+        let call = format!("{}({})", f.c_name, args.join(", "));
+        let body = if f.ret == Ty::Void { format!("    (void)env;\n    {};\n", call) } else { format!("    (void)env;\n    return {};\n", call) };
+        self.helper(&name, format!("static {} {}({})", rt, name, params.join(", ")), move |_| body)
     }
 
     fn closure_value(&mut self, c: &ir::ClosureLit, ty: &Ty) -> String {
@@ -2024,6 +2057,9 @@ impl<'a> Gen<'a> {
             }
         }
         for i in 0..self.p.enums.len() {
+            if self.p.enums[i].is_abstract() {
+                continue;
+            }
             self.ensure_enum(i);
         }
         let mut fn_protos = String::new();
@@ -3026,7 +3062,10 @@ impl<'a> Gen<'a> {
                 Some(if *t == Ty::String { format!("uni_str_eq(uni_as_str({}), {})", v, lit) } else { format!("uni_str_eq({}, {})", v, lit) })
             }
             Pat::Variant { enum_id, index, args } => {
-                let e = &self.p.enums[*enum_id];
+                // The matched value's own type: in a generic enum's methods the pattern names the
+                // template, and the value is an instance.
+                let eid = if let Ty::Enum(id) = t { *id } else { *enum_id };
+                let e = &self.p.enums[eid];
                 let vname = &e.variants[*index].name;
                 if e.is_plain() {
                     return Some(format!("({} == {}_{})", v, e.name, vname));
@@ -3079,7 +3118,8 @@ impl<'a> Gen<'a> {
                 out.push(d);
             }
             Pat::Variant { enum_id, index, args } => {
-                let e = self.p.enums[*enum_id].clone();
+                let eid = if let Ty::Enum(id) = t { *id } else { *enum_id };
+                let e = self.p.enums[eid].clone();
                 let vd = &e.variants[*index];
                 for (a, f) in args.iter().zip(vd.fields.iter()) {
                     self.pat_binds(a, &format!("{}.u.{}.{}", v, vd.name, field_name(&f.name)), &f.ty, out);
@@ -3531,6 +3571,11 @@ impl<'a> Gen<'a> {
                 format!("{}({})", f, x)
             }
             K::CallValue(f, args) => self.call_value(f, args),
+            K::FnRef(fid, _) => {
+                let w = self.fn_wrapper(*fid);
+                let ft = self.c_type(&e.ty);
+                format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, w)
+            }
             K::Iter(l) => self.iter_loop(l, &e.ty),
             K::IfaceCall(..) => unreachable!("interface calls are resolved by monomorphization"),
             K::Hoisted(v, is_ptr) => if *is_ptr { format!("(*{})", v) } else { v.clone() },

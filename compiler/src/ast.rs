@@ -64,7 +64,15 @@ pub enum Item {
     Test(TestDecl),
     Import(ImportDecl),
     Interface(InterfaceDecl),
-    Unsupported(&'static str, Span),
+    /// `type Name<T> = Type`
+    Alias(AliasDecl),
+}
+
+#[derive(Clone, Debug)]
+pub struct AliasDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    pub ty: TypeExpr,
 }
 
 /// A type parameter with its bounds: `T: Shape + Ord`.

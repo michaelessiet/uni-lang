@@ -1,0 +1,61 @@
+enum Tree<T> {
+    Leaf
+    Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+
+    fn size(self): i64 {
+        return match self {
+            Leaf => 0,
+            Node(_, l, r) => 1 + l.size() + r.size(),
+        }
+    }
+}
+
+enum Either<L, R> implements Display {
+    Left(value: L)
+    Right(value: R)
+
+    fn display(self): String {
+        return match self {
+            Left(v) => "left {v}",
+            Right(v) => "right {v}",
+        }
+    }
+}
+
+fn insert(own t: Tree<i64>, v: i64): Tree<i64> {
+    return match t {
+        Leaf => Tree.Node(v, Box.new(Tree.Leaf), Box.new(Tree.Leaf)),
+        Node(x, l, r) => {
+            if v < x {
+                Tree.Node(x, Box.new(insert(l.copy(), v)), Box.new(r.copy()))
+            } else {
+                Tree.Node(x, Box.new(l.copy()), Box.new(insert(r.copy(), v)))
+            }
+        }
+    }
+}
+
+fn parse(text: str): Either<String, i64> {
+    return match i64.parse(text) {
+        Ok(n) => Either.Right(n),
+        Err(_) => Either.Left(text.copy()),
+    }
+}
+
+fn main() {
+    var t: Tree<i64> = Tree.Leaf
+    for v in [5, 3, 8, 1] {
+        t = insert(t, v)
+    }
+    print(t.size())
+    const words = Tree.Node("hi", Box.new(Tree<str>.Leaf), Box.new(Tree<str>.Leaf))
+    print(words.size())
+    print(parse("42"))
+    print(parse("x"))
+    const items: List<Either<String, i64>> = [parse("1"), parse("y")]
+    print(items)
+    match parse("7") {
+        Right(n) => print(n * 2),
+        Left(s) => print(s),
+    }
+}

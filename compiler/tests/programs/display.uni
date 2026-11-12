@@ -1,0 +1,47 @@
+struct Money implements Display {
+    cents: i64
+    fn display(self): String {
+        const pad = if self.cents % 100 < 10 { "0" } else { "" }
+        return "${self.cents / 100}.{pad}{self.cents % 100}"
+    }
+}
+
+enum Suit implements Display {
+    Hearts
+    Spades
+    fn display(self): String {
+        return match self {
+            Hearts => "♥",
+            Spades => "♠",
+        }
+    }
+}
+
+struct Wrapper<T> implements Display {
+    inner: T
+    fn display(self): String {
+        return "<{self.inner}>"
+    }
+}
+
+struct Plain {
+    x: i64
+}
+
+fn show<T: Display>(x: T): String {
+    return "[{x}]"
+}
+
+fn main() {
+    const m = Money { cents: 1205 }
+    print(m)
+    print("total: {m}")
+    print([Money { cents: 5 }, Money { cents: 199 }])
+    print(Suit.Spades)
+    print(Wrapper<Money> { inner: m })
+    print(Wrapper<i64> { inner: 3 })
+    print(Plain { x: 1 })
+    print(show(Suit.Hearts))
+    print(Some(m))
+    print("{m:<10}|")
+}

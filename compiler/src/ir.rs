@@ -423,6 +423,8 @@ pub enum ExprKind {
     CValue(String),
     /// A closure literal, lifted into its own function.
     Closure(Box<ClosureLit>),
+    /// A named function used as a `fn` value, with its type arguments.
+    FnRef(FnId, Vec<Ty>),
     /// A call through a `fn` value; arguments are read-only.
     CallValue(Box<Expr>, Vec<Expr>),
     /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
@@ -456,6 +458,9 @@ pub struct StructDef {
     /// The type parameters of a template.
     pub tparams: Vec<u32>,
     pub methods: std::collections::HashMap<String, FnId>,
+    /// `implements Display`: printed with its `display` method, found by monomorphization.
+    pub display: bool,
+    pub display_fn: Option<FnId>,
 }
 
 impl StructDef {
@@ -486,14 +491,25 @@ pub struct VariantDef {
 
 #[derive(Clone, Debug)]
 pub struct EnumDef {
+    /// The C name; for an instance of a generic enum, set by monomorphization.
     pub name: String,
+    /// As for structs: the template and type arguments of an instance, and a template's
+    /// type parameters.
+    pub template: Option<(usize, Vec<Ty>)>,
+    pub tparams: Vec<u32>,
     pub variants: Vec<VariantDef>,
     pub methods: std::collections::HashMap<String, FnId>,
+    pub display: bool,
+    pub display_fn: Option<FnId>,
 }
 
 impl EnumDef {
     pub fn is_plain(&self) -> bool {
         self.variants.iter().all(|v| v.fields.is_empty())
+    }
+    /// A generic enum's template, or an instance whose arguments are still parameters.
+    pub fn is_abstract(&self) -> bool {
+        !self.tparams.is_empty() || self.template.as_ref().map(|(_, a)| a.iter().any(|t| t.has_params())).unwrap_or(false)
     }
 }
 

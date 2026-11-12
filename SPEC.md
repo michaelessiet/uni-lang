@@ -139,7 +139,9 @@ zero-padded, `x` hexadecimal.
 | `any Interface` | A value of unknown concrete type behind a method table |
 | `*T` | Raw pointer; usable only inside `unsafe` |
 
-`type Name = Other` declares an alias.
+`type Name = Other` declares an alias: the two names are the same type, and the
+alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
+and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
@@ -283,6 +285,13 @@ greet("Grace", greeting: "Welcome")     // any argument may be passed by name
 
 Parameter and return types are always written. Local types are inferred.
 
+A named function is a value of a `fn` type wherever one is expected:
+`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
+generic function takes its type arguments from the expected type
+(`const id: fn(str): str = identity`). Async, extern and `@blocking` functions,
+and functions with `mut` or `own` parameters or that return a view, cannot be
+used this way (E0139); wrap the call in a closure instead.
+
 ### 8.1 Parameter modes
 
 | Written | Meaning | At the call site |
@@ -388,6 +397,18 @@ match s {
   joined by `|`.
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
   union.
+- Enums may be generic. Type arguments are inferred from the payloads or the
+  expected type, or written out:
+
+```uni
+enum Tree<T> {
+    Leaf
+    Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+}
+
+const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))   // Tree<i64>
+const empty = Tree<str>.Leaf
+```
 
 ### 9.3 Optionals
 
@@ -721,7 +742,22 @@ interpolated string directly to `print` does not allocate.
 | Structs | `Point { x: 3.0, y: 4.0 }` |
 | Enums | `North`, `Circle(1.0)` |
 
-Implement `Display` to replace the default.
+Implement `Display` to replace the default. Its one method is
+`fn display(self): String`, and it is used by `print`, interpolation (with
+padding, as in `"{m:<10}"`), and when the value is inside a list, map,
+optional or another value being printed:
+
+```uni
+struct Money implements Display {
+    cents: i64
+    fn display(self): String {
+        const pad = if self.cents % 100 < 10 { "0" } else { "" }
+        return "${self.cents / 100}.{pad}{self.cents % 100}"
+    }
+}
+
+print([Money { cents: 5 }, Money { cents: 1205 }])   // [$0.05, $12.05]
+```
 
 **Strings.** Text is UTF-8. `.len` is the length in bytes, slicing uses byte
 offsets, and `text[i]` is the byte (`u8`) at offset `i`.
@@ -1289,7 +1325,7 @@ implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
 interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
-alias        = "type" TYPE_NAME "=" type
+alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
 attribute    = "@" NAME
@@ -1340,5 +1376,4 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
 - Whether `sort` and `sort_by` keep the order of equal elements.
-- The method signature of `Display`.
 - Everything marked [draft] above.
