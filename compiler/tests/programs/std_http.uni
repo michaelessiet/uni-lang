@@ -17,19 +17,27 @@ fn main(): Result<void> {
     const port = server.port()
     const worker = spawn(() => {
         for _ in 0..3 {
-            const r = server.handle_one(hello)
+            const r = server.handle_one_blocking(hello)
         }
     })
-    const a = http.get("http://127.0.0.1:{port}/echo?name=Ada%20L")?
+    const a = http.get_blocking("http://127.0.0.1:{port}/echo?name=Ada%20L")?
     print(a)
     print(a.header("Content-Type"))
     print(json.parse(a.body)?.get("name"))
-    const b = http.post("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
+    const b = http.post_blocking("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
     print(b.body)
-    const c = http.get("http://127.0.0.1:{port}/missing")?
+    const c = http.get_blocking("http://127.0.0.1:{port}/missing")?
     print("{c.status} {c.ok()} {c.body.trim()}")
-    print(http.get("https://example.com"))
-    print(http.get("http://127.0.0.1:1/"))
+    print(http.get_blocking("http://127.0.0.1:1/"))
+    const secure = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const secure_port = secure.port()
+    const tls_worker = spawn(() => {
+        const r = secure.handle_one_blocking(hello)
+    })
+    const s = http.get_blocking("https://localhost:{secure_port}/echo?name=TLS")?
+    print(s.body)
+    tls_worker.wait()
+    secure.close()
     print(http.encode("a b&c/é"))
     print(http.decode("a+b%26c%2F%C3%A9"))
 }

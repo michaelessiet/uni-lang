@@ -1,0 +1,6 @@
+{"name":"fast","method":"GET"}
+slow still waiting: true
+true
+{"name":"nobody","method":"POST"}
+200 {"name":"tls","method":"GET"}
+Err(Error { message: "cannot connect to localhost:1: Connection refused" })

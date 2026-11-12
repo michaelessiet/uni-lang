@@ -1,23 +1,24 @@
-// TCP connections. Every call that talks to the network may wait, so it is `@blocking`: call
-// it from `main`, a `test`, or a worker thread started with `spawn`.
+// TCP connections, with TLS when asked. In async code, operations return tasks that wait on the
+// event loop without blocking other tasks: `await conn.read()`. Each has a `_blocking` version
+// for code that is not async, such as a plain `main` or a worker thread.
 import sys
 
-// One end of a TCP connection. Close it when done; copies refer to the same connection.
+// One end of a connection. Close it when done; copies refer to the same connection.
 pub struct Conn {
     fd: i64
+    // The TLS session, or 0.
+    tls: i64 = 0
 
     // Up to `max` bytes as they arrive; an empty list once the other side has finished.
-    @blocking
-    pub fn read(self, max: i64 = 65536): Result<List<u8>> {
-        return sys.read(self.fd, max)
+    pub fn read(self, max: i64 = 65536): Task<Result<List<u8>>> {
+        return sys.read_async(self.fd, self.tls, max)
     }
 
     // Everything until the other side finishes.
-    @blocking
-    pub fn read_all(self): Result<List<u8>> {
+    pub async fn read_all(self): Result<List<u8>> {
         var all = List<u8>.new()
         while true {
-            const part = sys.read(self.fd, 65536)?
+            const part = await self.read()?
             if part.len == 0 {
                 break
             }
@@ -26,61 +27,160 @@ pub struct Conn {
         return all
     }
 
-    // Everything until the other side finishes, as text.
+    pub async fn read_text(self): Result<String> {
+        const all = await self.read_all()?
+        return String.from_utf8(all)
+    }
+
+    pub fn write(self, text: str): Task<Result<void>> {
+        return sys.write_async(self.fd, self.tls, text)
+    }
+
     @blocking
-    pub fn read_text(self): Result<String> {
-        const all = self.read_all()?
+    pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {
+        return sys.read(self.fd, self.tls, max)
+    }
+
+    @blocking
+    pub fn read_all_blocking(self): Result<List<u8>> {
+        var all = List<u8>.new()
+        while true {
+            const part = sys.read(self.fd, self.tls, 65536)?
+            if part.len == 0 {
+                break
+            }
+            all.extend(part)
+        }
+        return all
+    }
+
+    @blocking
+    pub fn read_text_blocking(self): Result<String> {
+        const all = self.read_all_blocking()?
         return String.from_utf8(all)
     }
 
     @blocking
-    pub fn write(self, text: str): Result<void> {
-        return sys.write(self.fd, text)
+    pub fn write_blocking(self, text: str): Result<void> {
+        return sys.write(self.fd, self.tls, text)
     }
 
     @blocking
-    pub fn write_bytes(self, data: [u8]): Result<void> {
-        return sys.write_bytes(self.fd, data)
+    pub fn write_bytes_blocking(self, data: [u8]): Result<void> {
+        return sys.write_bytes(self.fd, self.tls, data)
     }
 
     // Tells the other side nothing more will be written; reading still works.
     pub fn finish_writing(self) {
-        sys.shutdown_write(self.fd)
+        sys.shutdown_write(self.fd, self.tls)
     }
 
     pub fn close(self) {
-        sys.close(self.fd)
+        sys.close(self.fd, self.tls)
     }
 }
 
-// A socket that waits for connections.
+// A socket that waits for connections; with a certificate, the connections use TLS.
 pub struct Listener {
     fd: i64
     // The port it listens on; useful after `listen(host, 0)` picked a free one.
     port: i64
+    // The TLS server context, or 0.
+    tls: i64 = 0
+
+    pub async fn accept(self): Result<Conn> {
+        const fd = await sys.accept_async(self.fd)?
+        if self.tls == 0 {
+            return Conn { fd: fd }
+        }
+        const s = await sys.tls_accept_async(self.tls, fd)
+        if s.is_error() {
+            sys.close(fd, 0)
+        }
+        return Conn { fd: fd, tls: s? }
+    }
 
     @blocking
-    pub fn accept(self): Result<Conn> {
+    pub fn accept_blocking(self): Result<Conn> {
         const fd = sys.tcp_accept(self.fd)?
-        return Conn { fd: fd }
+        if self.tls == 0 {
+            return Conn { fd: fd }
+        }
+        const s = sys.tls_accept(self.tls, fd)
+        if s.is_error() {
+            sys.close(fd, 0)
+        }
+        return Conn { fd: fd, tls: s? }
     }
 
     pub fn close(self) {
-        sys.close(self.fd)
+        sys.close(self.fd, 0)
+        sys.tls_server_free(self.tls)
     }
 }
 
-// Connects to `host` (a name or an address) on `port`.
+// Connects to `host` (a name or an address) on `port`. Looking up the name runs on a worker
+// thread, so other tasks go on meanwhile.
+pub async fn connect(host: str, port: i64): Result<Conn> {
+    const fd = await sys.connect_async(host, port)?
+    return Conn { fd: fd }
+}
+
+// Connects and starts TLS, checking that the server's certificate is valid for `host`.
+pub async fn connect_tls(host: str, port: i64): Result<Conn> {
+    const fd = await sys.connect_async(host, port)?
+    const s = await sys.tls_connect_async(fd, host)
+    if s.is_error() {
+        sys.close(fd, 0)
+    }
+    return Conn { fd: fd, tls: s? }
+}
+
+// Starts TLS on a connection that is already open, as after a proxy's `CONNECT`.
+pub async fn start_tls(conn: Conn, host: str): Result<Conn> {
+    const s = await sys.tls_connect_async(conn.fd, host)
+    if s.is_error() {
+        conn.close()
+    }
+    return Conn { fd: conn.fd, tls: s? }
+}
+
 @blocking
-pub fn connect(host: str, port: i64): Result<Conn> {
+pub fn start_tls_blocking(conn: Conn, host: str): Result<Conn> {
+    const s = sys.tls_connect(conn.fd, host)
+    if s.is_error() {
+        conn.close()
+    }
+    return Conn { fd: conn.fd, tls: s? }
+}
+
+@blocking
+pub fn connect_blocking(host: str, port: i64): Result<Conn> {
     const fd = sys.tcp_connect(host, port)?
     return Conn { fd: fd }
 }
 
+@blocking
+pub fn connect_tls_blocking(host: str, port: i64): Result<Conn> {
+    const fd = sys.tcp_connect(host, port)?
+    const s = sys.tls_connect(fd, host)
+    if s.is_error() {
+        sys.close(fd, 0)
+    }
+    return Conn { fd: fd, tls: s? }
+}
+
 // Listens on `port` of `host` ("" for every address, "127.0.0.1" for this computer only).
 // Port 0 picks a free port.
-@blocking
 pub fn listen(host: str, port: i64): Result<Listener> {
     const fd = sys.tcp_listen(host, port)?
     return Listener { fd: fd, port: sys.local_port(fd) }
+}
+
+// Like `listen`, with connections that use TLS, given a certificate chain and its private key
+// as PEM files.
+pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<Listener> {
+    const ctx = sys.tls_server(cert_file, key_file)?
+    const fd = sys.tcp_listen(host, port)?
+    return Listener { fd: fd, port: sys.local_port(fd), tls: ctx }
 }

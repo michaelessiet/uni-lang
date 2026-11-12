@@ -2,6 +2,9 @@
  *
  * One event loop on the main thread runs every `async fn` as a state machine; `spawn` runs
  * closures on a pool of worker threads. A task is finished when its poll function returns 1. */
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +40,18 @@ static pthread_cond_t uni_work_cv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t uni_done_cv = PTHREAD_COND_INITIALIZER;
 static uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
 static int uni_workers;
+
+/* The event loop sleeps in `poll()`; a byte written here wakes it from another thread. */
+static int uni_wake_fds[2] = {-1, -1};
+
+static void uni_wake_loop(void) {
+    int fd = __atomic_load_n(&uni_wake_fds[1], __ATOMIC_ACQUIRE);
+    if (fd >= 0) {
+        char c = 1;
+        ssize_t n = write(fd, &c, 1);
+        (void)n;
+    }
+}
 
 static int64_t uni_now_ms(void) {
     struct timespec ts;
@@ -189,6 +204,7 @@ static void *uni_worker_main(void *arg) {
         j->next = uni_done_head;
         uni_done_head = j;
         pthread_cond_broadcast(&uni_done_cv);
+        uni_wake_loop();
     }
     return NULL;
 }
@@ -261,9 +277,105 @@ static bool uni_task_is_done(uni_task *t) {
     return d;
 }
 
+/* ---------- waiting on sockets ---------- */
+
+/* An operation on a socket, as a task. `attempt` tries it without waiting and returns 1 when it
+ * has finished (successfully or not); otherwise it sets `events` to what it waits for. */
+typedef struct uni_io uni_io;
+struct uni_io {
+    uni_task hdr;
+    int fd;
+    short events;
+    int (*attempt)(uni_io *);
+    void (*cleanup)(uni_io *);     /* frees what a cancelled operation holds */
+    int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
+};
+
+static uni_io **uni_io_waiting;
+static int64_t uni_io_count, uni_io_cap;
+
+static void uni_io_unlist(uni_io *io) {
+    if (io->slot < 0) return;
+    uni_io *last = uni_io_waiting[--uni_io_count];
+    uni_io_waiting[io->slot] = last;
+    last->slot = io->slot;
+    io->slot = -1;
+}
+
+static void uni_io_cancel(uni_task *t) {
+    uni_io *io = (uni_io *)t;
+    uni_io_unlist(io);
+    if (io->cleanup) io->cleanup(io);
+    uni_task_finish(t);
+}
+
+/* Starts an operation from async code: finished at once if it can be, else woken by the loop. */
+static uni_task *uni_io_start(uni_io *io) {
+    io->slot = -1;
+    io->hdr.on_cancel = uni_io_cancel;
+    if (io->attempt(io)) {
+        uni_task_finish(&io->hdr);
+        return &io->hdr;
+    }
+    if (uni_io_count == uni_io_cap) uni_grow((void **)&uni_io_waiting, &uni_io_cap, uni_io_count + 1, sizeof *uni_io_waiting);
+    io->slot = uni_io_count;
+    uni_io_waiting[uni_io_count++] = io;
+    return &io->hdr;
+}
+
+/* The same operation outside the event loop: this thread waits in `poll()`. */
+static void uni_io_block(uni_io *io) {
+    while (!io->attempt(io)) {
+        struct pollfd p = {io->fd, io->events, 0};
+        while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
+    }
+}
+
+/* Sleeps until a socket is ready, another thread wakes the loop, or `timeout_ms` passes (-1:
+ * no limit), then finishes the operations that can go on. */
+static void uni_io_wait(int timeout_ms) {
+    static struct pollfd *fds;
+    static int64_t cap;
+    int64_t n = uni_io_count + 1;
+    if (n > cap) uni_grow((void **)&fds, &cap, n, sizeof *fds);
+    fds[0] = (struct pollfd){uni_wake_fds[0], POLLIN, 0};
+    for (int64_t i = 0; i < uni_io_count; i++) fds[i + 1] = (struct pollfd){uni_io_waiting[i]->fd, uni_io_waiting[i]->events, 0};
+    if (poll(fds, (nfds_t)n, timeout_ms) <= 0) return;
+    if (fds[0].revents) {
+        char buf[64];
+        while (read(uni_wake_fds[0], buf, sizeof buf) > 0) {}
+    }
+    /* Ready operations are collected first: finishing one changes the list. */
+    int64_t ready = 0;
+    for (int64_t i = 1; i < n; i++) {
+        if (fds[i].revents) fds[ready++] = fds[i];
+    }
+    for (int64_t i = 0; i < ready; i++) {
+        for (int64_t j = 0; j < uni_io_count; j++) {
+            uni_io *io = uni_io_waiting[j];
+            if (io->fd == fds[i].fd && io->events == fds[i].events) {
+                if (io->attempt(io)) {
+                    uni_io_unlist(io);
+                    uni_task_finish(&io->hdr);
+                }
+                break;
+            }
+        }
+    }
+}
+
 /* ---------- the event loop ---------- */
 
 static void uni_run(uni_task *main_task) {
+    int p[2];
+    if (pipe(p) == 0) {
+        for (int i = 0; i < 2; i++) {
+            fcntl(p[i], F_SETFL, fcntl(p[i], F_GETFL) | O_NONBLOCK);
+            fcntl(p[i], F_SETFD, FD_CLOEXEC);
+        }
+        uni_wake_fds[0] = p[0];
+        __atomic_store_n(&uni_wake_fds[1], p[1], __ATOMIC_RELEASE);
+    }
     for (;;) {
         uni_task *t = uni_pop_ready();
         if (t) {
@@ -276,28 +388,21 @@ static void uni_run(uni_task *main_task) {
         int64_t now = uni_now_ms();
         while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
         if (uni_ready_head || main_task->done) continue;
-        if (!uni_timer_count && !uni_jobs_pending) {
+        if (!uni_timer_count && !uni_jobs_pending && !uni_io_count && !__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) {
             fflush(stdout);
             fputs("panic: every task is waiting and nothing can wake them\n", stderr);
             exit(101);
         }
         pthread_mutex_lock(&uni_mu);
-        if (!uni_done_head) {
-            if (uni_timer_count) {
-                int64_t wait = uni_timers[0]->deadline - uni_now_ms();
-                if (wait > 0) {
-                    struct timespec ts;
-                    clock_gettime(CLOCK_REALTIME, &ts);
-                    int64_t ns = ts.tv_nsec + (wait % 1000) * 1000000;
-                    ts.tv_sec += (time_t)(wait / 1000 + ns / 1000000000);
-                    ts.tv_nsec = (long)(ns % 1000000000);
-                    pthread_cond_timedwait(&uni_done_cv, &uni_mu, &ts);
-                }
-            } else {
-                pthread_cond_wait(&uni_done_cv, &uni_mu);
-            }
-        }
+        bool arrived = uni_done_head != NULL;
         pthread_mutex_unlock(&uni_mu);
+        if (arrived) continue;
+        int timeout = -1;
+        if (uni_timer_count) {
+            int64_t wait = uni_timers[0]->deadline - uni_now_ms();
+            timeout = wait > 0 ? (int)(wait > 1000000 ? 1000000 : wait) : 0;
+        }
+        uni_io_wait(timeout);
     }
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
     /* Timers nobody waits for any more. */

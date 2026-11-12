@@ -137,6 +137,7 @@ static void uni_chan_wake(uni_task *t) {
     uni_done_head = t;
     __atomic_add_fetch(&uni_wakes_pending, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&uni_done_cv);
+    uni_wake_loop();
     pthread_mutex_unlock(&uni_mu);
 }
 

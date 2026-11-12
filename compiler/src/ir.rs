@@ -310,6 +310,16 @@ pub enum StdFn {
     SysWriteBytes,
     SysClose,
     SysShutdownWrite,
+    SysTlsConnect,
+    SysTlsServer,
+    SysTlsServerFree,
+    SysTlsAccept,
+    SysConnectAsync,
+    SysAcceptAsync,
+    SysReadAsync,
+    SysWriteAsync,
+    SysTlsConnectAsync,
+    SysTlsAcceptAsync,
 }
 
 #[derive(Clone, Debug)]

@@ -426,8 +426,17 @@ const empty = Tree<str>.Leaf
 | `opt ?? fallback` | The value, or `fallback` when `None` |
 | `if const x = opt { }` | Run the block with `x` bound when there is a value |
 | `match opt { Some(x) => ..., None => ... }` | Handle both cases |
+| `opt?.field`, `opt?.method(args)` | Optional chaining: `None` when `opt` is `None`, otherwise the rest of the chain applied to the value |
 | `opt?` | In a function returning an optional: return `None` early |
 | `opt!` | Assert there is a value (checked in debug builds only) |
+
+**Optional chaining.** In `user?.address?.city.to_upper()`, the first `?`
+whose value is `None` makes the whole chain `None`; otherwise the chain goes
+on. The result is an optional, never an optional of an optional, and a value
+that lives inside the optional (such as a `String` field) is copied out.
+Followed by `.` on a `Result`, `?` keeps its usual meaning and returns the
+error early: `fs.read_text(path)?.lines()`. To return early on an optional
+instead, write `const x = opt?` and continue from `x`.
 
 An optional pointer-like type (`Box<T>?`, `shared T?`) is a single nullable
 pointer, with no extra tag.
@@ -864,8 +873,8 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `net` and `http` are
 ordinary Uni source, built into the compiler and imported like the others.
-The functions that wait on the network are `@blocking`: call them from a
-`main` that is not async, from tests, or on a worker thread with `spawn`.
+The network functions are async, with `_blocking` versions for a `main` that
+is not async, tests and worker threads.
 
 | `random` | |
 |---|---|
@@ -892,22 +901,38 @@ The functions that wait on the network are `@blocking`: call them from a
 | `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
-| `net` (TCP) | |
-|---|---|
-| `net.connect(host, port): Result<Conn>` | `@blocking` |
-| `net.listen(host, port): Result<Listener>` | `host` `""` listens on every address; port 0 picks a free one, kept in `l.port` |
-| `l.accept(): Result<Conn>`, `l.close()` | |
-| `c.read(max): Result<List<u8>>`, `c.read_all()`, `c.read_text()` | `read` gives an empty list at the end of the stream |
-| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+In `net` and `http`, functions without `_blocking` are for async code and
+return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.
 
-| `http` (HTTP/1.1; `https` is not supported yet) | |
+| `net` (TCP and TLS) | |
 |---|---|
-| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Result<Response>`; `@blocking` |
+| `net.connect(host, port)`, `net.connect_tls(host, port)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
+| `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
+| `l.accept(): Task<Result<Conn>>`, `l.close()` | |
+| `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
+| `c.write(text)`, `c.finish_writing()`, `c.close()` | |
+| `net.start_tls(conn, host)` | TLS on a connection that is already open |
+| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking()`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
+
+TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
+programs need no TLS library to build and run without one until they use TLS.
+`UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library files when they are not
+found.
+
+| `http` (HTTP/1.1 and HTTPS) | |
+|---|---|
+| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
 | `Response { status, headers, body }`, `r.ok()`, `r.header(name)` | Header names are lower case; lookups ignore case |
-| `http.listen(port): Result<Server>`, `s.port()`, `s.handle_one(handler)`, `s.run(handler)` | A server that answers one connection at a time with `handler: fn(Request): Response` |
+| `http.listen(port)`, `http.listen_tls(port, cert_file, key_file)` | `Result<Server>` |
+| `s.run(handler)` | Answers requests until the program ends, each connection in a task of its own, with `handler: fn(Request): Response` |
+| `s.handle_one(handler)`, `s.port()`, `s.close()` | `run_blocking` and `handle_one_blocking` answer one connection at a time on this thread |
 | `Request { method, target, headers, body }`, `req.path()`, `req.query(name)`, `req.header(name)` | |
 | `http.respond(status, body, content_type)` | A response; the content type defaults to plain text |
 | `http.encode(text)`, `http.decode(text)` | Percent-encoding for queries |
+
+The client reads a response up to its `content-length` or last chunk, and goes
+through the proxy named by `https_proxy` or `http_proxy` (either case) with
+`CONNECT` for HTTPS, except for hosts in `no_proxy` and this computer.
 
 ```uni
 import http
@@ -919,10 +944,10 @@ fn hello(req: http.Request): http.Response {
     return http.respond(200, v.to_json(), "application/json")
 }
 
-fn main(): Result<void> {
+async fn main(): Result<void> {
     const server = http.listen(8080)?
     print("listening on http://localhost:{server.port()}/")
-    server.run(hello)?
+    await server.run(hello)?
 }
 ```
 
@@ -1306,11 +1331,24 @@ own statement. An `async fn` can only be called from another `async fn`
 (E0704); `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
-has moved on. So an `async fn` takes owned values (including `shared` handles)
-with `own`, and read-only parameters only of types that own nothing, such as
-numbers, `bool` and structs of them, which it copies. It cannot take `mut`
-parameters or views such as `str`, `[T]` or a borrowed closure (E0705), and it
-cannot return a view.
+has moved on. So an `async fn` copies its read-only arguments when it is
+called: `str` becomes a `String`, a slice `[T]` a `List<T>`, an owned value a
+copy, and a `shared` handle, `Mutex` or `Channel` another handle to the same
+object. Later changes by the caller do not reach the task. `own` parameters
+move in without a copy. An `async fn` cannot take `mut` parameters, slices of
+views such as `[str]`, or borrowed closures (E0705), and it cannot return a
+view.
+
+**Waiting outside async code.** `task.wait()` blocks the current thread until
+a task from `spawn` finishes and gives its result, so a `main` that is not
+async, a `test` or a worker thread can collect spawned work. It is
+`@blocking`; in an async function write `await` instead (E0703).
+
+**Network I/O.** Sockets never block the event loop: `net` and `http`
+operations in async code are tasks that wait in the loop's `poll()` along with
+timers, and many connections proceed at once on the one thread. Looking up a
+host name runs on a worker thread. Each operation has a `_blocking` version for
+code that is not async.
 
 **Threads.** A spawned closure takes no parameters, owns what it captures, and
 captures and returns only values that are safe to send to another thread: owned

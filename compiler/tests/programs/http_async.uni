@@ -1,0 +1,48 @@
+import http
+import json
+import net
+import time
+
+fn hello(req: http.Request): http.Response {
+    var v = json.object()
+    v.set("name", json.text(req.query("name") ?? "nobody"))
+    v.set("method", json.text(req.method))
+    return http.respond(200, v.to_json(), "application/json")
+}
+
+// Sends half a request, waits, then sends the rest.
+async fn slow_client(port: i64): Result<String> {
+    const conn = await net.connect("127.0.0.1", port)?
+    await conn.write("GET /?name=slow HTTP/1.1\r\n")?
+    await time.sleep(100)
+    await conn.write("host: x\r\n\r\n")?
+    const reply = await conn.read_text()?
+    conn.close()
+    return reply
+}
+
+async fn main(): Result<void> {
+    const server = http.listen(0)?
+    const port = server.port()
+    const running = server.run(hello)
+    const slow = slow_client(port)
+    await time.sleep(10)
+    const fast = await http.get("http://127.0.0.1:{port}/?name=fast")?
+    print(fast.body)
+    print("slow still waiting: {!slow.is_done()}")
+    const s = await slow?
+    print(s.ends_with("\{\"name\":\"slow\",\"method\":\"GET\"\}"))
+    const posted = await http.post("http://127.0.0.1:{port}/", "\{\}")?
+    print(posted.body)
+
+    const secure = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const secure_run = secure.run(hello)
+    const r = await http.get("https://localhost:{secure.port()}/?name=tls")?
+    print("{r.status} {r.body}")
+    print(await http.get("https://localhost:1/"))
+
+    running.cancel()
+    secure_run.cancel()
+    server.close()
+    secure.close()
+}

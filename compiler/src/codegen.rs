@@ -1295,15 +1295,35 @@ impl<'a> Gen<'a> {
             F::SysTcpConnect | F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, {}, {}, {})", a[0], a[1], f == F::SysTcpListen, vr, er)),
             F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {})", a[0], vr, er)),
             F::SysLocalPort => format!("uni_sys_local_port({})", a[0]),
-            F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {})", a[0], a[1], vr, er)),
-            F::SysWrite => result(None, false, format!("uni_sys_write({}, {}, {})", a[0], a[1], er)),
+            F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysWrite => result(None, false, format!("uni_sys_write({}, {}, {}, {})", a[0], a[1], a[2], er)),
             F::SysWriteBytes => {
                 let b = self.fresh_name("b");
-                let call = result(None, false, format!("uni_sys_write({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], b, b, er));
-                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+                let call = result(None, false, format!("uni_sys_write({}, {}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], a[1], b, b, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[2], b, a[2], call)
             }
-            F::SysClose => format!("uni_sys_close({})", a[0]),
-            F::SysShutdownWrite => format!("uni_sys_shutdown_write({})", a[0]),
+            F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
+            F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
+            F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysTlsServerFree => format!("uni_sys_tls_server_free({})", a[0]),
+            F::SysTlsAccept => result(Some("int64_t"), false, format!("uni_sys_tls_accept({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysConnectAsync | F::SysAcceptAsync | F::SysReadAsync | F::SysWriteAsync | F::SysTlsConnectAsync | F::SysTlsAcceptAsync => {
+                let (st, finish, rdrop) = self.net_task(ty);
+                let op = "&_t->op";
+                let start = match f {
+                    F::SysConnectAsync => format!("uni_netop_connect({}, {}, {})", op, a[0], a[1]),
+                    F::SysAcceptAsync => format!("(uni_netop_accept({}, {}), uni_netop_start({}, true))", op, a[0], op),
+                    F::SysReadAsync => format!("(uni_netop_read({}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], op),
+                    F::SysWriteAsync => format!("(uni_netop_write({}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], op),
+                    F::SysTlsConnectAsync => format!("uni_netop_start({}, uni_netop_tls_connect({}, {}, {}))", op, op, a[0], a[1]),
+                    _ => format!("uni_netop_start({}, uni_netop_tls_accept({}, {}, {}))", op, op, a[0], a[1]),
+                };
+                format!(
+                    "({{ struct {} *_t = (struct {} *)uni_task_new(sizeof *_t, NULL); _t->op.io.hdr.result = &_t->result; _t->op.io.hdr.drop_result = {}; _t->op.finish = {}; {}; }})",
+                    st, st, rdrop, finish, start
+                )
+            }
             F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
             F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
@@ -1369,6 +1389,32 @@ impl<'a> Gen<'a> {
             )
         });
         (deliver, recv)
+    }
+
+    /// A socket operation as a task: its C struct (the operation and room for its `Result`), the
+    /// function that makes the `Result`, and the one that drops it.
+    fn net_task(&mut self, ty: &Ty) -> (String, String, String) {
+        let Ty::Task(rt) = ty else { unreachable!() };
+        let rt = (**rt).clone();
+        let m = self.mangle(&rt);
+        let rct = self.c_type(&rt);
+        let st = format!("uni_nettask_{}", m);
+        if !self.helpers.contains(&st) {
+            self.helpers.insert(st.clone());
+            self.defs.push_str(&format!("struct {} {{ uni_netop op; {} result; }};\n", st, rct));
+        }
+        let ok = match &rt {
+            Ty::Result(v, _) if **v == Ty::Void => String::new(),
+            Ty::Result(v, _) if matches!(**v, Ty::List(_)) => "memcpy(&t->result.ok, &op->val, sizeof op->val); ".into(),
+            _ => "t->result.ok = op->ival; ".into(),
+        };
+        let finish = format!("uni_netfinish_{}", m);
+        let s2 = st.clone();
+        self.helper(&finish, format!("static void {}(uni_netop *op)", finish), move |_| {
+            format!("    struct {} *t = (struct {} *)op;\n    if (op->ok) {{ t->result.is_err = false; {}}} else {{ t->result.is_err = true; t->result.err.message = op->err; }}\n", s2, s2, ok)
+        });
+        let rdrop = self.result_drop(&rt);
+        (st, finish, rdrop)
     }
 
     /// `spawn`: a job holding the closure and room for its result.
@@ -2194,7 +2240,7 @@ impl<'a> Gen<'a> {
         }
         let mut out = String::new();
         out.push_str(RUNTIME);
-        if self.p.uses_async || self.uses_sync {
+        if self.p.uses_async || self.uses_sync || self.uses_std {
             out.push_str(RUNTIME_ASYNC);
         }
         if self.uses_sync {

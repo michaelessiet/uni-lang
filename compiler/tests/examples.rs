@@ -40,7 +40,13 @@ fn root() -> PathBuf {
 }
 
 fn uni(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_uni")).args(args).current_dir(root()).output().expect("run uni")
+    // TLS tests trust their own self-signed certificate.
+    Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(args)
+        .current_dir(root())
+        .env("SSL_CERT_FILE", root().join("compiler/tests/tls/cert.pem"))
+        .output()
+        .expect("run uni")
 }
 
 fn read(rel: &str) -> String {

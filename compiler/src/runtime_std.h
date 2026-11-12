@@ -329,6 +329,7 @@ static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *
 /* No `SIGPIPE` when the other side has closed, and not inherited by child processes. */
 static void uni_sock_setup(int fd) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
@@ -380,7 +381,7 @@ static uni_String uni_net_error(const char *what, uni_str host, int64_t port, co
     uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
     if (host.ptr) {
         char p[32];
-        int n = snprintf(p, sizeof p, ":%lld", (long long)port);
+        int n = port >= 0 ? snprintf(p, sizeof p, ":%lld", (long long)port) : 0;
         uni_string_push(&e, (uni_str){(const uint8_t *)" ", 1});
         uni_string_push(&e, host);
         uni_string_push(&e, (uni_str){(const uint8_t *)p, n});
@@ -392,7 +393,404 @@ static uni_String uni_net_error(const char *what, uni_str host, int64_t port, co
     return e;
 }
 
-/* Resolves `host` and connects (`listen == false`) or binds and listens. */
+/* ---------- TLS, through OpenSSL loaded when first needed ---------- */
+#include <arpa/inet.h>
+#include <dlfcn.h>
+
+static struct {
+    bool loaded;
+    const char *problem;
+    const void *(*TLS_client_method)(void);
+    const void *(*TLS_server_method)(void);
+    void *(*SSL_CTX_new)(const void *);
+    void (*SSL_CTX_free)(void *);
+    int (*SSL_CTX_set_default_verify_paths)(void *);
+    void (*SSL_CTX_set_verify)(void *, int, void *);
+    uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
+    int (*SSL_CTX_use_certificate_chain_file)(void *, const char *);
+    int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int);
+    int (*SSL_CTX_check_private_key)(const void *);
+    void *(*SSL_new)(void *);
+    void (*SSL_free)(void *);
+    int (*SSL_set_fd)(void *, int);
+    long (*SSL_ctrl)(void *, int, long, void *);
+    int (*SSL_set1_host)(void *, const char *);
+    void *(*SSL_get0_param)(void *);
+    int (*X509_VERIFY_PARAM_set1_ip_asc)(void *, const char *);
+    int (*SSL_connect)(void *);
+    int (*SSL_accept)(void *);
+    int (*SSL_read)(void *, void *, int);
+    int (*SSL_write)(void *, const void *, int);
+    int (*SSL_get_error)(const void *, int);
+    int (*SSL_shutdown)(void *);
+    long (*SSL_get_verify_result)(const void *);
+    const char *(*X509_verify_cert_error_string)(long);
+    unsigned long (*ERR_get_error)(void);
+    void (*ERR_error_string_n)(unsigned long, char *, size_t);
+    void (*ERR_clear_error)(void);
+    void *client_ctx;
+} uni_ssl;
+
+static pthread_once_t uni_ssl_once = PTHREAD_ONCE_INIT;
+
+static void uni_ssl_load_once(void) {
+    const char *names[] = {getenv("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
+                           "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib"};
+    const char *crypto[] = {getenv("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
+                            "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib"};
+    void *h = NULL, *c = NULL;
+    for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
+        if (names[i]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    for (size_t i = 0; i < sizeof crypto / sizeof *crypto && !c; i++)
+        if (crypto[i]) c = dlopen(crypto[i], RTLD_NOW | RTLD_LOCAL);
+    if (!h || !c) {
+        uni_ssl.problem = "TLS needs OpenSSL (libssl 1.1 or 3), which was not found; set UNI_LIBSSL and UNI_LIBCRYPTO to its files";
+        return;
+    }
+    bool ok = true;
+#define UNI_SSL_SYM(lib, name) ok = ((*(void **)&uni_ssl.name = dlsym(lib, #name)) != NULL) && ok
+    UNI_SSL_SYM(h, TLS_client_method);
+    UNI_SSL_SYM(h, TLS_server_method);
+    UNI_SSL_SYM(h, SSL_CTX_new);
+    UNI_SSL_SYM(h, SSL_CTX_free);
+    UNI_SSL_SYM(h, SSL_CTX_set_default_verify_paths);
+    UNI_SSL_SYM(h, SSL_CTX_set_verify);
+    UNI_SSL_SYM(h, SSL_CTX_use_certificate_chain_file);
+    UNI_SSL_SYM(h, SSL_CTX_use_PrivateKey_file);
+    UNI_SSL_SYM(h, SSL_CTX_check_private_key);
+    UNI_SSL_SYM(h, SSL_new);
+    UNI_SSL_SYM(h, SSL_free);
+    UNI_SSL_SYM(h, SSL_set_fd);
+    UNI_SSL_SYM(h, SSL_ctrl);
+    UNI_SSL_SYM(h, SSL_set1_host);
+    UNI_SSL_SYM(h, SSL_get0_param);
+    UNI_SSL_SYM(h, SSL_connect);
+    UNI_SSL_SYM(h, SSL_accept);
+    UNI_SSL_SYM(h, SSL_read);
+    UNI_SSL_SYM(h, SSL_write);
+    UNI_SSL_SYM(h, SSL_get_error);
+    UNI_SSL_SYM(h, SSL_shutdown);
+    UNI_SSL_SYM(h, SSL_get_verify_result);
+    UNI_SSL_SYM(c, X509_VERIFY_PARAM_set1_ip_asc);
+    UNI_SSL_SYM(c, X509_verify_cert_error_string);
+    UNI_SSL_SYM(c, ERR_get_error);
+    UNI_SSL_SYM(c, ERR_error_string_n);
+    UNI_SSL_SYM(c, ERR_clear_error);
+    /* Optional: OpenSSL 3 calls an end of stream without `close_notify` an error unless told. */
+    *(void **)&uni_ssl.SSL_CTX_set_options = dlsym(h, "SSL_CTX_set_options");
+#undef UNI_SSL_SYM
+    if (!ok) {
+        uni_ssl.problem = "the OpenSSL library found lacks functions TLS needs (OpenSSL 1.1 or newer is required)";
+        return;
+    }
+    void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_client_method());
+    if (!ctx || uni_ssl.SSL_CTX_set_default_verify_paths(ctx) != 1) {
+        uni_ssl.problem = "cannot set up TLS: the system's certificates could not be loaded";
+        return;
+    }
+    uni_ssl.SSL_CTX_set_verify(ctx, 1 /* SSL_VERIFY_PEER */, NULL);
+    if (uni_ssl.SSL_CTX_set_options) uni_ssl.SSL_CTX_set_options(ctx, 1u << 7 /* SSL_OP_IGNORE_UNEXPECTED_EOF */);
+    uni_ssl.client_ctx = ctx;
+    uni_ssl.loaded = true;
+}
+
+static bool uni_ssl_ready(uni_String *err) {
+    pthread_once(&uni_ssl_once, uni_ssl_load_once);
+    if (uni_ssl.loaded) return true;
+    *err = uni_net_error("use TLS", (uni_str){0}, -1, NULL);
+    err->len = 0;
+    uni_string_push(err, (uni_str){(const uint8_t *)uni_ssl.problem, (int64_t)strlen(uni_ssl.problem)});
+    return false;
+}
+
+/* OpenSSL's reason for the last failure, or the certificate problem. */
+static const char *uni_ssl_reason(void *ssl, char *buf, size_t n) {
+    long v = ssl ? uni_ssl.SSL_get_verify_result(ssl) : 0;
+    if (v != 0) return uni_ssl.X509_verify_cert_error_string(v);
+    unsigned long e = uni_ssl.ERR_get_error();
+    if (!e) return "the connection was closed during the handshake";
+    uni_ssl.ERR_error_string_n(e, buf, n);
+    return buf;
+}
+
+/* A server context from PEM files. */
+static bool uni_sys_tls_server(uni_str cert, uni_str key, int64_t *out, uni_String *err) {
+    if (!uni_ssl_ready(err)) return false;
+    void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_server_method());
+    char *c = uni_cpath(cert), *k = uni_cpath(key);
+    char buf[256];
+    bool ok = ctx && uni_ssl.SSL_CTX_use_certificate_chain_file(ctx, c) == 1 && uni_ssl.SSL_CTX_use_PrivateKey_file(ctx, k, 1 /* PEM */) == 1 &&
+              uni_ssl.SSL_CTX_check_private_key(ctx) == 1;
+    free(c);
+    free(k);
+    if (!ok) {
+        *err = uni_net_error("load the TLS certificate", cert, -1, uni_ssl_reason(NULL, buf, sizeof buf));
+        if (ctx) uni_ssl.SSL_CTX_free(ctx);
+        return false;
+    }
+    if (uni_ssl.SSL_CTX_set_options) uni_ssl.SSL_CTX_set_options(ctx, 1u << 7);
+    *out = (int64_t)(intptr_t)ctx;
+    return true;
+}
+
+static void uni_sys_tls_server_free(int64_t ctx) {
+    if (ctx) uni_ssl.SSL_CTX_free((void *)(intptr_t)ctx);
+}
+
+/* ---------- operations on sockets ---------- */
+
+enum { UNI_OP_READ, UNI_OP_WRITE, UNI_OP_ACCEPT, UNI_OP_TLS_CONNECT, UNI_OP_TLS_ACCEPT, UNI_OP_CONNECT };
+
+typedef struct uni_netop uni_netop;
+struct uni_netop {
+    uni_io io;
+    int kind;
+    void *ssl;
+    int64_t max;
+    uni_String data;   /* to write; owned */
+    int64_t sent;
+    char *host;        /* to connect to, or to check the certificate of */
+    int64_t port;
+    bool ok;
+    int64_t ival;
+    uni_String val;
+    uni_String err;
+    void (*finish)(uni_netop *);   /* async: makes the task's `Result` */
+};
+
+static int uni_netop_done(uni_netop *op, bool ok) {
+    op->ok = ok;
+    free(op->data.ptr);
+    op->data = (uni_String){0};
+    free(op->host);
+    op->host = NULL;
+    if (op->finish) op->finish(op);
+    return 1;
+}
+
+static int uni_netop_fail(uni_netop *op, const char *what, const char *reason) {
+    op->err = uni_net_error(what, (uni_str){0}, -1, reason);
+    free(op->val.ptr);
+    op->val = (uni_String){0};
+    return uni_netop_done(op, false);
+}
+
+/* What TLS wants before it can go on: 1 if it set `events`, 0 if it failed. */
+static int uni_ssl_wants(uni_netop *op, int r) {
+    int e = uni_ssl.SSL_get_error(op->ssl, r);
+    if (e == 2 /* WANT_READ */) op->io.events = POLLIN;
+    else if (e == 3 /* WANT_WRITE */) op->io.events = POLLOUT;
+    else return 0;
+    return 1;
+}
+
+static int uni_netop_attempt(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    char buf[256];
+    switch (op->kind) {
+    case UNI_OP_READ: {
+        if (!op->val.ptr) {
+            op->val.ptr = (uint8_t *)uni_alloc((size_t)op->max);
+            op->val.cap = op->max;
+        }
+        int max = op->max > (1 << 30) ? (1 << 30) : (int)op->max;
+        if (op->ssl) {
+            uni_ssl.ERR_clear_error();
+            int n = uni_ssl.SSL_read(op->ssl, op->val.ptr, max);
+            if (n > 0) {
+                op->val.len = n;
+                return uni_netop_done(op, true);
+            }
+            if (uni_ssl_wants(op, n)) return 0;
+            int e = uni_ssl.SSL_get_error(op->ssl, n);
+            if (e == 6 /* ZERO_RETURN */ || (e == 5 /* SYSCALL */ && errno == 0)) return uni_netop_done(op, true);
+            return uni_netop_fail(op, "read from the connection", e == 5 ? strerror(errno) : uni_ssl_reason(NULL, buf, sizeof buf));
+        }
+        ssize_t n = recv(op->io.fd, op->val.ptr, (size_t)max, 0);
+        if (n >= 0) {
+            op->val.len = n;
+            return uni_netop_done(op, true);
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            op->io.events = POLLIN;
+            return 0;
+        }
+        return uni_netop_fail(op, "read from the connection", strerror(errno));
+    }
+    case UNI_OP_WRITE:
+        while (op->sent < op->data.len) {
+            int64_t left = op->data.len - op->sent;
+            int chunk = left > (1 << 30) ? (1 << 30) : (int)left;
+            if (op->ssl) {
+                uni_ssl.ERR_clear_error();
+                int n = uni_ssl.SSL_write(op->ssl, op->data.ptr + op->sent, chunk);
+                if (n > 0) {
+                    op->sent += n;
+                    continue;
+                }
+                if (uni_ssl_wants(op, n)) return 0;
+                return uni_netop_fail(op, "write to the connection", uni_ssl_reason(NULL, buf, sizeof buf));
+            }
+            ssize_t n = send(op->io.fd, op->data.ptr + op->sent, (size_t)chunk, MSG_NOSIGNAL);
+            if (n >= 0) {
+                op->sent += n;
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                op->io.events = POLLOUT;
+                return 0;
+            }
+            return uni_netop_fail(op, "write to the connection", strerror(errno));
+        }
+        return uni_netop_done(op, true);
+    case UNI_OP_ACCEPT: {
+        int c = accept(op->io.fd, NULL, NULL);
+        if (c >= 0) {
+            uni_sock_setup(c);
+            int one = 1;
+            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            op->ival = c;
+            return uni_netop_done(op, true);
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) {
+            op->io.events = POLLIN;
+            return 0;
+        }
+        return uni_netop_fail(op, "accept a connection", strerror(errno));
+    }
+    case UNI_OP_TLS_CONNECT:
+    case UNI_OP_TLS_ACCEPT: {
+        uni_ssl.ERR_clear_error();
+        int r = op->kind == UNI_OP_TLS_CONNECT ? uni_ssl.SSL_connect(op->ssl) : uni_ssl.SSL_accept(op->ssl);
+        if (r == 1) {
+            op->ival = (int64_t)(intptr_t)op->ssl;
+            op->ssl = NULL;
+            return uni_netop_done(op, true);
+        }
+        if (uni_ssl_wants(op, r)) return 0;
+        const char *why = uni_ssl_reason(op->ssl, buf, sizeof buf);
+        uni_String host = {0};
+        if (op->host) uni_string_push(&host, (uni_str){(const uint8_t *)op->host, (int64_t)strlen(op->host)});
+        op->err = uni_net_error(op->kind == UNI_OP_TLS_CONNECT ? "start TLS with" : "start TLS", op->host ? uni_as_str(host) : (uni_str){0}, -1, why);
+        uni_string_drop(&host);
+        uni_ssl.SSL_free(op->ssl);
+        op->ssl = NULL;
+        return uni_netop_done(op, false);
+    }
+    }
+    return 1;
+}
+
+/* A cancelled operation frees what it holds. */
+static void uni_netop_cleanup(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    free(op->data.ptr);
+    free(op->val.ptr);
+    free(op->host);
+    op->data = op->val = (uni_String){0};
+    op->host = NULL;
+    if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) uni_ssl.SSL_free(op->ssl);
+    op->ssl = NULL;
+}
+
+static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls) {
+    op->kind = kind;
+    op->io.fd = (int)fd;
+    op->io.attempt = uni_netop_attempt;
+    op->io.cleanup = uni_netop_cleanup;
+    op->ssl = (void *)(intptr_t)tls;
+}
+
+static void uni_netop_read(uni_netop *op, int64_t fd, int64_t tls, int64_t max) {
+    uni_netop_init(op, UNI_OP_READ, fd, tls);
+    op->max = max > 0 ? max : 65536;
+}
+
+static void uni_netop_write(uni_netop *op, int64_t fd, int64_t tls, uni_str data) {
+    uni_netop_init(op, UNI_OP_WRITE, fd, tls);
+    uni_string_push(&op->data, data);
+}
+
+static void uni_netop_accept(uni_netop *op, int64_t fd) {
+    uni_netop_init(op, UNI_OP_ACCEPT, fd, 0);
+}
+
+/* The TLS client side of a connection, checking the certificate is for `host`. */
+static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host) {
+    uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0);
+    op->host = uni_cpath(host);
+    if (!uni_ssl_ready(&op->err)) return false;
+    op->ssl = uni_ssl.SSL_new(uni_ssl.client_ctx);
+    uni_ssl.SSL_set_fd(op->ssl, (int)fd);
+    unsigned char addr[16];
+    if (inet_pton(AF_INET, op->host, addr) == 1 || inet_pton(AF_INET6, op->host, addr) == 1) {
+        uni_ssl.X509_VERIFY_PARAM_set1_ip_asc(uni_ssl.SSL_get0_param(op->ssl), op->host);
+    } else {
+        uni_ssl.SSL_ctrl(op->ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, op->host);
+        uni_ssl.SSL_set1_host(op->ssl, op->host);
+    }
+    return true;
+}
+
+static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd) {
+    uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0);
+    if (!uni_ssl_ready(&op->err)) return false;
+    op->ssl = uni_ssl.SSL_new((void *)(intptr_t)ctx);
+    uni_ssl.SSL_set_fd(op->ssl, (int)fd);
+    return true;
+}
+
+/* Runs an operation on this thread, waiting as needed. */
+static bool uni_netop_run(uni_netop *op, int64_t *ival, uni_String *val, uni_String *err) {
+    uni_io_block(&op->io);
+    if (!op->ok) {
+        *err = op->err;
+        return false;
+    }
+    if (ival) *ival = op->ival;
+    if (val) *val = op->val;
+    return true;
+}
+
+static bool uni_sys_read(int64_t fd, int64_t tls, int64_t max, uni_String *out, uni_String *err) {
+    uni_netop op = {0};
+    uni_netop_read(&op, fd, tls, max);
+    return uni_netop_run(&op, NULL, out, err);
+}
+
+static bool uni_sys_write(int64_t fd, int64_t tls, uni_str data, uni_String *err) {
+    uni_netop op = {0};
+    uni_netop_write(&op, fd, tls, data);
+    return uni_netop_run(&op, NULL, NULL, err);
+}
+
+static bool uni_sys_tcp_accept(int64_t fd, int64_t *out, uni_String *err) {
+    uni_netop op = {0};
+    uni_netop_accept(&op, fd);
+    return uni_netop_run(&op, out, NULL, err);
+}
+
+static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t *out, uni_String *err) {
+    uni_netop op = {0};
+    if (!uni_netop_tls_connect(&op, fd, host)) {
+        free(op.host);
+        *err = op.err;
+        return false;
+    }
+    return uni_netop_run(&op, out, NULL, err);
+}
+
+static bool uni_sys_tls_accept(int64_t ctx, int64_t fd, int64_t *out, uni_String *err) {
+    uni_netop op = {0};
+    if (!uni_netop_tls_accept(&op, ctx, fd)) {
+        *err = op.err;
+        return false;
+    }
+    return uni_netop_run(&op, out, NULL, err);
+}
+
+/* Resolves `host` and connects (`listen == false`) or binds and listens; the socket does not
+ * block, and connecting waits in `poll()`. */
 static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *out, uni_String *err) {
     const char *what = listen_ ? "listen on" : "connect to";
     if (port < 0 || port > 65535) {
@@ -423,9 +821,19 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *
         if (listen_) {
             int one = 1;
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
+            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 512) == 0) break;
         } else {
-            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+            int r = connect(fd, a->ai_addr, a->ai_addrlen);
+            if (r != 0 && errno == EINPROGRESS) {
+                struct pollfd pf = {fd, POLLOUT, 0};
+                while (poll(&pf, 1, -1) < 0 && errno == EINTR) {}
+                socklen_t n = sizeof code;
+                code = 0;
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &n);
+                r = code == 0 ? 0 : -1;
+                errno = code;
+            }
+            if (r == 0) {
                 int one = 1;
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
                 break;
@@ -444,20 +852,40 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t *
     return true;
 }
 
-static bool uni_sys_tcp_accept(int64_t fd, int64_t *out, uni_String *err) {
-    for (;;) {
-        int c = accept((int)fd, NULL, NULL);
-        if (c >= 0) {
-            uni_sock_setup(c);
-            int one = 1;
-            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-            *out = c;
-            return true;
-        }
-        if (errno == EINTR || errno == ECONNABORTED) continue;
-        *err = uni_net_error("accept a connection", (uni_str){0}, 0, strerror(errno));
-        return false;
+/* Connecting from async code: name lookup may wait, so it runs on a worker thread. */
+static void uni_netop_connect_run(uni_task *t) {
+    uni_netop *op = (uni_netop *)t;
+    uni_str host = {(const uint8_t *)op->host, (int64_t)strlen(op->host)};
+    op->ok = uni_sys_tcp_open(host, op->port, false, &op->ival, &op->err);
+    free(op->host);
+    op->host = NULL;
+    op->finish(op);
+}
+
+static void uni_netop_connect_drop(uni_task *t) {
+    uni_netop *op = (uni_netop *)t;
+    if (t->cancelled && op->ok) close((int)op->ival);
+}
+
+static uni_task *uni_netop_connect(uni_netop *op, uni_str host, int64_t port) {
+    op->kind = UNI_OP_CONNECT;
+    op->host = uni_cpath(host);
+    op->port = port;
+    op->io.hdr.run_job = uni_netop_connect_run;
+    op->io.hdr.drop_job = uni_netop_connect_drop;
+    uni_job_submit(&op->io.hdr);
+    return &op->io.hdr;
+}
+
+/* Starts an operation from async code, or finishes it at once when it could not start. */
+static uni_task *uni_netop_start(uni_netop *op, bool started) {
+    if (!started) {
+        op->io.slot = -1;
+        uni_netop_done(op, false);
+        uni_task_finish(&op->io.hdr);
+        return &op->io.hdr;
     }
+    return uni_io_start(&op->io);
 }
 
 static int64_t uni_sys_local_port(int64_t fd) {
@@ -469,46 +897,17 @@ static int64_t uni_sys_local_port(int64_t fd) {
     return -1;
 }
 
-/* Up to `max` bytes; none at the end of the stream. */
-static bool uni_sys_read(int64_t fd, int64_t max, uni_String *out, uni_String *err) {
-    if (max <= 0) max = 65536;
-    uni_String b = {0};
-    b.ptr = (uint8_t *)uni_alloc((size_t)max);
-    b.cap = max;
-    for (;;) {
-        ssize_t n = recv((int)fd, b.ptr, (size_t)max, 0);
-        if (n >= 0) {
-            b.len = n;
-            *out = b;
-            return true;
-        }
-        if (errno == EINTR) continue;
-        free(b.ptr);
-        *err = uni_net_error("read from the connection", (uni_str){0}, 0, strerror(errno));
-        return false;
+static void uni_sys_close(int64_t fd, int64_t tls) {
+    if (tls) {
+        uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+        uni_ssl.SSL_free((void *)(intptr_t)tls);
     }
-}
-
-static bool uni_sys_write(int64_t fd, uni_str data, uni_String *err) {
-    int64_t done = 0;
-    while (done < data.len) {
-        ssize_t n = send((int)fd, data.ptr + done, (size_t)(data.len - done), MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            *err = uni_net_error("write to the connection", (uni_str){0}, 0, strerror(errno));
-            return false;
-        }
-        done += n;
-    }
-    return true;
-}
-
-static void uni_sys_close(int64_t fd) {
     if (fd >= 0) close((int)fd);
 }
 
-static void uni_sys_shutdown_write(int64_t fd) {
-    shutdown((int)fd, SHUT_WR);
+static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
+    if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+    else shutdown((int)fd, SHUT_WR);
 }
 
 static bool uni_string_from_utf8(uni_str b, uni_String *out, uni_String *err) {

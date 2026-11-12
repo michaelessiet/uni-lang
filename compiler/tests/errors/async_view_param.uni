@@ -1,7 +1,7 @@
-async fn shout(text: str): String {
-    return "{text}!"
+async fn shout(words: [str]): String {
+    return "{words.len}!"
 }
 
 async fn main() {
-    print(await shout("hi"))
+    print(await shout(["hi"]))
 }

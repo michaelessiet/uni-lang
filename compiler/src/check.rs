@@ -80,6 +80,9 @@ struct ParamInfo<'a> {
     name_span: Span,
     default: Option<&'a ast::Expr>,
     is_self: bool,
+    /// An async function's read-only parameter that the task keeps a copy of: callers pass
+    /// `ty`, and the function sees `copied_ty`.
+    copied: Option<Ty>,
 }
 
 struct FnInfo<'a> {
@@ -431,6 +434,7 @@ fn item_span(item: &ast::Item) -> Span {
 fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
     use ir::StdFn as F;
     let res = |t: Ty| Ty::Result(Box::new(t), Box::new(Ty::Error));
+    let task = |t: Ty| Ty::Task(Box::new(t));
     let bytes = Ty::Slice(Box::new(Ty::Int(IntKind::U8)));
     let strs = Ty::Slice(Box::new(Ty::Str));
     Some(match (m, name) {
@@ -460,14 +464,26 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
         ("sys", "utc_offset_min") => (F::SysUtcOffset, vec![I64], I64, false),
         ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64], res(I64), true),
-        ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), true),
+        ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), false),
         ("sys", "tcp_accept") => (F::SysTcpAccept, vec![I64], res(I64), true),
         ("sys", "local_port") => (F::SysLocalPort, vec![I64], I64, false),
-        ("sys", "read") => (F::SysRead, vec![I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
-        ("sys", "write") => (F::SysWrite, vec![I64, Ty::Str], res(Ty::Void), true),
-        ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, bytes.clone()], res(Ty::Void), true),
-        ("sys", "close") => (F::SysClose, vec![I64], Ty::Void, false),
-        ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64], Ty::Void, false),
+        // Connections are a socket and a TLS session (0 for none).
+        ("sys", "read") => (F::SysRead, vec![I64, I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
+        ("sys", "write") => (F::SysWrite, vec![I64, I64, Ty::Str], res(Ty::Void), true),
+        ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone()], res(Ty::Void), true),
+        ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
+        ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
+        ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str], res(I64), true),
+        ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
+        ("sys", "tls_server_free") => (F::SysTlsServerFree, vec![I64], Ty::Void, false),
+        ("sys", "tls_accept") => (F::SysTlsAccept, vec![I64, I64], res(I64), true),
+        // Tasks for async code.
+        ("sys", "connect_async") => (F::SysConnectAsync, vec![Ty::Str, I64], task(res(I64)), false),
+        ("sys", "accept_async") => (F::SysAcceptAsync, vec![I64], task(res(I64)), false),
+        ("sys", "read_async") => (F::SysReadAsync, vec![I64, I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
+        ("sys", "write_async") => (F::SysWriteAsync, vec![I64, I64, Ty::Str], task(res(Ty::Void)), false),
+        ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str], task(res(I64)), false),
+        ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64], task(res(I64)), false),
         _ => return None,
     })
 }
@@ -1754,6 +1770,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 seen.insert(p.name.name.clone(), p.name.span);
+                let copied = if decl.is_async && p.mode == ParamMode::Read && !p.is_self { self.task_copy(&ty) } else { None };
                 params.push(ParamInfo {
                     name: p.name.name.clone(),
                     mode: p.mode,
@@ -1762,6 +1779,7 @@ impl<'a> Checker<'a> {
                     name_span: p.name.span,
                     default: p.default.as_ref(),
                     is_self: p.is_self,
+                    copied,
                 });
             }
             let ret = match &decl.ret {
@@ -1809,6 +1827,20 @@ impl<'a> Checker<'a> {
                     vec![edit(span, owned_text)],
                 ),
             );
+        }
+    }
+
+    /// What an async function keeps of a read-only argument of type `t`: a copy of text, of a
+    /// slice of values that are not views, or of an owned value. `None` when nothing is needed
+    /// (plain values) or possible.
+    fn task_copy(&self, t: &Ty) -> Option<Ty> {
+        match t {
+            Ty::Str => Some(Ty::String),
+            // A handle is copied, not what it points at.
+            Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) => Some(t.clone()),
+            Ty::Slice(e) if !is_view_type(e) && !self.contains_fn(e) => Some(Ty::List(e.clone())),
+            t if self.is_owned(t) && !is_view_type(t) && !self.contains_fn(t) && !matches!(t, Ty::Param(_) | Ty::Any(_)) => Some(t.clone()),
+            _ => None,
         }
     }
 
@@ -2322,8 +2354,15 @@ impl<'a> Checker<'a> {
         self.generic_scope = self.scope_of(&tparams);
         self.cur.tparams = tparams.clone();
         let mut params = vec![];
-        let pinfo: Vec<(String, ParamMode, Ty, Span)> =
-            self.fns[fid].params.iter().map(|p| (p.name.clone(), p.mode, p.ty.clone(), p.name_span)).collect();
+        // A copied parameter is owned inside the function.
+        let pinfo: Vec<(String, ParamMode, Ty, Span)> = self.fns[fid]
+            .params
+            .iter()
+            .map(|p| match &p.copied {
+                Some(t) => (p.name.clone(), ParamMode::Own, t.clone(), p.name_span),
+                None => (p.name.clone(), p.mode, p.ty.clone(), p.name_span),
+            })
+            .collect();
         for (pname, mode, ty, span) in pinfo {
             if is_extern && (mode != ParamMode::Read || !c_compatible(&ty)) && !ty.is_poison() {
                 let shown = self.show(&ty);
@@ -5801,6 +5840,8 @@ impl<'a> Checker<'a> {
     /// A call through a `fn` value: `f(x)` where `f` is a variable, or any expression of `fn` type.
     fn call_value(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> ir::Expr {
         let f = self.expr(callee, None);
+        // A function behind a `shared` handle or a `Box` is called directly.
+        let f = if matches!(&f.ty, Ty::Shared(t, _) | Ty::Boxed(t) if matches!(**t, Ty::Fn(..))) { self.auto_deref(f) } else { f };
         let (params, ret) = match &f.ty {
             Ty::Fn(ps, r) => (ps.clone(), (**r).clone()),
             Ty::Poison => {
@@ -6607,6 +6648,7 @@ impl<'a> Checker<'a> {
                     };
                     let p_ty = self.subst(&p_ty, subst);
                     let arg = self.check_arg(&fname, &p_name, p_mode, &p_ty, p_span, a, pre);
+                    let arg = self.copy_for_task(f, skip + i, arg);
                     out.push(arg);
                 }
                 None => match p_default {
@@ -6616,7 +6658,9 @@ impl<'a> Checker<'a> {
                         let mut v = self.expr_as(def, &p_ty);
                         self.cur = saved;
                         v.span = span;
-                        out.push(ir::Arg { expr: v, mode: if p_mode == ParamMode::Mut { ParamMode::Read } else { p_mode } });
+                        let arg = ir::Arg { expr: v, mode: if p_mode == ParamMode::Mut { ParamMode::Read } else { p_mode } };
+                        let arg = self.copy_for_task(f, skip + i, arg);
+                        out.push(arg);
                     }
                     None => {
                         self.err(
@@ -6647,6 +6691,24 @@ impl<'a> Checker<'a> {
             }
         }
         out
+    }
+
+    fn copy_for_task(&mut self, f: usize, i: usize, arg: ir::Arg) -> ir::Arg {
+        let Some(t) = self.fns[f].params[i].copied.clone() else { return arg };
+        if arg.expr.ty.is_poison() {
+            return arg;
+        }
+        let span = arg.expr.span;
+        if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_)) {
+            let e = self.consume(arg.expr);
+            return ir::Arg { expr: e, mode: ParamMode::Own };
+        }
+        let e = if self.category(&arg.expr) == Cat::Owned && arg.expr.ty == t {
+            arg.expr
+        } else {
+            self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: arg.expr, mode: ParamMode::Read }]), t, span)
+        };
+        ir::Arg { expr: e, mode: ParamMode::Own }
     }
 
     fn check_arg(&mut self, fname: &str, pname: &str, mode: ParamMode, pty: &Ty, pspan: Span, a: &ast::Arg, pre: Option<ir::Expr>) -> ir::Arg {

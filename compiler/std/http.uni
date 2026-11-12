@@ -1,6 +1,8 @@
-// HTTP/1.1 over plain TCP: a client (`get`, `post`, `send`) and a small server. Header names
-// are kept in lower case. `https` needs TLS, which this module does not have yet.
+// HTTP/1.1 over TCP, and over TLS for `https`: a client (`get`, `post`, `send`) and a server.
+// In async code the functions return tasks to `await`; each has a `_blocking` version for code
+// that is not async. Header names are kept in lower case.
 import net
+import os
 
 pub struct Response implements Display {
     status: i64
@@ -64,43 +66,97 @@ pub fn respond(status: i64, body: str, content_type: str = "text/plain; charset=
     return r
 }
 
-@blocking
-pub fn get(url: str): Result<Response> {
-    return send("GET", url, Map<String, String>.new(), "")
+pub async fn get(url: str): Result<Response> {
+    return await send("GET", url, Map<String, String>.new(), "")
 }
 
-@blocking
-pub fn post(url: str, body: str, content_type: str = "application/json"): Result<Response> {
+pub async fn post(url: str, body: str, content_type: str = "application/json"): Result<Response> {
     var headers = Map<String, String>.new()
     headers["content-type"] = content_type.copy()
-    return send("POST", url, headers, body)
+    return await send("POST", url, headers, body)
 }
 
 // Any request. The connection is closed after the response.
-@blocking
-pub fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
+pub async fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
     const u = parse_url(url)?
-    const conn = net.connect(u.host, u.port)?
-    var head = "{method} {u.target} HTTP/1.1\r\nhost: {u.host_header}\r\nconnection: close\r\nuser-agent: uni\r\n"
-    for name, value in headers {
-        head.push("{name}: {value}\r\n")
+    const proxy = proxy_for(u)
+    const conn = await open(u, proxy)?
+    const sent = await conn.write(request_text(method, u, proxy, headers, body))
+    if sent.is_error() {
+        conn.close()
     }
-    if body.len > 0 || method == "POST" || method == "PUT" {
-        head.push("content-length: {body.len}\r\n")
-    }
-    head.push("\r\n")
-    const sent = conn.write(head)
-    if sent.is_ok() {
-        const r = conn.write(body)
-    }
-    const raw = conn.read_all()
-    conn.close()
-    const bytes = raw?
     sent?
-    return parse_response(bytes)
+    // Read until the response is complete; the server or a proxy may keep the connection open.
+    var buf = List<u8>.new()
+    var failed: Error? = None
+    while !response_done(buf) {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                buf.extend(part)
+            }
+            Err(e) => {
+                failed = Some(e.copy())
+                break
+            }
+        }
+    }
+    conn.close()
+    if const e = failed {
+        return Err(e.copy())
+    }
+    return parse_response(buf)
 }
 
-// A server that answers one connection at a time.
+@blocking
+pub fn get_blocking(url: str): Result<Response> {
+    return send_blocking("GET", url, Map<String, String>.new(), "")
+}
+
+@blocking
+pub fn post_blocking(url: str, body: str, content_type: str = "application/json"): Result<Response> {
+    var headers = Map<String, String>.new()
+    headers["content-type"] = content_type.copy()
+    return send_blocking("POST", url, headers, body)
+}
+
+@blocking
+pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
+    const u = parse_url(url)?
+    const proxy = proxy_for(u)
+    const conn = open_blocking(u, proxy)?
+    const sent = conn.write_blocking(request_text(method, u, proxy, headers, body))
+    if sent.is_error() {
+        conn.close()
+    }
+    sent?
+    var buf = List<u8>.new()
+    var failed: Error? = None
+    while !response_done(buf) {
+        match conn.read_blocking() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                buf.extend(part)
+            }
+            Err(e) => {
+                failed = Some(e.copy())
+                break
+            }
+        }
+    }
+    conn.close()
+    if const e = failed {
+        return Err(e.copy())
+    }
+    return parse_response(buf)
+}
+
+// A server. `run` answers every connection in a task of its own, so a slow client does not
+// hold up the others.
 pub struct Server {
     listener: net.Listener
 
@@ -108,26 +164,60 @@ pub struct Server {
         return self.listener.port
     }
 
-    // Waits for one request, answers it with `handler`, and closes the connection.
+    // Answers requests until the program ends, or accepting a connection fails.
+    pub async fn run(self, own handler: fn(Request): Response): Result<void> {
+        const h = shared handler
+        var open: List<Task<void>> = []
+        while true {
+            const conn = await self.listener.accept()?
+            open.push(answer(conn, h))
+            open.retain((t) => !t.is_done())
+        }
+    }
+
+    // Waits for one connection and answers it.
+    pub async fn handle_one(self, own handler: fn(Request): Response): Result<void> {
+        const conn = await self.listener.accept()?
+        await answer(conn, shared handler)
+    }
+
     @blocking
-    pub fn handle_one(self, handler: fn(Request): Response): Result<void> {
-        const conn = self.listener.accept()?
-        const answer = match read_request(conn) {
-            Ok(req) => handler(req),
+    pub fn handle_one_blocking(self, handler: fn(Request): Response): Result<void> {
+        const conn = self.listener.accept_blocking()?
+        var buf = List<u8>.new()
+        var req: Result<Request?> = Ok(None)
+        while true {
+            req = parse_request(buf)
+            if complete(req) {
+                break
+            }
+            const part = conn.read_blocking()
+            if part.is_error() {
+                break
+            }
+            const bytes = part ?? List<u8>.new()
+            if bytes.len == 0 {
+                req = error("the connection closed before the request was complete")
+                break
+            }
+            buf.extend(bytes)
+        }
+        const answer = match req {
+            Ok(Some(r)) => handler(r),
+            Ok(None) => respond(400, "bad request\n"),
             Err(e) => respond(400, "bad request: {e.message}\n"),
         }
-        const sent = conn.write(response_text(answer))
+        const sent = conn.write_blocking(response_text(answer))
         conn.close()
         return sent
     }
 
-    // Answers requests until `handler` fails or the program ends.
+    // Answers requests one at a time until the program ends.
     @blocking
-    pub fn run(self, handler: fn(Request): Response): Result<void> {
+    pub fn run_blocking(self, handler: fn(Request): Response): Result<void> {
         while true {
-            self.handle_one(handler)?
+            self.handle_one_blocking(handler)?
         }
-        return
     }
 
     pub fn close(self) {
@@ -136,10 +226,40 @@ pub struct Server {
 }
 
 // Listens on `port` of every address; port 0 picks a free port.
-@blocking
 pub fn listen(port: i64): Result<Server> {
     const l = net.listen("", port)?
     return Server { listener: l }
+}
+
+// Listens for `https` with a certificate chain and its private key, as PEM files.
+pub fn listen_tls(port: i64, cert_file: str, key_file: str): Result<Server> {
+    const l = net.listen_tls("", port, cert_file, key_file)?
+    return Server { listener: l }
+}
+
+async fn answer(conn: net.Conn, handler: shared fn(Request): Response) {
+    var buf = List<u8>.new()
+    var req: Result<Request?> = Ok(None)
+    while true {
+        req = parse_request(buf)
+        if complete(req) {
+            break
+        }
+        const part = await conn.read()
+        const bytes = part ?? List<u8>.new()
+        if bytes.len == 0 {
+            req = error("the connection closed before the request was complete")
+            break
+        }
+        buf.extend(bytes)
+    }
+    const response = match req {
+        Ok(Some(r)) => handler(r),
+        Ok(None) => respond(400, "bad request\n"),
+        Err(e) => respond(400, "bad request: {e.message}\n"),
+    }
+    const sent = await conn.write(response_text(response))
+    conn.close()
 }
 
 // The usual text for a status code.
@@ -202,6 +322,7 @@ pub fn encode(text: str): String {
 }
 
 struct Url {
+    tls: bool
     host: String
     host_header: String
     port: i64
@@ -209,18 +330,16 @@ struct Url {
 }
 
 fn parse_url(url: str): Result<Url> {
-    if url.starts_with("https://") {
-        return error("cannot fetch {url}: https is not supported yet")
+    const tls = url.starts_with("https://")
+    if !tls && !url.starts_with("http://") {
+        return error("cannot fetch {url}: the URL must start with http:// or https://")
     }
-    if !url.starts_with("http://") {
-        return error("cannot fetch {url}: the URL must start with http://")
-    }
-    const rest = url[7..url.len]
+    const rest = url[if tls { 8 } else { 7 }..url.len]
     const slash = rest.find("/") ?? rest.len
     const authority = rest[0..slash]
     const target = if slash < rest.len { rest[slash..rest.len] } else { "/" }
     var host = authority
-    var port = 80
+    var port = if tls { 443 } else { 80 }
     if const colon = authority.find(":") {
         host = authority[0..colon]
         port = i64.parse(authority[colon + 1..authority.len]) ?? -1
@@ -231,7 +350,160 @@ fn parse_url(url: str): Result<Url> {
     if host.len == 0 {
         return error("cannot fetch {url}: no host")
     }
-    return Url { host: host.copy(), host_header: authority.copy(), port: port, target: target.copy() }
+    return Url { tls: tls, host: host.copy(), host_header: authority.copy(), port: port, target: target.copy() }
+}
+
+// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
+fn request_text(method: str, u: Url, proxy: Proxy?, headers: Map<String, String>, body: str): String {
+    const target = if proxy != None && !u.tls { "http://{u.host_header}{u.target}" } else { u.target.copy() }
+    var head = "{method} {target} HTTP/1.1\r\nhost: {u.host_header}\r\nconnection: close\r\nuser-agent: uni\r\n"
+    for name, value in headers {
+        head.push("{name}: {value}\r\n")
+    }
+    if body.len > 0 || method == "POST" || method == "PUT" {
+        head.push("content-length: {body.len}\r\n")
+    }
+    head.push("\r\n")
+    head.push(body)
+    return head
+}
+
+// A proxy from `https_proxy` or `http_proxy` (either case), unless `no_proxy` lists the host.
+struct Proxy {
+    host: String
+    port: i64
+}
+
+fn env_any(a: str, b: str): String? {
+    if const v = os.env(a) {
+        if v.len > 0 {
+            return v.copy()
+        }
+    }
+    return os.env(b)
+}
+
+fn proxy_for(u: Url): Proxy? {
+    const found = if u.tls { env_any("https_proxy", "HTTPS_PROXY") } else { env_any("http_proxy", "HTTP_PROXY") }
+    if const text = found {
+        if bypass(u.host) {
+            return None
+        }
+        return parse_proxy(text.trim())
+    }
+    return None
+}
+
+// `http://user:secret@host:port/` as a host and port.
+fn parse_proxy(text: str): Proxy? {
+    const start = if text.starts_with("http://") { 7 } else { 0 }
+    const after_user = match text.find("@") {
+        Some(at) => at + 1,
+        None => start,
+    }
+    const rest = text[after_user..text.len]
+    const hostport = rest[0..(rest.find("/") ?? rest.len)]
+    const colon = hostport.find(":") ?? hostport.len
+    const host = hostport[0..colon]
+    const port = if colon < hostport.len { i64.parse(hostport[colon + 1..hostport.len]) ?? 80 } else { 80 }
+    if host.len == 0 {
+        return None
+    }
+    return Proxy { host: host.copy(), port: port }
+}
+
+// Whether `no_proxy` names the host: `*`, the host itself, or a domain it is in. This
+// computer is never reached through a proxy.
+fn bypass(host: str): bool {
+    if host == "localhost" || host.starts_with("127.") || host == "::1" || host == "[::1]" {
+        return true
+    }
+    const list = env_any("no_proxy", "NO_PROXY")
+    if list == None {
+        return false
+    }
+    for item in list!.split(",") {
+        var d = item.trim()
+        if d == "*" {
+            return true
+        }
+        if d.starts_with("*.") {
+            d = d[2..d.len]
+        } else if d.starts_with(".") {
+            d = d[1..d.len]
+        }
+        if d.len > 0 && (host == d || host.ends_with(".{d}")) {
+            return true
+        }
+    }
+    return false
+}
+
+fn tunnel_request(u: Url): String {
+    return "CONNECT {u.host}:{u.port} HTTP/1.1\r\nhost: {u.host}:{u.port}\r\n\r\n"
+}
+
+// The proxy's answer to `CONNECT`, once its headers have arrived.
+fn tunnel_answer(u: Url, buf: [u8]): Result<bool> {
+    const end = header_end(buf) ?? -1
+    if end < 0 {
+        return false
+    }
+    const head = String.from_utf8(buf[0..end])?
+    const parts = head.split(" ").to_list()
+    if parts.len < 2 || !parts[1].starts_with("2") {
+        return error("cannot fetch https://{u.host_header}: the proxy refused the tunnel: {head.split("\r\n").to_list()[0]}")
+    }
+    return true
+}
+
+async fn open(u: Url, proxy: Proxy?): Result<net.Conn> {
+    if const p = proxy {
+        const conn = await net.connect(p.host, p.port)?
+        if !u.tls {
+            return conn
+        }
+        await conn.write(tunnel_request(u))?
+        var buf = List<u8>.new()
+        while !(tunnel_answer(u, buf)?) {
+            const part = await conn.read()?
+            if part.len == 0 {
+                conn.close()
+                return error("cannot fetch https://{u.host_header}: the proxy closed the connection")
+            }
+            buf.extend(part)
+        }
+        return await net.start_tls(conn, u.host)
+    }
+    if u.tls {
+        return await net.connect_tls(u.host, u.port)
+    }
+    return await net.connect(u.host, u.port)
+}
+
+@blocking
+fn open_blocking(u: Url, proxy: Proxy?): Result<net.Conn> {
+    if const p = proxy {
+        const conn = net.connect_blocking(p.host, p.port)?
+        if !u.tls {
+            return conn
+        }
+        conn.write_blocking(tunnel_request(u))?
+        var buf = List<u8>.new()
+        while !(tunnel_answer(u, buf)?) {
+            const part = conn.read_blocking()?
+            if part.len == 0 {
+                conn.close()
+                return error("cannot fetch https://{u.host_header}: the proxy closed the connection")
+            }
+            buf.extend(part)
+        }
+        return net.start_tls_blocking(conn, u.host)
+    }
+    if u.tls {
+        return net.connect_tls_blocking(u.host, u.port)
+    }
+    return net.connect_blocking(u.host, u.port)
 }
 
 // Where the blank line after the headers starts, if it has arrived.
@@ -267,6 +539,31 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
         }
     }
     return text[0..nl].copy()
+}
+
+// Whether `b` holds a whole response: its headers, and then as many bytes as `content-length`
+// says, or every chunk. A response with neither ends when the connection does.
+fn response_done(b: [u8]): bool {
+    const end = header_end(b) ?? -1
+    if end < 0 {
+        return false
+    }
+    const head = String.from_utf8(b[0..end]) ?? "".copy()
+    var headers = Map<String, String>.new()
+    const first = parse_head(head, mut headers) ?? "".copy()
+    const parts = first.split(" ").to_list()
+    const status = if parts.len > 1 { i64.parse(parts[1]) ?? 0 } else { 0 }
+    if status == 204 || status == 304 || (status >= 100 && status < 200) {
+        return true
+    }
+    const rest = b[end + 4..b.len]
+    if (headers.get("transfer-encoding") ?? "").to_lower().contains("chunked") {
+        return dechunk(rest).is_ok()
+    }
+    if const len = headers.get("content-length") {
+        return rest.len >= (i64.parse(len) ?? 0)
+    }
+    return false
 }
 
 fn parse_response(b: [u8]): Result<Response> {
@@ -338,20 +635,22 @@ fn dechunk(b: [u8]): Result<List<u8>> {
     return out
 }
 
-@blocking
-fn read_request(conn: net.Conn): Result<Request> {
-    var buf = List<u8>.new()
-    var end = -1
-    while end < 0 {
-        const part = conn.read()?
-        if part.len == 0 {
-            return error("the connection closed before the request was complete")
-        }
-        buf.extend(part)
-        end = header_end(buf) ?? -1
-        if end < 0 && buf.len > 65536 {
+// Whether reading can stop: a request arrived, or the bytes cannot become one.
+fn complete(r: Result<Request?>): bool {
+    return match r {
+        Ok(None) => false,
+        _ => true,
+    }
+}
+
+// A whole request, once `buf` holds one; `None` while more is to come.
+fn parse_request(buf: [u8]): Result<Request?> {
+    const end = header_end(buf) ?? -1
+    if end < 0 {
+        if buf.len > 65536 {
             return error("the headers are too long")
         }
+        return Ok(None)
     }
     const head = String.from_utf8(buf[0..end])?
     var headers = Map<String, String>.new()
@@ -364,17 +663,11 @@ fn read_request(conn: net.Conn): Result<Request> {
     if const len = headers.get("content-length") {
         want = i64.parse(len)?
     }
-    var body = List<u8>.new()
-    body.extend(buf[end + 4..buf.len])
-    while body.len < want {
-        const part = conn.read()?
-        if part.len == 0 {
-            break
-        }
-        body.extend(part)
+    if buf.len - (end + 4) < want {
+        return Ok(None)
     }
-    const text = String.from_utf8(body)?
-    return Request { method: parts[0].copy(), target: parts[1].copy(), headers: headers, body: text }
+    const body = String.from_utf8(buf[end + 4..end + 4 + want])?
+    return Some(Request { method: parts[0].copy(), target: parts[1].copy(), headers: headers, body: body })
 }
 
 fn response_text(r: Response): String {
