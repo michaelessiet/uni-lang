@@ -17,15 +17,19 @@ struct uni_task {
     uni_task *next;                /* ready queue, job queue or completion list */
     int64_t deadline;              /* timers: milliseconds on the monotonic clock */
     int64_t seq;                   /* timers: first in, first out among equal deadlines */
+    void *aux;                     /* channel receives: the channel */
+    void (*on_cancel)(uni_task *); /* tasks that wait outside the event loop */
     int state;                     /* async functions: where to resume */
     int refs;                      /* the handle and the scheduler */
     bool done, cancelled, result_taken, queued;
+    bool wake;                     /* finished by another task or thread, not a worker job */
 };
 
 static uni_task *uni_ready_head, *uni_ready_tail;
 static uni_task **uni_timers;
 static int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
 static int64_t uni_jobs_pending;
+static int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
 
 static pthread_mutex_t uni_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t uni_work_cv = PTHREAD_COND_INITIALIZER;
@@ -105,6 +109,7 @@ static void uni_task_cancel(uni_task *t) {
     t->cancelled = true;
     t->waiter = NULL;
     if (t->poll) uni_ready(t);
+    else if (t->on_cancel) t->on_cancel(t);
 }
 
 /* Dropping a handle cancels a task that has not finished. */
@@ -216,7 +221,8 @@ static void uni_take_completions(void) {
     pthread_mutex_unlock(&uni_mu);
     while (d) {
         uni_task *next = d->next;
-        uni_jobs_pending--;
+        if (d->wake) __atomic_sub_fetch(&uni_wakes_pending, 1, __ATOMIC_RELAXED);
+        else uni_jobs_pending--;
         if (d->cancelled && d->drop_result) d->drop_result(d->result);
         if (d->drop_job) d->drop_job(d);
         uni_task_finish(d);
@@ -235,7 +241,7 @@ static void uni_run(uni_task *main_task) {
         }
         /* Once `main` is done only cancelled tasks still run, to free what they hold. */
         if (main_task->done) break;
-        if (uni_jobs_pending) uni_take_completions();
+        if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
         int64_t now = uni_now_ms();
         while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
         if (uni_ready_head || main_task->done) continue;
@@ -262,6 +268,7 @@ static void uni_run(uni_task *main_task) {
         }
         pthread_mutex_unlock(&uni_mu);
     }
+    if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
     /* Timers nobody waits for any more. */
     while (uni_timer_count) uni_task_finish(uni_timer_pop());
     free(uni_timers);

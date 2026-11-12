@@ -1,0 +1,5 @@
+error[E0704]: `receive` returns a task, so it can only be used in an async function
+  --> compiler/tests/errors/receive_outside_async.uni:3:18
+   |
+ 3 |     const next = ch.receive()
+   |                  ^^^^^^^^^^^^ use `receive_blocking` outside async code

@@ -1,0 +1,8 @@
+fn main() {
+    const log = Mutex.new(List<String>.new())
+    const items = log.lock()
+    for line in log.lock() {
+        print(line)
+    }
+    print(items.len)
+}

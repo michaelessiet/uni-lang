@@ -1,0 +1,4 @@
+fn main() {
+    const name = Mutex.new("ana")
+    const ch = Channel<shared mut i64>.new()
+}

@@ -248,6 +248,10 @@ if const age = ages.get("ana") {    // runs only when the optional has a value
     print(age)
 }
 
+while const task = tasks.pop() {    // repeats until the optional is `None`
+    await task
+}
+
 defer file.close()              // runs when the enclosing block exits
 ```
 
@@ -1241,9 +1245,58 @@ cannot return a view.
 captures and returns only values that are safe to send to another thread: owned
 values without views, and `shared` (never `shared mut` or `weak`) handles
 (E0706). The counts of a `shared T` change with atomic instructions only when
-handles of `T` are captured by or returned from a spawned closure; every other
-`shared T` keeps plain counts. Changing shared data from several threads needs
-`Mutex<T>` or `Channel<T>` from the standard library (milestone 4).
+handles of `T` are captured by or returned from a spawned closure, or held in a
+`Mutex` or `Channel`; every other `shared T` keeps plain counts. Data that
+several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`.
+
+**Mutexes.** `Mutex.new(value)` moves a value into a `Mutex<T>`, a handle with
+an atomic count: like a `shared` handle it is copied, not moved, and every
+copy refers to the same value, so closures on any thread may capture it.
+`m.lock()` waits until no other thread holds the mutex and gives the value as
+a place that may be read and changed, as in `hits.lock() += 1` or
+`log.lock().push(line)`. The mutex is held until the statement that locks it
+ends (or, in the head of an `if`, loop or `match`, until that expression has
+its value), including when the statement leaves early through `?`, `return`
+or `break`. So nothing can keep a view into the locked value (E0713): take a
+number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+(E0712). Locking a mutex the same thread already holds, as in
+`m.lock() += m.lock()`, is a panic instead of a hang.
+
+**Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
+threads send to and receive from, in order. Like a mutex it is a handle, and
+it holds only values that are safe to send (E0706).
+
+| Method | Meaning |
+|---|---|
+| `ch.send(own value)` | Adds a value; never waits. Sending on a closed channel is a panic |
+| `ch.receive(): Task<T?>` | Waits for the next value without blocking; async functions only. `None` once the channel is closed and empty |
+| `ch.receive_blocking(): T?` | The same, stopping the thread; `@blocking` |
+| `ch.try_receive(): T?` | The next value if one is waiting |
+| `ch.close()` | No more values; receivers get what is left, then `None` |
+
+```uni
+async fn main() {
+    const jobs = Channel<String>.new()
+    const done = Mutex.new(0)
+    var workers: List<Task<void>> = []
+    for _ in 0..4 {
+        workers.push(spawn(() => {
+            while const url = jobs.receive_blocking() {
+                fetch_blocking(url)
+                done.lock() += 1
+            }
+        }))
+    }
+    for url in urls {
+        jobs.send(url.copy())
+    }
+    jobs.close()
+    while const w = workers.pop() {
+        await w
+    }
+    print("fetched {done.lock()}")
+}
+```
 
 **Blocking.** A function that may wait on I/O or sleep is `@blocking`, and so
 is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
@@ -1342,7 +1395,7 @@ block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | place assign_op expr
              | "if" condition block { "else" "if" condition block } [ "else" block ]
-             | "while" expr block
+             | "while" condition block
              | "for" [ "mut" ] binding [ "," binding ] "in" expr block
              | "match" expr "{" { arm } "}"
              | "return" [ expr ] | "break" | "continue"

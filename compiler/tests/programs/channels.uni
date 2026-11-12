@@ -1,0 +1,76 @@
+import time
+
+struct Job {
+    id: i64
+    text: String
+}
+
+async fn consumer(own results: Channel<String>): i64 {
+    var count = 0
+    while true {
+        const msg = await results.receive()
+        if msg == None {
+            break
+        }
+        count += 1
+    }
+    return count
+}
+
+async fn main() {
+    const total = Mutex.new(0)
+    const log = Mutex.new(List<String>.new())
+    var tasks: List<Task<void>> = []
+    for i in 0..8 {
+        tasks.push(spawn(() => {
+            for _ in 0..1000 {
+                total.lock() += 1
+            }
+            log.lock().push("worker {i}")
+        }))
+    }
+    while const t = tasks.pop() {
+        await t
+    }
+    print(total.lock())
+    print(log.lock().len)
+
+    const jobs = Channel<Job>.new()
+    const results: Channel<String> = Channel.new()
+    const counter = consumer(results)
+    var workers: List<Task<void>> = []
+    for w in 0..3 {
+        workers.push(spawn(() => {
+            while true {
+                const job = jobs.receive_blocking()
+                if const j = job {
+                    results.send("job {j.id} by worker {w}: {j.text.len}")
+                } else {
+                    break
+                }
+            }
+        }))
+    }
+    for id in 0..20 {
+        jobs.send(Job { id: id, text: "job {id}" })
+    }
+    jobs.close()
+    while const w = workers.pop() {
+        await w
+    }
+    results.close()
+    print(await counter)
+
+    const ticks = Channel<i64>.new()
+    print(ticks.try_receive())
+    ticks.send(7)
+    print(ticks.try_receive())
+    const later = ticks.receive()
+    await time.sleep(5)
+    ticks.send(9)
+    print(await later)
+    const never = ticks.receive()
+    never.cancel()
+    ticks.send(11)
+    print(ticks.try_receive())
+}

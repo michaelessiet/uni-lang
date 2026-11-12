@@ -685,6 +685,19 @@ impl<'a> Parser<'a> {
             }
             Tok::While => {
                 self.advance();
+                // `while const x = next() { ... }` is `while true { if const x = next() { ... } else { break } }`.
+                if self.at(&Tok::Const) {
+                    let kw = self.advance().span;
+                    let binding = self.binding()?;
+                    self.expect(Tok::Eq)?;
+                    let value = self.header_expr()?;
+                    let body = self.block()?;
+                    let span = lo.to(self.prev_span());
+                    let stop = Block { stmts: vec![Stmt::Break(kw)], span: kw };
+                    let test = IfExpr { cond: Cond::Let { binding, value, kw }, then: body, else_: Some(Else::Block(stop)), span };
+                    let step = Stmt::Expr(Expr { kind: ExprKind::If(Box::new(test)), span });
+                    return Ok(Stmt::While { cond: Expr { kind: ExprKind::Bool(true), span: kw }, body: Block { stmts: vec![step], span } });
+                }
                 let cond = self.header_expr()?;
                 let body = self.block()?;
                 Ok(Stmt::While { cond, body })

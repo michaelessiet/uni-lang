@@ -43,6 +43,8 @@ pub enum ViewSource {
     Static,
     Owner(LocalId),
     Temp,
+    /// The value of a mutex, reachable only while `lock()` holds it.
+    Locked,
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +202,17 @@ pub enum Builtin {
     Spawn,
     Sleep,
     SleepBlocking,
+    /// `Mutex.new(value)`
+    MutexNew,
+    /// `m.lock()`: the value's place, held until the expression that uses it is done.
+    MutexLock,
+    ChanNew,
+    ChanSend,
+    /// `ch.receive()`: a task giving `T?`.
+    ChanReceive,
+    ChanReceiveBlocking,
+    ChanTryReceive,
+    ChanClose,
     NowMs,
     TaskCancel,
     TaskIsDone,
