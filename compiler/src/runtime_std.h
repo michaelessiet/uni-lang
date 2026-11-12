@@ -361,6 +361,35 @@ static uint64_t uni_sys_random_u64(void) {
     return s[1] + b;
 }
 
+/* `n` bytes from the operating system's cryptographic generator. */
+static uni_String uni_sys_secure_random(int64_t n) {
+    uni_String b = {0};
+    if (n <= 0) return b;
+    b.ptr = (uint8_t *)uni_alloc((size_t)n);
+    b.len = b.cap = n;
+    int64_t got = 0;
+#if defined(__APPLE__)
+    arc4random_buf(b.ptr, (size_t)n);
+    got = n;
+#else
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (fd >= 0 && got < n) {
+        ssize_t r = read(fd, b.ptr + got, (size_t)(n - got));
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
+        got += r;
+    }
+    if (fd >= 0) close(fd);
+#endif
+    if (got < n) {
+        fputs("panic: the operating system gave no random bytes\n", stderr);
+        exit(101);
+    }
+    return b;
+}
+
 static int64_t uni_sys_unix_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -434,10 +463,16 @@ static struct {
 static pthread_once_t uni_ssl_once = PTHREAD_ONCE_INIT;
 
 static void uni_ssl_load_once(void) {
+    /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
+     * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
     const char *names[] = {getenv("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
-                           "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib"};
+                           "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+                           "/opt/homebrew/lib/libssl.3.dylib", "/usr/local/lib/libssl.3.dylib", "/opt/local/lib/libssl.3.dylib",
+                           "/opt/homebrew/opt/openssl@1.1/lib/libssl.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libssl.1.1.dylib"};
     const char *crypto[] = {getenv("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
-                            "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib"};
+                            "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+                            "/opt/homebrew/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib", "/opt/local/lib/libcrypto.3.dylib",
+                            "/opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libcrypto.1.1.dylib"};
     void *h = NULL, *c = NULL;
     for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
         if (names[i]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
@@ -933,6 +968,19 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
     if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
     else shutdown((int)fd, SHUT_WR);
+}
+
+/* Invalid sequences become U+FFFD. */
+static uni_String uni_string_from_utf8_lossy(uni_str b) {
+    uni_String s = {0};
+    for (int64_t i = 0; i < b.len;) {
+        int64_t w;
+        uint32_t c = uni_utf8_decode(b.ptr + i, b.len - i, &w);
+        if (c == 0xFFFD) uni_string_push(&s, (uni_str){(const uint8_t *)"\xEF\xBF\xBD", 3});
+        else uni_string_push(&s, (uni_str){b.ptr + i, w});
+        i += w;
+    }
+    return s;
 }
 
 static bool uni_string_from_utf8(uni_str b, uni_String *out, uni_String *err) {

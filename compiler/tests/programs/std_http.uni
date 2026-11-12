@@ -6,7 +6,7 @@ fn hello(req: http.Request): http.Response {
         var v = json.object()
         v.set("method", json.text(req.method))
         v.set("name", json.text(req.query("name") ?? "nobody"))
-        v.set("body", json.text(req.body))
+        v.set("body", json.text(req.text()))
         return http.respond(200, v.to_json(), "application/json")
     }
     return http.respond(404, "no page {req.path()}\n")
@@ -23,19 +23,20 @@ fn main(): Result<void> {
     const a = http.get_blocking("http://127.0.0.1:{port}/echo?name=Ada%20L")?
     print(a)
     print(a.header("Content-Type"))
-    print(json.parse(a.body)?.get("name"))
+    print(a.json()?.get("name"))
     const b = http.post_blocking("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
-    print(b.body)
+    print(b.text())
     const c = http.get_blocking("http://127.0.0.1:{port}/missing")?
-    print("{c.status} {c.ok()} {c.body.trim()}")
+    print("{c.status} {c.ok()} {c.text().trim()}")
     print(http.get_blocking("http://127.0.0.1:1/"))
     const secure = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
     const secure_port = secure.port()
+    const tls_server = secure.copy()
     const tls_worker = spawn(() => {
-        const r = secure.handle_one_blocking(hello)
+        const r = tls_server.handle_one_blocking(hello)
     })
     const s = http.get_blocking("https://localhost:{secure_port}/echo?name=TLS")?
-    print(s.body)
+    print(s.text())
     tls_worker.wait()
     secure.close()
     print(http.encode("a b&c/é"))

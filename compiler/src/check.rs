@@ -460,6 +460,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
         ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
         // Internal to the standard library's Uni modules.
+        ("sys", "secure_random") => (F::SysSecureRandom, vec![I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
         ("sys", "random_u64") => (F::SysRandomU64, vec![], Ty::Int(IntKind::U64), false),
         ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
         ("sys", "utc_offset_min") => (F::SysUtcOffset, vec![I64], I64, false),
@@ -1473,7 +1474,7 @@ impl<'a> Checker<'a> {
                             "E0501",
                             format!("unknown module `{}`", name),
                             imp.span,
-                            "the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `net` and `http`",
+                            "the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `encoding`, `crypto`, `net` and `http`",
                         ));
                         continue;
                     }
@@ -1772,7 +1773,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 seen.insert(p.name.name.clone(), p.name.span);
-                let copied = if decl.is_async && p.mode == ParamMode::Read && !p.is_self { self.task_copy(&ty) } else { None };
+                let copied = if decl.is_async && p.mode == ParamMode::Read { self.task_copy(&ty) } else { None };
                 params.push(ParamInfo {
                     name: p.name.name.clone(),
                     mode: p.mode,
@@ -4600,6 +4601,24 @@ impl<'a> Checker<'a> {
     }
 
     fn binary(&mut self, op: BinOp, l: &ast::Expr, r: &ast::Expr, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        // `opt == None` and `opt != None` work for any optional, comparable or not.
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let none_on = |e: &ast::Expr| matches!(&e.kind, ast::ExprKind::Name(n) if n.name == "None");
+            if none_on(r) || none_on(l) {
+                let other = if none_on(r) { l } else { r };
+                let v = self.expr(other, None);
+                if let Ty::Option(_) = &v.ty {
+                    let b = if op == BinOp::Eq { Builtin::IsNone } else { Builtin::IsSome };
+                    return self.mk(K::Builtin(b, vec![ir::Arg { expr: v, mode: ParamMode::Read }]), Ty::Bool, span);
+                }
+                if v.ty.is_poison() {
+                    return ir::Expr::poison(span);
+                }
+                let shown = self.show(&v.ty);
+                self.err(Diagnostic::new("E0104", format!("only an optional can be `None`, and this is `{}`", shown), other.span, "this always has a value"));
+                return ir::Expr::poison(span);
+            }
+        }
         match op {
             BinOp::And | BinOp::Or => {
                 let a = self.expr_as(l, &Ty::Bool);
@@ -5073,6 +5092,13 @@ impl<'a> Checker<'a> {
             }
             self.stmt(s, &mut stmts);
         }
+        // A block with statements gives a new value: its last expression moves out, while the
+        // block's own variables are still there to move from.
+        if !stmts.is_empty() {
+            if let Some(t) = tail.take() {
+                tail = Some(if self.is_owned(&t.ty) { self.consume(t) } else { t });
+            }
+        }
         self.pop_scope();
         let block = ir::Block { stmts };
         match tail {
@@ -5481,8 +5507,12 @@ impl<'a> Checker<'a> {
                 values.push(v);
             } else if let Some(def) = self.structs[sid].fields[fi].default {
                 let fty = self.structs[sid].fields[fi].ty.clone();
+                // A default is written where the struct is, and checked there.
                 let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                let home = self.module_at(def.span);
+                let prev = self.enter(home);
                 let mut v = self.expr_as(def, &fty);
+                self.enter(prev);
                 self.cur = saved;
                 v.span = span;
                 values.push(v);
@@ -6633,6 +6663,8 @@ impl<'a> Checker<'a> {
         }
         let mut out: Vec<ir::Arg> = vec![];
         if let Some(r) = receiver {
+            // An async method's task keeps a copy of a read-only receiver too.
+            let r = if r.mode == ParamMode::Read { self.copy_for_task(f, 0, r) } else { r };
             out.push(r);
         }
         for i in 0..nparams {
@@ -6658,8 +6690,12 @@ impl<'a> Checker<'a> {
                 None => match p_default {
                     Some(def) => {
                         let p_ty = self.subst(&p_ty, subst);
+                        // A default is written where the function is, and checked there.
                         let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                        let home = self.module_at(def.span);
+                        let prev = self.enter(home);
                         let mut v = self.expr_as(def, &p_ty);
+                        self.enter(prev);
                         self.cur = saved;
                         v.span = span;
                         let arg = ir::Arg { expr: v, mode: if p_mode == ParamMode::Mut { ParamMode::Read } else { p_mode } };
@@ -6880,6 +6916,11 @@ impl<'a> Checker<'a> {
                 let x = self.expr_as(&a.value, &Ty::Str);
                 let rt = Ty::Result(Box::new(ty.clone()), Box::new(Ty::Error));
                 return self.mk(K::Builtin(Builtin::Parse, vec![ir::Arg { expr: x, mode: ParamMode::Read }]), rt, span);
+            }
+            Ty::String if name.name == "from_utf8_lossy" => {
+                let Some(a) = self.single_arg(args, "String.from_utf8_lossy", span) else { return ir::Expr::poison(span) };
+                let x = self.expr_as(&a.value, &Ty::Slice(Box::new(Ty::Int(IntKind::U8))));
+                return self.mk(K::Builtin(Builtin::Std(ir::StdFn::StringFromUtf8Lossy), vec![ir::Arg { expr: x, mode: ParamMode::Read }]), Ty::String, span);
             }
             Ty::String if name.name == "from_utf8" => {
                 let Some(a) = self.single_arg(args, "String.from_utf8", span) else { return ir::Expr::poison(span) };
@@ -7218,6 +7259,13 @@ impl<'a> Checker<'a> {
                     let r = self.consume(recv);
                     return self.mk(K::Builtin(Builtin::TaskWait, vec![ir::Arg { expr: r, mode: ParamMode::Own }]), inner, span);
                 }
+                "detach" => {
+                    if !args.is_empty() {
+                        self.arity_error("`detach`", 0, args.len(), span);
+                    }
+                    let r = self.consume(recv);
+                    return self.mk(K::Builtin(Builtin::TaskDetach, vec![ir::Arg { expr: r, mode: ParamMode::Own }]), Ty::Void, span);
+                }
                 "cancel" | "is_done" => {
                     if !args.is_empty() {
                         self.arity_error(&format!("`{}`", m), 0, args.len(), span);
@@ -7229,7 +7277,7 @@ impl<'a> Checker<'a> {
                     return self.mk(K::Builtin(Builtin::TaskIsDone, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), Ty::Bool, span);
                 }
                 _ => {
-                    self.err(Diagnostic::new("E0103", format!("a task has no method `{}`", m), name.span, "tasks have `cancel()`, `is_done()` and `wait()`; `await` gives the result"));
+                    self.err(Diagnostic::new("E0103", format!("a task has no method `{}`", m), name.span, "tasks have `cancel()`, `detach()`, `is_done()` and `wait()`; `await` gives the result"));
                     return ir::Expr::poison(span);
                 }
             }
@@ -7874,6 +7922,7 @@ fn through_shared(e: &ir::Expr) -> Option<bool> {
         },
         // A locked value is the thread's to change until the lock is released.
         K::Builtin(Builtin::MutexLock, _) => Some(true),
+        K::Builtin(Builtin::MapSlot, args) => through_shared(&args[0].expr),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => through_shared(b),
         _ => None,
     }

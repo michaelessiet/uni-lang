@@ -206,6 +206,7 @@ pub enum Builtin {
     SleepBlocking,
     /// `task.wait()`
     TaskWait,
+    TaskDetach,
     /// `Mutex.new(value)`
     MutexNew,
     /// `m.lock()`: the value's place, held until the expression that uses it is done.
@@ -298,7 +299,9 @@ pub enum StdFn {
     ProcessRun,
     ProcessOutput,
     StringFromUtf8,
+    StringFromUtf8Lossy,
     SysRandomU64,
+    SysSecureRandom,
     SysUnixMs,
     SysUtcOffset,
     SysTcpConnect,

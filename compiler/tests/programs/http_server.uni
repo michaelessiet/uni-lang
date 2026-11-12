@@ -1,0 +1,227 @@
+import http
+import json
+import net
+import time
+
+async fn user(req: http.Request): http.Response {
+    var v = json.object()
+    v.set("id", json.text(req.param("id") ?? "?"))
+    v.set("sort", json.text(req.query("sort") ?? "none"))
+    return http.json_response(200, v)
+}
+
+async fn create(req: http.Request): http.Response {
+    const body = req.json()
+    if body.is_error() {
+        return http.text(400, "bad json\n")
+    }
+    var res = http.json_response(201, body ?? json.object())
+    res.set_cookie("session", "abc123", max_age: 3600)
+    return res
+}
+
+async fn files(req: http.Request): http.Response {
+    return http.text(200, "file: {req.param("path") ?? "?"}")
+}
+
+async fn form(req: http.Request): http.Response {
+    const f = req.form()
+    return http.text(200, "{f.get("name") ?? ""} {f.get("lang") ?? ""} {req.cookie("theme") ?? "no theme"}")
+}
+
+async fn upload(req: http.Request): http.Response {
+    var out = String.new()
+    match req.multipart() {
+        Ok(parts) => {
+            for p in parts {
+                out.push("{p.name}={p.text()} ({p.filename ?? "field"}, {p.content_type});")
+            }
+        }
+        Err(e) => out.push(e.message),
+    }
+    return http.text(200, out)
+}
+
+async fn slow(req: http.Request): http.Response {
+    await time.sleep(30)
+    return http.text(200, "slow done")
+}
+
+async fn moved(req: http.Request): http.Response {
+    return http.redirect("/users/9?sort=up")
+}
+
+async fn events(req: http.Request): http.Response {
+    const ch = Channel<String>.new()
+    const producer = spawn(() => {
+        for i in 1..=3 {
+            ch.send(http.event("tick {i}", name: "tick"))
+        }
+        ch.close()
+    })
+    producer.detach()
+    return http.event_stream(ch)
+}
+
+async fn echo_socket(ws: http.WebSocket) {
+    while true {
+        match await ws.receive() {
+            Ok(Some(Text(t))) => {
+                const w = await ws.send("echo: {t}")
+            }
+            Ok(Some(Binary(b))) => {
+                const w = await ws.send_bytes(b)
+            }
+            _ => {
+                break
+            }
+        }
+    }
+}
+
+// Middleware: marks every response, and guards `/admin`.
+async fn guard(req: http.Request, next: http.Next): http.Response {
+    if req.path().starts_with("/admin") && req.header("authorization") != Some("Bearer ok".copy()) {
+        return http.text(401, "no\n")
+    }
+    var res = await next.run(req)
+    res.set_header("x-served-by", "uni")
+    return res
+}
+
+async fn admin(req: http.Request): http.Response {
+    return http.text(200, "admin page")
+}
+
+// Sends raw bytes on one connection and returns everything the server answers.
+async fn raw(port: i64, text: str): Result<String> {
+    const conn = (await net.connect("127.0.0.1", port)?).with_timeout(2000)
+    await conn.write(text)?
+    var out = String.new()
+    while true {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                out.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => {
+                break
+            }
+        }
+    }
+    conn.close()
+    return out
+}
+
+// The status lines in what a server sent back.
+fn status_lines(text: str): String {
+    var out: List<String> = []
+    for piece in text.split("HTTP/1.1 ") {
+        if piece.len >= 3 && piece[0] >= 49 && piece[0] <= 53 {
+            out.push(piece.lines().to_list()[0].copy())
+        }
+    }
+    return out.join(" | ")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.use(guard)
+    r.get("/users/:id", user)
+    r.post("/users", create)
+    r.get("/files/*path", files)
+    r.post("/form", form)
+    r.post("/upload", upload)
+    r.get("/slow", slow)
+    r.get("/moved", moved)
+    r.get("/events", events)
+    r.get("/admin", admin)
+    r.websocket("/ws", echo_socket)
+    r.static_files("/site", "compiler/tests/static")
+    r.cors("*")
+    const server = http.listen(0, http.Config { max_body: 1000, request_timeout_ms: 300 })?
+    const port = server.port()
+    const base = "http://127.0.0.1:{port}"
+    const running = server.serve(r)
+
+    const client = http.Client { timeout_ms: 2000 }
+    const a = await client.get("{base}/users/42?sort=name")?
+    print("{a.status} {a.text()} {a.header("x-served-by")} {a.header("access-control-allow-origin")}")
+    const b = await client.post("{base}/users", "\{\"name\": \"Ada\"\}")?
+    print("{b.status} {b.text()} {b.header("set-cookie")}")
+    const c = await client.send("DELETE", "{base}/users/1", Map<String, String>.new(), List<u8>.new())?
+    print("{c.status} {c.header("allow")}")
+    print((await client.get("{base}/nothing")?).status)
+    print((await client.get("{base}/files/a/b/c.txt")?).text())
+    const redirected = await client.get("{base}/moved")?
+    print("{redirected.status} {redirected.text()}")
+    print((await http.Client { max_redirects: 0 }.get("{base}/moved")?).header("location"))
+    var auth = Map<String, String>.new()
+    print((await client.get("{base}/admin")?).status)
+    auth["authorization"] = "Bearer ok".copy()
+    print((await client.send("GET", "{base}/admin", auth, List<u8>.new())?).text())
+    var fh = Map<String, String>.new()
+    fh["content-type"] = "application/x-www-form-urlencoded".copy()
+    fh["cookie"] = "theme=dark; other=1".copy()
+    print((await client.send("POST", "{base}/form", fh, "name=Ada+L&lang=uni%21".bytes().to_list())?).text())
+    var mh = Map<String, String>.new()
+    mh["content-type"] = "multipart/form-data; boundary=XyZ".copy()
+    const multipart = "--XyZ\r\ncontent-disposition: form-data; name=\"title\"\r\n\r\nHello\r\n--XyZ\r\ncontent-disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\ncontent-type: text/plain\r\n\r\nfile body\r\n--XyZ--\r\n"
+    print((await client.send("POST", "{base}/upload", mh, multipart.bytes().to_list())?).text())
+    const head = await client.send("HEAD", "{base}/users/7", Map<String, String>.new(), List<u8>.new())?
+    print("HEAD {head.status} {head.body.len} {head.header("content-length")}")
+    const site = await client.get("{base}/site/")?
+    print("{site.status} {site.header("content-type")} {site.text().trim()}")
+    print((await client.get("{base}/site/style.css")?).header("content-type"))
+    print((await client.get("{base}/site/docs")?).text().trim())
+    print((await client.get("{base}/site/.hidden")?).status)
+    print((await client.get("{base}/site/../srv.uni")?).status)
+    var pre = Map<String, String>.new()
+    pre["access-control-request-method"] = "PUT".copy()
+    const preflight = await client.send("OPTIONS", "{base}/users", pre, List<u8>.new())?
+    print("{preflight.status} {preflight.header("access-control-allow-methods")}")
+    const ev = await client.get("{base}/events")?
+    print("{ev.header("content-type")} {ev.text().replace("\n", "|")}")
+
+    // Several requests on one connection, a chunked body and `100 Continue`.
+    const two = await raw(port, "GET /users/1 HTTP/1.1\r\nhost: x\r\n\r\nGET /users/2 HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")?
+    print(status_lines(two))
+    print(two.contains("\"id\":\"1\"") && two.contains("\"id\":\"2\""))
+    const chunked = await raw(port, "POST /users HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n4\r\n\{\"a\"\r\n3\r\n:1\}\r\n0\r\n\r\n")?
+    print(chunked.ends_with("\{\"a\":1\}"))
+    const cont = await raw(port, "POST /users HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\nexpect: 100-continue\r\nconnection: close\r\n\r\n")?
+    print(status_lines(cont))
+    print(status_lines(await raw(port, "POST /users HTTP/1.1\r\nhost: x\r\ncontent-length: 5000\r\n\r\n")?))
+    print(status_lines(await raw(port, "NONSENSE\r\n\r\n")?))
+    print(status_lines(await raw(port, "GET /users/1 HTTP/1.1\r\nhost: x\r\n")?))
+
+    // Many slow requests at once take about as long as one.
+    const t0 = time.now_ms()
+    var many: List<Task<Result<http.Response>>> = []
+    for _ in 0..20 {
+        many.push(http.get("{base}/slow"))
+    }
+    var ok = 0
+    while const t = many.pop() {
+        if (await t)?.text() == "slow done" {
+            ok += 1
+        }
+    }
+    print("{ok} slow responses, concurrent: {time.now_ms() - t0 < 600}")
+
+    // WebSockets.
+    const ws = await http.websocket("ws://127.0.0.1:{port}/ws")?
+    await ws.send("hello")?
+    print(await ws.receive())
+    await ws.send_bytes([1, 2, 3])?
+    print(await ws.receive())
+    await ws.close()?
+    print(await ws.receive())
+
+    client.close()
+    server.stop()
+    await running?
+    print("stopped")
+}

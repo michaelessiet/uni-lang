@@ -1,36 +1,40 @@
-// HTTP/1.1 over TCP, and over TLS for `https`: a client (`get`, `post`, `send`) and a server.
+// HTTP/1.1 over TCP, and over TLS for `https`.
+//
+// The server answers each connection in a task of its own, keeps connections alive between
+// requests, limits sizes and times, and routes requests to async handlers through a `Router`
+// with path parameters, middleware, static files, CORS and WebSockets. The client reuses
+// connections, follows redirects, uses proxies and has time limits.
+//
 // In async code the functions return tasks to `await`; each has a `_blocking` version for code
 // that is not async. Header names are kept in lower case.
+import crypto
+import date
+import encoding
+import fs
+import json
 import net
 import os
+import random
+import time
 
-pub struct Response implements Display {
-    status: i64
-    headers: Map<String, String> = Map<String, String>.new()
-    body: String = ""
+// What answers a request.
+pub type Handler = fn(Request): Task<Response>
 
-    // A header by name, in any case.
-    pub fn header(self, name: str): String? {
-        return self.headers.get(name.to_lower()).copy()
-    }
-
-    // Whether the status is 2xx.
-    pub fn ok(self): bool {
-        return self.status >= 200 && self.status < 300
-    }
-
-    pub fn display(self): String {
-        return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
-    }
-}
+// What runs around the handler: it may answer by itself, or pass the request on with
+// `await next.run(req)`, and change what comes back.
+pub type Middleware = fn(Request, Next): Task<Response>
 
 pub struct Request {
     method: String
     // The path with its query, as in `/search?q=uni`.
     target: String
+    version: String = "HTTP/1.1"
     headers: Map<String, String> = Map<String, String>.new()
-    body: String = ""
+    body: List<u8> = List<u8>.new()
+    // The parts of the path a route named, as `id` in `/users/:id`.
+    params: Map<String, String> = Map<String, String>.new()
 
+    // A header by name, in any case.
     pub fn header(self, name: str): String? {
         return self.headers.get(name.to_lower()).copy()
     }
@@ -43,243 +47,1686 @@ pub struct Request {
         }
     }
 
+    // A path parameter, as `id` for the route `/users/:id`.
+    pub fn param(self, name: str): String? {
+        return self.params.get(name).copy()
+    }
+
     // A query parameter, decoded: `q` in `/search?q=hello%20uni`.
     pub fn query(self, name: str): String? {
+        return self.queries().get(name).copy()
+    }
+
+    // Every query parameter; the last one wins when a name repeats.
+    pub fn queries(self): Map<String, String> {
         const q = match self.target.find("?") {
             Some(i) => self.target[i + 1..self.target.len],
             None => "",
         }
-        for pair in q.split("&") {
-            const eq = pair.find("=") ?? pair.len
-            if pair[0..eq] == name {
-                return decode(if eq < pair.len { pair[eq + 1..pair.len] } else { "" })
+        return parse_form(q)
+    }
+
+    // The body as text; bytes that are not UTF-8 become U+FFFD.
+    pub fn text(self): String {
+        return String.from_utf8_lossy(self.body)
+    }
+
+    pub fn json(self): Result<json.Value> {
+        return json.parse(String.from_utf8(self.body)?)
+    }
+
+    // The fields of an `application/x-www-form-urlencoded` body.
+    pub fn form(self): Map<String, String> {
+        return parse_form(String.from_utf8_lossy(self.body))
+    }
+
+    // The parts of a `multipart/form-data` body, as an upload form sends.
+    pub fn multipart(self): Result<List<Part>> {
+        const ct = self.header("content-type") ?? "".copy()
+        const at = ct.find("boundary=") ?? -1
+        if !ct.to_lower().starts_with("multipart/") || at < 0 {
+            return error("the request is not multipart")
+        }
+        var boundary = ct[at + 9..ct.len].trim()
+        if boundary.starts_with("\"") && boundary.len >= 2 {
+            boundary = boundary[1..boundary.len - 1]
+        }
+        if const semi = boundary.find(";") {
+            boundary = boundary[0..semi]
+        }
+        return parse_multipart(self.body, boundary)
+    }
+
+    // A cookie the client sent.
+    pub fn cookie(self, name: str): String? {
+        return self.cookies().get(name).copy()
+    }
+
+    pub fn cookies(self): Map<String, String> {
+        var out = Map<String, String>.new()
+        if const header = self.headers.get("cookie") {
+            for pair in header.split(";") {
+                const p = pair.trim()
+                const eq = p.find("=") ?? p.len
+                if eq > 0 {
+                    out[p[0..eq]] = if eq < p.len { p[eq + 1..p.len].copy() } else { "".copy() }
+                }
             }
         }
-        return None
+        return out
+    }
+
+    // Whether the client asked to keep the connection open after this request.
+    pub fn keep_alive(self): bool {
+        const c = (self.header("connection") ?? "".copy()).to_lower()
+        if self.version == "HTTP/1.0" {
+            return c.contains("keep-alive")
+        }
+        return !c.contains("close")
     }
 }
 
-// A response with a body and a content type.
+// One part of a multipart body: a form field, or a file with its name.
+pub struct Part {
+    name: String
+    filename: String?
+    content_type: String
+    headers: Map<String, String>
+    data: List<u8>
+
+    pub fn text(self): String {
+        return String.from_utf8_lossy(self.data)
+    }
+}
+
+pub struct Response implements Display {
+    status: i64
+    headers: Map<String, String> = Map<String, String>.new()
+    body: List<u8> = List<u8>.new()
+    // `set-cookie` lines; there may be several.
+    cookies: List<String> = List<String>.new()
+    // When set, the server sends the body as these pieces arrive, until the channel closes.
+    stream: Channel<String>? = None
+    // Set by a WebSocket route: the index of its handler.
+    upgrade: i64 = -1
+
+    // A header by name, in any case.
+    pub fn header(self, name: str): String? {
+        return self.headers.get(name.to_lower()).copy()
+    }
+
+    pub fn set_header(mut self, name: str, value: str) {
+        self.headers[name.to_lower()] = value.copy()
+    }
+
+    // Adds a `set-cookie` header. A `max_age` of 0 or more sets how many seconds it lasts;
+    // 0 deletes the cookie.
+    pub fn set_cookie(mut self, name: str, value: str, max_age: i64 = -1, path: str = "/", http_only: bool = true, secure: bool = false, same_site: str = "Lax") {
+        var c = "{name}={value}; Path={path}"
+        if max_age >= 0 {
+            c.push("; Max-Age={max_age}")
+        }
+        if http_only {
+            c.push("; HttpOnly")
+        }
+        if secure {
+            c.push("; Secure")
+        }
+        if same_site.len > 0 {
+            c.push("; SameSite={same_site}")
+        }
+        self.cookies.push(c)
+    }
+
+    // Whether the status is 2xx.
+    pub fn ok(self): bool {
+        return self.status >= 200 && self.status < 300
+    }
+
+    // The body as text; bytes that are not UTF-8 become U+FFFD.
+    pub fn text(self): String {
+        return String.from_utf8_lossy(self.body)
+    }
+
+    pub fn json(self): Result<json.Value> {
+        return json.parse(String.from_utf8(self.body)?)
+    }
+
+    pub fn display(self): String {
+        return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
+    }
+}
+
+// A response with a text body and a content type.
 pub fn respond(status: i64, body: str, content_type: str = "text/plain; charset=utf-8"): Response {
-    var r = Response { status: status, body: body.copy() }
+    var r = Response { status: status, body: body.bytes().to_list() }
     r.headers["content-type"] = content_type.copy()
     return r
 }
 
-pub async fn get(url: str): Result<Response> {
-    return await send("GET", url, Map<String, String>.new(), "")
+pub fn text(status: i64, body: str): Response {
+    return respond(status, body)
 }
 
-pub async fn post(url: str, body: str, content_type: str = "application/json"): Result<Response> {
-    var headers = Map<String, String>.new()
-    headers["content-type"] = content_type.copy()
-    return await send("POST", url, headers, body)
+pub fn html(status: i64, body: str): Response {
+    return respond(status, body, "text/html; charset=utf-8")
 }
 
-// Any request. The connection is closed after the response.
-pub async fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
-    const u = parse_url(url)?
-    const proxy = proxy_for(u)
-    const conn = await open(u, proxy)?
-    const sent = await conn.write(request_text(method, u, proxy, headers, body))
-    if sent.is_error() {
-        conn.close()
+pub fn json_response(status: i64, value: json.Value): Response {
+    return respond(status, value.to_json(), "application/json")
+}
+
+pub fn bytes(status: i64, data: [u8], content_type: str = "application/octet-stream"): Response {
+    var r = Response { status: status }
+    r.body.extend(data)
+    r.headers["content-type"] = content_type.copy()
+    return r
+}
+
+// A response with no body.
+pub fn empty(status: i64): Response {
+    return Response { status: status }
+}
+
+pub fn redirect(location: str, status: i64 = 302): Response {
+    var r = Response { status: status }
+    r.headers["location"] = location.copy()
+    return r
+}
+
+// A response whose body is sent in pieces as they are sent to `chunks`, until it is closed.
+pub fn stream(status: i64, content_type: str, chunks: Channel<String>): Response {
+    var r = Response { status: status, stream: Some(chunks) }
+    r.headers["content-type"] = content_type.copy()
+    return r
+}
+
+// Server-sent events: send each event, made with `http.event`, to `events`.
+pub fn event_stream(events: Channel<String>): Response {
+    var r = stream(200, "text/event-stream", events)
+    r.headers["cache-control"] = "no-cache".copy()
+    return r
+}
+
+// One server-sent event.
+pub fn event(data: str, name: str = "", id: str = ""): String {
+    var out = String.new()
+    if id.len > 0 {
+        out.push("id: {id}\n")
     }
-    sent?
-    // Read until the response is complete; the server or a proxy may keep the connection open.
-    var buf = List<u8>.new()
-    var failed: Error? = None
-    while !response_done(buf) {
-        match await conn.read() {
-            Ok(part) => {
-                if part.len == 0 {
-                    break
-                }
-                buf.extend(part)
+    if name.len > 0 {
+        out.push("event: {name}\n")
+    }
+    for line in data.split("\n") {
+        out.push("data: {line}\n")
+    }
+    out.push("\n")
+    return out
+}
+
+struct Route {
+    method: String
+    parts: List<String>
+    handler: Handler
+}
+
+struct SocketRoute {
+    parts: List<String>
+    handler: fn(WebSocket): Task<void>
+}
+
+struct Static {
+    prefix: String
+    dir: String
+}
+
+// Sends requests to handlers by method and path. Patterns are paths whose parts may be
+// `:name`, which matches one part, or `*name` at the end, which matches the rest:
+// `/users/:id`, `/files/*path`. A path that matches with another method gets 405.
+pub struct Router {
+    routes: List<Route> = List<Route>.new()
+    sockets: List<SocketRoute> = List<SocketRoute>.new()
+    middleware: List<Middleware> = List<Middleware>.new()
+    statics: List<Static> = List<Static>.new()
+    fallback: Handler? = None
+    cors_origin: String = ""
+
+    pub fn route(mut self, method: str, pattern: str, own handler: Handler) {
+        self.routes.push(Route { method: method.to_upper(), parts: split_path(pattern), handler: handler })
+    }
+
+    pub fn get(mut self, pattern: str, own handler: Handler) {
+        self.route("GET", pattern, handler)
+    }
+
+    pub fn post(mut self, pattern: str, own handler: Handler) {
+        self.route("POST", pattern, handler)
+    }
+
+    pub fn put(mut self, pattern: str, own handler: Handler) {
+        self.route("PUT", pattern, handler)
+    }
+
+    pub fn patch(mut self, pattern: str, own handler: Handler) {
+        self.route("PATCH", pattern, handler)
+    }
+
+    pub fn delete(mut self, pattern: str, own handler: Handler) {
+        self.route("DELETE", pattern, handler)
+    }
+
+    // Any method.
+    pub fn all(mut self, pattern: str, own handler: Handler) {
+        self.route("*", pattern, handler)
+    }
+
+    // A WebSocket endpoint: `handler` gets the connection once the handshake is done.
+    pub fn websocket(mut self, pattern: str, own handler: fn(WebSocket): Task<void>) {
+        self.sockets.push(SocketRoute { parts: split_path(pattern), handler: handler })
+    }
+
+    // Middleware runs in the order it is added, around every request.
+    pub fn use(mut self, own m: Middleware) {
+        self.middleware.push(m)
+    }
+
+    // Serves the files under `dir` for paths under `prefix`, as `/assets/app.js` from
+    // `public/app.js`. A folder serves its `index.html`.
+    pub fn static_files(mut self, prefix: str, dir: str) {
+        const p = if prefix.ends_with("/") { prefix[0..prefix.len - 1] } else { prefix }
+        self.statics.push(Static { prefix: p.copy(), dir: dir.copy() })
+    }
+
+    // Answers requests that match no route; by default they get 404.
+    pub fn otherwise(mut self, own handler: Handler) {
+        self.fallback = Some(handler)
+    }
+
+    // Lets pages from `origin` ("*" for any) call this server: answers preflight requests and
+    // adds `access-control-allow-origin` to every response.
+    pub fn cors(mut self, origin: str) {
+        self.cors_origin = origin.copy()
+    }
+}
+
+// The rest of the middleware chain, and then the route.
+pub struct Next {
+    router: shared Router
+    index: i64
+
+    pub async fn run(self, req: Request): Response {
+        if self.index < self.router.middleware.len {
+            const m = self.router.middleware[self.index]
+            return await m(req, Next { router: self.router, index: self.index + 1 })
+        }
+        return await route_request(self.router, req)
+    }
+}
+
+fn split_path(pattern: str): List<String> {
+    var out: List<String> = []
+    for p in pattern.split("/") {
+        if p.len > 0 {
+            out.push(p.copy())
+        }
+    }
+    return out
+}
+
+// The parameters a pattern takes from a path, if it matches.
+fn match_path(parts: [String], path: str): Map<String, String>? {
+    const segs = split_path(path)
+    var params = Map<String, String>.new()
+    var i = 0
+    while i < parts.len {
+        const p = parts[i]
+        if p.starts_with("*") {
+            params[p[1..p.len]] = decode(segs[min(i, segs.len)..segs.len].join("/"))
+            return params
+        }
+        if i >= segs.len {
+            return None
+        }
+        if p.starts_with(":") {
+            params[p[1..p.len]] = decode(segs[i])
+        } else if p != segs[i] {
+            return None
+        }
+        i += 1
+    }
+    if i != segs.len {
+        return None
+    }
+    return params
+}
+
+fn min(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+async fn dispatch(r: shared Router, req: Request): Response {
+    if r.cors_origin.len > 0 && req.method == "OPTIONS" && req.header("access-control-request-method") != None {
+        var pre = empty(204)
+        pre.headers["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS".copy()
+        pre.headers["access-control-allow-headers"] = req.header("access-control-request-headers") ?? "content-type".copy()
+        pre.headers["access-control-max-age"] = "86400".copy()
+        pre.headers["access-control-allow-origin"] = r.cors_origin.copy()
+        return pre
+    }
+    var res = await Next { router: r, index: 0 }.run(req)
+    if r.cors_origin.len > 0 && res.header("access-control-allow-origin") == None {
+        res.headers["access-control-allow-origin"] = r.cors_origin.copy()
+    }
+    return res
+}
+
+async fn route_request(r: shared Router, req: Request): Response {
+    const path = req.path()
+    for i, s in r.sockets {
+        if match_path(s.parts, path) != None && (req.header("upgrade") ?? "".copy()).to_lower() == "websocket" {
+            return Response { status: 101, upgrade: i }
+        }
+    }
+    var allowed: List<String> = []
+    for route in r.routes {
+        if const params = match_path(route.parts, path) {
+            const fits = route.method == "*" || route.method == req.method || (req.method == "HEAD" && route.method == "GET")
+            if fits {
+                var routed = req.copy()
+                routed.params = params.copy()
+                const h = route.handler
+                return await h(routed)
             }
-            Err(e) => {
-                failed = Some(e.copy())
-                break
+            if !allowed.contains(route.method) {
+                allowed.push(route.method.copy())
             }
         }
     }
-    conn.close()
-    if const e = failed {
-        return Err(e.copy())
+    if allowed.len > 0 {
+        var res = text(405, "method not allowed\n")
+        res.headers["allow"] = allowed.join(", ")
+        return res
     }
-    return parse_response(buf)
-}
-
-@blocking
-pub fn get_blocking(url: str): Result<Response> {
-    return send_blocking("GET", url, Map<String, String>.new(), "")
-}
-
-@blocking
-pub fn post_blocking(url: str, body: str, content_type: str = "application/json"): Result<Response> {
-    var headers = Map<String, String>.new()
-    headers["content-type"] = content_type.copy()
-    return send_blocking("POST", url, headers, body)
-}
-
-@blocking
-pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
-    const u = parse_url(url)?
-    const proxy = proxy_for(u)
-    const conn = open_blocking(u, proxy)?
-    const sent = conn.write_blocking(request_text(method, u, proxy, headers, body))
-    if sent.is_error() {
-        conn.close()
-    }
-    sent?
-    var buf = List<u8>.new()
-    var failed: Error? = None
-    while !response_done(buf) {
-        match conn.read_blocking() {
-            Ok(part) => {
-                if part.len == 0 {
-                    break
-                }
-                buf.extend(part)
-            }
-            Err(e) => {
-                failed = Some(e.copy())
-                break
+    if req.method == "GET" || req.method == "HEAD" {
+        for st in r.statics {
+            if path == st.prefix || path.starts_with("{st.prefix}/") {
+                return await static_file(st.dir, decode(path[st.prefix.len..path.len]))
             }
         }
     }
-    conn.close()
-    if const e = failed {
-        return Err(e.copy())
+    if const h = r.fallback {
+        return await h(req)
     }
-    return parse_response(buf)
+    return text(404, "not found\n")
 }
 
-// A server. `run` answers every connection in a task of its own, so a slow client does not
-// hold up the others.
+// A file under `dir`; `..` and hidden names are refused.
+async fn static_file(dir: str, rel: str): Response {
+    for part in rel.split("/") {
+        if part == ".." || part.starts_with(".") || part.contains("\\") || part.contains_char(0 as char) {
+            return text(404, "not found\n")
+        }
+    }
+    const sep = if rel.starts_with("/") { "" } else { "/" }
+    var path = "{dir}{sep}{rel}"
+    const p2 = path.copy()
+    if await spawn(() => fs.is_dir(p2)) {
+        if !path.ends_with("/") {
+            path.push("/")
+        }
+        path.push("index.html")
+    }
+    const p3 = path.copy()
+    return match await spawn(() => fs.read_bytes(p3)) {
+        Ok(data) => {
+            var res = bytes(200, data, content_type_for(path))
+            res.headers["cache-control"] = "public, max-age=300".copy()
+            res
+        }
+        Err(_) => text(404, "not found\n"),
+    }
+}
+
+// The content type for a file name, by its extension.
+pub fn content_type_for(name: str): str {
+    var ext = ""
+    var i = name.len - 1
+    while i >= 0 {
+        if name[i] == 46 {
+            ext = name[i + 1..name.len]
+            break
+        }
+        if name[i] == 47 {
+            break
+        }
+        i -= 1
+    }
+    return match ext.to_lower() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "wasm" => "application/wasm",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+// Limits a server keeps to. Times are in milliseconds.
+pub struct Config {
+    // The largest request body; larger ones get 413.
+    max_body: i64 = 10485760
+    // The largest request line and headers; larger ones get 431.
+    max_header: i64 = 65536
+    // How long a client may take to send a request once it has started.
+    request_timeout_ms: i64 = 30000
+    // How long a connection may wait idle for its next request.
+    idle_timeout_ms: i64 = 60000
+    // How long a response may take to be written.
+    write_timeout_ms: i64 = 30000
+    // Connections served at once; more wait to be accepted.
+    max_connections: i64 = 1024
+    // Writes one line per request to standard output.
+    log: bool = false
+}
+
+struct State {
+    stopping: bool = false
+    open: i64 = 0
+}
+
+// A server: `serve` answers every connection in a task of its own.
 pub struct Server {
     listener: net.Listener
+    config: Config
+    state: Mutex<State>
 
     pub fn port(self): i64 {
         return self.listener.port
     }
 
-    // Answers requests until the program ends, or accepting a connection fails.
-    pub async fn run(self, own handler: fn(Request): Response): Result<void> {
-        const h = shared handler
+    // Routes requests through `router` until `stop` is called.
+    pub async fn serve(self, own router: Router): Result<void> {
+        const r = shared router
         var open: List<Task<void>> = []
-        while true {
-            const conn = await self.listener.accept()?
-            open.push(answer(conn, h))
+        while !self.state.lock().stopping {
+            if self.state.lock().open >= self.config.max_connections {
+                await time.sleep(5)
+                continue
+            }
+            match await self.listener.accept(timeout_ms: 200) {
+                Ok(conn) => {
+                    self.state.lock().open += 1
+                    open.push(connection(self, r, conn))
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) {
+                        // Out of files, say: give the open connections a moment.
+                        await time.sleep(10)
+                    }
+                }
+            }
             open.retain((t) => !t.is_done())
         }
+        // Stopping: the connections finish what they are doing.
+        while const t = open.pop() {
+            await t
+        }
+        self.listener.close()
     }
 
-    // Waits for one connection and answers it.
-    pub async fn handle_one(self, own handler: fn(Request): Response): Result<void> {
+    // Answers every request with `handler` until `stop` is called.
+    pub async fn run(self, own handler: Handler): Result<void> {
+        var r = Router {}
+        r.otherwise(handler)
+        return await self.serve(r)
+    }
+
+    // Stops accepting connections; `serve` returns once the open ones have finished.
+    pub fn stop(self) {
+        self.state.lock().stopping = true
+    }
+
+    // Waits for one connection, answers its requests, and returns when it closes.
+    pub async fn handle_one(self, own handler: Handler): Result<void> {
         const conn = await self.listener.accept()?
-        await answer(conn, shared handler)
+        var r = Router {}
+        r.otherwise(handler)
+        self.state.lock().open += 1
+        await connection(self, shared r, conn)
     }
 
+    // Answers one connection on this thread with a handler that is not async.
     @blocking
     pub fn handle_one_blocking(self, handler: fn(Request): Response): Result<void> {
-        const conn = self.listener.accept_blocking()?
+        const conn = self.listener.accept_blocking()?.with_timeout(self.config.request_timeout_ms)
         var buf = List<u8>.new()
-        var req: Result<Request?> = Ok(None)
+        var sent_continue = false
         while true {
-            req = parse_request(buf)
-            if complete(req) {
-                break
+            const p = parse_request(buf, self.config.max_header, self.config.max_body)
+            match p {
+                Done(req, used) => {
+                    buf = drop_front(buf, used)
+                    const res = handler(req)
+                    const keep = req.keep_alive() && !self.state.lock().stopping
+                    const w = conn.write_blocking(response_head(res, req.method == "HEAD", keep))
+                    if w.is_error() {
+                        break
+                    }
+                    if req.method != "HEAD" && conn.write_bytes_blocking(res.body).is_error() {
+                        break
+                    }
+                    if !keep {
+                        break
+                    }
+                }
+                Bad(status, why) => {
+                    const w = conn.write_blocking(response_head(text(status, "{why}\n"), false, false))
+                    const b = conn.write_blocking("{why}\n")
+                    break
+                }
+                Continue => {
+                    if !sent_continue {
+                        sent_continue = true
+                        if conn.write_blocking("HTTP/1.1 100 Continue\r\n\r\n").is_error() {
+                            break
+                        }
+                    }
+                }
+                More => {}
             }
-            const part = conn.read_blocking()
-            if part.is_error() {
-                break
+            if p.is_more() {
+                match conn.read_blocking() {
+                    Ok(part) => {
+                        if part.len == 0 {
+                            break
+                        }
+                        buf.extend(part)
+                    }
+                    Err(_) => {
+                        break
+                    }
+                }
             }
-            const bytes = part ?? List<u8>.new()
-            if bytes.len == 0 {
-                req = error("the connection closed before the request was complete")
-                break
-            }
-            buf.extend(bytes)
         }
-        const answer = match req {
-            Ok(Some(r)) => handler(r),
-            Ok(None) => respond(400, "bad request\n"),
-            Err(e) => respond(400, "bad request: {e.message}\n"),
-        }
-        const sent = conn.write_blocking(response_text(answer))
         conn.close()
-        return sent
     }
 
-    // Answers requests one at a time until the program ends.
+    // Answers connections one at a time on this thread until `stop` is called.
     @blocking
     pub fn run_blocking(self, handler: fn(Request): Response): Result<void> {
-        while true {
+        while !self.state.lock().stopping {
             self.handle_one_blocking(handler)?
         }
     }
 
+    // Closes the listening socket at once.
     pub fn close(self) {
         self.listener.close()
     }
 }
 
 // Listens on `port` of every address; port 0 picks a free port.
-pub fn listen(port: i64): Result<Server> {
+pub fn listen(port: i64, config: Config = Config {}): Result<Server> {
     const l = net.listen("", port)?
-    return Server { listener: l }
+    return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
 // Listens for `https` with a certificate chain and its private key, as PEM files.
-pub fn listen_tls(port: i64, cert_file: str, key_file: str): Result<Server> {
+pub fn listen_tls(port: i64, cert_file: str, key_file: str, config: Config = Config {}): Result<Server> {
     const l = net.listen_tls("", port, cert_file, key_file)?
-    return Server { listener: l }
+    return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
-async fn answer(conn: net.Conn, handler: shared fn(Request): Response) {
-    var buf = List<u8>.new()
-    var req: Result<Request?> = Ok(None)
-    while true {
-        req = parse_request(buf)
-        if complete(req) {
-            break
+// What reading a request found so far.
+enum Parse {
+    More
+    // The headers asked for `100 Continue` before the body.
+    Continue
+    Done(req: Request, used: i64)
+    Bad(status: i64, why: String)
+
+    fn is_more(self): bool {
+        return match self {
+            More => true,
+            Continue => true,
+            _ => false,
         }
-        const part = await conn.read()
-        const bytes = part ?? List<u8>.new()
-        if bytes.len == 0 {
-            req = error("the connection closed before the request was complete")
-            break
-        }
-        buf.extend(bytes)
     }
-    const response = match req {
-        Ok(Some(r)) => handler(r),
-        Ok(None) => respond(400, "bad request\n"),
-        Err(e) => respond(400, "bad request: {e.message}\n"),
-    }
-    const sent = await conn.write(response_text(response))
-    conn.close()
 }
+
+fn drop_front(b: [u8], n: i64): List<u8> {
+    var out = List<u8>.new()
+    out.extend(b[n..b.len])
+    return out
+}
+
+// One connection: requests one after another, while the client keeps it open.
+async fn connection(server: Server, r: shared Router, base: net.Conn) {
+    const cfg = server.config
+    const conn = base.with_timeout(cfg.write_timeout_ms)
+    var buf = List<u8>.new()
+    var sent_continue = false
+    var waiting_since = time.now_ms()
+    while true {
+        const p = parse_request(buf, cfg.max_header, cfg.max_body)
+        var close = false
+        match p {
+            Done(req, used) => {
+                buf = drop_front(buf, used)
+                sent_continue = false
+                const started = time.now_ms()
+                const res = await dispatch(r, req)
+                if res.upgrade >= 0 {
+                    const s = r.sockets[res.upgrade]
+                    const h = s.handler
+                    match await accept_websocket(conn, req) {
+                        Ok(ws) => {
+                            if cfg.log {
+                                print("{req.method} {req.target} 101 websocket")
+                            }
+                            await h(ws)
+                        }
+                        Err(_) => {}
+                    }
+                    close = true
+                } else {
+                    const keep = req.keep_alive() && !server.state.lock().stopping
+                    const ok = await write_response(conn, res, req.method == "HEAD", keep)
+                    if cfg.log {
+                        print("{req.method} {req.target} {res.status} {time.now_ms() - started}ms")
+                    }
+                    close = !keep || !ok
+                }
+                waiting_since = time.now_ms()
+            }
+            Bad(status, why) => {
+                const w = await write_response(conn, text(status, "{why}\n"), false, false)
+                close = true
+            }
+            Continue => {
+                if !sent_continue {
+                    sent_continue = true
+                    close = (await conn.write("HTTP/1.1 100 Continue\r\n\r\n")).is_error()
+                }
+            }
+            More => {}
+        }
+        if close {
+            break
+        }
+        if p.is_more() {
+            // Waiting: for the rest of a request, or idle for the next one.
+            const idle = buf.len == 0
+            const limit = if idle { cfg.idle_timeout_ms } else { cfg.request_timeout_ms }
+            if server.state.lock().stopping && idle {
+                break
+            }
+            if time.now_ms() - waiting_since > limit {
+                if !idle {
+                    const w = await write_response(conn, text(408, "request timeout\n"), false, false)
+                }
+                break
+            }
+            match await conn.with_timeout(250).read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        break
+                    }
+                    buf.extend(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+    conn.close()
+    server.state.lock().open -= 1
+}
+
+// Writes a response; whether it all went out.
+async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
+    if (await conn.write(response_head(res, head_only, keep))).is_error() {
+        return false
+    }
+    if head_only {
+        return true
+    }
+    if const ch = res.stream {
+        while const piece = await ch.receive() {
+            if piece.len == 0 {
+                continue
+            }
+            if (await conn.write("{hex_of(piece.len)}\r\n{piece}\r\n")).is_error() {
+                return false
+            }
+        }
+        return (await conn.write("0\r\n\r\n")).is_ok()
+    }
+    if res.body.len == 0 {
+        return true
+    }
+    return (await conn.write_bytes(res.body)).is_ok()
+}
+
+fn hex_of(n: i64): String {
+    const digits = "0123456789abcdef"
+    if n == 0 {
+        return "0".copy()
+    }
+    var out = String.new()
+    var v = n
+    var rev: List<u8> = []
+    while v > 0 {
+        rev.push(digits[v % 16])
+        v /= 16
+    }
+    rev.reverse()
+    return String.from_utf8_lossy(rev)
+}
+
+// The status line and headers, ending in the blank line.
+fn response_head(r: Response, head_only: bool, keep: bool): String {
+    var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
+    for name, value in r.headers {
+        if name != "content-length" && name != "connection" && name != "transfer-encoding" && name != "date" {
+            out.push("{name}: {value}\r\n")
+        }
+    }
+    for c in r.cookies {
+        out.push("set-cookie: {c}\r\n")
+    }
+    out.push("date: {http_date(date.unix_ms())}\r\n")
+    if r.stream != None {
+        out.push("transfer-encoding: chunked\r\n")
+    } else if r.status != 204 && r.status != 304 && r.status >= 200 {
+        out.push("content-length: {r.body.len}\r\n")
+    }
+    out.push(if keep { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
+    return out
+}
+
+// `Sun, 06 Nov 1994 08:49:37 GMT`
+pub fn http_date(unix_ms: i64): String {
+    const d = date.from_unix_ms(unix_ms)
+    const days = "MonTueWedThuFriSatSun"
+    const months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    const w = match d.weekday() {
+        Monday => 0,
+        Tuesday => 1,
+        Wednesday => 2,
+        Thursday => 3,
+        Friday => 4,
+        Saturday => 5,
+        Sunday => 6,
+    }
+    const m = (d.month - 1) * 3
+    return "{days[w * 3..w * 3 + 3]}, {two(d.day)} {months[m..m + 3]} {d.year} {two(d.hour)}:{two(d.minute)}:{two(d.second)} GMT"
+}
+
+fn two(n: i64): String {
+    return if n < 10 { "0{n}" } else { "{n}" }
+}
+
+// A whole request, once `buf` holds one.
+fn parse_request(buf: [u8], max_header: i64, max_body: i64): Parse {
+    const end = header_end(buf) ?? -1
+    if end < 0 {
+        if buf.len > max_header {
+            return Parse.Bad(431, "the request headers are too large".copy())
+        }
+        return Parse.More
+    }
+    if end > max_header {
+        return Parse.Bad(431, "the request headers are too large".copy())
+    }
+    const head = String.from_utf8_lossy(buf[0..end])
+    var headers = Map<String, String>.new()
+    const line = parse_head(head, mut headers) ?? "".copy()
+    const parts = line.split(" ").to_list()
+    if parts.len != 3 || !parts[2].starts_with("HTTP/1.") || parts[0].len == 0 {
+        return Parse.Bad(400, "bad request".copy())
+    }
+    const expect = (headers.get("expect") ?? "").to_lower() == "100-continue"
+    const rest = buf[end + 4..buf.len]
+    var body = List<u8>.new()
+    var used = end + 4
+    if (headers.get("transfer-encoding") ?? "").to_lower().contains("chunked") {
+        match dechunk_prefix(rest, max_body) {
+            Ok(Some((b, n))) => {
+                body = b.copy()
+                used += n
+            }
+            Ok(None) => {
+                return if expect && rest.len == 0 { Parse.Continue } else { Parse.More }
+            }
+            Err(e) => {
+                return Parse.Bad(if e.message.contains("large") { 413 } else { 400 }, e.message.copy())
+            }
+        }
+    } else {
+        var want = 0
+        if const len = headers.get("content-length") {
+            want = i64.parse(len.trim()) ?? -1
+            if want < 0 {
+                return Parse.Bad(400, "bad content-length".copy())
+            }
+        }
+        if want > max_body {
+            return Parse.Bad(413, "the request body is too large".copy())
+        }
+        if rest.len < want {
+            return if expect && rest.len == 0 { Parse.Continue } else { Parse.More }
+        }
+        body.extend(rest[0..want])
+        used += want
+    }
+    const req = Request { method: parts[0].copy(), target: parts[1].copy(), version: parts[2].copy(), headers: headers, body: body }
+    return Parse.Done(req, used)
+}
+
+// A chunked body from the start of `b`, with the bytes it took; `None` while incomplete.
+fn dechunk_prefix(b: [u8], max: i64): Result<(List<u8>, i64)?> {
+    var out = List<u8>.new()
+    var i = 0
+    while true {
+        var size = 0
+        var digits = 0
+        while i < b.len && hex(b[i]) >= 0 {
+            size = size * 16 + hex(b[i])
+            i += 1
+            digits += 1
+            if digits > 15 {
+                return error("a chunk size is too large")
+            }
+        }
+        if i >= b.len {
+            return Ok(None)
+        }
+        if digits == 0 {
+            return error("a chunk without a size")
+        }
+        while i < b.len && b[i] != 10 {
+            i += 1
+        }
+        if i >= b.len {
+            return Ok(None)
+        }
+        i += 1
+        if size == 0 {
+            // Trailer lines, then the blank line.
+            while true {
+                const nl = find_crlf(b, i) ?? -1
+                if nl < 0 {
+                    return Ok(None)
+                }
+                const blank = nl == i
+                i = nl + 2
+                if blank {
+                    return Some((out, i))
+                }
+            }
+        }
+        if out.len + size > max {
+            return error("the request body is too large")
+        }
+        if i + size + 2 > b.len {
+            return Ok(None)
+        }
+        out.extend(b[i..i + size])
+        i += size + 2
+    }
+    return Ok(None)
+}
+
+fn find_crlf(b: [u8], from: i64): i64? {
+    var i = from
+    while i + 1 < b.len {
+        if b[i] == 13 && b[i + 1] == 10 {
+            return i
+        }
+        i += 1
+    }
+    return None
+}
+
+// `a=1&b=two%20words` as a map.
+fn parse_form(q: str): Map<String, String> {
+    var out = Map<String, String>.new()
+    for pair in q.split("&") {
+        if pair.len == 0 {
+            continue
+        }
+        const eq = pair.find("=") ?? pair.len
+        out[decode(pair[0..eq])] = decode(if eq < pair.len { pair[eq + 1..pair.len] } else { "" })
+    }
+    return out
+}
+
+fn index_of(b: [u8], pat: [u8], from: i64): i64? {
+    var i = from
+    while i + pat.len <= b.len {
+        var j = 0
+        while j < pat.len && b[i + j] == pat[j] {
+            j += 1
+        }
+        if j == pat.len {
+            return i
+        }
+        i += 1
+    }
+    return None
+}
+
+// A header parameter, as `name` in `form-data; name="field"; filename="a.txt"`.
+fn header_param(value: str, key: str): String? {
+    for item in value.split(";") {
+        const p = item.trim()
+        const eq = p.find("=") ?? -1
+        if eq > 0 && p[0..eq].trim().to_lower() == key {
+            var v = p[eq + 1..p.len].trim()
+            if v.starts_with("\"") && v.ends_with("\"") && v.len >= 2 {
+                v = v[1..v.len - 1]
+            }
+            return v.copy()
+        }
+    }
+    return None
+}
+
+fn parse_multipart(body: [u8], boundary: str): Result<List<Part>> {
+    const delim: List<u8> = "--{boundary}".bytes().to_list()
+    var parts = List<Part>.new()
+    var at = index_of(body, delim, 0) ?? -1
+    if at < 0 {
+        return error("the multipart body has no boundary")
+    }
+    while true {
+        var start = at + delim.len
+        if start + 2 <= body.len && body[start] == 45 && body[start + 1] == 45 {
+            return parts
+        }
+        start += 2
+        const head_end = header_end(body[start..body.len]) ?? -1
+        if head_end < 0 {
+            return error("a multipart part has no headers")
+        }
+        var headers = Map<String, String>.new()
+        const head_text = "x\r\n{String.from_utf8_lossy(body[start..start + head_end])}"
+        const ignored = parse_head(head_text, mut headers)?
+        const data_start = start + head_end + 4
+        var crlf_delim: List<u8> = [13, 10]
+        crlf_delim.extend(delim)
+        const next = index_of(body, crlf_delim, data_start) ?? -1
+        if next < 0 {
+            return error("a multipart part does not end")
+        }
+        const disposition = headers.get("content-disposition") ?? "".copy()
+        var data = List<u8>.new()
+        data.extend(body[data_start..next])
+        parts.push(Part {
+            name: header_param(disposition, "name") ?? "".copy(),
+            filename: header_param(disposition, "filename"),
+            content_type: (headers.get("content-type") ?? "text/plain").copy(),
+            headers: headers,
+            data: data,
+        })
+        at = next + 2
+    }
+    return parts
+}
+
+// ---------- WebSockets (RFC 6455) ----------
+
+pub enum Message implements Display {
+    Text(text: String)
+    Binary(data: List<u8>)
+
+    pub fn display(self): String {
+        return match self {
+            Text(t) => t.copy(),
+            Binary(d) => "{d.len} bytes",
+        }
+    }
+}
+
+struct SocketState {
+    buf: List<u8> = List<u8>.new()
+    // A message that arrives in several frames.
+    parts: List<u8> = List<u8>.new()
+    parts_text: bool = false
+    closed: bool = false
+    close_sent: bool = false
+}
+
+// A WebSocket connection. Copies refer to the same connection, so one task may receive
+// while others send.
+pub struct WebSocket {
+    conn: net.Conn
+    // Clients mask what they send; servers do not.
+    client: bool
+    state: Mutex<SocketState>
+    // The largest message accepted.
+    max_message: i64 = 16777216
+
+    // The next message; `None` once the connection has closed. Pings are answered.
+    pub async fn receive(self): Result<Message?> {
+        const reader = self.conn.with_timeout(0)
+        while true {
+            if self.state.lock().closed {
+                return Ok(None)
+            }
+            const frame = read_frame(self.state.lock().buf, !self.client, self.max_message)
+            match frame {
+                Ok(Some(f)) => {
+                    const rest = drop_front(self.state.lock().buf, f.used)
+                    self.state.lock().buf = rest
+                    if f.opcode == 8 {
+                        // Close: answer it, and the connection is done.
+                        if !self.state.lock().close_sent {
+                            self.state.lock().close_sent = true
+                            const code: List<u8> = if f.payload.len >= 2 { [f.payload[0], f.payload[1]] } else { [3, 232] }
+                            const w = await self.conn.write_bytes(frame_bytes(8, code, self.client))
+                        }
+                        self.state.lock().closed = true
+                        self.conn.close()
+                        return Ok(None)
+                    } else if f.opcode == 9 {
+                        await self.conn.write_bytes(frame_bytes(10, f.payload, self.client))?
+                    } else if f.opcode == 10 {
+                        // A pong.
+                    } else if f.opcode == 0 || f.opcode == 1 || f.opcode == 2 {
+                        if f.opcode != 0 {
+                            self.state.lock().parts.clear()
+                            self.state.lock().parts_text = f.opcode == 1
+                        }
+                        self.state.lock().parts.extend(f.payload)
+                        if self.state.lock().parts.len > self.max_message {
+                            const w = await self.close(1009)
+                            return error("a WebSocket message is too large")
+                        }
+                        if f.fin {
+                            const data = self.state.lock().parts.copy()
+                            self.state.lock().parts.clear()
+                            if self.state.lock().parts_text {
+                                return match String.from_utf8(data) {
+                                    Ok(t) => Ok(Some(Message.Text(t.copy()))),
+                                    Err(_) => error("a WebSocket text message is not UTF-8"),
+                                }
+                            }
+                            return Ok(Some(Message.Binary(data)))
+                        }
+                    } else {
+                        return error("an unknown WebSocket frame")
+                    }
+                }
+                Ok(None) => {
+                    const part = await reader.read()?
+                    if part.len == 0 {
+                        self.state.lock().closed = true
+                        return Ok(None)
+                    }
+                    self.state.lock().buf.extend(part)
+                }
+                Err(e) => {
+                    const w = await self.close(1002)
+                    return Err(e.copy())
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    pub fn send(self, text: str): Task<Result<void>> {
+        return self.conn.write_bytes(frame_bytes(1, text.bytes().to_list(), self.client))
+    }
+
+    pub fn send_bytes(self, data: [u8]): Task<Result<void>> {
+        return self.conn.write_bytes(frame_bytes(2, data, self.client))
+    }
+
+    pub fn ping(self): Task<Result<void>> {
+        return self.conn.write_bytes(frame_bytes(9, List<u8>.new(), self.client))
+    }
+
+    // Starts the closing handshake; `receive` gives `None` once the other side agrees.
+    pub async fn close(self, code: i64 = 1000): Result<void> {
+        if self.state.lock().close_sent {
+            return
+        }
+        self.state.lock().close_sent = true
+        const payload: List<u8> = [(code / 256) as u8, (code % 256) as u8]
+        await self.conn.write_bytes(frame_bytes(8, payload, self.client))?
+    }
+}
+
+struct Frame {
+    fin: bool
+    opcode: i64
+    payload: List<u8>
+    used: i64
+}
+
+// One frame from the start of `b`; `None` while it has not all arrived.
+fn read_frame(b: [u8], masked: bool, max: i64): Result<Frame?> {
+    if b.len < 2 {
+        return Ok(None)
+    }
+    const fin = b[0] & 128 != 0
+    const opcode = (b[0] & 15) as i64
+    const has_mask = b[1] & 128 != 0
+    if has_mask != masked {
+        return error(if masked { "a client sent an unmasked WebSocket frame" } else { "a server sent a masked WebSocket frame" })
+    }
+    var len = (b[1] & 127) as i64
+    var at = 2
+    if len == 126 {
+        if b.len < 4 {
+            return Ok(None)
+        }
+        len = (b[2] as i64 << 8) | b[3] as i64
+        at = 4
+    } else if len == 127 {
+        if b.len < 10 {
+            return Ok(None)
+        }
+        len = 0
+        for i in 2..10 {
+            len = (len << 8) | b[i] as i64
+        }
+        at = 10
+    }
+    if len < 0 || len > max {
+        return error("a WebSocket frame is too large")
+    }
+    var key: List<u8> = []
+    if masked {
+        if b.len < at + 4 {
+            return Ok(None)
+        }
+        key.extend(b[at..at + 4])
+        at += 4
+    }
+    if b.len < at + len {
+        return Ok(None)
+    }
+    var payload = List<u8>.new()
+    payload.extend(b[at..at + len])
+    if masked {
+        for i in 0..payload.len {
+            payload[i] = payload[i] ^ key[i % 4]
+        }
+    }
+    return Some(Frame { fin: fin, opcode: opcode, payload: payload, used: at + len })
+}
+
+fn frame_bytes(opcode: i64, payload: [u8], mask: bool): List<u8> {
+    var out: List<u8> = [(128 | opcode) as u8]
+    const m: u8 = if mask { 128 } else { 0 }
+    if payload.len < 126 {
+        out.push(m | payload.len as u8)
+    } else if payload.len < 65536 {
+        out.push(m | 126)
+        out.push((payload.len >> 8) as u8)
+        out.push((payload.len & 255) as u8)
+    } else {
+        out.push(m | 127)
+        var shift = 56
+        while shift >= 0 {
+            out.push(((payload.len >> shift) & 255) as u8)
+            shift -= 8
+        }
+    }
+    if mask {
+        const key = crypto.random_bytes(4)
+        out.extend(key)
+        for i in 0..payload.len {
+            out.push(payload[i] ^ key[i % 4])
+        }
+    } else {
+        out.extend(payload)
+    }
+    return out
+}
+
+const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+fn ws_accept_key(key: str): String {
+    return encoding.base64(crypto.sha1("{key}{WS_GUID}".bytes().to_list()))
+}
+
+// The server's side of the handshake.
+async fn accept_websocket(conn: net.Conn, req: Request): Result<WebSocket> {
+    const key = req.header("sec-websocket-key") ?? "".copy()
+    if key.len == 0 || req.header("sec-websocket-version") != Some("13".copy()) {
+        const w = await write_response(conn, text(400, "bad WebSocket handshake\n"), false, false)
+        return error("bad WebSocket handshake")
+    }
+    var head = "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {ws_accept_key(key)}\r\n"
+    if const proto = req.header("sec-websocket-protocol") {
+        const first = proto.split(",").to_list()
+        head.push("sec-websocket-protocol: {first[0].trim()}\r\n")
+    }
+    head.push("\r\n")
+    await conn.write(head)?
+    return WebSocket { conn: conn.with_timeout(30000), client: false, state: Mutex.new(SocketState {}) }
+}
+
+// Opens a WebSocket to a `ws://` or `wss://` URL.
+pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
+    const secure = url.starts_with("wss://")
+    if !secure && !url.starts_with("ws://") {
+        return error("cannot open {url}: the URL must start with ws:// or wss://")
+    }
+    const scheme = if secure { "https" } else { "http" }
+    const skip = if secure { 3 } else { 2 }
+    const http_url = "{scheme}{url[skip..url.len]}"
+    const u = parse_url(http_url)?
+    const proxy = proxy_for(u)
+    const conn = (await open(u, proxy, timeout_ms)?).with_timeout(timeout_ms)
+    const key = encoding.base64(crypto.random_bytes(16))
+    const hello = "GET {u.target} HTTP/1.1\r\nhost: {u.host_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\nuser-agent: uni\r\n\r\n"
+    const sent = await conn.write(hello)
+    if sent.is_error() {
+        conn.close()
+    }
+    sent?
+    var buf = List<u8>.new()
+    while header_end(buf) == None {
+        const part = await conn.read()
+        if (part.ok()?.len ?? 0) == 0 {
+            conn.close()
+            return error("cannot open {url}: the server closed the connection during the handshake")
+        }
+        buf.extend(part ?? List<u8>.new())
+    }
+    const end = header_end(buf) ?? 0
+    var headers = Map<String, String>.new()
+    const status_line = parse_head(String.from_utf8_lossy(buf[0..end]), mut headers)?
+    const accepted = headers.get("sec-websocket-accept") ?? ""
+    if !status_line.contains(" 101") || accepted != ws_accept_key(key) {
+        conn.close()
+        return error("cannot open {url}: the server refused the WebSocket: {status_line}")
+    }
+    var state = SocketState {}
+    state.buf.extend(buf[end + 4..buf.len])
+    return WebSocket { conn: conn, client: true, state: Mutex.new(state) }
+}
+
+// ---------- the client ----------
+
+// Makes requests. It keeps connections open for later requests to the same server, follows
+// redirects, and gives each connect, read and write at most `timeout_ms`.
+pub struct Client {
+    timeout_ms: i64 = 30000
+    // How many redirects to follow; 0 returns the redirect itself.
+    max_redirects: i64 = 5
+    // Sent with every request.
+    headers: Map<String, String> = Map<String, String>.new()
+    // Whether to keep connections open for later requests.
+    keep_alive: bool = true
+    pool: Mutex<Map<String, List<net.Conn>>> = Mutex.new(Map<String, List<net.Conn>>.new())
+
+    pub async fn get(self, url: str): Result<Response> {
+        return await self.send("GET", url, Map<String, String>.new(), List<u8>.new())
+    }
+
+    pub async fn post(self, url: str, body: str, content_type: str = "application/json"): Result<Response> {
+        var h = Map<String, String>.new()
+        h["content-type"] = content_type.copy()
+        return await self.send("POST", url, h, body.bytes().to_list())
+    }
+
+    // Any request, following redirects.
+    pub async fn send(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+        var m = method.to_upper()
+        var target = url.copy()
+        var data = List<u8>.new()
+        data.extend(body)
+        var hops = 0
+        while true {
+            const res = await self.once(m, target, headers, data)?
+            const loc = res.header("location")
+            if hops >= self.max_redirects || loc == None || !is_redirect(res.status) {
+                return res
+            }
+            target = resolve(target, loc ?? "".copy())?
+            if res.status == 303 || ((res.status == 301 || res.status == 302) && m == "POST") {
+                m = "GET".copy()
+                data.clear()
+            }
+            hops += 1
+        }
+        return error("unreachable")
+    }
+
+    // One request, without following redirects. A connection kept from before may have been
+    // closed by the server; then the request is tried once more on a new one.
+    async fn once(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+        const u = parse_url(url)?
+        const proxy = proxy_for(u)
+        const key = pool_key(u)
+        const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive)
+        var tries = 0
+        while true {
+            const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
+            const fresh = pooled == None
+            var conn = pooled ?? net.Conn { fd: -1 }
+            if fresh {
+                conn = (await open(u, proxy, self.timeout_ms)?).with_timeout(self.timeout_ms)
+            }
+            const sent = await conn.write_bytes(request)
+            var buf = List<u8>.new()
+            var failed: Error? = None
+            if const e = sent.err() {
+                failed = Some(e.copy())
+            }
+            while failed == None && !response_done(buf, method == "HEAD") {
+                match await conn.read() {
+                    Ok(part) => {
+                        if part.len == 0 {
+                            break
+                        }
+                        buf.extend(part)
+                    }
+                    Err(e) => {
+                        failed = Some(e.copy())
+                    }
+                }
+            }
+            const complete = failed == None && response_done(buf, method == "HEAD")
+            if !complete && !fresh && buf.len == 0 && tries == 0 {
+                // A stale kept connection.
+                conn.close()
+                tries += 1
+                continue
+            }
+            if const e = failed {
+                conn.close()
+                return Err(e.copy())
+            }
+            const res = parse_response(buf, method == "HEAD")?
+            const again = complete && self.keep_alive && (res.header("connection") ?? "".copy()).to_lower() != "close"
+            if again {
+                self.pool.lock().get_or_insert(key, List<net.Conn>.new()).push(conn)
+            } else {
+                conn.close()
+            }
+            return res
+        }
+        return error("unreachable")
+    }
+
+    @blocking
+    pub fn get_blocking(self, url: str): Result<Response> {
+        return self.send_blocking("GET", url, Map<String, String>.new(), List<u8>.new())
+    }
+
+    @blocking
+    pub fn post_blocking(self, url: str, body: str, content_type: str = "application/json"): Result<Response> {
+        var h = Map<String, String>.new()
+        h["content-type"] = content_type.copy()
+        return self.send_blocking("POST", url, h, body.bytes().to_list())
+    }
+
+    @blocking
+    pub fn send_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+        var m = method.to_upper()
+        var target = url.copy()
+        var data = List<u8>.new()
+        data.extend(body)
+        var hops = 0
+        while true {
+            const res = self.once_blocking(m, target, headers, data)?
+            const loc = res.header("location")
+            if hops >= self.max_redirects || loc == None || !is_redirect(res.status) {
+                return res
+            }
+            target = resolve(target, loc ?? "".copy())?
+            if res.status == 303 || ((res.status == 301 || res.status == 302) && m == "POST") {
+                m = "GET".copy()
+                data.clear()
+            }
+            hops += 1
+        }
+        return error("unreachable")
+    }
+
+    @blocking
+    fn once_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+        const u = parse_url(url)?
+        const proxy = proxy_for(u)
+        const key = pool_key(u)
+        const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive)
+        var tries = 0
+        while true {
+            const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
+            const fresh = pooled == None
+            var conn = pooled ?? net.Conn { fd: -1 }
+            if fresh {
+                conn = open_blocking(u, proxy, self.timeout_ms)?.with_timeout(self.timeout_ms)
+            }
+            const sent = conn.write_bytes_blocking(request)
+            var buf = List<u8>.new()
+            var failed: Error? = None
+            if const e = sent.err() {
+                failed = Some(e.copy())
+            }
+            while failed == None && !response_done(buf, method == "HEAD") {
+                match conn.read_blocking() {
+                    Ok(part) => {
+                        if part.len == 0 {
+                            break
+                        }
+                        buf.extend(part)
+                    }
+                    Err(e) => {
+                        failed = Some(e.copy())
+                    }
+                }
+            }
+            const complete = failed == None && response_done(buf, method == "HEAD")
+            if !complete && !fresh && buf.len == 0 && tries == 0 {
+                conn.close()
+                tries += 1
+                continue
+            }
+            if const e = failed {
+                conn.close()
+                return Err(e.copy())
+            }
+            const res = parse_response(buf, method == "HEAD")?
+            const again = complete && self.keep_alive && (res.header("connection") ?? "".copy()).to_lower() != "close"
+            if again {
+                self.pool.lock().get_or_insert(key, List<net.Conn>.new()).push(conn)
+            } else {
+                conn.close()
+            }
+            return res
+        }
+        return error("unreachable")
+    }
+
+    // Closes the connections kept for later requests.
+    pub fn close(self) {
+        const pool = self.pool.lock().copy()
+        self.pool.lock().clear()
+        var all = List<net.Conn>.new()
+        for _, conns in pool {
+            all.extend(conns)
+        }
+        for c in all {
+            c.close()
+        }
+    }
+}
+
+// A client that closes each connection after its response, as the functions below use.
+fn one_shot(): Client {
+    return Client { keep_alive: false }
+}
+
+pub async fn get(url: str): Result<Response> {
+    return await one_shot().get(url)
+}
+
+pub async fn post(url: str, body: str, content_type: str = "application/json"): Result<Response> {
+    return await one_shot().post(url, body, content_type)
+}
+
+pub async fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
+    return await one_shot().send(method, url, headers, body.bytes().to_list())
+}
+
+@blocking
+pub fn get_blocking(url: str): Result<Response> {
+    return one_shot().get_blocking(url)
+}
+
+@blocking
+pub fn post_blocking(url: str, body: str, content_type: str = "application/json"): Result<Response> {
+    return one_shot().post_blocking(url, body, content_type)
+}
+
+@blocking
+pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
+    return one_shot().send_blocking(method, url, headers, body.bytes().to_list())
+}
+
+fn is_redirect(status: i64): bool {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+// Where a redirect leads: an absolute URL, or a path on the same server.
+fn resolve(base: str, location: str): Result<String> {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.copy()
+    }
+    const u = parse_url(base)?
+    const scheme = if u.tls { "https" } else { "http" }
+    if location.starts_with("//") {
+        return "{scheme}:{location}"
+    }
+    if location.starts_with("/") {
+        return "{scheme}://{u.host_header}{location}"
+    }
+    const path = u.target[0..(u.target.find("?") ?? u.target.len)]
+    var dir = path
+    var i = path.len - 1
+    while i >= 0 {
+        if path[i] == 47 {
+            dir = path[0..i + 1]
+            break
+        }
+        i -= 1
+    }
+    return "{scheme}://{u.host_header}{dir}{location}"
+}
+
+fn pool_key(u: Url): String {
+    const scheme = if u.tls { "https" } else { "http" }
+    return "{scheme}://{u.host}:{u.port}"
+}
+
+// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
+fn request_bytes(method: str, u: Url, proxy: Proxy?, defaults: Map<String, String>, headers: Map<String, String>, body: [u8], keep: bool): List<u8> {
+    const target = if proxy != None && !u.tls { "http://{u.host_header}{u.target}" } else { u.target.copy() }
+    var head = "{method} {target} HTTP/1.1\r\nhost: {u.host_header}\r\n"
+    head.push(if keep { "connection: keep-alive\r\n" } else { "connection: close\r\n" })
+    var named = Set<String>.new()
+    for name, value in headers {
+        const n = name.to_lower()
+        named.insert(n.copy())
+        head.push("{n}: {value}\r\n")
+    }
+    for name, value in defaults {
+        const n = name.to_lower()
+        if !named.contains(n) {
+            named.insert(n.copy())
+            head.push("{n}: {value}\r\n")
+        }
+    }
+    if !named.contains("user-agent") {
+        head.push("user-agent: uni\r\n")
+    }
+    if body.len > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
+        head.push("content-length: {body.len}\r\n")
+    }
+    head.push("\r\n")
+    var out: List<u8> = head.bytes().to_list()
+    out.extend(body)
+    return out
+}
+
+// ---------- shared helpers ----------
 
 // The usual text for a status code.
 pub fn reason(status: i64): str {
     return match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
+        202 => "Accepted",
         204 => "No Content",
+        206 => "Partial Content",
         301 => "Moved Permanently",
         302 => "Found",
+        303 => "See Other",
         304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        408 => "Request Timeout",
         409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        418 => "I'm a teapot",
+        422 => "Unprocessable Content",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
         _ => "Status",
     }
 }
@@ -354,19 +1801,6 @@ fn parse_url(url: str): Result<Url> {
 }
 
 // Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
-fn request_text(method: str, u: Url, proxy: Proxy?, headers: Map<String, String>, body: str): String {
-    const target = if proxy != None && !u.tls { "http://{u.host_header}{u.target}" } else { u.target.copy() }
-    var head = "{method} {target} HTTP/1.1\r\nhost: {u.host_header}\r\nconnection: close\r\nuser-agent: uni\r\n"
-    for name, value in headers {
-        head.push("{name}: {value}\r\n")
-    }
-    if body.len > 0 || method == "POST" || method == "PUT" {
-        head.push("content-length: {body.len}\r\n")
-    }
-    head.push("\r\n")
-    head.push(body)
-    return head
-}
 
 // A proxy from `https_proxy` or `http_proxy` (either case), unless `no_proxy` lists the host.
 struct Proxy {
@@ -457,9 +1891,9 @@ fn tunnel_answer(u: Url, buf: [u8]): Result<bool> {
     return true
 }
 
-async fn open(u: Url, proxy: Proxy?): Result<net.Conn> {
+async fn open(u: Url, proxy: Proxy?, timeout_ms: i64): Result<net.Conn> {
     if const p = proxy {
-        const conn = await net.connect(p.host, p.port)?
+        const conn = (await net.connect(p.host, p.port, timeout_ms)?).with_timeout(timeout_ms)
         if !u.tls {
             return conn
         }
@@ -476,15 +1910,15 @@ async fn open(u: Url, proxy: Proxy?): Result<net.Conn> {
         return await net.start_tls(conn, u.host)
     }
     if u.tls {
-        return await net.connect_tls(u.host, u.port)
+        return await net.connect_tls(u.host, u.port, timeout_ms)
     }
-    return await net.connect(u.host, u.port)
+    return await net.connect(u.host, u.port, timeout_ms)
 }
 
 @blocking
-fn open_blocking(u: Url, proxy: Proxy?): Result<net.Conn> {
+fn open_blocking(u: Url, proxy: Proxy?, timeout_ms: i64): Result<net.Conn> {
     if const p = proxy {
-        const conn = net.connect_blocking(p.host, p.port)?
+        const conn = net.connect_blocking(p.host, p.port, timeout_ms)?.with_timeout(timeout_ms)
         if !u.tls {
             return conn
         }
@@ -501,9 +1935,9 @@ fn open_blocking(u: Url, proxy: Proxy?): Result<net.Conn> {
         return net.start_tls_blocking(conn, u.host)
     }
     if u.tls {
-        return net.connect_tls_blocking(u.host, u.port)
+        return net.connect_tls_blocking(u.host, u.port, timeout_ms)
     }
-    return net.connect_blocking(u.host, u.port)
+    return net.connect_blocking(u.host, u.port, timeout_ms)
 }
 
 // Where the blank line after the headers starts, if it has arrived.
@@ -543,17 +1977,17 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
 
 // Whether `b` holds a whole response: its headers, and then as many bytes as `content-length`
 // says, or every chunk. A response with neither ends when the connection does.
-fn response_done(b: [u8]): bool {
+fn response_done(b: [u8], head_only: bool): bool {
     const end = header_end(b) ?? -1
     if end < 0 {
         return false
     }
-    const head = String.from_utf8(b[0..end]) ?? "".copy()
+    const head = String.from_utf8_lossy(b[0..end])
     var headers = Map<String, String>.new()
     const first = parse_head(head, mut headers) ?? "".copy()
     const parts = first.split(" ").to_list()
     const status = if parts.len > 1 { i64.parse(parts[1]) ?? 0 } else { 0 }
-    if status == 204 || status == 304 || (status >= 100 && status < 200) {
+    if head_only || status == 204 || status == 304 || (status >= 100 && status < 200) {
         return true
     }
     const rest = b[end + 4..b.len]
@@ -561,17 +1995,17 @@ fn response_done(b: [u8]): bool {
         return dechunk(rest).is_ok()
     }
     if const len = headers.get("content-length") {
-        return rest.len >= (i64.parse(len) ?? 0)
+        return rest.len >= (i64.parse(len.trim()) ?? 0)
     }
     return false
 }
 
-fn parse_response(b: [u8]): Result<Response> {
+fn parse_response(b: [u8], head_only: bool): Result<Response> {
     const end = header_end(b) ?? -1
     if end < 0 {
         return error("the server's response ended before its headers did")
     }
-    const head = String.from_utf8(b[0..end])?
+    const head = String.from_utf8_lossy(b[0..end])
     var headers = Map<String, String>.new()
     const status_line = parse_head(head, mut headers)?
     const parts = status_line.split(" ").to_list()
@@ -580,23 +2014,22 @@ fn parse_response(b: [u8]): Result<Response> {
     }
     const status = i64.parse(parts[1])?
     const rest = b[end + 4..b.len]
-    const chunked = (headers.get("transfer-encoding") ?? "").to_lower().contains("chunked")
-    const body = if chunked { dechunk(rest)? } else { body_bytes(rest, headers) }
-    const text = String.from_utf8(body)?
-    return Response { status: status, headers: headers, body: text }
-}
-
-fn body_bytes(rest: [u8], headers: Map<String, String>): List<u8> {
-    var n = rest.len
-    if const len = headers.get("content-length") {
-        const want = i64.parse(len) ?? rest.len
-        if want < n {
-            n = want
+    var body = List<u8>.new()
+    if !head_only {
+        if (headers.get("transfer-encoding") ?? "").to_lower().contains("chunked") {
+            body = dechunk(rest)?
+        } else {
+            var n = rest.len
+            if const len = headers.get("content-length") {
+                const want = i64.parse(len.trim()) ?? rest.len
+                if want < n {
+                    n = want
+                }
+            }
+            body.extend(rest[0..n])
         }
     }
-    var out = List<u8>.new()
-    out.extend(rest[0..n])
-    return out
+    return Response { status: status, headers: headers, body: body }
 }
 
 fn hex(c: u8): i64 {
@@ -632,52 +2065,5 @@ fn dechunk(b: [u8]): Result<List<u8>> {
         out.extend(b[i..i + size])
         i += size + 2
     }
-    return out
-}
-
-// Whether reading can stop: a request arrived, or the bytes cannot become one.
-fn complete(r: Result<Request?>): bool {
-    return match r {
-        Ok(None) => false,
-        _ => true,
-    }
-}
-
-// A whole request, once `buf` holds one; `None` while more is to come.
-fn parse_request(buf: [u8]): Result<Request?> {
-    const end = header_end(buf) ?? -1
-    if end < 0 {
-        if buf.len > 65536 {
-            return error("the headers are too long")
-        }
-        return Ok(None)
-    }
-    const head = String.from_utf8(buf[0..end])?
-    var headers = Map<String, String>.new()
-    const line = parse_head(head, mut headers)?
-    const parts = line.split(" ").to_list()
-    if parts.len != 3 || !parts[2].starts_with("HTTP/") {
-        return error("not an HTTP request: {line}")
-    }
-    var want = 0
-    if const len = headers.get("content-length") {
-        want = i64.parse(len)?
-    }
-    if buf.len - (end + 4) < want {
-        return Ok(None)
-    }
-    const body = String.from_utf8(buf[end + 4..end + 4 + want])?
-    return Some(Request { method: parts[0].copy(), target: parts[1].copy(), headers: headers, body: body })
-}
-
-fn response_text(r: Response): String {
-    var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
-    for name, value in r.headers {
-        if name != "content-length" && name != "connection" {
-            out.push("{name}: {value}\r\n")
-        }
-    }
-    out.push("content-length: {r.body.len}\r\nconnection: close\r\n\r\n")
-    out.push(r.body)
     return out
 }

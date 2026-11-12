@@ -147,7 +147,7 @@ pub const ENTRIES: &[Entry] = &[
       "A closure's captured values and a running task cannot be duplicated.",
       None, None),
     e("E0139", "a function that cannot be used as a value",
-      "A named function can be passed where a `fn(...)` type is expected, as in `list.sort_by(shorter)`. Async functions, extern C functions, `@blocking` functions, and functions that take `mut` or `own` parameters or return a view cannot: wrap the call in a closure instead.",
+      "A named function can be passed where a `fn(...)` type is expected, as in `list.sort_by(shorter)`, and an async function as a `fn(...): Task<T>`. Extern C functions, `@blocking` functions, functions that take `mut` or `own` parameters or return a view, and async functions with arguments they cannot copy cannot: wrap the call in a closure instead.",
       None, None),
     e("E0201", "modifying a `const` binding",
       "`const` bindings never change. Declare it with `var` to allow changes; the safe fix does this.",

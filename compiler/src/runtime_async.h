@@ -27,6 +27,7 @@ struct uni_task {
     bool done, cancelled, result_taken, queued;
     bool wake;                     /* finished by another task or thread, not a worker job */
     bool job_done;                 /* worker jobs: the closure has returned (under `uni_mu`) */
+    bool detached;                 /* runs on with no handle; its result is dropped */
 };
 
 static uni_task *uni_ready_head, *uni_ready_tail;
@@ -91,6 +92,10 @@ static void uni_task_release(uni_task *t) {
 /* Marks a task finished, wakes whoever awaits it, and drops the scheduler's reference. */
 static void uni_task_finish(uni_task *t) {
     t->done = true;
+    if (t->detached && !t->cancelled && !t->result_taken && t->drop_result) {
+        t->result_taken = true;
+        t->drop_result(t->result);
+    }
     uni_task *w = t->waiter;
     t->waiter = NULL;
     if (w) uni_ready(w);
@@ -250,6 +255,20 @@ static void uni_take_completions(void) {
         uni_task_finish(d);
         d = next;
     }
+}
+
+/* `task.detach()`: the task runs to the end with nobody waiting for it. */
+static void uni_task_detach(uni_task *t) {
+    if (t->done) {
+        if (!t->result_taken && t->drop_result) {
+            t->result_taken = true;
+            t->drop_result(t->result);
+        }
+    } else {
+        t->detached = true;
+    }
+    t->waiter = NULL;
+    uni_task_release(t);
 }
 
 /* `task.wait()`, outside async code: blocks until a spawned job has returned. Its result is

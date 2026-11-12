@@ -21,6 +21,8 @@ pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", 
 /// no file can replace them. They reach the operating system through the internal `sys` module.
 pub const STD_SOURCES: &[(&str, &str)] = &[
     ("random", include_str!("../std/random.uni")),
+    ("encoding", include_str!("../std/encoding.uni")),
+    ("crypto", include_str!("../std/crypto.uni")),
     ("date", include_str!("../std/date.uni")),
     ("json", include_str!("../std/json.uni")),
     ("net", include_str!("../std/net.uni")),

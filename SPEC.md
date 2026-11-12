@@ -292,9 +292,12 @@ Parameter and return types are always written. Local types are inferred.
 A named function is a value of a `fn` type wherever one is expected:
 `list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
 generic function takes its type arguments from the expected type
-(`const id: fn(str): str = identity`). Async, extern and `@blocking` functions,
-and functions with `mut` or `own` parameters or that return a view, cannot be
-used this way (E0139); wrap the call in a closure instead.
+(`const id: fn(str): str = identity`). An `async fn` is a value of type
+`fn(A): Task<R>`: calling the value starts the task, with copies of its
+arguments, as a call would (section 21). Extern and `@blocking` functions,
+functions with `mut` or `own` parameters or that return a view, and async
+functions with arguments they cannot copy cannot be used this way (E0139);
+wrap the call in a closure instead.
 
 ### 8.1 Parameter modes
 
@@ -429,6 +432,8 @@ const empty = Tree<str>.Leaf
 | `opt?.field`, `opt?.method(args)` | Optional chaining: `None` when `opt` is `None`, otherwise the rest of the chain applied to the value |
 | `opt?` | In a function returning an optional: return `None` early |
 | `opt!` | Assert there is a value (checked in debug builds only) |
+| `opt == None`, `opt != None` | Whether it is empty; works for any optional |
+| `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
 
 **Optional chaining.** In `user?.address?.city.to_upper()`, the first `?`
 whose value is `None` makes the whole chain `None`; otherwise the chain goes
@@ -577,6 +582,11 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
   `w.get()` returns an optional strong handle. Use `weak` for back-references
   such as a child pointing at its parent; a cycle of strong handles is never
   freed.
+- Copying a value that holds handles (`point.copy()`, a struct passed to an
+  async function) copies the handles, so the copy shares their objects.
+  `handle.copy()` itself makes a new object with a copy of the value.
+- A function value behind a handle is called directly: `const h = shared f`,
+  then `h(x)`.
 - `ref_count(handle)` and `same(a, b)` report the count and whether two
   handles point at one object.
 
@@ -871,8 +881,9 @@ system is `@blocking` (section 21), and everything that can fail returns a
 `result ?? fallback` on a `Result<void>` runs `fallback` when there is an
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
-**Modules written in Uni.** `random`, `date`, `json`, `net` and `http` are
-ordinary Uni source, built into the compiler and imported like the others.
+**Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
+`net` and `http` are ordinary Uni source, built into the compiler and
+imported like the others.
 The network functions are async, with `_blocking` versions for a `main` that
 is not async, tests and worker threads.
 
@@ -892,6 +903,22 @@ is not async, tests and worker threads.
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
 
+| `encoding` | |
+|---|---|
+| `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
+
+| `crypto` | |
+|---|---|
+| `crypto.sha256(bytes)`, `crypto.sha1(bytes)` | Digests as `List<u8>`; SHA-1 only for protocols that need it |
+| `crypto.hmac_sha256(key, bytes)` | A message authentication code, as for signing cookies or JWTs |
+| `crypto.random_bytes(n)` | From the operating system's cryptographic generator |
+| `crypto.equal(a, b)` | Compares in time that does not depend on where they differ |
+
+`String.from_utf8_lossy(bytes)` reads bytes as text, putting U+FFFD where
+they are not UTF-8; `text.bytes().to_list()` goes the other way.
+
 | `json` | |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
@@ -903,53 +930,93 @@ is not async, tests and worker threads.
 
 In `net` and `http`, functions without `_blocking` are for async code and
 return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.
+Times are in milliseconds; a time limit of 0 means none. An operation that runs
+out of time fails with an error that `net.is_timeout(e)` recognizes.
 
 | `net` (TCP and TLS) | |
 |---|---|
-| `net.connect(host, port)`, `net.connect_tls(host, port)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
+| `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
-| `l.accept(): Task<Result<Conn>>`, `l.close()` | |
+| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>` |
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
-| `c.write(text)`, `c.finish_writing()`, `c.close()` | |
+| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+| `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
 | `net.start_tls(conn, host)` | TLS on a connection that is already open |
-| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking()`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
+| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
 programs need no TLS library to build and run without one until they use TLS.
-`UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library files when they are not
-found.
+On macOS it is found where Homebrew or MacPorts install it; `UNI_LIBSSL` and
+`UNI_LIBCRYPTO` name the library files otherwise.
 
-| `http` (HTTP/1.1 and HTTPS) | |
-|---|---|
-| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
-| `Response { status, headers, body }`, `r.ok()`, `r.header(name)` | Header names are lower case; lookups ignore case |
-| `http.listen(port)`, `http.listen_tls(port, cert_file, key_file)` | `Result<Server>` |
-| `s.run(handler)` | Answers requests until the program ends, each connection in a task of its own, with `handler: fn(Request): Response` |
-| `s.handle_one(handler)`, `s.port()`, `s.close()` | `run_blocking` and `handle_one_blocking` answer one connection at a time on this thread |
-| `Request { method, target, headers, body }`, `req.path()`, `req.query(name)`, `req.header(name)` | |
-| `http.respond(status, body, content_type)` | A response; the content type defaults to plain text |
-| `http.encode(text)`, `http.decode(text)` | Percent-encoding for queries |
-
-The client reads a response up to its `content-length` or last chunk, and goes
-through the proxy named by `https_proxy` or `http_proxy` (either case) with
-`CONNECT` for HTTPS, except for hosts in `no_proxy` and this computer.
+**HTTP servers.** Handlers are async functions:
+`type Handler = fn(Request): Task<Response>`.
 
 ```uni
 import http
 import json
 
-fn hello(req: http.Request): http.Response {
+async fn user(req: http.Request): http.Response {
     var v = json.object()
-    v.set("hello", json.text(req.query("name") ?? "world"))
-    return http.respond(200, v.to_json(), "application/json")
+    v.set("id", json.text(req.param("id") ?? "?"))
+    return http.json_response(200, v)
+}
+
+async fn logged(req: http.Request, next: http.Next): http.Response {
+    const res = await next.run(req)
+    print("{req.method} {req.target} {res.status}")
+    return res
 }
 
 async fn main(): Result<void> {
-    const server = http.listen(8080)?
-    print("listening on http://localhost:{server.port()}/")
-    await server.run(hello)?
+    var r = http.Router {}
+    r.use(logged)
+    r.get("/users/:id", user)
+    r.static_files("/assets", "public")
+    const server = http.listen(8080, http.Config { max_body: 1048576 })?
+    await server.serve(r)?
 }
 ```
+
+| `http` server | |
+|---|---|
+| `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
+| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then they finish what they are doing and `serve` returns |
+| `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
+| `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
+| `Config { max_body, max_header, request_timeout_ms, idle_timeout_ms, write_timeout_ms, max_connections, log }` | Defaults: 10 MB, 64 KB, 30 s, 60 s, 30 s, 1024, no log. Too large a body gets 413, too large headers 431, a slow request 408 |
+| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `all`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
+| `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
+| `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
+| `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
+| `r.cors(origin)`, `r.otherwise(h)` | CORS headers and preflight answers; the handler for paths no route matches (else 404) |
+| `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
+| `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
+| `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
+| `http.text(status, body)`, `http.html`, `http.json_response(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
+| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
+| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+
+Connections stay open for more requests (HTTP/1.1 keep-alive, also several
+sent at once), chunked request bodies are read, `expect: 100-continue` is
+answered, and responses carry `date`, `content-length` or chunked encoding.
+
+**HTTP clients.**
+
+| `http` client | |
+|---|---|
+| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
+| `Client { timeout_ms, max_redirects, headers, keep_alive }` | Reuses connections to a server for later requests; defaults: 30 s per connect, read and write, 5 redirects, keep-alive on. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
+| `Response { status, headers, body }`, `r.ok()`, `r.header(name)`, `r.text()`, `r.json()` | Header names are lower case; lookups ignore case |
+| `http.websocket(url, timeout_ms)` | Opens a `ws://` or `wss://` WebSocket |
+| `ws.receive(): Task<Result<Message?>>`, `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()`, `ws.close(code)` | `enum Message { Text, Binary }`; `receive` answers pings and gives `None` once the connection has closed |
+| `http.encode(text)`, `http.decode(text)`, `http.content_type_for(name)`, `http.http_date(ms)`, `http.reason(status)` | |
+
+Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
+`GET` where HTTP says to. The client reads a response up to its
+`content-length` or last chunk, and goes through the proxy named by
+`https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
+for hosts in `no_proxy` and this computer.
 
 ## 14. Unsafe code and C interop [core]
 
@@ -1338,6 +1405,11 @@ object. Later changes by the caller do not reach the task. `own` parameters
 move in without a copy. An `async fn` cannot take `mut` parameters, slices of
 views such as `[str]`, or borrowed closures (E0705), and it cannot return a
 view.
+
+**Detached tasks.** `task.detach()` lets a task run to its end with nobody
+waiting for it (dropping a task cancels it instead); its result is dropped.
+A handler that streams server-sent events detaches the task that produces
+them.
 
 **Waiting outside async code.** `task.wait()` blocks the current thread until
 a task from `spawn` finishes and gives its result, so a `main` that is not

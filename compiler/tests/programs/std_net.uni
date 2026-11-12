@@ -23,7 +23,7 @@ fn main(): Result<void> {
         }
     })
     const r = http.get_blocking("http://127.0.0.1:{port}/")?
-    print(r.body)
+    print(r.text())
     print(r.header("x-a"))
     const conn = net.connect_blocking("localhost", port)?
     conn.write_blocking("ping")?

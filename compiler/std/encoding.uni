@@ -1,0 +1,121 @@
+// Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal.
+
+const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const URL_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+pub fn base64(data: [u8]): String {
+    return encode64(data, ALPHABET, true)
+}
+
+// The URL-safe alphabet (`-` and `_`), without `=` padding, as JWTs use.
+pub fn base64url(data: [u8]): String {
+    return encode64(data, URL_ALPHABET, false)
+}
+
+// Reads either alphabet, with or without padding; spaces and line breaks are skipped.
+pub fn base64_decode(text: str): Result<List<u8>> {
+    var out = List<u8>.new()
+    var acc = 0
+    var bits = 0
+    for c in text.bytes() {
+        if c == 61 || c == 32 || c == 10 || c == 13 || c == 9 {
+            continue
+        }
+        const v = value64(c)
+        if v < 0 {
+            return error("invalid base64: unexpected {c as char}")
+        }
+        acc = (acc << 6) | v
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255) as u8)
+        }
+    }
+    return out
+}
+
+pub fn hex(data: [u8]): String {
+    const digits = "0123456789abcdef"
+    var out = String.new()
+    for b in data {
+        const hi = (b / 16) as i64
+        const lo = (b % 16) as i64
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    return out
+}
+
+pub fn hex_decode(text: str): Result<List<u8>> {
+    if text.len % 2 != 0 {
+        return error("invalid hex: an odd number of digits")
+    }
+    var out = List<u8>.new()
+    var i = 0
+    while i < text.len {
+        const hi = hex_digit(text[i])
+        const lo = hex_digit(text[i + 1])
+        if hi < 0 || lo < 0 {
+            return error("invalid hex: \"{text[i..i + 2]}\"")
+        }
+        out.push((hi * 16 + lo) as u8)
+        i += 2
+    }
+    return out
+}
+
+fn encode64(data: [u8], alphabet: str, pad: bool): String {
+    var out = String.new()
+    var i = 0
+    while i + 2 < data.len {
+        const n = (data[i] as i64 << 16) | (data[i + 1] as i64 << 8) | data[i + 2] as i64
+        push4(mut out, alphabet, n, 4)
+        i += 3
+    }
+    const left = data.len - i
+    if left == 1 {
+        push4(mut out, alphabet, data[i] as i64 << 16, 2)
+        if pad {
+            out.push("==")
+        }
+    } else if left == 2 {
+        push4(mut out, alphabet, (data[i] as i64 << 16) | (data[i + 1] as i64 << 8), 3)
+        if pad {
+            out.push("=")
+        }
+    }
+    return out
+}
+
+fn push4(mut out: String, alphabet: str, n: i64, count: i64) {
+    for k in 0..count {
+        const v = (n >> (18 - 6 * k)) & 63
+        out.push(alphabet[v..v + 1])
+    }
+}
+
+fn value64(c: u8): i64 {
+    const v = c as i64
+    if v >= 65 && v <= 90 {
+        return v - 65
+    }
+    if v >= 97 && v <= 122 {
+        return v - 71
+    }
+    if v >= 48 && v <= 57 {
+        return v + 4
+    }
+    if v == 43 || v == 45 {
+        return 62
+    }
+    if v == 47 || v == 95 {
+        return 63
+    }
+    return -1
+}
+
+fn hex_digit(c: u8): i64 {
+    const d = c as i64
+    return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
+}

@@ -1196,7 +1196,7 @@ impl<'a> Parser<'a> {
                             _ => false,
                         };
                         if typeish && self.at(&Tok::LBrace) && !self.no_struct {
-                            return self.struct_lit(e);
+                            e = self.struct_lit(e)?;
                         }
                     }
                 }

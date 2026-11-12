@@ -389,9 +389,35 @@ enum Pass {
 
 fn wrap(prelude: String, e: String) -> String {
     if prelude.is_empty() {
-        e
+        return e;
+    }
+    // A place such as a map slot, `(*p)`, stays a place: the pointer comes out of the block.
+    if let Some(inner) = deref_inner(&e) {
+        return format!("(*({{ {}{}; }}))", prelude, inner);
+    }
+    format!("({{ {}{}; }})", prelude, e)
+}
+
+/// `X` when `e` is `(*X)` as a whole.
+fn deref_inner(e: &str) -> Option<&str> {
+    let inner = e.strip_prefix("(*")?.strip_suffix(')')?;
+    let mut depth = 0i32;
+    for c in inner.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 {
+        Some(inner)
     } else {
-        format!("({{ {}{}; }})", prelude, e)
+        None
     }
 }
 
@@ -1283,12 +1309,17 @@ impl<'a> Gen<'a> {
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
             F::FsExists => format!("uni_fs_exists({})", a[0]),
+            F::StringFromUtf8Lossy => format!("({{ __typeof__({}) _b = {}; uni_string_from_utf8_lossy((uni_str){{ (const uint8_t *)_b.ptr, _b.len }}); }})", a[0], a[0]),
             F::StringFromUtf8 => {
                 let b = self.fresh_name("b");
                 let call = result(Some("uni_String"), false, format!("uni_string_from_utf8((uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {})", b, b, vr, er));
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[0], b, a[0], call)
             }
             F::SysRandomU64 => "uni_sys_random_u64()".into(),
+            F::SysSecureRandom => {
+                let lt = self.c_type(ty);
+                format!("({{ uni_String _r = uni_sys_secure_random({}); {} _l; memcpy(&_l, &_r, sizeof _l); _l; }})", a[0], lt)
+            }
             F::SysUnixMs => "uni_sys_unix_ms()".into(),
             F::SysUtcOffset => format!("uni_sys_utc_offset_min({})", a[0]),
             F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
@@ -4535,6 +4566,7 @@ impl<'a> Gen<'a> {
             Builtin::NowMs => "uni_now_ms()".into(),
             Builtin::TaskCancel => format!("({{ uni_task *_c = {}; uni_task_drop(&_c); }})", arg(self, 0)),
             Builtin::TaskIsDone => format!("uni_task_is_done({})", arg(self, 0)),
+            Builtin::TaskDetach => format!("uni_task_detach({})", arg(self, 0)),
             Builtin::TaskWait => {
                 let t = arg(self, 0);
                 let loc = self.loc(span);
@@ -4662,7 +4694,8 @@ impl<'a> Gen<'a> {
                 let c = self.copy_expr(&e, "_o.ptr[_i]");
                 let l = arg(self, 0);
                 let o = arg(self, 1);
-                format!("({{ __typeof__({}) _o = {}; for (int64_t _i = 0; _i < _o.len; _i++) {}({}, {}); }})", o, o, push, l, c)
+                // The list is found once, then each element is pushed.
+                format!("({{ __typeof__({}) _lp = {}; __typeof__({}) _o = {}; for (int64_t _i = 0; _i < _o.len; _i++) {}(_lp, {}); }})", l, l, o, o, push, c)
             }
             Builtin::StrToLower => format!("uni_str_to_lower({})", arg(self, 0)),
         }
