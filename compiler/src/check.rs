@@ -3942,6 +3942,10 @@ impl<'a> Checker<'a> {
                 self.mk(K::Tuple(out), Ty::Tuple(tys), span)
             }
             ast::ExprKind::Closure { params, body, trailing } => self.closure(params, body, *trailing, span, exp),
+            ast::ExprKind::AsyncClosure(c) => match &c.kind {
+                ast::ExprKind::Closure { params, body, .. } => self.async_closure(params, body, span, exp),
+                _ => ir::Expr::poison(span),
+            },
             ast::ExprKind::Handle { weak: false, mutable, value } => {
                 let inner_exp = match exp.map(literal_target) {
                     Some(Ty::Shared(t, _)) => Some((**t).clone()),
@@ -5981,6 +5985,220 @@ impl<'a> Checker<'a> {
     }
 
     /// A closure literal: checked as its own function, which captures the variables it uses.
+    /// `async (a) => body`. The body becomes a hidden async function that takes the closure's
+    /// parameters and then what it captures; the closure itself is `(a) => hidden(a, captures)`.
+    /// So each call starts a task with its own copies, which may outlive the closure.
+    fn async_closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let borrowed = std::mem::take(&mut self.borrow_closure);
+        self.spawn_closure = false;
+        let (exp_params, exp_ret) = match exp {
+            Some(Ty::Fn(ps, r)) if ps.len() == params.len() => match &**r {
+                Ty::Task(inner) => (Some(ps.clone()), Some((**inner).clone())),
+                r if r.is_poison() => (Some(ps.clone()), None),
+                r => {
+                    let shown = self.show(r);
+                    self.err(Diagnostic::new("E0101", format!("an async closure gives a task, but a function returning `{}` is expected", shown), span, "remove `async`, or expect a `Task<...>`"));
+                    return ir::Expr::poison(span);
+                }
+            },
+            Some(Ty::Fn(ps, _)) => {
+                let n = ps.len();
+                self.err(Diagnostic::new(
+                    "E0136",
+                    format!("this closure takes {} parameter{}, but {} {} expected", params.len(), if params.len() == 1 { "" } else { "s" }, n, if n == 1 { "is" } else { "are" }),
+                    span,
+                    format!("expected {} parameter{}", n, if n == 1 { "" } else { "s" }),
+                ));
+                return ir::Expr::poison(span);
+            }
+            _ => (None, None),
+        };
+        if !self.cur.tparams.is_empty() {
+            self.err(unsupported("async closures inside generic functions", span));
+            return ir::Expr::poison(span);
+        }
+        let mut ptys = vec![];
+        for (i, (name, t)) in params.iter().enumerate() {
+            let ty = match (t, &exp_params) {
+                (Some(t), _) => self.resolve_type(t),
+                (None, Some(ps)) => ps[i].clone(),
+                (None, None) => {
+                    self.err(Diagnostic::new(
+                        "E0107",
+                        format!("cannot tell the type of closure parameter `{}`", name.name),
+                        name.span,
+                        format!("write it out, as in `async ({}: i64) => ...`", name.name),
+                    ));
+                    Ty::Poison
+                }
+            };
+            ptys.push(ty);
+        }
+        self.closure_count += 1;
+        let fid = self.fns.len();
+        let c_name = format!("uni_closure_{}_task", self.closure_count);
+        let hidden = format!("async closure {}", self.closure_count);
+        let mut infos = vec![];
+        for ((name, _), ty) in params.iter().zip(&ptys) {
+            let copied = self.task_copy(ty);
+            if copied.is_none() && !is_plain_copy(ty, self) && !ty.is_poison() {
+                let shown = self.show(ty);
+                self.err(Diagnostic::new(
+                    "E0705",
+                    format!("an async closure cannot take `{}: {}`", name.name, shown),
+                    name.span,
+                    "the task keeps a copy of its arguments until it finishes, and this cannot be copied",
+                ));
+            }
+            infos.push(ParamInfo { name: name.name.clone(), mode: ParamMode::Read, ty: ty.clone(), span: name.span, name_span: name.span, default: None, is_self: false, copied });
+        }
+        self.fns.push(FnInfo {
+            name: "closure".into(),
+            span,
+            params: infos,
+            ret: Ty::Poison,
+            ret_span: None,
+            owner: None,
+            decl: None,
+            body: None,
+            c_name: c_name.clone(),
+            test_name: None,
+            tparams: vec![],
+            ret_ref: false,
+            is_async: true,
+            blocking: false,
+            is_unsafe: false,
+            is_extern: false,
+        });
+        self.out.push(None);
+        let ctx = Ctx {
+            ret: exp_ret.clone().unwrap_or(Ty::Poison),
+            fn_name: "closure".into(),
+            closure_owned: true,
+            infer_ret: exp_ret.is_none(),
+            is_async: true,
+            blocking: Blocking::Async,
+            unsafe_ok: self.cur.unsafe_ok,
+            ..Ctx::global()
+        };
+        let saved = std::mem::replace(&mut self.cur, ctx);
+        self.outer.push(saved);
+        let saved_ref = std::mem::replace(&mut self.cur_ret_ref, false);
+        let mut pids = vec![];
+        for (i, (name, _)) in params.iter().enumerate() {
+            let (ty, mode) = match &self.fns[fid].params[i].copied {
+                Some(t) => (t.clone(), ParamMode::Own),
+                None => (ptys[i].clone(), ParamMode::Read),
+            };
+            let id = self.new_local(&name.name, ty, LocalKind::Param(mode), mode == ParamMode::Own, name.span, None);
+            self.cur.locals[id].sources = if mode == ParamMode::Own { vec![ViewSource::Owner(id)] } else { vec![ViewSource::Param] };
+            pids.push(id);
+        }
+        let mut block = match body {
+            ast::ClosureBody::Expr(e) => {
+                let v = match &exp_ret {
+                    Some(r) => self.expr_as(e, r),
+                    None => self.expr(e, None),
+                };
+                if self.cur.infer_ret && self.cur.ret.is_poison() {
+                    self.cur.ret = v.ty.clone();
+                }
+                let ret_now = self.cur.ret.clone();
+                let v = if ret_now == Ty::Void || ret_now.is_poison() { v } else { self.consume(v) };
+                if ret_now == Ty::Void || v.ty == Ty::Never {
+                    ir::Block { stmts: vec![ir::Stmt::Expr(v)] }
+                } else {
+                    self.check_returned_view(&v);
+                    ir::Block { stmts: vec![ir::Stmt::Return(Some(v))] }
+                }
+            }
+            ast::ClosureBody::Block(b) => {
+                let blk = self.block(b);
+                if self.cur.infer_ret && self.cur.ret.is_poison() {
+                    self.cur.ret = Ty::Void;
+                }
+                let ret_now = self.cur.ret.clone();
+                let nothing = ret_now == Ty::Void || matches!(&ret_now, Ty::Result(v, _) if **v == Ty::Void);
+                if !nothing && !ret_now.is_poison() && !always_returns(&blk) {
+                    let shown = self.show(&ret_now);
+                    self.err(Diagnostic::new("E0402", "this closure does not return a value on every path", span, format!("it must return {} `{}`", article(&shown), shown)));
+                }
+                blk
+            }
+        };
+        self.cur_ret_ref = saved_ref;
+        last_use_moves(&mut block, &self.cur.local_refs);
+        self.lift_awaits(&mut block);
+        let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
+        let ret = ctx.ret.clone();
+        let mut locals = ctx.locals;
+        // What the body uses of the enclosing function becomes further parameters.
+        let mut cap_names = vec![];
+        let mut refused = false;
+        for &(parent, own, _) in &ctx.captures {
+            let pty = self.cur.locals[parent].ty.clone();
+            let name = self.cur.locals[parent].name.clone();
+            let decl = self.cur.locals[parent].decl;
+            let at = ctx.local_refs.get(own).and_then(|r| r.first().copied()).unwrap_or(span);
+            let copied = self.task_copy(&pty);
+            if is_view_type(&pty) {
+                refused = true;
+                self.err(
+                    Diagnostic::new("E0307", format!("this closure keeps `{}`, which is a view, so it cannot outlive it", name), at, "each task an async closure starts owns what it uses")
+                        .related(decl, format!("`{}` refers to data owned elsewhere; use a `.copy()` of it instead", name)),
+                );
+            } else if copied.is_none() && !is_plain_copy(&pty, self) && !pty.is_poison() {
+                let shown = self.show(&pty);
+                refused = true;
+                self.err(
+                    Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), at, format!("each task an async closure starts gets its own copy of `{}`", name))
+                        .related(decl, "declared here; put it behind `shared` to use it from the tasks"),
+                );
+            }
+            locals[own].kind = LocalKind::Param(if copied.is_some() { ParamMode::Own } else { ParamMode::Read });
+            pids.push(own);
+            self.fns[fid].params.push(ParamInfo { name: name.clone(), mode: ParamMode::Read, ty: pty, span: decl, name_span: decl, default: None, is_self: false, copied });
+            cap_names.push(ast::Ident { name, span: at });
+        }
+        for &p in &pids {
+            let l = &mut locals[p];
+            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes());
+        }
+        self.fns[fid].ret = ret.clone();
+        self.out[fid] = Some(ir::Function {
+            name: "closure".into(),
+            c_name,
+            params: pids,
+            ret: ret.clone(),
+            locals,
+            body: block,
+            reorder: false,
+            noinline: false,
+            inline: false,
+            is_test: None,
+            tparams: vec![],
+            ret_ref: false,
+            closure: None,
+            is_async: true,
+            is_extern: false,
+        });
+        if refused {
+            return ir::Expr::poison(span);
+        }
+        // The closure: `(a) => hidden(a, captures)`.
+        let name_of = |n: &ast::Ident| ast::Arg { name: None, mut_span: None, value: ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span } };
+        let mut args: Vec<ast::Arg> = params.iter().map(|(n, _)| name_of(n)).collect();
+        args.extend(cap_names.iter().map(name_of));
+        let callee = ast::Expr { kind: ast::ExprKind::Name(ast::Ident { name: hidden.clone(), span }), span };
+        let call = ast::ClosureBody::Expr(ast::Expr { kind: ast::ExprKind::Call { callee: Box::new(callee), args }, span });
+        let fty = Ty::Fn(ptys, Box::new(Ty::Task(Box::new(ret))));
+        self.globals.insert(hidden.clone(), Sym::Fn(fid));
+        self.borrow_closure = borrowed;
+        let value = self.closure(params, &call, false, span, Some(&fty));
+        self.globals.remove(&hidden);
+        value
+    }
+
     fn closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, trailing: bool, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let borrowed = std::mem::take(&mut self.borrow_closure) || trailing;
         let for_spawn = std::mem::take(&mut self.spawn_closure);

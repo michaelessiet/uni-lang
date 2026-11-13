@@ -1,0 +1,25 @@
+import time
+
+async fn run(own f: fn(i64): Task<i64>): i64 {
+    return await f(1)
+}
+
+fn apply(f: fn(i64): i64): i64 {
+    return f(2)
+}
+
+async fn main() {
+    const text = "abc"
+    const double: fn(i64): i64 = (n) => n * 2
+    var total = 0
+    // Each task gets its own copies: a view cannot be kept, a closure cannot be copied, and
+    // a change would go to the copy.
+    print(await run(async (n) => n + text.len))
+    print(await run(async (n) => double(n)))
+    print(await run(async (n) => {
+        await time.sleep(1)
+        total += n
+        return total
+    }))
+    print(apply(async (n) => n + 1))
+}

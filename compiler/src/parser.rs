@@ -31,10 +31,6 @@ fn is_type_name(s: &str) -> bool {
     s.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
 }
 
-fn unsupported(what: &str, span: Span) -> Diagnostic {
-    Diagnostic::new("E0900", format!("{} are not supported by this compiler yet", what), span, "not supported yet")
-}
-
 impl<'a> Parser<'a> {
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
@@ -1338,7 +1334,6 @@ impl<'a> Parser<'a> {
                 let span = lo.to(value.span);
                 return Ok(Expr { kind: ExprKind::Handle { weak, mutable, value: Box::new(value) }, span });
             }
-            Tok::Async => return Err(unsupported("`async` closures", lo)),
             Tok::SelfKw => {
                 self.advance();
                 ExprKind::Name(Ident { name: "self".into(), span: lo })
@@ -1358,6 +1353,16 @@ impl<'a> Parser<'a> {
                     return self.struct_lit(e);
                 }
                 return Ok(e);
+            }
+            // `async (req) => { ... }`
+            Tok::Async if matches!(self.peek_at(1), Tok::LParen) => {
+                let lo = self.advance().span;
+                if !self.is_closure_ahead() {
+                    return Err(Diagnostic::new("E0001", "expected a closure after `async`", self.span(), "write `async (params) => body`"));
+                }
+                let c = self.closure()?;
+                let span = lo.to(c.span);
+                return Ok(Expr { kind: ExprKind::AsyncClosure(Box::new(c)), span });
             }
             Tok::LParen => {
                 if self.is_closure_ahead() {

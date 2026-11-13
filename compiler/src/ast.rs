@@ -405,6 +405,8 @@ pub enum ExprKind {
     Paren(Box<Expr>),
     /// `(x, y: i64) => body`; `trailing` for a block written after a call's arguments.
     Closure { params: Vec<(Ident, Option<TypeExpr>)>, body: Box<ClosureBody>, trailing: bool },
+    /// `async (a) => body`: a closure whose body may `await`; calling it starts a task.
+    AsyncClosure(Box<Expr>),
     /// `shared value`, `shared mut value`, or `weak handle`.
     Handle { weak: bool, mutable: bool, value: Box<Expr> },
     /// `await task`
