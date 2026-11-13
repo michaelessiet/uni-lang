@@ -1,0 +1,69 @@
+// What may be done to a `shared mut` object while views of it exist: none of this trips the
+// debug check for a value changed while it is viewed.
+struct Cfg {
+    name: String
+    tags: List<String>
+}
+
+struct App {
+    items: List<String>
+    log: List<String>
+    counts: Map<String, i64>
+    cfg: Cfg
+    hits: i64 = 0
+}
+
+fn make(): shared mut App {
+    return shared mut App { items: ["a".copy(), "b".copy()], log: [], counts: Map<String, i64>.new(), cfg: Cfg { name: "n".copy(), tags: ["t".copy()] } }
+}
+
+fn clear(app: shared mut App) {
+    app.items.clear()
+}
+
+fn show(items: [String], other: shared mut App) {
+    other.items.push("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".copy())
+    print(items.len)
+}
+
+fn main() {
+    const a = make()
+    const b = a
+    // A view used before the change.
+    const v = a.items[0]
+    print(v)
+    b.items.clear()
+    b.items.push("c".copy())
+    // Separate fields.
+    const name = a.cfg.name
+    b.cfg.tags.push("u".copy())
+    b.log.push("line".copy())
+    b.hits += 1
+    b.counts["x"] = 1
+    b.counts.get_or_insert("x", 0) += 1
+    print(name)
+    // Changing elements in place inside a loop over them.
+    for i, x in a.items {
+        b.log.push(x.copy())
+        b.items[i] = "d".copy()
+    }
+    for mut x in a.items {
+        x.push("!")
+    }
+    // A change, then leaving the loop.
+    for x in a.items {
+        if x.len > 0 {
+            b.items.push("e".copy())
+            break
+        }
+    }
+    show(a.log, b)
+    const first = a.items[0]
+    const part = first[0..1]
+    print(part)
+    b.items.clear()
+    print(a.items.len)
+    print(a.log)
+    print(a.counts)
+    print(a.hits)
+}

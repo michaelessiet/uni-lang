@@ -266,6 +266,22 @@ fn debug_traps() {
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
         ("fn main() {\n    const m = Mutex.new(1)\n    m.lock() += m.lock()\n}\n", "this thread already holds this mutex", ":3:17"),
         ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
+        // A `shared mut` object changed through one handle while a view made through another is used.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const first = a.items[0]\n    b.items.clear()\n    print(first)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":9:5",
+        ),
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    for item in a.items {\n        b.items.push(item.copy())\n    }\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":7:17",
+        ),
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn grow(items: [String], bag: Bag) {\n    print(items.len + bag.items.len)\n}\nfn add(items: [String], bag: shared mut Bag) {\n    bag.items.push(\"y {items.len}\")\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    grow(a.items, a)\n    add(a.items, a)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":13:5",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));

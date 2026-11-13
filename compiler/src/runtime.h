@@ -121,6 +121,12 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     exit(101);
 }
 
+/* Debug builds: a view into a `shared mut` object is used after the object was changed
+   through another handle. `now` and `then` are the object's change counters. */
+static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col) {
+    if (__builtin_expect(now != then, 0)) uni_trap(line, col, "a `shared mut` value was changed while a view of it was still in use");
+}
+
 static UNI_NORETURN void uni_oom(void) {
     fputs("panic: out of memory\n", stderr);
     exit(101);
