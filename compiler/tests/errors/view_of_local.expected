@@ -1,0 +1,7 @@
+error[E0304]: cannot return a view of `copy`, which is freed when `first` returns
+  --> compiler/tests/errors/view_of_local.uni:3:12
+   |
+ 2 |     const copy = items[0].copy()
+   |           ---- owned by this function
+ 3 |     return copy
+   |            ^^^^ this refers to a local value

@@ -1,0 +1,204 @@
+//! Finds and parses every file of a program (SPEC.md section 12).
+//!
+//! `import a.b` names the file `a/b.uni` under the root of the package the importing file
+//! belongs to: for the program, the nearest folder above the entry file that holds a
+//! `uni.toml`, or else the entry file's own folder. `import pkg json.parser` names
+//! `parser.uni` in the dependency called `json` (`import pkg json` names its `json.uni`).
+//! Every file is added to one `Source`, so spans from any file are plain offsets.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::ast;
+use crate::diag::Diagnostic;
+use crate::pkg::Packages;
+use crate::source::Source;
+
+/// Modules of the standard library, which no file can replace.
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys"];
+
+/// Modules of the standard library written in Uni, built into the compiler. Like the others,
+/// no file can replace them. They reach the operating system through the internal `sys` module.
+pub const STD_SOURCES: &[(&str, &str)] = &[
+    ("random", include_str!("../std/random.uni")),
+    ("encoding", include_str!("../std/encoding.uni")),
+    ("crypto", include_str!("../std/crypto.uni")),
+    ("date", include_str!("../std/date.uni")),
+    ("json", include_str!("../std/json.uni")),
+    ("net", include_str!("../std/net.uni")),
+    ("http", include_str!("../std/http.uni")),
+];
+
+pub fn std_source(name: &str) -> Option<&'static str> {
+    STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// The C prefix of the standard library's modules written in Uni, which alone may use `sys`.
+pub const STD_PREFIX: &str = "std_";
+
+pub struct Module {
+    /// The dotted path the module is imported by, for messages; empty for the entry file.
+    pub name: String,
+    pub ast: ast::Program,
+    /// The root of the package this file belongs to, where its own imports start.
+    pub root: PathBuf,
+    /// Keeps the module's C names apart from every other module's.
+    pub c_prefix: String,
+    /// The module each `import` of this file loads, by the start of the import.
+    pub links: HashMap<u32, usize>,
+}
+
+/// The folder imports start in: the nearest one above the entry file with a `uni.toml`, else
+/// `fallback` (the folder named on the command line, for `uni check folder`), else the entry
+/// file's own folder.
+pub fn project_root(entry: &Path, fallback: Option<&Path>) -> PathBuf {
+    let dir = entry.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
+    let mut cur = dir.canonicalize().unwrap_or(dir.clone());
+    loop {
+        if cur.join("uni.toml").is_file() {
+            return cur;
+        }
+        if !cur.pop() {
+            return fallback.map(|f| f.to_path_buf()).unwrap_or(dir);
+        }
+    }
+}
+
+/// Shows a path relative to the current directory when it is inside it.
+fn display_path(p: &Path) -> String {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(rel) = p.strip_prefix(&cwd) {
+            return rel.display().to_string();
+        }
+    }
+    let s = p.display().to_string();
+    s.strip_prefix("./").map(|r| r.to_string()).unwrap_or(s)
+}
+
+fn canon(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or(p.to_path_buf())
+}
+
+fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
+    Module { name, ast: ast::Program { items: vec![], public: vec![] }, root, c_prefix, links: HashMap::new() }
+}
+
+/// Every module the entry file needs, the entry first. Errors are missing files, unknown
+/// dependencies and syntax errors; the modules that could be read are returned either way.
+pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages) -> (Source, Vec<Module>, Vec<Diagnostic>) {
+    let mut src = Source::new(entry.to_string(), text);
+    let mut diags = vec![];
+    let root = project_root(Path::new(entry), fallback_root);
+    let project = canon(&root);
+    let mut mods: Vec<Module> = vec![];
+    match crate::parser::parse_program(&src.text) {
+        Ok(p) => mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() }),
+        Err(d) => return (src, vec![], vec![d]),
+    }
+    let mut by_file: HashMap<PathBuf, usize> = HashMap::new();
+    by_file.insert(canon(Path::new(entry)), 0);
+    let mut i = 0;
+    while i < mods.len() {
+        let mut wanted = vec![];
+        for item in &mods[i].ast.items {
+            if let ast::Item::Import(imp) = item {
+                if imp.c_header.is_some() || imp.path.is_empty() {
+                    continue;
+                }
+                let name: Vec<String> = imp.path.iter().map(|p| p.name.clone()).collect();
+                if !imp.package && name.len() == 1 && STD_MODULES.contains(&name[0].as_str()) {
+                    continue;
+                }
+                wanted.push((name, imp.package, imp.span));
+            }
+        }
+        let here = mods[i].root.clone();
+        let in_project = canon(&here) == project;
+        for (name, package, span) in wanted {
+            let dotted = name.join(".");
+            if !package && name.len() == 1 {
+                if let Some(text) = std_source(&name[0]) {
+                    let key = PathBuf::from(format!("<std>/{}.uni", dotted));
+                    if let Some(&m) = by_file.get(&key) {
+                        mods[i].links.insert(span.lo, m);
+                        continue;
+                    }
+                    let idx = mods.len();
+                    mods[i].links.insert(span.lo, idx);
+                    by_file.insert(key.clone(), idx);
+                    let (lo, hi) = src.add_file(key.display().to_string(), text);
+                    let c_prefix = format!("{}{}__", STD_PREFIX, dotted);
+                    match crate::parser::parse_range(&src.text, lo, hi) {
+                        Ok(p) => mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() }),
+                        Err(d) => {
+                            diags.push(d);
+                            mods.push(empty(dotted, PathBuf::from("<std>"), c_prefix));
+                        }
+                    }
+                    continue;
+                }
+            }
+            // The file, the root of its package, and its name for messages.
+            let (file, mod_root, display) = if package {
+                let dep = &name[0];
+                let Some(dir) = packages.dep_dir(&here, dep) else {
+                    let label = if here.join("uni.toml").is_file() {
+                        format!("add it with `uni add {} GIT_URL`, or to `[dependencies]` in uni.toml", dep)
+                    } else {
+                        format!("dependencies are listed in a `uni.toml`; `uni add {} GIT_URL` makes one", dep)
+                    };
+                    diags.push(Diagnostic::new("E0507", format!("no dependency named `{}`", dep), span, label));
+                    continue;
+                };
+                let rel: PathBuf = if name.len() == 1 { PathBuf::from(dep) } else { name[1..].iter().collect() };
+                (dir.join(rel).with_extension("uni"), dir.clone(), dotted.clone())
+            } else {
+                let rel: PathBuf = name.iter().collect();
+                let display = if in_project { dotted.clone() } else { format!("{} (in {})", dotted, display_path(&here)) };
+                (here.join(rel).with_extension("uni"), here.clone(), display)
+            };
+            let key = canon(&file);
+            if let Some(&m) = by_file.get(&key) {
+                mods[i].links.insert(span.lo, m);
+                continue;
+            }
+            let idx = mods.len();
+            let c_prefix = if !package && in_project { format!("{}__", dotted.replace('.', "_")) } else { format!("pkg{}_{}__", idx, dotted.replace('.', "_")) };
+            mods[i].links.insert(span.lo, idx);
+            by_file.insert(key, idx);
+            let text = match std::fs::read_to_string(&file) {
+                Ok(t) => t,
+                Err(_) => {
+                    let rel: PathBuf = name.iter().skip(if package { 1 } else { 0 }).collect();
+                    let dir = mod_root.join(&rel);
+                    let label = if !rel.as_os_str().is_empty() && dir.is_dir() {
+                        format!("`{}` is a folder; import a file inside it, as in `import {}.name`", display_path(&dir), dotted)
+                    } else if package {
+                        format!("the package has no file {}", display_path(&file))
+                    } else if !mod_root.join("uni.toml").is_file() {
+                        format!(
+                            "expected the file {}; imports start in the entry file's folder, or in the folder above it that holds a `uni.toml`",
+                            display_path(&file)
+                        )
+                    } else {
+                        format!("expected the file {}", display_path(&file))
+                    };
+                    diags.push(Diagnostic::new("E0501", format!("cannot find module `{}`", dotted), span, label));
+                    mods.push(empty(display, mod_root, c_prefix));
+                    continue;
+                }
+            };
+            let (lo, hi) = src.add_file(display_path(&file), &text);
+            match crate::parser::parse_range(&src.text, lo, hi) {
+                Ok(p) => mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new() }),
+                Err(d) => {
+                    diags.push(d);
+                    mods.push(empty(display, mod_root, c_prefix));
+                }
+            }
+        }
+        i += 1;
+    }
+    (src, mods, diags)
+}

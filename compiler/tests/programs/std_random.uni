@@ -1,0 +1,24 @@
+import random
+
+fn main() {
+    var rng = random.seeded(42)
+    const a = rng.int(0, 100)
+    var rng2 = random.seeded(42)
+    print(a == rng2.int(0, 100))
+    var counts = [0, 0, 0, 0, 0, 0]
+    for _ in 0..6000 {
+        counts[random.int(1, 7) - 1] += 1
+    }
+    var ok = true
+    for c in counts {
+        ok = ok && c > 800 && c < 1200
+    }
+    print(ok)
+    const f = rng.float()
+    print(f >= 0.0 && f < 1.0)
+    var items = [1, 2, 3, 4, 5].iter().to_list()
+    random.shuffle(mut items)
+    items.sort()
+    print(items)
+    print(random.int(-5, -4))
+}

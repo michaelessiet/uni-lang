@@ -1,0 +1,5 @@
+error[E0703]: `wait()` would stop every other task
+  --> compiler/tests/errors/wait_in_async.uni:3:11
+   |
+ 3 |     print(t.wait())
+   |           ^^^^^^^^ in an async function, write `await` instead

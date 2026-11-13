@@ -1,0 +1,7 @@
+struct Money implements Display {
+    cents: i64
+}
+
+fn main() {
+    print(Money { cents: 1 })
+}

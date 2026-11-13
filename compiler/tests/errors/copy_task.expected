@@ -1,0 +1,8 @@
+error[E0301]: `a` was moved and can no longer be used
+  --> compiler/tests/errors/copy_task.uni:8:17
+   |
+ 7 |     const b = a
+   |               - moved into `b` here
+ 8 |     print(await a)
+   |                 ^ used here after the move
+suggestion: use the new owner: change `a` to `b` on line 8

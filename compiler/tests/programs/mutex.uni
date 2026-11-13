@@ -1,0 +1,30 @@
+struct Stats {
+    hits: i64
+    names: List<String>
+}
+
+fn main() {
+    const total = Mutex.new(0)
+    total.lock() += 5
+    print(total.lock())
+    const stats = Mutex.new(Stats { hits: 0, names: [] })
+    stats.lock().hits += 1
+    stats.lock().names.push("ana")
+    var tasks: List<Task<void>> = []
+    for i in 0..8 {
+        tasks.push(spawn(() => {
+            for _ in 0..1000 {
+                total.lock() += 1
+            }
+            stats.lock().names.push("worker {i}")
+        }))
+    }
+    print(stats.lock().hits)
+    const n = stats.lock().names.len
+    print(n >= 1)
+    if total.lock() > 0 {
+        print("positive")
+    }
+    const copy = stats.lock().names.copy()
+    print(copy[0])
+}

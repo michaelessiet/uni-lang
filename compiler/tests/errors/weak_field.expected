@@ -1,0 +1,5 @@
+error[E0103]: `weak Folder` has no field `name`
+  --> compiler/tests/errors/weak_field.uni:8:16
+   |
+ 8 |     print(link.name)
+   |                ^^^^ unknown field

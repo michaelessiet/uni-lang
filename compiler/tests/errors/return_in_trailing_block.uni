@@ -1,0 +1,11 @@
+fn repeat(times: i64, body: fn()) {
+    for _ in 0..times {
+        body()
+    }
+}
+
+fn main() {
+    repeat(2) {
+        return
+    }
+}

@@ -1,0 +1,4 @@
+async fn main() {
+    const task = spawn((n) => n + 1)
+    print(await task)
+}

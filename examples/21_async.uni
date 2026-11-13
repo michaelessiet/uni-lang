@@ -1,0 +1,72 @@
+// Async functions, tasks and worker threads.
+import time
+
+// Calling an async function starts a task at once; `await` waits for its result.
+async fn ticker(own name: String, times: i64, gap: i64) {
+    for i in 0..times {
+        await time.sleep(gap)       // other tasks run while this one sleeps
+        print("{name} tick {i}")
+    }
+}
+
+async fn checked_total(own items: List<i64>): Result<i64> {
+    var total = 0
+    for x in items {
+        await time.sleep(1)
+        if x < 0 {
+            return error("negative item {x}")
+        }
+        total += x
+    }
+    return total
+}
+
+async fn report(own items: List<i64>): Result<void> {
+    const total = await checked_total(items)?       // `await x?` means `(await x)?`
+    print("total {total}")
+}
+
+async fn heartbeat(own name: String) {
+    var beats = 0
+    while true {
+        await time.sleep(40)
+        beats += 1
+        print("{name} beat {beats}")
+    }
+}
+
+fn fib(n: i64): i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+async fn main(): Result<void> {
+    // Two tasks share the main thread, taking turns at each `await`.
+    const fast = ticker("fast", 3, 30)
+    const slow = ticker("slow", 2, 75)
+    await fast
+    await slow
+
+    // `spawn` runs a closure on a worker thread, one per core.
+    const a = spawn(() => fib(25))
+    const b = spawn(() => fib(26))
+    print("fib {await a} {await b}")
+
+    await report([1, 2, 3])?
+    match await checked_total([4, -5, 6]) {
+        Ok(total) => print("total {total}"),
+        Err(e) => print("failed: {e.message}"),
+    }
+
+    // A task can be cancelled: it stops at the `await` where it waits and frees what it holds.
+    const started = time.now_ms()
+    const monitor = heartbeat("monitor")
+    await time.sleep(100)
+    monitor.cancel()
+    print("waited at least 100 ms: {time.now_ms() - started >= 100}")
+
+    // Dropping a task that was never awaited cancels it too.
+    const unused = ticker("unused", 5, 10)
+}

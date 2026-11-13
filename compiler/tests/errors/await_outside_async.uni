@@ -1,0 +1,9 @@
+import time
+
+async fn pause() {
+    await time.sleep(1)
+}
+
+fn main() {
+    await pause()
+}

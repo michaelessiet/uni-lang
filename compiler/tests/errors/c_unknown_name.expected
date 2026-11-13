@@ -1,0 +1,5 @@
+error[E0603]: `absolute` cannot be used from Uni
+  --> compiler/tests/errors/c_unknown_name.uni:5:17
+   |
+ 5 |         print(c.absolute(-3))
+   |                 ^^^^^^^^ not declared by the imported headers (function-like macros are not imported; declare the function with `extern fn`)

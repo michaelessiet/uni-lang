@@ -1,0 +1,110 @@
+// Closures beyond example 14: captures that move, nesting, generic code and owned values in chains.
+struct Button {
+    label: String
+    on_click: fn(i64): String
+}
+
+fn greeter(own name: String): fn(str): String {
+    return (greeting) => "{greeting}, {name}"     // `name` moves into the closure
+}
+
+fn each(items: [i64], visit: fn(i64)) {
+    for x in items {
+        visit(x)
+    }
+}
+
+fn repeat(times: i64, body: fn()) {
+    for _ in 0..times {
+        body()
+    }
+}
+
+fn twice<T>(value: T, f: fn(T): T): T {
+    return f(f(value))
+}
+
+fn compose(f: fn(i64): i64, g: fn(i64): i64, x: i64): i64 {
+    return g(f(x))
+}
+
+fn counter(): fn(): i64 {
+    var hits = 0
+    repeat(3) {
+        hits += 1
+    }
+    return () => hits * 100
+}
+
+fn parse_all(texts: [str]): Result<List<i64>> {
+    var out = List<i64>.new()
+    repeat(2) {
+        out.push(1)
+    }
+    const doubled = texts.iter().map((t) => "{t}{t}").to_list()
+    for d in doubled {
+        out.push(i64.parse(d)?)
+    }
+    return out
+}
+
+fn main() {
+    const hello = greeter("Ada".copy())
+    print(hello("Hello"))
+    print(hello("Bye"))
+
+    var seen = List<i64>.new()
+    repeat(3) {
+        seen.push(1)
+    }
+    print(seen.len)
+
+    var sum = 0
+    each([5, 6, 7], (x) => {
+        sum += x
+    })
+    print(sum)
+
+    print(twice(3, (x) => x * x))
+    print(twice("ab", (s) => s))
+    const offset = 10
+    print(compose((x) => x + offset, (y) => y * 2, 1))
+
+    const outer = 7
+    const make = () => {
+        const inner = (x: i64) => x + outer
+        return inner(1)
+    }
+    print(make())
+
+    const b = Button { label: "ok".copy(), on_click: (n) => "clicked {n} times" }
+    print("{b.label}: {(b.on_click)(3)}")
+
+    print(counter()())
+
+    const words = ["delta", "alpha", "charlie", "bravo"]
+    const shouted = words.iter().filter((w) => w.len == 5).map((w) => w.to_upper()).to_list()
+    print(shouted)
+    print(words.iter().map((w) => w.to_upper()).filter((w) => w.starts_with("C")).count())
+    print(words.iter().enumerate().filter((p) => p.0 % 2 == 1).map((p) => p.1.len).to_list())
+    print(words.iter().all((w) => w.len >= 5))
+    print([1.5, 2.5].iter().sum())
+
+    var names = List<String>.new()
+    for w in words {
+        names.push(w.copy())
+    }
+    names.retain((n) => !n.starts_with("a"))
+    names.sort_by((x, y) => x.len > y.len)
+    print(names)
+
+    print(parse_all(["1", "2"]))
+    print(parse_all(["1", "x"]))
+
+    const steps: List<fn(i64): i64> = [(x) => x + 1, (x) => x * 3]
+    var v = 1
+    for step in steps {
+        v = step(v)
+    }
+    print(v)
+}

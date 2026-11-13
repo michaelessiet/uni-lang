@@ -1,0 +1,35 @@
+import time
+
+struct Job {
+    name: String
+    sizes: List<i64>
+}
+
+async fn greet(name: str, times: i64, extra: str = "!"): String {
+    await time.sleep(1)
+    return "{name.repeat(times)}{extra}"
+}
+
+async fn total(job: Job, more: [i64]): i64 {
+    await time.sleep(1)
+    var t = 0
+    for s in job.sizes {
+        t += s
+    }
+    for m in more {
+        t += m
+    }
+    return t + job.name.len
+}
+
+async fn main() {
+    var name = "ab".copy()
+    const task = greet(name, 2)
+    name.push("c")
+    print(await task)
+    print(await greet("x", 3, extra: "?"))
+    const job = Job { name: "j".copy(), sizes: [1, 2] }
+    const more: List<i64> = [10]
+    print(await total(job, more))
+    print(job.name)
+}

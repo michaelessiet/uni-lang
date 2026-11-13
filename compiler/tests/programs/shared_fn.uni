@@ -1,0 +1,15 @@
+fn double(x: i64): i64 {
+    return x * 2
+}
+
+fn run(own f: fn(i64): i64): i64 {
+    const h = shared f
+    const h2 = h
+    return h(1) + h2(20)
+}
+
+fn main() {
+    print(run(double))
+    const k = 3
+    print(run((x) => x + k))
+}

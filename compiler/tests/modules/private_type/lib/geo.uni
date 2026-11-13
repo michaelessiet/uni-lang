@@ -1,0 +1,15 @@
+pub struct Shape {
+    sides: i64
+}
+
+fn secret(): i64 {
+    return 42
+}
+
+struct Hidden {
+    x: i64
+}
+
+pub fn area(): i64 {
+    return 1
+}

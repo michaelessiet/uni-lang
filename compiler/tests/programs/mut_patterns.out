@@ -1,0 +1,4 @@
+Group([Circle(2.0), Group([Circle(4.0)], "inner+")], "outer+")
+b
+a
+Some((42, "replaced"))

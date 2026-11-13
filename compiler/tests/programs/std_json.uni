@@ -1,0 +1,28 @@
+import json
+
+fn main(): Result<void> {
+    const v = json.parse("\{\"name\": \"Ada\", \"age\": 36, \"langs\": [\"en\", \"fr\"], \"ok\": true, \"pi\": 3.25, \"none\": null, \"esc\": \"a\\\"b\\n\\u00e9\\ud83d\\ude00\"\}")?
+    print(v)
+    print(v.get("name"))
+    print(v.get("age").as_int())
+    print(v.get("langs").at(1))
+    print(v.get("missing"))
+    match v.get("esc") {
+        Text(s) => print(s),
+        _ => print("?"),
+    }
+    var out = json.object()
+    out.set("id", json.int(7))
+    var tags = json.array()
+    tags.push(json.text("x"))
+    tags.push(json.boolean(false))
+    out.set("tags", tags)
+    out.set("nested", json.object())
+    print(out.pretty())
+    print(json.parse("[1, 2,]"))
+    print(json.parse("\{\"a\" 1\}"))
+    print(json.parse("  [ ]  "))
+    print(json.parse("1e400"))
+    print(json.parse("-0.5e-3"))
+    print(json.parse("\"tab\there\""))
+}

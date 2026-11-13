@@ -1,0 +1,33 @@
+import  util.text.{ shout,Style }
+struct Point{x:i64
+  y : i64
+fn len( self ):f64{return math.sqrt( (self.x*self.x+self.y*self.y) as f64 )}
+}
+
+
+fn largest<T:Ord>( items:[T] ):T{
+        var best=0
+    for i,x in items{   if x>items[best]{best=i}  }
+  return items[ best ].copy( )
+}
+fn main(){
+    const xs=[3,-1,  4]   // a trailing comment
+// a comment line
+    print( largest<i64>( xs ) )
+    const p = Point{x:3,y:4}
+    var m=Map<String,i64>{"a":1,"b":-2}
+    if !m.contains("c")&&p.x>=3 { print( "no c" ) }
+    const total=xs.iter()
+    .map((x)=>x*2)
+        .sum()
+    const n = -total+  - 2
+    print(n ?? 0)
+    unsafe{
+        const q=&p
+        print(q.*.x)
+    }
+    match Some(1){Some(v)=>print(v),None=>{print("none")}}
+    const r: i64? = None
+    print(r!)
+    print(i64.parse("4")? )
+}

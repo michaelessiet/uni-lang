@@ -1,0 +1,9 @@
+async fn answer(): i64 {
+    return 42
+}
+
+async fn main() {
+    const a = answer()
+    const b = a
+    print(await a)
+}

@@ -1,0 +1,8 @@
+error[E0130]: `T` may not support `>`
+  --> compiler/tests/errors/missing_ord.uni:4:12
+   |
+ 1 | fn largest<T>(items: [T]): &T {
+   |            - declared here
+ 4 |         if items[i] > items[best] { best = i }
+   |            ^^^^^^^^^^^^^^^^^^^^^^ `T` is not required to implement `Ord`
+suggestion: require it: add `: Ord` after `T` on line 1

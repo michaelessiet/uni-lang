@@ -1,0 +1,6 @@
+error[E0702]: `fs.write_text` may wait, so `save` must be marked `@blocking`
+  --> compiler/tests/errors/fs_needs_blocking.uni:4:5
+   |
+ 4 |     fs.write_text(path, "data") ?? print("could not save")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call may wait on I/O
+fix: add `@blocking` before `fn save` on line 3

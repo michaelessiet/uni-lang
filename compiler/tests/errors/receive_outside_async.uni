@@ -1,0 +1,5 @@
+fn main() {
+    const ch = Channel<i64>.new()
+    const next = ch.receive()
+    var n = ch.receive_blocking()
+}

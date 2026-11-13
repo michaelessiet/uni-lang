@@ -1,0 +1,7 @@
+error[E0132]: `area` in `Square` does not match `Shape`
+  --> compiler/tests/errors/wrong_signature.uni:8:8
+   |
+ 2 |     fn area(self): f64
+   |        ---- declared here
+ 8 |     fn area(self): i64 { return self.side * self.side }
+   |        ^^^^ expected `fn area(self): f64`

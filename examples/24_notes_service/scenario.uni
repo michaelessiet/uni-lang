@@ -1,0 +1,96 @@
+// A client that uses every part of the service and prints what it sees.
+import http
+import json
+import time
+
+fn show(label: str, r: http.Response) {
+    print("{label}: {r.status} {r.text()}")
+}
+
+pub async fn run(base: str, ws_base: str): Result<void> {
+    const anon = http.Client {}
+    const page = await anon.get("{base}/")?
+    print("page: {page.status} {page.header("content-type")} {page.text().contains("<h1>Notes</h1>")}")
+    show("without a session", await anon.get("{base}/api/notes")?)
+
+    var form = Map<String, String>.new()
+    form["content-type"] = "application/x-www-form-urlencoded".copy()
+    show("bad name", await anon.send("POST", "{base}/login", form, "name=a+b".bytes().to_list())?)
+    const login = await anon.send("POST", "{base}/login", form, "name=ada".bytes().to_list())?
+    show("login", login)
+    const cookie = (login.header("set-cookie") ?? "".copy()).split(";").to_list()[0].copy()
+    print("cookie is signed: {cookie.starts_with("session=ada.")}")
+
+    var headers = Map<String, String>.new()
+    headers["cookie"] = cookie.copy()
+    const ada = http.Client { headers: headers }
+    const bob_login = await anon.send("POST", "{base}/login", form, "name=bob".bytes().to_list())?
+    var bob_headers = Map<String, String>.new()
+    bob_headers["cookie"] = (bob_login.header("set-cookie") ?? "".copy()).split(";").to_list()[0].copy()
+    const bob = http.Client { headers: bob_headers }
+    var forged = Map<String, String>.new()
+    forged["cookie"] = cookie.replace("ada.", "eve.")
+    show("forged session", await http.Client { headers: forged }.get("{base}/api/notes")?)
+
+    const live = await http.websocket("{ws_base}/live")?
+    print("live: {await live.receive()}")
+
+    show("not JSON", await ada.post("{base}/api/notes", "title=x")?)
+    show("no title", await ada.post("{base}/api/notes", "\{\"body\": \"x\"\}")?)
+    const first = await ada.post("{base}/api/notes", "\{\"title\": \"Groceries\", \"body\": \"milk, eggs\", \"tags\": [\"Home\"]\}")?
+    show("create", first)
+    print("location: {first.header("location")}")
+    print("live: {await live.receive()}")
+    const second = await ada.post("{base}/api/notes", "\{\"title\": \"Ideas\", \"body\": \"a language\"\}")?
+    print("live: {await live.receive()}")
+    const third = await bob.post("{base}/api/notes", "\{\"title\": \"Bob's\", \"body\": \"mine\"\}")?
+    print("live: {await live.receive()}")
+    print("created: {first.status} {second.status} {third.status}")
+
+    show("list", await ada.get("{base}/api/notes")?)
+    show("search", await ada.get("{base}/api/notes?q=MILK")?)
+    show("search by tag", await ada.get("{base}/api/notes?q=home")?)
+    show("one", await ada.get("{base}/api/notes/2")?)
+    show("missing", await ada.get("{base}/api/notes/99")?)
+    show("bad id", await ada.get("{base}/api/notes/abc")?)
+    show("wrong method", await ada.send("PATCH", "{base}/api/notes/2", Map<String, String>.new(), List<u8>.new())?)
+
+    var put = Map<String, String>.new()
+    put["content-type"] = "application/json".copy()
+    show("update", await ada.send("PUT", "{base}/api/notes/2", put, "\{\"title\": \"Ideas\", \"body\": \"a better language\"\}".bytes().to_list())?)
+    print("live: {await live.receive()}")
+    show("update another's", await ada.send("PUT", "{base}/api/notes/3", put, "\{\"title\": \"Mine now\"\}".bytes().to_list())?)
+    show("delete another's", await bob.send("DELETE", "{base}/api/notes/1", Map<String, String>.new(), List<u8>.new())?)
+    const deleted = await bob.send("DELETE", "{base}/api/notes/3", Map<String, String>.new(), List<u8>.new())?
+    print("delete: {deleted.status} {deleted.body.len}")
+    print("live: {await live.receive()}")
+
+    // Many at once: each request is a task on the server.
+    const started = time.now_ms()
+    var tasks: List<Task<Result<http.Response>>> = []
+    for i in 0..25 {
+        tasks.push(ada.post("{base}/api/notes", "\{\"title\": \"Batch {i}\"\}"))
+    }
+    var created = 0
+    while const t = tasks.pop() {
+        if (await t)?.status == 201 {
+            created += 1
+        }
+    }
+    for _ in 0..created {
+        const heard = await live.receive()
+    }
+    print("batch: {created} created")
+    const big = "x".repeat(70000)
+    show("too large", await ada.post("{base}/api/notes", "\{\"title\": \"big\", \"body\": \"{big}\"\}")?)
+    show("stats", await ada.get("{base}/api/stats")?)
+
+    await live.send("ping")?
+    print("live: {await live.receive()}")
+    await live.close()?
+    print("live: {await live.receive()}")
+    ada.close()
+    bob.close()
+    anon.close()
+    return
+}

@@ -1,0 +1,5 @@
+error[E0705]: an async function cannot take a view `words: [str]`
+  --> compiler/tests/errors/async_view_param.uni:1:16
+   |
+ 1 | async fn shout(words: [str]): String {
+   |                ^^^^^ the task keeps its arguments until it finishes, so they must own their data

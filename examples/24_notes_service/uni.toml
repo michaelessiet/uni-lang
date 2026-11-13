@@ -1,0 +1,4 @@
+# A notes service: the end-to-end test of the language (see main.uni).
+[package]
+name = "notes_service"
+version = "0.1.0"

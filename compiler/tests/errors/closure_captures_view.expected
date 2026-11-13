@@ -1,0 +1,7 @@
+error[E0307]: this closure keeps `text`, which is a view, so it cannot outlive it
+  --> compiler/tests/errors/closure_captures_view.uni:7:11
+   |
+ 6 |     const text = "abc"
+   |           ---- `text` refers to data owned elsewhere; capture a `.copy()` instead
+ 7 |     later(() => text.len)
+   |           ^^^^^^^^^^^^^^ a returned or stored closure owns what it captures

@@ -23,7 +23,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REF = os.path.join(HERE, "reference")
 BUILD = os.path.join(HERE, "build")
 
-C_FLAGS = ["-O3", "-mcpu=native", "-ffp-contract=off"]
+# Clang spells "this machine's processor" -mcpu on ARM and -march on x86.
+CPU_FLAG = "-mcpu=native" if platform.machine() in ("arm64", "aarch64") else "-march=native"
+C_FLAGS = ["-O3", CPU_FLAG, "-ffp-contract=off"]
 
 # kernel name -> arguments
 BENCHES = {
@@ -63,7 +65,7 @@ def build():
     }
     # The hand-written assembly is ARM64 macOS only.
     if platform.system() == "Darwin" and platform.machine() == "arm64":
-        jobs["asm"] = ["clang", "-O3", "-mcpu=native", src("bench_asm.c"), src("kernels.s"), "-o", out("asm")]
+        jobs["asm"] = ["clang", "-O3", CPU_FLAG, src("bench_asm.c"), src("kernels.s"), "-o", out("asm")]
     uni = find_uni()
     if uni:
         jobs["uni"] = [uni, "build", "--release", "--cpu", "native",
@@ -95,9 +97,7 @@ def run_once(cmd):
     return wall, usage.ru_utime + usage.ru_stime, rss, out.decode().strip()
 
 
-def measure(lang, kernel, args, runs):
-    cmd = [os.path.join(BUILD, lang), kernel, *args]
-    samples = [run_once(cmd) for _ in range(runs)]
+def summarize(lang, kernel, samples):
     walls = sorted(s[0] for s in samples)
     row = {
         "bench": kernel,
@@ -113,6 +113,16 @@ def measure(lang, kernel, args, runs):
           f"max {row['wall_max_s']:.4f}s  cpu {row['cpu_min_s']:.4f}s  rss {row['peak_rss_mb']:8.2f} MB  "
           f"out={row['output']}", flush=True)
     return row
+
+
+def measure_group(jobs, runs):
+    """Runs every (lang, kernel, args) job `runs` times, one round of all jobs at a time, so that a
+    machine that speeds up or slows down during the measurement affects every language equally."""
+    samples = {job: [] for job in jobs}
+    for _ in range(runs):
+        for lang, kernel, args in jobs:
+            samples[(lang, kernel, args)].append(run_once([os.path.join(BUILD, lang), kernel, *args]))
+    return [summarize(lang, kernel, samples[(lang, kernel, args)]) for lang, kernel, args in jobs]
 
 
 def gate(results, time_tolerance, memory_tolerance):
@@ -158,15 +168,10 @@ def main():
     for kernel, args in BENCHES.items():
         if only and kernel not in only:
             continue
-        for lang in langs:
-            if lang == "c_fastmath" and kernel != "dot":
-                continue
-            results.append(measure(lang, kernel, args, options.runs))
-    if "uni" in langs:
-        for uni_kernel, _, ref_kernel in UNI_EXTRA:
-            if only and ref_kernel not in only:
-                continue
-            results.append(measure("uni", uni_kernel, BENCHES[ref_kernel], options.runs))
+        jobs = [(lang, kernel, tuple(args)) for lang in langs if lang != "c_fastmath" or kernel == "dot"]
+        if "uni" in langs:
+            jobs += [("uni", uni_kernel, tuple(args)) for uni_kernel, _, ref_kernel in UNI_EXTRA if ref_kernel == kernel]
+        results += measure_group(jobs, options.runs)
 
     with open(os.path.join(BUILD, "results.json"), "w") as f:
         json.dump(results, f, indent=1)

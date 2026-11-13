@@ -1,0 +1,94 @@
+// Async functions: generics, branches, loops, cancellation and worker threads.
+import time
+
+fn fib(n: i64): i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+struct Holder {
+    task: Task<String>
+}
+
+struct Counter {
+    hits: i64
+}
+
+async fn after<T>(ms: i64, own value: T): T {
+    await time.sleep(ms)
+    return value
+}
+
+async fn maybe(n: i64): i64? {
+    await time.sleep(1)
+    if n > 0 { return n }
+    return None
+}
+
+async fn worker(own name: String, own log: shared Counter) {
+    print("{name} started")
+    const msg = "{name} working"
+    await time.sleep(50)
+    print("{msg}: never printed")
+}
+
+async fn branches(n: i64): String {
+    var out = "start {n}"
+    if n % 2 == 0 {
+        await time.sleep(1)
+        out = "{out}even"
+    } else {
+        out = "{out}odd"
+        await time.sleep(1)
+    }
+    match n {
+        0 => { out = "{out} zero" }
+        _ => {
+            const label = "n={n}"
+            await time.sleep(1)
+            out = "{out} "
+            out = "{out}{label}"
+        }
+    }
+    if const v = await maybe(n) {
+        out = "{out} some {v}"
+    }
+    var i = 0
+    while await maybe(3 - i) != None {
+        i += 1
+    }
+    out = "{out} loops {i}"
+    const doubled = [1, 2, 3].iter().map((x) => x * n).sum()
+    out = "{out} sum {doubled}"
+    return out
+}
+
+async fn main() {
+    print(await after(2, "text {0}"))
+    print(await after(1, 42))
+    print(await after(1, "owned {1}"))
+    print(await branches(0))
+    print(await branches(3))
+    const counter = shared Counter { hits: 0 }
+    const w = worker("w1", counter.copy())
+    await time.sleep(5)
+    w.cancel()
+    if true {
+        const dropped = worker("w2", counter.copy())
+        await time.sleep(5)
+    }
+    const shared_job = spawn(() => counter.hits + 1)
+    print(await shared_job)
+    print(ref_count(counter))
+    const t1 = after(3, 1)
+    const t2 = after(1, 2)
+    const sum = await t1 * 100 + await t2 * 10 + await after(2, 3)
+    print(sum)
+    const spawned = spawn(() => "from a worker: {fib(10)}")
+    print(await spawned)
+    const holder = Holder { task: after(1000, "late {2}") }
+    print(holder.task.is_done())
+    print("main done")
+}

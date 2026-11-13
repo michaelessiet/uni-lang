@@ -1,0 +1,5 @@
+error[E0703]: `time.sleep_blocking` may wait, which would stop every other task
+  --> compiler/tests/errors/blocking_in_async.uni:4:5
+   |
+ 4 |     time.sleep_blocking(10)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^ run it on a worker thread with `spawn`, or use an async version

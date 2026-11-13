@@ -1,0 +1,774 @@
+//! The checked, typed program that the move checker and the C generator work on.
+//! Every implicit conversion and every move is an explicit node here.
+
+use crate::ast::{BinOp, ParamMode, UnOp};
+use crate::lexer::FmtSpec;
+use crate::source::Span;
+use crate::types::{IntKind, Ty};
+
+pub type LocalId = usize;
+pub type FnId = usize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalKind {
+    /// Owns its value and drops it at the end of its scope.
+    Owning,
+    /// Refers to data owned elsewhere; never dropped.
+    View,
+    Param(ParamMode),
+    /// A variable of an enclosing function used inside a closure: through a pointer when the
+    /// closure is borrowed, or a copy held by the closure when it is owned.
+    Capture(bool),
+}
+
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: Ty,
+    pub c_name: String,
+    pub kind: LocalKind,
+    pub mutable: bool,
+    /// Held as a C pointer (`mut` parameters, large read-only parameters, `for mut` elements).
+    pub by_ref: bool,
+    pub decl: Span,
+    /// The `const` or `var` keyword, for fixes.
+    pub kw: Option<Span>,
+    /// What a view local refers to, for the returned-view check.
+    pub sources: Vec<ViewSource>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSource {
+    Param,
+    Static,
+    Owner(LocalId),
+    Temp,
+    /// The value of a mutex, reachable only while `lock()` holds it.
+    Locked,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let { local: LocalId, init: Expr },
+    /// `const (a, b) = value`; `None` entries are `_`.
+    LetTuple { locals: Vec<Option<LocalId>>, init: Expr, owning: bool },
+    /// `_ = value`
+    Discard(Expr),
+    Assign { place: Expr, op: Option<BinOp>, value: Expr, span: Span },
+    Expr(Expr),
+    If { cond: Cond, then: Block, els: Option<Block> },
+    While { cond: Expr, body: Block },
+    ForRange { var: Option<LocalId>, kind: IntKind, lo: Expr, hi: Expr, inclusive: bool, step: Option<Expr>, body: Block, span: Span },
+    ForEach { index: Option<LocalId>, elem: Option<LocalId>, by_ref: bool, seq: Expr, body: Block },
+    /// A loop over text, a map or a set: `first` is the value (the key, for a map) and
+    /// `second` a map's value.
+    ForSource { source: IterSource, first: Option<LocalId>, second: Option<LocalId>, seq: Expr, body: Block },
+    /// Statements in their own scope.
+    Block(Block),
+    /// `defer expr`: evaluated whenever the enclosing block exits.
+    Defer(Expr),
+    Match(Box<Match>),
+    Return(Option<Expr>),
+    /// Waits for a task inside an async function, storing its result in `dest`. After
+    /// checking, every `await` in an async function has this form.
+    Await { dest: Option<LocalId>, task: Expr },
+    Break,
+    Continue,
+    Assert(Expr, Span),
+}
+
+#[derive(Clone, Debug)]
+pub enum Cond {
+    Bool(Expr),
+    /// `if const x = optional`
+    Some { local: Option<LocalId>, opt: Expr },
+}
+
+#[derive(Clone, Debug)]
+pub struct Match {
+    pub scrut: Expr,
+    pub arms: Vec<Arm>,
+    pub ty: Ty,
+    /// A pattern binds with `mut`, so the scrutinee is matched in place.
+    pub by_ref: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pats: Vec<Pat>,
+    pub body: ArmBody,
+}
+
+#[derive(Clone, Debug)]
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Clone, Debug)]
+pub enum Pat {
+    Wild,
+    Bind(LocalId),
+    Int(i128),
+    Char(u32),
+    Str(String),
+    Bool(bool),
+    Variant { enum_id: usize, index: usize, args: Vec<Pat> },
+    Some(Box<Pat>),
+    None,
+    Ok(Box<Pat>),
+    Err(Box<Pat>),
+    Tuple(Vec<Pat>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub expr: Expr,
+    pub mode: ParamMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coerce {
+    Some,
+    Ok,
+    Err,
+    /// `String` to `str`
+    StrView,
+    /// `List<T>` to `[T]`
+    ListSlice,
+    /// `[T; N]` to `[T]`
+    ArraySlice,
+    /// `Box<T>` to `T`
+    BoxDeref,
+    /// `Box<T>` to `Box<any I>`
+    ToAny(usize),
+    /// `shared T` to the `T` it holds
+    SharedDeref,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Print,
+    Eprint,
+    Panic,
+    IsOk,
+    IsError,
+    IsSome,
+    IsNone,
+    Copy,
+    Parse,
+    MathSqrt,
+    MathAbs,
+    MathFloor,
+    MathCeil,
+    MathRound,
+    MathPow,
+    MathSin,
+    MathCos,
+    MathTan,
+    MathExp,
+    MathLn,
+    MathMin,
+    MathMax,
+    OsArgs,
+    BoxNew,
+    ListNew,
+    ListWithCapacity,
+    ListFilled,
+    ListPush,
+    ListPop,
+    ListClear,
+    ListContains,
+    ListReverse,
+    ListSwap,
+    ListInsert,
+    ListRemove,
+    ListSort,
+    ListSortBy,
+    ListRetain,
+    WeakGet,
+    RefCount,
+    Same,
+    Spawn,
+    Sleep,
+    SleepBlocking,
+    /// `task.wait()`
+    TaskWait,
+    TaskDetach,
+    /// `Mutex.new(value)`
+    MutexNew,
+    /// `m.lock()`: the value's place, held until the expression that uses it is done.
+    MutexLock,
+    ChanNew,
+    ChanSend,
+    /// `ch.receive()`: a task giving `T?`.
+    ChanReceive,
+    ChanReceiveBlocking,
+    ChanTryReceive,
+    ChanClose,
+    NowMs,
+    TaskCancel,
+    TaskIsDone,
+    StringNew,
+    StringPush,
+    StringPushChar,
+    StringClear,
+    StrIsEmpty,
+    StrStartsWith,
+    StrEndsWith,
+    StrContains,
+    StrContainsChar,
+    StrFind,
+    StrTrim,
+    StrToUpper,
+    StrReplace,
+    StrRepeat,
+    /// `items.join(sep)` on a slice of text.
+    StrJoin,
+    ListExtend,
+    StrToLower,
+    /// `Map<K, V>.new()` and `Set<T>.new()`
+    MapNew,
+    /// A literal: key and value pairs for a map, elements for a set.
+    MapLit,
+    /// `map.get(key)`: a copy of the value, or a view of it when it is owned.
+    MapGet,
+    /// `map.get_or_insert(key, default)`: the value's place.
+    MapSlot,
+    /// `map.remove(key)`: the value, if it was there.
+    MapRemove,
+    /// `contains` on maps and sets.
+    MapContains,
+    /// `clear` on maps and sets.
+    MapClear,
+    SetInsert,
+    SetRemove,
+    /// `alloc<T>(count)`: the result type says `T`.
+    Alloc,
+    Free,
+    /// `size_of<T>()`: the argument is a `null` of type `*T`.
+    SizeOf,
+    ArenaNew,
+    /// `arena.alloc<T>(count)`
+    ArenaAlloc,
+    ArenaRelease,
+    /// A function of the `io`, `fs`, `os` or `process` modules.
+    Std(StdFn),
+    /// `list.first()` and `list.last()`: a view of the element, if there is one.
+    ListFirst,
+    ListLast,
+    /// `text.to_c()`
+    ToC,
+    /// `cstring.ptr`
+    CStringPtr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StdFn {
+    IoReadLine,
+    IoReadAll,
+    IoWrite,
+    IoEwrite,
+    IoFlush,
+    FsReadText,
+    FsReadBytes,
+    FsWriteText,
+    FsWriteBytes,
+    FsAppendText,
+    FsExists,
+    FsIsDir,
+    FsListDir,
+    FsCreateDir,
+    FsRemove,
+    FsRename,
+    OsEnv,
+    OsExit,
+    OsCwd,
+    ProcessRun,
+    ProcessOutput,
+    StringFromUtf8,
+    StringFromUtf8Lossy,
+    SysRandomU64,
+    SysSecureRandom,
+    SysUnixMs,
+    SysUtcOffset,
+    SysTcpConnect,
+    SysTcpListen,
+    SysTcpAccept,
+    SysLocalPort,
+    SysRead,
+    SysWrite,
+    SysWriteBytes,
+    SysClose,
+    SysShutdownWrite,
+    SysTlsConnect,
+    SysTlsServer,
+    SysTlsServerFree,
+    SysTlsAccept,
+    SysConnectAsync,
+    SysAcceptAsync,
+    SysReadAsync,
+    SysWriteAsync,
+    SysWriteBytesAsync,
+    SysTlsConnectAsync,
+    SysTlsAcceptAsync,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClosureLit {
+    pub fid: FnId,
+    /// The enclosing function's type parameters, so the closure is instantiated with it.
+    pub targs: Vec<Ty>,
+    /// One value per capture, in the closure function's capture order: the captured place when
+    /// borrowed, the value moved or copied in when owned.
+    pub captures: Vec<Expr>,
+    pub owned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageKind {
+    Map,
+    Filter,
+    Enumerate,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stage {
+    pub kind: StageKind,
+    /// The closure's parameter, bound to the current value.
+    pub param: Option<LocalId>,
+    pub body: Option<Expr>,
+    /// The type of the values leaving this stage.
+    pub ty: Ty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkKind {
+    ToList,
+    Sum,
+    Count,
+    Any,
+    All,
+}
+
+/// Where an iterator's values come from.
+#[derive(Clone, Debug)]
+pub enum IterSource {
+    /// The elements of a list, array or slice.
+    Seq,
+    /// Pieces of text between separators, as views.
+    Split(Box<Expr>),
+    Lines,
+    Chars,
+    Bytes,
+    MapKeys,
+    MapValues,
+    /// `(key, value)` tuples.
+    MapEntries,
+    SetItems,
+}
+
+#[derive(Clone, Debug)]
+pub struct IterLoop {
+    pub source: IterSource,
+    pub seq: Expr,
+    pub stages: Vec<Stage>,
+    pub sink: Option<SinkKind>,
+    pub param: Option<LocalId>,
+    pub body: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub enum IPart {
+    Lit(String),
+    Expr(Expr, Option<FmtSpec>),
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    Int(i128),
+    Float(String),
+    Bool(bool),
+    Char(u32),
+    /// A `str` literal.
+    StrLit(String),
+    /// A `String` made from a literal: points at static data and does not allocate.
+    StringLit(String),
+    /// String interpolation; produces a `String`.
+    Interp(Vec<IPart>),
+    Local(LocalId),
+    MathConst(&'static str),
+    Field(Box<Expr>, usize),
+    /// `.message` of the built-in `Error`.
+    ErrorMessage(Box<Expr>),
+    TupleField(Box<Expr>, usize),
+    Len(Box<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    /// `a[lo..hi]`; the bool is `..=`.
+    SliceRange(Box<Expr>, Box<Expr>, Box<Expr>, bool),
+    /// A call; the types are the function's type arguments, empty when it is not generic.
+    Call(FnId, Vec<Ty>, Vec<Arg>),
+    /// A method of an interface called on a type parameter; resolved during monomorphization.
+    IfaceCall(String, Vec<Arg>),
+    /// A method of an interface called through `Box<any I>`, by method index.
+    DynCall(usize, usize, Vec<Arg>),
+    Builtin(Builtin, Vec<Arg>),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Cast(Box<Expr>),
+    Coerce(Coerce, Box<Expr>),
+    /// Takes the value out of an owning place; the place becomes unusable.
+    Move(Box<Expr>),
+    /// `x?`: the success value, or an early return.
+    Try(Box<Expr>),
+    /// `x!`
+    Unwrap(Box<Expr>),
+    /// `a ?? b`; the bool is true when the result is a view into `a` or `b`.
+    Coalesce(Box<Expr>, Box<Expr>, bool),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    Match(Box<Match>),
+    /// Statements followed by an optional value.
+    Block(Box<Block>, Option<Box<Expr>>),
+    StructLit(usize, Vec<Expr>),
+    Variant(usize, usize, Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
+    ListLit(Vec<Expr>),
+    NoneLit,
+    ErrorNew(Box<Expr>),
+    Range(Box<Expr>, Box<Expr>),
+    /// `shared value`: moves the value into a new reference-counted allocation.
+    SharedNew(Box<Expr>),
+    /// `weak handle`
+    WeakNew(Box<Expr>),
+    /// Another handle to the same object; the bool is true while it may still become a move
+    /// (the source is never used again), decided once the function is checked.
+    HandleCopy(Box<Expr>, bool),
+    /// `await task`; replaced by `Stmt::Await` before code generation.
+    Await(Box<Expr>),
+    /// `&place`
+    AddrOf(Box<Expr>),
+    /// `pointer.*`
+    Deref(Box<Expr>),
+    /// `null`, of the pointer type it is used as
+    Null,
+    /// `c"text"`
+    CStr(String),
+    /// A function from an imported C header; calls are written exactly as in C.
+    CCall(String, Vec<Arg>),
+    /// A constant (or variable) from an imported C header.
+    CValue(String),
+    /// A closure literal, lifted into its own function.
+    Closure(Box<ClosureLit>),
+    /// A named function used as a `fn` value, with its type arguments.
+    FnRef(FnId, Vec<Ty>),
+    /// A call through a `fn` value; arguments are read-only.
+    CallValue(Box<Expr>, Vec<Expr>),
+    /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
+    Iter(Box<IterLoop>),
+    /// Code generation only: a value already evaluated into a C temporary (a pointer when the bool is set).
+    Hoisted(String, bool),
+    Poison,
+}
+
+impl Expr {
+    pub fn poison(span: Span) -> Expr {
+        Expr { kind: ExprKind::Poison, ty: Ty::Poison, span }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: String,
+    pub ty: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDef {
+    /// The name as written, without type arguments; used when printing values.
+    pub name: String,
+    /// The C identifier: `Stack_String` for `Stack<String>`.
+    pub c_name: String,
+    pub fields: Vec<Field>,
+    /// For a generic struct: the template and type arguments of this instance.
+    pub template: Option<(usize, Vec<Ty>)>,
+    /// The type parameters of a template.
+    pub tparams: Vec<u32>,
+    pub methods: std::collections::HashMap<String, FnId>,
+    /// `implements Display`: printed with its `display` method, found by monomorphization.
+    pub display: bool,
+    pub display_fn: Option<FnId>,
+}
+
+impl StructDef {
+    /// Whether this struct has unresolved type parameters and is never emitted.
+    pub fn is_abstract(&self) -> bool {
+        self.fields.iter().any(|f| f.ty.has_params()) || self.template.as_ref().map(|(_, a)| a.iter().any(|t| t.has_params())).unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct IfaceMethod {
+    pub name: String,
+    pub params: Vec<(ParamMode, Ty)>,
+    pub ret: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub struct IfaceDef {
+    pub name: String,
+    pub methods: Vec<IfaceMethod>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariantDef {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDef {
+    /// The C name; for an instance of a generic enum, set by monomorphization.
+    pub name: String,
+    /// As for structs: the template and type arguments of an instance, and a template's
+    /// type parameters.
+    pub template: Option<(usize, Vec<Ty>)>,
+    pub tparams: Vec<u32>,
+    pub variants: Vec<VariantDef>,
+    pub methods: std::collections::HashMap<String, FnId>,
+    pub display: bool,
+    pub display_fn: Option<FnId>,
+}
+
+impl EnumDef {
+    pub fn is_plain(&self) -> bool {
+        self.variants.iter().all(|v| v.fields.is_empty())
+    }
+    /// A generic enum's template, or an instance whose arguments are still parameters.
+    pub fn is_abstract(&self) -> bool {
+        !self.tparams.is_empty() || self.template.as_ref().map(|(_, a)| a.iter().any(|t| t.has_params())).unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: String,
+    pub c_name: String,
+    pub params: Vec<LocalId>,
+    pub ret: Ty,
+    pub locals: Vec<Local>,
+    pub body: Block,
+    pub reorder: bool,
+    pub noinline: bool,
+    pub inline: bool,
+    pub is_test: Option<String>,
+    /// Type parameters; a function with any is a template, instantiated by `mono.rs`.
+    pub tparams: Vec<u32>,
+    /// Returns `&T`: a view of data its arguments refer to.
+    pub ret_ref: bool,
+    /// For a lifted closure: its capture locals and whether each is held by pointer.
+    pub closure: Option<Vec<(LocalId, bool)>>,
+    /// An `async fn`: compiled to a state machine; calling it returns a `Task`.
+    pub is_async: bool,
+    /// An `extern fn`: a C function with no body, called through its own C declaration.
+    pub is_extern: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
+    pub fns: Vec<Function>,
+    pub tests: Vec<FnId>,
+    pub main: Option<FnId>,
+    pub interfaces: Vec<IfaceDef>,
+    pub param_names: Vec<String>,
+    /// For each concrete type boxed as `any I`: the functions implementing `I`'s methods, in order.
+    /// Filled in by monomorphization.
+    pub vtables: Vec<(Ty, usize, Vec<FnId>)>,
+    /// Uses `async`, `spawn` or `time`, so the async runtime is linked in.
+    pub uses_async: bool,
+    /// `import c` headers, included by the generated C, and libraries to link.
+    pub c_headers: Vec<String>,
+    pub c_links: Vec<String>,
+}
+
+impl crate::types::TypeNames for Program {
+    fn struct_name(&self, id: usize) -> &str {
+        &self.structs[id].name
+    }
+    fn enum_name(&self, id: usize) -> &str {
+        &self.enums[id].name
+    }
+    fn param_name(&self, id: u32) -> &str {
+        &self.param_names[id as usize]
+    }
+    fn iface_name(&self, id: usize) -> &str {
+        &self.interfaces[id].name
+    }
+}
+
+/// Calls `f` on every expression of a block, children before parents.
+pub fn walk_block_mut(b: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
+    for s in &mut b.stmts {
+        walk_stmt_mut(s, f);
+    }
+}
+
+pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
+    match s {
+        Stmt::Let { init, .. } | Stmt::LetTuple { init, .. } => walk_expr_mut(init, f),
+        Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) => walk_expr_mut(e, f),
+        Stmt::Assign { place, value, .. } => {
+            walk_expr_mut(place, f);
+            walk_expr_mut(value, f);
+        }
+        Stmt::If { cond, then, els } => {
+            match cond {
+                Cond::Bool(e) => walk_expr_mut(e, f),
+                Cond::Some { opt, .. } => walk_expr_mut(opt, f),
+            }
+            walk_block_mut(then, f);
+            if let Some(e) = els {
+                walk_block_mut(e, f);
+            }
+        }
+        Stmt::While { cond, body } => {
+            walk_expr_mut(cond, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::ForRange { lo, hi, step, body, .. } => {
+            walk_expr_mut(lo, f);
+            walk_expr_mut(hi, f);
+            if let Some(s) = step {
+                walk_expr_mut(s, f);
+            }
+            walk_block_mut(body, f);
+        }
+        Stmt::ForEach { seq, body, .. } => {
+            walk_expr_mut(seq, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::ForSource { source, seq, body, .. } => {
+            if let IterSource::Split(sep) = source {
+                walk_expr_mut(sep, f);
+            }
+            walk_expr_mut(seq, f);
+            walk_block_mut(body, f);
+        }
+        Stmt::Block(b) => walk_block_mut(b, f),
+        Stmt::Defer(e) => walk_expr_mut(e, f),
+        Stmt::Match(m) => walk_match_mut(m, f),
+        Stmt::Return(e) => {
+            if let Some(e) = e {
+                walk_expr_mut(e, f);
+            }
+        }
+        Stmt::Await { task, .. } => walk_expr_mut(task, f),
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn walk_match_mut(m: &mut Match, f: &mut dyn FnMut(&mut Expr)) {
+    walk_expr_mut(&mut m.scrut, f);
+    for arm in &mut m.arms {
+        match &mut arm.body {
+            ArmBody::Expr(e) => walk_expr_mut(e, f),
+            ArmBody::Block(b) => walk_block_mut(b, f),
+        }
+    }
+}
+
+pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    match &mut e.kind {
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let IPart::Expr(x, _) = p {
+                    walk_expr_mut(x, f);
+                }
+            }
+        }
+        ExprKind::Field(b, _)
+        | ExprKind::ErrorMessage(b)
+        | ExprKind::TupleField(b, _)
+        | ExprKind::Len(b)
+        | ExprKind::Unary(_, b)
+        | ExprKind::Cast(b)
+        | ExprKind::Coerce(_, b)
+        | ExprKind::Move(b)
+        | ExprKind::Try(b)
+        | ExprKind::Unwrap(b)
+        | ExprKind::SharedNew(b)
+        | ExprKind::WeakNew(b)
+        | ExprKind::HandleCopy(b, _)
+        | ExprKind::Await(b)
+        | ExprKind::AddrOf(b)
+        | ExprKind::Deref(b)
+        | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
+            walk_expr_mut(a, f);
+            walk_expr_mut(b, f);
+        }
+        ExprKind::SliceRange(a, b, c, _) | ExprKind::If(a, b, c) => {
+            walk_expr_mut(a, f);
+            walk_expr_mut(b, f);
+            walk_expr_mut(c, f);
+        }
+        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => {
+            for a in args {
+                walk_expr_mut(&mut a.expr, f);
+            }
+        }
+        ExprKind::Closure(c) => {
+            for x in &mut c.captures {
+                walk_expr_mut(x, f);
+            }
+        }
+        ExprKind::CallValue(callee, args) => {
+            walk_expr_mut(callee, f);
+            for a in args {
+                walk_expr_mut(a, f);
+            }
+        }
+        ExprKind::Iter(l) => {
+            if let IterSource::Split(sep) = &mut l.source {
+                walk_expr_mut(sep, f);
+            }
+            walk_expr_mut(&mut l.seq, f);
+            for s in &mut l.stages {
+                if let Some(b) = &mut s.body {
+                    walk_expr_mut(b, f);
+                }
+            }
+            if let Some(b) = &mut l.body {
+                walk_expr_mut(b, f);
+            }
+        }
+        ExprKind::Match(m) => walk_match_mut(m, f),
+        ExprKind::Block(b, tail) => {
+            walk_block_mut(b, f);
+            if let Some(t) = tail {
+                walk_expr_mut(t, f);
+            }
+        }
+        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+            for i in items {
+                walk_expr_mut(i, f);
+            }
+        }
+        _ => {}
+    }
+    f(e);
+}

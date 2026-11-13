@@ -1,0 +1,428 @@
+//! The syntax tree produced by the parser.
+
+use crate::lexer::FmtSpec;
+use crate::source::Span;
+
+#[derive(Clone, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeExpr {
+    Named { name: Ident, args: Vec<TypeExpr>, span: Span },
+    Slice(Box<TypeExpr>, Span),
+    Array(Box<TypeExpr>, Box<Expr>, Span),
+    Tuple(Vec<TypeExpr>, Span),
+    Optional(Box<TypeExpr>, Span),
+    Void(Span),
+    /// `any Interface`
+    Any(Ident, Span),
+    /// `fn(A, B): R`
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// `shared T`, `shared mut T`, `weak T`, `weak mut T`
+    Handle { weak: bool, mutable: bool, inner: Box<TypeExpr>, span: Span },
+    /// `*T`, a raw pointer
+    Ptr(Box<TypeExpr>, Span),
+    /// `c.sqlite3`: a type from an imported C header
+    Qualified(Ident, Ident, Vec<TypeExpr>, Span),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named { span, .. }
+            | TypeExpr::Slice(_, span)
+            | TypeExpr::Array(_, _, span)
+            | TypeExpr::Tuple(_, span)
+            | TypeExpr::Optional(_, span)
+            | TypeExpr::Void(span)
+            | TypeExpr::Any(_, span)
+            | TypeExpr::Fn(_, _, span)
+            | TypeExpr::Handle { span, .. }
+            | TypeExpr::Ptr(_, span)
+            | TypeExpr::Qualified(_, _, _, span)
+ => *span,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub items: Vec<Item>,
+    /// Whether each item is marked `pub`, so other modules can use it.
+    pub public: Vec<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Const(ConstDecl),
+    Test(TestDecl),
+    Import(ImportDecl),
+    Interface(InterfaceDecl),
+    /// `type Name<T> = Type`
+    Alias(AliasDecl),
+}
+
+#[derive(Clone, Debug)]
+pub struct AliasDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    pub ty: TypeExpr,
+}
+
+/// A type parameter with its bounds: `T: Shape + Ord`.
+#[derive(Clone, Debug)]
+pub struct Generic {
+    pub name: Ident,
+    pub bounds: Vec<TypeExpr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InterfaceDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    /// Signatures only; their bodies are empty.
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamMode {
+    Read,
+    Mut,
+    Own,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub mode: ParamMode,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub default: Option<Expr>,
+    /// From the mode keyword (if any) to the end of the name.
+    pub span: Span,
+    pub is_self: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDecl {
+    pub name: Ident,
+    pub attrs: Vec<Ident>,
+    pub generics: Vec<Generic>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub ret_ref: Option<Span>,
+    /// `&mut T` returns.
+    pub ret_mut: bool,
+    pub body: Block,
+    pub is_unsafe: bool,
+    pub is_async: bool,
+    /// `extern fn`: a C function declared by hand, with no body.
+    pub is_extern: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    pub implements: Vec<TypeExpr>,
+    pub fields: Vec<Field>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: Ident,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    pub implements: Vec<TypeExpr>,
+    pub variants: Vec<Variant>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct TestDecl {
+    pub name: String,
+    pub span: Span,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportDecl {
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub c_header: Option<String>,
+    /// `link "m"`: a library the program is linked with.
+    pub link: Option<String>,
+    /// `import a.b.{x, y as z}`: names brought in directly, each with its new name.
+    pub names: Option<Vec<(Ident, Option<Ident>)>>,
+    /// `import pkg json.parser`: a file of the dependency named first.
+    pub package: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Binding {
+    Name(Ident),
+    Discard(Span),
+    Tuple(Vec<Binding>, Span),
+}
+
+impl Binding {
+    pub fn span(&self) -> Span {
+        match self {
+            Binding::Name(i) => i.span,
+            Binding::Discard(s) | Binding::Tuple(_, s) => *s,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let { kw: Span, is_var: bool, binding: Binding, ty: Option<TypeExpr>, value: Expr },
+    Assign { target: Expr, op: Option<BinOp>, op_span: Span, value: Expr },
+    Expr(Expr),
+    While { cond: Expr, body: Block },
+    For { is_mut: bool, first: Binding, second: Option<Binding>, iter: Expr, body: Block, span: Span },
+    Return { value: Option<Expr>, span: Span },
+    Break(Span),
+    Continue(Span),
+    Assert { cond: Expr, span: Span },
+    /// `defer expr`: runs when the enclosing block exits.
+    Defer { expr: Expr, span: Span },
+    /// `unsafe { ... }`
+    Unsafe { body: Block },
+}
+
+#[derive(Clone, Debug)]
+pub enum Cond {
+    Expr(Expr),
+    Let { binding: Binding, value: Expr, kw: Span },
+}
+
+#[derive(Clone, Debug)]
+pub struct IfExpr {
+    pub cond: Cond,
+    pub then: Block,
+    pub else_: Option<Else>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Else {
+    Block(Block),
+    If(Box<IfExpr>),
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchExpr {
+    pub scrutinee: Expr,
+    pub arms: Vec<Arm>,
+    /// From `match` to the end of the scrutinee.
+    pub head: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pats: Vec<Pattern>,
+    pub body: ArmBody,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    Wild(Span),
+    Bind(Ident),
+    /// `mut name`: a binding that changes the matched value in place.
+    MutBind(Ident),
+    Int { text: String, neg: bool, span: Span },
+    Str(String, Span),
+    Char(u32, Span),
+    Bool(bool, Span),
+    Variant { name: Ident, args: Option<Vec<Pattern>>, span: Span },
+    Tuple(Vec<Pattern>, Span),
+}
+
+impl Pattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Wild(s) | Pattern::Str(_, s) | Pattern::Char(_, s) | Pattern::Bool(_, s) | Pattern::Tuple(_, s) => *s,
+            Pattern::Bind(i) | Pattern::MutBind(i) => i.span,
+            Pattern::Int { span, .. } | Pattern::Variant { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum StrPart {
+    Lit(String),
+    Expr(Expr, Option<FmtSpec>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub name: Option<Ident>,
+    pub mut_span: Option<Span>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    AddWrap,
+    SubWrap,
+    MulWrap,
+    Shl,
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Coalesce,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::AddWrap => "+%",
+            BinOp::SubWrap => "-%",
+            BinOp::MulWrap => "*%",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Coalesce => "??",
+        }
+    }
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// A value the checker has already evaluated; never written in source.
+    Placeholder,
+    Int(String),
+    Float(String),
+    Str(Vec<StrPart>),
+    Char(u32),
+    Bool(bool),
+    Name(Ident),
+    /// `List<i64>` in expression position, as in `List<i64>.new()`.
+    TypePath { name: Ident, args: Vec<TypeExpr> },
+    Field(Box<Expr>, Ident),
+    TupleField(Box<Expr>, u32, Span),
+    Index(Box<Expr>, Box<Expr>),
+    Call { callee: Box<Expr>, args: Vec<Arg> },
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    As(Box<Expr>, TypeExpr),
+    Range { lo: Box<Expr>, hi: Box<Expr>, inclusive: bool },
+    Try(Box<Expr>),
+    Unwrap(Box<Expr>),
+    If(Box<IfExpr>),
+    Match(Box<MatchExpr>),
+    StructLit { ty: Box<Expr>, fields: Vec<(Ident, Expr)> },
+    /// `Map<K, V> { key: value }` or `Set<T> { item }`; each entry has a value only in a map.
+    CollectionLit { ty: Box<Expr>, entries: Vec<(Expr, Option<Expr>)> },
+    List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Paren(Box<Expr>),
+    /// `(x, y: i64) => body`; `trailing` for a block written after a call's arguments.
+    Closure { params: Vec<(Ident, Option<TypeExpr>)>, body: Box<ClosureBody>, trailing: bool },
+    /// `shared value`, `shared mut value`, or `weak handle`.
+    Handle { weak: bool, mutable: bool, value: Box<Expr> },
+    /// `await task`
+    Await(Box<Expr>),
+    /// `&x`: the address of a place
+    AddrOf(Box<Expr>),
+    /// `p.*`
+    Deref(Box<Expr>),
+    /// `null`
+    Null,
+    /// `c"text"`: a NUL-terminated C string, `*u8`
+    CStr(String),
+    /// `value.method<T>`, called with explicit type arguments
+    GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
+}
+
+#[derive(Clone, Debug)]
+pub enum ClosureBody {
+    Expr(Expr),
+    Block(Block),
+}

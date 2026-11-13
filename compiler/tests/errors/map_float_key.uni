@@ -1,0 +1,4 @@
+fn main() {
+    const prices = Map<f64, str>.new()
+    print(prices.len)
+}

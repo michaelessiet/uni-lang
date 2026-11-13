@@ -1,0 +1,5 @@
+import fs
+
+fn main() {
+    print(fs.read("notes.txt"))
+}

@@ -1,0 +1,9 @@
+struct Folder {
+    name: String
+}
+
+fn main() {
+    const home = shared Folder { name: "home" }
+    const link = weak home
+    print(link.name)
+}

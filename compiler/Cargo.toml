@@ -1,0 +1,16 @@
+[package]
+name = "uni"
+version = "0.1.0"
+edition = "2021"
+description = "The Uni compiler: Uni source to C"
+license = "MIT"
+
+[[bin]]
+name = "uni"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

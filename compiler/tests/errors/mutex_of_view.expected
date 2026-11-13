@@ -1,0 +1,11 @@
+error[E0706]: a `Mutex<str>` cannot hold `str`
+  --> compiler/tests/errors/mutex_of_view.uni:2:18
+   |
+ 2 |     const name = Mutex.new("ana")
+   |                  ^^^^^^^^^^^^^^^^ its value may be used from another thread, so it cannot hold views, `shared mut` or `weak` handles, closures or tasks
+
+error[E0706]: a `Channel<shared mut i64>` cannot hold `shared mut i64`
+  --> compiler/tests/errors/mutex_of_view.uni:3:16
+   |
+ 3 |     const ch = Channel<shared mut i64>.new()
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ its value may be used from another thread, so it cannot hold views, `shared mut` or `weak` handles, closures or tasks

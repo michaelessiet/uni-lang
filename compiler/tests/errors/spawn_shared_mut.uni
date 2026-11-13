@@ -1,0 +1,9 @@
+struct Counter {
+    hits: i64
+}
+
+async fn main() {
+    const counter = shared mut Counter { hits: 0 }
+    const task = spawn(() => counter.hits + 1)
+    print(await task)
+}

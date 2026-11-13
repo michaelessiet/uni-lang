@@ -1,0 +1,41 @@
+// Printing rules of SPEC.md section 13 and the format specs of section 3.
+struct Point {
+    x: f64
+    y: f64
+}
+
+enum Dir { Up, Down }
+
+fn main() {
+    print(5.0)
+    print(0.1)
+    print(1e-9)
+    print(0.00001)
+    print(1e16)
+    print(123456789.0)
+    print(-2.5)
+    print(1.0 / 3.0)
+    const small: f32 = 0.1
+    print(small)
+    print(true)
+    print('é')
+    print("plain")
+    print(["quoted", "and \"escaped\""])
+    print(['a', 'b'])
+    print((1, "two", 3.0))
+    print(Point { x: 1.0, y: -0.5 })
+    print([Dir.Up, Dir.Down])
+    const nothing: i64? = None
+    print([Some(1), nothing])
+    print("{255:x} {-1:x} {7:03} {-7:04} {3.14159:.2} {2.5:8.3}|")
+    print("{"ab":<5}|{"ab":5}|{42:<4}|{true:6}|")
+    print("\{braces\} and {1 + 1}")
+    const wide: u64 = 18446744073709551615
+    const low: i64 = -9223372036854775807 - 1
+    print("{wide} {low}")
+    const byte: u8 = 200
+    print(byte +% 100)
+    print(byte -% 201)
+    const n: i8 = -128
+    print(n *% -1)
+}

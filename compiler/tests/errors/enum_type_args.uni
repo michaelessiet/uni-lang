@@ -1,0 +1,8 @@
+enum Tree<T> {
+    Leaf
+    Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+}
+
+fn main() {
+    const t = Tree.Leaf
+}

@@ -1,0 +1,5 @@
+pub fn dollars(cents: i64): String {
+    const rest = cents % 100
+    const pad = if rest < 10 { "0" } else { "" }
+    return "${cents / 100}.{pad}{rest}"
+}

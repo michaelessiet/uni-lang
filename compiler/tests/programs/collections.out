@@ -1,0 +1,30 @@
+{"fruit": ["fig"], "veg": ["leek"]}
+Some(["fig"])
+Some(["leek"])
+None
+1
+{"fruit": ["fig"], "k95": ["v95"], "k96": ["v96"], "k97": ["v97"], "k98": ["v98"], "k99": ["v99"]}
+0 6
+b
+false
+{(1, "a"), (2, "a")}
+{Red: 1, Custom("teal"): 12}
+true
+false
+true
+{"a", "c"}
+a
+c
+17
+["ana", "cy"]
+("ana", 3)
+("ben", 9)
+("cy", 5)
+three: ana
+three: ben
+6
+0 a
+1 b
+2 c
+(0, "x")
+(1, "y")

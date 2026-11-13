@@ -1,0 +1,479 @@
+// JSON text (RFC 8259) to values and back. Objects keep the order of their keys.
+import math
+
+pub enum Value implements Display {
+    Null
+    Bool(value: bool)
+    Number(value: f64)
+    Text(value: String)
+    Array(items: List<Value>)
+    Object(fields: Map<String, Value>)
+
+    // A copy of an object's field; `Null` when there is none, so lookups chain:
+    // `v.get("user").get("name").as_text()`.
+    pub fn get(self, key: str): Value {
+        return match self {
+            Object(fields) => match fields.get(key) {
+                Some(f) => f.copy(),
+                None => Value.Null,
+            },
+            _ => Value.Null,
+        }
+    }
+
+    // A copy of an array's element; `Null` when there is none.
+    pub fn at(self, index: i64): Value {
+        return match self {
+            Array(items) => if index >= 0 && index < items.len { items[index].copy() } else { Value.Null },
+            _ => Value.Null,
+        }
+    }
+
+    // Whether an object has the field.
+    pub fn has(self, key: str): bool {
+        return match self {
+            Object(fields) => fields.contains(key),
+            _ => false,
+        }
+    }
+
+    pub fn as_text(self): String? {
+        return match self {
+            Text(s) => Some(s.copy()),
+            _ => None,
+        }
+    }
+
+    pub fn as_number(self): f64? {
+        return match self {
+            Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    // A number with no fraction, as an integer.
+    pub fn as_int(self): i64? {
+        return match self {
+            Number(n) => if n == math.floor(n) && n >= -9007199254740992.0 && n <= 9007199254740992.0 { Some(n as i64) } else { None },
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(self): bool? {
+        return match self {
+            Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(self): bool {
+        return match self {
+            Null => true,
+            _ => false,
+        }
+    }
+
+    // The number of elements or fields; 0 for other values.
+    pub fn len(self): i64 {
+        return match self {
+            Array(items) => items.len,
+            Object(fields) => fields.len,
+            _ => 0,
+        }
+    }
+
+    // Sets a field of an object; other values are left alone.
+    pub fn set(mut self, key: str, own value: Value) {
+        match self {
+            Object(mut fields) => {
+                fields[key] = value
+            }
+            _ => {}
+        }
+    }
+
+    // Adds an element to an array; other values are left alone.
+    pub fn push(mut self, own value: Value) {
+        match self {
+            Array(mut items) => items.push(value),
+            _ => {}
+        }
+    }
+
+    // Compact JSON text.
+    pub fn to_json(self): String {
+        var out = String.new()
+        write(self, mut out, -1, 0)
+        return out
+    }
+
+    // JSON text with two spaces of indentation.
+    pub fn pretty(self): String {
+        var out = String.new()
+        write(self, mut out, 2, 0)
+        return out
+    }
+
+    pub fn display(self): String {
+        return self.to_json()
+    }
+}
+
+pub fn object(): Value {
+    return Value.Object(Map<String, Value>.new())
+}
+
+pub fn array(): Value {
+    return Value.Array(List<Value>.new())
+}
+
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+pub fn number(n: f64): Value {
+    return Value.Number(n)
+}
+
+pub fn int(n: i64): Value {
+    return Value.Number(n as f64)
+}
+
+pub fn boolean(b: bool): Value {
+    return Value.Bool(b)
+}
+
+// Reads JSON text. The error names the byte offset where reading stopped.
+pub fn parse(text: str): Result<Value> {
+    var pos = 0
+    const v = value(text, mut pos, 0)?
+    skip_space(text, mut pos)
+    if pos != text.len {
+        return fail(text, pos, "unexpected text after the value")
+    }
+    return v
+}
+
+fn fail(t: str, pos: i64, what: str): Result<Value> {
+    return error("invalid JSON at byte {pos}: {what}")
+}
+
+fn skip_space(t: str, mut pos: i64) {
+    while pos < t.len && (t[pos] == 32 || t[pos] == 10 || t[pos] == 13 || t[pos] == 9) {
+        pos += 1
+    }
+}
+
+fn literal(t: str, mut pos: i64, word: str): bool {
+    if pos + word.len <= t.len && t[pos..pos + word.len] == word {
+        pos += word.len
+        return true
+    }
+    return false
+}
+
+fn value(t: str, mut pos: i64, depth: i64): Result<Value> {
+    if depth > 512 {
+        return fail(t, pos, "values are nested too deeply")
+    }
+    skip_space(t, mut pos)
+    if pos >= t.len {
+        return fail(t, pos, "expected a value")
+    }
+    const c = t[pos]
+    if c == 123 {
+        return object_value(t, mut pos, depth)
+    }
+    if c == 91 {
+        return array_value(t, mut pos, depth)
+    }
+    if c == 34 {
+        const s = string_value(t, mut pos)?
+        return Value.Text(s)
+    }
+    if literal(t, mut pos, "true") {
+        return Value.Bool(true)
+    }
+    if literal(t, mut pos, "false") {
+        return Value.Bool(false)
+    }
+    if literal(t, mut pos, "null") {
+        return Value.Null
+    }
+    if c == 45 || (c >= 48 && c <= 57) {
+        return number_value(t, mut pos)
+    }
+    return fail(t, pos, "expected a value")
+}
+
+fn object_value(t: str, mut pos: i64, depth: i64): Result<Value> {
+    pos += 1
+    var fields = Map<String, Value>.new()
+    skip_space(t, mut pos)
+    if pos < t.len && t[pos] == 125 {
+        pos += 1
+        return Value.Object(fields)
+    }
+    while true {
+        skip_space(t, mut pos)
+        if pos >= t.len || t[pos] != 34 {
+            return fail(t, pos, "expected a key in quotes")
+        }
+        const key = string_value(t, mut pos)?
+        skip_space(t, mut pos)
+        if pos >= t.len || t[pos] != 58 {
+            return fail(t, pos, "expected `:`")
+        }
+        pos += 1
+        const v = value(t, mut pos, depth + 1)?
+        fields[key] = v
+        skip_space(t, mut pos)
+        if pos < t.len && t[pos] == 44 {
+            pos += 1
+        } else if pos < t.len && t[pos] == 125 {
+            pos += 1
+            return Value.Object(fields)
+        } else {
+            return fail(t, pos, "expected `,` or `\}`")
+        }
+    }
+    return fail(t, pos, "unreachable")
+}
+
+fn array_value(t: str, mut pos: i64, depth: i64): Result<Value> {
+    pos += 1
+    var items = List<Value>.new()
+    skip_space(t, mut pos)
+    if pos < t.len && t[pos] == 93 {
+        pos += 1
+        return Value.Array(items)
+    }
+    while true {
+        const v = value(t, mut pos, depth + 1)?
+        items.push(v)
+        skip_space(t, mut pos)
+        if pos < t.len && t[pos] == 44 {
+            pos += 1
+        } else if pos < t.len && t[pos] == 93 {
+            pos += 1
+            return Value.Array(items)
+        } else {
+            return fail(t, pos, "expected `,` or `]`")
+        }
+    }
+    return fail(t, pos, "unreachable")
+}
+
+fn number_value(t: str, mut pos: i64): Result<Value> {
+    const start = pos
+    if t[pos] == 45 {
+        pos += 1
+    }
+    if pos >= t.len || t[pos] < 48 || t[pos] > 57 {
+        return fail(t, start, "expected a digit")
+    }
+    if t[pos] == 48 {
+        pos += 1
+    } else {
+        while pos < t.len && t[pos] >= 48 && t[pos] <= 57 {
+            pos += 1
+        }
+    }
+    if pos < t.len && t[pos] == 46 {
+        pos += 1
+        const digits_at = pos
+        while pos < t.len && t[pos] >= 48 && t[pos] <= 57 {
+            pos += 1
+        }
+        if pos == digits_at {
+            return fail(t, pos, "expected a digit after `.`")
+        }
+    }
+    if pos < t.len && (t[pos] == 101 || t[pos] == 69) {
+        pos += 1
+        if pos < t.len && (t[pos] == 43 || t[pos] == 45) {
+            pos += 1
+        }
+        const digits_at = pos
+        while pos < t.len && t[pos] >= 48 && t[pos] <= 57 {
+            pos += 1
+        }
+        if pos == digits_at {
+            return fail(t, pos, "expected a digit in the exponent")
+        }
+    }
+    return match f64.parse(t[start..pos]) {
+        Ok(n) => Value.Number(n),
+        Err(_) => fail(t, start, "invalid number"),
+    }
+}
+
+fn hex4(t: str, at: i64): i64? {
+    if at + 4 > t.len {
+        return None
+    }
+    var v = 0
+    for i in at..at + 4 {
+        const c = t[i] as i64
+        const d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+        if d < 0 {
+            return None
+        }
+        v = v * 16 + d
+    }
+    return v
+}
+
+fn string_value(t: str, mut pos: i64): Result<String> {
+    pos += 1
+    var out = String.new()
+    var run = pos
+    while pos < t.len {
+        const c = t[pos]
+        if c == 34 {
+            out.push(t[run..pos])
+            pos += 1
+            return out
+        }
+        if c < 32 {
+            return error("invalid JSON at byte {pos}: a control character inside a string")
+        }
+        if c != 92 {
+            pos += 1
+            continue
+        }
+        out.push(t[run..pos])
+        if pos + 1 >= t.len {
+            break
+        }
+        const e = t[pos + 1]
+        pos += 2
+        if e == 110 {
+            out.push("\n")
+        } else if e == 116 {
+            out.push("\t")
+        } else if e == 114 {
+            out.push("\r")
+        } else if e == 98 {
+            out.push_char(8 as char)
+        } else if e == 102 {
+            out.push_char(12 as char)
+        } else if e == 34 || e == 92 || e == 47 {
+            out.push_char(e as char)
+        } else if e == 117 {
+            var cp = hex4(t, pos) ?? -1
+            if cp < 0 {
+                return error("invalid JSON at byte {pos}: expected four hex digits after `\\u`")
+            }
+            pos += 4
+            if cp >= 0xD800 && cp <= 0xDBFF {
+                const low = if pos + 6 <= t.len && t[pos] == 92 && t[pos + 1] == 117 { hex4(t, pos + 2) ?? -1 } else { -1 }
+                if low >= 0xDC00 && low <= 0xDFFF {
+                    cp = 0x10000 + (cp - 0xD800) * 1024 + (low - 0xDC00)
+                    pos += 6
+                } else {
+                    cp = 0xFFFD
+                }
+            } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                cp = 0xFFFD
+            }
+            out.push_char(cp as u32 as char)
+        } else {
+            return error("invalid JSON at byte {pos - 1}: unknown escape")
+        }
+        run = pos
+    }
+    return error("invalid JSON at byte {pos}: the string never ends")
+}
+
+fn write_text(s: str, mut out: String) {
+    out.push("\"")
+    var run = 0
+    for i in 0..s.len {
+        const c = s[i]
+        if c == 34 || c == 92 || c < 32 {
+            out.push(s[run..i])
+            if c == 34 {
+                out.push("\\\"")
+            } else if c == 92 {
+                out.push("\\\\")
+            } else if c == 10 {
+                out.push("\\n")
+            } else if c == 13 {
+                out.push("\\r")
+            } else if c == 9 {
+                out.push("\\t")
+            } else {
+                const hex = "0123456789abcdef"
+                out.push("\\u00")
+                out.push(hex[(c / 16) as i64..(c / 16) as i64 + 1])
+                out.push(hex[(c % 16) as i64..(c % 16) as i64 + 1])
+            }
+            run = i + 1
+        }
+    }
+    out.push(s[run..s.len])
+    out.push("\"")
+}
+
+fn write_number(n: f64, mut out: String) {
+    if n != n || n == math.INF || n == -math.INF {
+        out.push("null")
+    } else if n == math.floor(n) && n > -1e15 && n < 1e15 {
+        out.push("{n as i64}")
+    } else {
+        out.push("{n}")
+    }
+}
+
+fn newline(mut out: String, indent: i64, level: i64) {
+    if indent >= 0 {
+        out.push("\n")
+        out.push(" ".repeat(indent * level))
+    }
+}
+
+fn write(v: Value, mut out: String, indent: i64, level: i64) {
+    match v {
+        Null => out.push("null"),
+        Bool(b) => out.push(if b { "true" } else { "false" }),
+        Number(n) => write_number(n, mut out),
+        Text(s) => write_text(s, mut out),
+        Array(items) => {
+            if items.len == 0 {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i, item in items {
+                if i > 0 {
+                    out.push(",")
+                }
+                newline(mut out, indent, level + 1)
+                write(item, mut out, indent, level + 1)
+            }
+            newline(mut out, indent, level)
+            out.push("]")
+        }
+        Object(fields) => {
+            if fields.len == 0 {
+                out.push("\{\}")
+                return
+            }
+            out.push("\{")
+            var first = true
+            for key, item in fields {
+                if !first {
+                    out.push(",")
+                }
+                first = false
+                newline(mut out, indent, level + 1)
+                write_text(key, mut out)
+                out.push(if indent >= 0 { ": " } else { ":" })
+                write(item, mut out, indent, level + 1)
+            }
+            newline(mut out, indent, level)
+            out.push("\}")
+        }
+    }
+}

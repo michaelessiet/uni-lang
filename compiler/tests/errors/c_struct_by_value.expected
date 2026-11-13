@@ -1,0 +1,5 @@
+error[E0606]: `c.FILE` is a C struct, which Uni only uses behind a pointer
+  --> compiler/tests/errors/c_struct_by_value.uni:3:16
+   |
+ 3 | fn first(file: c.FILE): i64 {
+   |                ^^^^^^ write `*c.FILE` for a pointer to it

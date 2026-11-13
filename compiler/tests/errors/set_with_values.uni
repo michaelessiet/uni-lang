@@ -1,0 +1,4 @@
+fn main() {
+    const seen = Set<i64> { 1: 2 }
+    print(seen)
+}

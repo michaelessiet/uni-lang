@@ -1,0 +1,5 @@
+error[E0601]: `.*` needs `unsafe`
+  --> compiler/tests/errors/deref_outside_unsafe.uni:2:12
+   |
+ 2 |     return p.*
+   |            ^^^ put it inside an `unsafe { }` block, or in an `unsafe fn`

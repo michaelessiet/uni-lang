@@ -1,0 +1,6 @@
+fn main() {
+    var names = List<String>.new()
+    names.push("ada")
+    const copies = names.iter().to_list()
+    print(copies)
+}

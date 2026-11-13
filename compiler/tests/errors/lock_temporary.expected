@@ -1,0 +1,5 @@
+error[E0712]: `lock()` needs a mutex held in a variable or field
+  --> compiler/tests/errors/lock_temporary.uni:6:5
+   |
+ 6 |     counter().lock() += 1
+   |     ^^^^^^^^^ store the mutex in a `const` first

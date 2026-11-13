@@ -1,0 +1,38 @@
+fn make(ok: bool): List<String> {
+    return match ok {
+        true => {
+            var res: List<String> = ["a".copy()]
+            res.push("b".copy())
+            res
+        }
+        false => ["c".copy()],
+    }
+}
+
+fn other(ok: bool): List<String> {
+    const v = if ok {
+        var x: List<String> = ["d".copy()]
+        x.push("e".copy())
+        x
+    } else {
+        List<String>.new()
+    }
+    return v
+}
+
+async fn amake(ok: bool): List<String> {
+    return match ok {
+        true => {
+            var res: List<String> = ["a".copy()]
+            res.push("b".copy())
+            res
+        }
+        false => ["c".copy()],
+    }
+}
+
+async fn main() {
+    print(make(true))
+    print(other(true))
+    print(await amake(true))
+}

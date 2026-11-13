@@ -1,0 +1,15 @@
+interface Shape {
+    fn area(self): f64
+}
+
+struct Point {
+    x: f64
+}
+
+fn describe<T: Shape>(shape: T): f64 {
+    return shape.area()
+}
+
+fn main() {
+    print(describe(Point { x: 1.0 }))
+}

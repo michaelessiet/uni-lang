@@ -1,0 +1,11 @@
+error[E0501]: unknown module `sys`
+  --> compiler/tests/errors/import_sys.uni:1:1
+   |
+ 1 | import sys
+   | ^^^^^^^^^^ the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `encoding`, `crypto`, `net` and `http`
+
+error[E0110]: unknown name `sys`
+  --> compiler/tests/errors/import_sys.uni:4:11
+   |
+ 4 |     print(sys.unix_ms())
+   |           ^^^ not declared in this scope

@@ -1,8 +1,8 @@
 // [draft] Waiting on the network and running work on another thread.
-// Follows SPEC.md section 21, which may still change.
+// Uses `net.http`, which arrives with the standard library (milestone 4).
 import net.http as http
 
-async fn fetch_title(url: str): Result<String> {
+async fn fetch_title(own url: String): Result<String> {
     const page = await http.get(url)?
     return page.title()
 }

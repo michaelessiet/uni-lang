@@ -139,7 +139,9 @@ zero-padded, `x` hexadecimal.
 | `any Interface` | A value of unknown concrete type behind a method table |
 | `*T` | Raw pointer; usable only inside `unsafe` |
 
-`type Name = Other` declares an alias.
+`type Name = Other` declares an alias: the two names are the same type, and the
+alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
+and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
@@ -209,6 +211,8 @@ Precedence, highest first:
   function.
 - `==` and `!=` compare structurally and work on any type whose parts are
   comparable. `<` and friends require the `Ord` interface.
+- `await` (section 21) applies to the calls, fields and indexing after it, and
+  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
 - `if` and `match` can be used as expressions. Each branch is then a single
   expression: `const sign = if n < 0 { -1 } else { 1 }`.
@@ -236,10 +240,16 @@ for j in (0..100).step(5) { }   // 0, 5, 10, ...
 for item in items { }           // each element, as a read-only view
 for i, item in items { }        // index and element
 for key, value in ages { }      // map entries, in insertion order
+for word in text.split(" ") { } // the values of an iterator chain
+for (i, word) in words.iter().enumerate() { }   // a tuple, split into names
 for mut x in items { x *= 2 }   // elements, modifiable in place
 
 if const age = ages.get("ana") {    // runs only when the optional has a value
     print(age)
+}
+
+while const task = tasks.pop() {    // repeats until the optional is `None`
+    await task
 }
 
 defer file.close()              // runs when the enclosing block exits
@@ -252,6 +262,11 @@ defer file.close()              // runs when the enclosing block exits
   returns in every branch.
 - In the header of `if`, `while`, `for` and `match`, a `{` always opens the
   body. Wrap a struct literal or a trailing-block call in parentheses there.
+- `defer expr` runs `expr` whenever the enclosing block exits: at its end,
+  and on `return`, `break`, `continue` and `?` out of it, and when a task is
+  cancelled. Deferred expressions and the drops of values declared in the
+  block run in reverse order of declaration, after a `return` value has been
+  computed. A deferred expression cannot use `?` (E0406) or `await`.
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds.
 - `panic("message")` stops the program in every build.
@@ -273,6 +288,16 @@ greet("Grace", greeting: "Welcome")     // any argument may be passed by name
 ```
 
 Parameter and return types are always written. Local types are inferred.
+
+A named function is a value of a `fn` type wherever one is expected:
+`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
+generic function takes its type arguments from the expected type
+(`const id: fn(str): str = identity`). An `async fn` is a value of type
+`fn(A): Task<R>`: calling the value starts the task, with copies of its
+arguments, as a call would (section 21). Extern and `@blocking` functions,
+functions with `mut` or `own` parameters or that return a view, and async
+functions with arguments they cannot copy cannot be used this way (E0139);
+wrap the call in a closure instead.
 
 ### 8.1 Parameter modes
 
@@ -377,8 +402,23 @@ match s {
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
+- A binding written `mut name` changes the matched value in place; the
+  scrutinee must be something that can be modified:
+  `match self { Group(mut items) => items.push(x), _ => {} }`.
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
   union.
+- Enums may be generic. Type arguments are inferred from the payloads or the
+  expected type, or written out:
+
+```uni
+enum Tree<T> {
+    Leaf
+    Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+}
+
+const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))   // Tree<i64>
+const empty = Tree<str>.Leaf
+```
 
 ### 9.3 Optionals
 
@@ -389,8 +429,19 @@ match s {
 | `opt ?? fallback` | The value, or `fallback` when `None` |
 | `if const x = opt { }` | Run the block with `x` bound when there is a value |
 | `match opt { Some(x) => ..., None => ... }` | Handle both cases |
+| `opt?.field`, `opt?.method(args)` | Optional chaining: `None` when `opt` is `None`, otherwise the rest of the chain applied to the value |
 | `opt?` | In a function returning an optional: return `None` early |
 | `opt!` | Assert there is a value (checked in debug builds only) |
+| `opt == None`, `opt != None` | Whether it is empty; works for any optional |
+| `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
+
+**Optional chaining.** In `user?.address?.city.to_upper()`, the first `?`
+whose value is `None` makes the whole chain `None`; otherwise the chain goes
+on. The result is an optional, never an optional of an optional, and a value
+that lives inside the optional (such as a `String` field) is copied out.
+Followed by `.` on a `Result`, `?` keeps its usual meaning and returns the
+error early: `fs.read_text(path)?.lines()`. To return early on an optional
+instead, write `const x = opt?` and continue from `x`.
 
 An optional pointer-like type (`Box<T>?`, `shared T?`) is a single nullable
 pointer, with no extra tag.
@@ -531,6 +582,11 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
   `w.get()` returns an optional strong handle. Use `weak` for back-references
   such as a child pointing at its parent; a cycle of strong handles is never
   freed.
+- Copying a value that holds handles (`point.copy()`, a struct passed to an
+  async function) copies the handles, so the copy shares their objects.
+  `handle.copy()` itself makes a new object with a copy of the value.
+- A function value behind a handle is called directly: `const h = shared f`,
+  then `h(x)`.
 - `ref_count(handle)` and `same(a, b)` report the count and whether two
   handles point at one object.
 
@@ -586,22 +642,112 @@ struct Stack<T> {
 ## 12. Modules [core]
 
 ```uni
-import math                 // standard library module: math.sqrt(x)
-import geometry             // geometry.uni or geometry/ beside this file
-import net.http as http
-import c "sqlite3.h"        // a C header (section 14)
+// main.uni
+import math                         // standard library: math.sqrt(x)
+import shapes.circle                // shapes/circle.uni: circle.area(c), circle.Circle
+import shapes.square as sq          // renamed: sq.area(s)
+import util.text.{slugify, Style}   // names brought in directly: slugify(title)
+import c "sqlite3.h"                // a C header (section 14)
 
-pub fn area(shape: Shape): f64 { ... }      // visible to other modules
+// shapes/circle.uni
+pub struct Circle { radius: f64 }   // `pub`: other files may use it
+pub fn area(c: Circle): f64 { return PI_ISH * c.radius * c.radius }
+const PI_ISH = 3.14                 // private to this file
 ```
 
-- One file is one module. Items are private to their module unless marked
-  `pub`.
+- One file is one module. Folders group files; there are no folder modules
+  and no index files.
+- `import a.b` loads the file `a/b.uni` from the **project root**, whatever
+  file the import is written in, so every file names a module the same way.
+  The root is the nearest folder above the entry file that holds a
+  `uni.toml` (which the package manager will also read), or else the entry
+  file's own folder. A missing file is E0501.
+- `import a.b` binds the last part of the path, `b`, as the module's name in
+  this file; `as` renames it. `import a.b.{x, y as z}` instead brings the
+  named items in directly. A module's items are reached as `b.item`:
+  `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
+  `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
+  `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+- Items are private to their file unless marked `pub` (functions, structs,
+  enums, constants and interfaces). Using a private item from another file is
+  E0506, with a fix that adds `pub`; an item the module does not have is
+  E0505. The fields and methods of a `pub` type are public; whether they can
+  be private is an open question (section 24).
+- Imports may form cycles: the whole program is checked and compiled at once,
+  as one C file, so the order of files never matters.
+- The program's `main` and `test` blocks are those of the file given to
+  `uni run`, `uni build` or `uni test`. Other files may have their own `main`
+  and tests, which run when that file is the one given. `uni run folder` runs
+  `folder/main.uni`.
+- Names from different files never clash: each file's items are kept apart in
+  the generated C.
+
+### 12.1 Packages
+
+A package is a folder with a `uni.toml`, kept in a git repository; its
+versions are the repository's tags (`v1.2.0` or `1.2.0`).
+
+```toml
+[package]
+name = "inventory"
+version = "0.1.0"
+
+[dependencies]
+json = { git = "https://github.com/ana/uni-json", version = "1.2.0" }
+nightly = { git = "https://github.com/ana/uni-nightly", rev = "main" }
+shared = { path = "../shared" }
+```
+
+```uni
+import pkg json                 // json.uni at the package's root: json.parse(...)
+import pkg json.parser          // parser.uni in the package: parser.number(...)
+import json_tools.format        // no `pkg`: json_tools/format.uni in this project
+```
+
+- `import pkg name.file` loads a file of the dependency `name` (E0507 if the
+  `uni.toml` of the importing package has none); `import pkg name` loads the
+  package's `name.uni`. `pkg` keeps dependencies apart from the project's own
+  folders, which may have any names. Inside a package, plain imports start at
+  that package's root, and `pub` decides what its users can reach.
+- `version` is the lowest version that works. Versions are chosen by
+  **minimal version selection**: across the project and every package it
+  uses, the build takes, for each dependency, the highest of the versions
+  asked for. Nothing newer is chosen by itself, so a build never changes
+  because someone published a release; `uni update` raises the versions
+  asked for. Two different major versions of one package are an error.
+- `rev` names a branch, tag or commit for a package without releases; every
+  package that asks for it must name the same commit. `path` uses a folder on
+  this machine, for working on two packages together; a package with a `path`
+  dependency cannot be used from git.
+- `uni.lock`, written next to `uni.toml`, records the commit of every version
+  involved and a SHA-256 hash of its files. Commit it. With the lock and the
+  local cache, nothing is fetched; a cached package whose files no longer
+  match its hash is refused.
+- Repositories are mirrored in `$UNI_HOME/git` and each version unpacked in
+  `$UNI_HOME/pkg`; `$UNI_HOME` defaults to `~/.uni`. git does the fetching, so
+  private repositories work with the credentials git already has.
+- `uni run`, `build`, `check` and `test` fetch what is missing on their own.
+
+| Command | Does |
+|---|---|
+| `uni new NAME` | A project folder with `uni.toml` and `main.uni` |
+| `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
+| `uni add [NAME] URL --rev REV`, `uni add NAME --path DIR` | Adds an unreleased or a local dependency |
+| `uni remove NAME` | Removes a dependency |
+| `uni update [NAMES]` | Raises dependencies to their newest release with the same major version |
+| `uni fetch` | Downloads everything in `uni.lock` |
+| `uni deps` | Lists the dependencies and the versions the build uses |
+
+Packages come from git for now; a registry of short names can be added later
+as one more kind of source.
 - The prelude is always available: `print`, `eprint`, `error`, `panic`,
   `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
   `Result`, `Error`, `ref_count`, `same`, `size_of`.
 - A program starts at `fn main()` or `fn main(): Result<void>`.
 - Command-line arguments come from the `os` module: `os.args()` returns a
   `[str]` whose first element is the program name.
+- The standard library modules are `math`, `os`, `time` (section 21), `io`,
+  `fs` and `process` (section 13).
 
 ## 13. Strings, collections and printing [std]
 
@@ -622,7 +768,22 @@ interpolated string directly to `print` does not allocate.
 | Structs | `Point { x: 3.0, y: 4.0 }` |
 | Enums | `North`, `Circle(1.0)` |
 
-Implement `Display` to replace the default.
+Implement `Display` to replace the default. Its one method is
+`fn display(self): String`, and it is used by `print`, interpolation (with
+padding, as in `"{m:<10}"`), and when the value is inside a list, map,
+optional or another value being printed:
+
+```uni
+struct Money implements Display {
+    cents: i64
+    fn display(self): String {
+        const pad = if self.cents % 100 < 10 { "0" } else { "" }
+        return "${self.cents / 100}.{pad}{self.cents % 100}"
+    }
+}
+
+print([Money { cents: 5 }, Money { cents: 1205 }])   // [$0.05, $12.05]
+```
 
 **Strings.** Text is UTF-8. `.len` is the length in bytes, slicing uses byte
 offsets, and `text[i]` is the byte (`u8`) at offset `i`.
@@ -633,36 +794,229 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`.
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
 | `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String` |
+| `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
 | `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
+`String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
+A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
-`List<T>.filled(value, count)`, `len`, `list[i]`, `push`, `pop`, `insert`,
+`List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
-`retain`, `reverse`, `iter`. `sort_by(less)` takes a closure that returns
+`retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
+another list's elements. `first` and `last` give an optional view of an
+element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
 
 **Maps and sets.** `Map<K, V>.new()` and the literal
-`Map<String, i64> { "ana": 31, "ben": 27 }`. Maps keep insertion order.
-`Set<T>.new()` has `insert`, `contains`, `remove` and `len`.
+`Map<String, i64> { "ana": 31, "ben": 27 }`; `Set<T>.new()` and
+`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing.
 
 | Operation | Meaning |
 |---|---|
 | `map[key] = value` | Insert or replace |
+| `map[key]` | The value; stops the program if the key is missing (every build) |
 | `map.get(key)` | Optional view of the value (a copy for plain values) |
 | `map.get_or_insert(key, default)` | The value's slot, inserting `default` first if missing |
-| `map.remove(key)`, `map.contains(key)`, `map.len` | |
-| `map.keys()`, `map.values()`, `map.entries()` | Iterators |
+| `map.remove(key)` | The removed value, as an optional |
+| `map.contains(key)`, `map.clear()`, `map.len` | |
+| `map.keys()`, `map.values()`, `map.entries()` | Iterators; `entries` gives `(key, value)` tuples |
+| `set.insert(value)` | Whether the value was new |
+| `set.contains(value)`, `set.remove(value)`, `set.clear()`, `set.len`, `set.iter()` | `remove` tells whether it was there |
 
 Lookups take the borrowed form of the key, so a `Map<String, V>` is queried
-with a `str` and nothing is allocated. `get_or_insert` copies the key only
-when it inserts.
+with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
+copy the key only when they insert. Keys and set elements need `==` and a
+hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
+optionals, structs and enums made of them (E0130 otherwise). Maps and sets
+cannot be compared with `==`.
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
-`all`, `to_list()`. Chains compile to plain loops.
+`all`, `to_list()`. A chain is finished by one of the last five, or looped
+over with `for`. Chains compile to plain loops.
+
+`split(sep)` gives the pieces between separators, including empty ones
+(`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
+`lines()` splits at `\n`, drops a `\r` before it, and gives no last empty
+line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
+values.
+
+**Files, input and other programs.** Everything that waits on the operating
+system is `@blocking` (section 21), and everything that can fail returns a
+`Result` whose message names the operation, the path and the reason:
+`cannot read "notes.txt": No such file or directory`. Paths are `str`.
+
+| `io` | |
+|---|---|
+| `io.read_line(): String?` | The next line of standard input without its line ending; `None` at the end. `@blocking` |
+| `io.read_all(): String` | The rest of standard input. `@blocking` |
+| `io.write(text)`, `io.ewrite(text)` | Text to standard output or error, without a newline |
+| `io.flush()` | Writes out what standard output has buffered |
+
+| `fs` (all `@blocking`) | |
+|---|---|
+| `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
+| `fs.read_bytes(path): Result<List<u8>>` | |
+| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file |
+| `fs.exists(path): bool`, `fs.is_dir(path): bool` | |
+| `fs.list_dir(path): Result<List<String>>` | Entry names, sorted, without `.` and `..` |
+| `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
+| `fs.remove(path)`, `fs.rename(from, to)` | `Result<void>`; `remove` takes a file or an empty directory |
+
+| `os` | |
+|---|---|
+| `os.args(): [str]` | Command-line arguments |
+| `os.env(name): String?` | An environment variable |
+| `os.cwd(): Result<String>` | The current directory |
+| `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
+
+| `process` (all `@blocking`) | |
+|---|---|
+| `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it |
+| `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0 |
+
+`result ?? fallback` on a `Result<void>` runs `fallback` when there is an
+error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
+
+**Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
+`net` and `http` are ordinary Uni source, built into the compiler and
+imported like the others.
+The network functions are async, with `_blocking` versions for a `main` that
+is not async, tests and worker threads.
+
+| `random` | |
+|---|---|
+| `random.int(lo, hi)`, `random.float()`, `random.coin()` | From the operating system's randomness: an integer in `lo..hi`, a float in `[0, 1)`, a `bool` |
+| `random.shuffle(mut items)` | Puts a list in a random order |
+| `random.seeded(seed)`, `random.new()` | A `Rng` with the same methods (`int`, `float`, `coin`, `next_u64`), reproducible from its seed |
+
+| `date` | |
+|---|---|
+| `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
+| `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
+| `date.ymd(y, m, d): Result<DateTime>`, `date.parse(text): Result<DateTime>` | From parts, or ISO 8601 text such as `2024-03-09T14:05:00.250+01:00` |
+| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min` | Fields |
+| `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
+| `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
+| `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
+
+| `encoding` | |
+|---|---|
+| `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
+
+| `crypto` | |
+|---|---|
+| `crypto.sha256(bytes)`, `crypto.sha1(bytes)` | Digests as `List<u8>`; SHA-1 only for protocols that need it |
+| `crypto.hmac_sha256(key, bytes)` | A message authentication code, as for signing cookies or JWTs |
+| `crypto.random_bytes(n)` | From the operating system's cryptographic generator |
+| `crypto.equal(a, b)` | Compares in time that does not depend on where they differ |
+
+`String.from_utf8_lossy(bytes)` reads bytes as text, putting U+FFFD where
+they are not UTF-8; `text.bytes().to_list()` goes the other way.
+
+| `json` | |
+|---|---|
+| `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
+| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
+
+In `net` and `http`, functions without `_blocking` are for async code and
+return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.
+Times are in milliseconds; a time limit of 0 means none. An operation that runs
+out of time fails with an error that `net.is_timeout(e)` recognizes.
+
+| `net` (TCP and TLS) | |
+|---|---|
+| `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
+| `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
+| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>` |
+| `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
+| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+| `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
+| `net.start_tls(conn, host)` | TLS on a connection that is already open |
+| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
+
+TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
+programs need no TLS library to build and run without one until they use TLS.
+On macOS it is found where Homebrew or MacPorts install it; `UNI_LIBSSL` and
+`UNI_LIBCRYPTO` name the library files otherwise.
+
+**HTTP servers.** Handlers are async functions:
+`type Handler = fn(Request): Task<Response>`.
+
+```uni
+import http
+import json
+
+async fn user(req: http.Request): http.Response {
+    var v = json.object()
+    v.set("id", json.text(req.param("id") ?? "?"))
+    return http.json_response(200, v)
+}
+
+async fn logged(req: http.Request, next: http.Next): http.Response {
+    const res = await next.run(req)
+    print("{req.method} {req.target} {res.status}")
+    return res
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.use(logged)
+    r.get("/users/:id", user)
+    r.static_files("/assets", "public")
+    const server = http.listen(8080, http.Config { max_body: 1048576 })?
+    await server.serve(r)?
+}
+```
+
+| `http` server | |
+|---|---|
+| `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
+| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then they finish what they are doing and `serve` returns |
+| `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
+| `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
+| `Config { max_body, max_header, request_timeout_ms, idle_timeout_ms, write_timeout_ms, max_connections, log }` | Defaults: 10 MB, 64 KB, 30 s, 60 s, 30 s, 1024, no log. Too large a body gets 413, too large headers 431, a slow request 408 |
+| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `all`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
+| `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
+| `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
+| `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
+| `r.cors(origin)`, `r.otherwise(h)` | CORS headers and preflight answers; the handler for paths no route matches (else 404) |
+| `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
+| `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
+| `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
+| `http.text(status, body)`, `http.html`, `http.json_response(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
+| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
+| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+
+Connections stay open for more requests (HTTP/1.1 keep-alive, also several
+sent at once), chunked request bodies are read, `expect: 100-continue` is
+answered, and responses carry `date`, `content-length` or chunked encoding.
+
+**HTTP clients.**
+
+| `http` client | |
+|---|---|
+| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
+| `Client { timeout_ms, max_redirects, headers, keep_alive }` | Reuses connections to a server for later requests; defaults: 30 s per connect, read and write, 5 redirects, keep-alive on. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
+| `Response { status, headers, body }`, `r.ok()`, `r.header(name)`, `r.text()`, `r.json()` | Header names are lower case; lookups ignore case |
+| `http.websocket(url, timeout_ms)` | Opens a `ws://` or `wss://` WebSocket |
+| `ws.receive(): Task<Result<Message?>>`, `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()`, `ws.close(code)` | `enum Message { Text, Binary }`; `receive` answers pings and gives `None` once the connection has closed |
+| `http.encode(text)`, `http.decode(text)`, `http.content_type_for(name)`, `http.http_date(ms)`, `http.reason(status)` | |
+
+Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
+`GET` where HTTP says to. The client reads a response up to its
+`content-length` or last chunk, and goes through the proxy named by
+`https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
+for hosts in `no_proxy` and this computer.
 
 ## 14. Unsafe code and C interop [core]
 
@@ -689,10 +1043,20 @@ Inside an `unsafe { }` block or an `unsafe fn` you may additionally:
 - use `Arena`: `Arena.new(bytes)`, `arena.alloc<T>(count)` and
   `arena.release()`, which frees everything at once;
 - call C functions and `extern` functions;
-- cast between pointer types with `as`.
+- cast between pointer types, and between pointers and `u64` or `i64`, with
+  `as`.
 
 Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
-an `unsafe` block.
+an `unsafe` block (E0602); the operations above outside one are E0601. Pointer
+types, `null` and comparing pointers need no `unsafe`.
+
+- `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
+  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
+  free what you stored with `free`, or by hand for owned fields.
+- `p.field` and `p.method()` reach the value behind a pointer to a struct.
+- `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
+  from it and adds blocks as needed. Nothing is freed before `release()`.
+- A pointer prints as its address (`0x...`), or `null`.
 
 **C headers.**
 
@@ -716,12 +1080,23 @@ fn open_db(path: str): Result<*c.sqlite3> {
   namespace unless renamed with `as`.
 - The generated C includes the header directly, so calls cost nothing.
   Signatures are read from the C compiler's own parse of the header.
-- Mapping: `int` is `i32`, `long` is `i64`, `size_t` is `u64`, `char *` is
-  `*u8`, `double` is `f64`, and C structs keep their layout.
+- Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
+  `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
+  `*void`, enums are `i32`, and C structs keep their layout. A C struct is
+  named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
+  `size_of<c.name>` work because C knows its size (E0606 for a struct by
+  value). A name whose type Uni cannot express, such as a function pointer
+  or `long double`, is E0603 where it is used.
+- Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
+  variadic function such as `printf` are passed as they are: numbers, `bool`
+  and pointers.
 - Calling a C function requires `unsafe`. Reading a constant from a header,
   such as `c.INT_MAX`, does not.
 - Function-like macros are not imported. Declare what you need by hand:
-  `extern fn puts(text: *u8): i32`.
+  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
+  numbers, `bool` and pointers (E0605), and needs `unsafe` to call.
+- Headers are found beside the source file and on the C compiler's search
+  path (`-I` flags in `UNI_CFLAGS` are honoured).
 - `@export fn` gives a Uni function a C symbol so C can call it.
 
 **Attributes.**
@@ -894,7 +1269,7 @@ Code ranges:
 | `E03xx` | Ownership, moves and views |
 | `E04xx` | Patterns and control flow |
 | `E05xx` | Modules and imports |
-| `E06xx` | Unsafe code and C interop |
+| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
 | `E07xx` | Async and UI rules |
 
 The first codes, each with a worked example in `examples/errors/`:
@@ -914,13 +1289,46 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run file.uni [args]` | Build in debug mode and run |
+| `uni run file.uni [args]` | Build in debug mode and run; a folder means its `main.uni` |
 | `uni build file.uni [--release] [--cpu native] [-o path]` | Build an executable. `--cpu native` targets this machine's processor |
-| `uni check file.uni [--json]` | Report errors without building |
-| `uni test file.uni` | Run every `test` block |
-| `uni fmt` | Rewrite files in the one canonical format |
-| `uni fix` | Apply every safe fix |
-| `uni explain CODE` | Describe an error code |
+| `uni check [paths] [--json]` | Report errors without building |
+| `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
+| `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
+| `uni fix [paths]` | Apply every safe fix |
+| `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
+
+Paths are files and folders, and default to the current folder. In a folder
+every `.uni` file is used (folders whose names start with `.` are skipped),
+and a folder that holds a `main.uni` is a program of its own, so its imports
+start there unless a `uni.toml` above it says otherwise. `uni check` checks
+every file as the start of a program and reports an error in a shared file
+once; it does not require a `main`, since libraries and test files have
+none. `uni test` on several files prints each file's name before its results
+and one total at the end. Exit status is 1 when anything failed.
+
+**The canonical format.** `uni fmt` keeps every token, comment and line break
+the program was written with, and decides everything else:
+
+- Four spaces of indentation for each open block or bracket group; a line
+  that continues the one before (after a trailing operator, or starting with
+  `.`, `&&`, `||` or `??`) is indented one more level.
+- One space around binary operators, after `,` and `:`, and inside
+  `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
+  `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,
+  around `.` and `..`. A comment at the end of a line keeps the spaces before
+  it, so aligned comments stay aligned.
+- At most one blank line in a row, none just inside a block, and one after
+  every top-level declaration that ends with a block.
+
+The output is checked to hold exactly the input's tokens, so formatting never
+changes what a program does; a file it cannot keep the meaning of is left
+alone and reported. Formatting twice gives the same text as formatting once.
+
+**Fixes.** `uni fix` applies only fixes marked safe, which never change what a
+correct part of the program does (`const` to `var`, adding `mut` at a call,
+adding an `import`, adding `pub` in the file that declares an item). It
+checks again after each round, since one fix can make another possible, and
+reports the errors left. Suggestions are never applied automatically.
 
 ## 20. Tests [core]
 
@@ -941,28 +1349,153 @@ FAILED  parse_port rejects bad input
 1 passed, 1 failed
 ```
 
-## 21. Async and threads [draft]
+## 21. Async and threads [core]
 
 ```uni
-async fn fetch_title(url: str): Result<String> {
-    const page = await http.get(url)?
+import time
+
+async fn fetch_title(own url: String): Result<String> {
+    const page = await http.get(url)?           // `await x?` means `(await x)?`
     return page.title()
 }
 
-const task = spawn(() => expensive(n))      // runs on a worker thread
-const value = await task
+async fn main(): Result<void> {
+    const task = spawn(() => count_primes(2_000_000))   // runs on a worker thread
+    const title = await fetch_title("https://example.com")?
+    print("{title}: {await task}")
+}
 ```
 
-- `async fn` and `await` compile to state machines with no hidden threads.
-- `spawn` runs an owned closure on a worker thread and returns a `Task<T>`.
-- Data crossing threads must be moved, or be an immutable `shared T`. Views
-  and `shared mut T` cannot cross threads; use `Mutex<T>` or `Channel<T>`.
-- A function that may wait on I/O is `@blocking`, and so is any function that
-  calls one. Blocking functions cannot be called where waiting is forbidden,
-  such as UI drawing code.
+**Tasks.** Calling an `async fn` starts a task and returns a `Task<T>` at
+once, where `T` is the function's return type; the task runs the next time the
+current task waits. `await task` waits for it and gives its value. `spawn(()
+=> work())` runs a closure on a worker thread and also returns a `Task<T>`.
+`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds.
 
-Open: the exact scheduler, cancellation, and whether shared counters become
-atomic only for types that cross threads.
+`Task<T>` is an owned handle. It moves and cannot be copied; `await` consumes
+it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
+and cancels it, and dropping a task that was never awaited cancels it too.
+
+**Scheduler.** No hidden threads: every `async fn` compiles to a state machine
+(a frame holding its locals, and a function that resumes it), and all of them
+run on one thread, taking turns at each `await` that has to wait. Tasks run in
+the order they become ready. Worker threads, one per core, start the first
+time `spawn` is called. The program ends when `main` finishes; tasks still
+waiting then are cancelled. If every task is waiting and nothing can wake them,
+the program stops with a panic.
+
+**Cancellation.** A cancelled async task stops at the `await` where it is
+waiting (or before it starts) and frees everything it holds, cancelling the
+task it was waiting for. Code after that `await` does not run. A spawned
+closure cannot be interrupted; its result is thrown away when it arrives. A
+timer simply stops counting.
+
+**Where `await` goes.** Only inside an `async fn` (E0701), never inside a
+closure. Its operand must be a task (E0708). It may appear anywhere in an
+expression except in a part that may not run, such as the right side of `&&`,
+`||` or `??` or a branch of an `if` expression (E0707); there, move it into its
+own statement. An `async fn` can only be called from another `async fn`
+(E0704), or from a closure, which gives the task back to its caller as in
+`r.get("/notes", (req) => list_notes(req, app))`; this is how a handler reaches
+state, since there are no mutable globals. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+
+**Arguments.** A task keeps its arguments until it finishes, after its caller
+has moved on. So an `async fn` copies its read-only arguments when it is
+called: `str` becomes a `String`, a slice `[T]` a `List<T>`, an owned value a
+copy, and a `shared` handle, `Mutex` or `Channel` another handle to the same
+object. Later changes by the caller do not reach the task. `own` parameters
+move in without a copy. An `async fn` cannot take `mut` parameters, slices of
+views such as `[str]`, or borrowed closures (E0705), and it cannot return a
+view.
+
+**Detached tasks.** `task.detach()` lets a task run to its end with nobody
+waiting for it (dropping a task cancels it instead); its result is dropped.
+A handler that streams server-sent events detaches the task that produces
+them.
+
+**Waiting outside async code.** `task.wait()` blocks the current thread until
+a task from `spawn` finishes and gives its result, so a `main` that is not
+async, a `test` or a worker thread can collect spawned work. It is
+`@blocking`; in an async function write `await` instead (E0703).
+
+**Network I/O.** Sockets never block the event loop: `net` and `http`
+operations in async code are tasks that wait in the loop's `poll()` along with
+timers, and many connections proceed at once on the one thread. Looking up a
+host name runs on a worker thread. Each operation has a `_blocking` version for
+code that is not async.
+
+**Threads.** A spawned closure takes no parameters, owns what it captures, and
+captures and returns only values that are safe to send to another thread: owned
+values without views, and `shared` (never `shared mut` or `weak`) handles
+(E0706). The counts of a `shared T` change with atomic instructions only when
+handles of `T` are captured by or returned from a spawned closure, or held in a
+`Mutex` or `Channel`; every other `shared T` keeps plain counts. Data that
+several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`.
+
+**Mutexes.** `Mutex.new(value)` moves a value into a `Mutex<T>`, a handle with
+an atomic count: like a `shared` handle it is copied, not moved, and every
+copy refers to the same value, so closures on any thread may capture it.
+`m.lock()` waits until no other thread holds the mutex and gives the value as
+a place that may be read and changed, as in `hits.lock() += 1` or
+`log.lock().push(line)`. The mutex is held until the statement that locks it
+ends (or, in the head of an `if`, loop or `match`, until that expression has
+its value), including when the statement leaves early through `?`, `return`
+or `break`. So nothing can keep a view into the locked value (E0713): take a
+number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+(E0712). Locking a mutex the same thread already holds, as in
+`m.lock() += m.lock()`, is a panic instead of a hang.
+
+**Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
+threads send to and receive from, in order. Like a mutex it is a handle, and
+it holds only values that are safe to send (E0706).
+
+| Method | Meaning |
+|---|---|
+| `ch.send(own value)` | Adds a value; never waits. Sending on a closed channel is a panic |
+| `ch.receive(): Task<T?>` | Waits for the next value without blocking; async functions only. `None` once the channel is closed and empty |
+| `ch.receive_blocking(): T?` | The same, stopping the thread; `@blocking` |
+| `ch.try_receive(): T?` | The next value if one is waiting |
+| `ch.close()` | No more values; receivers get what is left, then `None` |
+
+```uni
+async fn main() {
+    const jobs = Channel<String>.new()
+    const done = Mutex.new(0)
+    var workers: List<Task<void>> = []
+    for _ in 0..4 {
+        workers.push(spawn(() => {
+            while const url = jobs.receive_blocking() {
+                fetch_blocking(url)
+                done.lock() += 1
+            }
+        }))
+    }
+    for url in urls {
+        jobs.send(url.copy())
+    }
+    jobs.close()
+    while const w = workers.pop() {
+        await w
+    }
+    print("fetched {done.lock()}")
+}
+```
+
+**Blocking.** A function that may wait on I/O or sleep is `@blocking`, and so
+is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
+that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
+cannot be `@blocking` or call a blocking function (E0703), since waiting would
+stop every other task; run such work with `spawn`, whose closures may block.
+Blocking functions cannot be called where waiting is forbidden, such as UI
+drawing code (section 22).
+
+**The `time` module.**
+
+| Function | Meaning |
+|---|---|
+| `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
+| `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
+| `time.now_ms(): i64` | Milliseconds on a monotonic clock |
 
 ## 22. User interfaces [draft]
 
@@ -1009,7 +1542,8 @@ value, the layout model, theming, and animation.
 
 ```
 program      = { import } { item }
-import       = "import" path [ "as" NAME ]
+import       = "import" [ "pkg" ] path [ "as" NAME ]
+             | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
 item         = [ "pub" ] ( const | function | struct | enum | interface | alias )
              | test | extern
@@ -1027,7 +1561,7 @@ implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
 interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
-alias        = "type" TYPE_NAME "=" type
+alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
 attribute    = "@" NAME
@@ -1044,7 +1578,7 @@ block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | place assign_op expr
              | "if" condition block { "else" "if" condition block } [ "else" block ]
-             | "while" expr block
+             | "while" condition block
              | "for" [ "mut" ] binding [ "," binding ] "in" expr block
              | "match" expr "{" { arm } "}"
              | "return" [ expr ] | "break" | "continue"
@@ -1071,13 +1605,11 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 ## 24. Open questions
 
-- Field privacy inside a module's public structs.
+- Field and method privacy inside a module's public types.
 - Automatic conversion between error types for `?`.
 - Guards in `match` arms.
 - Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
 - Whether `sort` and `sort_by` keep the order of equal elements.
-- The method signature of `Display`.
-- `await x?` is read as `(await x)?` in the draft examples; confirm.
 - Everything marked [draft] above.

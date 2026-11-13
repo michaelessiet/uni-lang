@@ -1,0 +1,9 @@
+import fs
+
+fn save(path: str) {
+    fs.write_text(path, "data") ?? print("could not save")
+}
+
+fn main() {
+    save("out.txt")
+}

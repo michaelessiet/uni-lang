@@ -1,0 +1,5 @@
+error[E0133]: `any Shape` must be held in a `Box`
+  --> compiler/tests/errors/unboxed_any.uni:5:19
+   |
+ 5 | fn total(shapes: [any Shape]): f64 {
+   |                   ^^^^^^^^^ write `Box<any Shape>`

@@ -1,0 +1,5 @@
+error[E0139]: `bump` cannot be used as a value
+  --> compiler/tests/errors/fn_value_mut_param.uni:6:15
+   |
+ 6 |     const f = bump
+   |               ^^^^ it has a `mut` or `own` parameter, and `fn` values take their arguments read-only

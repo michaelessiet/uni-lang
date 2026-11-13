@@ -1,0 +1,26 @@
+import crypto
+import encoding
+
+fn b(t: str): List<u8> {
+    return t.bytes().to_list()
+}
+
+fn main(): Result<void> {
+    print(encoding.hex(crypto.sha256(b(""))))
+    print(encoding.hex(crypto.sha256(b("abc"))))
+    print(encoding.hex(crypto.sha256(b("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))))
+    print(encoding.hex(crypto.sha1(b("abc"))))
+    print(encoding.hex(crypto.sha1(b(""))))
+    print(encoding.hex(crypto.hmac_sha256(b("key"), b("The quick brown fox jumps over the lazy dog"))))
+    print(encoding.base64(b("Man")))
+    print(encoding.base64(b("Ma")))
+    print(encoding.base64(b("M")))
+    print(encoding.base64url([251, 255]))
+    print(String.from_utf8(encoding.base64_decode("SGVsbG8sIHdvcmxkIQ==")?))
+    print(encoding.base64_decode("+/8"))
+    print(encoding.hex_decode("00ff10"))
+    print(encoding.hex_decode("0g"))
+    print(crypto.random_bytes(16).len)
+    print(crypto.equal(b("ab"), b("ab")))
+    print(crypto.equal(b("ab"), b("ac")))
+}

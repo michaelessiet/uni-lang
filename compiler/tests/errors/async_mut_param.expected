@@ -1,0 +1,5 @@
+error[E0705]: an async function cannot take `mut n`
+  --> compiler/tests/errors/async_mut_param.uni:1:19
+   |
+ 1 | async fn bump(mut n: i64) {
+   |                   ^ the task keeps its arguments until it finishes, after its caller has moved on

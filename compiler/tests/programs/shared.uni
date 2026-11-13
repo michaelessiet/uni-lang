@@ -1,0 +1,75 @@
+// `shared` and `weak` beyond example 13.
+struct Node {
+    name: String
+    parent: weak mut Node?
+    kids: List<shared mut Node>
+}
+
+struct Config {
+    level: i64
+}
+
+fn child(parent: shared mut Node, name: str): shared mut Node {
+    const kid = shared mut Node { name: name.copy(), parent: weak parent, kids: [] }
+    parent.kids.push(kid)
+    return kid
+}
+
+fn path(node: Node): String {
+    if const up = node.parent {
+        if const p = up.get() {
+            return "{path(p)}/{node.name}"
+        }
+    }
+    return node.name.copy()
+}
+
+fn level(c: Config): i64 {
+    return c.level
+}
+
+fn keep<T>(own x: T): List<T> {
+    var out = List<T>.new()
+    out.push(x)
+    return out
+}
+
+fn main() {
+    const a = shared Config { level: 3 }
+    const b = a
+    print(ref_count(a))
+    print(level(b))
+    const c = b             // `b` is not used again: moved, not copied
+    print(ref_count(c))
+
+    const root = shared mut Node { name: "root".copy(), parent: None, kids: [] }
+    const docs = child(root, "docs")
+    const notes = child(docs, "notes")
+    print(path(notes))
+    print("{ref_count(root)} {ref_count(docs)} {ref_count(notes)}")
+    notes.name.push("!")
+    print(root.kids[0].kids[0].name)
+
+    const counter = shared mut Config { level: 0 }
+    const bump = () => counter.level + 1
+    counter.level = bump()
+    print(counter.level)
+
+    const many = keep(shared Config { level: 9 })
+    print(many[0].level)
+    print(same(many[0], many[0]))
+
+    const original = shared Config { level: 1 }
+    const deep = original.copy()
+    print(same(original, deep))
+    print(original == deep)
+
+    const lost = weak shared Config { level: 5 }
+    print(lost.get())
+    var maybe: shared Config? = None
+    print(maybe ?? shared Config { level: 7 })
+    maybe = shared Config { level: 8 }
+    if const m = maybe {
+        print(m.level)
+    }
+}

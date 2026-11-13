@@ -1,0 +1,55 @@
+type Grid = List<List<i64>>
+type Pair<T> = (T, T)
+type Scores = Map<String, i64>
+
+struct Track {
+    title: String
+    seconds: i64
+}
+
+type Playlist = List<Track>
+
+fn shorter(a: Track, b: Track): bool {
+    return a.seconds < b.seconds
+}
+
+fn double(x: i64): i64 {
+    return x * 2
+}
+
+fn apply(f: fn(i64): i64, x: i64): i64 {
+    return f(x)
+}
+
+fn first<T>(p: Pair<T>): T {
+    return p.0.copy()
+}
+
+fn identity<T>(x: T): T {
+    return x.copy()
+}
+
+fn make_grid(n: i64): Grid {
+    var g: Grid = List<List<i64>>.new()
+    for i in 0..n {
+        g.push(List<i64>.filled(i, n))
+    }
+    return g
+}
+
+fn main() {
+    var list: Playlist = [Track { title: "b", seconds: 30 }, Track { title: "a", seconds: 10 }]
+    list.sort_by(shorter)
+    print(list[0].title)
+    print(apply(double, 21))
+    const f = double
+    print(f(4))
+    print([1, 2, 3].iter().map(double).sum())
+    const id: fn(str): str = identity
+    print(id("generic"))
+    print(first((7, 8)))
+    print(make_grid(2))
+    var s: Scores = Scores { "a": 1 }
+    s["b"] = 2
+    print(s)
+}

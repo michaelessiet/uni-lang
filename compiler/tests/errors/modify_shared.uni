@@ -1,0 +1,8 @@
+struct Counter {
+    hits: i64
+}
+
+fn main() {
+    const counter = shared Counter { hits: 0 }
+    counter.hits += 1
+}

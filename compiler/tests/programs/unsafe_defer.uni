@@ -1,0 +1,79 @@
+// defer on every way out of a block, cancelled tasks, and pointers to structs.
+import time
+
+struct Node {
+    name: String
+    next: *Node
+}
+
+fn steps(n: i64): i64 {
+    defer print("steps done")
+    var total = 0
+    for i in 0..n {
+        defer print("  end of step {i}")
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        const label = "step {i}"
+        defer print("  leaving {label}")
+        total += i
+    }
+    if total > 1 {
+        defer print("early return")
+        return total
+    }
+    return -1
+}
+
+fn owned_defer(): String {
+    var log: String = "start"
+    defer print("log was: {log}")
+    log = "{log}, middle"
+    return "done"
+}
+
+async fn guarded(own name: String) {
+    defer print("{name} cleaned up")
+    await time.sleep(50)
+    print("{name} finished")
+}
+
+unsafe fn sum_list(head: *Node): i64 {
+    var n = 0
+    var p = head
+    while p != null {
+        n += p.name.len
+        p = p.next
+    }
+    return n
+}
+
+async fn main() {
+    print(steps(5))
+    print(owned_defer())
+    const g = guarded("worker")
+    await time.sleep(5)
+    g.cancel()
+    await guarded("quick")
+    unsafe {
+        const nodes = alloc<Node>(2)
+        defer free(nodes)
+        nodes[0] = Node { name: "ab", next: &nodes[1] }
+        nodes[1] = Node { name: "cde", next: null }
+        print(sum_list(nodes))
+        print(nodes[0].next == &nodes[1])
+        print(size_of<Node>())
+        const raw = nodes as u64
+        const back = raw as *Node
+        print(back[1].name)
+        var x = 5
+        const px = &x
+        px.* += 10
+        print(x)
+        // owned fields through pointers are not freed: release them by hand
+        nodes[0].name = String.new()
+    }
+}

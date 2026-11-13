@@ -1,0 +1,5 @@
+error[E0703]: an async function cannot be `@blocking`
+  --> compiler/tests/errors/blocking_async_fn.uni:2:10
+   |
+ 2 | async fn main() {
+   |          ^^^^ waiting would stop every other task

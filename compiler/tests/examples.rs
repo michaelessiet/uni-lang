@@ -1,0 +1,691 @@
+//! Acceptance tests: the programs in `examples/` and `compiler/tests/programs/` must behave exactly as
+//! their companion files say (see examples/README.md).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// The runnable examples this compiler supports. The rest need later milestones.
+const RUNNABLE: &[&str] = &[
+    "01_hello",
+    "02_bindings",
+    "03_control_flow",
+    "04_functions",
+    "05_structs",
+    "06_enums_match",
+    "07_optionals",
+    "08_errors",
+    "09_collections",
+    "10_strings",
+    "11_ownership",
+    "12_views",
+    "13_shared",
+    "14_closures",
+    "15_generics_interfaces",
+    "16_unsafe",
+    "17_c_interop",
+    "18_reorder",
+    "19_tests",
+    "20_calculator",
+    "21_async",
+    "22_files",
+    "23_modules",
+    "24_notes_service",
+];
+
+/// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.
+const NOT_YET: &[&str] = &[];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn uni(args: &[&str]) -> Output {
+    // TLS tests trust their own self-signed certificate.
+    Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(args)
+        .current_dir(root())
+        .env("SSL_CERT_FILE", root().join("compiler/tests/tls/cert.pem"))
+        .output()
+        .expect("run uni")
+}
+
+fn read(rel: &str) -> String {
+    std::fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("read {}: {}", rel, e))
+}
+
+fn exists(rel: &str) -> bool {
+    root().join(rel).exists()
+}
+
+#[test]
+fn runnable_examples() {
+    let mut failures = vec![];
+    for name in RUNNABLE {
+        // A folder is a program of several files, started at its `main.uni`.
+        let file = if root().join("examples").join(name).is_dir() { format!("examples/{}", name) } else { format!("examples/{}.uni", name) };
+        let out = uni(&["run", &file]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want_out = read(&format!("examples/{}.out", name));
+        let err_file = format!("examples/{}.err", name);
+        let (want_err, want_code) = if exists(&err_file) { (read(&err_file), 1) } else { (String::new(), 0) };
+        if stdout != want_out {
+            failures.push(format!("{}: stdout differs\n--- got\n{}--- want\n{}", name, stdout, want_out));
+        }
+        if stderr != want_err {
+            failures.push(format!("{}: stderr differs\n--- got\n{}--- want\n{}", name, stderr, want_err));
+        }
+        if out.status.code() != Some(want_code) {
+            failures.push(format!("{}: exit status {:?}, want {}", name, out.status.code(), want_code));
+        }
+        let test_out = format!("examples/{}.test.out", name);
+        if exists(&test_out) {
+            let t = uni(&["test", &file]);
+            let got = String::from_utf8_lossy(&t.stdout);
+            if got != read(&test_out) {
+                failures.push(format!("{}: `uni test` output differs\n{}", name, got));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn unsupported_examples_fail_cleanly() {
+    for name in NOT_YET {
+        let out = uni(&["check", &format!("examples/{}.uni", name)]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{}", name);
+        assert!(stderr.contains("error[E0900]"), "{} should report an unsupported feature:\n{}", name, stderr);
+        assert!(!stderr.contains("panicked"), "{}", stderr);
+    }
+}
+
+#[test]
+fn bench_program_checks() {
+    let out = uni(&["check", "bench/uni/bench.uni"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn error_examples() -> Vec<String> {
+    error_files("examples/errors")
+}
+
+/// The `.uni` files of a directory, without the extension.
+fn error_files(dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join(dir))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".uni"))
+        .map(|n| n.trim_end_matches(".uni").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn error_examples_text() {
+    let mut failures = vec![];
+    for name in error_examples() {
+        let out = uni(&["check", &format!("examples/errors/{}.uni", name)]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("examples/errors/{}.expected", name));
+        if got != want {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+        if out.status.code() != Some(1) {
+            failures.push(format!("{}: exit status {:?}", name, out.status.code()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn error_examples_json() {
+    let mut failures = vec![];
+    for name in error_examples() {
+        let out = uni(&["check", "--json", &format!("examples/errors/{}.uni", name)]);
+        let got: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| parse_json(l)).collect();
+        let want = parse_json(&read(&format!("examples/errors/{}.json", name)));
+        if got.len() != 1 || got[0] != want {
+            failures.push(format!("{}:\n got {:?}\nwant {:?}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The compiler's own diagnostics for features beyond `examples/errors/`.
+#[test]
+fn compiler_error_regressions() {
+    let mut failures = vec![];
+    for name in error_files("compiler/tests/errors") {
+        let out = uni(&["check", &format!("compiler/tests/errors/{}.uni", name)]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/errors/{}.expected", name));
+        if got != want || out.status.code() != Some(1) {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// "Applying a fix's edits to the file must make it compile."
+#[test]
+fn error_fixes_compile() {
+    let dir = std::env::temp_dir().join(format!("uni-fix-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let all: Vec<(String, String)> = error_examples()
+        .into_iter()
+        .map(|n| ("examples/errors".to_string(), n))
+        .chain(error_files("compiler/tests/errors").into_iter().map(|n| ("compiler/tests/errors".to_string(), n)))
+        .collect();
+    for (base, name) in all {
+        let file = format!("{}/{}.uni", base, name);
+        let src = read(&file);
+        let out = uni(&["check", "--json", &file]);
+        let diag = parse_json(String::from_utf8_lossy(&out.stdout).lines().next().unwrap());
+        let Json::Arr(fixes) = diag.get("fixes") else { panic!() };
+        for (i, fix) in fixes.iter().enumerate() {
+            let Json::Arr(edits) = fix.get("edits") else { panic!() };
+            let fixed = apply_edits(&src, edits);
+            let path = dir.join(format!("{}_{}.uni", name, i));
+            std::fs::write(&path, &fixed).unwrap();
+            let r = uni(&["check", path.to_str().unwrap()]);
+            assert!(r.status.success(), "fix {} of {} does not compile:\n{}\n{}", i + 1, name, fixed, String::from_utf8_lossy(&r.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn apply_edits(src: &str, edits: &[Json]) -> String {
+    let mut lines: Vec<Vec<char>> = src.split('\n').map(|l| l.chars().collect()).collect();
+    // Apply from the end so earlier positions stay valid.
+    let mut es: Vec<(usize, usize, usize, String)> = edits
+        .iter()
+        .map(|e| (e.num("line"), e.num("col"), e.num("end_col"), e.str("replace")))
+        .collect();
+    es.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    for (line, col, end, rep) in es {
+        let l = &mut lines[line - 1];
+        let tail: Vec<char> = l.split_off(end - 1);
+        l.truncate(col - 1);
+        l.extend(rep.chars());
+        l.extend(tail);
+    }
+    lines.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn regression_programs() {
+    let dir = root().join("compiler/tests/programs");
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        // A folder is a program of several files, started at its `main.uni`.
+        if !path.is_dir() && path.extension().map(|e| e != "uni").unwrap_or(true) {
+            continue;
+        }
+        let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        let out = uni(&["run", &rel]);
+        let want = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        let got = String::from_utf8_lossy(&out.stdout);
+        if got != want || !out.status.success() {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, String::from_utf8_lossy(&out.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The standard library's own Uni sources follow `uni fmt`.
+#[test]
+fn std_sources_formatted() {
+    for entry in std::fs::read_dir(root().join("compiler/std")).unwrap() {
+        let path = entry.unwrap().path();
+        let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        let out = uni(&["fmt", "--check", &rel]);
+        assert!(out.status.success(), "{} is not formatted:\n{}", rel, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn debug_traps() {
+    let dir = std::env::temp_dir().join(format!("uni-trap-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    var x: u8 = 250\n    x += 10\n}\n", "integer overflow: 250 + 10 does not fit in `u8`", ":3:7"),
+        ("fn main() {\n    const items = [1, 2, 3]\n    var i = 3\n    print(items[i])\n}\n", "index 3 is out of bounds for length 3", ":4:11"),
+        ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":5:11"),
+        ("fn main() {\n    const n = 70000\n    print(n as u16)\n}\n", "70000 does not fit in `u16`", ":3:11"),
+        ("fn main() {\n    const z = 0\n    print(10 / z)\n}\n", "division by zero", ":3:11"),
+        ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
+        ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
+        ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
+        ("fn main() {\n    const m = Mutex.new(1)\n    m.lock() += m.lock()\n}\n", "this thread already holds this mutex", ":3:17"),
+        ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("trap{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        let out = uni(&["run", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{}", stderr);
+        assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Programs of several files that must not compile: each folder in `compiler/tests/modules/`,
+/// with the exact output of `uni check` beside it.
+#[test]
+fn module_errors() {
+    let dir = root().join("compiler/tests/modules");
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let out = uni(&["check", &format!("compiler/tests/modules/{}", name)]);
+        let want = read(&format!("compiler/tests/modules/{}.expected", name));
+        let got = String::from_utf8_lossy(&out.stderr);
+        if got != want || out.status.success() {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}", name, got, want));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Applying a fix may edit another file of the program; the program must then compile.
+#[test]
+fn module_fixes_compile() {
+    let base = root().join("compiler/tests/modules");
+    let tmp = std::env::temp_dir().join(format!("uni-module-fix-{}", std::process::id()));
+    for entry in std::fs::read_dir(&base).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let rel = format!("compiler/tests/modules/{}", name);
+        let out = uni(&["check", "--json", &rel]);
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let Some(first) = text.lines().next() else { continue };
+        let Json::Arr(fixes) = parse_json(first).get("fixes").clone() else { continue };
+        for (i, fix) in fixes.iter().enumerate() {
+            let copy = tmp.join(format!("{}_{}", name, i));
+            copy_dir(&path, &copy);
+            let Json::Arr(edits) = fix.get("edits") else { panic!() };
+            // Group the edits by file, then apply each file's from the end.
+            let mut files: Vec<String> = edits.iter().map(|e| e.str("file")).collect();
+            files.sort();
+            files.dedup();
+            for f in files {
+                let inside = f.strip_prefix(&format!("{}/", rel)).unwrap_or(&f).to_string();
+                let target = copy.join(&inside);
+                let src = std::fs::read_to_string(&target).unwrap();
+                let mine: Vec<Json> = edits.iter().filter(|e| e.str("file") == f).map(|e| e.clone()).collect();
+                std::fs::write(&target, apply_edits(&src, &mine)).unwrap();
+            }
+            let r = uni(&["check", copy.to_str().unwrap()]);
+            assert!(r.status.success(), "fix {} of {} does not compile:\n{}", i + 1, name, String::from_utf8_lossy(&r.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let p = entry.unwrap().path();
+        let dest = to.join(p.file_name().unwrap());
+        if p.is_dir() {
+            copy_dir(&p, &dest);
+        } else {
+            std::fs::copy(&p, &dest).unwrap();
+        }
+    }
+}
+
+/// Every program in the repository is in the canonical format, so formatting changes nothing.
+#[test]
+fn formatting_is_canonical() {
+    let out = uni(&["fmt", "--check", "examples", "compiler/tests", "bench"]);
+    assert!(out.status.success(), "not formatted:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Badly laid out input becomes exactly the expected text, and formatting it again changes nothing.
+#[test]
+fn formatting_messy_input() {
+    let dir = std::env::temp_dir().join(format!("uni-fmt-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("compiler/tests/fmt")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map(|e| e != "input").unwrap_or(true) {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let file = dir.join(format!("{}.uni", name));
+        std::fs::copy(&path, &file).unwrap();
+        for _ in 0..2 {
+            let out = uni(&["fmt", file.to_str().unwrap()]);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), read(&format!("compiler/tests/fmt/{}.expected", name)), "{}", name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `uni explain`: every wrong example fails with exactly its code; every right one compiles.
+#[test]
+fn explain_examples() {
+    let dir = std::env::temp_dir().join(format!("uni-explain-test-{}", std::process::id()));
+    let out = uni(&["explain", "--write-examples", dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let mut failures = vec![];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let (code, kind) = name.split_once('_').unwrap();
+        let r = uni(&["check", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&r.stderr).to_string();
+        if kind == "right" && !r.status.success() {
+            failures.push(format!("{} right example does not compile:\n{}", code, stderr));
+        }
+        if kind == "wrong" {
+            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[")).map(|l| &l[..5]).collect();
+            if codes.len() != 1 || !codes.contains(code) {
+                failures.push(format!("{} wrong example reports {:?}", code, codes));
+            }
+        }
+    }
+    let f = uni(&["fmt", "--check", dir.to_str().unwrap()]);
+    if !f.status.success() {
+        failures.push(format!("examples are not canonically formatted:\n{}", String::from_utf8_lossy(&f.stdout)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let e = uni(&["explain", "E0201"]);
+    assert!(String::from_utf8_lossy(&e.stdout).starts_with("E0201: modifying a `const` binding\n"));
+}
+
+/// `uni fix` applies every safe fix, across files, until the program compiles.
+#[test]
+fn fix_applies_safe_fixes() {
+    let dir = std::env::temp_dir().join(format!("uni-fix-project-{}", std::process::id()));
+    copy_dir(&root().join("compiler/tests/fix/project"), &dir);
+    let out = uni(&["fix", dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "applied 4 fixes\n");
+    let run = uni(&["run", dir.join("main.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5 2 2.0 42\n", "{}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `uni test` and `uni check` on folders: every file, each folder with a `main.uni` a program.
+#[test]
+fn folders() {
+    let t = uni(&["test", "examples", "--filter", "parse_port"]);
+    assert_eq!(
+        String::from_utf8_lossy(&t.stdout),
+        "examples/19_tests.uni\nok      parse_port accepts valid ports\nok      parse_port rejects bad input\n2 passed, 0 failed (in 1 file)\n"
+    );
+    let c = uni(&["check", "examples/23_modules", "examples/22_files.uni", "compiler/tests/programs"]);
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let e = uni(&["check", "compiler/tests/errors"]);
+    assert!(!e.status.success());
+}
+
+/// The package manager end to end, with git repositories made on the spot: minimal version
+/// selection, the lock, building offline, `update`, `remove`, path dependencies and a
+/// tampered cache.
+#[test]
+fn packages() {
+    let base = std::env::temp_dir().join(format!("uni-pkg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let home = base.join("home");
+    let run = |dir: &Path, prog: &str, args: &[&str]| -> Output {
+        let mut c = Command::new(if prog == "uni" { env!("CARGO_BIN_EXE_uni") } else { prog });
+        c.args(args).current_dir(dir).env("UNI_HOME", &home);
+        for (k, v) in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t"), ("GIT_CONFIG_GLOBAL", "/dev/null")] {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success() || prog == "uni", "{} {:?} failed: {}", prog, args, String::from_utf8_lossy(&o.stderr));
+        o
+    };
+    let write = |p: &Path, text: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let ok = |o: &Output| {
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    // `json` has versions 1.0.0, 1.1.0 and 2.0.0; `words` needs json 1.1.0 or newer.
+    let json = base.join("json");
+    write(&json.join("uni.toml"), "[package]\nname = \"json\"\nversion = \"1.0.0\"\n");
+    write(&json.join("json.uni"), "pub fn version(): str {\n    return \"1.0\"\n}\n");
+    write(&json.join("parser.uni"), "pub fn number(text: str): i64 {\n    return i64.parse(text) ?? -1\n}\n");
+    run(&json, "git", &["init", "-q"]);
+    run(&json, "git", &["add", "-A"]);
+    run(&json, "git", &["commit", "-qm", "1.0"]);
+    run(&json, "git", &["tag", "v1.0.0"]);
+    for v in ["1.1", "2.0"] {
+        write(&json.join("json.uni"), &format!("pub fn version(): str {{\n    return \"{}\"\n}}\n", v));
+        run(&json, "git", &["commit", "-qam", v]);
+        run(&json, "git", &["tag", &format!("v{}.0", v)]);
+    }
+    let words = base.join("words");
+    write(&words.join("uni.toml"), &format!("[package]\nname = \"words\"\nversion = \"1.0.0\"\n\n[dependencies]\njson = {{ git = \"{}\", version = \"1.1.0\" }}\n", json.display()));
+    write(&words.join("words.uni"), "import pkg json\nimport helpers\n\npub fn describe(): String {\n    return \"words on json {json.version()}{helpers.mark()}\"\n}\n");
+    write(&words.join("helpers.uni"), "pub fn mark(): str {\n    return \"!\"\n}\n");
+    run(&words, "git", &["init", "-q"]);
+    run(&words, "git", &["add", "-A"]);
+    run(&words, "git", &["commit", "-qm", "1.0"]);
+    run(&words, "git", &["tag", "v1.0.0"]);
+    let local = base.join("local");
+    write(&local.join("local.uni"), "pub fn greet(): str {\n    return \"local\"\n}\n");
+
+    ok(&run(&base, "uni", &["new", "app"]));
+    let app = base.join("app");
+    ok(&run(&app, "uni", &["add", "json", json.to_str().unwrap(), "1.0.0"]));
+    // The name comes from the package's own uni.toml.
+    assert!(ok(&run(&app, "uni", &["add", words.to_str().unwrap()])).starts_with("added words 1.0.0"));
+    ok(&run(&app, "uni", &["add", "local", "--path", "../local"]));
+    write(
+        &app.join("main.uni"),
+        "import pkg json\nimport pkg json.parser\nimport pkg words\nimport pkg local\n\nfn main() {\n    print(json.version())\n    print(parser.number(\"41\") + 1)\n    print(words.describe())\n    print(local.greet())\n}\n",
+    );
+    // `words` needs json 1.1.0, so the build uses 1.1.0 although the app asks for 1.0.0.
+    let want = "1.1\n42\nwords on json 1.1!\nlocal\n";
+    assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
+    let lock = std::fs::read_to_string(app.join("uni.lock")).unwrap();
+    assert!(lock.contains("version = \"1.1.0\"") && lock.contains("used = false"), "{}", lock);
+    // With the lock and the cache, the repositories are not needed.
+    std::fs::rename(&json, base.join("json.away")).unwrap();
+    assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
+    std::fs::rename(base.join("json.away"), &json).unwrap();
+    assert!(ok(&run(&app, "uni", &["deps"])).contains("json 1.1.0"));
+    // `update` moves to the newest release with the same major version, never 2.0.0.
+    assert!(ok(&run(&app, "uni", &["update", "json"])).contains("json 1.0.0 -> 1.1.0"));
+    // A cache that no longer matches the lock is refused.
+    let commit = lock.split("commit = \"").nth(2).unwrap().split('"').next().unwrap().to_string();
+    let mut tampered = false;
+    for e in std::fs::read_dir(home.join("pkg")).unwrap() {
+        let d = e.unwrap().path().join(&commit);
+        if d.is_dir() {
+            let f = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().map(|x| x == "uni").unwrap_or(false)).unwrap();
+            std::fs::write(&f, std::fs::read_to_string(&f).unwrap() + "// changed\n").unwrap();
+            tampered = true;
+        }
+    }
+    assert!(tampered);
+    let t = run(&app, "uni", &["run", "."]);
+    assert!(!t.status.success() && String::from_utf8_lossy(&t.stderr).contains("do not match uni.lock"));
+    let _ = std::fs::remove_dir_all(home.join("pkg"));
+    ok(&run(&app, "uni", &["remove", "local"]));
+    let r = run(&app, "uni", &["check", "."]);
+    assert!(String::from_utf8_lossy(&r.stderr).contains("error[E0507]: no dependency named `local`"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `io.read_line` and `io.read_all` with input piped in.
+#[test]
+fn standard_input() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("uni-stdin-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("stdin.uni");
+    let src = "import io\n\nfn main() {\n    var total = 0\n    while true {\n        const line = io.read_line() ?? \"end\"\n        if line == \"end\" {\n            break\n        }\n        total += i64.parse(line) ?? 0\n    }\n    print(total)\n    print(io.read_all().lines().count())\n    print(io.read_line())\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(["run", path.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run uni");
+    child.stdin.take().unwrap().write_all(b"1\r\n2\nx\n39\nend\nrest one\nrest two\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n2\nNone\n", "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+// ---------- a small JSON reader for comparing diagnostics ----------
+
+#[derive(Debug, PartialEq, Clone)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn get(&self, k: &str) -> &Json {
+        match self {
+            Json::Obj(m) => m.get(k).unwrap_or(&Json::Null),
+            _ => &Json::Null,
+        }
+    }
+    fn num(&self, k: &str) -> usize {
+        match self.get(k) {
+            Json::Num(n) => *n as usize,
+            other => panic!("{} is {:?}", k, other),
+        }
+    }
+    fn str(&self, k: &str) -> String {
+        match self.get(k) {
+            Json::Str(s) => s.clone(),
+            other => panic!("{} is {:?}", k, other),
+        }
+    }
+}
+
+fn parse_json(s: &str) -> Json {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let v = value(&chars, &mut i);
+    ws(&chars, &mut i);
+    assert_eq!(i, chars.len(), "trailing text in JSON: {}", s);
+    v
+}
+
+fn ws(c: &[char], i: &mut usize) {
+    while *i < c.len() && c[*i].is_whitespace() {
+        *i += 1;
+    }
+}
+
+fn value(c: &[char], i: &mut usize) -> Json {
+    ws(c, i);
+    match c[*i] {
+        '{' => {
+            *i += 1;
+            let mut m = BTreeMap::new();
+            loop {
+                ws(c, i);
+                if c[*i] == '}' {
+                    *i += 1;
+                    return Json::Obj(m);
+                }
+                let Json::Str(k) = value(c, i) else { panic!("object key") };
+                ws(c, i);
+                assert_eq!(c[*i], ':');
+                *i += 1;
+                let v = value(c, i);
+                m.insert(k, v);
+                ws(c, i);
+                if c[*i] == ',' {
+                    *i += 1;
+                }
+            }
+        }
+        '[' => {
+            *i += 1;
+            let mut a = vec![];
+            loop {
+                ws(c, i);
+                if c[*i] == ']' {
+                    *i += 1;
+                    return Json::Arr(a);
+                }
+                a.push(value(c, i));
+                ws(c, i);
+                if c[*i] == ',' {
+                    *i += 1;
+                }
+            }
+        }
+        '"' => {
+            *i += 1;
+            let mut s = String::new();
+            while c[*i] != '"' {
+                if c[*i] == '\\' {
+                    *i += 1;
+                    match c[*i] {
+                        'n' => s.push('\n'),
+                        't' => s.push('\t'),
+                        'r' => s.push('\r'),
+                        'u' => {
+                            let hex: String = c[*i + 1..*i + 5].iter().collect();
+                            s.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+                            *i += 4;
+                        }
+                        other => s.push(other),
+                    }
+                } else {
+                    s.push(c[*i]);
+                }
+                *i += 1;
+            }
+            *i += 1;
+            Json::Str(s)
+        }
+        't' => {
+            *i += 4;
+            Json::Bool(true)
+        }
+        'f' => {
+            *i += 5;
+            Json::Bool(false)
+        }
+        'n' => {
+            *i += 4;
+            Json::Null
+        }
+        _ => {
+            let start = *i;
+            while *i < c.len() && (c[*i].is_ascii_digit() || matches!(c[*i], '-' | '+' | '.' | 'e' | 'E')) {
+                *i += 1;
+            }
+            Json::Num(c[start..*i].iter().collect::<String>().parse().unwrap())
+        }
+    }
+}

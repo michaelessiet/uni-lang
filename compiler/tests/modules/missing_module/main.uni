@@ -1,0 +1,5 @@
+import lib.nowhere
+
+fn main() {
+    print(nowhere.value())
+}

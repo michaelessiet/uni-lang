@@ -8,7 +8,7 @@ say. Run all commands from the repository root.
 
 | File | Meaning |
 |---|---|
-| `NN_name.uni` | The program |
+| `NN_name.uni` | The program (or `NN_name/`, a program of several files started at its `main.uni`) |
 | `NN_name.out` | Exact standard output of `uni run examples/NN_name.uni` |
 | `NN_name.err` | When present: exact standard error, and the program exits with status 1 |
 | `NN_name.test.out` | When present: exact output of `uni test examples/NN_name.uni` |
@@ -35,6 +35,10 @@ say. Run all commands from the repository root.
 | `18_reorder` | The `@reorder` attribute |
 | `19_tests` | `test` blocks |
 | `20_calculator` | A complete small program: parser, tree, evaluator |
+| `21_async` | `async fn`, `await`, `spawn`, `time.sleep`, cancellation |
+| `22_files` | `fs`, `os.env`, `process`, `defer` for cleanup |
+| `23_modules/` | A program in several files: `import`, `pub`, `uni.toml` |
+| `24_notes_service/` | The end-to-end test: an HTTP service with a router, middleware, signed-cookie sessions, a JSON API, WebSocket live updates, static files and a store saved to disk, driven by a scripted client; `test` blocks in its modules |
 
 ## Programs that must not compile
 
@@ -50,4 +54,5 @@ Applying a fix's edits to the file must make it compile.
 ## Drafts
 
 `draft/` holds programs for parts of the language that are still being
-designed (user interfaces and async). They are not expected to compile yet.
+designed (user interfaces) or that need the standard library (networking).
+They are not expected to compile yet.

@@ -1,0 +1,7 @@
+fn counter(): Mutex<i64> {
+    return Mutex.new(0)
+}
+
+fn main() {
+    counter().lock() += 1
+}

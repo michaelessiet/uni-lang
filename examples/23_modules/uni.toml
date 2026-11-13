@@ -1,0 +1,2 @@
+# Marks the project root: `import store.item` means store/item.uni from here.
+# The package manager (milestone 6) will read the project's settings from this file.

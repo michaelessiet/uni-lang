@@ -1,0 +1,100 @@
+// A note, and how it travels as JSON.
+import json
+
+pub struct Note {
+    id: i64
+    title: String
+    body: String
+    author: String
+    tags: List<String> = List<String>.new()
+
+    pub fn to_json(self): json.Value {
+        var v = json.object()
+        v.set("id", json.int(self.id))
+        v.set("title", json.text(self.title))
+        v.set("body", json.text(self.body))
+        v.set("author", json.text(self.author))
+        var tags = json.array()
+        for t in self.tags {
+            tags.push(json.text(t))
+        }
+        v.set("tags", tags)
+        return v
+    }
+
+    pub fn matches(self, query: str): bool {
+        const q = query.to_lower()
+        return self.title.to_lower().contains(q) || self.body.to_lower().contains(q) || self.tags.contains(q.copy())
+    }
+}
+
+// What a client may send to create or change a note.
+pub struct Draft {
+    title: String
+    body: String
+    tags: List<String>
+}
+
+pub enum Invalid implements Display {
+    NotJson
+    MissingTitle
+    TooLong(field: String, max: i64)
+
+    pub fn display(self): String {
+        return match self {
+            NotJson => "the body must be a JSON object",
+            MissingTitle => "a note needs a title",
+            TooLong(field, max) => "{field} may be at most {max} characters",
+        }
+    }
+}
+
+pub fn parse_draft(v: json.Value): Result<Draft, Invalid> {
+    match v {
+        Object(_) => {}
+        _ => {
+            return Err(Invalid.NotJson)
+        }
+    }
+    const title = (v.get("title").as_text() ?? "".copy()).trim().copy()
+    if title.len == 0 {
+        return Err(Invalid.MissingTitle)
+    }
+    if title.len > 100 {
+        return Err(Invalid.TooLong("title".copy(), 100))
+    }
+    const body = v.get("body").as_text() ?? "".copy()
+    if body.len > 10000 {
+        return Err(Invalid.TooLong("body".copy(), 10000))
+    }
+    var tags: List<String> = []
+    const given = v.get("tags")
+    for i in 0..given.len() {
+        if const t = given.at(i).as_text() {
+            tags.push(t.to_lower())
+        }
+    }
+    return Draft { title: title, body: body, tags: tags }
+}
+
+pub fn from_json(v: json.Value): Note? {
+    const id = v.get("id").as_int()?
+    const draft = parse_draft(v).ok()?
+    return Note { id: id, title: draft.title, body: draft.body, author: v.get("author").as_text() ?? "?".copy(), tags: draft.tags }
+}
+
+test "a note survives a trip through JSON" {
+    const n = Note { id: 7, title: "Groceries".copy(), body: "eggs".copy(), author: "ada".copy(), tags: ["home".copy()] }
+    const back = from_json(json.parse(n.to_json().to_json())?)
+    assert back != None
+    assert back?.title == Some("Groceries".copy())
+    assert back?.tags.len == Some(1)
+}
+
+test "drafts are checked" {
+    assert parse_draft(json.parse("[1]")?).is_error()
+    assert parse_draft(json.parse("\{\"title\": \"  \"\}")?).is_error()
+    const d = parse_draft(json.parse("\{\"title\": \" Hi \", \"tags\": [\"A\", 3]\}")?)
+    assert d.ok()?.title == Some("Hi".copy())
+    assert d.ok()?.tags == Some(["a".copy()])
+}

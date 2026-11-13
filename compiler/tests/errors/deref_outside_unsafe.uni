@@ -1,0 +1,7 @@
+fn read(p: *i64): i64 {
+    return p.*
+}
+
+fn main() {
+    print(read(null))
+}

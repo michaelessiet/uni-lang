@@ -1,0 +1,7 @@
+error[E0307]: this closure keeps `text`, which is a view, so it cannot outlive it
+  --> compiler/tests/errors/spawn_view.uni:3:24
+   |
+ 2 |     const text = "hello"
+   |           ---- `text` refers to data owned elsewhere; capture a `.copy()` instead
+ 3 |     const task = spawn(() => print(text))
+   |                        ^^^^^^^^^^^^^^^^^ a returned or stored closure owns what it captures

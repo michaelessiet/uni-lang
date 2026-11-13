@@ -1,0 +1,4 @@
+async fn main() {
+    const n = 5
+    print(await n)
+}

@@ -1,0 +1,4 @@
+async fn main() {
+    const t = spawn(() => 1)
+    print(t.wait())
+}

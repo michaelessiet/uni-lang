@@ -1,0 +1,52 @@
+// Live updates: every open WebSocket hears about each change.
+import http
+
+struct Clients {
+    next: i64 = 0
+    sockets: Map<i64, http.WebSocket> = Map<i64, http.WebSocket>.new()
+}
+
+// Copies of a hub refer to the same clients.
+pub struct Hub {
+    clients: Mutex<Clients>
+
+    pub fn listeners(self): i64 {
+        return self.clients.lock().sockets.len
+    }
+
+    // Sends `text` to every client; those that are gone are dropped.
+    pub async fn broadcast(self, text: str) {
+        const all = self.clients.lock().sockets.copy()
+        for id, ws in all {
+            if (await ws.send(text)).is_error() {
+                const gone = self.clients.lock().sockets.remove(id)
+            }
+        }
+    }
+}
+
+pub fn hub(): Hub {
+    return Hub { clients: Mutex.new(Clients {}) }
+}
+
+// One client: it joins, may send `ping`, and leaves when the connection closes.
+pub async fn serve(ws: http.WebSocket, hub: Hub) {
+    const id = hub.clients.lock().next
+    hub.clients.lock().next += 1
+    hub.clients.lock().sockets[id] = ws.copy()
+    const hello = await ws.send("welcome")
+    while true {
+        match await ws.receive() {
+            Ok(Some(Text(t))) => {
+                if t == "ping" {
+                    const w = await ws.send("pong")
+                }
+            }
+            Ok(Some(Binary(_))) => {}
+            _ => {
+                break
+            }
+        }
+    }
+    const gone = hub.clients.lock().sockets.remove(id)
+}

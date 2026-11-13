@@ -1,0 +1,5 @@
+import c "stdlib.h"
+
+fn main() {
+    print(c.abs(-3))
+}

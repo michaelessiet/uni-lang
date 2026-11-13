@@ -1,0 +1,39 @@
+import net
+import time
+
+async fn serve(l: net.Listener, n: i64): Result<void> {
+    var i = 0
+    while i < n {
+        const conn = await l.accept()?
+        const line = await conn.read()?
+        const text = String.from_utf8(line)?
+        await time.sleep(5)
+        await conn.write("echo {text}")?
+        conn.close()
+        i += 1
+    }
+}
+
+async fn ask(port: i64, tls: bool, what: str): Result<String> {
+    const pending = if tls { net.connect_tls("localhost", port) } else { net.connect("127.0.0.1", port) }
+    const conn = await pending?
+    await conn.write(what)?
+    conn.finish_writing()
+    const reply = await conn.read_text()?
+    conn.close()
+    return reply
+}
+
+async fn main(): Result<void> {
+    const plain = net.listen("127.0.0.1", 0)?
+    const server = serve(plain, 1)
+    print(await ask(plain.port, false, "hi")?)
+    await server?
+    const secure = net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const s2 = serve(secure, 1)
+    print(await ask(secure.port, true, "secret")?)
+    await s2?
+    plain.close()
+    secure.close()
+    print(await net.connect("127.0.0.1", 1))
+}

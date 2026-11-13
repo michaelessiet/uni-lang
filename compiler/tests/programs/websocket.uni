@@ -1,0 +1,28 @@
+import http
+
+async fn echo_socket(ws: http.WebSocket) {
+    while true {
+        match await ws.receive() {
+            Ok(Some(Text(t))) => {
+                const w = await ws.send("echo: {t}")
+            }
+            _ => {
+                break
+            }
+        }
+    }
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.websocket("/ws", echo_socket)
+    const server = http.listen(0)?
+    const running = server.serve(r)
+    const ws = await http.websocket("ws://127.0.0.1:{server.port()}/ws")?
+    await ws.send("hello")?
+    print(await ws.receive())
+    await ws.close()?
+    print(await ws.receive())
+    server.stop()
+    await running?
+}

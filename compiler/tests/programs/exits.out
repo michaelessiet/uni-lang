@@ -1,0 +1,10 @@
+Ok(4)
+Err(Error { message: "never over 100" })
+hello
+named 1
+tag1
+Ok([2, 3])
+Err(Error { message: "invalid integer: \"no\"" })
+named 3 0
+fallback
+tag3

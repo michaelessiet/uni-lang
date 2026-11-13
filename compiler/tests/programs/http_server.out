@@ -1,0 +1,31 @@
+200 {"id":"42","sort":"name"} Some("uni") Some("*")
+201 {"name":"Ada"} Some("session=abc123; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
+405 Some("GET")
+404
+file: a/b/c.txt
+200 {"id":"9","sort":"up"}
+Some("/users/9?sort=up")
+401
+admin page
+Ada L uni! dark
+title=Hello (field, text/plain);file=file body (a.txt, text/plain);
+HEAD 200 0 Some("24")
+200 Some("text/html; charset=utf-8") <h1>home</h1>
+Some("text/css; charset=utf-8")
+{"page": "docs"}
+404
+404
+204 Some("GET, POST, PUT, PATCH, DELETE, OPTIONS")
+Some("text/event-stream") event: tick|data: tick 1||event: tick|data: tick 2||event: tick|data: tick 3||
+200 OK | 200 OK
+true
+true
+100 Continue | 408 Request Timeout
+413 Content Too Large
+400 Bad Request
+408 Request Timeout
+20 slow responses, concurrent: true
+Ok(Some(echo: hello))
+Ok(Some(3 bytes))
+Ok(None)
+stopped

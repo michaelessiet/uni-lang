@@ -1,0 +1,5 @@
+error[E0101]: `for` cannot loop over text directly
+  --> compiler/tests/errors/for_over_text.uni:2:14
+   |
+ 2 |     for c in "abc" {
+   |              ^^^^^ choose what to loop over: `.chars()`, `.bytes()`, `.lines()` or `.split(separator)`

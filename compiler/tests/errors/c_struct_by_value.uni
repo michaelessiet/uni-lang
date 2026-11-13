@@ -1,0 +1,9 @@
+import c "stdio.h"
+
+fn first(file: c.FILE): i64 {
+    return 0
+}
+
+fn main() {
+    print(1)
+}

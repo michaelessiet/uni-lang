@@ -1,0 +1,186 @@
+//! Exhaustiveness of `match`: finds a value no arm handles, if there is one.
+
+use crate::ir::Pat;
+use crate::types::Ty;
+
+pub struct TypeInfo {
+    /// Field types of every variant of every enum.
+    pub enum_variants: Vec<Vec<Vec<Ty>>>,
+    pub enum_names: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Witness {
+    Wild,
+    Variant(usize, usize, Vec<Witness>),
+    Some(Box<Witness>),
+    None,
+    Ok(Box<Witness>),
+    Err(Box<Witness>),
+    Bool(bool),
+    Tuple(Vec<Witness>),
+}
+
+impl Witness {
+    pub fn render(&self, info: &TypeInfo) -> String {
+        match self {
+            Witness::Wild => "_".into(),
+            Witness::Variant(e, v, args) => {
+                let name = info.enum_names[*e][*v].clone();
+                if args.is_empty() {
+                    name
+                } else {
+                    format!("{}({})", name, args.iter().map(|a| a.render(info)).collect::<Vec<_>>().join(", "))
+                }
+            }
+            Witness::Some(w) => format!("Some({})", w.render(info)),
+            Witness::None => "None".into(),
+            Witness::Ok(w) => format!("Ok({})", w.render(info)),
+            Witness::Err(w) => format!("Err({})", w.render(info)),
+            Witness::Bool(b) => b.to_string(),
+            Witness::Tuple(items) => format!("({})", items.iter().map(|a| a.render(info)).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
+    /// The first enum variant mentioned, for pointing at its declaration.
+    pub fn first_variant(&self) -> Option<(usize, usize)> {
+        match self {
+            Witness::Variant(e, v, _) => Some((*e, *v)),
+            Witness::Some(w) | Witness::Ok(w) | Witness::Err(w) => w.first_variant(),
+            Witness::Tuple(items) => items.iter().find_map(|w| w.first_variant()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Ctor {
+    Variant(usize, usize),
+    Some,
+    None,
+    Ok,
+    Err,
+    Bool(bool),
+    Tuple(usize),
+    /// A literal of a type with too many values to list.
+    Lit,
+}
+
+fn all_ctors(t: &Ty, info: &TypeInfo) -> Option<Vec<Ctor>> {
+    match t {
+        Ty::Enum(e) => Some((0..info.enum_variants[*e].len()).map(|v| Ctor::Variant(*e, v)).collect()),
+        Ty::Option(_) => Some(vec![Ctor::Some, Ctor::None]),
+        Ty::Result(_, _) => Some(vec![Ctor::Ok, Ctor::Err]),
+        Ty::Bool => Some(vec![Ctor::Bool(true), Ctor::Bool(false)]),
+        Ty::Tuple(ts) => Some(vec![Ctor::Tuple(ts.len())]),
+        _ => None,
+    }
+}
+
+fn sub_types(c: &Ctor, t: &Ty, info: &TypeInfo) -> Vec<Ty> {
+    match (c, t) {
+        (Ctor::Variant(e, v), _) => info.enum_variants[*e][*v].clone(),
+        (Ctor::Some, Ty::Option(inner)) => vec![(**inner).clone()],
+        (Ctor::Ok, Ty::Result(v, _)) => vec![(**v).clone()],
+        (Ctor::Err, Ty::Result(_, e)) => vec![(**e).clone()],
+        (Ctor::Tuple(_), Ty::Tuple(ts)) => ts.clone(),
+        _ => vec![],
+    }
+}
+
+fn head(p: &Pat) -> Option<Ctor> {
+    match p {
+        Pat::Wild | Pat::Bind(_) => None,
+        Pat::Variant { enum_id, index, .. } => Some(Ctor::Variant(*enum_id, *index)),
+        Pat::Some(_) => Some(Ctor::Some),
+        Pat::None => Some(Ctor::None),
+        Pat::Ok(_) => Some(Ctor::Ok),
+        Pat::Err(_) => Some(Ctor::Err),
+        Pat::Bool(b) => Some(Ctor::Bool(*b)),
+        Pat::Tuple(items) => Some(Ctor::Tuple(items.len())),
+        Pat::Int(_) | Pat::Char(_) | Pat::Str(_) => Some(Ctor::Lit),
+    }
+}
+
+fn specialize(row: &[Pat], c: &Ctor, n: usize) -> Option<Vec<Pat>> {
+    let first = &row[0];
+    let mut out: Vec<Pat> = match first {
+        Pat::Wild | Pat::Bind(_) => vec![Pat::Wild; n],
+        _ => {
+            if head(first).as_ref() != Some(c) {
+                return None;
+            }
+            match first {
+                Pat::Variant { args, .. } => args.clone(),
+                Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) => vec![(**p).clone()],
+                Pat::Tuple(items) => items.clone(),
+                _ => vec![],
+            }
+        }
+    };
+    out.extend_from_slice(&row[1..]);
+    Some(out)
+}
+
+fn build(c: &Ctor, args: Vec<Witness>) -> Witness {
+    let mut args = args.into_iter();
+    match c {
+        Ctor::Variant(e, v) => Witness::Variant(*e, *v, args.collect()),
+        Ctor::Some => Witness::Some(Box::new(args.next().unwrap_or(Witness::Wild))),
+        Ctor::None => Witness::None,
+        Ctor::Ok => Witness::Ok(Box::new(args.next().unwrap_or(Witness::Wild))),
+        Ctor::Err => Witness::Err(Box::new(args.next().unwrap_or(Witness::Wild))),
+        Ctor::Bool(b) => Witness::Bool(*b),
+        Ctor::Tuple(_) => Witness::Tuple(args.collect()),
+        Ctor::Lit => Witness::Wild,
+    }
+}
+
+fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>> {
+    if tys.is_empty() {
+        return if rows.is_empty() { Some(vec![]) } else { None };
+    }
+    let t = &tys[0];
+    let heads: Vec<Ctor> = rows.iter().filter_map(|r| head(&r[0])).collect();
+    let default = || -> Vec<Vec<Pat>> { rows.iter().filter(|r| head(&r[0]).is_none()).map(|r| r[1..].to_vec()).collect() };
+    match all_ctors(t, info) {
+        Some(all) => {
+            let complete = all.iter().all(|c| heads.contains(c));
+            if complete {
+                for c in &all {
+                    let sub = sub_types(c, t, info);
+                    let n = sub.len();
+                    let spec: Vec<Vec<Pat>> = rows.iter().filter_map(|r| specialize(r, c, n)).collect();
+                    let mut ts = sub;
+                    ts.extend_from_slice(&tys[1..]);
+                    if let Some(w) = useful(&spec, &ts, info) {
+                        let rest = w[n..].to_vec();
+                        let mut out = vec![build(c, w[..n].to_vec())];
+                        out.extend(rest);
+                        return Some(out);
+                    }
+                }
+                None
+            } else {
+                let w = useful(&default(), &tys[1..], info)?;
+                let missing = all.iter().find(|c| !heads.contains(c)).unwrap();
+                let n = sub_types(missing, t, info).len();
+                let mut out = vec![build(missing, vec![Witness::Wild; n])];
+                out.extend(w);
+                Some(out)
+            }
+        }
+        None => {
+            let w = useful(&default(), &tys[1..], info)?;
+            let mut out = vec![Witness::Wild];
+            out.extend(w);
+            Some(out)
+        }
+    }
+}
+
+/// Returns a value that none of `pats` matches, or None if the patterns cover every value.
+pub fn missing(pats: &[Pat], t: &Ty, info: &TypeInfo) -> Option<Witness> {
+    let rows: Vec<Vec<Pat>> = pats.iter().map(|p| vec![p.clone()]).collect();
+    useful(&rows, &[t.clone()], info).map(|mut w| w.remove(0))
+}

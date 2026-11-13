@@ -1,0 +1,34 @@
+import net
+import http
+
+fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const port = l.port
+    const worker = spawn(() => {
+        match l.accept_blocking() {
+            Ok(conn) => {
+                const got = conn.read_blocking()
+                const w = conn.write_blocking("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\nX-A: 2\r\n\r\n5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n")
+                conn.close()
+            }
+            Err(_) => {}
+        }
+        match l.accept_blocking() {
+            Ok(conn) => {
+                const text = conn.read_text_blocking() ?? "?".copy()
+                const w = conn.write_blocking("echo: {text}")
+                conn.close()
+            }
+            Err(_) => {}
+        }
+    })
+    const r = http.get_blocking("http://127.0.0.1:{port}/")?
+    print(r.text())
+    print(r.header("x-a"))
+    const conn = net.connect_blocking("localhost", port)?
+    conn.write_blocking("ping")?
+    conn.finish_writing()
+    print(conn.read_text_blocking()?)
+    conn.close()
+    l.close()
+}

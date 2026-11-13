@@ -1,0 +1,6 @@
+error[E0131]: `Money` implements `Display` but has no method `display`
+  --> compiler/tests/errors/display_missing_method.uni:1:8
+   |
+ 1 | struct Money implements Display {
+   |        ^^^^^ add `fn display(self): String`
+   |                         ------- `Display` listed here

@@ -1,0 +1,44 @@
+import http
+import json
+
+fn hello(req: http.Request): http.Response {
+    if req.path() == "/echo" {
+        var v = json.object()
+        v.set("method", json.text(req.method))
+        v.set("name", json.text(req.query("name") ?? "nobody"))
+        v.set("body", json.text(req.text()))
+        return http.respond(200, v.to_json(), "application/json")
+    }
+    return http.respond(404, "no page {req.path()}\n")
+}
+
+fn main(): Result<void> {
+    const server = http.listen(0)?
+    const port = server.port()
+    const worker = spawn(() => {
+        for _ in 0..3 {
+            const r = server.handle_one_blocking(hello)
+        }
+    })
+    const a = http.get_blocking("http://127.0.0.1:{port}/echo?name=Ada%20L")?
+    print(a)
+    print(a.header("Content-Type"))
+    print(a.json()?.get("name"))
+    const b = http.post_blocking("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
+    print(b.text())
+    const c = http.get_blocking("http://127.0.0.1:{port}/missing")?
+    print("{c.status} {c.ok()} {c.text().trim()}")
+    print(http.get_blocking("http://127.0.0.1:1/"))
+    const secure = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const secure_port = secure.port()
+    const tls_server = secure.copy()
+    const tls_worker = spawn(() => {
+        const r = tls_server.handle_one_blocking(hello)
+    })
+    const s = http.get_blocking("https://localhost:{secure_port}/echo?name=TLS")?
+    print(s.text())
+    tls_worker.wait()
+    secure.close()
+    print(http.encode("a b&c/é"))
+    print(http.decode("a+b%26c%2F%C3%A9"))
+}

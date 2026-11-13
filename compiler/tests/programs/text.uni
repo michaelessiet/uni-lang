@@ -1,0 +1,62 @@
+// Text iterators, parsing, and maps inside structs and function parameters.
+struct Index {
+    words: Map<String, List<i64>>
+    seen: Set<String>
+}
+
+fn count(text: str): Map<String, i64> {
+    var out = Map<String, i64>.new()
+    for w in text.split(" ").filter((w) => !w.is_empty()) {
+        out.get_or_insert(w, 0) += 1
+    }
+    return out
+}
+
+fn total(counts: Map<String, i64>): i64 {
+    var t = 0
+    for _, n in counts {
+        t += n
+    }
+    return t
+}
+
+fn add(mut index: Index, word: str, at: i64) {
+    index.words.get_or_insert(word, List<i64>.new()).push(at)
+    index.seen.insert(word.copy())
+}
+
+fn main() {
+    const c = count("a  b a c b a")
+    print(c)
+    print(total(c))
+    var index = Index { words: Map<String, List<i64>>.new(), seen: Set<String>.new() }
+    for i, w in ["x", "y", "x"] {
+        add(mut index, w, i)
+    }
+    print(index.words)
+    print(index.seen.len)
+
+    // text edge cases
+    print("a,b,".split(",").to_list())
+    print("".split(",").to_list())
+    print(",".split(",").count())
+    print("ab--cd--".split("--").to_list())
+    print("one\r\ntwo\n\nthree\n".lines().to_list())
+    print("".lines().count())
+    print("héllo wörld".chars().to_list())
+    print("hé".bytes().to_list())
+    print("€".chars().count())
+    var caps = String.new()
+    for ch in "hello".chars().filter((ch) => ch != 'l') {
+        caps.push_char(ch)
+    }
+    print(caps)
+    print(i64.parse("42") ?? 0)
+    print(f64.parse("2.5x") ?? -1.0)
+    const sum = slow(c)
+    print(sum)
+}
+
+fn slow(m: Map<String, i64>): i64 {
+    return m.values().map((v) => v * 10).sum()
+}

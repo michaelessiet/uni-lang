@@ -24,25 +24,54 @@ fn main(): Result<void> {
 
 ## Status
 
-The language is specified and the compiler is not written yet.
+A minimal compiler exists. It builds the core of the language, every error
+example, and the benchmark program; the rest of the language follows the plan
+below.
 
 | Part | State |
 |---|---|
 | Language specification | [SPEC.md](SPEC.md), version 0.1 draft |
 | Example programs with expected output | [examples/](examples/README.md) |
-| Compiler error examples with expected text and JSON | [examples/errors/](examples/errors) |
-| Benchmarks and the C-parity gate | [bench/](bench/README.md); reference languages run, Uni joins when the compiler exists |
-| Compiler (Rust) | Not started |
+| Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |
+| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`; examples 01-08, 11, 13, 14, 15, 18, 19 and 20 pass |
+| Benchmarks and the C-parity gate | [bench/](bench/README.md); Uni is measured against C on every kernel |
+
+```
+cd compiler && cargo build --release && cd ..
+compiler/target/release/uni run examples/01_hello.uni
+python3 bench/run.py
+```
 
 ## Plan
 
 1. Specification and example programs.
 2. A minimal compiler in Rust: lexer, parser, type checker and C output, with
-   the C-parity gate and the error format in place from the first day.
-3. The rest of the core language: closures, interfaces, async.
-4. Standard library and C interop.
-5. Tooling: formatter, test runner, `check`, `fix`, `explain`.
-6. Package manager.
+   the C-parity gate and the error format in place from the first day. (Done.)
+3. The rest of the core language: closures, interfaces, async. (Done:
+   generics, interfaces, `any`, returned views, closures, iterator chains,
+   `shared`/`weak`, `async`/`await`/`spawn` with cancellable tasks, generic
+   enums, type aliases, functions as values, `Display`, `Mutex` and
+   `Channel`, `task.wait()`, optional chaining, `while const` and `mut`
+   pattern bindings.)
+4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
+   `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
+   `os` and `process` modules, and programs of several files with `import`
+   and `pub`. The `random`, `date`, `json`, `encoding`, `crypto`, `net` and
+   `http` modules are written in Uni and built into the compiler. Network I/O
+   runs on the async event loop with time limits, TLS for clients and
+   servers, and blocking versions for code that is not async. `http` has a
+   router with middleware, keep-alive, limits, static files, streaming and
+   server-sent events, WebSockets, and a client that reuses connections and
+   follows redirects.)
+5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
+   `uni fix`, `uni explain` for every error code, and `check` and `test` on
+   folders with `--filter`.)
+6. Package manager. (Done: git dependencies in `uni.toml`, minimal version
+   selection, `uni.lock` with hashes, `import pkg`, and `uni new`, `add`,
+   `remove`, `update`, `fetch`, `deps`. A registry can come later.)
+   Next, before step 7: building real programs in Uni and fixing what they
+   find ([docs/dogfooding.md](docs/dogfooding.md)). The first is
+   `examples/24_notes_service`, the end-to-end test of the language.
 7. Desktop platform layer and renderer (macOS, Windows, Linux).
 8. UI toolkit: layout, text, widgets, accessibility.
 9. iOS and Android.
