@@ -1,0 +1,7 @@
+pub struct Store {
+    n: i64 = 0
+}
+
+pub fn open(): Store {
+    return Store {}
+}

@@ -1,0 +1,23 @@
+struct P {
+    x: i64
+    y: i64
+}
+
+enum Light {
+    Red
+    Green
+}
+
+fn main() {
+    const a = true
+    const n = 3
+    print("{if a { "yes" } else { "no" }}")
+    print("n is {if n > 2 { "big" } else { "small" }}, padded {if a { n } else { 0 }:>4}!")
+    print("{P { x: 1, y: 2 }}")
+    const l = Light.Green
+    print("light: {match l { Red => "stop", Green => "go" }}")
+    print("{[1, 2, 3].iter().map((v) => { v * n }).to_list()}")
+    print("braces \{ and \} stay, {n:03}")
+    const m = Map<String, i64> { "a": 1 }
+    print("{m["a"]} {Map<String, i64> { "k": 2 }}")
+}

@@ -1000,7 +1000,7 @@ import json
 async fn user(req: http.Request): http.Response {
     var v = json.object()
     v.set("id", json.text(req.param("id") ?? "?"))
-    return http.json_response(200, v)
+    return http.json(200, v)
 }
 
 async fn logged(req: http.Request, next: http.Next): http.Response {
@@ -1026,7 +1026,7 @@ async fn main(): Result<void> {
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
 | `Config { max_body, max_header, request_timeout_ms, idle_timeout_ms, write_timeout_ms, max_connections, log }` | Defaults: 10 MB, 64 KB, 30 s, 60 s, 30 s, 1024, no log. Too large a body gets 413, too large headers 431, a slow request 408 |
-| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `all`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
+| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `any`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
 | `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
@@ -1034,7 +1034,7 @@ async fn main(): Result<void> {
 | `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
-| `http.text(status, body)`, `http.html`, `http.json_response(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
+| `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
 | `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
 | `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
 

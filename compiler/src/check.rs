@@ -230,6 +230,9 @@ pub struct Checker<'a> {
     consts: Vec<ConstInfo<'a>>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
+    /// The files this file imports as modules, by the name used here. A function may share
+    /// the name: `json.parse(text)` is the module, `json(value)` the function.
+    imports: HashMap<String, usize>,
     /// Multi-file programs: the module being checked, the scopes of the others (swapped in
     /// with `enter`), each module's own items with whether they are `pub`, module names,
     /// and the module each file holds.
@@ -412,6 +415,9 @@ use crate::modules::STD_MODULES;
 struct Scope {
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
+    /// The files this file imports as modules, by the name used here. A function may share
+    /// the name: `json.parse(text)` is the module, `json(value)` the function.
+    imports: HashMap<String, usize>,
     c_aliases: HashMap<String, Span>,
 }
 
@@ -525,6 +531,7 @@ impl<'a> Checker<'a> {
             consts: vec![],
             globals: HashMap::new(),
             modules: HashMap::new(),
+            imports: HashMap::new(),
             cur_module: 0,
             saved_scopes: vec![],
             own_items: vec![HashMap::new()],
@@ -755,7 +762,9 @@ impl<'a> Checker<'a> {
             ));
             return;
         }
-        if let Some(prev) = self.globals.get(&name.name) {
+        // A function may have the name of an imported module, which is only written before a dot.
+        let beside_module = matches!((self.globals.get(&name.name), sym), (Some(Sym::Module(_)), Sym::Fn(_)));
+        if let (Some(prev), false) = (self.globals.get(&name.name), beside_module) {
             let prev_span = self.sym_span(*prev);
             self.err(
                 Diagnostic::new("E0112", format!("`{}` is declared twice", name.name), name.span, "declared again here")
@@ -778,12 +787,14 @@ impl<'a> Checker<'a> {
         let cur = Scope {
             globals: std::mem::take(&mut self.globals),
             modules: std::mem::take(&mut self.modules),
+            imports: std::mem::take(&mut self.imports),
             c_aliases: std::mem::take(&mut self.c_aliases),
         };
         self.saved_scopes[prev] = cur;
         let next = std::mem::take(&mut self.saved_scopes[m]);
         self.globals = next.globals;
         self.modules = next.modules;
+        self.imports = next.imports;
         self.c_aliases = next.c_aliases;
         self.cur_module = m;
         prev
@@ -820,7 +831,12 @@ impl<'a> Checker<'a> {
             match &imp.names {
                 None => {
                     let last = imp.alias.clone().unwrap_or_else(|| imp.path.last().unwrap().clone());
+                    self.imports.insert(last.name.clone(), target);
+                    if let Some(Sym::Fn(_)) = self.globals.get(&last.name) {
+                        continue;
+                    }
                     if let Some(prev) = self.globals.get(&last.name).copied() {
+                        self.imports.remove(&last.name);
                         let at = self.sym_span(prev);
                         let mut d = Diagnostic::new("E0112", format!("`{}` is already declared in this file", last.name), last.span, "imported here");
                         if at != Span::default() {
@@ -4159,10 +4175,7 @@ impl<'a> Checker<'a> {
     /// The module a name stands for, if it is an imported file and not a local.
     fn imported_module(&self, base: &ast::Expr) -> Option<usize> {
         match &base.kind {
-            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => match self.globals.get(&n.name) {
-                Some(Sym::Module(m)) => Some(*m),
-                _ => None,
-            },
+            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => self.imports.get(&n.name).copied(),
             _ => None,
         }
     }
@@ -4202,7 +4215,7 @@ impl<'a> Checker<'a> {
 
     /// `module.Interface` in a bound, an `implements` list or `any`.
     fn qualified_iface(&mut self, m: &ast::Ident, n: &ast::Ident) -> Option<usize> {
-        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+        let Some(idx) = self.imports.get(&m.name).copied() else {
             self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file", m.name)));
             return None;
         };
@@ -4223,7 +4236,7 @@ impl<'a> Checker<'a> {
         if self.c_aliases.contains_key(&m.name) && args.is_empty() {
             return self.c_type_name(m, n, span, false);
         }
-        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+        let Some(idx) = self.imports.get(&m.name).copied() else {
             self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file, or import a C header", m.name)));
             return Ty::Poison;
         };
@@ -6457,11 +6470,25 @@ impl<'a> Checker<'a> {
                         // Values that point into the list being iterated cannot become a new list's owned elements.
                         let fresh = l.stages.iter().rev().find(|s| s.kind != ir::StageKind::Filter).map(|s| s.kind == ir::StageKind::Map).unwrap_or(false);
                         if self.is_owned(&cur) && !fresh {
-                            let shown = self.show(&cur);
-                            self.err(
-                                Diagnostic::new("E0303", format!("`to_list` cannot take the `{}` values out of the list it iterates", shown), span, "they still belong to that list")
-                                    .suggestion("copy them first: add `.map((x) => x.copy())` before `.to_list()`", vec![edit(Span::empty_at(name.span.lo - 1), ".map((x) => x.copy())")]),
-                            );
+                            if self.contains_fn(&cur) {
+                                let shown = self.show(&cur);
+                                self.err(Diagnostic::new(
+                                    "E0138",
+                                    format!("`{}` cannot be copied because it holds a closure or a task", shown),
+                                    name.span,
+                                    "`to_list` copies the values, which still belong to what is iterated",
+                                ));
+                                return ir::Expr::poison(span);
+                            }
+                            // The values still belong to what is iterated: the new list gets copies.
+                            self.push_scope();
+                            let id = self.hidden_local("item", cur.clone(), LocalKind::View, false, span);
+                            let srcs = self.view_sources(&l.seq);
+                            self.cur.locals[id].sources = srcs;
+                            self.pop_scope();
+                            let item = self.mk(K::Local(id), cur.clone(), span);
+                            let copy = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: item, mode: ParamMode::Read }]), cur.clone(), span);
+                            l.stages.push(ir::Stage { kind: ir::StageKind::Map, param: Some(id), body: Some(copy), ty: cur.clone() });
                         }
                         (ir::SinkKind::ToList, Ty::List(Box::new(cur)))
                     }
@@ -7544,7 +7571,8 @@ impl<'a> Checker<'a> {
             }
         }
         match &rty {
-            Ty::List(elem) => {
+            // A fixed array can be reordered in place like a list; it cannot grow or shrink.
+            Ty::List(elem) | Ty::Array(elem, _) if matches!(rty, Ty::List(_)) || matches!(m, "sort" | "sort_by" | "reverse" | "swap") => {
                 let elem = (**elem).clone();
                 if m == "extend" {
                     if !self.mutable_receiver(&recv, base.span, m) {

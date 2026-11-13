@@ -1,0 +1,43 @@
+struct P {
+    name: String
+    n: i64
+}
+
+fn main() {
+    var a = [3, 1, 2]
+    a.sort()
+    print(a)
+    a.reverse()
+    print(a)
+    a.swap(0, 2)
+    print(a)
+    a.sort_by((x, y) => x > y)
+    print(a)
+    print(a.contains(2))
+    var words = ["pear".copy(), "fig".copy(), "apple".copy()]
+    words.sort()
+    print(words)
+    words.sort_by((x, y) => x.len < y.len)
+    print(words)
+    var grid = [[2, 1], [9, 8]]
+    for mut row in grid {
+        row.sort()
+    }
+    print(grid)
+
+    var m = Map<String, i64>.new()
+    m["b"] = 2
+    m["a"] = 1
+    var keys = m.keys().to_list()
+    keys.sort()
+    print(keys)
+    const people: List<P> = [P { name: "ana", n: 1 }, P { name: "ben", n: 2 }]
+    const big = people.iter().filter((p) => p.n > 1).to_list()
+    print(big)
+    print(people)
+    const names: List<String> = people.iter().map((p) => p.name.copy()).to_list()
+    print(names)
+    const nested: List<List<i64>> = [[1], [2, 3]]
+    const again = nested.iter().to_list()
+    print(again)
+}

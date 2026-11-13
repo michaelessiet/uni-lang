@@ -1,6 +1,0 @@
-error[E0303]: `to_list` cannot take the `String` values out of the list it iterates
-  --> compiler/tests/errors/to_list_of_views.uni:4:20
-   |
- 4 |     const copies = names.iter().to_list()
-   |                    ^^^^^^^^^^^^^^^^^^^^^^ they still belong to that list
-suggestion: copy them first: add `.map((x) => x.copy())` before `.to_list()`

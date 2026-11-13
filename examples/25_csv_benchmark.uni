@@ -200,7 +200,7 @@ fn main(): Result<void> {
     print("revenue             {revenue:.2}")
 
     // Groups, largest revenue first.
-    var names: List<String> = table.by_category.keys().map((k) => k.copy()).to_list()
+    var names: List<String> = table.by_category.keys().to_list()
     names.sort_by((a, b) => table.by_category[a].revenue > table.by_category[b].revenue)
     for name in names[0..3] {
         const g = table.by_category[name]

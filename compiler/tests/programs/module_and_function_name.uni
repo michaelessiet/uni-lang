@@ -1,0 +1,16 @@
+import json
+
+// A function may share the name of an imported module: the module is only written before
+// a dot.
+fn json(n: i64): String {
+    return "\{\"n\": {n}\}"
+}
+
+fn main(): Result<void> {
+    const text = json(1)
+    print(text)
+    const v = json.parse(text)?
+    print(v.to_json())
+    const f = json
+    print(f(2))
+}

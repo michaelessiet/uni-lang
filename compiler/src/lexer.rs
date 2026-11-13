@@ -659,6 +659,7 @@ impl<'a> Lexer<'a> {
                     }
                     let start = self.pos;
                     let mut depth = 0i32;
+                    let mut braces = 0i32;
                     let mut last_colon: Option<usize> = None;
                     loop {
                         let p = self.pos;
@@ -666,13 +667,13 @@ impl<'a> Lexer<'a> {
                             None | Some('\n') => {
                                 return Err(self.err(at, p, "unterminated interpolation", "expected `}` to close this `{`"));
                             }
-                            Some('}') if depth == 0 => break,
-                            Some('{') | Some('}') => {
-                                return Err(self.err(p, p + 1, "an interpolated expression cannot contain `{` or `}`", "move this expression into a `const` first"));
-                            }
+                            // Braces inside the expression pair up: `{if a { "x" } else { "y" }}`.
+                            Some('}') if braces == 0 => break,
+                            Some('{') => braces += 1,
+                            Some('}') => braces -= 1,
                             Some('(') | Some('[') => depth += 1,
                             Some(')') | Some(']') => depth -= 1,
-                            Some(':') if depth == 0 => last_colon = Some(p),
+                            Some(':') if depth == 0 && braces == 0 => last_colon = Some(p),
                             Some('"') => {
                                 // A string inside the interpolation.
                                 loop {

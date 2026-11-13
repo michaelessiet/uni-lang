@@ -4461,6 +4461,20 @@ impl<'a> Gen<'a> {
         self.builtin_inner(b, args, ty, span)
     }
 
+    /// `sort`, `reverse` and `swap` on a fixed array use the list's code, through a list
+    /// header laid over the array's elements. Returns the list type and, for an array, how
+    /// to write that header given the array's address (`{}`).
+    fn array_as_list(&mut self, t: &Ty) -> (Ty, Option<String>) {
+        match t {
+            Ty::Array(elem, n) => {
+                let lt = Ty::List(elem.clone());
+                let ct = self.c_type(&lt);
+                (lt, Some(format!("&({}){{ .ptr = ({{}})->a, .len = {}, .cap = {} }}", ct, n, n)))
+            }
+            _ => (t.clone(), None),
+        }
+    }
+
     fn builtin_inner(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
         let arg = |g: &mut Self, i: usize| -> String {
             let a = &args[i];
@@ -4793,12 +4807,17 @@ impl<'a> Gen<'a> {
                     Builtin::ListRetain => "retain",
                     _ => "sort",
                 };
+                let (lt, over) = self.array_as_list(&lt);
                 let f = self.list_helper(&lt, op);
-                let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                if let Some(over) = over {
+                    vals[0] = over.replace("{}", &vals[0]);
+                }
                 format!("{}({})", f, vals.join(", "))
             }
             Builtin::ListSwap | Builtin::ListInsert | Builtin::ListRemove => {
                 let lt = args[0].expr.ty.clone();
+                let (lt, over) = self.array_as_list(&lt);
                 let op = match b {
                     Builtin::ListSwap => "swap",
                     Builtin::ListInsert => "insert",
@@ -4806,6 +4825,9 @@ impl<'a> Gen<'a> {
                 };
                 let f = self.list_helper(&lt, op);
                 let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                if let Some(over) = over {
+                    vals[0] = over.replace("{}", &vals[0]);
+                }
                 vals.push(self.loc(span));
                 format!("{}({})", f, vals.join(", "))
             }

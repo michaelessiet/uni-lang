@@ -212,7 +212,7 @@ pub fn html(status: i64, body: str): Response {
     return respond(status, body, "text/html; charset=utf-8")
 }
 
-pub fn json_response(status: i64, value: json.Value): Response {
+pub fn json(status: i64, value: json.Value): Response {
     return respond(status, value.to_json(), "application/json")
 }
 
@@ -316,7 +316,7 @@ pub struct Router {
     }
 
     // Any method.
-    pub fn all(mut self, pattern: str, own handler: Handler) {
+    pub fn any(mut self, pattern: str, own handler: Handler) {
         self.route("*", pattern, handler)
     }
 

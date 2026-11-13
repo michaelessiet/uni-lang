@@ -12,6 +12,8 @@ pub struct Parser<'a> {
     toks: Vec<Token>,
     pos: usize,
     no_struct: bool,
+    /// The function about to be parsed is a method, whose name may be a keyword.
+    member_fn: bool,
 }
 
 pub fn parse_program(src: &str) -> PResult<Program> {
@@ -21,7 +23,7 @@ pub fn parse_program(src: &str) -> PResult<Program> {
 /// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`.
 pub fn parse_range(src: &str, lo: usize, hi: usize) -> PResult<Program> {
     let toks = lexer::lex_range(src, lo, hi, false)?;
-    let mut p = Parser { src, toks, pos: 0, no_struct: false };
+    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false };
     p.program()
 }
 
@@ -104,6 +106,24 @@ impl<'a> Parser<'a> {
             }
             _ => Err(self.error_expected("a name")),
         }
+    }
+    /// The name of a method or field: a keyword is allowed, since it is always written
+    /// after a dot or before a colon (`routes.any(...)`, `token.type`).
+    fn member_name(&mut self) -> PResult<Ident> {
+        if self.at_keyword_name() {
+            let text = lexer::token_text(self.peek()).to_string();
+            let span = self.advance().span;
+            return Ok(Ident { name: text, span });
+        }
+        self.ident()
+    }
+    fn at_keyword_name(&self) -> bool {
+        let text = lexer::token_text(self.peek());
+        !matches!(self.peek(), Tok::Ident(_) | Tok::SelfKw | Tok::True | Tok::False | Tok::Null | Tok::Newline | Tok::Eof) && !text.is_empty() && text.chars().all(|c| c.is_ascii_lowercase())
+    }
+    /// Whether a field starts here: a name, or a keyword used as one, then `:`.
+    fn at_member_colon(&self) -> bool {
+        (matches!(self.peek(), Tok::Ident(_)) || self.at_keyword_name()) && matches!(self.peek_at(1), Tok::Colon)
     }
     fn skip_newlines(&mut self) {
         while self.at(&Tok::Newline) {
@@ -272,6 +292,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     let attrs = self.attrs()?;
+                    self.member_fn = true;
                     methods.push(self.fn_decl_body(attrs, false)?);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
@@ -331,7 +352,7 @@ impl<'a> Parser<'a> {
         let is_unsafe = self.eat(&Tok::Unsafe);
         let is_async = self.eat(&Tok::Async);
         self.expect(Tok::Fn)?;
-        let name = self.ident()?;
+        let name = if std::mem::take(&mut self.member_fn) { self.member_name()? } else { self.ident()? };
         let generics = self.generics()?;
         self.expect(Tok::LParen)?;
         let mut params = vec![];
@@ -397,7 +418,7 @@ impl<'a> Parser<'a> {
     }
 
     fn field(&mut self) -> PResult<Field> {
-        let name = self.ident()?;
+        let name = self.member_name()?;
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
         let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
@@ -417,9 +438,10 @@ impl<'a> Parser<'a> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) {
+            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
                 let attrs = self.attrs()?;
                 self.eat(&Tok::Pub);
+                self.member_fn = true;
                 methods.push(self.fn_decl(attrs)?);
                 if !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
@@ -447,9 +469,10 @@ impl<'a> Parser<'a> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) {
+            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
                 let attrs = self.attrs()?;
                 self.eat(&Tok::Pub);
+                self.member_fn = true;
                 methods.push(self.fn_decl(attrs)?);
                 if !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
@@ -1091,8 +1114,8 @@ impl<'a> Parser<'a> {
         self.no_struct = false;
         let mut args = vec![];
         while !self.at(&Tok::RParen) {
-            let name = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
-                let n = self.ident()?;
+            let name = if self.at_member_colon() {
+                let n = self.member_name()?;
                 self.advance();
                 Some(n)
             } else {
@@ -1284,7 +1307,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false };
+                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));
@@ -1397,10 +1420,10 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::RBrace) {
                 break;
             }
-            if fields.is_empty() && !(matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Colon)) {
+            if fields.is_empty() && !self.at_member_colon() {
                 return self.collection_lit(ty);
             }
-            let name = self.ident()?;
+            let name = self.member_name()?;
             self.expect(Tok::Colon)?;
             let value = self.expr()?;
             fields.push((name, value));

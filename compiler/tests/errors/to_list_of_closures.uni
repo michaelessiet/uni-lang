@@ -1,0 +1,5 @@
+fn main() {
+    const steps: List<fn(i64): i64> = [(n) => n + 1, (n) => n * 2]
+    const again = steps.iter().to_list()
+    print(again.len)
+}

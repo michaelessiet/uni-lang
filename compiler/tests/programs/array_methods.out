@@ -1,0 +1,13 @@
+[1, 2, 3]
+[3, 2, 1]
+[1, 2, 3]
+[3, 2, 1]
+true
+["apple", "fig", "pear"]
+["fig", "pear", "apple"]
+[[1, 2], [8, 9]]
+["a", "b"]
+[P { name: "ben", n: 2 }]
+[P { name: "ana", n: 1 }, P { name: "ben", n: 2 }]
+["ana", "ben"]
+[[1], [2, 3]]
