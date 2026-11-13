@@ -1,0 +1,10 @@
+error[E0308]: `start` is used after `names` was changed
+   --> compiler/tests/errors/view_of_returned_view.uni:16:11
+    |
+ 14 |     const start = top[0..3]
+    |           ----- `start` is a view of `names`, not a copy
+ 15 |     names.push("cat".copy())
+    |     ------------------------ `names` is changed here
+ 16 |     print(start)
+    |           ^^^^^ `start` points into `names` as it was before
+suggestion: keep a copy: change `top[0..3]` to `top[0..3].copy()` on line 14

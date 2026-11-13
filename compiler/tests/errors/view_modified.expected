@@ -1,0 +1,31 @@
+error[E0206]: `first` is a view and cannot be modified
+  --> compiler/tests/errors/view_modified.uni:8:5
+   |
+ 7 |     var first = lists[0]
+   |         ----- declared here, as a view
+ 8 |     first.push(2)
+   |     ^^^^^ `push` modifies it here, but `first` is a view of `lists`; change `lists` itself, or copy with `.copy()` where `first` is declared
+
+error[E0206]: `first` is a view and cannot be modified
+  --> compiler/tests/errors/view_modified.uni:9:14
+   |
+ 7 |     var first = lists[0]
+   |         ----- declared here, as a view
+ 9 |     grow(mut first)
+   |              ^^^^^ `grow` modifies it here, but `first` is a view of `lists`; change `lists` itself, or copy with `.copy()` where `first` is declared
+
+error[E0206]: `first` is a view and cannot be modified
+   --> compiler/tests/errors/view_modified.uni:10:18
+    |
+  7 |     var first = lists[0]
+    |         ----- declared here, as a view
+ 10 |     for mut n in first {
+    |                  ^^^^^ modified by `for mut`, but `first` is a view of `lists`; change `lists` itself, or copy with `.copy()` where `first` is declared
+
+error[E0206]: `slot` is a view and cannot be modified
+   --> compiler/tests/errors/view_modified.uni:15:5
+    |
+ 14 |     var slot = groups.get_or_insert("a", [])
+    |         ---- declared here, as a view
+ 15 |     slot.push(1)
+    |     ^^^^ `push` modifies it here, but `slot` is a view of `groups`; change `groups` itself, or copy with `.copy()` where `slot` is declared

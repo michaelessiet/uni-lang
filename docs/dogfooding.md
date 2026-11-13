@@ -54,6 +54,26 @@ tests:
   with no mutable globals, handlers had no way to reach the app's state.
 - `uni test --filter` listed and counted files none of whose tests matched.
 
+The CSV benchmark hit a silent trap, `var g = map.get_or_insert(key, Group {})`, where
+`g.count += 1` changed a copy and the map never saw it. That is now E0211. Looking at what
+else a `var` bound to a place could do found that the rule "the owner is frozen while a view
+is in use" (SPEC.md 10.3) was written down but never checked, so safe code could read freed
+memory:
+
+- A list changed through a view of it (`var first = lists[0]`, then `first.push(1)`) left
+  the real list pointing at a freed buffer. Nothing is changed through a view now (E0206).
+- A view used after its owner changed (`const first = names[0]`, `names.clear()`,
+  `print(first)`) read freed memory. Now E0308, with a fix that adds `.copy()`.
+- A list or map changed inside the `for` loop going through it. Now E0309; changing elements
+  in place, or changing and then leaving the loop, is still allowed.
+- `text.push(text)`, `items.extend(items[0..1])` and a closure using the value its call
+  changes all read data while it moved. Now E0208.
+- A value moved in one pass of a loop and used in the next, when a `continue` came between
+  them, was not reported as E0301.
+
+The check runs with the move checker, following the function's control flow, with fields
+tracked separately; the standard library and every example compiled unchanged under it.
+
 ### Rough edges still open
 
 Each one below has a workaround in the example, but writing it shows where Uni gets in the
@@ -76,15 +96,16 @@ way. They are the first fixes for the next step.
 6. **No async closures.** A handler with state is a closure that returns a task, which works,
    but `async (req) => { ... }` with `await` inside would be simpler.
 7. **The `json` module name blocks `fn json`**, so the constructor is `http.json_response`.
-8. **A copied map slot changes nothing.** `var g = map.get_or_insert(key, Group {})` copies a
-   plain struct, so `g.count += 1` is lost without a word. The benchmark hit this. Binding a
-   slot to a `var` and then changing it should be an error, or a warning that names the fix
-   (`map.get_or_insert(key, d).count += 1`, or a `mut self` method on the slot).
-9. **`[1, 2, 3]` is an array, and arrays have no `sort`.** A literal needs a `List<...>`
+8. **`[1, 2, 3]` is an array, and arrays have no `sort`.** A literal needs a `List<...>`
    annotation before list methods work; `sort`, `reverse` and `contains` should work on
    arrays too.
-10. **`map.keys().to_list()` is refused** for owned keys; it has to be
-    `map.keys().map((k) => k.copy()).to_list()`. `to_list()` could copy.
+9. **`map.keys().to_list()` is refused** for owned keys; it has to be
+   `map.keys().map((k) => k.copy()).to_list()`. `to_list()` could copy.
+10. **`shared mut` is not checked.** SPEC.md section 15 says that changing a `shared mut`
+    object while it is viewed through another handle traps in a debug build. The compiler
+    catches it through one handle (E0308), but there is no trap for two handles yet, so
+    `const v = a.items[0]`, `b.items.clear()`, `print(v)` reads freed memory when `a` and `b`
+    are the same object. It needs a count of live views in the object, in debug builds.
 
 ## The next step
 

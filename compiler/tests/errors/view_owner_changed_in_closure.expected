@@ -1,0 +1,9 @@
+error[E0308]: `first` is used after `names` was changed
+   --> compiler/tests/errors/view_owner_changed_in_closure.uni:11:15
+    |
+  8 |     const first = names[0]
+    |           ----- `first` is a view of `names`, not a copy
+ 10 |         names.clear()
+    |         ------------- `names` is changed here
+ 11 |         print(first)
+    |               ^^^^^ `first` points into `names` as it was before

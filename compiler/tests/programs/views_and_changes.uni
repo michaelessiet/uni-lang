@@ -1,0 +1,226 @@
+// Views and the changes that are allowed around them: none of this may be refused.
+// A view may be used until its owner changes; fields beside the viewed data, elements changed
+// in place, and changes followed by `break` or `return` do not disturb a view or a loop.
+struct Cell {
+    n: i64
+    tags: List<String>
+}
+
+struct Grid {
+    rows: List<List<Cell>>
+    names: Map<String, i64> = Map<String, i64>.new()
+    seen: i64 = 0
+
+    fn longest(self): &Cell {
+        return self.rows[0][0]
+    }
+
+    fn touch(mut self) {
+        for mut row in self.rows {
+            for mut cell in row {
+                cell.n += 1
+                cell.tags.push("t".copy())
+            }
+            row.push(Cell { n: 0, tags: [] })
+            print(row.len)
+        }
+        const top = self.longest()
+        print(top.n)
+        print(top.tags.len)
+        self.seen += 1
+    }
+
+    fn count(mut self, word: str) {
+        self.names.get_or_insert(word, 0) += 1
+        const n = self.names[word]
+        self.seen += n
+    }
+}
+
+fn apply(items: [String], f: fn(str): i64): i64 {
+    var total = 0
+    for s in items {
+        total += f(s)
+    }
+    return total
+}
+
+fn more() {
+    var g = Grid { rows: [[Cell { n: 1, tags: [] }]] }
+    g.touch()
+    g.count("a")
+    g.count("a")
+    print(g.names["a"])
+    print(g.seen)
+
+    var words: List<String> = ["bb".copy(), "a".copy(), "ccc".copy()]
+    var weights = Map<String, i64>.new()
+    weights["a"] = 3
+    weights["bb"] = 2
+    weights["ccc"] = 1
+    words.sort_by((a, b) => weights[a] < weights[b])
+    print(words)
+    words.retain((w) => w.len > 1)
+    print(words)
+    var seen = 0
+    print(apply(words, (s) => {
+        seen += 1
+        return s.len
+    }))
+    print(seen)
+    const long: List<str> = words.iter().filter((w) => w.len > 2).map((w) => w[0..2]).to_list()
+    print(long)
+    words.push("z".copy())
+    var opt: String? = "x".copy()
+    match opt {
+        Some(mut s) => s.push("y")
+        None => {}
+    }
+    print(opt)
+    var pair = ("a".copy(), [1, 2])
+    const (name, nums) = pair
+    print(name)
+    print(nums)
+    var cur = words[0]
+    for i in 0..words.len {
+        cur = words[i]
+        print(cur)
+    }
+    words.clear()
+}
+
+struct Item {
+    name: String
+    price: i64
+}
+
+struct Cart {
+    items: List<Item>
+    total: i64 = 0
+    log: List<String> = List<String>.new()
+
+    fn sum(mut self) {
+        for item in self.items {
+            self.total += item.price
+            self.log.push(item.name.copy())
+        }
+    }
+
+    fn bump(mut self) {
+        for mut item in self.items {
+            item.price += 1
+        }
+        for i in 0..self.items.len {
+            self.items[i].price += 1
+        }
+        for i, item in self.items {
+            if item.price > 100 {
+                self.items[i].name = "big".copy()
+            }
+        }
+    }
+
+    fn first_name(self): str {
+        return self.items[0].name
+    }
+}
+
+fn find(items: [Item], name: str): i64 {
+    for i, item in items {
+        if item.name == name {
+            return i
+        }
+    }
+    return -1
+}
+
+fn main() {
+    more()
+    var cart = Cart { items: [Item { name: "a".copy(), price: 5 }, Item { name: "b".copy(), price: 200 }] }
+    cart.sum()
+    cart.bump()
+    print(cart.total)
+    print(cart.first_name())
+    print(cart.log)
+
+    // A view used, then the owner changed: fine once the view is no longer used.
+    const first = cart.items[0]
+    print(first.name)
+    cart.items.push(Item { name: "c".copy(), price: 1 })
+    print(cart.items.len)
+
+    // Rebinding a view after the change.
+    var v = cart.items[0].name
+    print(v)
+    cart.items.clear()
+    cart.items.push(Item { name: "d".copy(), price: 1 })
+    v = cart.items[0].name
+    print(v)
+
+    // Early exit after a change.
+    var l: List<String> = ["x".copy(), "y".copy()]
+    const head = l[0]
+    if head.len == 5 {
+        l.clear()
+        return
+    }
+    print(head)
+
+    // Remove while searching, then stop.
+    for i, s in l {
+        if s == "y" {
+            l.remove(i)
+            break
+        }
+    }
+    print(l)
+
+    // Push a copy of an element.
+    l.push(l[0].copy())
+    l.push("{l[0]}!")
+    print(l)
+
+    // Maps: read, then write.
+    var m = Map<String, List<i64>>.new()
+    m["a"] = [1]
+    if const got = m.get("a") {
+        print(got.len)
+    }
+    m.get_or_insert("b", []).push(2)
+    m.get_or_insert("a", []).push(3)
+    const n = m["a"].len
+    m["c"] = [n]
+    for k, list in m {
+        print("{k} {list}")
+    }
+    var keys: List<String> = m.keys().map((k) => k.copy()).to_list()
+    for k in keys {
+        m.remove(k)
+    }
+    print(m.len)
+
+    // Text.
+    var text = "a,b,c".copy()
+    var count = 0
+    for part in text.split(",") {
+        count += part.len
+    }
+    text.push(",d")
+    const parts: List<str> = text.split(",").to_list()
+    print(parts.len + count)
+    var out = String.new()
+    for p in parts {
+        out.push(p)
+    }
+    print(out)
+
+    // while const with pop.
+    var stack: List<String> = ["1".copy(), "2".copy()]
+    while const top = stack.pop() {
+        if top == "2" {
+            stack.push("3".copy())
+        }
+        print(top)
+    }
+    print(find(cart.items, "d"))
+}

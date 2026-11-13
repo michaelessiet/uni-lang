@@ -1,0 +1,6 @@
+error[E0211]: `var g` would hold a copy of the value, not its place in `groups`
+  --> compiler/tests/errors/map_slot_copied.uni:7:9
+   |
+ 7 |     var g = groups.get_or_insert("a", Group {})
+   |         ^ changes to `g` would not reach `groups`
+   |             ----------------------------------- this is the value's place: change it there, or use `const` to only read it

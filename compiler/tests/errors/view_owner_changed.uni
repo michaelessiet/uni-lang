@@ -1,0 +1,6 @@
+fn main() {
+    var names: List<String> = ["ana".copy(), "ben".copy()]
+    const first = names[0]
+    names.clear()
+    print(first)
+}

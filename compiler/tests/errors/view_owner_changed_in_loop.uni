@@ -1,0 +1,10 @@
+fn main() {
+    var names: List<String> = ["ana".copy(), "ben".copy()]
+    var current = names[0]
+    var i = 0
+    while i < 2 {
+        print(current)
+        names.push("cat".copy())
+        i += 1
+    }
+}

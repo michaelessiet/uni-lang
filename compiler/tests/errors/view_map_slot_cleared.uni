@@ -1,0 +1,10 @@
+fn main() {
+    var groups = Map<String, List<i64>>.new()
+    const slot = groups.get_or_insert("a", [])
+    groups.clear()
+    print(slot)
+    if const found = groups.get("b") {
+        groups.remove("b")
+        print(found)
+    }
+}

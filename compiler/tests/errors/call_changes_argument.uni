@@ -1,0 +1,16 @@
+fn drain(mut names: List<String>, note: str) {
+    names.clear()
+    print(note)
+}
+
+fn main() {
+    var text = "hello".copy()
+    text.push(text)
+    text.push(text[0..2])
+    var numbers: List<i64> = [3, 1, 2]
+    numbers.extend(numbers[0..1])
+    numbers.sort_by((a, b) => a + numbers.len < b)
+    var names: List<String> = ["ana".copy()]
+    const first = names[0]
+    drain(mut names, first)
+}

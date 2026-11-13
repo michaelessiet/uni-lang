@@ -1,0 +1,23 @@
+fn main() {
+    var items: List<i64> = [1, 2, 3]
+    for n in items {
+        if n == 2 {
+            items.push(4)
+            continue
+        }
+        // Stopping the loop after a change is fine.
+        if n == 3 {
+            items.clear()
+            break
+        }
+    }
+    var counts = Map<String, i64>.new()
+    counts["a"] = 1
+    for word, n in counts {
+        counts["{word}{n}"] = n
+    }
+    var text = "a,b".copy()
+    for c in text.chars() {
+        text.push_char(c)
+    }
+}

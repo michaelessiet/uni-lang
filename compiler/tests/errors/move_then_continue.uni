@@ -1,0 +1,14 @@
+fn keep(own text: String) {
+    print(text)
+}
+
+fn main() {
+    const text = "hello".copy()
+    for i in 0..3 {
+        if i == 0 {
+            keep(text)
+            continue
+        }
+        print(i)
+    }
+}

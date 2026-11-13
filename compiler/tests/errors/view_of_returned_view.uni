@@ -1,0 +1,17 @@
+fn longest(names: [String]): &String {
+    var best = 0
+    for i, n in names {
+        if n.len > names[best].len {
+            best = i
+        }
+    }
+    return names[best]
+}
+
+fn main() {
+    var names: List<String> = ["ana".copy(), "benjamin".copy()]
+    const top = longest(names)
+    const start = top[0..3]
+    names.push("cat".copy())
+    print(start)
+}

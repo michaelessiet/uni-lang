@@ -1,0 +1,10 @@
+error[E0308]: `name` is used after `user` was changed
+   --> compiler/tests/errors/view_owner_assigned.uni:13:11
+    |
+  8 |     const name = user.name
+    |           ---- `name` is a view of `user`, not a copy
+ 12 |     user.name = "ben".copy()
+    |     ------------------------ `user` is changed here
+ 13 |     print(name)
+    |           ^^^^ `name` points into `user` as it was before
+suggestion: keep a copy: change `user.name` to `user.name.copy()` on line 8

@@ -1,0 +1,10 @@
+error[E0308]: `current` is used after `names` was changed
+  --> compiler/tests/errors/view_owner_changed_in_loop.uni:6:15
+   |
+ 3 |     var current = names[0]
+   |         ------- `current` is a view of `names`, not a copy
+ 6 |         print(current)
+   |               ^^^^^^^ `current` points into `names` as it was before
+ 7 |         names.push("cat".copy())
+   |         ------------------------ `names` is changed here
+suggestion: keep a copy: change `names[0]` to `names[0].copy()` on line 3

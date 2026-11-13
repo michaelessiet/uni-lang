@@ -2661,6 +2661,20 @@ impl<'a> Checker<'a> {
         match binding {
             ast::Binding::Name(name) => {
                 let owned = self.is_owned(&init.ty);
+                // `var x = map.get_or_insert(k, d)` would copy a plain value out of its slot, and
+                // changes to `x` would never reach the map.
+                if let (true, false, K::Builtin(Builtin::MapSlot, args)) = (is_var, owned, &init.kind) {
+                    let map = self.text(args[0].expr.span);
+                    self.err(
+                        Diagnostic::new(
+                            "E0211",
+                            format!("`var {}` would hold a copy of the value, not its place in `{}`", name.name, map),
+                            name.span,
+                            format!("changes to `{}` would not reach `{}`", name.name, map),
+                        )
+                        .related(value.span, "this is the value's place: change it there, or use `const` to only read it"),
+                    );
+                }
                 let cat = self.category(&init);
                 let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_));
                 if view {
@@ -2795,13 +2809,20 @@ impl<'a> Checker<'a> {
                 false
             }
             // `for mut` elements and `mut` pattern bindings point into a value that may change.
-            LocalKind::View if !is_bare && !(l.by_ref && l.mutable) => {
-                self.err(Diagnostic::new(
-                    "E0206",
-                    format!("`{}` is a view and cannot be modified", l.name),
-                    span,
-                    "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared",
-                ));
+            // A view may be pointed at something else (`view = other`), but nothing changes
+            // through it: not its parts, and not by a method or a `mut` argument. Growing a
+            // list through a view would leave its owner holding freed memory.
+            LocalKind::View if (!is_bare || action.is_some()) && !(l.by_ref && l.mutable) => {
+                let owner = l.sources.iter().find_map(|s| match s {
+                    ViewSource::Owner(id) if self.cur.locals[*id].name != l.name => Some(self.cur.locals[*id].name.clone()),
+                    _ => None,
+                });
+                let label = match (&owner, action) {
+                    (Some(o), Some(a)) => format!("{}, but `{}` is a view of `{}`; change `{}` itself, or copy with `.copy()` where `{}` is declared", a, l.name, o, o, l.name),
+                    (Some(o), None) => format!("it is a view of `{}`; change `{}` itself, or copy with `.copy()` where `{}` is declared", o, o, l.name),
+                    (None, _) => "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared".to_string(),
+                };
+                self.err(Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, label).related(l.decl, "declared here, as a view"));
                 false
             }
             _ => true,

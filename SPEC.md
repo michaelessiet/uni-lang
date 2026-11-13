@@ -534,13 +534,17 @@ The rules:
    owned closure. To keep the data, call `.copy()` to get an owner.
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
+   Using a view after its owner changed is E0308. The details are below.
 3. **Returned views come from parameters.** A function may return a view only
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view.
 4. **Mutable views are not stored.** A function may return `&mut T`; the
    result must be used immediately, as an assignment target or a `mut`
-   argument, as in `counts.get_or_insert(word, 0) += 1`.
+   argument, as in `counts.get_or_insert(word, 0) += 1`. Nothing is changed
+   through a view held in a variable (E0206). `var n = counts.get_or_insert(word, 0)`
+   would copy a plain value out of the map, so that changes to `n` were lost;
+   it is E0211.
 
 `&` appears only in return types. Parameters are already views, and locals
 infer it.
@@ -552,6 +556,40 @@ const top = longest(playlist)       // `playlist` is frozen while `top` is used
 print(top.title)
 playlist.push(new_track)            // fine: `top` is not used after this point
 ```
+
+**What freezing means.** The check follows the function's control flow, so a
+view is only in the way where it can still be used:
+
+```uni
+var names: List<String> = ["ana", "ben"]
+const first = names[0]              // a view into `names`
+print(first)
+names.push("cat")                   // fine: `first` is not used again
+print(first)                        // E0308 if this line is added
+```
+
+- **A change** is an assignment, a call that takes the value as `mut` (a
+  `mut self` method such as `push` included), a move, or a borrowed closure
+  that does one of these.
+- **Fields are separate.** A view of `user.name` is not disturbed by
+  `user.visits += 1`. Elements of a list or map are not told apart: a view of
+  `items[0]` ends when any part of `items` changes.
+- **A call does not change what its other arguments point into** (E0208):
+  `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
+  is a closure that uses the value its call changes, as in
+  `items.sort_by((a, b) => a + items.len < b)`. Arguments that are copied
+  (numbers, plain structs) are free: `items.push(items.len)`.
+- **A `for` loop freezes what it goes through** (E0309): the list, map, set or
+  text cannot grow, shrink or be replaced inside the loop. Changing an element
+  in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
+  is a change followed by `break` or `return`.
+- **A change through a mutable view** (a `for mut` element, a `mut` pattern
+  binding) ends the other views of the same data, but not the views it was
+  made from.
+- A function returning a view is taken to view every argument it got by view,
+  so `const top = longest(names)` freezes `names` while `top` is used.
+
+To keep data across a change, copy it: `const first = names[0].copy()`.
 
 ### 10.4 Why this is enough
 
