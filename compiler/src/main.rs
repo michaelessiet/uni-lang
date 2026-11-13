@@ -497,6 +497,10 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
             cmd.arg("-march=native");
         }
     }
+    // Without this the C compiler turns "allocate, then store zeros" into `calloc`, which in
+    // common C libraries is slower than `malloc` for small objects (it skips the per-thread
+    // cache). Zeroed lists still ask for `calloc` themselves.
+    cmd.arg("-fno-builtin-calloc");
     cmd.args(["-std=gnu11", "-w", "-pthread"]);
     // Extra C compiler flags, for example sanitizers when testing the compiler itself.
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {

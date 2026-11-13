@@ -747,6 +747,29 @@ impl<'a> Gen<'a> {
                 return self.drop_fn(inner);
             }
         }
+        if let Ty::Boxed(inner) = t {
+            // Two functions, shaped so that freeing a tree of boxes costs what hand-written C
+            // does: the test for an empty box is inlined where the box is dropped, and one
+            // function drops a value and frees its own box, calling itself for the boxes
+            // inside. (The value's own drop function is inlined into it; `noinline` keeps the
+            // C compiler from folding the recursion the other way round.)
+            let inner = (**inner).clone();
+            let m = self.mangle(t);
+            let (name, free_name) = (format!("uni_drop_{}", m), format!("uni_free_{}", m));
+            if self.helpers.insert(name.clone()) {
+                let ct = self.c_type(t);
+                self.protos.push_str(&format!("static inline void {}({} *x);\nstatic __attribute__((noinline)) void {}({} p);\n", name, ct, free_name, ct));
+                let d = self.drop_stmt(&inner, "p");
+                self.helpers_out.push_str(&format!(
+                    "static __attribute__((noinline)) void {free}({ct} p) {{\n    {d} free(p);\n}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
+                    free = free_name,
+                    ct = ct,
+                    d = d,
+                    name = name
+                ));
+            }
+            return name;
+        }
         let name = format!("uni_drop_{}", self.mangle(t));
         let ct = self.c_type(t);
         let proto = format!("static void {}({} *x)", name, ct);
@@ -777,10 +800,7 @@ impl<'a> Gen<'a> {
                     }
                     b.push_str("    free(x->ptr);\n");
                 }
-                Ty::Boxed(e) => {
-                    let d = g.drop_stmt(e, "*x");
-                    b.push_str(&format!("    if (*x) {{ {} free(*x); }}\n", d));
-                }
+                Ty::Boxed(_) => unreachable!("boxes have their own drop functions"),
                 Ty::Map(..) | Ty::Set(_) => {
                     let (k, v) = map_parts(&t);
                     let dk = g.drop_stmt(&k, "&x->keys[e]");
@@ -3750,7 +3770,10 @@ impl<'a> Gen<'a> {
                     _ => {
                         let ex = self.early_return(Some(format!("({}){{ .is_err = true, .err = {}.err }}", rt, r)));
                         let val = if e.ty == Ty::Void { "(void)0".to_string() } else { format!("{}.ok", r) };
-                        format!("({{ {} {} = {}; if ({}.is_err) {{ {} }} {}; }})", it, r, v, r, ex, val)
+                        // The error path is marked unlikely: without that, each `?` halves how
+                        // often the C compiler thinks the code after it runs, and after a few
+                        // it stops inlining there.
+                        format!("({{ {} {} = {}; if (__builtin_expect({}.is_err, 0)) {{ {} }} {}; }})", it, r, v, r, ex, val)
                     }
                 }
             }
@@ -3913,8 +3936,10 @@ impl<'a> Gen<'a> {
                 }
             }
             K::ErrorNew(msg) => {
+                // `error("...")` goes through a cold function, which tells the C compiler that
+                // the branch it is on is the unlikely one.
                 let v = self.expr(msg);
-                format!("((uni_Error){{ .message = {} }})", v)
+                format!("uni_error_new({})", v)
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
             K::Await(_) => unreachable!("`await` is lifted into statements by the checker"),

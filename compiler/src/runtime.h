@@ -16,6 +16,9 @@
 #define UNI_TAU 6.28318530717958647692
 #define UNI_INF (1.0 / 0.0)
 #define UNI_NORETURN __attribute__((noreturn))
+/* Making an error is the rare path: the C compiler lays out and inlines the code around a
+ * call to a cold function for the case where it is not called. */
+#define UNI_COLD __attribute__((cold, noinline))
 #define UNI_UNUSED __attribute__((unused))
 
 typedef struct uni_str {
@@ -725,7 +728,11 @@ static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, boo
 
 /* ---------- parsing ---------- */
 
-static uni_Error uni_error_parse(const char *prefix, uni_str text) {
+static UNI_COLD uni_Error uni_error_new(uni_String message) {
+    return (uni_Error){ .message = message };
+}
+
+static UNI_COLD uni_Error uni_error_parse(const char *prefix, uni_str text) {
     uni_String m = {0};
     uni_string_push_bytes(&m, prefix, (int64_t)strlen(prefix));
     uni_string_push_bytes(&m, "\"", 1);

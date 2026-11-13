@@ -28,7 +28,7 @@ static char *uni_cpath(uni_str s) {
 }
 
 /* `cannot <what> "<path>": <reason>` */
-static uni_String uni_io_error(const char *what, uni_str path, int code) {
+static UNI_COLD uni_String uni_io_error(const char *what, uni_str path, int code) {
     uni_String e = {0};
     uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
     uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
@@ -428,7 +428,7 @@ static int64_t uni_sys_utc_offset_min(int64_t unix_ms) {
     return (int64_t)lt.tm_gmtoff / 60;
 }
 
-static uni_String uni_net_error(const char *what, uni_str host, int64_t port, const char *reason) {
+static UNI_COLD uni_String uni_net_error(const char *what, uni_str host, int64_t port, const char *reason) {
     uni_String e = {0};
     uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
     uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
