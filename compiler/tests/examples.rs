@@ -46,6 +46,8 @@ fn uni(args: &[&str]) -> Output {
         .args(args)
         .current_dir(root())
         .env("SSL_CERT_FILE", root().join("compiler/tests/tls/cert.pem"))
+        // The tests keep their own build cache, apart from the user's.
+        .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
         .output()
         .expect("run uni")
 }

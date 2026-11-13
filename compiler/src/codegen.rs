@@ -206,6 +206,14 @@ struct Gen<'a> {
     /// A function of `io`, `fs`, `os` or `process` is called.
     uses_std: bool,
     uses_sync: bool,
+    /// The functions the program can reach, and those still to be generated. Nothing else is
+    /// written to the C file, so a program pays only for the parts of a module it uses.
+    needed: Vec<bool>,
+    queue: Vec<usize>,
+    /// In an async function: the cleanup helpers made so far (what each drops, and its name),
+    /// and their C code. Exits share them, so cleanup code does not grow with exits × variables.
+    shared_cleanups: Vec<(Vec<String>, String)>,
+    shared_cleanup_code: String,
     /// A value the next block owns from its start: an `if const` binding of a new value.
     pending_drop: Option<(String, Ty)>,
 }
@@ -240,6 +248,10 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         uses_map: false,
         uses_std: false,
         uses_sync: false,
+        needed: vec![false; p.fns.len()],
+        queue: vec![],
+        shared_cleanups: vec![],
+        shared_cleanup_code: String::new(),
         pending_drop: None,
     };
     g.weak_types = weak_types(p);
@@ -1092,6 +1104,7 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         if let Some(f) = display {
+            self.need(f);
             let fname = self.p.fns[f].c_name.clone();
             let by_ref = self.p.fns[f].params.first().map(|&p| self.p.fns[f].locals[p].by_ref).unwrap_or(false);
             let arg = if by_ref { "&x" } else { "x" };
@@ -2125,6 +2138,7 @@ impl<'a> Gen<'a> {
         let mut entries = vec![format!("{}_drop", name), format!("{}_copy", name), format!("{}_fmt", name)];
         let methods = self.p.interfaces[i].methods.clone();
         for (m, fid) in methods.iter().zip(fids) {
+            self.need(fid);
             let f = &self.p.fns[fid];
             let rt = self.c_type(&m.ret);
             let mut ps = vec!["void *self".to_string()];
@@ -2291,9 +2305,19 @@ impl<'a> Gen<'a> {
             }
             self.ensure_enum(i);
         }
+        // Start from `main` (or the tests) and generate what it reaches.
+        if self.opts.test {
+            for t in self.p.tests.clone() {
+                self.need(t);
+            }
+        } else if let Some(m) = self.p.main {
+            self.need(m);
+        }
+        self.generate_needed();
+        let main = self.main_fn();
+        self.generate_needed();
         let mut fn_protos = String::new();
-        let selected: Vec<usize> =
-            (0..self.p.fns.len()).filter(|&i| (self.opts.test || self.p.fns[i].is_test.is_none()) && self.p.fns[i].tparams.is_empty()).collect();
+        let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
         for &i in &selected {
             let f = &self.p.fns[i];
             if f.is_extern {
@@ -2308,13 +2332,6 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
         }
-        for &i in &selected {
-            if self.p.fns[i].is_extern {
-                continue;
-            }
-            self.function(i);
-        }
-        let main = self.main_fn();
         while let Some(t) = self.pending_rc.pop() {
             let name = format!("uni_Rc_{}", self.mangle(&t));
             let it = self.c_type(&t);
@@ -2356,6 +2373,32 @@ impl<'a> Gen<'a> {
         out.push_str(&self.funcs);
         out.push_str(&main);
         out
+    }
+
+    fn need(&mut self, f: usize) {
+        if !self.needed[f] {
+            self.needed[f] = true;
+            self.queue.push(f);
+        }
+    }
+
+    /// Generates every function waiting in the queue, and whatever they call in turn.
+    fn generate_needed(&mut self) {
+        while let Some(i) = self.queue.pop() {
+            let mut body = self.p.fns[i].body.clone();
+            let mut found = vec![];
+            ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+                K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
+                K::Closure(c) => found.push(c.fid),
+                _ => {}
+            });
+            for f in found {
+                self.need(f);
+            }
+            if !self.p.fns[i].is_extern {
+                self.function(i);
+            }
+        }
     }
 
     fn signature(&mut self, f: &Function) -> String {
@@ -2508,6 +2551,8 @@ impl<'a> Gen<'a> {
         self.async_mode = true;
         self.frame_fields = vec![];
         self.resume_points = 0;
+        self.shared_cleanups = vec![];
+        self.shared_cleanup_code = String::new();
         let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
         let mut params = vec![];
         for &p in &f.params {
@@ -2553,6 +2598,9 @@ impl<'a> Gen<'a> {
         }
         self.defs.push_str(&format!("struct {} {{\n    uni_task hdr;\n{}}};\n", frame, fields));
         let poll = format!("uni_poll_{}", f.c_name);
+        let cleanups = std::mem::take(&mut self.shared_cleanup_code);
+        self.shared_cleanups = vec![];
+        self.funcs.push_str(&cleanups);
         self.funcs.push_str(&format!("static int {}(uni_task *t) {{\n    struct {} *F = (struct {} *)t;\n{}}}\n\n", poll, frame, frame, body));
         let sig = self.signature(f);
         let mut ctor = format!("{} {{\n    struct {} *F = (struct {} *)uni_task_new(sizeof *F, {});\n", sig, frame, frame, poll);
@@ -2726,6 +2774,47 @@ impl<'a> Gen<'a> {
                 out.push(d);
             }
         }
+        self.share_cleanup(out)
+    }
+
+    /// In an async function every variable lives in the frame, so the drops at an exit can
+    /// move into a helper that takes the frame. The list at one exit ends with the list of an
+    /// earlier one (variables are dropped newest first), so each helper drops what is new and
+    /// calls the helper before it.
+    fn share_cleanup(&mut self, stmts: Vec<String>) -> Vec<String> {
+        fn frame_drop(s: &str) -> bool {
+            let ident = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+            match s.strip_suffix(");").and_then(|r| r.split_once("(&F->")) {
+                Some((f, field)) => ident(f) && ident(field),
+                None => false,
+            }
+        }
+        if !self.async_mode {
+            return stmts;
+        }
+        let start = stmts.iter().rposition(|s| !frame_drop(s)).map(|i| i + 1).unwrap_or(0);
+        let tail = &stmts[start..];
+        if tail.len() < 4 {
+            return stmts;
+        }
+        let name = match self.shared_cleanups.iter().find(|(l, _)| l.as_slice() == tail) {
+            Some((_, n)) => n.clone(),
+            None => {
+                let f = self.f.unwrap();
+                let name = format!("uni_clean{}_{}", self.shared_cleanups.len(), f.c_name);
+                // The longest earlier list this one ends with.
+                let base = self.shared_cleanups.iter().filter(|(l, _)| l.len() < tail.len() && tail.ends_with(l)).max_by_key(|(l, _)| l.len()).cloned();
+                let (own, call) = match &base {
+                    Some((l, n)) => (&tail[..tail.len() - l.len()], format!(" {}(F);", n)),
+                    None => (tail, String::new()),
+                };
+                self.shared_cleanup_code.push_str(&format!("static void {}(struct uni_frame_{} *F) {{ {}{} }}\n", name, f.c_name, own.join(" "), call));
+                self.shared_cleanups.push((tail.to_vec(), name.clone()));
+                name
+            }
+        };
+        let mut out = stmts[..start].to_vec();
+        out.push(format!("{}(F);", name));
         out
     }
 

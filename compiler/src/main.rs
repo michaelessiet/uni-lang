@@ -1,6 +1,7 @@
 //! `uni`: the Uni compiler. Uni source goes in, C comes out, and the system C compiler builds it.
 
 mod ast;
+mod cache;
 mod check;
 mod cimport;
 mod codegen;
@@ -405,17 +406,43 @@ fn c_compiler() -> String {
         return cc;
     }
     for cc in ["clang", "cc", "gcc"] {
-        if Command::new(cc).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        if cache::find_in_path(cc).is_some() {
             return cc.to_string();
         }
     }
     "cc".to_string()
 }
 
+#[derive(Default)]
 struct BuildOptions {
     release: bool,
     cpu_native: bool,
     test: bool,
+    /// `-g`: debug information for the generated C, for use with a C debugger.
+    debug_info: bool,
+}
+
+impl BuildOptions {
+    /// Everything about the options that changes the executable, for the cache key.
+    fn settings(&self) -> String {
+        format!("release={} native={} test={} g={} cflags={}", self.release, self.cpu_native, self.test, self.debug_info, std::env::var("UNI_CFLAGS").unwrap_or_default())
+    }
+}
+
+/// A built executable: in the build cache, or in a scratch folder that goes away with it.
+struct Artifact {
+    exe: PathBuf,
+    /// It was already in the cache: nothing was compiled.
+    fresh: bool,
+    scratch: Option<PathBuf>,
+}
+
+impl Drop for Artifact {
+    fn drop(&mut self) {
+        if let Some(d) = &self.scratch {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
 }
 
 fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) -> bool {
@@ -429,7 +456,11 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     if opts.release {
         cmd.args(["-O3", "-ffp-contract=off"]);
     } else {
-        cmd.args(["-O0", "-g", "-ffp-contract=off"]);
+        cmd.args(["-O0", "-ffp-contract=off"]);
+    }
+    // Uni's own messages carry source positions already; `-g` is for stepping through the C.
+    if opts.debug_info {
+        cmd.arg("-g");
     }
     if opts.cpu_native {
         if std::env::consts::ARCH == "aarch64" {
@@ -469,9 +500,17 @@ fn scratch_dir() -> PathBuf {
     dir
 }
 
-fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
+/// Builds a program, or finds it in the build cache. `None` when it has errors, which have
+/// been printed.
+fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let src = &l.src;
-    let Some(program) = front_end(l, opts.test, false) else { return false };
+    // A C header's contents are not part of the key, so programs that import C are always built.
+    let imports_c = l.mods.iter().any(|m| m.ast.items.iter().any(|i| matches!(i, ast::Item::Import(imp) if imp.c_header.is_some())));
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    if let Some(exe) = key.as_deref().and_then(cache::lookup) {
+        return Some(Artifact { exe, fresh: true, scratch: None });
+    }
+    let program = front_end(l, opts.test, false)?;
     let c = codegen::generate(&program, src, &codegen::Options { release: opts.release, test: opts.test });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
@@ -483,7 +522,38 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     for l in &program.c_links {
         extra.push(format!("-l{}", l));
     }
-    compile_c(&c, out, opts, &extra)
+    if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
+        if !compile_c(&c, &staged, opts, &extra) {
+            return None;
+        }
+        if let Some(exe) = cache::store(&staged, key) {
+            return Some(Artifact { exe, fresh: false, scratch: None });
+        }
+        let _ = std::fs::remove_file(&staged);
+    }
+    let dir = scratch_dir();
+    let exe = dir.join("program");
+    let ok = compile_c(&c, &exe, opts, &extra);
+    let artifact = Artifact { exe, fresh: false, scratch: Some(dir) };
+    if ok {
+        Some(artifact)
+    } else {
+        None
+    }
+}
+
+/// Builds a program and puts the executable at `out`.
+fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
+    let Some(a) = build(l, opts) else { return false };
+    // Copied beside the target and moved into place, so a running copy is never written over.
+    let tmp = out.with_file_name(format!(".{}.tmp{}", out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), std::process::id()));
+    let done = std::fs::copy(&a.exe, &tmp).and_then(|_| std::fs::rename(&tmp, out));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("uni: cannot write {}: {}", out.display(), e);
+        return false;
+    }
+    true
 }
 
 fn run_binary(path: &Path, args: &[String]) -> i32 {
@@ -502,12 +572,10 @@ fn cmd_run(args: &[String]) -> i32 {
         return 2;
     };
     let src = load(file);
-    let dir = scratch_dir();
-    let exe = dir.join("program");
-    let ok = build_to(&src, &exe, &BuildOptions { release: false, cpu_native: false, test: false });
-    let code = if ok { run_binary(&exe, &args[1..]) } else { 1 };
-    let _ = std::fs::remove_dir_all(&dir);
-    code
+    match build(&src, &BuildOptions::default()) {
+        Some(a) => run_binary(&a.exe, &args[1..]),
+        None => 1,
+    }
 }
 
 fn cmd_test(args: &[String]) -> i32 {
@@ -515,14 +583,13 @@ fn cmd_test(args: &[String]) -> i32 {
     let paths = positional(args, &["--filter"]);
     let files = uni_files(&paths);
     let single = paths.len() == 1 && !Path::new(&paths[0]).is_dir();
-    let dir = scratch_dir();
-    let exe = dir.join("tests");
+    let opts = BuildOptions { test: true, ..Default::default() };
     if single {
         let src = load(&files[0].0);
-        let ok = build_to(&src, &exe, &BuildOptions { release: false, cpu_native: false, test: true });
-        let code = if ok { run_tests(&exe, filter.as_deref(), false).2 } else { 1 };
-        let _ = std::fs::remove_dir_all(&dir);
-        return code;
+        return match build(&src, &opts) {
+            Some(a) => run_tests(&a.exe, filter.as_deref(), false).2,
+            None => 1,
+        };
     }
     // Every file with tests, each built as the start of a program.
     let (mut passed, mut failed, mut broken, mut count) = (0, 0, 0, 0);
@@ -536,15 +603,14 @@ fn cmd_test(args: &[String]) -> i32 {
         count += 1;
         println!("{}", file);
         let src = load_in(&file, root.as_deref());
-        if !build_to(&src, &exe, &BuildOptions { release: false, cpu_native: false, test: true }) {
+        let Some(a) = build(&src, &opts) else {
             broken += 1;
             continue;
-        }
-        let (p, f, _) = run_tests(&exe, filter.as_deref(), true);
+        };
+        let (p, f, _) = run_tests(&a.exe, filter.as_deref(), true);
         passed += p;
         failed += f;
     }
-    let _ = std::fs::remove_dir_all(&dir);
     let files = if count == 1 { "1 file".to_string() } else { format!("{} files", count) };
     if broken > 0 {
         println!("{} passed, {} failed, {} file{} did not build (in {})", passed, failed, broken, if broken == 1 { "" } else { "s" }, files);
@@ -597,10 +663,12 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut release = false;
     let mut cpu_native = false;
     let mut emit_c = false;
+    let mut debug_info = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--release" => release = true,
+            "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
             "--cpu" => {
                 i += 1;
@@ -644,7 +712,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     let out = PathBuf::from(out.unwrap_or(stem));
-    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false }) {
+    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false, debug_info }) {
         0
     } else {
         1
