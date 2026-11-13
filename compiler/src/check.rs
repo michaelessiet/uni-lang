@@ -457,6 +457,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
+        ("os", "peak_memory") => (F::OsPeakMemory, vec![], I64, false),
         ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
         ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
         // Internal to the standard library's Uni modules.
@@ -496,7 +497,7 @@ fn std_names(m: &str) -> &'static str {
     match m {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
-        "os" => "`args`, `env`, `exit` and `cwd`",
+        "os" => "`args`, `env`, `exit`, `cwd` and `peak_memory`",
         "process" => "`run` and `output`",
         _ => "",
     }

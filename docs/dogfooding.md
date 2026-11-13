@@ -76,6 +76,15 @@ way. They are the first fixes for the next step.
 6. **No async closures.** A handler with state is a closure that returns a task, which works,
    but `async (req) => { ... }` with `await` inside would be simpler.
 7. **The `json` module name blocks `fn json`**, so the constructor is `http.json_response`.
+8. **A copied map slot changes nothing.** `var g = map.get_or_insert(key, Group {})` copies a
+   plain struct, so `g.count += 1` is lost without a word. The benchmark hit this. Binding a
+   slot to a `var` and then changing it should be an error, or a warning that names the fix
+   (`map.get_or_insert(key, d).count += 1`, or a `mut self` method on the slot).
+9. **`[1, 2, 3]` is an array, and arrays have no `sort`.** A literal needs a `List<...>`
+   annotation before list methods work; `sort`, `reverse` and `contains` should work on
+   arrays too.
+10. **`map.keys().to_list()` is refused** for owned keys; it has to be
+    `map.keys().map((k) => k.copy()).to_list()`. `to_list()` could copy.
 
 ## The next step
 
@@ -120,6 +129,28 @@ exit status. Its own `test` blocks and an `.out` file, like the notes service.
 
 ### 4. Performance
 
+Done so far:
+
+- **`examples/25_csv_benchmark.uni`** makes, reads and works through a 50 MB CSV file, and
+  `bench/csv` has the same program in C, Rust, Go and Python. On the test machine Uni takes
+  0.67s with a 105 MB peak; C takes 1.08s with the same memory, Rust 0.75s
+  ([the table](../bench/csv/README.md)). Writing it led to four runtime fixes: interpolation
+  straight into the string being built, exact integer and fixed-decimal formatting without
+  `snprintf`, a sort generated for the element type, and a faster UTF-8 check.
+- **Build times.** The C compiler was the whole cost: the front end takes about 0.05s for the
+  notes service, the C compiler 0.9s. Now a build cache skips unchanged programs (0.95s to
+  0.02s), only reachable functions are written to C (a small program importing `http` went
+  from 800 KB of C to 66 KB), async functions share their cleanup code, and debug builds
+  leave out `-g`. A first build of the notes service takes 0.6s.
+
+Still to do:
+
+- **Editing one file rebuilds the whole program** (0.6s for the notes service, most of it
+  the standard library's C). The fix is one C file per module, compiled in parallel and
+  cached separately, so a change costs only its own module. The runtime's global state has
+  to move out of `static` variables first.
+- **Exits in ordinary functions repeat their cleanup**, as async functions did: code size
+  grows with exits × variables. Shared cleanup labels would shrink the C further.
 - A benchmark of the notes service in release builds (requests per second, memory per
   connection), kept in `bench/` beside the C-parity gate.
 - The event loop waits with `poll()`, which is O(connections) per wakeup. Use `epoll` on

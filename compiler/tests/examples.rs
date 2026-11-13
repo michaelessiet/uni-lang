@@ -440,6 +440,23 @@ fn folders() {
     assert!(!e.status.success());
 }
 
+/// The CSV benchmark at a small size: the same results as `examples/25_csv_benchmark.out`, in
+/// a debug build with every check on, and in a release build.
+#[test]
+fn csv_benchmark() {
+    let want = read("examples/25_csv_benchmark.out");
+    let debug = uni(&["run", "examples/25_csv_benchmark.uni", "2", "quiet"]);
+    assert_eq!(String::from_utf8_lossy(&debug.stdout), want, "{}", String::from_utf8_lossy(&debug.stderr));
+    let release = uni(&["run", "--release", "examples/25_csv_benchmark.uni", "2", "quiet"]);
+    assert_eq!(String::from_utf8_lossy(&release.stdout), want, "{}", String::from_utf8_lossy(&release.stderr));
+    // With timings: one line per phase, a total and the peak memory.
+    let timed = uni(&["run", "--release", "examples/25_csv_benchmark.uni", "1"]);
+    let out = String::from_utf8_lossy(&timed.stdout).to_string();
+    for phase in ["generate", "write", "read", "parse", "sums", "groups", "sort", "fibonacci", "recursion", "threads", "total", "peak memory"] {
+        assert!(out.lines().any(|l| l.starts_with(phase)), "no `{}` line in:\n{}", phase, out);
+    }
+}
+
 /// The build cache: an unchanged program is not built again, a changed one is, and
 /// `UNI_NO_CACHE` and `uni clean` do what they say.
 #[test]

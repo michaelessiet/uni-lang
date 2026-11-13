@@ -296,6 +296,7 @@ pub enum StdFn {
     OsEnv,
     OsExit,
     OsCwd,
+    OsPeakMemory,
     ProcessRun,
     ProcessOutput,
     StringFromUtf8,

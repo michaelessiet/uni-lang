@@ -115,8 +115,9 @@ Literals:
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
 Interpolated expressions may not contain `{` or `}`. Format specs: `.N` fixed
-decimals, `N` minimum width (right-aligned), `<N` left-aligned, `0N`
-zero-padded, `x` hexadecimal.
+decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
+zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
+`printf` does.
 
 ## 4. Types [core]
 
@@ -806,7 +807,8 @@ A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
 `List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
 `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
-another list's elements. `first` and `last` give an optional view of an
+another list's elements. `sort` and `sort_by` keep equal elements in the
+order they were in. `first` and `last` give an optional view of an
 element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
@@ -871,6 +873,7 @@ system is `@blocking` (section 21), and everything that can fail returns a
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
 | `os.cwd(): Result<String>` | The current directory |
+| `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
 | `process` (all `@blocking`) | |
@@ -1636,5 +1639,4 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 - Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
-- Whether `sort` and `sort_by` keep the order of equal elements.
 - Everything marked [draft] above.

@@ -40,6 +40,25 @@ say. Run all commands from the repository root.
 | `23_modules/` | A program in several files: `import`, `pub`, `uni.toml` |
 | `24_notes_service/` | The end-to-end test: an HTTP service with a router, middleware, signed-cookie sessions, a JSON API, WebSocket live updates, static files and a store saved to disk, driven by a scripted client; `test` blocks in its modules |
 
+## The benchmark
+
+`25_csv_benchmark.uni` tests speed and memory: it writes a CSV file of random
+rows (50 MB unless told otherwise), reads it back, and sums, groups, sorts
+and computes Fibonacci numbers over it, timing each phase and reporting the
+most memory held at once.
+
+```
+uni run --release examples/25_csv_benchmark.uni          # 50 MB, with timings
+uni run --release examples/25_csv_benchmark.uni 200      # 200 MB
+python3 bench/csv/run.py                                 # against C, Rust, Go and Python
+```
+
+The data comes from a fixed seed, so the results are the same on every run.
+`25_csv_benchmark.out` is the exact output of
+`uni run examples/25_csv_benchmark.uni 2 quiet` (2 MB, results only), which
+the tests check in debug and release builds. [bench/csv](../bench/csv/README.md)
+has the same program in four other languages and the comparison.
+
 ## Programs that must not compile
 
 Each `errors/NAME.uni` contains exactly one mistake.

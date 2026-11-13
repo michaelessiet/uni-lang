@@ -35,6 +35,7 @@ below.
 | Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |
 | Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`; examples 01-08, 11, 13, 14, 15, 18, 19 and 20 pass |
 | Benchmarks and the C-parity gate | [bench/](bench/README.md); Uni is measured against C on every kernel |
+| CSV benchmark | [bench/csv/](bench/csv/README.md): a 50 MB file made, parsed, sorted and summed in Uni, C, Rust, Go and Python |
 
 ```
 cd compiler && cargo build --release && cd ..

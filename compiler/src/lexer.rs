@@ -718,7 +718,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Format specs: `.N`, `N`, `<N`, `0N`, `x`, and combinations such as `<8.2`.
+/// Format specs: `.N`, `N`, `<N`, `>N`, `0N`, `x`, and combinations such as `<8.2`.
 pub fn parse_spec(s: &str) -> Option<FmtSpec> {
     let mut spec = FmtSpec { left: false, zero: false, width: None, precision: None, hex: false };
     let b = s.as_bytes();
@@ -726,8 +726,13 @@ pub fn parse_spec(s: &str) -> Option<FmtSpec> {
         return None;
     }
     let mut i = 0;
+    let mut explicit_right = false;
     if b[i] == b'<' {
         spec.left = true;
+        i += 1;
+    } else if b[i] == b'>' {
+        // Right alignment is the default; `>` says so out loud.
+        explicit_right = true;
         i += 1;
     } else if b[i] == b'0' && b.len() > 1 && b[1].is_ascii_digit() {
         spec.zero = true;
@@ -739,7 +744,7 @@ pub fn parse_spec(s: &str) -> Option<FmtSpec> {
     }
     if i > ws {
         spec.width = s[ws..i].parse().ok();
-    } else if spec.left {
+    } else if spec.left || explicit_right {
         return None;
     }
     if i < b.len() && b[i] == b'.' {

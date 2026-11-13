@@ -493,16 +493,26 @@ static inline void uni_write_str(uni_out *o, uni_str s) {
     uni_write(o, s.ptr, s.len);
 }
 
-static void uni_fmt_i64(uni_out *o, int64_t v) {
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    uni_write(o, buf, n);
+/* Decimal digits of `v`, written backwards so that they end at `end`; returns where they start. */
+static inline char *uni_digits(char *end, uint64_t v) {
+    do {
+        *--end = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    return end;
 }
 
 static void uni_fmt_u64(uni_out *o, uint64_t v) {
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    uni_write(o, buf, n);
+    char buf[24];
+    char *p = uni_digits(buf + sizeof buf, v);
+    uni_write(o, p, buf + sizeof buf - p);
+}
+
+static void uni_fmt_i64(uni_out *o, int64_t v) {
+    char buf[24];
+    char *p = uni_digits(buf + sizeof buf, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
+    if (v < 0) *--p = '-';
+    uni_write(o, p, buf + sizeof buf - p);
 }
 
 static void uni_fmt_hex(uni_out *o, uint64_t v) {
@@ -511,7 +521,49 @@ static void uni_fmt_hex(uni_out *o, uint64_t v) {
     uni_write(o, buf, n);
 }
 
+/* `v` with `prec` digits after the point, rounded exactly as `printf("%.*f")` rounds: to the
+ * nearest, and to an even last digit when the exact value lies halfway. Values below 2^53 with
+ * up to 18 digits are done in integers, which is several times faster than `snprintf`. */
 static void uni_fmt_fixed(uni_out *o, double v, int prec) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    int bexp = (int)((bits >> 52) & 0x7FF);
+    if (prec >= 0 && prec <= 18 && bexp < 1075) {
+        static const uint64_t pow10[19] = {1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL,
+                                           10000000000ULL, 100000000000ULL, 1000000000000ULL, 10000000000000ULL, 100000000000000ULL,
+                                           1000000000000000ULL, 10000000000000000ULL, 100000000000000000ULL, 1000000000000000000ULL};
+        uint64_t frac = bits & ((UINT64_C(1) << 52) - 1);
+        /* The value is m * 2^-shift exactly. */
+        uint64_t m = bexp ? (frac | (UINT64_C(1) << 52)) : frac;
+        int shift = 1075 - (bexp ? bexp : 1);
+        unsigned __int128 scaled = (unsigned __int128)m * pow10[prec], q;
+        if (shift == 0) {
+            q = scaled;
+        } else if (shift >= 127) {
+            q = 0; /* scaled < 2^113, so it is below half of 2^shift */
+        } else {
+            unsigned __int128 one = (unsigned __int128)1 << shift, rem = scaled & (one - 1), half = one >> 1;
+            q = scaled >> shift;
+            if (rem > half || (rem == half && (q & 1))) q++;
+        }
+        char buf[64];
+        char *end = buf + sizeof buf, *p = end;
+        int digits = 0;
+        /* The digits after the point, then the point, then the rest. */
+        while (digits < prec || q) {
+            if (digits == prec && prec > 0) *--p = '.';
+            *--p = (char)('0' + (int)(q % 10));
+            q /= 10;
+            digits++;
+        }
+        if (digits == prec) {
+            if (prec > 0) *--p = '.';
+            *--p = '0';
+        }
+        if (bits >> 63) *--p = '-';
+        uni_write(o, p, end - p);
+        return;
+    }
     char buf[512];
     int n = snprintf(buf, sizeof buf, "%.*f", prec, v);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;

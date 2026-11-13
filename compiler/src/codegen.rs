@@ -210,6 +210,7 @@ struct Gen<'a> {
     /// written to the C file, so a program pays only for the parts of a module it uses.
     needed: Vec<bool>,
     queue: Vec<usize>,
+    fn_texts: Vec<(usize, String)>,
     /// In an async function: the cleanup helpers made so far (what each drops, and its name),
     /// and their C code. Exits share them, so cleanup code does not grow with exits × variables.
     shared_cleanups: Vec<(Vec<String>, String)>,
@@ -250,6 +251,7 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         uses_sync: false,
         needed: vec![false; p.fns.len()],
         queue: vec![],
+        fn_texts: vec![],
         shared_cleanups: vec![],
         shared_cleanup_code: String::new(),
         pending_drop: None,
@@ -1377,6 +1379,7 @@ impl<'a> Gen<'a> {
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
             F::FsRemove => result(None, false, format!("uni_fs_remove({}, {})", a[0], er)),
             F::FsRename => result(None, false, format!("uni_fs_rename({}, {}, {})", a[0], a[1], er)),
+            F::OsPeakMemory => "uni_os_peak_memory()".into(),
             F::OsCwd => result(Some("uni_String"), false, format!("uni_os_cwd({}, {})", vr, er)),
             F::ProcessRun => result(Some("int64_t"), false, format!("uni_process_run({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::ProcessOutput => result(Some("uni_String"), false, format!("uni_process_output({}, {}, {}, {})", a[0], a[1], vr, er)),
@@ -2316,6 +2319,10 @@ impl<'a> Gen<'a> {
         self.generate_needed();
         let main = self.main_fn();
         self.generate_needed();
+        self.fn_texts.sort_by_key(|(i, _)| *i);
+        for (_, text) in std::mem::take(&mut self.fn_texts) {
+            self.funcs.push_str(&text);
+        }
         let mut fn_protos = String::new();
         let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
         for &i in &selected {
@@ -2382,21 +2389,42 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Generates every function waiting in the queue, and whatever they call in turn.
+    /// Generates every function waiting in the queue, and whatever they call in turn. Each
+    /// round first finds everything reachable through calls, then generates it in the order
+    /// of the source: the order helpers are first needed in decides the order they are
+    /// written in, and with it what the C compiler inlines into what.
     fn generate_needed(&mut self) {
-        while let Some(i) = self.queue.pop() {
-            let mut body = self.p.fns[i].body.clone();
-            let mut found = vec![];
-            ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
-                K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
-                K::Closure(c) => found.push(c.fid),
-                _ => {}
-            });
-            for f in found {
-                self.need(f);
+        loop {
+            let mut stack = std::mem::take(&mut self.queue);
+            if stack.is_empty() {
+                break;
             }
-            if !self.p.fns[i].is_extern {
-                self.function(i);
+            let mut batch = vec![];
+            while let Some(i) = stack.pop() {
+                batch.push(i);
+                let mut body = self.p.fns[i].body.clone();
+                let mut found = vec![];
+                ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+                    K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
+                    K::Closure(c) => found.push(c.fid),
+                    _ => {}
+                });
+                for f in found {
+                    if !self.needed[f] {
+                        self.needed[f] = true;
+                        stack.push(f);
+                    }
+                }
+            }
+            batch.sort();
+            for i in batch {
+                if !self.p.fns[i].is_extern {
+                    // Kept apart, so the functions can be written in the order of the source.
+                    let start = self.funcs.len();
+                    self.function(i);
+                    let text = self.funcs.split_off(start);
+                    self.fn_texts.push((i, text));
+                }
             }
         }
     }
@@ -4338,8 +4366,18 @@ impl<'a> Gen<'a> {
                 let c = self.cmp_expr(&elem, "x", "y");
                 let cmp_body = format!("    {} x = *(const {} *)a, y = *(const {} *)b;\n    return {};\n", et, et, et, c);
                 let cmp = self.helper(&cmp_name, format!("static int {}(const void *a, const void *b)", cmp_name), move |_| cmp_body);
+                let _ = cmp;
+                // A merge sort written out for the element type, so comparisons are inlined:
+                // short runs by insertion, then merged back and forth between two buffers.
+                // Equal elements keep their order.
+                let less = if elem.is_numeric() || matches!(elem, Ty::Char | Ty::Bool) { "((Y) < (X))".to_string() } else { format!("({} < 0)", self.cmp_expr(&elem, "(Y)", "(X)")) };
+                let less_ji = less.replace("(Y)", "src[j]").replace("(X)", "src[i]");
+                let less_ins = less.replace("(Y)", "x").replace("(X)", "a[j - 1]");
                 self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
-                    format!("    if (l->len > 1) qsort(l->ptr, (size_t)l->len, sizeof *l->ptr, {});\n", cmp)
+                    format!(
+                        "    int64_t n = l->len;\n    if (n < 2) return;\n    {et} *a = l->ptr;\n    enum {{ RUN = 24 }};\n    for (int64_t lo = 0; lo < n; lo += RUN) {{\n        int64_t hi = lo + RUN < n ? lo + RUN : n;\n        for (int64_t i = lo + 1; i < hi; i++) {{\n            {et} x = a[i];\n            int64_t j = i;\n            while (j > lo && {less_ins}) {{ a[j] = a[j - 1]; j--; }}\n            a[j] = x;\n        }}\n    }}\n    if (n <= RUN) return;\n    {et} *tmp = uni_alloc(sizeof *tmp * (size_t)n), *src = a, *dst = tmp;\n    for (int64_t w = RUN; w < n; w *= 2) {{\n        for (int64_t lo = 0; lo < n; lo += 2 * w) {{\n            int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;\n            int64_t i = lo, j = mid, k = lo;\n            while (i < mid && j < hi) {{ if ({less_ji}) dst[k++] = src[j++]; else dst[k++] = src[i++]; }}\n            while (i < mid) dst[k++] = src[i++];\n            while (j < hi) dst[k++] = src[j++];\n        }}\n        {et} *t = src; src = dst; dst = t;\n    }}\n    if (src != a) memcpy(a, src, sizeof *a * (size_t)n);\n    free(tmp);\n",
+                        et = et, less_ins = less_ins, less_ji = less_ji
+                    )
                 })
             }
             _ => unreachable!(),
@@ -4347,6 +4385,29 @@ impl<'a> Gen<'a> {
     }
 
     fn builtin(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
+        // `text.push("{a},{b}\n")` writes the pieces straight into `text`, with no string in
+        // between, unless a piece reads `text` itself.
+        if b == Builtin::StringPush {
+            let inner = match &args[1].expr.kind {
+                K::Coerce(Coerce::StrView, x) => &**x,
+                _ => &args[1].expr,
+            };
+            if let (K::Interp(parts), Some(root)) = (&inner.kind, crate::check::place_root(&args[0].expr)) {
+                let mut reads_target = false;
+                let mut probe = inner.clone();
+                ir::walk_expr_mut(&mut probe, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
+                if !reads_target {
+                    let target = self.addr_arg(&args[0].expr);
+                    let o = self.fresh_name("o");
+                    let mut code = format!("uni_out {} = uni_out_string({}); ", o, target);
+                    for p in parts {
+                        code.push_str(&self.write_part(&format!("&{}", o), p));
+                        code.push(' ');
+                    }
+                    return format!("({{ {}}})", code);
+                }
+            }
+        }
         // Builtins that take several arguments get them evaluated left to right.
         let special = matches!(b, Builtin::Print | Builtin::Eprint | Builtin::ListContains | Builtin::ListFilled);
         if !special && args.len() >= 2 && args.iter().filter(|a| !is_simple(&a.expr)).count() >= 2 {

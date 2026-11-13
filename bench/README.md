@@ -8,6 +8,9 @@ python3 bench/run.py                        # build everything, 7 runs each
 python3 bench/run.py --runs 3 --only fib,trees
 ```
 
+For a larger, everyday workload (text, files, parsing, hash maps, sorting,
+threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
+
 ## What is measured
 
 Five kernels, each written in C, C++, Rust, hand-written ARM64 assembly and
