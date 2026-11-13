@@ -465,6 +465,9 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     /// `null`, of the pointer type it is used as
     Null,
+    /// The empty value of its type, as a variable holds after its value was moved away:
+    /// dropping it does nothing. It starts a compiler-made variable that branches assign.
+    Empty,
     /// `c"text"`
     CStr(String),
     /// A function from an imported C header; calls are written exactly as in C.

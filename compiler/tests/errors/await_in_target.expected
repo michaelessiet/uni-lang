@@ -1,0 +1,5 @@
+error[E0707]: `await` cannot be used inside the place that is assigned to or passed as `mut`
+  --> compiler/tests/errors/await_in_target.uni:8:5
+   |
+ 8 |     items[await index()] = 5
+   |     ^^^^^^^^^^^^^^^^^^^^ the place is worked out last; `await` in its own statement first, and use the result here

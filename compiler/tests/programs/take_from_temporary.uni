@@ -1,0 +1,103 @@
+struct Draft {
+    title: String
+    tags: List<String>
+}
+
+enum Event {
+    Created(draft: Draft, by: String)
+    Renamed(from: String, to: String)
+    Nothing
+}
+
+fn make(n: i64): Result<Draft> {
+    if n < 0 {
+        return error("negative {n}")
+    }
+    return Draft { title: "t{n}", tags: ["a{n}", "b{n}"] }
+}
+
+fn event(n: i64): Event {
+    if n == 0 {
+        return Event.Nothing
+    }
+    if n == 1 {
+        return Event.Renamed("old name {n}", "new name {n}")
+    }
+    return Event.Created(Draft { title: "d{n}", tags: ["x{n}"] }, "user {n}")
+}
+
+fn keep(own d: Draft): String {
+    return "{d.title} {d.tags}"
+}
+
+fn take(own s: String): i64 {
+    return s.len
+}
+
+// The error passes through without a copy.
+fn pass(n: i64): Result<Draft> {
+    return match make(n) {
+        Ok(d) => Ok(d)
+        Err(e) => Err(e)
+    }
+}
+
+fn title(n: i64): Result<String> {
+    match make(n) {
+        Ok(d) => {
+            if n == 3 {
+                return d.title
+            }
+            return "other {d.tags.len}"
+        }
+        Err(e) => {
+            return Err(e)
+        }
+    }
+}
+
+fn pair(): (String, List<i64>) {
+    return ("left".copy(), [1, 2])
+}
+
+fn maybe(n: i64): Draft? {
+    return make(n).ok()
+}
+
+fn main() {
+    print(keep(make(1).ok()!))
+    print(keep(maybe(2)!))
+    print(pass(3).ok()!.title)
+    print(pass(-1).err()!.message)
+    print(title(3).ok()!)
+    print(title(4).ok()!)
+    print(title(-2).err()!.message)
+    for n in 0..4 {
+        // One part taken, the rest dropped with the temporary.
+        match event(n) {
+            Created(draft, by) => print("created {keep(draft)} by {by}")
+            Renamed(from, to) => print("renamed {take(to)} {from}")
+            Nothing => print("nothing")
+        }
+    }
+    const lens: List<i64> = [0, 1, 2].iter().map((n) => match event(n) {
+        Created(draft, _) => take(draft.title)
+        Renamed(from, _) => take(from)
+        Nothing => 0
+    }).to_list()
+    print(lens)
+    match pair() {
+        (name, nums) => {
+            print(take(name))
+            print(nums)
+        }
+    }
+    match maybe(5) {
+        Some(d) => print(keep(d))
+        None => print("none")
+    }
+    match make(6).ok() {
+        Some(d) => print(d.title)
+        None => {}
+    }
+}

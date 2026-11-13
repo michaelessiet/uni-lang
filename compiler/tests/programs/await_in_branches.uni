@@ -1,0 +1,112 @@
+import time
+
+struct Note {
+    id: i64
+    title: String
+}
+
+async fn save(title: str): Result<Note> {
+    await time.sleep(1)
+    if title.len == 0 {
+        return error("empty title")
+    }
+    return Note { id: title.len, title: title.copy() }
+}
+
+async fn flag(b: bool): bool {
+    await time.sleep(1)
+    return b
+}
+
+async fn count(n: i64): i64 {
+    await time.sleep(1)
+    return n
+}
+
+// `await` in the arms of a `match` that is a value.
+async fn create(title: String?): Result<Note> {
+    return match title {
+        Some(t) => {
+            const n = await save(t)?
+            Ok(n)
+        }
+        None => error("no title")
+    }
+}
+
+async fn label(n: i64): String {
+    const kind = if n > 2 { "big {await count(n)}" } else if n > 0 { "small {await count(n * 10)}" } else { "none".copy() }
+    return "{kind}!"
+}
+
+async fn both(a: bool, b: bool): String {
+    var calls = 0
+    const and = a && await flag(b)
+    const or = a || await flag(b)
+    if await flag(a) && await flag(b) {
+        calls += 1
+    }
+    return "{and} {or} {calls}"
+}
+
+async fn total(items: [i64]): i64 {
+    var sum = 0
+    for n in items {
+        sum += match n % 3 {
+            0 => await count(n)
+            1 => {
+                const twice = await count(n)
+                twice * 2
+            }
+            _ => 0
+        }
+    }
+    return sum
+}
+
+async fn through(n: i64): Result<String> {
+    // The value matched is a temporary that is waited for; an arm takes its part.
+    return match await save(if n > 0 { "abc" } else { "" }) {
+        Ok(note) => Ok(note.title)
+        Err(e) => Err(e)
+    }
+}
+
+async fn name(n: i64): String {
+    await time.sleep(1)
+    return "fallback {n}"
+}
+
+fn cached(n: i64): String? {
+    return if n > 0 { "cached {n}" } else { None }
+}
+
+// The right side of `??` waits only when the left has no value.
+async fn fallbacks(n: i64): String {
+    var calls = 0
+    const a = cached(n) ?? await name(n)
+    const small: i64? = if n > 0 { n } else { None }
+    const b = small ?? await count(7)
+    const kept: String? = cached(n)
+    const c = kept ?? await name(n + 1)
+    const d = (await save(if n > 0 { "ok" } else { "" })).ok() ?? Note { id: await count(9), title: "made" }
+    calls += 1
+    return "{a} | {b} | {c} | {d.id} {d.title} | {calls}"
+}
+
+async fn main() {
+    print(await fallbacks(1))
+    print(await fallbacks(0))
+    print((await create("groceries".copy())).ok()!.title)
+    print((await create(None)).err()!.message)
+    print((await create("".copy())).err()!.message)
+    print(await label(3))
+    print(await label(1))
+    print(await label(0))
+    print(await both(true, true))
+    print(await both(true, false))
+    print(await both(false, true))
+    print(await total([1, 2, 3, 4, 6]))
+    print((await through(1)).ok()!)
+    print((await through(0)).err()!.message)
+}

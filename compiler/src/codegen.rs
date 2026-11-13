@@ -3947,6 +3947,10 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(&e.ty);
                 format!("(({})0)", ct)
             }
+            K::Empty => {
+                let ct = self.c_type(&e.ty);
+                format!("(({}){{0}})", ct)
+            }
             K::CStr(text) => format!("((uint8_t *){})", c_string(text.as_bytes())),
             K::CValue(name) => format!("({})", name),
             K::CCall(name, args) => {

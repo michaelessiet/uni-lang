@@ -179,6 +179,10 @@ struct Ctx {
     inline_closures: u32,
     /// How many loops enclose each local's declaration.
     local_loops: Vec<u32>,
+    /// The patterns being checked match a temporary, whose parts the arms may take.
+    taking: bool,
+    /// Bindings of such patterns: views that may be moved out of.
+    takeable: Vec<usize>,
     is_async: bool,
     blocking: Blocking,
     /// Inside an `unsafe` block or an `unsafe fn`.
@@ -203,6 +207,8 @@ impl Ctx {
             tparams: vec![],
             inline_closures: 0,
             local_loops: vec![],
+            taking: false,
+            takeable: vec![],
             is_async: false,
             blocking: Blocking::Allowed,
             unsafe_ok: false,
@@ -2524,8 +2530,12 @@ impl<'a> Checker<'a> {
                     out.push(st);
                 }
                 ast::ExprKind::Match(m) => {
-                    let m = self.check_match(m, None, e.span);
-                    out.push(ir::Stmt::Match(Box::new(m)));
+                    let (m, keep) = self.check_match(m, None, e.span);
+                    let st = ir::Stmt::Match(Box::new(m));
+                    out.push(match keep {
+                        Some(keep) => ir::Stmt::Block(ir::Block { stmts: vec![keep, st] }),
+                        None => st,
+                    });
                 }
                 _ => {
                     let x = self.expr(e, None);
@@ -3347,6 +3357,8 @@ impl<'a> Checker<'a> {
     fn category(&self, e: &ir::Expr) -> Cat {
         match &e.kind {
             K::Local(id) => Cat::Place { root: *id, bare: true, indexed: false },
+            // `make()!`: a temporary optional is nothing but its value, which can be taken.
+            K::Unwrap(b) if self.category(b) == Cat::Owned => Cat::Owned,
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => match self.category(b) {
                 Cat::Place { root, indexed, .. } => Cat::Place { root, bare: false, indexed },
                 _ => Cat::View,
@@ -3394,7 +3406,7 @@ impl<'a> Checker<'a> {
             Cat::Owned => e,
             Cat::Place { root, indexed, .. } => {
                 let l = &self.cur.locals[root];
-                let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own));
+                let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own)) || self.cur.takeable.contains(&root);
                 if movable && !indexed {
                     let span = e.span;
                     let ty = e.ty.clone();
@@ -3844,9 +3856,13 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::If(ifx) => self.if_value(ifx, span, exp),
             ast::ExprKind::Match(m) => {
-                let m = self.check_match(m, Some(exp), span);
+                let (m, keep) = self.check_match(m, Some(exp), span);
                 let ty = m.ty.clone();
-                self.mk(K::Match(Box::new(m)), ty, span)
+                let value = self.mk(K::Match(Box::new(m)), ty.clone(), span);
+                match keep {
+                    Some(keep) => self.mk(K::Block(Box::new(ir::Block { stmts: vec![keep] }), Some(Box::new(value))), ty, span),
+                    None => value,
+                }
             }
             ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span, exp),
             ast::ExprKind::CStr(text) => self.mk(K::CStr(text.clone()), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), span),
@@ -5210,16 +5226,31 @@ impl<'a> Checker<'a> {
     }
 
     /// `mode` is None for a `match` statement, or Some(expected type) for a `match` value.
-    fn check_match(&mut self, m: &ast::MatchExpr, mode: Option<Option<&Ty>>, span: Span) -> ir::Match {
-        let scrut = self.expr(&m.scrutinee, None);
+    ///
+    /// When the matched value is a temporary, the arms may take its parts (`Err(e) => Err(e)`):
+    /// it is kept in a hidden variable, declared by the statement returned beside the match,
+    /// and whatever the arm leaves is dropped with it.
+    fn check_match(&mut self, m: &ast::MatchExpr, mode: Option<Option<&Ty>>, span: Span) -> (ir::Match, Option<ir::Stmt>) {
+        let mut scrut = self.expr(&m.scrutinee, None);
         let sty = scrut.ty.clone();
         if self.is_owned(&sty) {
             self.no_locked_view(&scrut);
         }
-        let by_ref = m.arms.iter().any(|a| a.pats.iter().any(pattern_mut_binds));
+        let mut by_ref = m.arms.iter().any(|a| a.pats.iter().any(pattern_mut_binds));
         if by_ref {
             self.check_mutable(&scrut, m.scrutinee.span, Some("changed by a `mut` binding"));
         }
+        let takes = !by_ref && self.is_owned(&sty) && !is_view_type(&sty) && !self.contains_fn(&sty) && self.category(&scrut) == Cat::Owned && m.arms.iter().any(|a| a.pats.iter().any(pattern_binds));
+        let mut keep = None;
+        if takes {
+            let id = self.hidden_local("taken", sty.clone(), LocalKind::Owning, false, scrut.span);
+            let sp = scrut.span;
+            let place = self.mk(K::Local(id), sty.clone(), sp);
+            let init = std::mem::replace(&mut scrut, place);
+            keep = Some(ir::Stmt::Let { local: id, init });
+            by_ref = true;
+        }
+        let was_taking = std::mem::replace(&mut self.cur.taking, takes);
         let mut arms = vec![];
         let mut values = vec![];
         let mut first_ty: Option<Ty> = None;
@@ -5232,6 +5263,7 @@ impl<'a> Checker<'a> {
                 }
                 pats.push(self.pattern(p, &sty));
             }
+            let arm_taking = std::mem::replace(&mut self.cur.taking, false);
             let body = match mode {
                 None => match &arm.body {
                     ast::ArmBody::Expr(e) => {
@@ -5259,8 +5291,10 @@ impl<'a> Checker<'a> {
                 }
             };
             self.pop_scope();
+            self.cur.taking = arm_taking;
             arms.push(ir::Arm { pats, body });
         }
+        self.cur.taking = was_taking;
         let mut ty = Ty::Void;
         if let Some(exp) = mode {
             let (vals, t) = self.unify_branches(values, exp, span);
@@ -5272,7 +5306,7 @@ impl<'a> Checker<'a> {
         if !sty.is_poison() {
             self.check_exhaustive(&arms, &sty, m.head);
         }
-        ir::Match { scrut, arms, ty, by_ref }
+        (ir::Match { scrut, arms, ty, by_ref }, keep)
     }
 
     fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
@@ -5335,7 +5369,13 @@ impl<'a> Checker<'a> {
             ast::Pattern::Wild(_) => ir::Pat::Wild,
             ast::Pattern::Bind(n) => {
                 let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
-                ir::Pat::Bind(self.new_local(&n.name, ty.clone(), kind, false, n.span, None))
+                let id = self.new_local(&n.name, ty.clone(), kind, false, n.span, None);
+                if self.cur.taking && kind == LocalKind::View && !is_view_type(ty) {
+                    // Held through a pointer, so that taking the value empties it where it is.
+                    self.cur.locals[id].by_ref = true;
+                    self.cur.takeable.push(id);
+                }
+                ir::Pat::Bind(id)
             }
             // The matched value is reached through a pointer, so the binding changes it in place.
             ast::Pattern::MutBind(n) => {
@@ -8094,12 +8134,47 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The variable that the branches of a lifted value store it in; none for a value of
+    /// no type. It starts empty, so that it can be assigned and dropped like any other.
+    fn lift_dest(&mut self, ty: &Ty, span: Span, out: &mut Vec<ir::Stmt>) -> Option<usize> {
+        if matches!(ty, Ty::Void | Ty::Never) || ty.is_poison() {
+            return None;
+        }
+        let id = self.lift_local(ty.clone(), LocalKind::Owning, span);
+        self.cur.locals[id].mutable = true;
+        let init = self.mk(K::Empty, ty.clone(), span);
+        out.push(ir::Stmt::Let { local: id, init });
+        Some(id)
+    }
+
+    /// One branch of a lifted value, as statements that end by storing it.
+    fn lift_branch(&mut self, e: ir::Expr, dest: Option<usize>) -> ir::Block {
+        let mut stmts = vec![];
+        let span = e.span;
+        let v = self.lift_expr(e, &mut stmts);
+        match dest {
+            Some(id) if v.ty != Ty::Never => {
+                let place = self.mk(K::Local(id), self.cur.locals[id].ty.clone(), span);
+                stmts.push(ir::Stmt::Assign { place, op: None, value: v, span });
+            }
+            _ => stmts.push(ir::Stmt::Expr(v)),
+        }
+        ir::Block { stmts }
+    }
+
+    fn lift_result(&mut self, dest: Option<usize>, ty: Ty, span: Span) -> ir::Expr {
+        match dest {
+            Some(id) => self.lifted_value(id, &ty, span),
+            None => self.mk(K::Block(Box::new(ir::Block { stmts: vec![] }), None), ty, span),
+        }
+    }
+
     fn await_in_branch(&mut self, span: Span) {
         self.err(Diagnostic::new(
             "E0707",
-            "`await` cannot be used inside a part of an expression that may not run",
+            "`await` cannot be used inside the place that is assigned to or passed as `mut`",
             span,
-            "move the `await` into its own statement before this one",
+            "the place is worked out last; `await` in its own statement first, and use the result here",
         ));
     }
 
@@ -8200,12 +8275,8 @@ impl<'a> Checker<'a> {
                 for arm in arms {
                     let body = match arm.body {
                         ir::ArmBody::Block(b) => ir::ArmBody::Block(self.lift_block_owned(b)),
-                        ir::ArmBody::Expr(e) => {
-                            if has_await(&e) {
-                                self.await_in_branch(e.span);
-                            }
-                            ir::ArmBody::Expr(e)
-                        }
+                        ir::ArmBody::Expr(e) if has_await(&e) => ir::ArmBody::Block(self.lift_branch(e, None)),
+                        ir::ArmBody::Expr(e) => ir::ArmBody::Expr(e),
                     };
                     new_arms.push(ir::Arm { pats: arm.pats, body });
                 }
@@ -8290,7 +8361,15 @@ impl<'a> Checker<'a> {
             }
             K::Binary(op, a, b) if matches!(op, BinOp::And | BinOp::Or) => {
                 if has_await(&b) {
-                    self.await_in_branch(b.span);
+                    // `a && await b()`: the right side runs, and waits, only when it is needed.
+                    let dest = self.lift_dest(&ty, span, out);
+                    let a = self.lift_expr(*a, out);
+                    let place = self.mk(K::Local(dest.unwrap()), Ty::Bool, span);
+                    out.push(ir::Stmt::Assign { place: place.clone(), op: None, value: a, span });
+                    let cond = if op == BinOp::And { place } else { self.mk(K::Unary(UnOp::Not, Box::new(place)), Ty::Bool, span) };
+                    let then = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(cond), then, els: None });
+                    return self.lifted_value(dest.unwrap(), &ty, span);
                 }
                 K::Binary(op, Box::new(self.lift_expr(*a, out)), b)
             }
@@ -8344,31 +8423,78 @@ impl<'a> Checker<'a> {
             K::Array(vals) => K::Array(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::ListLit(vals) => K::ListLit(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::Coalesce(a, b, bo) => {
-                if has_await(&b) {
-                    self.await_in_branch(b.span);
+                if !has_await(&b) {
+                    K::Coalesce(Box::new(self.lift_expr(*a, out)), b, bo)
+                } else {
+                    // `a ?? await b()`: the fallback is worked out first, and only when `a`
+                    // has no value; then `??` chooses between the two as before.
+                    let a = self.lift_expr(*a, out);
+                    let (aty, asp) = (a.ty.clone(), a.span);
+                    let view = self.is_owned(&aty) && self.category(&a) != Cat::Owned;
+                    let aid = self.lift_local(aty.clone(), if view { LocalKind::View } else { LocalKind::Owning }, asp);
+                    out.push(ir::Stmt::Let { local: aid, init: a });
+                    let place = self.mk(K::Local(aid), aty.clone(), asp);
+                    let test = if matches!(aty, Ty::Option(_)) { Builtin::IsNone } else { Builtin::IsError };
+                    let missing = self.mk(K::Builtin(test, vec![ir::Arg { expr: place, mode: ParamMode::Read }]), Ty::Bool, asp);
+                    let (bty, bsp) = (b.ty.clone(), b.span);
+                    let dest = self.lift_dest(&bty, bsp, out);
+                    let then = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(missing), then, els: None });
+                    let a2 = if bo { self.mk(K::Local(aid), aty, asp) } else { self.lifted_value(aid, &aty, asp) };
+                    let b2 = match dest {
+                        Some(id) if bo => self.mk(K::Local(id), bty, bsp),
+                        _ => self.lift_result(dest, bty, bsp),
+                    };
+                    K::Coalesce(Box::new(a2), Box::new(b2), bo)
                 }
-                K::Coalesce(Box::new(self.lift_expr(*a, out)), b, bo)
             }
+            // A value whose branches wait becomes statements: each branch stores its value in
+            // a variable, which stands where the value was.
             K::If(c, a, b) => {
-                if has_await(&a) || has_await(&b) {
-                    self.await_in_branch(span);
+                if !has_await(&a) && !has_await(&b) {
+                    K::If(Box::new(self.lift_expr(*c, out)), a, b)
+                } else {
+                    let c = self.lift_expr(*c, out);
+                    let dest = self.lift_dest(&ty, span, out);
+                    let then = self.lift_branch(*a, dest);
+                    let els = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(c), then, els: Some(els) });
+                    return self.lift_result(dest, ty, span);
                 }
-                K::If(Box::new(self.lift_expr(*c, out)), a, b)
             }
             K::Match(m) => {
                 let ir::Match { scrut, arms, ty: mty, by_ref } = *m;
-                if arms.iter().any(|a| match &a.body {
+                let waits = arms.iter().any(|a| match &a.body {
                     ir::ArmBody::Expr(x) => has_await(x),
                     ir::ArmBody::Block(b) => has_await(&self.mk(K::Block(Box::new(b.clone()), None), Ty::Void, span)),
-                }) {
-                    self.await_in_branch(span);
-                }
+                });
                 let scrut = self.lift_expr(scrut, out);
-                K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
+                if !waits {
+                    K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
+                } else {
+                    let dest = self.lift_dest(&ty, span, out);
+                    let arms = arms
+                        .into_iter()
+                        .map(|arm| {
+                            let body = match arm.body {
+                                ir::ArmBody::Expr(x) => self.lift_branch(x, dest),
+                                ir::ArmBody::Block(b) => self.lift_block_owned(b),
+                            };
+                            ir::Arm { pats: arm.pats, body: ir::ArmBody::Block(body) }
+                        })
+                        .collect();
+                    out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms, ty: Ty::Void, by_ref })));
+                    return self.lift_result(dest, ty, span);
+                }
             }
-            K::Block(b, t) => {
-                self.await_in_branch(span);
-                K::Block(b, t)
+            K::Block(b, tail) => {
+                let dest = self.lift_dest(&ty, span, out);
+                let mut b = self.lift_block_owned(*b);
+                if let Some(t) = tail {
+                    b.stmts.extend(self.lift_branch(*t, dest).stmts);
+                }
+                out.push(ir::Stmt::Block(b));
+                return self.lift_result(dest, ty, span);
             }
             K::Iter(mut l) => {
                 let seq = std::mem::replace(&mut l.seq, ir::Expr::poison(span));
