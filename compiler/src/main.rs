@@ -20,33 +20,22 @@ mod sha256;
 mod source;
 mod toml;
 mod types;
+mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 use source::Source;
 
-const USAGE: &str = "usage:
-  uni run FILE.uni [ARGS...]           build in debug mode and run (a folder means its main.uni)
-  uni build FILE.uni [--release] [--cpu native] [-o PATH] [--emit-c]
-                                       build an executable (or write the C with --emit-c)
-  uni check [PATHS...] [--json]        report errors without building (default: this folder)
-  uni test [PATHS...] [--filter TEXT]  run the `test` blocks of files and folders
-  uni fmt [PATHS...] [--check]         rewrite files in the canonical format
-  uni fix [PATHS...]                   apply every safe fix
-  uni explain [CODE]                   describe an error code, or list them all
-  uni new NAME                         make a project folder
-  uni add NAME GIT_URL [VERSION]       add a dependency (or `--rev REV`, or `uni add NAME --path DIR`)
-  uni remove NAME                      remove a dependency
-  uni update [NAMES...]                move dependencies to their newest compatible versions
-  uni fetch                            download every dependency in uni.lock
-  uni deps                             list the packages the project uses
-  uni --version";
+/// The help text for a stream, in color when it is a terminal.
+fn usage(s: ui::Stream) -> String {
+    ui::help(env!("CARGO_PKG_VERSION"), s)
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
-        eprintln!("{}", USAGE);
+        eprint!("{}", usage(ui::Stream::Err));
         exit(2);
     };
     let rest = &args[1..];
@@ -60,7 +49,12 @@ fn main() {
             0
         }
         "help" | "--help" | "-h" => {
-            println!("{}", USAGE);
+            print!("{}", usage(ui::Stream::Out));
+            0
+        }
+        "clean" => {
+            let (n, bytes) = cache::clear();
+            println!("removed {} ({})", ui::plural(n, "cached build"), ui::size(bytes));
             0
         }
         "fmt" => cmd_fmt(rest),
@@ -73,7 +67,7 @@ fn main() {
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
         other => {
-            eprintln!("uni: unknown command `{}`\n{}", other, USAGE);
+            ui::error(&format!("unknown command `{}`; `uni help` lists the commands", other));
             2
         }
     };
@@ -111,7 +105,7 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
             let packages = match pkg::prepare(&project, false) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("uni: {}", e);
+                    ui::error(&format!("{}", e));
                     exit(1);
                 }
             };
@@ -119,7 +113,7 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
             Loaded { src, mods, diags }
         }
         Err(e) => {
-            eprintln!("uni: cannot read {}: {}", path, e);
+            ui::error(&format!("cannot read {}: {}", path, e));
             exit(2);
         }
     }
@@ -151,10 +145,18 @@ fn front_end(l: &Loaded, test_mode: bool, json: bool) -> Option<ir::Program> {
             println!("{}", diag::render_json(src, d));
         }
     } else {
-        let texts: Vec<String> = diags.iter().map(|d| diag::render_text(src, d)).collect();
-        eprint!("{}", texts.join("\n"));
+        print_diags(&diags.iter().map(|d| diag::render(src, d, &ui::Paint::of(ui::Stream::Err))).collect::<Vec<_>>());
     }
     None
+}
+
+/// Error messages on standard error, and for people a count after them.
+fn print_diags(texts: &[String]) {
+    eprint!("{}", texts.join("\n"));
+    if !texts.is_empty() && ui::fancy(ui::Stream::Err) {
+        eprintln!();
+        ui::failed(&ui::plural(texts.len(), "error"));
+    }
 }
 
 /// Every `.uni` file under the given paths, with the folder its imports start in when no
@@ -213,23 +215,30 @@ fn cmd_check(args: &[String]) -> i32 {
     let json = args.iter().any(|a| a == "--json");
     let paths = positional(args, &[]);
     // A program's `main` is not required: libraries and test files have none.
+    let started = std::time::Instant::now();
     if paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
         let src = load(&paths[0]);
         return match front_end(&src, true, json) {
-            Some(_) => 0,
+            Some(_) => {
+                let n = src.src.files.iter().filter(|f| !f.path.starts_with("<std>")).count();
+                ui::done(&format!("No errors in {} {}", ui::plural(n, "file"), ui::Paint::of(ui::Stream::Err).dim(&format!("({})", ui::duration(started.elapsed())))));
+                0
+            }
             None => 1,
         };
     }
     // Every file, each as the start of a program; an error in a shared file is shown once.
     let mut seen = std::collections::HashSet::new();
     let mut texts = vec![];
-    for (file, root) in uni_files(&paths) {
-        let l = load_in(&file, root.as_deref());
+    let paint = ui::Paint::of(ui::Stream::Err);
+    let files = uni_files(&paths);
+    for (file, root) in &files {
+        let l = load_in(file, root.as_deref());
         if let Err(diags) = checked(&l, true) {
             for d in &diags {
                 let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
                 if seen.insert(key) {
-                    texts.push(if json { diag::render_json(&l.src, d) } else { diag::render_text(&l.src, d) });
+                    texts.push(if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) });
                 }
             }
         }
@@ -239,9 +248,10 @@ fn cmd_check(args: &[String]) -> i32 {
             println!("{}", t);
         }
     } else {
-        eprint!("{}", texts.join("\n"));
+        print_diags(&texts);
     }
     if texts.is_empty() {
+        ui::done(&format!("No errors in {} {}", ui::plural(files.len(), "file"), paint.dim(&format!("({})", ui::duration(started.elapsed())))));
         0
     } else {
         1
@@ -251,22 +261,26 @@ fn cmd_check(args: &[String]) -> i32 {
 fn cmd_fmt(args: &[String]) -> i32 {
     let check = args.iter().any(|a| a == "--check");
     let mut status = 0;
-    for (file, _) in uni_files(&positional(args, &[])) {
+    let (mut total, mut changed) = (0, 0);
+    let files = uni_files(&positional(args, &[]));
+    for (file, _) in files {
+        total += 1;
         let text = match std::fs::read_to_string(&file) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("uni: cannot read {}: {}", file, e);
+                ui::error(&format!("cannot read {}: {}", file, e));
                 status = 2;
                 continue;
             }
         };
         match fmt::format(&text) {
             Ok(out) if out != text => {
+                changed += 1;
                 if check {
                     println!("would reformat {}", file);
                     status = status.max(1);
                 } else if let Err(e) = std::fs::write(&file, out) {
-                    eprintln!("uni: cannot write {}: {}", file, e);
+                    ui::error(&format!("cannot write {}: {}", file, e));
                     status = 2;
                 } else {
                     println!("formatted {}", file);
@@ -275,9 +289,21 @@ fn cmd_fmt(args: &[String]) -> i32 {
             Ok(_) => {}
             Err(d) => {
                 let src = Source::new(file.clone(), text);
-                eprint!("{}", diag::render_text(&src, &d));
+                eprint!("{}", diag::render(&src, &d, &ui::Paint::of(ui::Stream::Err)));
                 status = status.max(1);
             }
+        }
+    }
+    if status == 0 || (check && status == 1) {
+        let what = match (check, changed) {
+            (_, 0) => format!("{} already formatted", ui::plural(total, "file")),
+            (true, n) => format!("{} of {} would change", n, ui::plural(total, "file")),
+            (false, n) => format!("Formatted {} of {}", n, ui::plural(total, "file")),
+        };
+        if check && changed > 0 {
+            ui::failed(&what);
+        } else {
+            ui::done(&what);
         }
     }
     status
@@ -318,7 +344,7 @@ fn apply_safe_fixes(src: &Source, diags: &[diag::Diagnostic]) -> usize {
             text.replace_range(*lo as usize..*hi as usize, rep);
         }
         if let Err(e) = std::fs::write(&file.path, text) {
-            eprintln!("uni: cannot write {}: {}", file.path, e);
+            ui::error(&format!("cannot write {}: {}", file.path, e));
         }
     }
     applied
@@ -340,7 +366,7 @@ fn cmd_fix(args: &[String]) -> i32 {
                     let n = apply_safe_fixes(&l.src, &diags);
                     total += n;
                     if n == 0 {
-                        let texts: Vec<String> = diags.iter().map(|d| diag::render_text(&l.src, d)).collect();
+                        let texts: Vec<String> = diags.iter().map(|d| diag::render(&l.src, d, &ui::Paint::of(ui::Stream::Err))).collect();
                         remaining.insert(file.clone(), texts);
                         break;
                     }
@@ -394,7 +420,7 @@ fn cmd_explain(args: &[String]) -> i32 {
                 0
             }
             None => {
-                eprintln!("uni: no error code `{}`; `uni explain` lists them all", code);
+                ui::error(&format!("no error code `{}`; `uni explain` lists them all", code));
                 2
             }
         },
@@ -435,6 +461,8 @@ struct Artifact {
     /// It was already in the cache: nothing was compiled.
     fresh: bool,
     scratch: Option<PathBuf>,
+    /// How long finding or building it took.
+    took: std::time::Duration,
 }
 
 impl Drop for Artifact {
@@ -449,7 +477,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     let dir = scratch_dir();
     let c_path = dir.join("program.c");
     if let Err(e) = std::fs::write(&c_path, c_code) {
-        eprintln!("uni: cannot write {}: {}", c_path.display(), e);
+        ui::error(&format!("cannot write {}: {}", c_path.display(), e));
         return false;
     }
     let mut cmd = Command::new(c_compiler());
@@ -479,13 +507,13 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     let ok = match result {
         Ok(o) if o.status.success() => true,
         Ok(o) => {
-            eprintln!("uni: internal error: the generated C did not compile. This is a compiler bug.");
+            ui::error("internal error: the generated C did not compile. This is a compiler bug.");
             eprintln!("{}", String::from_utf8_lossy(&o.stderr));
             eprintln!("the generated C was kept at {}", c_path.display());
             return false;
         }
         Err(e) => {
-            eprintln!("uni: cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", c_compiler(), e);
+            ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", c_compiler(), e));
             false
         }
     };
@@ -507,10 +535,13 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // A C header's contents are not part of the key, so programs that import C are always built.
     let imports_c = l.mods.iter().any(|m| m.ast.items.iter().any(|i| matches!(i, ast::Item::Import(imp) if imp.c_header.is_some())));
     let key = if cache::enabled() && l.diags.is_empty() && !imports_c { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
-        return Some(Artifact { exe, fresh: true, scratch: None });
+        return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
     }
     let program = front_end(l, opts.test, false)?;
+    // The C compiler is the slow part; people get a spinner while it runs.
+    let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
     let c = codegen::generate(&program, src, &codegen::Options { release: opts.release, test: opts.test });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
@@ -527,14 +558,14 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
             return None;
         }
         if let Some(exe) = cache::store(&staged, key) {
-            return Some(Artifact { exe, fresh: false, scratch: None });
+            return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
         }
         let _ = std::fs::remove_file(&staged);
     }
     let dir = scratch_dir();
     let exe = dir.join("program");
     let ok = compile_c(&c, &exe, opts, &extra);
-    let artifact = Artifact { exe, fresh: false, scratch: Some(dir) };
+    let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
     if ok {
         Some(artifact)
     } else {
@@ -550,9 +581,14 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     let done = std::fs::copy(&a.exe, &tmp).and_then(|_| std::fs::rename(&tmp, out));
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
-        eprintln!("uni: cannot write {}: {}", out.display(), e);
+        ui::error(&format!("cannot write {}: {}", out.display(), e));
         return false;
     }
+    let p = ui::Paint::of(ui::Stream::Err);
+    let size = std::fs::metadata(out).map(|m| ui::size(m.len())).unwrap_or_default();
+    let mode = if opts.release { "release" } else { "debug" };
+    let what = if a.fresh { format!("{} is up to date", p.bold(&out.display().to_string())) } else { format!("Built {} in {}", p.bold(&out.display().to_string()), ui::duration(a.took)) };
+    ui::done(&format!("{} {}", what, p.dim(&format!("({}, {})", mode, size))));
     true
 }
 
@@ -560,20 +596,33 @@ fn run_binary(path: &Path, args: &[String]) -> i32 {
     match Command::new(path).args(args).status() {
         Ok(s) => s.code().unwrap_or(101),
         Err(e) => {
-            eprintln!("uni: cannot run {}: {}", path.display(), e);
+            ui::error(&format!("cannot run {}: {}", path.display(), e));
             2
         }
     }
 }
 
 fn cmd_run(args: &[String]) -> i32 {
-    let Some(file) = args.first() else {
-        eprintln!("{}", USAGE);
+    // Options come before the file; everything after it goes to the program.
+    let mut opts = BuildOptions::default();
+    let mut at = 0;
+    while let Some(a) = args.get(at).filter(|a| a.starts_with('-')) {
+        match a.as_str() {
+            "--release" => opts.release = true,
+            other => {
+                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release` before the file", other));
+                return 2;
+            }
+        }
+        at += 1;
+    }
+    let Some(file) = args.get(at) else {
+        ui::error("`uni run` needs a file or folder: uni run [--release] FILE [ARGS...]");
         return 2;
     };
     let src = load(file);
-    match build(&src, &BuildOptions::default()) {
-        Some(a) => run_binary(&a.exe, &args[1..]),
+    match build(&src, &opts) {
+        Some(a) => run_binary(&a.exe, &args[at + 1..]),
         None => 1,
     }
 }
@@ -584,10 +633,15 @@ fn cmd_test(args: &[String]) -> i32 {
     let files = uni_files(&paths);
     let single = paths.len() == 1 && !Path::new(&paths[0]).is_dir();
     let opts = BuildOptions { test: true, ..Default::default() };
-    if single {
+    // For people: a tick or a cross per test with its time, and a summary. Otherwise the plain
+    // lines the specification gives.
+    let pretty = ui::fancy(ui::Stream::Out);
+    let p = ui::Paint::of(ui::Stream::Out);
+    let started = std::time::Instant::now();
+    if single && !pretty {
         let src = load(&files[0].0);
         return match build(&src, &opts) {
-            Some(a) => run_tests(&a.exe, filter.as_deref(), false).2,
+            Some(a) => run_tests(&a.exe, filter.as_deref(), TestStyle::Direct).2,
             None => 1,
         };
     }
@@ -597,22 +651,33 @@ fn cmd_test(args: &[String]) -> i32 {
         // Files whose tests the filter leaves out are not built or counted.
         let wanted = |l: &str| l.starts_with("test \"") && filter.as_deref().map(|f| l.contains(f)).unwrap_or(true);
         let has_tests = std::fs::read_to_string(&file).map(|t| t.lines().any(wanted)).unwrap_or(false);
-        if !has_tests {
+        if !has_tests && !single {
             continue;
         }
         count += 1;
-        println!("{}", file);
+        if pretty {
+            println!("{}", p.bold(&file));
+        } else {
+            println!("{}", file);
+        }
         let src = load_in(&file, root.as_deref());
         let Some(a) = build(&src, &opts) else {
             broken += 1;
             continue;
         };
-        let (p, f, _) = run_tests(&a.exe, filter.as_deref(), true);
-        passed += p;
-        failed += f;
+        let (ok, bad, _) = run_tests(&a.exe, filter.as_deref(), if pretty { TestStyle::Pretty } else { TestStyle::Quiet });
+        passed += ok;
+        failed += bad;
     }
     let files = if count == 1 { "1 file".to_string() } else { format!("{} files", count) };
-    if broken > 0 {
+    if pretty {
+        let mut parts = vec![if passed > 0 { p.bold_green(&format!("{} passed", passed)) } else { p.dim("0 passed") }];
+        parts.push(if failed > 0 { p.bold_red(&format!("{} failed", failed)) } else { p.dim("0 failed") });
+        if broken > 0 {
+            parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "file"))));
+        }
+        println!("\n {}  {}", parts.join("  "), p.dim(&format!("{} · {}", files, ui::duration(started.elapsed()))));
+    } else if broken > 0 {
         println!("{} passed, {} failed, {} file{} did not build (in {})", passed, failed, broken, if broken == 1 { "" } else { "s" }, files);
     } else {
         println!("{} passed, {} failed (in {})", passed, failed, files);
@@ -624,37 +689,66 @@ fn cmd_test(args: &[String]) -> i32 {
     }
 }
 
-/// Runs a test binary; with `quiet_total`, its own summary line is left out so a total over
-/// several files can be printed. Returns the passed and failed counts and the exit status.
-fn run_tests(exe: &Path, filter: Option<&str>, quiet_total: bool) -> (usize, usize, i32) {
+#[derive(Clone, Copy, PartialEq)]
+enum TestStyle {
+    /// The test program writes straight to the terminal or pipe, its own total included.
+    Direct,
+    /// Its lines are passed on without the total, so one total can cover several files.
+    Quiet,
+    /// Its lines are shown again for people: `✓ name  1.2ms`.
+    Pretty,
+}
+
+/// Runs a test binary. Returns the passed and failed counts and the exit status.
+fn run_tests(exe: &Path, filter: Option<&str>, style: TestStyle) -> (usize, usize, i32) {
+    use std::io::BufRead;
     let mut cmd = Command::new(exe);
     if let Some(f) = filter {
         cmd.env("UNI_TEST_FILTER", f);
     }
-    if !quiet_total {
+    if style == TestStyle::Direct {
         return match cmd.status() {
             Ok(s) => (0, 0, s.code().unwrap_or(101)),
             Err(e) => {
-                eprintln!("uni: cannot run {}: {}", exe.display(), e);
+                ui::error(&format!("cannot run {}: {}", exe.display(), e));
                 (0, 0, 2)
             }
         };
     }
-    cmd.stdout(std::process::Stdio::piped());
-    let Ok(out) = cmd.output() else { return (0, 0, 2) };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (mut p, mut f) = (0, 0);
-    for line in text.lines() {
-        if line.starts_with("ok      ") {
-            p += 1;
-        } else if line.starts_with("FAILED  ") {
-            f += 1;
-        } else if line.ends_with(" failed") && line.contains(" passed, ") {
-            continue;
-        }
-        println!("{}", line);
+    if style == TestStyle::Pretty {
+        cmd.env("UNI_TEST_TIMES", "1");
     }
-    (p, f, out.status.code().unwrap_or(101))
+    cmd.stdout(std::process::Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else { return (0, 0, 2) };
+    let p = ui::Paint::of(ui::Stream::Out);
+    let (mut passed, mut failed) = (0, 0);
+    // Lines are shown as they arrive, so a slow test is seen while it runs.
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
+        let result = line.strip_prefix("ok      ").map(|r| (true, r)).or_else(|| line.strip_prefix("FAILED  ").map(|r| (false, r)));
+        match result {
+            Some((ok, _)) if ok => passed += 1,
+            Some(_) => failed += 1,
+            None if line.ends_with(" failed") && line.contains(" passed, ") => continue,
+            None => {}
+        }
+        match (style, result) {
+            (TestStyle::Pretty, Some((ok, rest))) => {
+                let (name, micros) = match rest.rsplit_once('\t') {
+                    Some((n, t)) => (n, t.parse::<u64>().ok()),
+                    None => (rest, None),
+                };
+                let time = micros.map(|us| p.dim(&format!("  {}", ui::duration(std::time::Duration::from_micros(us))))).unwrap_or_default();
+                if ok {
+                    println!("  {} {}{}", p.bold_green("✓"), name, time);
+                } else {
+                    println!("  {} {}{}", p.bold_red("✗"), p.red(name), time);
+                }
+            }
+            _ => println!("{}", line),
+        }
+    }
+    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(101);
+    (passed, failed, code)
 }
 
 fn cmd_build(args: &[String]) -> i32 {
@@ -675,7 +769,7 @@ fn cmd_build(args: &[String]) -> i32 {
                 match args.get(i).map(|s| s.as_str()) {
                     Some("native") => cpu_native = true,
                     other => {
-                        eprintln!("uni: `--cpu` takes `native`, found {:?}", other);
+                        ui::error(&format!("`--cpu` takes `native`, found {:?}", other));
                         return 2;
                     }
                 }
@@ -685,7 +779,7 @@ fn cmd_build(args: &[String]) -> i32 {
                 out = args.get(i).cloned();
             }
             a if a.starts_with('-') => {
-                eprintln!("uni: unknown option `{}`\n{}", a, USAGE);
+                ui::error(&format!("unknown option `{}` for `uni build`; `uni help` lists the options", a));
                 return 2;
             }
             a => file = Some(a.to_string()),
@@ -693,7 +787,7 @@ fn cmd_build(args: &[String]) -> i32 {
         i += 1;
     }
     let Some(file) = file else {
-        eprintln!("{}", USAGE);
+        ui::error("`uni build` needs a file or folder: uni build FILE [--release] [-o PATH]");
         return 2;
     };
     let src = load(&file);
@@ -706,7 +800,7 @@ fn cmd_build(args: &[String]) -> i32 {
         if path == "-" {
             print!("{}", c);
         } else if let Err(e) = std::fs::write(&path, c) {
-            eprintln!("uni: cannot write {}: {}", path, e);
+            ui::error(&format!("cannot write {}: {}", path, e));
             return 2;
         }
         return 0;

@@ -59,9 +59,10 @@ fn line_cols(src: &Source, span: Span) -> (usize, usize, usize) {
     (line, col, end_col.max(col))
 }
 
-pub fn render_text(src: &Source, d: &Diagnostic) -> String {
+/// The message as text, with colors when `p` has them: the error in red, the frame in blue.
+pub fn render(src: &Source, d: &Diagnostic, p: &crate::ui::Paint) -> String {
     let mut out = String::new();
-    out.push_str(&format!("error[{}]: {}\n", d.code, d.message));
+    out.push_str(&format!("{}{}\n", p.bold_red(&format!("error[{}]", d.code)), p.bold(&format!(": {}", d.message))));
     // Every span to show, by file and then in line order; the primary span's file first.
     // (global line, file, local line, col, end, marker, label)
     let mut marks: Vec<(usize, usize, usize, usize, usize, char, &str)> = vec![];
@@ -90,13 +91,13 @@ pub fn render_text(src: &Source, d: &Diagnostic) -> String {
             (m.2, m.3)
         };
         if fi > 0 {
-            out.push_str(&format!("{}|\n", " ".repeat(width + 2)));
+            out.push_str(&format!("{}{}\n", " ".repeat(width + 2), p.blue("|")));
         }
-        out.push_str(&format!("{}--> {}:{}:{}\n", " ".repeat(width + 1), src.files[*file].path, first_line, first_col));
-        out.push_str(&format!("{}|\n", " ".repeat(width + 2)));
+        out.push_str(&format!("{}{} {}:{}:{}\n", " ".repeat(width + 1), p.blue("-->"), src.files[*file].path, first_line, first_col));
+        out.push_str(&format!("{}{}\n", " ".repeat(width + 2), p.blue("|")));
         for (gline, line) in &lines {
             let text = src.global_line_text(*gline);
-            out.push_str(&format!(" {:>width$} | {}\n", line, text, width = width));
+            out.push_str(&format!(" {} {}\n", p.blue(&format!("{:>width$} |", line, width = width)), text));
             for (_, _, _, col, end, ch, label) in marks.iter().filter(|m| m.0 == *gline) {
                 let prefix: String = text
                     .chars()
@@ -104,13 +105,14 @@ pub fn render_text(src: &Source, d: &Diagnostic) -> String {
                     .map(|c| if c == '\t' { '\t' } else { ' ' })
                     .collect();
                 let count = (end - col).max(1);
-                let mut marker = format!(" {:>width$} | {}{}", "", prefix, ch.to_string().repeat(count), width = width);
+                // The primary span in red, related ones in blue.
+                let mut mark = ch.to_string().repeat(count);
                 if !label.is_empty() {
-                    marker.push(' ');
-                    marker.push_str(label);
+                    mark.push(' ');
+                    mark.push_str(label);
                 }
-                out.push_str(&marker);
-                out.push('\n');
+                let mark = if *ch == '^' { p.bold_red(&mark) } else { p.blue(&mark) };
+                out.push_str(&format!(" {} {}{}\n", p.blue(&format!("{:>width$} |", "", width = width)), prefix, mark));
             }
         }
     }
@@ -119,10 +121,10 @@ pub fn render_text(src: &Source, d: &Diagnostic) -> String {
         1 => {
             let f = &d.fixes[0];
             let head = if f.safe { "fix" } else { "suggestion" };
-            out.push_str(&format!("{}: {}\n", head, f.description));
+            out.push_str(&format!("{}{}\n", p.bold_green(head), p.bold(&format!(": {}", f.description))));
         }
         _ => {
-            out.push_str("suggestions (choose one):\n");
+            out.push_str(&format!("{}\n", p.bold_green("suggestions (choose one):")));
             for (i, f) in d.fixes.iter().enumerate() {
                 out.push_str(&format!("  {}. {}\n", i + 1, f.description));
             }

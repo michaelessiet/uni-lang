@@ -1289,13 +1289,14 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run file.uni [args]` | Build in debug mode and run; a folder means its `main.uni` |
-| `uni build file.uni [--release] [--cpu native] [-o path]` | Build an executable. `--cpu native` targets this machine's processor |
+| `uni run [--release] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni` |
+| `uni build file.uni [--release] [--cpu native] [-g] [-o path]` | Build an executable. `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
 | `uni check [paths] [--json]` | Report errors without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |
 | `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
+| `uni clean` | Remove the cached builds |
 
 Paths are files and folders, and default to the current folder. In a folder
 every `.uni` file is used (folders whose names start with `.` are skipped),
@@ -1305,6 +1306,30 @@ every file as the start of a program and reports an error in a shared file
 once; it does not require a `main`, since libraries and test files have
 none. `uni test` on several files prints each file's name before its results
 and one total at the end. Exit status is 1 when anything failed.
+
+**Build speed.** Three things keep builds short:
+
+- *The build cache.* An executable is kept under a hash of everything that
+  went into it: every source file of the program (the standard library's
+  included), the options, the C compiler and its flags, and the `uni` binary.
+  Building or running a program that has not changed compiles nothing. The
+  cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
+  recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
+  are always built, since a header may change without the program changing.
+- *Only what is used.* The C given to the compiler holds the functions
+  reachable from `main` (or from the tests), so importing a large module
+  costs only the parts a program calls.
+- *No debug information by default.* Uni's own messages (panics, failed
+  assertions) carry source positions without it.
+
+**Output for people and for programs.** On a terminal the commands use color,
+show a spinner while the C compiler runs, and end with a summary: `✓ Built
+app in 0.6s (debug, 612 KB)`, `✗ 2 errors`, and for tests a line per test
+with its time. Through a pipe or into a file they print exactly the plain
+text this document gives, with no colors or extra lines, so scripts and tools
+can rely on it. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
+terminal form anywhere. Programs color their own `panic:` and `error:` lines
+by the same rules.
 
 **The canonical format.** `uni fmt` keeps every token, comment and line break
 the program was written with, and decides everything else:

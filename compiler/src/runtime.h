@@ -8,6 +8,8 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <time.h>
+#include <unistd.h>
 
 #define UNI_PI 3.14159265358979323846
 #define UNI_E 2.71828182845904523536
@@ -65,19 +67,53 @@ static int uni_test_active;
 
 /* ---------- failure ---------- */
 
+/* Messages for people are colored when standard error is a terminal (and `NO_COLOR` is not set). */
+static bool uni_color_err(void) {
+    static int known = -1;
+    if (known < 0) {
+        const char *no = getenv("NO_COLOR"), *force = getenv("FORCE_COLOR");
+        known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
+    }
+    return known;
+}
+
+/* `error: ` before the message of a `main` or a test that returned an error. */
+static void uni_error_prefix(void) {
+    fflush(stdout);
+    fputs(uni_color_err() ? "\x1b[1;31merror:\x1b[0m " : "error: ", stderr);
+}
+
+static int64_t uni_clock_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* One line per test: `ok      name` or `FAILED  name`, with its time in microseconds after a
+ * tab when `uni test` asks for it. Written out at once, so progress shows through a pipe. */
+static void uni_test_line(bool ok, const char *name, int64_t started) {
+    fputs(ok ? "ok      " : "FAILED  ", stdout);
+    fputs(name, stdout);
+    if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)(uni_clock_us() - started));
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
 static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     fflush(stdout);
     va_list ap;
     va_start(ap, fmt);
-    fputs("panic: ", stderr);
+    bool color = uni_color_err();
+    fputs(color ? "\x1b[1;31mpanic:\x1b[0m \x1b[1m" : "panic: ", stderr);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
+    if (color) fputs("\x1b[0m", stderr);
     const char *file = uni_source_path;
     if (line >= 1000000 && uni_source_files) {
         file = uni_source_files[line / 1000000 - 1];
         line %= 1000000;
     }
-    fprintf(stderr, "\n  --> %s:%d:%d\n", file, line, col);
+    fprintf(stderr, color ? "\n  \x1b[94m-->\x1b[0m %s:%d:%d\n" : "\n  --> %s:%d:%d\n", file, line, col);
     if (uni_test_active) longjmp(uni_test_jmp, 1);
     exit(101);
 }

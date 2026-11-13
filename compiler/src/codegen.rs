@@ -2449,18 +2449,12 @@ impl<'a> Gen<'a> {
             s.push_str("    int passed = 0, failed = 0;\n    const char *uni_filter = getenv(\"UNI_TEST_FILTER\");\n");
             for &t in &self.p.tests {
                 let f = &self.p.fns[t];
-                let name = f.is_test.clone().unwrap_or_default();
-                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", c_string(name.as_bytes())));
+                let name = c_string(f.is_test.clone().unwrap_or_default().as_bytes());
+                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", name));
                 let rt = self.c_type(&f.ret);
-                let line = format!("ok      {}\n", name);
-                let fail = format!("FAILED  {}\n", name);
                 s.push_str(&format!(
-                    "    {{\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            fputs({}, stdout); failed++;\n            fflush(stdout); fputs(\"error: \", stderr); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            fputs({}, stdout); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        fputs({}, stdout); failed++;\n    }}\n    }}\n",
-                    rt,
-                    f.c_name,
-                    c_string(fail.as_bytes()),
-                    c_string(line.as_bytes()),
-                    c_string(fail.as_bytes())
+                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
+                    rt, f.c_name, name, name, name
                 ));
             }
             s.push_str("    printf(\"%d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n");
@@ -2475,7 +2469,7 @@ impl<'a> Gen<'a> {
             } else {
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                     rt, rt
                 ));
             }
@@ -2486,7 +2480,7 @@ impl<'a> Gen<'a> {
         } else {
             let rt = self.c_type(&f.ret);
             s.push_str(&format!(
-                "    {} r = {}();\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                 rt, f.c_name
             ));
         }

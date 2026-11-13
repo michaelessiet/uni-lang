@@ -440,6 +440,69 @@ fn folders() {
     assert!(!e.status.success());
 }
 
+/// The build cache: an unchanged program is not built again, a changed one is, and
+/// `UNI_NO_CACHE` and `uni clean` do what they say.
+#[test]
+fn build_cache() {
+    let dir = std::env::temp_dir().join(format!("uni-cache-test-{}", std::process::id()));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.uni");
+    let run = |no_cache: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.args(["run", file.to_str().unwrap()]).env("UNI_CACHE_DIR", &cache);
+        if no_cache {
+            c.env("UNI_NO_CACHE", "1");
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+    };
+    let entries = || std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    std::fs::write(&file, "fn main() {\n    print(1)\n}\n").unwrap();
+    assert_eq!(run(true), "1\n");
+    assert_eq!(entries(), 0, "UNI_NO_CACHE=1 stores nothing");
+    assert_eq!(run(false), "1\n");
+    assert_eq!(entries(), 1);
+    assert_eq!(run(false), "1\n");
+    assert_eq!(entries(), 1, "the second run uses the cached build");
+    std::fs::write(&file, "fn main() {\n    print(2)\n}\n").unwrap();
+    assert_eq!(run(false), "2\n", "a changed file is built again");
+    assert_eq!(entries(), 2);
+    let clean = Command::new(env!("CARGO_BIN_EXE_uni")).arg("clean").env("UNI_CACHE_DIR", &cache).output().unwrap();
+    assert!(String::from_utf8_lossy(&clean.stdout).starts_with("removed 2 cached builds"));
+    assert_eq!(entries(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Output for people: colors and symbols when forced on (as on a terminal), none with
+/// `NO_COLOR`, and plain text through a pipe.
+#[test]
+fn terminal_output() {
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.args(args).current_dir(root()).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"));
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let bad = "examples/errors/const_assign.uni";
+    let (_, plain) = run(&["check", bad], &[]);
+    assert!(plain.starts_with("error[E0201]") && !plain.contains('\x1b') && !plain.contains('✗'), "{}", plain);
+    let (_, fancy) = run(&["check", bad], &[("FORCE_COLOR", "1")]);
+    assert!(fancy.contains("\x1b[1;31merror[E0201]\x1b[0m") && fancy.contains("✗") && fancy.contains("1 error"), "{}", fancy);
+    let (_, mono) = run(&["check", bad], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(!mono.contains('\x1b') && mono.contains("✗ 1 error"), "{}", mono);
+    let (out, _) = run(&["test", "examples/19_tests.uni"], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(out.contains("  ✓ parse_port accepts valid ports") && out.contains("passed") && out.contains("1 file"), "{}", out);
+    let (out, _) = run(&["test", "examples/19_tests.uni"], &[]);
+    assert!(out.contains("ok      parse_port accepts valid ports") && !out.contains('✓'), "{}", out);
+    let (help, _) = run(&["help"], &[]);
+    assert!(help.contains("Run and build") && help.contains("clean") && !help.contains('\x1b'), "{}", help);
+    let (_, ok) = run(&["check", "examples/01_hello.uni"], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(ok.starts_with("✓ No errors in 1 file"), "{}", ok);
+}
+
 /// The package manager end to end, with git repositories made on the spot: minimal version
 /// selection, the lock, building offline, `update`, `remove`, path dependencies and a
 /// tampered cache.
