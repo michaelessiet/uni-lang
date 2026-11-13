@@ -103,6 +103,11 @@ fn for if implements import in interface match mut null own pub return self
 shared struct test true type unsafe var void weak while
 ```
 
+A keyword can still be the name of a method, a field or a part of an enum
+variant, because those are only ever written after a dot or before a colon:
+`fn any(self, ...)`, `token.type`, `Token { type: "name" }`. Variables,
+parameters and functions outside a type cannot be named with a keyword.
+
 Literals:
 
 | Kind | Examples | Notes |
@@ -114,7 +119,8 @@ Literals:
 | String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
-Interpolated expressions may not contain `{` or `}`. Format specs: `.N` fixed
+An interpolated expression may be any expression, braces included:
+`"{if ok { "yes" } else { "no" }}"`. Format specs: `.N` fixed
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
 zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
 `printf` does.
@@ -342,6 +348,8 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 - A closure that is returned, stored in a field, or passed to an `own`
   parameter is **owned**: every variable it uses is moved (or copied, if plain)
   into it. It cannot capture views. If it captures anything, it allocates once.
+- `async (params) => body` is a closure whose body may `await`; calling it
+  starts a task (section 21).
 
 ### 8.3 Generic calls
 
@@ -510,6 +518,11 @@ const c = b.copy()          // an explicit, independent copy
   unusable and its remaining fields are freed at scope end.
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
   or `swap`.
+- A value can be taken out of a temporary, which nothing else can reach.
+  `opt!` on a temporary optional gives the value itself, as in
+  `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
+  the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
+  freed when the `match` ends.
 
 ### 10.3 Views
 
@@ -707,6 +720,12 @@ const PI_ISH = 3.14                 // private to this file
   `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
   `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
   `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+- A module's name is only ever written before a dot, so a function may share
+  it: with `import json`, a file may declare `fn json(...)`, and
+  `json.parse(text)` is still the module. Other declarations may not share a
+  module's name (E0112).
+- `import a.b.Name` for a name inside `a/b.uni` is E0501, with a fix that
+  writes `import a.b.{Name}`.
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
@@ -847,7 +866,8 @@ A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
 `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
 another list's elements. `sort` and `sort_by` keep equal elements in the
 order they were in. `first` and `last` give an optional view of an
-element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
+element, and also work on arrays and slices. A fixed array also has `contains`,
+and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
 
@@ -876,7 +896,10 @@ cannot be compared with `==`.
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
-over with `for`. Chains compile to plain loops.
+over with `for`. Chains compile to plain loops. `to_list()` makes a list that
+owns its elements: values that still belong to what is iterated are copied, so
+`map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
+views such as the pieces of `text.split(",")` stay views.
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
@@ -1167,6 +1190,17 @@ behaviour is undefined, exactly as in C.
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds.
 
+**`shared mut` and views.** The compiler follows one handle at a time, so it
+cannot see an object changed through one handle while a view made through
+another is still in use. A debug build can: the object counts the changes to
+each place inside it, and a view kept in a variable, a `for` loop going through
+part of the object, and a call that was given a view all check that the places
+they depend on were left alone. The program stops with "a `shared mut` value
+was changed while a view of it was still in use" where the view is next used,
+where the loop goes on, or where the call returns. Places are told apart
+exactly as in section 10.3, so code the compiler accepts through one handle is
+never stopped through two.
+
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
 the optimised program.
 
@@ -1456,14 +1490,33 @@ task it was waiting for. Code after that `await` does not run. A spawned
 closure cannot be interrupted; its result is thrown away when it arrives. A
 timer simply stops counting.
 
-**Where `await` goes.** Only inside an `async fn` (E0701), never inside a
-closure. Its operand must be a task (E0708). It may appear anywhere in an
-expression except in a part that may not run, such as the right side of `&&`,
-`||` or `??` or a branch of an `if` expression (E0707); there, move it into its
-own statement. An `async fn` can only be called from another `async fn`
-(E0704), or from a closure, which gives the task back to its caller as in
-`r.get("/notes", (req) => list_notes(req, app))`; this is how a handler reaches
-state, since there are no mutable globals. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+**Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
+Its operand must be a task (E0708). It may appear anywhere in an expression,
+including a branch of an `if` or `match` used as a value and the right side of
+`&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
+`defer`, nor inside the place that is assigned to or passed as `mut`, as in
+`items[await index()] = 1` (E0707). An `async fn` can only be called from
+another `async fn` (E0704), or from a closure, which gives the task back to its
+caller as in `r.get("/notes", (req) => list_notes(req, app))`; this is how a
+handler reaches state, since there are no mutable globals.
+
+**Async closures.** `async (params) => body` is a closure whose body may
+`await`. Its type is `fn(Params): Task<R>`: calling it starts a task.
+
+```uni
+r.get("/notes", async (req) => {
+    const notes = await app.store.load()?
+    return http.json(200, notes.to_json())
+})
+```
+
+Each call gives the task its own copies of the arguments and of every variable
+the body uses, exactly as calling an `async fn` copies its arguments, so the
+task may outlive the closure and the function that made it. Handles are
+copied as handles: the tasks share the object. It follows that the body cannot
+change a captured variable (E0209), cannot capture a view (E0307), and cannot
+capture a value that cannot be copied, such as another closure (E0138); put
+shared state behind `shared mut` or a `Mutex`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -1662,7 +1715,7 @@ primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | type "{" [ field_init { "," field_init } ] "}"
              | "if" expr "{" expr "}" "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
-             | "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
+             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
 call         = primary "(" [ argument { "," argument } ] ")" [ block ]

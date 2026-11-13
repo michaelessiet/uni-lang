@@ -76,19 +76,22 @@ fn draft_of(req: http.Request): Result<note.Draft, note.Invalid> {
 
 pub async fn create(req: http.Request, app: shared App): http.Response {
     const user = user_of(req, app) ?? "".copy()
-    const draft = draft_of(req)
-    if const bad = draft.err() {
-        return error_json(422, "{bad}")
+    match draft_of(req) {
+        Err(bad) => {
+            return error_json(422, "{bad}")
+        }
+        // The draft is taken out of the result: nothing is copied.
+        Ok(draft) => {
+            const n = app.store.create(user, draft)
+            if (await app.store.save()).is_error() {
+                return error_json(500, "the note could not be saved")
+            }
+            await app.hub.broadcast("created {n.id} {n.title}")
+            var res = http.json(201, n.to_json())
+            res.set_header("location", "/api/notes/{n.id}")
+            return res
+        }
     }
-    const n = app.store.create(user, draft.ok()!)
-    const saved = await app.store.save()
-    if saved.is_error() {
-        return error_json(500, "the note could not be saved")
-    }
-    await app.hub.broadcast("created {n.id} {n.title}")
-    var res = http.json(201, n.to_json())
-    res.set_header("location", "/api/notes/{n.id}")
-    return res
 }
 
 pub async fn update(req: http.Request, app: shared App): http.Response {
@@ -110,12 +113,14 @@ pub async fn update(req: http.Request, app: shared App): http.Response {
 pub async fn remove(req: http.Request, app: shared App): http.Response {
     const user = user_of(req, app) ?? "".copy()
     const id = id_of(req) ?? -1
-    if !app.store.remove(id, user) {
-        return error_json(404, "no note {id} of yours")
+    // An `if` used as a value may wait in its branches.
+    return if app.store.remove(id, user) {
+        const saved = await app.store.save()
+        await app.hub.broadcast("deleted {id}")
+        http.empty(204)
+    } else {
+        error_json(404, "no note {id} of yours")
     }
-    const saved = await app.store.save()
-    await app.hub.broadcast("deleted {id}")
-    return http.empty(204)
 }
 
 pub async fn stats(req: http.Request, app: shared App): http.Response {

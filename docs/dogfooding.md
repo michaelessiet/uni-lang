@@ -20,12 +20,12 @@ uni test examples/24_notes_service
 
 | File | What it uses |
 |---|---|
-| `main.uni` | The app as a `shared` value, handlers as closures over it, a router with middleware, `serve`, a graceful `stop`, and starting again from the saved file |
+| `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved file |
 | `notes/note.uni` | Structs with defaults, an enum implementing `Display`, `Result<T, E>` with a custom error, JSON in and out, `test` blocks |
 | `notes/store.uni` | State behind a `Mutex`, copies that share it, file I/O on a worker thread with `spawn`, `?` through `Result`s |
 | `web/session.uni` | Sessions in cookies signed with HMAC-SHA256, constant-time comparison, base64url |
 | `web/live.uni` | A WebSocket hub: every client hears each change; clients that are gone are dropped |
-| `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204 |
+| `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204; a draft taken out of a `Result` by `match`, and `await` inside an `if` value |
 | `scenario.uni` | A scripted client: several `http.Client`s with their own cookies, a forged session, 25 requests at once, a body over the limit (413), and the WebSocket |
 | `public/` | Static files |
 
@@ -74,49 +74,49 @@ memory:
 The check runs with the move checker, following the function's control flow, with fields
 tracked separately; the standard library and every example compiled unchanged under it.
 
-### Rough edges still open
+### The rough edges, fixed
 
-Each one below has a workaround in the example, but writing it shows where Uni gets in the
-way. They are the first fixes for the next step.
+The first version of this document listed ten places where Uni got in the way. All ten are
+fixed, each with a regression test, and the example no longer works around them.
 
-1. **`await` inside a `match` or `if` used as a value is E0707.** `return match x { Some(n) => { await save(); ok(n) } ... }`
-   has to be rewritten with `if const` and early returns. Arms of a `match` statement, as
-   opposed to a `match` value, should be allowed to await.
-2. **A temporary's payload cannot be moved.** `store.create(draft.ok()!)` is a view of a
-   temporary, so passing it to an `own` parameter fails (E0303). The same happens with a
-   `match` on a temporary `Result`: `Err(e) => Err(e)` needs `e.copy()`. Moving out of a
-   temporary that is dropped anyway should be allowed.
-3. **Interpolation cannot hold braces.** `"{if a { "x" } else { "y" }}"` is an error, so a
-   `const` is needed first.
-4. **Selective imports read differently from module imports.** `import notes.store.Store`
-   looks for a file named `Store.uni`; it must be `import notes.store.{Store}`. The error
-   should suggest the braces when the last part is a type name.
-5. **Keywords block common names.** `any` (and `test`, `type`) cannot be method names, so the
-   router has `all` instead of `any`. Keywords could be allowed after `.` and in method names.
-6. **No async closures.** A handler with state is a closure that returns a task, which works,
-   but `async (req) => { ... }` with `await` inside would be simpler.
-7. **The `json` module name blocks `fn json`**, so the constructor is `http.json_response`.
-8. **`[1, 2, 3]` is an array, and arrays have no `sort`.** A literal needs a `List<...>`
-   annotation before list methods work; `sort`, `reverse` and `contains` should work on
-   arrays too.
-9. **`map.keys().to_list()` is refused** for owned keys; it has to be
-   `map.keys().map((k) => k.copy()).to_list()`. `to_list()` could copy.
-10. **`shared mut` is not checked.** SPEC.md section 15 says that changing a `shared mut`
-    object while it is viewed through another handle traps in a debug build. The compiler
-    catches it through one handle (E0308), but there is no trap for two handles yet, so
-    `const v = a.items[0]`, `b.items.clear()`, `print(v)` reads freed memory when `a` and `b`
-    are the same object. It needs a count of live views in the object, in debug builds.
+1. **`await` inside a `match` or `if` used as a value** works, and so does `await` on the
+   right of `&&`, `||` and `??`. The branches become statements that store their value in a
+   variable. E0707 is left for `defer` and for the place that is assigned to.
+2. **A value can be taken out of a temporary.** `store.create(draft.ok()!)` moves the draft,
+   and a `match` on a temporary lets its arms take what they bind: `Err(e) => Err(e)`.
+3. **Interpolation can hold braces**: `"{if a { "x" } else { "y" }}"`.
+4. **`import notes.store.Store`** says that `Store` is a name inside `notes/store.uni` and
+   offers the fix, `import notes.store.{Store}`.
+5. **Keywords can be method and field names**, since those are written after a dot or before a
+   colon. The router's `all` is `any` now.
+6. **Async closures**: `async (req) => { ... }` with `await` inside. Each call starts a task
+   with its own copies of what the body uses, so the task may outlive the closure.
+7. **A function may share the name of an imported module**, which is only written before a
+   dot. `http.json_response` is `http.json` now.
+8. **Fixed arrays have `sort`, `sort_by`, `reverse` and `swap`**, in place.
+9. **`map.keys().to_list()` works**: `to_list()` copies values that belong to what it iterates.
+10. **`shared mut` is checked across handles.** A debug build stops the program when an object
+    is changed through one handle while a view made through another is still used (SPEC.md
+    section 15). The object counts the changes to each place inside it, and views, `for`
+    loops and calls check the counters of the places they depend on. Places are told apart
+    exactly as the compiler tells them apart, so code it accepts is never stopped.
+
+### Still open
+
+- **`shared mut` in release builds** is unchecked, as the specification says: the debug check
+  finds the bug while testing.
+- **A `var` view of a `shared mut` object** is not covered by the debug check, because it can
+  be pointed somewhere else later; nor is a view held only inside an iterator chain or passed
+  to a built-in method such as `sort_by`.
+- **An async closure inside a generic function** is not supported yet (E0900).
+- **An async closure cannot change what it captures**: every call gets copies. State that
+  handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 
 ## The next step
 
 In order, each with the example above (or a new one) as its test.
 
-### 1. Fix the rough edges
-
-Items 1, 2, 4 and 5 above, in the compiler, with the example's workarounds removed where they
-are no longer needed. Items 6 and 7 are language changes to settle in the spec first.
-
-### 2. A `sqlite` module
+### 1. A `sqlite` module
 
 Most programs need a database. SQLite through the existing C interop, loaded like OpenSSL
 (with `dlopen`, so programs build without it).
@@ -142,13 +142,13 @@ async fn main(): Result<void> {
 - Then `notes/store.uni` moves from a JSON file to SQLite, and the scenario checks that notes
   survive a restart as before.
 
-### 3. A second program of a different shape
+### 2. A second program of a different shape
 
 A command-line tool, as the other half of what Uni is for: for example a `grep`-like search
 over a folder, with arguments, `fs` walks, `spawn` for parallel reads, colored output and an
 exit status. Its own `test` blocks and an `.out` file, like the notes service.
 
-### 4. Performance
+### 3. Performance
 
 Done so far:
 
