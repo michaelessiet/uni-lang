@@ -446,12 +446,14 @@ struct BuildOptions {
     test: bool,
     /// `-g`: debug information for the generated C, for use with a C debugger.
     debug_info: bool,
+    /// `--checked`: an optimised build that keeps every check of a debug build.
+    checked: bool,
 }
 
 impl BuildOptions {
     /// Everything about the options that changes the executable, for the cache key.
     fn settings(&self) -> String {
-        format!("release={} native={} test={} g={} cflags={}", self.release, self.cpu_native, self.test, self.debug_info, std::env::var("UNI_CFLAGS").unwrap_or_default())
+        format!("release={} checked={} native={} test={} g={} cflags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, std::env::var("UNI_CFLAGS").unwrap_or_default())
     }
 }
 
@@ -546,7 +548,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let program = front_end(l, opts.test, false)?;
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release, test: opts.test });
+    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -613,8 +615,9 @@ fn cmd_run(args: &[String]) -> i32 {
     while let Some(a) = args.get(at).filter(|a| a.starts_with('-')) {
         match a.as_str() {
             "--release" => opts.release = true,
+            "--checked" => opts.checked = true,
             other => {
-                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release` before the file", other));
+                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release` and `--checked` before the file", other));
                 return 2;
             }
         }
@@ -762,10 +765,12 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut cpu_native = false;
     let mut emit_c = false;
     let mut debug_info = false;
+    let mut checked = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--release" => release = true,
+            "--checked" => checked = true,
             "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
             "--cpu" => {
@@ -799,7 +804,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release, test: false });
+        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false });
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);
@@ -810,7 +815,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     let out = PathBuf::from(out.unwrap_or(stem));
-    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false, debug_info }) {
+    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false, debug_info, checked }) {
         0
     } else {
         1

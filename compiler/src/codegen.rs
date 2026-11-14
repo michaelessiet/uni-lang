@@ -199,6 +199,10 @@ struct Origin {
     deep: bool,
     /// The variable holding the counters as they were, and the function that reads them.
     guard: Option<(String, String)>,
+    /// A `var` view, which may point somewhere else later: `object` is null when it is not
+    /// inside a shared object, the function is held in a variable, and `ty` and `path` say
+    /// nothing.
+    dynamic: bool,
 }
 
 struct Scope {
@@ -245,6 +249,13 @@ struct Gen<'a> {
     shared_checks: Vec<(String, Ty, Vec<u32>, bool, bool)>,
     /// Debug builds: the views in this function that point into a `shared mut` object.
     origins: HashMap<usize, Origin>,
+    /// Debug builds: the places inside each `shared mut` type that calls are given, as
+    /// `shared_changes`. Each has a counter in the object, above zero during such a call.
+    shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
+    /// The functions that add up those counters for one changed place: (name, type, path, inside an element).
+    shared_held_fns: Vec<(String, Ty, Vec<u32>, bool)>,
+    /// `mut` arguments whose call checks them itself before it holds them.
+    own_holds: HashSet<(u32, u32)>,
     /// Types whose `shared` handles cross threads: their counts change atomically.
     atomic_types: HashSet<Ty>,
     /// Generating an async function: locals and temporaries live in its frame, `F->name`.
@@ -295,6 +306,9 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         shared_changes: vec![],
         shared_checks: vec![],
         origins: HashMap::new(),
+        shared_holds: vec![],
+        shared_held_fns: vec![],
+        own_holds: HashSet::new(),
         atomic_types: HashSet::new(),
         async_mode: false,
         frame_fields: vec![],
@@ -1812,14 +1826,23 @@ impl<'a> Gen<'a> {
                 code.push_str(&format!("int64_t {} = 0; ", n));
             }
         }
+        // Debug builds: a chain over part of a `shared mut` object checks, before each
+        // element, that the steps so far left it alone.
+        let mut going = String::new();
+        if let Some(o) = self.shared_origin(&l.seq).filter(|o| !o.dynamic) {
+            let f = self.shared_check_fn(&o, true);
+            let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
+            code.push_str(&format!("void *{} = (void *)({}); uint32_t {} = {}({}); ", object, o.object, seen, f, object));
+            going = format!("uni_view_check({}({}), {}, {}); ", f, object, seen, self.loc(l.seq.span));
+        }
         let first_value = match head {
             None => {
                 let i = self.fresh_name("i");
-                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ ", stop, i, i, len, i));
+                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}", stop, i, i, len, i, going));
                 format!("{}[{}]", ptr, i)
             }
             Some(h) => {
-                code.push_str(&format!("bool {} = false; {} {{ {} ", stop, h, fetch));
+                code.push_str(&format!("bool {} = false; {} {{ {}{} ", stop, h, going, fetch));
                 ptr
             }
         };
@@ -2434,12 +2457,29 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
             self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
         }
+        // And one per kind of change, adding up the calls that hold what it would change.
+        for (fname, ty, path, _deep) in std::mem::take(&mut self.shared_held_fns) {
+            let rt = self.rc_type(&ty);
+            let holds = self.shared_holds.iter().find(|(t, _)| *t == ty).map(|(_, c)| c.clone()).unwrap_or_default();
+            let mut sum = String::from("0");
+            for (j, (hpath, _)) in holds.iter().enumerate() {
+                if hpath.iter().zip(&path).all(|(a, b)| a == b) {
+                    sum.push_str(&format!(" + p->hold[{}]", j));
+                }
+            }
+            fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
+            self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
+        }
         while let Some(t) = self.pending_rc.pop() {
             let name = format!("uni_Rc_{}", self.mangle(&t));
             let it = self.c_type(&t);
             let weak = if self.has_weak(&t) { "int64_t weak; " } else { "" };
             let n = self.shared_changes.iter().find(|(c, _)| *c == t).map(|(_, c)| c.len()).unwrap_or(0);
-            let ver = if n > 0 { format!(" uint32_t ver[{}];", n) } else { String::new() };
+            let mut ver = if n > 0 { format!(" uint32_t ver[{}];", n) } else { String::new() };
+            let m = self.shared_holds.iter().find(|(c, _)| *c == t).map(|(_, c)| c.len()).unwrap_or(0);
+            if m > 0 {
+                ver.push_str(&format!(" uint32_t hold[{}];", m));
+            }
             self.defs.push_str(&format!("struct {} {{ int64_t strong; {}{} value;{} }};\n", name, weak, it, ver));
         }
         let mut out = String::new();
@@ -3320,6 +3360,20 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
+        if let Some(bump) = self.shared_bump(place, span) {
+            self.line(&format!("{};", bump));
+        }
+        self.assign_inner(place, op, value, span);
+        // A `var` view was pointed somewhere else: so is what it depends on.
+        if let K::Local(id) = place.kind {
+            if let Some(g) = self.origins.get(&id).cloned().filter(|o| o.dynamic) {
+                let to = self.shared_origin(value);
+                self.point_guard(&g, to);
+            }
+        }
+    }
+
+    fn assign_inner(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
         if let (None, K::Index(m, k)) = (op, &place.kind) {
             if let Ty::Map(..) = &m.ty {
                 // `map[key] = value` inserts the key if it is missing.
@@ -3333,9 +3387,6 @@ impl<'a> Gen<'a> {
                 self.line(&format!("{{ {} {} = {}; {} {} = {}; {}(&{}, {}, {}); }}", kt, a, kv, vt, b, v, f, mv, a, b));
                 return;
             }
-        }
-        if let Some(bump) = self.shared_bump(place) {
-            self.line(&format!("{};", bump));
         }
         let ty = place.ty.clone();
         let ct = self.c_type(&ty);
@@ -3699,7 +3750,7 @@ impl<'a> Gen<'a> {
     /// The address of a `mut` argument, which the call may change.
     fn mut_arg(&mut self, e: &ir::Expr) -> String {
         let lv = self.lvalue(e);
-        match self.shared_bump(e) {
+        match self.shared_bump(e, e.span) {
             Some(bump) => format!("({}, &{})", bump, lv),
             None => format!("&{}", lv),
         }
@@ -3727,7 +3778,7 @@ impl<'a> Gen<'a> {
                 }
                 let ty = (**inner).clone();
                 let handle = self.expr(h);
-                return Some(Origin { object: handle, ty, path: vec![], deep: false, guard: None });
+                return Some(Origin { object: handle, ty, path: vec![], deep: false, guard: None, dynamic: false });
             }
             K::Local(id) => return self.origins.get(id).cloned(),
             K::Field(b, i) => (*i as u32, b),
@@ -3770,17 +3821,9 @@ impl<'a> Gen<'a> {
         Some(o)
     }
 
-    /// C that counts a change to `place`, if it is inside a `shared mut` object.
-    fn shared_bump(&mut self, place: &ir::Expr) -> Option<String> {
-        // `map[key] = value` may add an entry, which changes the map itself.
-        let target = match &place.kind {
-            K::Index(m, _) if matches!(m.ty, Ty::Map(..)) => &**m,
-            _ => place,
-        };
-        let o = self.shared_origin(target)?;
-        let rt = self.rc_type(&o.ty);
-        let key = (o.path.clone(), o.deep);
-        let k = match self.shared_changes.iter_mut().find(|(t, _)| *t == o.ty) {
+    /// The index of `key` in the list kept for `ty`, added if it is new.
+    fn class_index(lists: &mut Vec<(Ty, Vec<(Vec<u32>, bool)>)>, ty: &Ty, key: (Vec<u32>, bool)) -> usize {
+        match lists.iter_mut().find(|(t, _)| t == ty) {
             Some((_, list)) => match list.iter().position(|c| *c == key) {
                 Some(k) => k,
                 None => {
@@ -3789,11 +3832,44 @@ impl<'a> Gen<'a> {
                 }
             },
             None => {
-                self.shared_changes.push((o.ty.clone(), vec![key]));
+                lists.push((ty.clone(), vec![key]));
                 0
             }
+        }
+    }
+
+    /// C that counts a change to `place`, if it is inside a `shared mut` object, after
+    /// checking that no call in progress was given what it changes.
+    fn shared_bump(&mut self, place: &ir::Expr, span: Span) -> Option<String> {
+        // `map[key] = value` may add an entry, which changes the map itself.
+        let target = match &place.kind {
+            K::Index(m, _) if matches!(m.ty, Ty::Map(..)) => &**m,
+            _ => place,
         };
-        Some(format!("(({} *)({}))->ver[{}]++", rt, o.object, k))
+        let o = self.shared_origin(target)?;
+        if o.dynamic {
+            return None;
+        }
+        let rt = self.rc_type(&o.ty);
+        let k = Self::class_index(&mut self.shared_changes, &o.ty, (o.path.clone(), o.deep));
+        let bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        if self.own_holds.contains(&(place.span.lo, place.span.hi)) {
+            return Some(bump);
+        }
+        let held = self.shared_held_fn(&o);
+        Some(format!("uni_hold_check({}({}), {}), {}", held, o.object, self.loc(span), bump))
+    }
+
+    /// The function that adds up the calls holding what a change at this place would touch.
+    fn shared_held_fn(&mut self, o: &Origin) -> String {
+        let found = self.shared_held_fns.iter().find(|(_, t, p, d)| *t == o.ty && *p == o.path && *d == o.deep).map(|c| c.0.clone());
+        if let Some(name) = found {
+            return name;
+        }
+        self.rc_type(&o.ty);
+        let name = format!("uni_held_{}", self.shared_held_fns.len());
+        self.shared_held_fns.push((name.clone(), o.ty.clone(), o.path.clone(), o.deep));
+        name
     }
 
     /// The function that adds up the counters a view of this kind depends on.
@@ -3817,12 +3893,26 @@ impl<'a> Gen<'a> {
         self.origins.remove(&id);
         let l = self.local(id);
         let points = l.by_ref || crate::check::is_view_type(&l.ty) || (l.kind == LocalKind::View && self.owned(&l.ty));
-        // A `var` view can be pointed elsewhere later; it is left unchecked.
-        if !points || (l.mutable && !l.by_ref) {
+        if !points {
             return;
         }
         let through = l.by_ref && l.mutable;
-        let Some(mut o) = self.shared_origin(from) else { return };
+        let rebound = l.mutable && !l.by_ref;
+        let origin = self.shared_origin(from);
+        // A `var` view may be pointed somewhere else later, and a view made from one does not
+        // know where that points: what they depend on is kept in variables.
+        if rebound || origin.as_ref().map(|o| o.dynamic).unwrap_or(false) {
+            let (object, seen, f) = (self.fresh_name("gb"), self.fresh_name("gs"), self.fresh_name("gf"));
+            for (ct, n) in [("void *", &object), ("uint32_t", &seen), ("uni_ver_fn", &f)] {
+                let d = self.decl(ct, n, "0");
+                self.line(&d);
+            }
+            let o = Origin { object: self.lname(&object), ty: Ty::Poison, path: vec![], deep: true, guard: Some((self.lname(&seen), self.lname(&f))), dynamic: true };
+            self.point_guard(&o, origin);
+            self.origins.insert(id, o);
+            return;
+        }
+        let Some(mut o) = origin else { return };
         if !o.deep {
             o.path.extend_from_slice(path);
             o.deep = element;
@@ -3844,10 +3934,28 @@ impl<'a> Gen<'a> {
         self.origins.insert(id, o);
     }
 
+    /// Sets the variables of a `var` view's guard for the value it was just given.
+    fn point_guard(&mut self, guard: &Origin, value: Option<Origin>) {
+        let Some((seen, f)) = &guard.guard else { return };
+        match value {
+            None => self.line(&format!("{} = 0;", guard.object)),
+            Some(Origin { object, guard: Some((s2, f2)), dynamic: true, .. }) => {
+                self.line(&format!("{} = {}; {} = {}; {} = {};", guard.object, object, seen, s2, f, f2));
+            }
+            Some(o) => {
+                let vf = self.shared_check_fn(&o, false);
+                self.line(&format!("{} = (void *)({}); {} = {}({}); {} = {};", guard.object, o.object, seen, vf, guard.object, f, vf));
+            }
+        }
+    }
+
     /// A `for` loop is about to go through `seq`. If that is inside a `shared mut` object, its
     /// counters are remembered now; the returned check runs at the start of every pass.
     fn loop_guard(&mut self, seq: &ir::Expr) -> Option<String> {
         let o = self.shared_origin(seq)?;
+        if o.dynamic {
+            return None;
+        }
         let f = self.shared_check_fn(&o, true);
         let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
         let d = self.decl("void *", &object, &format!("(void *)({})", o.object));
@@ -3858,23 +3966,41 @@ impl<'a> Gen<'a> {
         Some(format!("uni_view_check({}({}), {}, {});", f, object, self.lname(&seen), self.loc(seq.span)))
     }
 
-    /// A call is given views into `shared mut` objects: C that remembers their counters before
-    /// it, and C that checks them after it, since the function called may have changed the
-    /// objects through other handles while it used the views.
+    /// A call is given places inside `shared mut` objects, to read or to change. While it
+    /// runs, the object counts them as held, and a change to what is held, made through any
+    /// handle, stops the program where it is made. Returns the C to put before the call and
+    /// the C to put after it.
     fn call_guards(&mut self, args: &[ir::Arg], span: Span) -> (String, String) {
         let (mut before, mut after) = (String::new(), String::new());
         if !self.debug() {
             return (before, after);
         }
         for a in args {
-            if a.mode != ParamMode::Read || !(self.owned(&a.expr.ty) || crate::check::is_view_type(&a.expr.ty)) {
+            let viewed = a.mode == ParamMode::Read && (self.owned(&a.expr.ty) || crate::check::is_view_type(&a.expr.ty));
+            if !viewed && a.mode != ParamMode::Mut {
                 continue;
             }
             let Some(o) = self.shared_origin(&a.expr) else { continue };
-            let f = self.shared_check_fn(&o, false);
-            let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
-            before.push_str(&format!("void *{} = (void *)({}); uint32_t {} = {}({}); ", object, o.object, seen, f, object));
-            after.push_str(&format!("uni_view_check({}({}), {}, {}); ", f, object, seen, self.loc(span)));
+            let object = self.fresh_name("gb");
+            if o.dynamic {
+                // Where a `var` view points is known only as the program runs: it is checked
+                // when the call comes back.
+                let Some((_, f)) = &o.guard else { continue };
+                let seen = self.fresh_name("gs");
+                before.push_str(&format!("void *{} = {}; uint32_t {} = {} ? {}({}) : 0; ", object, o.object, seen, object, f, object));
+                after.push_str(&format!("if ({}) uni_view_check({}({}), {}, {}); ", object, f, object, seen, self.loc(span)));
+                continue;
+            }
+            let rt = self.rc_type(&o.ty);
+            if a.mode == ParamMode::Mut {
+                // The call's own change is checked here, before the call holds the place.
+                let held = self.shared_held_fn(&o);
+                before.push_str(&format!("uni_hold_check({}({}), {}); ", held, o.object, self.loc(a.expr.span)));
+                self.own_holds.insert((a.expr.span.lo, a.expr.span.hi));
+            }
+            let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
+            before.push_str(&format!("{} *{} = ({} *)({}); {}->hold[{}]++; ", rt, object, rt, o.object, object, j));
+            after.push_str(&format!("{}->hold[{}]--; ", object, j));
         }
         (before, after)
     }
@@ -3920,9 +4046,10 @@ impl<'a> Gen<'a> {
         }
         let Some(span) = span else { return };
         for id in used {
-            let Some(Origin { object, guard: Some((seen, f)), .. }) = self.origins.get(&id).cloned() else { continue };
+            let Some(Origin { object, guard: Some((seen, f)), dynamic, .. }) = self.origins.get(&id).cloned() else { continue };
             let loc = self.loc(span);
-            self.line(&format!("uni_view_check({}({}), {}, {});", f, object, seen, loc));
+            let known = if dynamic { format!("if ({}) ", object) } else { String::new() };
+            self.line(&format!("{}uni_view_check({}({}), {}, {});", known, f, object, seen, loc));
         }
     }
 
@@ -4049,12 +4176,13 @@ impl<'a> Gen<'a> {
                         (&a.expr, pass)
                     })
                     .collect();
+                // Debug builds: what the call is given of a `shared mut` object is held while
+                // it runs.
+                let (before, after) = if !f.ret_ref && !f.is_async { self.call_guards(args, span) } else { (String::new(), String::new()) };
                 let (prelude, out) = self.operands(&items);
                 let call = format!("{}({})", f.c_name, out.join(", "));
-                // Debug builds: views into `shared mut` objects must still be good when the
-                // call comes back.
-                if !f.ret_ref && !f.is_async {
-                    let (before, after) = self.call_guards(args, span);
+                {
+                    {
                     if !before.is_empty() {
                         return if matches!(e.ty, Ty::Void | Ty::Never) {
                             format!("({{ {}{}{}; {}}})", before, prelude, call, after)
@@ -4063,6 +4191,7 @@ impl<'a> Gen<'a> {
                             let r = self.fresh_name("cr");
                             format!("({{ {}{}{} {} = {}; {}{}; }})", before, prelude, rt, r, call, after, r)
                         };
+                    }
                     }
                 }
                 if f.ret_ref {
@@ -5160,9 +5289,14 @@ impl<'a> Gen<'a> {
                 };
                 let (lt, over) = self.array_as_list(&lt);
                 let f = self.list_helper(&lt, op);
+                // A closure runs during these: the list is held meanwhile.
+                let (before, after) = if matches!(b, Builtin::ListSortBy | Builtin::ListRetain) { self.call_guards(&args[..1], span) } else { (String::new(), String::new()) };
                 let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
                 if let Some(over) = over {
                     vals[0] = over.replace("{}", &vals[0]);
+                }
+                if !before.is_empty() {
+                    return format!("({{ {}{}({}); {}}})", before, f, vals.join(", "), after);
                 }
                 format!("{}({})", f, vals.join(", "))
             }

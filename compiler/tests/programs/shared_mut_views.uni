@@ -26,7 +26,50 @@ fn show(items: [String], other: shared mut App) {
     print(items.len)
 }
 
+fn poke(app: shared mut App): bool {
+    app.items.push("more".copy())
+    return true
+}
+
+fn hit(app: shared mut App): i64 {
+    app.hits += 1
+    return 0
+}
+
+fn more() {
+    const a = make()
+    const b = a
+    var v = a.items[0]
+    print(v)
+    b.items.clear()
+    b.items.push("q".copy())
+    b.items.push("p".copy())
+    v = a.items[0]
+    print(v)
+    var w = "plain"
+    print(w)
+    w = a.cfg.name
+    b.log.push("x".copy())
+    print(w)
+    w = "again"
+    b.cfg.name = "new".copy()
+    print(w)
+    a.items.sort_by((x, y) => {
+        b.log.push("cmp".copy())
+        return x < y
+    })
+    print(a.items)
+    const lens = a.items.iter().map((s) => hit(b) + s.len).to_list()
+    print(lens)
+    show(a.log, b)
+    print(a.hits)
+    a.counts["k"] = 1
+    b.counts["j"] = 2
+    print(a.counts)
+}
+
 fn main() {
+    more()
     const a = make()
     const b = a
     // A view used before the change.

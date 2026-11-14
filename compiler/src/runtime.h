@@ -123,6 +123,13 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
 
 /* Debug builds: a view into a `shared mut` object is used after the object was changed
    through another handle. `now` and `then` are the object's change counters. */
+typedef uint32_t (*uni_ver_fn)(void *);
+
+/* A `shared mut` object is changed while a call in progress was given what is changed. */
+static inline void uni_hold_check(uint32_t held, int line, int col) {
+    if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
+}
+
 static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col) {
     if (__builtin_expect(now != then, 0)) uni_trap(line, col, "a `shared mut` value was changed while a view of it was still in use");
 }

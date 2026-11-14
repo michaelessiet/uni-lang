@@ -279,8 +279,26 @@ fn debug_traps() {
         ),
         (
             "struct Bag {\n    items: List<String>\n}\nfn grow(items: [String], bag: Bag) {\n    print(items.len + bag.items.len)\n}\nfn add(items: [String], bag: shared mut Bag) {\n    bag.items.push(\"y {items.len}\")\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    grow(a.items, a)\n    add(a.items, a)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":8:5",
+        ),
+        // A `var` view, pointed somewhere else and then left behind by a change.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    var v = a.items[0]\n    v = a.items[1]\n    b.items.clear()\n    print(v)\n}\n",
             "a `shared mut` value was changed while a view of it was still in use",
-            ":13:5",
+            ":10:5",
+        ),
+        // A closure given to `sort_by` changes the list being sorted.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn drop_all(bag: shared mut Bag): bool {\n    bag.items.clear()\n    return true\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    a.items.sort_by((x, y) => drop_all(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":5:5",
+        ),
+        // An iterator chain whose step changes what it goes through.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn grow(bag: shared mut Bag): bool {\n    bag.items.push(\"z {3}\")\n    return true\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    print(a.items.iter().filter((s) => grow(b)).count())\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":11:11",
         ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
@@ -291,6 +309,13 @@ fn debug_traps() {
         assert_eq!(out.status.code(), Some(101), "{}", stderr);
         assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
     }
+    // `--checked` keeps the checks in an optimised build.
+    let path = dir.join("checked.uni");
+    std::fs::write(&path, cases[10].0).unwrap();
+    let out = uni(&["run", "--release", "--checked", path.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "{}", stderr);
+    assert!(stderr.contains(cases[10].1), "{}", stderr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -97,17 +97,21 @@ fixed, each with a regression test, and the example no longer works around them.
 9. **`map.keys().to_list()` works**: `to_list()` copies values that belong to what it iterates.
 10. **`shared mut` is checked across handles.** A debug build stops the program when an object
     is changed through one handle while a view made through another is still used (SPEC.md
-    section 15). The object counts the changes to each place inside it, and views, `for`
-    loops and calls check the counters of the places they depend on. Places are told apart
-    exactly as the compiler tells them apart, so code it accepts is never stopped.
+    section 15). The object counts the changes to each place inside it, and views (`var`
+    views too), `for` loops and iterator chains check the counters of the places they depend
+    on. What a call is given is held while it runs, so a change is stopped where it is made.
+    Places are told apart exactly as the compiler tells them apart, so code it accepts is
+    never stopped. The same work found that a later argument could change what an earlier
+    one pointed into (`show(items[0], grow(mut items))`); that is E0208 now.
 
 ### Still open
 
-- **`shared mut` in release builds** is unchecked, as the specification says: the debug check
-  finds the bug while testing.
-- **A `var` view of a `shared mut` object** is not covered by the debug check, because it can
-  be pointed somewhere else later; nor is a view held only inside an iterator chain or passed
-  to a built-in method such as `sort_by`.
+- **`shared mut` in a plain release build** is unchecked, as the specification says.
+  `uni build --release --checked` keeps the checks in an optimised program (the CSV benchmark
+  ran about 13% slower with them); a server that shares `shared mut` state should ship that
+  way, or keep the state in a `Mutex`.
+- **A view passed through an interface or a `fn` value** is not held during the call, so a
+  change made meanwhile is caught only if the view is used afterwards.
 - **An async closure inside a generic function** is not supported yet (E0900).
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.

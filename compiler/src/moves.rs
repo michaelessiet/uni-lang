@@ -123,6 +123,9 @@ struct Mc<'a> {
     /// The sequences of the `for` loops being run, innermost last.
     seqs: Vec<(Vec<Borrow>, Span)>,
     in_defer: bool,
+    /// For each call whose arguments are being worked out, innermost last: what the
+    /// arguments so far point into.
+    arg_views: Vec<Vec<(Vec<Borrow>, Span)>>,
     changed_captures: Vec<usize>,
     diags: Vec<Diagnostic>,
 }
@@ -147,6 +150,7 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
         jumps: vec![],
         seqs: vec![],
         in_defer: false,
+        arg_views: vec![],
         changed_captures: vec![],
         diags: vec![],
     };
@@ -598,6 +602,15 @@ impl<'a> Mc<'a> {
         let through = self.f.locals[p.root].kind == LocalKind::View;
         let (targets, mut skip) = if through { (st.borrows[p.root].clone(), st.via[p.root].clone()) } else { (vec![p.clone()], vec![]) };
         skip.push(p.root);
+        let earlier = self.arg_views.iter().flatten().find(|(bs, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp)| *sp);
+        if let Some(arg) = earlier {
+            let name = self.name(targets.iter().map(|t| t.root).next().unwrap_or(p.root));
+            let what = if moved { "moved" } else { "changed" };
+            self.diags.push(
+                Diagnostic::new("E0208", format!("`{}` is {} while an earlier argument of the call points into it", name, what), at, format!("{} here, before the call starts", what))
+                    .related(arg, format!("this argument was worked out first and points into `{}`; pass a copy with `.copy()`", name)),
+            );
+        }
         for v in 0..st.borrows.len() {
             if st.stale[v].is_some() || st.borrows[v].is_empty() || (through && skip.contains(&v)) {
                 continue;
@@ -619,6 +632,23 @@ impl<'a> Mc<'a> {
                 }
             }
         }
+    }
+
+    /// Works out a call's arguments in order. A view given as one argument must still be
+    /// good when the call starts, so a later argument may not change what it points into.
+    fn arguments(&mut self, args: &[ir::Arg], fname: Option<String>, st: &mut State) {
+        self.arg_views.push(vec![]);
+        for a in args {
+            let into = if a.mode == ParamMode::Own { fname.clone() } else { None };
+            self.consumed(&a.expr, st, None, into);
+            if a.mode == ParamMode::Read && !st.dead {
+                let r = self.refs_of(&[&a.expr], st, false);
+                if !r.borrows.is_empty() {
+                    self.arg_views.last_mut().unwrap().push((r.borrows, a.expr.span));
+                }
+            }
+        }
+        self.arg_views.pop();
     }
 
     /// The arguments of a call have been evaluated: those passed as `mut` are changed by it,
@@ -1053,23 +1083,16 @@ impl<'a> Mc<'a> {
                 });
             }
             K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
-                for a in args {
-                    self.consumed(&a.expr, st, None, None);
-                }
+                self.arguments(args, None, st);
                 self.call_changes(None, args, e.span, st);
             }
             K::Call(fid, _, args) => {
                 let fname = self.p.fns[*fid].name.clone();
-                for a in args {
-                    let into = if a.mode == ParamMode::Own { Some(fname.clone()) } else { None };
-                    self.consumed(&a.expr, st, None, into);
-                }
+                self.arguments(args, Some(fname), st);
                 self.call_changes(None, args, e.span, st);
             }
             K::Builtin(b, args) => {
-                for a in args {
-                    self.consumed(&a.expr, st, None, None);
-                }
+                self.arguments(args, None, st);
                 self.call_changes(Some(*b), args, e.span, st);
             }
             K::Coalesce(a, b, _) => {

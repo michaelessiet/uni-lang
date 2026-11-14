@@ -1191,15 +1191,28 @@ Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds.
 
 **`shared mut` and views.** The compiler follows one handle at a time, so it
-cannot see an object changed through one handle while a view made through
-another is still in use. A debug build can: the object counts the changes to
-each place inside it, and a view kept in a variable, a `for` loop going through
-part of the object, and a call that was given a view all check that the places
-they depend on were left alone. The program stops with "a `shared mut` value
-was changed while a view of it was still in use" where the view is next used,
-where the loop goes on, or where the call returns. Places are told apart
-exactly as in section 10.3, so code the compiler accepts through one handle is
-never stopped through two.
+cannot see an object changed through one handle while something made through
+another still uses it. A debug build can. The object keeps two kinds of
+counters for the places inside it:
+
+- **Changes.** Every change to a place adds one. A view kept in a variable (a
+  `var` view too, wherever it points now), a `for` loop and an iterator chain
+  each remember the counters of the places they depend on, and check them
+  where the view is next used and before each element. The program stops with
+  "a `shared mut` value was changed while a view of it was still in use".
+- **Calls.** While a call runs, what it was given of the object, to read or as
+  `mut`, is counted as held; so is a list during `sort_by` and `retain`. A
+  change to something held stops the program where the change is made, with
+  "a `shared mut` value was changed while a call was using it".
+
+Places are told apart exactly as in section 10.3, so code the compiler accepts
+through one handle is never stopped through two. A view passed through an
+interface or a `fn` value is not held.
+
+`uni build --release --checked` (and `uni run --release --checked`) makes an
+optimised program that keeps every check in the table above. Use it for a
+service whose handlers share `shared mut` state: a bug that would corrupt
+memory stops the program with a file and line instead.
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
 the optimised program.
@@ -1365,7 +1378,7 @@ The first codes, each with a worked example in `examples/errors/`:
 | Command | Does |
 |---|---|
 | `uni run [--release] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni` |
-| `uni build file.uni [--release] [--cpu native] [-g] [-o path]` | Build an executable. `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
+| `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
 | `uni check [paths] [--json]` | Report errors without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
