@@ -1,0 +1,116 @@
+//! Debugging by Uni line: a program built with `-g` is run under lldb and gdb, stopped at a
+//! line of the `.uni` file, and its locals are read. Skipped where a debugger is missing.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn have(tool: &str) -> bool {
+    Command::new(tool).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn build(tag: &str, name: &str, source: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("uni-debug-test-{}-{}", std::process::id(), tag));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join(format!("{}.uni", name));
+    std::fs::write(&src, source).unwrap();
+    let exe = dir.join(name);
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "-g", src.to_str().unwrap(), "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    (dir, exe)
+}
+
+const VALUES: &str = "struct Pet {
+    name: String
+    tags: List<String>
+}
+
+fn total(numbers: [i64]): i64 {
+    var sum = 0
+    for n in numbers {
+        sum += n
+    }
+    return sum
+}
+
+fn main() {
+    const text = \"hello {1}\"
+    const numbers: List<i64> = [1, 2, 3]
+    const maybe: i64? = 5
+    const none: String? = None
+    const pet = Pet { name: \"ana\", tags: [\"x\", \"y\"] }
+    const sum = total(numbers)
+    print(sum + text.len + pet.tags.len)
+    print(maybe)
+    print(none)
+}
+";
+
+#[test]
+fn lldb_steps_through_uni_lines() {
+    if !have("lldb") {
+        eprintln!("lldb is not installed; skipped");
+        return;
+    }
+    let (dir, exe) = build("lldb", "values", VALUES);
+    let script = root().join("compiler/debug/uni_lldb.py");
+    let out = Command::new("lldb")
+        .args(["--batch", "-o", &format!("command script import {}", script.display()), "-o", "breakpoint set --file values.uni --line 11", "-o", "breakpoint set --file values.uni --line 21", "-o", "run", "-o", "frame variable sum_", "-o", "bt 2", "-o", "continue", "-o", "frame variable"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Stopped on the Uni line, in the Uni file.
+    assert!(text.contains("at values.uni:21"), "{}", text);
+    // Values as Uni shows them.
+    for want in ["text_ = \"hello 1\"", "numbers_ = 3 items", "maybe_ = 5", "none_ = None", "name = \"ana\"", "tags = 2 items", "[1] = \"y\""] {
+        assert!(text.contains(want), "missing `{}` in:\n{}", want, text);
+    }
+    // A breakpoint inside a function called later, and the caller's line in the backtrace.
+    assert!(text.contains("(int64_t) sum_ = 6"), "{}", text);
+    assert!(text.contains("values.uni:11") && text.contains("fn_main") && text.contains("values.uni:20"), "{}", text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gdb_steps_through_uni_lines() {
+    if !have("gdb") {
+        eprintln!("gdb is not installed; skipped");
+        return;
+    }
+    let (dir, exe) = build("gdb", "values", VALUES);
+    let script = root().join("compiler/debug/uni_gdb.py");
+    let out = Command::new("gdb")
+        .args(["-batch", "-ex", &format!("source {}", script.display()), "-ex", "break values.uni:11", "-ex", "break values.uni:21", "-ex", "run", "-ex", "print sum_", "-ex", "finish", "-ex", "continue", "-ex", "info locals"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("values.uni:21"), "{}", text);
+    for want in ["text_ = \"hello 1\"", "numbers_ = 3 items = {1, 2, 3}", "maybe_ = 5", "none_ = None", "pet_ = {name = \"ana\", tags = 2 items = {\"x\", \"y\"}}"] {
+        assert!(text.contains(want), "missing `{}` in:\n{}", want, text);
+    }
+    assert!(text.contains("$1 = 6"), "{}", text);
+    // Leaving `total` lands back on the line of `main` that called it.
+    assert!(text.contains("values.uni:20"), "{}", text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn debug_builds_run_the_examples() {
+    // `-g` only adds line information: the programs behave the same, async ones included.
+    for name in ["20_calculator", "21_async", "14_closures", "06_enums_match"] {
+        let dir = std::env::temp_dir().join(format!("uni-debug-test-{}-{}", std::process::id(), name));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        let out = Command::new(env!("CARGO_BIN_EXE_uni")).current_dir(root()).args(["build", "-g", &format!("examples/{}.uni", name), "-o", exe.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "{}: {}", name, String::from_utf8_lossy(&out.stderr));
+        let run = Command::new(&exe).current_dir(root()).output().unwrap();
+        let want = std::fs::read_to_string(root().join(format!("examples/{}.out", name))).unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", name);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -157,6 +157,9 @@ fn int_lit(v: i128, k: IntKind) -> String {
 pub struct Options {
     pub release: bool,
     pub test: bool,
+    /// `-g`: say which Uni line each statement came from, so a debugger steps through the
+    /// Uni source and takes breakpoints in it.
+    pub lines: bool,
 }
 
 /// The locals a pattern binds, each with the path from the matched value to its part: the
@@ -249,6 +252,10 @@ struct Gen<'a> {
     shared_checks: Vec<(String, Ty, Vec<u32>, bool, bool)>,
     /// Debug builds: the views in this function that point into a `shared mut` object.
     origins: HashMap<usize, Origin>,
+    /// With `-g`: the full path of each source file, for `#line`.
+    line_files: Vec<String>,
+    /// With `-g`: the `#line` of the statement being generated.
+    cur_line: Option<String>,
     /// Debug builds: the places inside each `shared mut` type that calls are given, as
     /// `shared_changes`. Each has a counter in the object, above zero during such a call.
     shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
@@ -306,6 +313,8 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         shared_changes: vec![],
         shared_checks: vec![],
         origins: HashMap::new(),
+        line_files: vec![],
+        cur_line: None,
         shared_holds: vec![],
         shared_held_fns: vec![],
         own_holds: HashSet::new(),
@@ -2781,6 +2790,14 @@ impl<'a> Gen<'a> {
     // ---------- statements ----------
 
     fn line(&mut self, s: &str) {
+        // With `-g`, every line of C says which Uni line it belongs to; otherwise the lines
+        // after a statement's first would count on into the Uni lines below it.
+        if let Some(d) = &self.cur_line {
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
+            self.out.push_str(d);
+        }
         for _ in 0..self.ind {
             self.out.push_str("    ");
         }
@@ -2979,7 +2996,67 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// Joins generated lines so they can sit inside a statement expression. With `-g` the
+    /// `#line` of each statement inside stays on a line of its own, and the line of the
+    /// statement around them is given again after them.
+    fn one_line(&self, code: &str) -> String {
+        let mut out = String::new();
+        let mut marked = false;
+        for l in code.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+            if l.starts_with("#line ") {
+                out.push('\n');
+                out.push_str(l);
+                out.push('\n');
+                marked = true;
+            } else {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                out.push_str(l);
+            }
+        }
+        if let (true, Some(d)) = (marked, &self.cur_line) {
+            out.push('\n');
+            out.push_str(d);
+        }
+        out
+    }
+
+    /// `#line` for a statement, in builds for a debugger.
+    fn line_directive(&mut self, s: &Stmt) {
+        if !self.opts.lines || self.f.is_none() {
+            return;
+        }
+        let span = match s {
+            Stmt::Let { init: e, .. } | Stmt::LetTuple { init: e, .. } | Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) | Stmt::Return(Some(e)) | Stmt::Defer(e) => e.span,
+            Stmt::Assign { place, .. } => place.span,
+            Stmt::If { cond: ir::Cond::Bool(e), .. } | Stmt::If { cond: ir::Cond::Some { opt: e, .. }, .. } | Stmt::While { cond: e, .. } => e.span,
+            Stmt::ForRange { lo, .. } => lo.span,
+            Stmt::ForEach { seq, .. } | Stmt::ForSource { seq, .. } => seq.span,
+            Stmt::Match(m) => m.scrut.span,
+            Stmt::Await { task, .. } => task.span,
+            _ => return,
+        };
+        if span == Span::default() {
+            return;
+        }
+        let f = self.src.file_index(span.lo);
+        let (line, _) = self.src.line_col(span.lo);
+        if self.line_files.len() <= f {
+            // Full paths, so the debugger finds the files wherever it is started.
+            self.line_files = self.src.files.iter().map(|x| std::path::Path::new(&x.path).canonicalize().map(|p| p.display().to_string()).unwrap_or(x.path.clone())).collect();
+        }
+        self.cur_line = Some(format!("#line {} {}\n", line, c_string(self.line_files[f].as_bytes())));
+    }
+
     fn stmt(&mut self, s: &Stmt) {
+        let outer = self.cur_line.clone();
+        self.line_directive(s);
+        self.stmt_inner(s);
+        self.cur_line = outer;
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
         self.view_checks(s);
         self.temps.push(vec![]);
         let saved = std::mem::take(&mut self.out);
@@ -4312,9 +4389,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; if ({}) {{ {} }} else {{ {} }} {}; }})", rt, target, cv, one_line(&then_code), one_line(&else_code), target)
+                    format!("({{ {} {}; if ({}) {{ {} }} else {{ {} }} {}; }})", rt, target, cv, self.one_line(&then_code), self.one_line(&else_code), target)
                 } else {
-                    format!("({{ if ({}) {{ {} }} else {{ {} }} }})", cv, one_line(&then_code), one_line(&else_code))
+                    format!("({{ if ({}) {{ {} }} else {{ {} }} }})", cv, self.one_line(&then_code), self.one_line(&else_code))
                 }
             }
             K::Match(m) => {
@@ -4328,9 +4405,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                    format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
-                    format!("({{ {} }})", one_line(&code))
+                    format!("({{ {} }})", self.one_line(&code))
                 }
             }
             K::Block(..) => {
@@ -4344,9 +4421,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                    format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
-                    format!("({{ {} }})", one_line(&code))
+                    format!("({{ {} }})", self.one_line(&code))
                 }
             }
             K::StructLit(sid, vals) => {
@@ -5378,7 +5455,4 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// Joins generated lines so they can sit inside a statement expression.
-fn one_line(code: &str) -> String {
-    code.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
-}
+

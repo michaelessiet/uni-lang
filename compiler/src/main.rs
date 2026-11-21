@@ -70,6 +70,7 @@ fn main() {
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
         "lsp" => lsp::run(rest),
+        "debugger" => cmd_debugger(),
         other => {
             ui::error(&format!("unknown command `{}`; `uni help` lists the commands", other));
             2
@@ -396,6 +397,31 @@ fn cmd_fix(args: &[String]) -> i32 {
     }
 }
 
+/// Writes the debugger scripts that show Uni values as Uni writes them, and says how to
+/// load them.
+fn cmd_debugger() -> i32 {
+    let dir = pkg::home().join("debug");
+    let files = [("uni_lldb.py", include_str!("../debug/uni_lldb.py")), ("uni_gdb.py", include_str!("../debug/uni_gdb.py"))];
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        ui::error(&format!("cannot make {}: {}", dir.display(), e));
+        return 2;
+    }
+    for (name, text) in files {
+        if let Err(e) = std::fs::write(dir.join(name), text) {
+            ui::error(&format!("cannot write {}: {}", dir.join(name).display(), e));
+            return 2;
+        }
+    }
+    println!("Build with `uni build -g FILE`, then debug the program with lldb or gdb: breakpoints and");
+    println!("stepping follow the Uni source. To show text, lists, maps and optionals as values, add");
+    println!();
+    println!("  to ~/.lldbinit:  command script import {}", dir.join("uni_lldb.py").display());
+    println!("  to ~/.gdbinit:   source {}", dir.join("uni_gdb.py").display());
+    println!();
+    println!("A variable `total` appears as `total_`: the C name has a `_` after it.");
+    0
+}
+
 fn cmd_explain(args: &[String]) -> i32 {
     if args.first().map(|a| a.as_str()) == Some("--write-examples") {
         // For the compiler's tests: every example as a file of its own.
@@ -552,7 +578,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let program = front_end(l, opts.test, false)?;
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test });
+    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -808,7 +834,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false });
+        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info });
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

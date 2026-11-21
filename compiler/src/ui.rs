@@ -213,6 +213,8 @@ pub fn help(version: &str, s: Stream) -> String {
                 ("fmt [PATHS...]", "Rewrite files in the canonical format", "--check"),
                 ("fix [PATHS...]", "Apply every safe fix", ""),
                 ("explain [CODE]", "Describe an error code, or list them all", ""),
+                ("lsp", "The language server, started by editors (`uni lsp --help`)", ""),
+                ("debugger", "Set up lldb and gdb to show Uni values; build with `-g`", ""),
             ],
         ),
         (
