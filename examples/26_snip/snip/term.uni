@@ -1,0 +1,185 @@
+// Colours and the small pieces of layout every screen shares. The palette is
+// the one on snip-notes.vercel.app: green prompts, cyan text, purple tags.
+import date
+import os
+
+extern fn isatty(fd: i32): i32
+
+pub struct Style {
+    color: bool
+
+    // `text` in the colour `code` (an SGR sequence), or as it is without colour.
+    pub fn paint(self, code: str, text: str): String {
+        if !self.color || text.len == 0 {
+            return text.copy()
+        }
+        return "\u{1b}[{code}m{text}\u{1b}[0m"
+    }
+
+    pub fn green(self, text: str): String {
+        return self.paint(GREEN, text)
+    }
+
+    pub fn cyan(self, text: str): String {
+        return self.paint(CYAN, text)
+    }
+
+    pub fn purple(self, text: str): String {
+        return self.paint(PURPLE, text)
+    }
+
+    pub fn yellow(self, text: str): String {
+        return self.paint(YELLOW, text)
+    }
+
+    pub fn red(self, text: str): String {
+        return self.paint(RED, text)
+    }
+
+    pub fn dim(self, text: str): String {
+        return self.paint(DIM, text)
+    }
+
+    pub fn bold(self, text: str): String {
+        return self.paint("1", text)
+    }
+}
+
+pub const GREEN = "38;2;66;229;126"
+pub const CYAN = "38;2;56;224;250"
+pub const PURPLE = "38;2;191;131;252"
+pub const YELLOW = "38;2;234;179;8"
+pub const RED = "38;2;241;91;91"
+pub const DIM = "38;2;148;166;184"
+pub const MARK = "1;30;48;2;234;179;8"
+
+// Colour when standard output is a terminal; `NO_COLOR` and `FORCE_COLOR` decide otherwise.
+pub fn detect(): Style {
+    if os.env("NO_COLOR") != None {
+        return Style { color: false }
+    }
+    if os.env("FORCE_COLOR") != None {
+        return Style { color: true }
+    }
+    return Style { color: is_terminal(1) }
+}
+
+pub fn is_terminal(fd: i32): bool {
+    unsafe {
+        return isatty(fd) == 1
+    }
+}
+
+// The logo, shaded from green at the top to cyan at the bottom.
+pub fn banner(ui: Style) {
+    const rows = [
+        "  ███████╗███╗   ██╗██╗██████╗ ",
+        "  ██╔════╝████╗  ██║██║██╔══██╗",
+        "  ███████╗██╔██╗ ██║██║██████╔╝",
+        "  ╚════██║██║╚██╗██║██║██╔═══╝ ",
+        "  ███████║██║ ╚████║██║██║     ",
+        "  ╚══════╝╚═╝  ╚═══╝╚═╝╚═╝     ",
+    ]
+    for i, row in rows {
+        const r = 66 - 10 * i / 5
+        const g = 229 - 5 * i / 5
+        const b = 126 + 124 * i / 5
+        print(ui.paint("1;38;2;{r};{g};{b}", row))
+    }
+    print("  {ui.dim("notes at the speed of your terminal · written in Uni")}")
+}
+
+// How long ago `then` was, as a person would say it.
+pub fn ago(now: i64, then: i64): String {
+    const s = (now - then) / 1000
+    if s < 60 {
+        return "just now"
+    }
+    if s < 3600 {
+        return "{s / 60}m ago"
+    }
+    if s < 86400 {
+        return "{s / 3600}h ago"
+    }
+    if s < 7 * 86400 {
+        return "{s / 86400}d ago"
+    }
+    return date.from_unix_ms(then).date_text()
+}
+
+// At most `max` characters of `text`, with an ellipsis when some were left out.
+pub fn clip(text: str, max: i64): String {
+    var out = String.new()
+    var n = 0
+    for c in text.chars() {
+        if n == max {
+            out.push("…")
+            return out
+        }
+        out.push_char(c)
+        n += 1
+    }
+    return out
+}
+
+// `text` in colour `base`, with every match of `query` (ignoring case) marked.
+pub fn highlight(ui: Style, text: str, query: str, base: str): String {
+    const lower = text.to_lower()
+    const q = query.to_lower()
+    if q.len == 0 || lower.len != text.len {
+        return ui.paint(base, text)
+    }
+    var out = String.new()
+    var at = 0
+    while const i = lower[at..lower.len].find(q) {
+        out.push(ui.paint(base, text[at..at + i]))
+        out.push(ui.paint(MARK, text[at + i..at + i + q.len]))
+        at = at + i + q.len
+    }
+    out.push(ui.paint(base, text[at..text.len]))
+    return out
+}
+
+// A line of markdown with its `code` spans picked out.
+fn inline(ui: Style, line: str, base: str): String {
+    if !ui.color {
+        return line.copy()
+    }
+    var out = String.new()
+    var rest = line
+    while const a = rest.find("`") {
+        const after = rest[a + 1..rest.len]
+        const b = after.find("`") ?? -1
+        if b < 0 {
+            break
+        }
+        out.push(ui.paint(base, rest[0..a]))
+        out.push(ui.yellow(after[0..b]))
+        rest = after[b + 1..after.len]
+    }
+    out.push(ui.paint(base, rest))
+    return out
+}
+
+// A note's body drawn for the terminal: headings, lists, quotes, code.
+pub fn markdown(ui: Style, body: str): List<String> {
+    var lines: List<String> = []
+    var fenced = false
+    for line in body.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced
+            lines.push(ui.dim("───"))
+        } else if fenced {
+            lines.push(ui.yellow("  {line}"))
+        } else if line.starts_with("#") {
+            lines.push(ui.paint("1;{PURPLE}", line.replace("#", "").trim()))
+        } else if line.starts_with("- ") || line.starts_with("* ") {
+            lines.push("{ui.green("•")} {inline(ui, line[2..line.len], "")}")
+        } else if line.starts_with("> ") {
+            lines.push("{ui.purple("▌")} {ui.paint("3;{DIM}", line[2..line.len])}")
+        } else {
+            lines.push(inline(ui, line, ""))
+        }
+    }
+    return lines
+}

@@ -146,10 +146,10 @@ and `bench/uni/bench.uni`:
   with one worker per core. `shared` counts are atomic only for types whose
   handles a spawned closure captures or returns.
 
-Not yet, each reported as `E0900` rather than miscompiled: generic enums and
-interfaces, `Display` and `Iterator` bounds, `&mut T` returns, type aliases,
-`async` closures, nested tuple bindings, `@export`, fields of C structs,
-function pointers to and from C, and Windows. Every runnable example compiles. Trailing blocks need
+Not yet, each reported as `E0900` rather than miscompiled: generic
+interfaces, the `Iterator` interface, `&mut T` returns, `async` closures,
+nested tuple bindings, `@export`, fields of C structs, function pointers to
+and from C, and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:

@@ -1,0 +1,83 @@
+  ███████╗███╗   ██╗██╗██████╗ 
+  ██╔════╝████╗  ██║██║██╔══██╗
+  ███████╗██╔██╗ ██║██║██████╔╝
+  ╚════██║██║╚██╗██║██║██╔═══╝ 
+  ███████║██║ ╚████║██║██║     
+  ╚══════╝╚═╝  ╚═══╝╚═╝╚═╝     
+  notes at the speed of your terminal · written in Uni
+  A short tour. Each line is a command you could type yourself.
+
+$ snip new "Welcome to snip" -m "Notes that live in your terminal." -t intro
+✅ Note created successfully!
+● #1  Welcome to snip #intro  · just now
+└─ Notes that live in your terminal.
+
+$ snip new "API endpoints" -m "Remember rate limiting" -m "- `GET /notes` lists them" -m "- `POST /notes` makes one" -t backend,api
+✅ Note created successfully!
+● #2  API endpoints #backend #api  · just now
+└─ Remember rate limiting
+
+$ snip new "Release checklist" -m "# Before tagging" -m "- run `cargo test`" -m "- bump the version" -m "> ship small, ship often" -t release,backend
+✅ Note created successfully!
+● #3  Release checklist #release #backend  · just now
+└─ Before tagging
+
+$ snip ls
+📒 3 notes
+
+● #1  Welcome to snip #intro  · just now
+└─ Notes that live in your terminal.
+
+● #2  API endpoints #backend #api  · just now
+└─ Remember rate limiting
+
+● #3  Release checklist #release #backend  · just now
+└─ Before tagging
+
+$ snip pin 3
+★ Pinned #3 Release checklist · it stays at the top
+
+$ snip tag 1 ideas -intro
+🏷  #1 is tagged #ideas
+
+$ snip find rate
+🔍 1 match for "rate"
+
+● #2  API endpoints #backend #api  · just now
+└─ Remember rate limiting
+
+$ snip show 3
+★ #3  Release checklist
+│ #release #backend
+│ created just now · edited just now
+│
+│  Before tagging
+│  • run `cargo test`
+│  • bump the version
+│  ▌ ship small, ship often
+╰─
+
+$ snip ls -t backend
+📒 2 notes tagged #backend
+
+★ #3  Release checklist #release #backend  · just now
+└─ Before tagging
+
+● #2  API endpoints #backend #api  · just now
+└─ Remember rate limiting
+
+$ snip tags
+🏷  4 tags
+
+  #backend  ■■■■■■■■■■■■■■■■■■■■ 2
+  #ideas    ■■■■■■■■■■ 1
+  #api      ■■■■■■■■■■ 1
+  #release  ■■■■■■■■■■ 1
+
+$ snip rm 1
+✗ Deleted #1 Welcome to snip
+
+$ snip show 1
+❌ Note #1 not found
+
+💡 Your turn: snip new "title" -m "message", or snip help for the rest

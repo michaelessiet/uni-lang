@@ -1,0 +1,613 @@
+// snip: a note taker for the terminal, after https://snip-notes.vercel.app/.
+//
+//   uni run examples/26_snip help                     every command
+//   uni run examples/26_snip new "Title" -m "text"    a note
+//   uni run examples/26_snip shell                    commands one after another
+//
+// With no arguments it plays a short tour in a scratch folder, which is what the
+// tests check. Notes are kept in $SNIP_HOME/notes.json (~/.uni-snip by default).
+import date
+import fs
+import io
+import os
+import process
+import snip.notes
+import snip.term
+
+// A command line taken apart: the plain words, and the values given with flags.
+struct Args {
+    words: List<String> = List<String>.new()
+    messages: List<String> = List<String>.new()
+    tags: List<String> = List<String>.new()
+    title: String? = None
+    flags: Set<String> = Set<String>.new()
+}
+
+// `line[0]` is the command; `-m`, `-t` and `--title` take a value, other `--` words are flags.
+fn parse_args(line: [String]): Result<Args> {
+    var a = Args {}
+    var i = 1
+    while i < line.len {
+        const w = line[i]
+        if w == "-m" || w == "--message" || w == "-t" || w == "--tag" || w == "--title" {
+            if i + 1 >= line.len {
+                return error("{w} needs a value")
+            }
+            const value = line[i + 1]
+            if w == "-m" || w == "--message" {
+                a.messages.push(value.copy())
+            } else if w == "--title" {
+                a.title = value.copy()
+            } else {
+                for t in value.split(",") {
+                    const tag = t.trim().to_lower()
+                    if tag.len > 0 && !a.tags.contains(tag) {
+                        a.tags.push(tag)
+                    }
+                }
+            }
+            i += 2
+        } else {
+            if w.starts_with("--") {
+                a.flags.insert(w[2..w.len].copy())
+            } else {
+                a.words.push(w.copy())
+            }
+            i += 1
+        }
+    }
+    return a
+}
+
+// A line typed in the shell, split at spaces except inside quotes.
+fn split_words(line: str): Result<List<String>> {
+    var words: List<String> = []
+    var word = String.new()
+    var in_word = false
+    var quoting = false
+    var quote = '"'
+    for c in line.chars() {
+        if quoting {
+            if c == quote {
+                quoting = false
+            } else {
+                word.push_char(c)
+            }
+        } else if c == '"' || c == '\'' {
+            quoting = true
+            quote = c
+            in_word = true
+        } else if c == ' ' || c == '\t' {
+            if in_word {
+                words.push(word)
+                word = String.new()
+                in_word = false
+            }
+        } else {
+            word.push_char(c)
+            in_word = true
+        }
+    }
+    if quoting {
+        return error("a quote is not closed")
+    }
+    if in_word {
+        words.push(word)
+    }
+    return words
+}
+
+// The note an id in the first word names, as an index into `book.notes`.
+fn note_at(book: notes.Store, a: Args): Result<i64> {
+    if a.words.len == 0 {
+        return error("which note? give its id, as in `snip show 2`")
+    }
+    const id = i64.parse(a.words[0]) ?? -1
+    if const i = book.index_of(id) {
+        return i
+    }
+    return error("Note #{a.words[0]} not found")
+}
+
+fn plural(n: i64, one: str, many: str): String {
+    return if n == 1 { "{n} {one}" } else { "{n} {many}" }
+}
+
+fn mark(ui: term.Style, n: notes.Note): String {
+    return if n.pinned { ui.yellow("★") } else { ui.green("●") }
+}
+
+fn tag_list(ui: term.Style, tags: [String]): String {
+    var out = String.new()
+    for t in tags {
+        out.push(" ")
+        out.push(ui.purple("#{t}"))
+    }
+    return out
+}
+
+// The line of a note's body to show in a list: the first that holds `query`,
+// or else the first with text, without its markdown marks.
+fn preview(body: str, query: str): String {
+    const q = query.to_lower()
+    var pick = ""
+    for line in body.lines() {
+        const l = line.trim()
+        if l.len == 0 || l.starts_with("```") {
+            continue
+        }
+        if pick.len == 0 {
+            pick = l
+        }
+        if q.len > 0 && l.to_lower().contains(q) {
+            pick = l
+            break
+        }
+    }
+    for prefix in ["# ", "## ", "### ", "- ", "* ", "> "] {
+        if pick.starts_with(prefix) {
+            pick = pick[prefix.len..pick.len]
+        }
+    }
+    return term.clip(pick, 64)
+}
+
+// A note in two lines, as the list, find and new commands show it.
+fn card(ui: term.Style, n: notes.Note, now: i64, query: str) {
+    var head = mark(ui, n)
+    head.push(" ")
+    head.push(ui.dim("#{n.id}"))
+    head.push("  ")
+    head.push(term.highlight(ui, n.title, query, "1"))
+    head.push(tag_list(ui, n.tags))
+    head.push(ui.dim("  · {term.ago(now, n.updated)}"))
+    print(head)
+    const line = preview(n.body, query)
+    const shown = if line.len == 0 { ui.dim("(no text)") } else { term.highlight(ui, line, query, term.CYAN) }
+    print("{ui.dim("└─")} {shown}")
+}
+
+// Title on the first line, the rest is the body.
+fn split_draft(text: str): (String, String) {
+    var title = String.new()
+    var body = String.new()
+    for line in text.lines() {
+        if title.len == 0 {
+            if line.trim().len > 0 {
+                title = line.replace("#", "").trim().copy()
+            }
+            continue
+        }
+        body.push(line)
+        body.push("\n")
+    }
+    return (title, body.trim().copy())
+}
+
+// Opens `initial` in $VISUAL or $EDITOR (vi otherwise) and gives back what was saved.
+@blocking
+fn edit_text(initial: str): Result<String> {
+    const dir = os.env("TMPDIR") ?? "/tmp".copy()
+    const path = "{dir}/snip-{date.unix_ms()}.md"
+    fs.write_text(path, initial)?
+    defer fs.remove(path) ?? eprint("could not remove {path}")
+    var editor = os.env("VISUAL") ?? "".copy()
+    if editor.len == 0 {
+        editor = os.env("EDITOR") ?? "vi".copy()
+    }
+    const parts = editor.split(" ").to_list()
+    var args: List<str> = []
+    for k in 1..parts.len {
+        args.push(parts[k])
+    }
+    args.push(path)
+    const status = process.run(parts[0], args)?
+    if status != 0 {
+        return error("{editor} stopped with status {status}; nothing saved")
+    }
+    return fs.read_text(path)
+}
+
+@blocking
+fn new_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    var title = a.words.join(" ")
+    var body = a.messages.join("\n")
+    if a.messages.len == 0 {
+        if term.is_terminal(0) {
+            const draft = split_draft(edit_text("{title}\n\n")?)
+            title = draft.0.copy()
+            body = draft.1.copy()
+        } else if title.len > 0 {
+            body = io.read_all().trim().copy()
+        }
+    }
+    if title.trim().len == 0 {
+        return error("a note needs a title: snip new \"title\" -m \"message\"")
+    }
+    const now = date.unix_ms()
+    const id = book.add(title.trim(), body, a.tags, now)
+    book.save()?
+    print(ui.green("✅ Note created successfully!"))
+    card(ui, book.notes[book.index_of(id)!], now, "")
+}
+
+fn has_tags(n: notes.Note, tags: [String]): bool {
+    for t in tags {
+        if !n.has_tag(t) {
+            return false
+        }
+    }
+    return true
+}
+
+fn list_notes(book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    if book.notes.len == 0 {
+        print(ui.dim("No notes yet."))
+        print(ui.dim("💡 Try: snip new \"title\" -m \"message\""))
+        return
+    }
+    // Pinned notes first, then the rest, each oldest first.
+    var shown: List<i64> = []
+    for pinned in [true, false] {
+        for i, n in book.notes {
+            if n.pinned == pinned && has_tags(n, a.tags) && (n.pinned || !a.flags.contains("pinned")) {
+                shown.push(i)
+            }
+        }
+    }
+    var what = plural(shown.len, "note", "notes")
+    if a.tags.len > 0 {
+        what.push(" tagged")
+        what.push(tag_list(ui, a.tags))
+    }
+    print(ui.bold("📒 {what}"))
+    const now = date.unix_ms()
+    for i in shown {
+        print("")
+        card(ui, book.notes[i], now, "")
+    }
+}
+
+fn show_note(book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const n = book.notes[note_at(book, a)?]
+    const now = date.unix_ms()
+    const rail = ui.dim("│")
+    print("{mark(ui, n)} {ui.dim("#{n.id}")}  {ui.bold(n.title)}")
+    if n.tags.len > 0 {
+        print("{rail}{tag_list(ui, n.tags)}")
+    }
+    print("{rail} {ui.dim("created {term.ago(now, n.created)} · edited {term.ago(now, n.updated)}")}")
+    print(rail)
+    for line in term.markdown(ui, n.body) {
+        print("{rail}  {line}")
+    }
+    print(ui.dim("╰─"))
+}
+
+fn find_notes(book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const query = a.words.join(" ")
+    if query.len == 0 {
+        return error("what should I look for? as in `snip find rate`")
+    }
+    var hits: List<i64> = []
+    for i, n in book.notes {
+        if n.matches(query) {
+            hits.push(i)
+        }
+    }
+    if hits.len == 0 {
+        print(ui.dim("🔍 Nothing matches \"{query}\""))
+        return
+    }
+    print(ui.bold("🔍 {plural(hits.len, "match", "matches")} for \"{query}\""))
+    const now = date.unix_ms()
+    for i in hits {
+        print("")
+        card(ui, book.notes[i], now, query)
+    }
+}
+
+@blocking
+fn edit_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const i = note_at(book, a)?
+    var changed = false
+    if const t = a.title {
+        book.notes[i].title = t.copy()
+        changed = true
+    }
+    if a.messages.len > 0 {
+        book.notes[i].body = a.messages.join("\n")
+        changed = true
+    }
+    if a.tags.len > 0 {
+        book.notes[i].tags = a.tags.copy()
+        changed = true
+    }
+    if !changed {
+        const draft = split_draft(edit_text("{book.notes[i].title}\n\n{book.notes[i].body}\n")?)
+        if draft.0.len == 0 {
+            return error("the note needs a title; nothing changed")
+        }
+        book.notes[i].title = draft.0.copy()
+        book.notes[i].body = draft.1.copy()
+    }
+    const now = date.unix_ms()
+    book.notes[i].updated = now
+    book.save()?
+    print(ui.green("✎ Note #{book.notes[i].id} updated"))
+    card(ui, book.notes[i], now, "")
+}
+
+// `snip tag 2 work -old`: adds `work` and takes `old` away.
+@blocking
+fn tag_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const i = note_at(book, a)?
+    if a.words.len < 2 && a.tags.len == 0 {
+        return error("which tags? as in `snip tag 2 work -old`")
+    }
+    var add = a.tags.copy()
+    for k in 1..a.words.len {
+        const w = a.words[k]
+        if w.starts_with("-") {
+            const name = w[1..w.len].to_lower()
+            book.notes[i].tags.retain((t) => t != name)
+        } else {
+            const start = if w.starts_with("+") { 1 } else { 0 }
+            add.push(w[start..w.len].to_lower())
+        }
+    }
+    for name in add {
+        if !book.notes[i].has_tag(name) {
+            book.notes[i].tags.push(name.copy())
+        }
+    }
+    book.save()?
+    const n = book.notes[i]
+    if n.tags.len == 0 {
+        print("{ui.purple("🏷")}  #{n.id} has no tags now")
+    } else {
+        print("{ui.purple("🏷")}  #{n.id} is tagged{tag_list(ui, n.tags)}")
+    }
+}
+
+@blocking
+fn pin_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const i = note_at(book, a)?
+    book.notes[i].pinned = !book.notes[i].pinned
+    book.save()?
+    const n = book.notes[i]
+    if n.pinned {
+        print("{ui.yellow("★")} Pinned #{n.id} {ui.bold(n.title)} {ui.dim("· it stays at the top")}")
+    } else {
+        print("{ui.dim("☆")} Unpinned #{n.id} {ui.bold(n.title)}")
+    }
+}
+
+@blocking
+fn remove_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
+    const i = note_at(book, a)?
+    const gone = book.notes.remove(i)
+    book.save()?
+    print("{ui.red("✗")} Deleted #{gone.id} {ui.bold(gone.title)}")
+}
+
+fn list_tags(book: notes.Store, ui: term.Style): Result<void> {
+    var counts = Map<String, i64>.new()
+    for n in book.notes {
+        for t in n.tags {
+            counts.get_or_insert(t, 0) += 1
+        }
+    }
+    if counts.len == 0 {
+        print(ui.dim("No tags yet. 💡 Add some: snip new \"title\" -t work,ideas"))
+        return
+    }
+    var rows: List<(String, i64)> = []
+    var most = 1
+    var widest = 0
+    for t, c in counts {
+        rows.push((t.copy(), c))
+        if c > most {
+            most = c
+        }
+        if t.len > widest {
+            widest = t.len
+        }
+    }
+    rows.sort_by((x, y) => x.1 > y.1)
+    print(ui.bold("🏷  {plural(counts.len, "tag", "tags")}"))
+    print("")
+    for row in rows {
+        const pad = " ".repeat(widest + 2 - row.0.len)
+        const bar = "■".repeat(row.1 * 20 / most)
+        print("  {ui.purple("#{row.0}")}{pad}{ui.green(bar)} {ui.dim("{row.1}")}")
+    }
+}
+
+// Every note as markdown, ready for a file: `snip export > notes.md`.
+fn export_notes(book: notes.Store): Result<void> {
+    for i, n in book.notes {
+        if i > 0 {
+            print("")
+            print("---")
+            print("")
+        }
+        print("# {n.title}")
+        print("")
+        var meta = "_#{n.id} · {date.from_unix_ms(n.created).date_text()}"
+        for t in n.tags {
+            meta.push(" · #{t}")
+        }
+        meta.push("_")
+        print(meta)
+        if n.body.len > 0 {
+            print("")
+            print(n.body)
+        }
+    }
+}
+
+fn help(ui: term.Style): Result<void> {
+    term.banner(ui)
+    print("")
+    print(ui.bold("Usage"))
+    const rows = [
+        ("new \"title\" -m text -t a,b", "Create a note; with no -m, opens $EDITOR or reads stdin"),
+        ("ls [-t tag] [--pinned]", "List notes, pinned first"),
+        ("show <id>", "Read a note, with its markdown drawn"),
+        ("find <words>", "Search titles, bodies and tags"),
+        ("edit <id> [--title t] [-m text]", "Change a note; with nothing else, opens $EDITOR"),
+        ("tag <id> name -name", "Add or take away tags"),
+        ("pin <id>", "Keep a note at the top, or let it go"),
+        ("rm <id>", "Delete a note"),
+        ("tags", "Every tag, and how often it is used"),
+        ("export", "All notes as markdown"),
+        ("shell", "Type commands one after another"),
+        ("demo", "A short tour, in a scratch folder"),
+    ]
+    for row in rows {
+        print("  {ui.green("snip")} {ui.cyan("{row.0:<32}")} {ui.dim(row.1)}")
+    }
+    print("")
+    print(ui.dim("Notes live in $SNIP_HOME/notes.json (~/.uni-snip by default)."))
+    print(ui.dim("💡 Pipe a body in: git log -1 | snip new \"Last commit\""))
+}
+
+// One command, as typed: `snip` in front is allowed and ignored.
+@blocking
+fn run_line(mut book: notes.Store, ui: term.Style, line: str): Result<void> {
+    var words = split_words(line)?
+    if words.len > 0 && words[0] == "snip" {
+        _ = words.remove(0)
+    }
+    if words.len == 0 {
+        return
+    }
+    return run(mut book, ui, words)
+}
+
+@blocking
+fn run(mut book: notes.Store, ui: term.Style, line: [String]): Result<void> {
+    const a = parse_args(line)?
+    return match line[0] {
+        "new" | "create" | "add" => new_note(mut book, ui, a),
+        "ls" | "list" => list_notes(book, ui, a),
+        "show" | "get" | "cat" => show_note(book, ui, a),
+        "find" | "search" => find_notes(book, ui, a),
+        "edit" | "patch" => edit_note(mut book, ui, a),
+        "tag" => tag_note(mut book, ui, a),
+        "pin" | "unpin" => pin_note(mut book, ui, a),
+        "rm" | "delete" => remove_note(mut book, ui, a),
+        "tags" => list_tags(book, ui),
+        "export" => export_notes(book),
+        "help" | "--help" | "-h" => help(ui),
+        _ => error("Command not found: {line[0]}. Try `snip help` to see the commands"),
+    }
+}
+
+@blocking
+fn read_command(ui: term.Style): String? {
+    io.write(ui.green("snip ❯ "))
+    io.flush()
+    return io.read_line()
+}
+
+@blocking
+fn shell(mut book: notes.Store, ui: term.Style): Result<void> {
+    term.banner(ui)
+    print(ui.dim("  Type `help` for the commands, `exit` to leave."))
+    print("")
+    while const line = read_command(ui) {
+        const command = line.trim()
+        if command == "exit" || command == "quit" {
+            return
+        }
+        if command == "clear" {
+            io.write("\u{1b}[2J\u{1b}[H")
+            continue
+        }
+        match run_line(mut book, ui, command) {
+            Ok(_) => {}
+            Err(e) => print(ui.red("❌ {e.message}")),
+        }
+        print("")
+    }
+    print("")
+}
+
+// The tour: each line is run as if it had been typed, against a store of its own.
+@blocking
+fn demo(ui: term.Style): Result<void> {
+    const dir = "{os.env("TMPDIR") ?? "/tmp"}/uni-example-26"
+    fs.create_dir(dir)?
+    defer fs.remove(dir) ?? print("could not remove {dir}")
+    const path = "{dir}/notes.json"
+    if fs.exists(path) {
+        fs.remove(path)?
+    }
+    var book = notes.Store { path: path.copy() }
+    defer fs.remove(path) ?? print("could not remove {path}")
+
+    term.banner(ui)
+    print(ui.dim("  A short tour. Each line is a command you could type yourself."))
+    const script = [
+        "snip new \"Welcome to snip\" -m \"Notes that live in your terminal.\" -t intro",
+        "snip new \"API endpoints\" -m \"Remember rate limiting\" -m \"- `GET /notes` lists them\" -m \"- `POST /notes` makes one\" -t backend,api",
+        "snip new \"Release checklist\" -m \"# Before tagging\" -m \"- run `cargo test`\" -m \"- bump the version\" -m \"> ship small, ship often\" -t release,backend",
+        "snip ls",
+        "snip pin 3",
+        "snip tag 1 ideas -intro",
+        "snip find rate",
+        "snip show 3",
+        "snip ls -t backend",
+        "snip tags",
+        "snip rm 1",
+        "snip show 1",
+    ]
+    for line in script {
+        print("")
+        print("{ui.green("$")} {line}")
+        match run_line(mut book, ui, line) {
+            Ok(_) => {}
+            Err(e) => print(ui.red("❌ {e.message}")),
+        }
+    }
+    print("")
+    print(ui.dim("💡 Your turn: snip new \"title\" -m \"message\", or snip help for the rest"))
+}
+
+@blocking
+fn store_path(): Result<String> {
+    var dir = os.env("SNIP_HOME") ?? "".copy()
+    if dir.len == 0 {
+        dir = "{os.env("HOME") ?? "."}/.uni-snip"
+    }
+    fs.create_dir(dir)?
+    return "{dir}/notes.json"
+}
+
+fn main(): Result<void> {
+    const ui = term.detect()
+    const args = os.args()
+    if args.len < 2 || args[1] == "demo" {
+        return demo(ui)
+    }
+    if args[1] == "help" || args[1] == "--help" || args[1] == "-h" {
+        return help(ui)
+    }
+    var book = notes.open(store_path()?)?
+    if args[1] == "shell" {
+        return shell(mut book, ui)
+    }
+    var words: List<String> = []
+    for k in 1..args.len {
+        words.push(args[k].copy())
+    }
+    match run(mut book, ui, words) {
+        Ok(_) => {}
+        Err(e) => {
+            eprint(ui.red("❌ {e.message}"))
+            os.exit(1)
+        }
+    }
+}
