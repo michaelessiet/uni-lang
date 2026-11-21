@@ -1,7 +1,7 @@
 # Dogfooding: building real programs in Uni
 
 Steps 1–6 of the plan are done: the language, the standard library, the tools and the
-package manager. Before the UI work (steps 7–10), Uni is put to work on real programs. Every
+package manager. Before the UI work (steps 9–12), Uni is put to work on real programs. Every
 round of writing a lot of Uni so far has found compiler bugs that the tests had missed. A UI
 toolkit is far more code than anything written in Uni yet, so those bugs should be found first.
 
@@ -173,7 +173,7 @@ Still to do:
 - **Editing one file rebuilds the whole program** (0.6s for the notes service, most of it
   the standard library's C). The fix is one C file per module, compiled in parallel and
   cached separately, so a change costs only its own module. The runtime's global state has
-  to move out of `static` variables first.
+  to move out of `static` variables first. Live reload (step 8) depends on this.
 - **Exits in ordinary functions repeat their cleanup**, as async functions did: code size
   grows with exits × variables. Shared cleanup labels would shrink the C further.
 - A benchmark of the notes service in release builds (requests per second, memory per
@@ -185,5 +185,5 @@ Still to do:
 
 - The example programs and their scenarios pass under all three sanitizers.
 - Every rough edge found is fixed or written up in `SPEC.md` as a decision.
-- Then step 7 (the desktop platform layer) or editor support (a language server, part of
-  step 11) starts.
+- Then step 7 (editor tools, [editor-tools.md](editor-tools.md)) and step 8 (live reload,
+  [live-reload.md](live-reload.md)) start, before the desktop platform layer.

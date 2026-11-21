@@ -73,8 +73,16 @@ python3 bench/run.py
    Next, before step 7: building real programs in Uni and fixing what they
    find ([docs/dogfooding.md](docs/dogfooding.md)). The first is
    `examples/24_notes_service`, the end-to-end test of the language.
-7. Desktop platform layer and renderer (macOS, Windows, Linux).
-8. UI toolkit: layout, text, widgets, accessibility.
-9. iOS and Android.
-10. Web, through WebAssembly.
-11. Editor support, and the compiler rewritten in Uni.
+7. Editor tools: a language server (`uni lsp`) with diagnostics as you type,
+   hover, go to definition, rename and completion; extensions for VS Code and
+   a tree-sitter grammar; and debugging by Uni line in `lldb` and `gdb`
+   ([docs/editor-tools.md](docs/editor-tools.md)).
+8. Live reload: `uni run --watch`, then `uni dev`, which swaps changed code
+   into the running program and keeps its state, migrating structs whose
+   fields changed and restarting with a reason when it cannot
+   ([docs/live-reload.md](docs/live-reload.md)).
+9. Desktop platform layer and renderer (macOS, Windows, Linux).
+10. UI toolkit: layout, text, widgets, accessibility, reloadable from the start.
+11. iOS and Android.
+12. Web, through WebAssembly.
+13. The compiler rewritten in Uni.
