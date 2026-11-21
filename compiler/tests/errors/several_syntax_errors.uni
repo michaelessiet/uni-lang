@@ -1,0 +1,28 @@
+// A file being typed has more than one mistake. Each is reported, and none hides the rest:
+// the parser carries on at the next statement, member or declaration.
+struct Point {
+    x: i64
+    y i64
+
+    fn length(( self): i64 {
+        return self.x
+    }
+
+    fn sum(self): i64 {
+        return self.x + self.y
+    }
+}
+
+fn first(items: [i64]): i64 {
+    const a = items[0
+    const c = items.
+    return a
+}
+
+fn second(): i64 {
+    return 1 +
+}
+
+fn main() {
+    print(first([1, 2]))
+}

@@ -9,8 +9,11 @@ mod diag;
 mod exhaust;
 mod explain;
 mod fmt;
+mod index;
 mod ir;
+mod json;
 mod lexer;
+mod lsp;
 mod modules;
 mod mono;
 mod moves;
@@ -66,6 +69,7 @@ fn main() {
         "deps" => pkg::cmd_deps(rest),
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
+        "lsp" => lsp::run(rest),
         other => {
             ui::error(&format!("unknown command `{}`; `uni help` lists the commands", other));
             2

@@ -93,6 +93,20 @@ fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
     Module { name, ast: ast::Program { items: vec![], public: vec![] }, root, c_prefix, links: HashMap::new() }
 }
 
+thread_local! {
+    /// Files an editor has open, by canonical path: their unsaved text stands in for the
+    /// file on disk.
+    pub static OVERLAY: std::cell::RefCell<HashMap<PathBuf, String>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// A source file's text: an editor's unsaved copy if there is one, else the file on disk.
+pub fn read_source(file: &Path) -> std::io::Result<String> {
+    if let Some(text) = OVERLAY.with(|o| o.borrow().get(&canon(file)).cloned()) {
+        return Ok(text);
+    }
+    std::fs::read_to_string(file)
+}
+
 /// Every module the entry file needs, the entry first. Errors are missing files, unknown
 /// dependencies and syntax errors; the modules that could be read are returned either way.
 pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages) -> (Source, Vec<Module>, Vec<Diagnostic>) {
@@ -101,10 +115,9 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
     let root = project_root(Path::new(entry), fallback_root);
     let project = canon(&root);
     let mut mods: Vec<Module> = vec![];
-    match crate::parser::parse_program(&src.text) {
-        Ok(p) => mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() }),
-        Err(d) => return (src, vec![], vec![d]),
-    }
+    let (p, errors) = crate::parser::parse_recovering(&src.text, 0, src.text.len());
+    diags.extend(errors);
+    mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() });
     let mut by_file: HashMap<PathBuf, usize> = HashMap::new();
     by_file.insert(canon(Path::new(entry)), 0);
     let mut i = 0;
@@ -140,13 +153,9 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                     by_file.insert(key.clone(), idx);
                     let (lo, hi) = src.add_file(key.display().to_string(), text);
                     let c_prefix = format!("{}{}__", STD_PREFIX, dotted);
-                    match crate::parser::parse_range(&src.text, lo, hi) {
-                        Ok(p) => mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() }),
-                        Err(d) => {
-                            diags.push(d);
-                            mods.push(empty(dotted, PathBuf::from("<std>"), c_prefix));
-                        }
-                    }
+                    let (p, errors) = crate::parser::parse_recovering(&src.text, lo, hi);
+                    diags.extend(errors);
+                    mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() });
                     continue;
                 }
             }
@@ -178,7 +187,7 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
             let c_prefix = if !package && in_project { format!("{}__", dotted.replace('.', "_")) } else { format!("pkg{}_{}__", idx, dotted.replace('.', "_")) };
             mods[i].links.insert(span.lo, idx);
             by_file.insert(key, idx);
-            let text = match std::fs::read_to_string(&file) {
+            let text = match read_source(&file) {
                 Ok(t) => t,
                 Err(_) => {
                     let rel: PathBuf = name.iter().skip(if package { 1 } else { 0 }).collect();
@@ -219,13 +228,9 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                 }
             };
             let (lo, hi) = src.add_file(display_path(&file), &text);
-            match crate::parser::parse_range(&src.text, lo, hi) {
-                Ok(p) => mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new() }),
-                Err(d) => {
-                    diags.push(d);
-                    mods.push(empty(display, mod_root, c_prefix));
-                }
-            }
+            let (p, errors) = crate::parser::parse_recovering(&src.text, lo, hi);
+            diags.extend(errors);
+            mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new() });
         }
         i += 1;
     }

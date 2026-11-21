@@ -1,0 +1,29 @@
+error[E0001]: expected `:`, found `i64`
+  --> compiler/tests/errors/several_syntax_errors.uni:5:7
+   |
+ 5 |     y i64
+   |       ^^^ expected `:` here
+
+error[E0001]: expected a name, found `(`
+  --> compiler/tests/errors/several_syntax_errors.uni:7:15
+   |
+ 7 |     fn length(( self): i64 {
+   |               ^ expected a name here
+
+error[E0001]: expected `]`, found the end of the line
+   --> compiler/tests/errors/several_syntax_errors.uni:17:22
+    |
+ 17 |     const a = items[0
+    |                      ^ expected `]` here
+
+error[E0001]: expected the end of the line, found `a`
+   --> compiler/tests/errors/several_syntax_errors.uni:19:12
+    |
+ 19 |     return a
+    |            ^ expected the end of the line here
+
+error[E0001]: expected an expression, found `}`
+   --> compiler/tests/errors/several_syntax_errors.uni:24:1
+    |
+ 24 | }
+    | ^ expected an expression here

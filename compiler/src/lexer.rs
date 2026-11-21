@@ -311,6 +311,15 @@ fn is_ident_char(c: char) -> bool {
 }
 
 impl<'a> Lexer<'a> {
+    fn next_line_starts_statement(&self) -> bool {
+        let rest = self.src[self.pos..self.end].trim_start_matches([' ', '\t']);
+        let word: &str = &rest[..rest.find(|c: char| !is_ident_char(c)).unwrap_or(rest.len())];
+        let after = rest[word.len()..].trim_start_matches(' ');
+        matches!(word, "pub" | "fn" | "struct" | "enum" | "import" | "test" | "interface" | "const" | "var" | "return" | "for" | "while" | "break" | "continue" | "defer")
+            && !after.starts_with(':')
+            && !(word == "fn" && after.starts_with('('))
+    }
+
     fn peek(&self) -> Option<char> {
         if self.pos >= self.end {
             None
@@ -342,6 +351,14 @@ impl<'a> Lexer<'a> {
             match c {
                 '\n' => {
                     self.bump();
+                    // A line that starts a declaration or a statement cannot be inside
+                    // parentheses: one was left open by mistake. Forgetting it here keeps
+                    // the mistake to its own line instead of joining up the rest of the file.
+                    if matches!(self.brackets.last(), Some('(') | Some('[')) && self.next_line_starts_statement() {
+                        while matches!(self.brackets.last(), Some('(') | Some('[')) {
+                            self.brackets.pop();
+                        }
+                    }
                     let significant = !matches!(self.brackets.last(), Some('(') | Some('['));
                     if significant {
                         self.push(Tok::Newline, lo);
