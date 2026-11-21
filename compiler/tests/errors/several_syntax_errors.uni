@@ -4,25 +4,25 @@ struct Point {
     x: i64
     y i64
 
-    fn length(( self): i64 {
+    fn length((self): i64 {
         return self.x
+        }
+
+        fn sum(self): i64 {
+            return self.x + self.y
+        }
     }
 
-    fn sum(self): i64 {
-        return self.x + self.y
-    }
-}
+    fn first(items: [i64]): i64 {
+        const a = items[0
+            const c = items.
+                return a
+        }
 
-fn first(items: [i64]): i64 {
-    const a = items[0
-    const c = items.
-    return a
-}
+        fn second(): i64 {
+            return 1 +
+        }
 
-fn second(): i64 {
-    return 1 +
-}
-
-fn main() {
-    print(first([1, 2]))
-}
+        fn main() {
+            print(first([1, 2]))
+        }
