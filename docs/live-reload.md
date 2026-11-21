@@ -1,0 +1,139 @@
+# Live reload: changing a running program without losing its state
+
+Step 8 of the plan, before the desktop platform layer. Save a file and the running program
+picks up the change in well under a second, keeping its state: the screen being shown, the
+data loaded, open connections, the row selected. JavaScript frameworks do this with React
+Fast Refresh (Next.js, React Native, Expo), and Flutter does it with stateful hot reload.
+Uni compiles to C, so it cannot swap modules in a virtual machine as those do. It has to load
+new machine code into a running process. In return the language itself can do the work, with
+the compiler deciding what is safe to swap, rather than a framework guessing.
+
+It comes before the UI work so that the UI toolkit is designed around it from the start
+rather than fitted afterwards.
+
+This document says what to build, in what order, and how to know it is done. Decisions marked
+**Open** are for whoever implements it, recorded in `SPEC.md` once made.
+
+## What makes this tractable in Uni
+
+- **No mutable globals.** A program's state is held in `main`'s variables, in values reached
+  from them, and in running tasks. Nothing is hidden in statics that a reload would have to
+  find.
+- **One state value per UI application.** `ui.run(state: ..., view: view)` (SPEC.md section
+  22) holds the state outside `view`, and `view` describes the whole interface each frame.
+  Reloading a UI means calling the new `view` with the same state: this is Fast Refresh's
+  model, with nothing to reconcile.
+- **Struct fields have defaults**, so a state struct that gains a field has a value for it.
+- **The compiler knows every type's layout**, before and after the change, so it can tell
+  which values can be carried over and write the code that carries them.
+- **The front end is fast** (0.05s for the notes service), and the build cache exists.
+
+## The modes, in the order to build them
+
+### 1. `uni run --watch`: restart on change
+
+This mode rebuilds and restarts the program when any file it imports changes. While the program is
+still broken, the errors are printed and the old process keeps running. State is lost on each
+restart. It is useful at once for command-line tools and servers, and is the fallback whenever a
+change cannot be applied live.
+
+### 2. `uni dev`: live reload
+
+`uni dev path` builds the program in a form that can be reloaded, runs it, watches its files,
+and on each save:
+
+1. Checks the program. If it has errors, it prints them (and a UI app shows them in an overlay,
+   as Next.js does) and keeps running the old code.
+2. Compiles only the modules that changed into a new shared library (`.dylib`, `.so`,
+   `.dll`).
+3. Waits for a **safe point**, where no function of the program is on any stack:
+   - between frames in a UI app;
+   - when the event loop is idle in an async program;
+   - in a synchronous program, at the next call to `dev.checkpoint()` (or never, in which
+     case only `--watch` applies).
+4. Loads the library, carries the state over (below), and from then on calls the new code.
+5. Reports the change in one line: `↻ reloaded view.uni in 140ms (state kept)`.
+
+How the code is swapped:
+
+- A reloadable build calls the program's functions through a table of pointers held by a
+  small host executable. A new library fills in the table again. Only `uni dev` builds have
+  this indirection; release and ordinary debug builds are unchanged, which keeps the
+  "as fast as C" promise.
+- **Tasks keep the code they started with.** An async task is a frame struct with a resume
+  point, so its layout belongs to the version that started it. Tasks that are running when
+  a reload happens finish on the old library, which stays loaded until they end. New
+  tasks and new requests use the new code. Erlang keeps an old and a current version of each
+  module in the same way.
+
+How state is carried over:
+
+- If a type's layout did not change, its values are used as they are.
+- If a struct gained, lost or reordered fields, the compiler writes a migration. It copies
+  fields that have the same name and type, gives new fields their defaults, and frees
+  removed fields. Enums migrate by variant name in the same way.
+- Otherwise the change cannot be applied live, and the program is restarted as with
+  `--watch`, with the reason printed: `↻ restarted: the type of Counter.count changed from
+  i64 to String`. Typical causes are a field whose type changed, a new field with no default,
+  a change to `main` itself, or a change to the type of a task still running. Flutter calls
+  this "hot restart".
+- `shared` and `weak` values keep their identity, so every handle still sees the same object.
+
+Errors while running:
+
+- A panic in reloaded code shows the message and source line in the terminal or overlay
+  instead of ending the program. The state is left as it was before the failing frame or
+  request, so you can fix the code, save, and continue.
+
+**Open:**
+
+- Whether hooks are part of the language or a `dev` module. For example, `dev.reloaded()`
+  would be true for one frame after a reload, for code that must run setup again.
+- Whether `uni dev` and `uni lsp` are one long-running process sharing the checked program,
+  as described in [editor-tools.md](editor-tools.md).
+- How assets such as images, fonts and styles reload once the UI toolkit has them.
+
+### 3. On devices
+
+For iOS and Android (step 11), the host runs on the device or simulator, and `uni dev` on the
+computer builds the libraries and sends them over the network.
+
+**Open:** iOS devices only load signed code. The simulator is fine. A device may need
+libraries signed by the development certificate as they are built, or an interpreter used
+only during development, which is the route Flutter and React Native take. Decide this
+before step 11, not now.
+
+## Prerequisites
+
+- **One C file per module, compiled and cached separately.** This is already on the
+  performance list in [dogfooding.md](dogfooding.md), and live reload depends on it: a change
+  must cost only its own module. The runtime's global state moving out of `static` variables
+  is part of that work, and the host needs it too, since the runtime must live in the host and
+  not in the library being replaced.
+- A description of every type's layout, emitted with each build, for comparing versions.
+
+## Tests
+
+- `compiler/tests/reload.rs` runs `uni dev` on a scratch copy of an example, edits files the
+  way a person would, and checks what the program does next:
+  - `27_lens`: change how `render` draws the status bar. The next frame shows the new bar
+    with the same row selected and the same filter applied.
+  - `24_notes_service`: change a handler's response text. The next request returns the new
+    text, the logged-in session still works, and a request already in flight finishes with
+    the old text.
+  - Add a field with a default to a state struct; the state is kept. Change a field's type;
+    the program restarts and the reason is printed.
+  - Save a file with a syntax error: the old code keeps running and the error is printed;
+    fix it, and the reload happens.
+- Release builds are checked to contain no reload table.
+- The C-parity benchmarks in `bench/` run unchanged.
+
+## Done when
+
+- Editing `27_lens/lens/view.uni` while the viewer is open updates the screen within 300 ms of
+  saving on the test machine, without losing the selection, filters or marks.
+- Editing a handler in the notes service takes effect on the next request without dropping
+  sessions or WebSocket clients.
+- Every change that cannot be applied live restarts the program with a reason, rather than
+  running with corrupted state. The test suite covers each reason.
+- The UI toolkit (step 10) is designed to reload `view` with its state from its first version.
