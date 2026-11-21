@@ -1,0 +1,10 @@
+struct Group {
+    count: i64 = 0
+}
+
+fn main() {
+    var groups = Map<String, Group>.new()
+    var g = groups.get_or_insert("a", Group {})
+    g.count += 1
+    print(groups["a"].count)
+}

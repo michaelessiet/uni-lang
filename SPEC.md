@@ -103,6 +103,11 @@ fn for if implements import in interface match mut null own pub return self
 shared struct test true type unsafe var void weak while
 ```
 
+A keyword can still be the name of a method, a field or a part of an enum
+variant, because those are only ever written after a dot or before a colon:
+`fn any(self, ...)`, `token.type`, `Token { type: "name" }`. Variables,
+parameters and functions outside a type cannot be named with a keyword.
+
 Literals:
 
 | Kind | Examples | Notes |
@@ -114,9 +119,11 @@ Literals:
 | String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
-Interpolated expressions may not contain `{` or `}`. Format specs: `.N` fixed
-decimals, `N` minimum width (right-aligned), `<N` left-aligned, `0N`
-zero-padded, `x` hexadecimal.
+An interpolated expression may be any expression, braces included:
+`"{if ok { "yes" } else { "no" }}"`. Format specs: `.N` fixed
+decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
+zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
+`printf` does.
 
 ## 4. Types [core]
 
@@ -341,6 +348,8 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 - A closure that is returned, stored in a field, or passed to an `own`
   parameter is **owned**: every variable it uses is moved (or copied, if plain)
   into it. It cannot capture views. If it captures anything, it allocates once.
+- `async (params) => body` is a closure whose body may `await`; calling it
+  starts a task (section 21).
 
 ### 8.3 Generic calls
 
@@ -509,6 +518,11 @@ const c = b.copy()          // an explicit, independent copy
   unusable and its remaining fields are freed at scope end.
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
   or `swap`.
+- A value can be taken out of a temporary, which nothing else can reach.
+  `opt!` on a temporary optional gives the value itself, as in
+  `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
+  the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
+  freed when the `match` ends.
 
 ### 10.3 Views
 
@@ -533,13 +547,17 @@ The rules:
    owned closure. To keep the data, call `.copy()` to get an owner.
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
+   Using a view after its owner changed is E0308. The details are below.
 3. **Returned views come from parameters.** A function may return a view only
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view.
 4. **Mutable views are not stored.** A function may return `&mut T`; the
    result must be used immediately, as an assignment target or a `mut`
-   argument, as in `counts.get_or_insert(word, 0) += 1`.
+   argument, as in `counts.get_or_insert(word, 0) += 1`. Nothing is changed
+   through a view held in a variable (E0206). `var n = counts.get_or_insert(word, 0)`
+   would copy a plain value out of the map, so that changes to `n` were lost;
+   it is E0211.
 
 `&` appears only in return types. Parameters are already views, and locals
 infer it.
@@ -551,6 +569,40 @@ const top = longest(playlist)       // `playlist` is frozen while `top` is used
 print(top.title)
 playlist.push(new_track)            // fine: `top` is not used after this point
 ```
+
+**What freezing means.** The check follows the function's control flow, so a
+view is only in the way where it can still be used:
+
+```uni
+var names: List<String> = ["ana", "ben"]
+const first = names[0]              // a view into `names`
+print(first)
+names.push("cat")                   // fine: `first` is not used again
+print(first)                        // E0308 if this line is added
+```
+
+- **A change** is an assignment, a call that takes the value as `mut` (a
+  `mut self` method such as `push` included), a move, or a borrowed closure
+  that does one of these.
+- **Fields are separate.** A view of `user.name` is not disturbed by
+  `user.visits += 1`. Elements of a list or map are not told apart: a view of
+  `items[0]` ends when any part of `items` changes.
+- **A call does not change what its other arguments point into** (E0208):
+  `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
+  is a closure that uses the value its call changes, as in
+  `items.sort_by((a, b) => a + items.len < b)`. Arguments that are copied
+  (numbers, plain structs) are free: `items.push(items.len)`.
+- **A `for` loop freezes what it goes through** (E0309): the list, map, set or
+  text cannot grow, shrink or be replaced inside the loop. Changing an element
+  in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
+  is a change followed by `break` or `return`.
+- **A change through a mutable view** (a `for mut` element, a `mut` pattern
+  binding) ends the other views of the same data, but not the views it was
+  made from.
+- A function returning a view is taken to view every argument it got by view,
+  so `const top = longest(names)` freezes `names` while `top` is used.
+
+To keep data across a change, copy it: `const first = names[0].copy()`.
 
 ### 10.4 Why this is enough
 
@@ -668,6 +720,12 @@ const PI_ISH = 3.14                 // private to this file
   `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
   `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
   `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+- A module's name is only ever written before a dot, so a function may share
+  it: with `import json`, a file may declare `fn json(...)`, and
+  `json.parse(text)` is still the module. Other declarations may not share a
+  module's name (E0112).
+- `import a.b.Name` for a name inside `a/b.uni` is E0501, with a fix that
+  writes `import a.b.{Name}`.
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
@@ -806,8 +864,10 @@ A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
 `List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
 `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
-another list's elements. `first` and `last` give an optional view of an
-element, and also work on arrays and slices. `sort_by(less)` takes a closure that returns
+another list's elements. `sort` and `sort_by` keep equal elements in the
+order they were in. `first` and `last` give an optional view of an
+element, and also work on arrays and slices. A fixed array also has `contains`,
+and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`.
 
@@ -836,7 +896,10 @@ cannot be compared with `==`.
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
-over with `for`. Chains compile to plain loops.
+over with `for`. Chains compile to plain loops. `to_list()` makes a list that
+owns its elements: values that still belong to what is iterated are copied, so
+`map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
+views such as the pieces of `text.split(",")` stay views.
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
@@ -871,6 +934,7 @@ system is `@blocking` (section 21), and everything that can fail returns a
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
 | `os.cwd(): Result<String>` | The current directory |
+| `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
 | `process` (all `@blocking`) | |
@@ -959,7 +1023,7 @@ import json
 async fn user(req: http.Request): http.Response {
     var v = json.object()
     v.set("id", json.text(req.param("id") ?? "?"))
-    return http.json_response(200, v)
+    return http.json(200, v)
 }
 
 async fn logged(req: http.Request, next: http.Next): http.Response {
@@ -985,7 +1049,7 @@ async fn main(): Result<void> {
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
 | `Config { max_body, max_header, request_timeout_ms, idle_timeout_ms, write_timeout_ms, max_connections, log }` | Defaults: 10 MB, 64 KB, 30 s, 60 s, 30 s, 1024, no log. Too large a body gets 413, too large headers 431, a slow request 408 |
-| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `all`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
+| `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `any`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
 | `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
@@ -993,7 +1057,7 @@ async fn main(): Result<void> {
 | `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
-| `http.text(status, body)`, `http.html`, `http.json_response(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
+| `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
 | `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
 | `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
 
@@ -1125,6 +1189,30 @@ behaviour is undefined, exactly as in C.
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds.
+
+**`shared mut` and views.** The compiler follows one handle at a time, so it
+cannot see an object changed through one handle while something made through
+another still uses it. A debug build can. The object keeps two kinds of
+counters for the places inside it:
+
+- **Changes.** Every change to a place adds one. A view kept in a variable (a
+  `var` view too, wherever it points now), a `for` loop and an iterator chain
+  each remember the counters of the places they depend on, and check them
+  where the view is next used and before each element. The program stops with
+  "a `shared mut` value was changed while a view of it was still in use".
+- **Calls.** While a call runs, what it was given of the object, to read or as
+  `mut`, is counted as held; so is a list during `sort_by` and `retain`. A
+  change to something held stops the program where the change is made, with
+  "a `shared mut` value was changed while a call was using it".
+
+Places are told apart exactly as in section 10.3, so code the compiler accepts
+through one handle is never stopped through two. A view passed through an
+interface or a `fn` value is not held.
+
+`uni build --release --checked` (and `uni run --release --checked`) makes an
+optimised program that keeps every check in the table above. Use it for a
+service whose handlers share `shared mut` state: a bug that would corrupt
+memory stops the program with a file and line instead.
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
 the optimised program.
@@ -1289,13 +1377,14 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run file.uni [args]` | Build in debug mode and run; a folder means its `main.uni` |
-| `uni build file.uni [--release] [--cpu native] [-o path]` | Build an executable. `--cpu native` targets this machine's processor |
+| `uni run [--release] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni` |
+| `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
 | `uni check [paths] [--json]` | Report errors without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |
 | `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
+| `uni clean` | Remove the cached builds |
 
 Paths are files and folders, and default to the current folder. In a folder
 every `.uni` file is used (folders whose names start with `.` are skipped),
@@ -1305,6 +1394,30 @@ every file as the start of a program and reports an error in a shared file
 once; it does not require a `main`, since libraries and test files have
 none. `uni test` on several files prints each file's name before its results
 and one total at the end. Exit status is 1 when anything failed.
+
+**Build speed.** Three things keep builds short:
+
+- *The build cache.* An executable is kept under a hash of everything that
+  went into it: every source file of the program (the standard library's
+  included), the options, the C compiler and its flags, and the `uni` binary.
+  Building or running a program that has not changed compiles nothing. The
+  cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
+  recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
+  are always built, since a header may change without the program changing.
+- *Only what is used.* The C given to the compiler holds the functions
+  reachable from `main` (or from the tests), so importing a large module
+  costs only the parts a program calls.
+- *No debug information by default.* Uni's own messages (panics, failed
+  assertions) carry source positions without it.
+
+**Output for people and for programs.** On a terminal the commands use color,
+show a spinner while the C compiler runs, and end with a summary: `✓ Built
+app in 0.6s (debug, 612 KB)`, `✗ 2 errors`, and for tests a line per test
+with its time. Through a pipe or into a file they print exactly the plain
+text this document gives, with no colors or extra lines, so scripts and tools
+can rely on it. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
+terminal form anywhere. Programs color their own `panic:` and `error:` lines
+by the same rules.
 
 **The canonical format.** `uni fmt` keeps every token, comment and line break
 the program was written with, and decides everything else:
@@ -1390,14 +1503,33 @@ task it was waiting for. Code after that `await` does not run. A spawned
 closure cannot be interrupted; its result is thrown away when it arrives. A
 timer simply stops counting.
 
-**Where `await` goes.** Only inside an `async fn` (E0701), never inside a
-closure. Its operand must be a task (E0708). It may appear anywhere in an
-expression except in a part that may not run, such as the right side of `&&`,
-`||` or `??` or a branch of an `if` expression (E0707); there, move it into its
-own statement. An `async fn` can only be called from another `async fn`
-(E0704), or from a closure, which gives the task back to its caller as in
-`r.get("/notes", (req) => list_notes(req, app))`; this is how a handler reaches
-state, since there are no mutable globals. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+**Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
+Its operand must be a task (E0708). It may appear anywhere in an expression,
+including a branch of an `if` or `match` used as a value and the right side of
+`&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
+`defer`, nor inside the place that is assigned to or passed as `mut`, as in
+`items[await index()] = 1` (E0707). An `async fn` can only be called from
+another `async fn` (E0704), or from a closure, which gives the task back to its
+caller as in `r.get("/notes", (req) => list_notes(req, app))`; this is how a
+handler reaches state, since there are no mutable globals.
+
+**Async closures.** `async (params) => body` is a closure whose body may
+`await`. Its type is `fn(Params): Task<R>`: calling it starts a task.
+
+```uni
+r.get("/notes", async (req) => {
+    const notes = await app.store.load()?
+    return http.json(200, notes.to_json())
+})
+```
+
+Each call gives the task its own copies of the arguments and of every variable
+the body uses, exactly as calling an `async fn` copies its arguments, so the
+task may outlive the closure and the function that made it. Handles are
+copied as handles: the tasks share the object. It follows that the body cannot
+change a captured variable (E0209), cannot capture a view (E0307), and cannot
+capture a value that cannot be copied, such as another closure (E0138); put
+shared state behind `shared mut` or a `Mutex`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -1596,7 +1728,7 @@ primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | type "{" [ field_init { "," field_init } ] "}"
              | "if" expr "{" expr "}" "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
-             | "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
+             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
 call         = primary "(" [ argument { "," argument } ] ")" [ block ]
@@ -1611,5 +1743,4 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 - Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
-- Whether `sort` and `sort_by` keep the order of equal elements.
 - Everything marked [draft] above.

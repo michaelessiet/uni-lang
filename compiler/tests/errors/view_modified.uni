@@ -1,0 +1,19 @@
+fn grow(mut items: List<i64>) {
+    items.push(1)
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    var first = lists[0]
+    first.push(2)
+    grow(mut first)
+    for mut n in first {
+        n += 1
+    }
+    var groups = Map<String, List<i64>>.new()
+    var slot = groups.get_or_insert("a", [])
+    slot.push(1)
+    // Pointing a `var` view somewhere else is fine.
+    first = lists[1]
+    print(first)
+}

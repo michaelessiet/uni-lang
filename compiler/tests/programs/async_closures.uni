@@ -1,0 +1,60 @@
+import time
+
+struct App {
+    name: String
+    hits: i64 = 0
+}
+
+type Handler = fn(String): Task<String>
+
+async fn run(own h: Handler, input: str): String {
+    return await h(input.copy())
+}
+
+fn make(app: shared mut App, own greeting: String): Handler {
+    // The closure is returned; each call starts a task with its own copies.
+    return async (who) => {
+        await time.sleep(1)
+        app.hits += 1
+        return "{greeting}, {who}, from {app.name} ({app.hits})"
+    }
+}
+
+async fn twice(own f: fn(i64): Task<i64>, n: i64): i64 {
+    const a = f(n)
+    const b = f(n + 1)
+    return (await a) + (await b)
+}
+
+async fn main() {
+    const app = shared mut App { name: "notes" }
+    const hello = make(app, "hello".copy())
+    print(await run(make(app, "hi".copy()), "ana"))
+    print(await hello("ben".copy()))
+    print(app.hits)
+
+    const base = 10
+    const scale = [1, 2, 3]
+    print(await twice(async (n) => {
+        await time.sleep(1)
+        return n * base + scale.len
+        }, 4))
+
+    // One line, no parameters, and a result.
+    const quick = async () => 7
+    print(await quick())
+    const parse = async (text: String) => {
+        await time.sleep(1)
+        return i64.parse(text)
+    }
+    print((await parse("42".copy())).ok())
+    print((await parse("x".copy())).is_error())
+
+    var tasks: List<Task<String>> = []
+    for i in 0..3 {
+        tasks.push(hello("user {i}"))
+    }
+    while const t = tasks.pop() {
+        print(await t)
+    }
+}

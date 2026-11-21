@@ -1,0 +1,9 @@
+true
+true
+false
+true
+3
+Token { type: "name", in: 3, default: 1, int: 2 }
+true
+false
+1

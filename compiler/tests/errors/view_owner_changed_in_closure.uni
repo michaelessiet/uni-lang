@@ -1,0 +1,13 @@
+fn twice(f: fn()) {
+    f()
+    f()
+}
+
+fn main() {
+    var names: List<String> = ["ana".copy()]
+    const first = names[0]
+    twice(() => {
+        names.clear()
+        print(first)
+    })
+}

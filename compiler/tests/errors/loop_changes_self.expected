@@ -1,0 +1,7 @@
+error[E0309]: `self` is changed while a loop is going through it
+   --> compiler/tests/errors/loop_changes_self.uni:13:13
+    |
+ 10 |         for item in self.items {
+    |                     ---------- the loop goes through it here; make the change after the loop, or loop over a copy
+ 13 |             self.add("more")
+    |             ^^^^^^^^^^^^^^^^ changed here, and the loop goes on afterwards

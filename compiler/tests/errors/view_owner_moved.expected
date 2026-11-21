@@ -1,0 +1,10 @@
+error[E0308]: `first` is used after `names` was moved
+  --> compiler/tests/errors/view_owner_moved.uni:9:11
+   |
+ 7 |     const first = names[0]
+   |           ----- `first` is a view of `names`, not a copy
+ 8 |     keep(names)
+   |          ----- `names` is moved here
+ 9 |     print(first)
+   |           ^^^^^ `first` points into `names` as it was before
+suggestion: keep a copy: change `names[0]` to `names[0].copy()` on line 7

@@ -8,12 +8,17 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <time.h>
+#include <unistd.h>
 
 #define UNI_PI 3.14159265358979323846
 #define UNI_E 2.71828182845904523536
 #define UNI_TAU 6.28318530717958647692
 #define UNI_INF (1.0 / 0.0)
 #define UNI_NORETURN __attribute__((noreturn))
+/* Making an error is the rare path: the C compiler lays out and inlines the code around a
+ * call to a cold function for the case where it is not called. */
+#define UNI_COLD __attribute__((cold, noinline))
 #define UNI_UNUSED __attribute__((unused))
 
 typedef struct uni_str {
@@ -65,21 +70,68 @@ static int uni_test_active;
 
 /* ---------- failure ---------- */
 
+/* Messages for people are colored when standard error is a terminal (and `NO_COLOR` is not set). */
+static bool uni_color_err(void) {
+    static int known = -1;
+    if (known < 0) {
+        const char *no = getenv("NO_COLOR"), *force = getenv("FORCE_COLOR");
+        known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
+    }
+    return known;
+}
+
+/* `error: ` before the message of a `main` or a test that returned an error. */
+static void uni_error_prefix(void) {
+    fflush(stdout);
+    fputs(uni_color_err() ? "\x1b[1;31merror:\x1b[0m " : "error: ", stderr);
+}
+
+static int64_t uni_clock_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* One line per test: `ok      name` or `FAILED  name`, with its time in microseconds after a
+ * tab when `uni test` asks for it. Written out at once, so progress shows through a pipe. */
+static void uni_test_line(bool ok, const char *name, int64_t started) {
+    fputs(ok ? "ok      " : "FAILED  ", stdout);
+    fputs(name, stdout);
+    if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)(uni_clock_us() - started));
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
 static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     fflush(stdout);
     va_list ap;
     va_start(ap, fmt);
-    fputs("panic: ", stderr);
+    bool color = uni_color_err();
+    fputs(color ? "\x1b[1;31mpanic:\x1b[0m \x1b[1m" : "panic: ", stderr);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
+    if (color) fputs("\x1b[0m", stderr);
     const char *file = uni_source_path;
     if (line >= 1000000 && uni_source_files) {
         file = uni_source_files[line / 1000000 - 1];
         line %= 1000000;
     }
-    fprintf(stderr, "\n  --> %s:%d:%d\n", file, line, col);
+    fprintf(stderr, color ? "\n  \x1b[94m-->\x1b[0m %s:%d:%d\n" : "\n  --> %s:%d:%d\n", file, line, col);
     if (uni_test_active) longjmp(uni_test_jmp, 1);
     exit(101);
+}
+
+/* Debug builds: a view into a `shared mut` object is used after the object was changed
+   through another handle. `now` and `then` are the object's change counters. */
+typedef uint32_t (*uni_ver_fn)(void *);
+
+/* A `shared mut` object is changed while a call in progress was given what is changed. */
+static inline void uni_hold_check(uint32_t held, int line, int col) {
+    if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
+}
+
+static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col) {
+    if (__builtin_expect(now != then, 0)) uni_trap(line, col, "a `shared mut` value was changed while a view of it was still in use");
 }
 
 static UNI_NORETURN void uni_oom(void) {
@@ -457,16 +509,26 @@ static inline void uni_write_str(uni_out *o, uni_str s) {
     uni_write(o, s.ptr, s.len);
 }
 
-static void uni_fmt_i64(uni_out *o, int64_t v) {
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    uni_write(o, buf, n);
+/* Decimal digits of `v`, written backwards so that they end at `end`; returns where they start. */
+static inline char *uni_digits(char *end, uint64_t v) {
+    do {
+        *--end = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    return end;
 }
 
 static void uni_fmt_u64(uni_out *o, uint64_t v) {
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    uni_write(o, buf, n);
+    char buf[24];
+    char *p = uni_digits(buf + sizeof buf, v);
+    uni_write(o, p, buf + sizeof buf - p);
+}
+
+static void uni_fmt_i64(uni_out *o, int64_t v) {
+    char buf[24];
+    char *p = uni_digits(buf + sizeof buf, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
+    if (v < 0) *--p = '-';
+    uni_write(o, p, buf + sizeof buf - p);
 }
 
 static void uni_fmt_hex(uni_out *o, uint64_t v) {
@@ -475,7 +537,49 @@ static void uni_fmt_hex(uni_out *o, uint64_t v) {
     uni_write(o, buf, n);
 }
 
+/* `v` with `prec` digits after the point, rounded exactly as `printf("%.*f")` rounds: to the
+ * nearest, and to an even last digit when the exact value lies halfway. Values below 2^53 with
+ * up to 18 digits are done in integers, which is several times faster than `snprintf`. */
 static void uni_fmt_fixed(uni_out *o, double v, int prec) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    int bexp = (int)((bits >> 52) & 0x7FF);
+    if (prec >= 0 && prec <= 18 && bexp < 1075) {
+        static const uint64_t pow10[19] = {1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL,
+                                           10000000000ULL, 100000000000ULL, 1000000000000ULL, 10000000000000ULL, 100000000000000ULL,
+                                           1000000000000000ULL, 10000000000000000ULL, 100000000000000000ULL, 1000000000000000000ULL};
+        uint64_t frac = bits & ((UINT64_C(1) << 52) - 1);
+        /* The value is m * 2^-shift exactly. */
+        uint64_t m = bexp ? (frac | (UINT64_C(1) << 52)) : frac;
+        int shift = 1075 - (bexp ? bexp : 1);
+        unsigned __int128 scaled = (unsigned __int128)m * pow10[prec], q;
+        if (shift == 0) {
+            q = scaled;
+        } else if (shift >= 127) {
+            q = 0; /* scaled < 2^113, so it is below half of 2^shift */
+        } else {
+            unsigned __int128 one = (unsigned __int128)1 << shift, rem = scaled & (one - 1), half = one >> 1;
+            q = scaled >> shift;
+            if (rem > half || (rem == half && (q & 1))) q++;
+        }
+        char buf[64];
+        char *end = buf + sizeof buf, *p = end;
+        int digits = 0;
+        /* The digits after the point, then the point, then the rest. */
+        while (digits < prec || q) {
+            if (digits == prec && prec > 0) *--p = '.';
+            *--p = (char)('0' + (int)(q % 10));
+            q /= 10;
+            digits++;
+        }
+        if (digits == prec) {
+            if (prec > 0) *--p = '.';
+            *--p = '0';
+        }
+        if (bits >> 63) *--p = '-';
+        uni_write(o, p, end - p);
+        return;
+    }
     char buf[512];
     int n = snprintf(buf, sizeof buf, "%.*f", prec, v);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
@@ -637,7 +741,11 @@ static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, boo
 
 /* ---------- parsing ---------- */
 
-static uni_Error uni_error_parse(const char *prefix, uni_str text) {
+static UNI_COLD uni_Error uni_error_new(uni_String message) {
+    return (uni_Error){ .message = message };
+}
+
+static UNI_COLD uni_Error uni_error_parse(const char *prefix, uni_str text) {
     uni_String m = {0};
     uni_string_push_bytes(&m, prefix, (int64_t)strlen(prefix));
     uni_string_push_bytes(&m, "\"", 1);

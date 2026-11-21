@@ -35,6 +35,14 @@ BENCHES = {
     "dot": ["1048576", "4000"],
     "trees": ["20", "60"],
 }
+# Smaller arguments for counting instructions, which runs each kernel about 30 times slower.
+COUNT_ARGS = {
+    "fib": ["32"],
+    "sieve": ["5000000"],
+    "mandel": ["200", "200", "200"],
+    "dot": ["65536", "200"],
+    "trees": ["18", "4"],
+}
 # Uni-only kernels: (uni kernel, reference language, reference kernel)
 UNI_EXTRA = [("dot_reorder", "c_fastmath", "dot")]
 
@@ -152,6 +160,51 @@ def gate(results, time_tolerance, memory_tolerance):
     return failures
 
 
+def count_instructions(only, tolerance):
+    """Compares Uni with C by instructions executed, counted by valgrind. The count is the same
+    on every run, so this works on a machine too noisy to time anything; it says nothing about
+    cache misses or how well a loop vectorizes, which only the timed run shows."""
+    if not shutil.which("valgrind"):
+        raise SystemExit("--instructions needs valgrind")
+    uni = find_uni()
+    if not uni:
+        raise SystemExit("no `uni` compiler found (set UNI=/path/to/uni or build ./compiler)")
+    os.makedirs(BUILD, exist_ok=True)
+    # Built for any processor: valgrind does not know every instruction of the newest ones.
+    builds = {
+        "c": ["clang", "-O3", "-ffp-contract=off", os.path.join(REF, "bench.c"), "-o", os.path.join(BUILD, "c_portable"), "-lm"],
+        "uni": [uni, "build", "--release", os.path.join(HERE, "uni", "bench.uni"), "-o", os.path.join(BUILD, "uni_portable")],
+    }
+    for cmd in builds.values():
+        if subprocess.run(cmd, cwd=os.path.join(HERE, "..")).returncode != 0:
+            raise SystemExit(f"{' '.join(cmd)} failed")
+    failures = []
+    for kernel, args in COUNT_ARGS.items():
+        if only and kernel not in only:
+            continue
+        counts = {}
+        for lang in builds:
+            cmd = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null",
+                   os.path.join(BUILD, lang + "_portable"), kernel, *args]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            line = next((l for l in proc.stderr.splitlines() if "I refs:" in l or "I   refs:" in l), None)
+            if proc.returncode != 0 or line is None:
+                raise SystemExit(f"{' '.join(cmd)} failed:\n{proc.stderr}")
+            counts[lang] = int(line.split()[-1].replace(",", ""))
+        ratio = counts["uni"] / counts["c"]
+        verdict = "ok"
+        if ratio > 1 + tolerance:
+            verdict = "MORE INSTRUCTIONS"
+            failures.append(f"{kernel}: {ratio:.3f}x the instructions of c")
+        print(f"gate {kernel:12} instructions {ratio:.3f}x  (uni {counts['uni']:,}  c {counts['c']:,})  {verdict}", flush=True)
+    if failures:
+        print("\nC-parity gate FAILED:")
+        for failure in failures:
+            print(f"  {failure}")
+        sys.exit(1)
+    print("\nC-parity gate passed (by instructions)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runs", type=int, default=7)
@@ -160,10 +213,16 @@ def main():
                         help="allowed measurement noise in time (default 0.02 = 2%%)")
     parser.add_argument("--memory-tolerance", type=float, default=0.01,
                         help="allowed measurement noise in peak memory (default 0.01 = 1%%)")
+    parser.add_argument("--instructions", action="store_true",
+                        help="compare instructions executed (needs valgrind) instead of time: "
+                             "repeatable on a noisy machine")
     options = parser.parse_args()
 
-    langs = build()
     only = options.only.split(",") if options.only else None
+    if options.instructions:
+        count_instructions(only, options.time_tolerance)
+        return
+    langs = build()
     results = []
     for kernel, args in BENCHES.items():
         if only and kernel not in only:

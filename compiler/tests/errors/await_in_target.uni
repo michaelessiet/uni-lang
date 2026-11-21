@@ -1,0 +1,10 @@
+async fn index(): i64 {
+    return 1
+}
+
+async fn main() {
+    var items: List<i64> = [1, 2, 3]
+    // The place assigned to is worked out after the value; it cannot wait.
+    items[await index()] = 5
+    print(items)
+}

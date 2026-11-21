@@ -80,6 +80,15 @@ fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or(p.to_path_buf())
 }
 
+/// Whether a file's text declares a public item with this name.
+fn declares(text: &str, name: &str) -> bool {
+    text.lines().any(|l| {
+        let Some(rest) = l.strip_prefix("pub ") else { return false };
+        // `struct Name`, `fn name(`, `async fn name(`, `const NAME`.
+        rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).take(3).any(|w| w == name)
+    })
+}
+
 fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
     Module { name, ast: ast::Program { items: vec![], public: vec![] }, root, c_prefix, links: HashMap::new() }
 }
@@ -110,12 +119,14 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                 if !imp.package && name.len() == 1 && STD_MODULES.contains(&name[0].as_str()) {
                     continue;
                 }
-                wanted.push((name, imp.package, imp.span));
+                // The last part, when it could be a name meant to come out of a file.
+                let last = if imp.names.is_none() && imp.alias.is_none() { imp.path.last().map(|p| p.span) } else { None };
+                wanted.push((name, imp.package, imp.span, last));
             }
         }
         let here = mods[i].root.clone();
         let in_project = canon(&here) == project;
-        for (name, package, span) in wanted {
+        for (name, package, span, last) in wanted {
             let dotted = name.join(".");
             if !package && name.len() == 1 {
                 if let Some(text) = std_source(&name[0]) {
@@ -172,6 +183,24 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                 Err(_) => {
                     let rel: PathBuf = name.iter().skip(if package { 1 } else { 0 }).collect();
                     let dir = mod_root.join(&rel);
+                    // `import notes.store.Store` for a name inside notes/store.uni.
+                    let inside = file.parent().map(|d| d.with_extension("uni")).filter(|f| name.len() >= 2 && f.is_file());
+                    let item = name.last().cloned().unwrap_or_default();
+                    let declared = inside.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| declares(&t, &item)).unwrap_or(false);
+                    if let (Some(f), Some(last), true) = (&inside, last, declared) {
+                        let parent = name[..name.len() - 1].join(".");
+                        diags.push(
+                            Diagnostic::new(
+                                "E0501",
+                                format!("cannot find module `{}`", dotted),
+                                span,
+                                format!("`{}` is a name inside {}, not a file; names from a file go in braces", item, display_path(f)),
+                            )
+                            .suggestion(format!("write `import {}.{{{}}}`", parent, item), vec![crate::diag::edit(last, format!("{{{}}}", item))]),
+                        );
+                        mods.push(empty(display, mod_root, c_prefix));
+                        continue;
+                    }
                     let label = if !rel.as_os_str().is_empty() && dir.is_dir() {
                         format!("`{}` is a folder; import a file inside it, as in `import {}.name`", display_path(&dir), dotted)
                     } else if package {

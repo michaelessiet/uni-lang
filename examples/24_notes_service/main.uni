@@ -28,7 +28,9 @@ async fn main(): Result<void> {
     r.get("/api/notes/:id", (req) => api.show(req, app))
     r.put("/api/notes/:id", (req) => api.update(req, app))
     r.delete("/api/notes/:id", (req) => api.remove(req, app))
-    r.get("/api/stats", (req) => api.stats(req, app))
+    // A handler may also be written in place: an async closure can wait, and every request
+    // gets its own handle to the app.
+    r.get("/api/stats", async (req) => await api.stats(req, app))
     r.websocket("/live", (ws) => live.serve(ws, app.hub))
     r.static_files("/", "examples/24_notes_service/public")
 

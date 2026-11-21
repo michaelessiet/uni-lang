@@ -1,0 +1,6 @@
+import notes.store.Store
+
+fn main() {
+    const s = Store {}
+    print(s.n)
+}

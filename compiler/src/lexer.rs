@@ -659,6 +659,7 @@ impl<'a> Lexer<'a> {
                     }
                     let start = self.pos;
                     let mut depth = 0i32;
+                    let mut braces = 0i32;
                     let mut last_colon: Option<usize> = None;
                     loop {
                         let p = self.pos;
@@ -666,13 +667,13 @@ impl<'a> Lexer<'a> {
                             None | Some('\n') => {
                                 return Err(self.err(at, p, "unterminated interpolation", "expected `}` to close this `{`"));
                             }
-                            Some('}') if depth == 0 => break,
-                            Some('{') | Some('}') => {
-                                return Err(self.err(p, p + 1, "an interpolated expression cannot contain `{` or `}`", "move this expression into a `const` first"));
-                            }
+                            // Braces inside the expression pair up: `{if a { "x" } else { "y" }}`.
+                            Some('}') if braces == 0 => break,
+                            Some('{') => braces += 1,
+                            Some('}') => braces -= 1,
                             Some('(') | Some('[') => depth += 1,
                             Some(')') | Some(']') => depth -= 1,
-                            Some(':') if depth == 0 => last_colon = Some(p),
+                            Some(':') if depth == 0 && braces == 0 => last_colon = Some(p),
                             Some('"') => {
                                 // A string inside the interpolation.
                                 loop {
@@ -718,7 +719,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Format specs: `.N`, `N`, `<N`, `0N`, `x`, and combinations such as `<8.2`.
+/// Format specs: `.N`, `N`, `<N`, `>N`, `0N`, `x`, and combinations such as `<8.2`.
 pub fn parse_spec(s: &str) -> Option<FmtSpec> {
     let mut spec = FmtSpec { left: false, zero: false, width: None, precision: None, hex: false };
     let b = s.as_bytes();
@@ -726,8 +727,13 @@ pub fn parse_spec(s: &str) -> Option<FmtSpec> {
         return None;
     }
     let mut i = 0;
+    let mut explicit_right = false;
     if b[i] == b'<' {
         spec.left = true;
+        i += 1;
+    } else if b[i] == b'>' {
+        // Right alignment is the default; `>` says so out loud.
+        explicit_right = true;
         i += 1;
     } else if b[i] == b'0' && b.len() > 1 && b[1].is_ascii_digit() {
         spec.zero = true;
@@ -739,7 +745,7 @@ pub fn parse_spec(s: &str) -> Option<FmtSpec> {
     }
     if i > ws {
         spec.width = s[ws..i].parse().ok();
-    } else if spec.left {
+    } else if spec.left || explicit_right {
         return None;
     }
     if i < b.len() && b[i] == b'.' {

@@ -1,0 +1,5 @@
+error[E0138]: `fn(i64): i64` cannot be copied because it holds a closure or a task
+  --> compiler/tests/errors/to_list_of_closures.uni:3:32
+   |
+ 3 |     const again = steps.iter().to_list()
+   |                                ^^^^^^^ `to_list` copies the values, which still belong to what is iterated

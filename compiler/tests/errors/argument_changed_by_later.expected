@@ -1,0 +1,6 @@
+error[E0208]: `items` is changed while an earlier argument of the call points into it
+   --> compiler/tests/errors/argument_changed_by_later.uni:13:20
+    |
+ 13 |     show(items[0], grow(mut items))
+    |                    ^^^^^^^^^^^^^^^ changed here, before the call starts
+    |          -------- this argument was worked out first and points into `items`; pass a copy with `.copy()`

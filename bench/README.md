@@ -8,6 +8,9 @@ python3 bench/run.py                        # build everything, 7 runs each
 python3 bench/run.py --runs 3 --only fib,trees
 ```
 
+For a larger, everyday workload (text, files, parsing, hash maps, sorting,
+threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
+
 ## What is measured
 
 Five kernels, each written in C, C++, Rust, hand-written ARM64 assembly and
@@ -40,6 +43,22 @@ with status 1 if any of these is true:
 - Uni's best time is more than 2% above C's best time;
 - Uni's peak memory is more than 1% above C's;
 - Uni prints a different answer.
+
+### Counting instructions instead of time
+
+On a shared or virtual machine the same binary can vary by 30% from run to
+run, which hides a 5% difference. `--instructions` compares the number of
+instructions executed, which is the same on every run:
+
+```
+python3 bench/run.py --instructions
+python3 bench/run.py --instructions --only trees,mandel
+```
+
+It needs `valgrind`. Both programs are built without CPU-specific flags (the
+emulator does not know every instruction), with smaller arguments, and the
+gate is the same 2%. Instruction counts do not show cache or vectorisation
+effects, so the timed run on a quiet machine stays the final word.
 
 The 2% and 1% are allowances for measurement noise, not for a real gap. They
 can be tightened with `--time-tolerance` and `--memory-tolerance`.

@@ -1,0 +1,10 @@
+fn keep(own names: List<String>) {
+    print(names.len)
+}
+
+fn main() {
+    var names: List<String> = ["ana".copy()]
+    const first = names[0]
+    keep(names)
+    print(first)
+}

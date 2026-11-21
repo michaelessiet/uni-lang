@@ -1,0 +1,10 @@
+error[E0308]: `first` is used after `names` was changed
+   --> compiler/tests/errors/view_owner_changed_by_closure.uni:10:11
+    |
+  8 |     const first = names[0]
+    |           ----- `first` is a view of `names`, not a copy
+  9 |     twice(() => names.push("ben".copy()))
+    |           ------------------------------ `names` is changed here
+ 10 |     print(first)
+    |           ^^^^^ `first` points into `names` as it was before
+suggestion: keep a copy: change `names[0]` to `names[0].copy()` on line 8

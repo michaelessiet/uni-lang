@@ -201,7 +201,8 @@ fn space_between(toks: &[Token], src: &str, p: usize, i: usize, pp: Option<&Tok>
         return false;
     }
     // After `.`, a keyword is a name: `items.iter().any(f)`.
-    let a_is_name = matches!(pp, Some(Tok::Dot)) && lexer::token_text(a).chars().all(|c| c.is_ascii_lowercase()) && !lexer::token_text(a).is_empty();
+    // So is the name of a method: `fn any(self)`.
+    let a_is_name = matches!(pp, Some(Tok::Dot | Tok::Fn)) && lexer::token_text(a).chars().all(|c| c.is_ascii_lowercase()) && !lexer::token_text(a).is_empty();
     // Whether `a`, an operator that can be prefix, is used as one here.
     let prefix_a = matches!(a, Tok::Minus | Tok::Bang | Tok::Amp | Tok::Star | Tok::Tilde) && !pp.map(ends_value).unwrap_or(false) && !(matches!(a, Tok::Star) && matches!(pp, Some(Tok::Dot)));
     if matches!(b, Tok::Comment) {

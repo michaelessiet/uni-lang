@@ -1,0 +1,84 @@
+// Sorting, number formatting and building text in place.
+import os
+
+struct Version {
+    major: i64
+    minor: i64
+    name: String
+}
+
+struct Rng {
+    state: u64
+
+    fn next(mut self): u64 {
+        self.state ^= self.state >> 12
+        self.state ^= self.state << 25
+        self.state ^= self.state >> 27
+        return self.state *% 2685821657736338717
+    }
+}
+
+fn is_sorted(items: [i64]): bool {
+    for i in 1..items.len {
+        if items[i - 1] > items[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fn main() {
+    // Sorts of every size around the run length, checked against `sort_by`.
+    var rng = Rng { state: 42 }
+    var all_agree = true
+    for size in [0, 1, 2, 3, 23, 24, 25, 47, 48, 49, 100, 1000, 5000] {
+        var a: List<i64> = []
+        for _ in 0..size {
+            a.push((rng.next() % 1000) as i64 - 500)
+        }
+        var b = a.copy()
+        a.sort()
+        b.sort_by((x, y) => x < y)
+        all_agree = all_agree && a == b && is_sorted(a)
+    }
+    print("sorts agree: {all_agree}")
+
+    var words: List<String> = ["pear".copy(), "apple".copy(), "fig".copy(), "apple".copy(), "Zebra".copy(), "".copy()]
+    words.sort()
+    print(words)
+    var floats: List<f64> = [3.5, -1.0, 0.0, 2.25, -0.0, 1e9, -7.5]
+    floats.sort()
+    print(floats)
+    // Equal elements keep their order: the two zeros stay as written.
+    var zeros: List<f64> = [1.0, 0.0, -0.0, -1.0, -0.0, 0.0]
+    zeros.sort()
+    print(zeros)
+    var versions: List<Version> = [Version { major: 2, minor: 1, name: "b".copy() }, Version { major: 1, minor: 9, name: "a".copy() }, Version { major: 2, minor: 0, name: "c".copy() }]
+    versions.sort()
+    print(versions.iter().map((v) => "{v.major}.{v.minor}").to_list())
+    var pairs: List<(i64, str)> = [(2, "b"), (1, "z"), (2, "a"), (1, "a")]
+    pairs.sort()
+    print(pairs)
+    var letters: List<char> = ['q', 'a', 'm']
+    letters.sort()
+    print(letters)
+
+    // Integers and fixed decimals.
+    print("{0} {-1} {9223372036854775807} {-9223372036854775807 - 1} {18446744073709551615 as u64}")
+    print("{0.0:.2} {-0.0:.2} {0.005:.2} {0.015:.2} {0.125:.2} {0.375:.2} {2.5:.0} {3.5:.0} {-2.675:.2}")
+    print("{1234567.891:.3} {0.1:.20} {1e22:.1} {1e15:.2} {9007199254740993.0:.1} {5e-324:.3}")
+    print("{1.0 / 3.0:.10} {2.0 / 3.0:.1} {99.995:.2} {-0.001:.2}")
+    print("[{42:>6}] [{42:6}] [{42:<6}] [{3.14159:>8.2}] [{"hi":>4}]")
+
+    // Text built in place, and the cases that must not be.
+    var out = String.new()
+    for i in 0..3 {
+        out.push("{i}:{i * i},")
+    }
+    out.push("len={out.len}")
+    print(out)
+    var lines: List<String> = ["a".copy()]
+    lines[0].push("{lines.len}-{lines[0]}")
+    print(lines)
+    print(os.peak_memory() > 0)
+}

@@ -1,0 +1,23 @@
+error[E0309]: `items` is changed while a loop is going through it
+  --> compiler/tests/errors/loop_changes_its_list.uni:5:13
+   |
+ 3 |     for n in items {
+   |              ----- the loop goes through it here; make the change after the loop, or loop over a copy
+ 5 |             items.push(4)
+   |             ^^^^^^^^^^^^^ changed here, and the loop goes on afterwards
+
+error[E0309]: `counts` is changed while a loop is going through it
+   --> compiler/tests/errors/loop_changes_its_list.uni:17:9
+    |
+ 16 |     for word, n in counts {
+    |                    ------ the loop goes through it here; make the change after the loop, or loop over a copy
+ 17 |         counts["{word}{n}"] = n
+    |         ^^^^^^^^^^^^^^^^^^^^^^^ changed here, and the loop goes on afterwards
+
+error[E0309]: `text` is changed while a loop is going through it
+   --> compiler/tests/errors/loop_changes_its_list.uni:21:9
+    |
+ 20 |     for c in text.chars() {
+    |              ---- the loop goes through it here; make the change after the loop, or loop over a copy
+ 21 |         text.push_char(c)
+    |         ^^^^^^^^^^^^^^^^^ changed here, and the loop goes on afterwards

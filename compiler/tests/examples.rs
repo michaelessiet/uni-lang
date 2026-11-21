@@ -46,6 +46,8 @@ fn uni(args: &[&str]) -> Output {
         .args(args)
         .current_dir(root())
         .env("SSL_CERT_FILE", root().join("compiler/tests/tls/cert.pem"))
+        // The tests keep their own build cache, apart from the user's.
+        .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
         .output()
         .expect("run uni")
 }
@@ -264,6 +266,40 @@ fn debug_traps() {
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
         ("fn main() {\n    const m = Mutex.new(1)\n    m.lock() += m.lock()\n}\n", "this thread already holds this mutex", ":3:17"),
         ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
+        // A `shared mut` object changed through one handle while a view made through another is used.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const first = a.items[0]\n    b.items.clear()\n    print(first)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":9:5",
+        ),
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    for item in a.items {\n        b.items.push(item.copy())\n    }\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":7:17",
+        ),
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn grow(items: [String], bag: Bag) {\n    print(items.len + bag.items.len)\n}\nfn add(items: [String], bag: shared mut Bag) {\n    bag.items.push(\"y {items.len}\")\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    grow(a.items, a)\n    add(a.items, a)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":8:5",
+        ),
+        // A `var` view, pointed somewhere else and then left behind by a change.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    var v = a.items[0]\n    v = a.items[1]\n    b.items.clear()\n    print(v)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:5",
+        ),
+        // A closure given to `sort_by` changes the list being sorted.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn drop_all(bag: shared mut Bag): bool {\n    bag.items.clear()\n    return true\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    a.items.sort_by((x, y) => drop_all(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":5:5",
+        ),
+        // An iterator chain whose step changes what it goes through.
+        (
+            "struct Bag {\n    items: List<String>\n}\nfn grow(bag: shared mut Bag): bool {\n    bag.items.push(\"z {3}\")\n    return true\n}\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\", \"y {2}\"] }\n    const b = a\n    print(a.items.iter().filter((s) => grow(b)).count())\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":11:11",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));
@@ -273,6 +309,13 @@ fn debug_traps() {
         assert_eq!(out.status.code(), Some(101), "{}", stderr);
         assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
     }
+    // `--checked` keeps the checks in an optimised build.
+    let path = dir.join("checked.uni");
+    std::fs::write(&path, cases[10].0).unwrap();
+    let out = uni(&["run", "--release", "--checked", path.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "{}", stderr);
+    assert!(stderr.contains(cases[10].1), "{}", stderr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -436,6 +479,86 @@ fn folders() {
     assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
     let e = uni(&["check", "compiler/tests/errors"]);
     assert!(!e.status.success());
+}
+
+/// The CSV benchmark at a small size: the same results as `examples/25_csv_benchmark.out`, in
+/// a debug build with every check on, and in a release build.
+#[test]
+fn csv_benchmark() {
+    let want = read("examples/25_csv_benchmark.out");
+    let debug = uni(&["run", "examples/25_csv_benchmark.uni", "2", "quiet"]);
+    assert_eq!(String::from_utf8_lossy(&debug.stdout), want, "{}", String::from_utf8_lossy(&debug.stderr));
+    let release = uni(&["run", "--release", "examples/25_csv_benchmark.uni", "2", "quiet"]);
+    assert_eq!(String::from_utf8_lossy(&release.stdout), want, "{}", String::from_utf8_lossy(&release.stderr));
+    // With timings: one line per phase, a total and the peak memory.
+    let timed = uni(&["run", "--release", "examples/25_csv_benchmark.uni", "1"]);
+    let out = String::from_utf8_lossy(&timed.stdout).to_string();
+    for phase in ["generate", "write", "read", "parse", "sums", "groups", "sort", "fibonacci", "recursion", "threads", "total", "peak memory"] {
+        assert!(out.lines().any(|l| l.starts_with(phase)), "no `{}` line in:\n{}", phase, out);
+    }
+}
+
+/// The build cache: an unchanged program is not built again, a changed one is, and
+/// `UNI_NO_CACHE` and `uni clean` do what they say.
+#[test]
+fn build_cache() {
+    let dir = std::env::temp_dir().join(format!("uni-cache-test-{}", std::process::id()));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.uni");
+    let run = |no_cache: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.args(["run", file.to_str().unwrap()]).env("UNI_CACHE_DIR", &cache);
+        if no_cache {
+            c.env("UNI_NO_CACHE", "1");
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+    };
+    let entries = || std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    std::fs::write(&file, "fn main() {\n    print(1)\n}\n").unwrap();
+    assert_eq!(run(true), "1\n");
+    assert_eq!(entries(), 0, "UNI_NO_CACHE=1 stores nothing");
+    assert_eq!(run(false), "1\n");
+    assert_eq!(entries(), 1);
+    assert_eq!(run(false), "1\n");
+    assert_eq!(entries(), 1, "the second run uses the cached build");
+    std::fs::write(&file, "fn main() {\n    print(2)\n}\n").unwrap();
+    assert_eq!(run(false), "2\n", "a changed file is built again");
+    assert_eq!(entries(), 2);
+    let clean = Command::new(env!("CARGO_BIN_EXE_uni")).arg("clean").env("UNI_CACHE_DIR", &cache).output().unwrap();
+    assert!(String::from_utf8_lossy(&clean.stdout).starts_with("removed 2 cached builds"));
+    assert_eq!(entries(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Output for people: colors and symbols when forced on (as on a terminal), none with
+/// `NO_COLOR`, and plain text through a pipe.
+#[test]
+fn terminal_output() {
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.args(args).current_dir(root()).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"));
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let bad = "examples/errors/const_assign.uni";
+    let (_, plain) = run(&["check", bad], &[]);
+    assert!(plain.starts_with("error[E0201]") && !plain.contains('\x1b') && !plain.contains('✗'), "{}", plain);
+    let (_, fancy) = run(&["check", bad], &[("FORCE_COLOR", "1")]);
+    assert!(fancy.contains("\x1b[1;31merror[E0201]\x1b[0m") && fancy.contains("✗") && fancy.contains("1 error"), "{}", fancy);
+    let (_, mono) = run(&["check", bad], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(!mono.contains('\x1b') && mono.contains("✗ 1 error"), "{}", mono);
+    let (out, _) = run(&["test", "examples/19_tests.uni"], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(out.contains("  ✓ parse_port accepts valid ports") && out.contains("passed") && out.contains("1 file"), "{}", out);
+    let (out, _) = run(&["test", "examples/19_tests.uni"], &[]);
+    assert!(out.contains("ok      parse_port accepts valid ports") && !out.contains('✓'), "{}", out);
+    let (help, _) = run(&["help"], &[]);
+    assert!(help.contains("Run and build") && help.contains("clean") && !help.contains('\x1b'), "{}", help);
+    let (_, ok) = run(&["check", "examples/01_hello.uni"], &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert!(ok.starts_with("✓ No errors in 1 file"), "{}", ok);
 }
 
 /// The package manager end to end, with git repositories made on the spot: minimal version

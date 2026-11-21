@@ -1,0 +1,14 @@
+csv benchmark: 2 MB
+rows                57982
+bytes               2097160
+total quantity      29100459
+price min max mean  0.02 9999.75 4984.5998
+revenue             145335496123.99
+category            office 3708 9495727519.59
+category            tools 3684 9390232555.02
+category            books 3698 9234578293.27
+median p99 price    4982.90 9897.53
+fibonacci sum       -7198305229456952084
+fib_recursive(35)   9227465
+name hash           15748249562947184195
+products            1310879481 threads agree

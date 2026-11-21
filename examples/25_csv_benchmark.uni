@@ -1,0 +1,258 @@
+// A speed and memory test: make a CSV file of random data (50 MB unless told otherwise),
+// read it back, and work through it. Every phase is timed, and the most memory held at once
+// is reported. The data comes from a fixed seed, so the results are the same on every run and
+// in every language (bench/csv has the same program in C, Rust, Go and Python).
+//
+//   uni run --release examples/25_csv_benchmark.uni          50 MB
+//   uni run --release examples/25_csv_benchmark.uni 200      200 MB
+//   uni run examples/25_csv_benchmark.uni 2 quiet            2 MB, results only
+import fs
+import os
+import time
+
+// xorshift64*: small, fast, and the same in every language.
+struct Rng {
+    state: u64
+
+    fn next(mut self): u64 {
+        self.state ^= self.state >> 12
+        self.state ^= self.state << 25
+        self.state ^= self.state >> 27
+        return self.state *% 2685821657736338717
+    }
+
+    fn below(mut self, n: u64): i64 {
+        return (self.next() % n) as i64
+    }
+}
+
+// The file's text: `id,name,category,quantity,price,n`, one row per line.
+fn generate(target_bytes: i64): String {
+    const categories = ["tools", "garden", "kitchen", "books", "games", "music", "sports", "travel", "office", "health", "beauty", "pets", "toys", "auto", "home", "food"]
+    var rng = Rng { state: 88172645463325252 }
+    var out = String.new()
+    var name = String.new()
+    var id = 0
+    out.push("id,name,category,quantity,price,n\n")
+    while out.len < target_bytes {
+        id += 1
+        name.clear()
+        for _ in 0..5 + rng.below(8) {
+            name.push_char((97 + rng.below(26)) as u8 as char)
+        }
+        const category = categories[rng.below(16)]
+        const quantity = 1 + rng.below(1000)
+        const price = rng.below(1000000) as f64 / 100.0
+        const n = rng.below(91)
+        out.push("{id},{name},{category},{quantity},{price:.2},{n}\n")
+    }
+    return out
+}
+
+// The columns the calculations need. Names and categories are used while reading and not kept.
+struct Table {
+    quantity: List<i64> = List<i64>.new()
+    price: List<f64> = List<f64>.new()
+    n: List<i64> = List<i64>.new()
+    name_hash: u64 = 14695981039346656037
+    by_category: Map<String, Group> = Map<String, Group>.new()
+}
+
+struct Group {
+    count: i64 = 0
+    revenue: f64 = 0.0
+
+    fn add(mut self, quantity: i64, price: f64) {
+        self.count += 1
+        self.revenue += quantity as f64 * price
+    }
+}
+
+fn parse(text: str): Result<Table> {
+    var t = Table {}
+    var first = true
+    for line in text.lines() {
+        if first {
+            first = false
+            continue
+        }
+        var column = 0
+        var quantity = 0
+        var price = 0.0
+        var category = ""
+        for field in line.split(",") {
+            if column == 1 {
+                // FNV-1a over every name, as a check that the text was read exactly.
+                for b in field.bytes() {
+                    t.name_hash = (t.name_hash ^ b as u64) *% 1099511628211
+                }
+            } else if column == 2 {
+                category = field
+            } else if column == 3 {
+                quantity = i64.parse(field)?
+            } else if column == 4 {
+                price = f64.parse(field)?
+            } else if column == 5 {
+                t.n.push(i64.parse(field)?)
+            }
+            column += 1
+        }
+        if column != 6 {
+            return error("a row has {column} fields, not 6: {line}")
+        }
+        t.quantity.push(quantity)
+        t.price.push(price)
+        // The group's slot in the map is changed in place; the key is copied only when new.
+        t.by_category.get_or_insert(category, Group {}).add(quantity, price)
+    }
+    return t
+}
+
+// The nth Fibonacci number, by counting up.
+fn fib(n: i64): i64 {
+    var a = 0
+    var b = 1
+    for _ in 0..n {
+        const next = a + b
+        a = b
+        b = next
+    }
+    return a
+}
+
+// The same by the textbook recursion: many small calls.
+fn fib_recursive(n: i64): i64 {
+    return if n < 2 { n } else { fib_recursive(n - 1) + fib_recursive(n - 2) }
+}
+
+fn dot(quantity: [i64], n: [i64]): i64 {
+    var total = 0
+    for i in 0..quantity.len {
+        total += quantity[i] * n[i]
+    }
+    return total
+}
+
+// Times the phases as they finish.
+struct Clock {
+    started: i64
+    last: i64
+    names: List<String> = List<String>.new()
+    times: List<i64> = List<i64>.new()
+
+    fn lap(mut self, name: str) {
+        const now = time.now_ms()
+        self.names.push(name.copy())
+        self.times.push(now - self.last)
+        self.last = now
+    }
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const megabytes = if args.len > 1 { i64.parse(args[1])? } else { 50 }
+    const quiet = args.len > 2 && args[2] == "quiet"
+    const dir = os.env("TMPDIR") ?? "/tmp".copy()
+    const path = "{dir}/uni-csv-benchmark-{megabytes}.csv"
+    var clock = Clock { started: time.now_ms(), last: time.now_ms() }
+    print("csv benchmark: {megabytes} MB")
+
+    // Make the file. The text is dropped as soon as it is written.
+    var bytes = 0
+    if megabytes > 0 {
+        const text = generate(megabytes * 1048576)
+        clock.lap("generate")
+        bytes = text.len
+        fs.write_text(path, text)?
+        clock.lap("write")
+    }
+
+    const text = fs.read_text(path)?
+    clock.lap("read")
+    const table = parse(text)?
+    clock.lap("parse")
+    const rows = table.price.len
+    print("rows                {rows}")
+    print("bytes               {bytes}")
+
+    // Sums over the columns.
+    var total_quantity = 0
+    for q in table.quantity {
+        total_quantity += q
+    }
+    var low = table.price[0]
+    var high = table.price[0]
+    var sum = 0.0
+    var revenue = 0.0
+    for i, p in table.price {
+        if p < low {
+            low = p
+        }
+        if p > high {
+            high = p
+        }
+        sum += p
+        revenue += table.quantity[i] as f64 * p
+    }
+    clock.lap("sums")
+    print("total quantity      {total_quantity}")
+    print("price min max mean  {low:.2} {high:.2} {sum / rows as f64:.4}")
+    print("revenue             {revenue:.2}")
+
+    // Groups, largest revenue first.
+    var names: List<String> = table.by_category.keys().to_list()
+    names.sort_by((a, b) => table.by_category[a].revenue > table.by_category[b].revenue)
+    for name in names[0..3] {
+        const g = table.by_category[name]
+        print("category            {name} {g.count} {g.revenue:.2}")
+    }
+    clock.lap("groups")
+
+    // Sorting a copy of a column.
+    var sorted = table.price.copy()
+    sorted.sort()
+    clock.lap("sort")
+    print("median p99 price    {sorted[rows / 2]:.2} {sorted[rows * 99 / 100]:.2}")
+
+    // Fibonacci of every row's `n`; the sum wraps around.
+    var fib_sum = 0
+    for n in table.n {
+        fib_sum = fib_sum +% fib(n)
+    }
+    clock.lap("fibonacci")
+    print("fibonacci sum       {fib_sum}")
+    print("fib_recursive(35)   {fib_recursive(35)}")
+    clock.lap("recursion")
+    print("name hash           {table.name_hash}")
+
+    // The same sum of products on one thread and split over four. The table moves into a
+    // shared handle, which the threads read without copying anything.
+    const serial = dot(table.quantity, table.n)
+    const data = shared table
+    var tasks: List<Task<i64>> = []
+    for part in 0..4 {
+        const lo = rows * part / 4
+        const hi = rows * (part + 1) / 4
+        tasks.push(spawn(() => dot(data.quantity[lo..hi], data.n[lo..hi])))
+    }
+    var parallel = 0
+    while const t = tasks.pop() {
+        parallel += t.wait()
+    }
+    clock.lap("threads")
+    const agree = if parallel == serial { "threads agree" } else { "THREADS DISAGREE" }
+    print("products            {serial} {agree}")
+
+    if megabytes > 0 {
+        fs.remove(path)?
+    }
+    if !quiet {
+        print("")
+        print("phase          ms")
+        for i, name in clock.names {
+            print("{name:<12}{clock.times[i]:>5}")
+        }
+        print("total       {time.now_ms() - clock.started:>5}")
+        print("peak memory {os.peak_memory() / 1048576:>5} MB")
+    }
+}

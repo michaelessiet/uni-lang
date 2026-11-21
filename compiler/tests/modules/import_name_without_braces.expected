@@ -1,0 +1,6 @@
+error[E0501]: cannot find module `notes.store.Store`
+  --> compiler/tests/modules/import_name_without_braces/main.uni:1:1
+   |
+ 1 | import notes.store.Store
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ `Store` is a name inside compiler/tests/modules/import_name_without_braces/notes/store.uni, not a file; names from a file go in braces
+suggestion: write `import notes.store.{Store}`

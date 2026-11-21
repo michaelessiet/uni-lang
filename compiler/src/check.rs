@@ -179,6 +179,10 @@ struct Ctx {
     inline_closures: u32,
     /// How many loops enclose each local's declaration.
     local_loops: Vec<u32>,
+    /// The patterns being checked match a temporary, whose parts the arms may take.
+    taking: bool,
+    /// Bindings of such patterns: views that may be moved out of.
+    takeable: Vec<usize>,
     is_async: bool,
     blocking: Blocking,
     /// Inside an `unsafe` block or an `unsafe fn`.
@@ -203,6 +207,8 @@ impl Ctx {
             tparams: vec![],
             inline_closures: 0,
             local_loops: vec![],
+            taking: false,
+            takeable: vec![],
             is_async: false,
             blocking: Blocking::Allowed,
             unsafe_ok: false,
@@ -230,6 +236,9 @@ pub struct Checker<'a> {
     consts: Vec<ConstInfo<'a>>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
+    /// The files this file imports as modules, by the name used here. A function may share
+    /// the name: `json.parse(text)` is the module, `json(value)` the function.
+    imports: HashMap<String, usize>,
     /// Multi-file programs: the module being checked, the scopes of the others (swapped in
     /// with `enter`), each module's own items with whether they are `pub`, module names,
     /// and the module each file holds.
@@ -412,6 +421,9 @@ use crate::modules::STD_MODULES;
 struct Scope {
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
+    /// The files this file imports as modules, by the name used here. A function may share
+    /// the name: `json.parse(text)` is the module, `json(value)` the function.
+    imports: HashMap<String, usize>,
     c_aliases: HashMap<String, Span>,
 }
 
@@ -457,6 +469,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
+        ("os", "peak_memory") => (F::OsPeakMemory, vec![], I64, false),
         ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
         ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
         // Internal to the standard library's Uni modules.
@@ -496,7 +509,7 @@ fn std_names(m: &str) -> &'static str {
     match m {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
-        "os" => "`args`, `env`, `exit` and `cwd`",
+        "os" => "`args`, `env`, `exit`, `cwd` and `peak_memory`",
         "process" => "`run` and `output`",
         _ => "",
     }
@@ -524,6 +537,7 @@ impl<'a> Checker<'a> {
             consts: vec![],
             globals: HashMap::new(),
             modules: HashMap::new(),
+            imports: HashMap::new(),
             cur_module: 0,
             saved_scopes: vec![],
             own_items: vec![HashMap::new()],
@@ -754,7 +768,9 @@ impl<'a> Checker<'a> {
             ));
             return;
         }
-        if let Some(prev) = self.globals.get(&name.name) {
+        // A function may have the name of an imported module, which is only written before a dot.
+        let beside_module = matches!((self.globals.get(&name.name), sym), (Some(Sym::Module(_)), Sym::Fn(_)));
+        if let (Some(prev), false) = (self.globals.get(&name.name), beside_module) {
             let prev_span = self.sym_span(*prev);
             self.err(
                 Diagnostic::new("E0112", format!("`{}` is declared twice", name.name), name.span, "declared again here")
@@ -777,12 +793,14 @@ impl<'a> Checker<'a> {
         let cur = Scope {
             globals: std::mem::take(&mut self.globals),
             modules: std::mem::take(&mut self.modules),
+            imports: std::mem::take(&mut self.imports),
             c_aliases: std::mem::take(&mut self.c_aliases),
         };
         self.saved_scopes[prev] = cur;
         let next = std::mem::take(&mut self.saved_scopes[m]);
         self.globals = next.globals;
         self.modules = next.modules;
+        self.imports = next.imports;
         self.c_aliases = next.c_aliases;
         self.cur_module = m;
         prev
@@ -819,7 +837,12 @@ impl<'a> Checker<'a> {
             match &imp.names {
                 None => {
                     let last = imp.alias.clone().unwrap_or_else(|| imp.path.last().unwrap().clone());
+                    self.imports.insert(last.name.clone(), target);
+                    if let Some(Sym::Fn(_)) = self.globals.get(&last.name) {
+                        continue;
+                    }
                     if let Some(prev) = self.globals.get(&last.name).copied() {
+                        self.imports.remove(&last.name);
                         let at = self.sym_span(prev);
                         let mut d = Diagnostic::new("E0112", format!("`{}` is already declared in this file", last.name), last.span, "imported here");
                         if at != Span::default() {
@@ -2507,8 +2530,12 @@ impl<'a> Checker<'a> {
                     out.push(st);
                 }
                 ast::ExprKind::Match(m) => {
-                    let m = self.check_match(m, None, e.span);
-                    out.push(ir::Stmt::Match(Box::new(m)));
+                    let (m, keep) = self.check_match(m, None, e.span);
+                    let st = ir::Stmt::Match(Box::new(m));
+                    out.push(match keep {
+                        Some(keep) => ir::Stmt::Block(ir::Block { stmts: vec![keep, st] }),
+                        None => st,
+                    });
                 }
                 _ => {
                     let x = self.expr(e, None);
@@ -2660,6 +2687,20 @@ impl<'a> Checker<'a> {
         match binding {
             ast::Binding::Name(name) => {
                 let owned = self.is_owned(&init.ty);
+                // `var x = map.get_or_insert(k, d)` would copy a plain value out of its slot, and
+                // changes to `x` would never reach the map.
+                if let (true, false, K::Builtin(Builtin::MapSlot, args)) = (is_var, owned, &init.kind) {
+                    let map = self.text(args[0].expr.span);
+                    self.err(
+                        Diagnostic::new(
+                            "E0211",
+                            format!("`var {}` would hold a copy of the value, not its place in `{}`", name.name, map),
+                            name.span,
+                            format!("changes to `{}` would not reach `{}`", name.name, map),
+                        )
+                        .related(value.span, "this is the value's place: change it there, or use `const` to only read it"),
+                    );
+                }
                 let cat = self.category(&init);
                 let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_));
                 if view {
@@ -2794,13 +2835,20 @@ impl<'a> Checker<'a> {
                 false
             }
             // `for mut` elements and `mut` pattern bindings point into a value that may change.
-            LocalKind::View if !is_bare && !(l.by_ref && l.mutable) => {
-                self.err(Diagnostic::new(
-                    "E0206",
-                    format!("`{}` is a view and cannot be modified", l.name),
-                    span,
-                    "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared",
-                ));
+            // A view may be pointed at something else (`view = other`), but nothing changes
+            // through it: not its parts, and not by a method or a `mut` argument. Growing a
+            // list through a view would leave its owner holding freed memory.
+            LocalKind::View if (!is_bare || action.is_some()) && !(l.by_ref && l.mutable) => {
+                let owner = l.sources.iter().find_map(|s| match s {
+                    ViewSource::Owner(id) if self.cur.locals[*id].name != l.name => Some(self.cur.locals[*id].name.clone()),
+                    _ => None,
+                });
+                let label = match (&owner, action) {
+                    (Some(o), Some(a)) => format!("{}, but `{}` is a view of `{}`; change `{}` itself, or copy with `.copy()` where `{}` is declared", a, l.name, o, o, l.name),
+                    (Some(o), None) => format!("it is a view of `{}`; change `{}` itself, or copy with `.copy()` where `{}` is declared", o, o, l.name),
+                    (None, _) => "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared".to_string(),
+                };
+                self.err(Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, label).related(l.decl, "declared here, as a view"));
                 false
             }
             _ => true,
@@ -3309,6 +3357,8 @@ impl<'a> Checker<'a> {
     fn category(&self, e: &ir::Expr) -> Cat {
         match &e.kind {
             K::Local(id) => Cat::Place { root: *id, bare: true, indexed: false },
+            // `make()!`: a temporary optional is nothing but its value, which can be taken.
+            K::Unwrap(b) if self.category(b) == Cat::Owned => Cat::Owned,
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => match self.category(b) {
                 Cat::Place { root, indexed, .. } => Cat::Place { root, bare: false, indexed },
                 _ => Cat::View,
@@ -3356,7 +3406,7 @@ impl<'a> Checker<'a> {
             Cat::Owned => e,
             Cat::Place { root, indexed, .. } => {
                 let l = &self.cur.locals[root];
-                let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own));
+                let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own)) || self.cur.takeable.contains(&root);
                 if movable && !indexed {
                     let span = e.span;
                     let ty = e.ty.clone();
@@ -3806,9 +3856,13 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::If(ifx) => self.if_value(ifx, span, exp),
             ast::ExprKind::Match(m) => {
-                let m = self.check_match(m, Some(exp), span);
+                let (m, keep) = self.check_match(m, Some(exp), span);
                 let ty = m.ty.clone();
-                self.mk(K::Match(Box::new(m)), ty, span)
+                let value = self.mk(K::Match(Box::new(m)), ty.clone(), span);
+                match keep {
+                    Some(keep) => self.mk(K::Block(Box::new(ir::Block { stmts: vec![keep] }), Some(Box::new(value))), ty, span),
+                    None => value,
+                }
             }
             ast::ExprKind::StructLit { ty, fields } => self.struct_lit(ty, fields, span, exp),
             ast::ExprKind::CStr(text) => self.mk(K::CStr(text.clone()), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), span),
@@ -3888,6 +3942,10 @@ impl<'a> Checker<'a> {
                 self.mk(K::Tuple(out), Ty::Tuple(tys), span)
             }
             ast::ExprKind::Closure { params, body, trailing } => self.closure(params, body, *trailing, span, exp),
+            ast::ExprKind::AsyncClosure(c) => match &c.kind {
+                ast::ExprKind::Closure { params, body, .. } => self.async_closure(params, body, span, exp),
+                _ => ir::Expr::poison(span),
+            },
             ast::ExprKind::Handle { weak: false, mutable, value } => {
                 let inner_exp = match exp.map(literal_target) {
                     Some(Ty::Shared(t, _)) => Some((**t).clone()),
@@ -4137,10 +4195,7 @@ impl<'a> Checker<'a> {
     /// The module a name stands for, if it is an imported file and not a local.
     fn imported_module(&self, base: &ast::Expr) -> Option<usize> {
         match &base.kind {
-            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => match self.globals.get(&n.name) {
-                Some(Sym::Module(m)) => Some(*m),
-                _ => None,
-            },
+            ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => self.imports.get(&n.name).copied(),
             _ => None,
         }
     }
@@ -4180,7 +4235,7 @@ impl<'a> Checker<'a> {
 
     /// `module.Interface` in a bound, an `implements` list or `any`.
     fn qualified_iface(&mut self, m: &ast::Ident, n: &ast::Ident) -> Option<usize> {
-        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+        let Some(idx) = self.imports.get(&m.name).copied() else {
             self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file", m.name)));
             return None;
         };
@@ -4201,7 +4256,7 @@ impl<'a> Checker<'a> {
         if self.c_aliases.contains_key(&m.name) && args.is_empty() {
             return self.c_type_name(m, n, span, false);
         }
-        let Some(Sym::Module(idx)) = self.globals.get(&m.name).copied() else {
+        let Some(idx) = self.imports.get(&m.name).copied() else {
             self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, format!("add `import {}` at the top of the file, or import a C header", m.name)));
             return Ty::Poison;
         };
@@ -5175,16 +5230,31 @@ impl<'a> Checker<'a> {
     }
 
     /// `mode` is None for a `match` statement, or Some(expected type) for a `match` value.
-    fn check_match(&mut self, m: &ast::MatchExpr, mode: Option<Option<&Ty>>, span: Span) -> ir::Match {
-        let scrut = self.expr(&m.scrutinee, None);
+    ///
+    /// When the matched value is a temporary, the arms may take its parts (`Err(e) => Err(e)`):
+    /// it is kept in a hidden variable, declared by the statement returned beside the match,
+    /// and whatever the arm leaves is dropped with it.
+    fn check_match(&mut self, m: &ast::MatchExpr, mode: Option<Option<&Ty>>, span: Span) -> (ir::Match, Option<ir::Stmt>) {
+        let mut scrut = self.expr(&m.scrutinee, None);
         let sty = scrut.ty.clone();
         if self.is_owned(&sty) {
             self.no_locked_view(&scrut);
         }
-        let by_ref = m.arms.iter().any(|a| a.pats.iter().any(pattern_mut_binds));
+        let mut by_ref = m.arms.iter().any(|a| a.pats.iter().any(pattern_mut_binds));
         if by_ref {
             self.check_mutable(&scrut, m.scrutinee.span, Some("changed by a `mut` binding"));
         }
+        let takes = !by_ref && self.is_owned(&sty) && !is_view_type(&sty) && !self.contains_fn(&sty) && self.category(&scrut) == Cat::Owned && m.arms.iter().any(|a| a.pats.iter().any(pattern_binds));
+        let mut keep = None;
+        if takes {
+            let id = self.hidden_local("taken", sty.clone(), LocalKind::Owning, false, scrut.span);
+            let sp = scrut.span;
+            let place = self.mk(K::Local(id), sty.clone(), sp);
+            let init = std::mem::replace(&mut scrut, place);
+            keep = Some(ir::Stmt::Let { local: id, init });
+            by_ref = true;
+        }
+        let was_taking = std::mem::replace(&mut self.cur.taking, takes);
         let mut arms = vec![];
         let mut values = vec![];
         let mut first_ty: Option<Ty> = None;
@@ -5197,6 +5267,7 @@ impl<'a> Checker<'a> {
                 }
                 pats.push(self.pattern(p, &sty));
             }
+            let arm_taking = std::mem::replace(&mut self.cur.taking, false);
             let body = match mode {
                 None => match &arm.body {
                     ast::ArmBody::Expr(e) => {
@@ -5224,8 +5295,10 @@ impl<'a> Checker<'a> {
                 }
             };
             self.pop_scope();
+            self.cur.taking = arm_taking;
             arms.push(ir::Arm { pats, body });
         }
+        self.cur.taking = was_taking;
         let mut ty = Ty::Void;
         if let Some(exp) = mode {
             let (vals, t) = self.unify_branches(values, exp, span);
@@ -5237,7 +5310,7 @@ impl<'a> Checker<'a> {
         if !sty.is_poison() {
             self.check_exhaustive(&arms, &sty, m.head);
         }
-        ir::Match { scrut, arms, ty, by_ref }
+        (ir::Match { scrut, arms, ty, by_ref }, keep)
     }
 
     fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
@@ -5300,7 +5373,13 @@ impl<'a> Checker<'a> {
             ast::Pattern::Wild(_) => ir::Pat::Wild,
             ast::Pattern::Bind(n) => {
                 let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
-                ir::Pat::Bind(self.new_local(&n.name, ty.clone(), kind, false, n.span, None))
+                let id = self.new_local(&n.name, ty.clone(), kind, false, n.span, None);
+                if self.cur.taking && kind == LocalKind::View && !is_view_type(ty) {
+                    // Held through a pointer, so that taking the value empties it where it is.
+                    self.cur.locals[id].by_ref = true;
+                    self.cur.takeable.push(id);
+                }
+                ir::Pat::Bind(id)
             }
             // The matched value is reached through a pointer, so the binding changes it in place.
             ast::Pattern::MutBind(n) => {
@@ -5906,6 +5985,220 @@ impl<'a> Checker<'a> {
     }
 
     /// A closure literal: checked as its own function, which captures the variables it uses.
+    /// `async (a) => body`. The body becomes a hidden async function that takes the closure's
+    /// parameters and then what it captures; the closure itself is `(a) => hidden(a, captures)`.
+    /// So each call starts a task with its own copies, which may outlive the closure.
+    fn async_closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let borrowed = std::mem::take(&mut self.borrow_closure);
+        self.spawn_closure = false;
+        let (exp_params, exp_ret) = match exp {
+            Some(Ty::Fn(ps, r)) if ps.len() == params.len() => match &**r {
+                Ty::Task(inner) => (Some(ps.clone()), Some((**inner).clone())),
+                r if r.is_poison() => (Some(ps.clone()), None),
+                r => {
+                    let shown = self.show(r);
+                    self.err(Diagnostic::new("E0101", format!("an async closure gives a task, but a function returning `{}` is expected", shown), span, "remove `async`, or expect a `Task<...>`"));
+                    return ir::Expr::poison(span);
+                }
+            },
+            Some(Ty::Fn(ps, _)) => {
+                let n = ps.len();
+                self.err(Diagnostic::new(
+                    "E0136",
+                    format!("this closure takes {} parameter{}, but {} {} expected", params.len(), if params.len() == 1 { "" } else { "s" }, n, if n == 1 { "is" } else { "are" }),
+                    span,
+                    format!("expected {} parameter{}", n, if n == 1 { "" } else { "s" }),
+                ));
+                return ir::Expr::poison(span);
+            }
+            _ => (None, None),
+        };
+        if !self.cur.tparams.is_empty() {
+            self.err(unsupported("async closures inside generic functions", span));
+            return ir::Expr::poison(span);
+        }
+        let mut ptys = vec![];
+        for (i, (name, t)) in params.iter().enumerate() {
+            let ty = match (t, &exp_params) {
+                (Some(t), _) => self.resolve_type(t),
+                (None, Some(ps)) => ps[i].clone(),
+                (None, None) => {
+                    self.err(Diagnostic::new(
+                        "E0107",
+                        format!("cannot tell the type of closure parameter `{}`", name.name),
+                        name.span,
+                        format!("write it out, as in `async ({}: i64) => ...`", name.name),
+                    ));
+                    Ty::Poison
+                }
+            };
+            ptys.push(ty);
+        }
+        self.closure_count += 1;
+        let fid = self.fns.len();
+        let c_name = format!("uni_closure_{}_task", self.closure_count);
+        let hidden = format!("async closure {}", self.closure_count);
+        let mut infos = vec![];
+        for ((name, _), ty) in params.iter().zip(&ptys) {
+            let copied = self.task_copy(ty);
+            if copied.is_none() && !is_plain_copy(ty, self) && !ty.is_poison() {
+                let shown = self.show(ty);
+                self.err(Diagnostic::new(
+                    "E0705",
+                    format!("an async closure cannot take `{}: {}`", name.name, shown),
+                    name.span,
+                    "the task keeps a copy of its arguments until it finishes, and this cannot be copied",
+                ));
+            }
+            infos.push(ParamInfo { name: name.name.clone(), mode: ParamMode::Read, ty: ty.clone(), span: name.span, name_span: name.span, default: None, is_self: false, copied });
+        }
+        self.fns.push(FnInfo {
+            name: "closure".into(),
+            span,
+            params: infos,
+            ret: Ty::Poison,
+            ret_span: None,
+            owner: None,
+            decl: None,
+            body: None,
+            c_name: c_name.clone(),
+            test_name: None,
+            tparams: vec![],
+            ret_ref: false,
+            is_async: true,
+            blocking: false,
+            is_unsafe: false,
+            is_extern: false,
+        });
+        self.out.push(None);
+        let ctx = Ctx {
+            ret: exp_ret.clone().unwrap_or(Ty::Poison),
+            fn_name: "closure".into(),
+            closure_owned: true,
+            infer_ret: exp_ret.is_none(),
+            is_async: true,
+            blocking: Blocking::Async,
+            unsafe_ok: self.cur.unsafe_ok,
+            ..Ctx::global()
+        };
+        let saved = std::mem::replace(&mut self.cur, ctx);
+        self.outer.push(saved);
+        let saved_ref = std::mem::replace(&mut self.cur_ret_ref, false);
+        let mut pids = vec![];
+        for (i, (name, _)) in params.iter().enumerate() {
+            let (ty, mode) = match &self.fns[fid].params[i].copied {
+                Some(t) => (t.clone(), ParamMode::Own),
+                None => (ptys[i].clone(), ParamMode::Read),
+            };
+            let id = self.new_local(&name.name, ty, LocalKind::Param(mode), mode == ParamMode::Own, name.span, None);
+            self.cur.locals[id].sources = if mode == ParamMode::Own { vec![ViewSource::Owner(id)] } else { vec![ViewSource::Param] };
+            pids.push(id);
+        }
+        let mut block = match body {
+            ast::ClosureBody::Expr(e) => {
+                let v = match &exp_ret {
+                    Some(r) => self.expr_as(e, r),
+                    None => self.expr(e, None),
+                };
+                if self.cur.infer_ret && self.cur.ret.is_poison() {
+                    self.cur.ret = v.ty.clone();
+                }
+                let ret_now = self.cur.ret.clone();
+                let v = if ret_now == Ty::Void || ret_now.is_poison() { v } else { self.consume(v) };
+                if ret_now == Ty::Void || v.ty == Ty::Never {
+                    ir::Block { stmts: vec![ir::Stmt::Expr(v)] }
+                } else {
+                    self.check_returned_view(&v);
+                    ir::Block { stmts: vec![ir::Stmt::Return(Some(v))] }
+                }
+            }
+            ast::ClosureBody::Block(b) => {
+                let blk = self.block(b);
+                if self.cur.infer_ret && self.cur.ret.is_poison() {
+                    self.cur.ret = Ty::Void;
+                }
+                let ret_now = self.cur.ret.clone();
+                let nothing = ret_now == Ty::Void || matches!(&ret_now, Ty::Result(v, _) if **v == Ty::Void);
+                if !nothing && !ret_now.is_poison() && !always_returns(&blk) {
+                    let shown = self.show(&ret_now);
+                    self.err(Diagnostic::new("E0402", "this closure does not return a value on every path", span, format!("it must return {} `{}`", article(&shown), shown)));
+                }
+                blk
+            }
+        };
+        self.cur_ret_ref = saved_ref;
+        last_use_moves(&mut block, &self.cur.local_refs);
+        self.lift_awaits(&mut block);
+        let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
+        let ret = ctx.ret.clone();
+        let mut locals = ctx.locals;
+        // What the body uses of the enclosing function becomes further parameters.
+        let mut cap_names = vec![];
+        let mut refused = false;
+        for &(parent, own, _) in &ctx.captures {
+            let pty = self.cur.locals[parent].ty.clone();
+            let name = self.cur.locals[parent].name.clone();
+            let decl = self.cur.locals[parent].decl;
+            let at = ctx.local_refs.get(own).and_then(|r| r.first().copied()).unwrap_or(span);
+            let copied = self.task_copy(&pty);
+            if is_view_type(&pty) {
+                refused = true;
+                self.err(
+                    Diagnostic::new("E0307", format!("this closure keeps `{}`, which is a view, so it cannot outlive it", name), at, "each task an async closure starts owns what it uses")
+                        .related(decl, format!("`{}` refers to data owned elsewhere; use a `.copy()` of it instead", name)),
+                );
+            } else if copied.is_none() && !is_plain_copy(&pty, self) && !pty.is_poison() {
+                let shown = self.show(&pty);
+                refused = true;
+                self.err(
+                    Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), at, format!("each task an async closure starts gets its own copy of `{}`", name))
+                        .related(decl, "declared here; put it behind `shared` to use it from the tasks"),
+                );
+            }
+            locals[own].kind = LocalKind::Param(if copied.is_some() { ParamMode::Own } else { ParamMode::Read });
+            pids.push(own);
+            self.fns[fid].params.push(ParamInfo { name: name.clone(), mode: ParamMode::Read, ty: pty, span: decl, name_span: decl, default: None, is_self: false, copied });
+            cap_names.push(ast::Ident { name, span: at });
+        }
+        for &p in &pids {
+            let l = &mut locals[p];
+            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes());
+        }
+        self.fns[fid].ret = ret.clone();
+        self.out[fid] = Some(ir::Function {
+            name: "closure".into(),
+            c_name,
+            params: pids,
+            ret: ret.clone(),
+            locals,
+            body: block,
+            reorder: false,
+            noinline: false,
+            inline: false,
+            is_test: None,
+            tparams: vec![],
+            ret_ref: false,
+            closure: None,
+            is_async: true,
+            is_extern: false,
+        });
+        if refused {
+            return ir::Expr::poison(span);
+        }
+        // The closure: `(a) => hidden(a, captures)`.
+        let name_of = |n: &ast::Ident| ast::Arg { name: None, mut_span: None, value: ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span } };
+        let mut args: Vec<ast::Arg> = params.iter().map(|(n, _)| name_of(n)).collect();
+        args.extend(cap_names.iter().map(name_of));
+        let callee = ast::Expr { kind: ast::ExprKind::Name(ast::Ident { name: hidden.clone(), span }), span };
+        let call = ast::ClosureBody::Expr(ast::Expr { kind: ast::ExprKind::Call { callee: Box::new(callee), args }, span });
+        let fty = Ty::Fn(ptys, Box::new(Ty::Task(Box::new(ret))));
+        self.globals.insert(hidden.clone(), Sym::Fn(fid));
+        self.borrow_closure = borrowed;
+        let value = self.closure(params, &call, false, span, Some(&fty));
+        self.globals.remove(&hidden);
+        value
+    }
+
     fn closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, trailing: bool, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let borrowed = std::mem::take(&mut self.borrow_closure) || trailing;
         let for_spawn = std::mem::take(&mut self.spawn_closure);
@@ -6435,11 +6728,25 @@ impl<'a> Checker<'a> {
                         // Values that point into the list being iterated cannot become a new list's owned elements.
                         let fresh = l.stages.iter().rev().find(|s| s.kind != ir::StageKind::Filter).map(|s| s.kind == ir::StageKind::Map).unwrap_or(false);
                         if self.is_owned(&cur) && !fresh {
-                            let shown = self.show(&cur);
-                            self.err(
-                                Diagnostic::new("E0303", format!("`to_list` cannot take the `{}` values out of the list it iterates", shown), span, "they still belong to that list")
-                                    .suggestion("copy them first: add `.map((x) => x.copy())` before `.to_list()`", vec![edit(Span::empty_at(name.span.lo - 1), ".map((x) => x.copy())")]),
-                            );
+                            if self.contains_fn(&cur) {
+                                let shown = self.show(&cur);
+                                self.err(Diagnostic::new(
+                                    "E0138",
+                                    format!("`{}` cannot be copied because it holds a closure or a task", shown),
+                                    name.span,
+                                    "`to_list` copies the values, which still belong to what is iterated",
+                                ));
+                                return ir::Expr::poison(span);
+                            }
+                            // The values still belong to what is iterated: the new list gets copies.
+                            self.push_scope();
+                            let id = self.hidden_local("item", cur.clone(), LocalKind::View, false, span);
+                            let srcs = self.view_sources(&l.seq);
+                            self.cur.locals[id].sources = srcs;
+                            self.pop_scope();
+                            let item = self.mk(K::Local(id), cur.clone(), span);
+                            let copy = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: item, mode: ParamMode::Read }]), cur.clone(), span);
+                            l.stages.push(ir::Stage { kind: ir::StageKind::Map, param: Some(id), body: Some(copy), ty: cur.clone() });
                         }
                         (ir::SinkKind::ToList, Ty::List(Box::new(cur)))
                     }
@@ -7522,7 +7829,8 @@ impl<'a> Checker<'a> {
             }
         }
         match &rty {
-            Ty::List(elem) => {
+            // A fixed array can be reordered in place like a list; it cannot grow or shrink.
+            Ty::List(elem) | Ty::Array(elem, _) if matches!(rty, Ty::List(_)) || matches!(m, "sort" | "sort_by" | "reverse" | "swap") => {
                 let elem = (**elem).clone();
                 if m == "extend" {
                     if !self.mutable_receiver(&recv, base.span, m) {
@@ -8044,12 +8352,47 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The variable that the branches of a lifted value store it in; none for a value of
+    /// no type. It starts empty, so that it can be assigned and dropped like any other.
+    fn lift_dest(&mut self, ty: &Ty, span: Span, out: &mut Vec<ir::Stmt>) -> Option<usize> {
+        if matches!(ty, Ty::Void | Ty::Never) || ty.is_poison() {
+            return None;
+        }
+        let id = self.lift_local(ty.clone(), LocalKind::Owning, span);
+        self.cur.locals[id].mutable = true;
+        let init = self.mk(K::Empty, ty.clone(), span);
+        out.push(ir::Stmt::Let { local: id, init });
+        Some(id)
+    }
+
+    /// One branch of a lifted value, as statements that end by storing it.
+    fn lift_branch(&mut self, e: ir::Expr, dest: Option<usize>) -> ir::Block {
+        let mut stmts = vec![];
+        let span = e.span;
+        let v = self.lift_expr(e, &mut stmts);
+        match dest {
+            Some(id) if v.ty != Ty::Never => {
+                let place = self.mk(K::Local(id), self.cur.locals[id].ty.clone(), span);
+                stmts.push(ir::Stmt::Assign { place, op: None, value: v, span });
+            }
+            _ => stmts.push(ir::Stmt::Expr(v)),
+        }
+        ir::Block { stmts }
+    }
+
+    fn lift_result(&mut self, dest: Option<usize>, ty: Ty, span: Span) -> ir::Expr {
+        match dest {
+            Some(id) => self.lifted_value(id, &ty, span),
+            None => self.mk(K::Block(Box::new(ir::Block { stmts: vec![] }), None), ty, span),
+        }
+    }
+
     fn await_in_branch(&mut self, span: Span) {
         self.err(Diagnostic::new(
             "E0707",
-            "`await` cannot be used inside a part of an expression that may not run",
+            "`await` cannot be used inside the place that is assigned to or passed as `mut`",
             span,
-            "move the `await` into its own statement before this one",
+            "the place is worked out last; `await` in its own statement first, and use the result here",
         ));
     }
 
@@ -8150,12 +8493,8 @@ impl<'a> Checker<'a> {
                 for arm in arms {
                     let body = match arm.body {
                         ir::ArmBody::Block(b) => ir::ArmBody::Block(self.lift_block_owned(b)),
-                        ir::ArmBody::Expr(e) => {
-                            if has_await(&e) {
-                                self.await_in_branch(e.span);
-                            }
-                            ir::ArmBody::Expr(e)
-                        }
+                        ir::ArmBody::Expr(e) if has_await(&e) => ir::ArmBody::Block(self.lift_branch(e, None)),
+                        ir::ArmBody::Expr(e) => ir::ArmBody::Expr(e),
                     };
                     new_arms.push(ir::Arm { pats: arm.pats, body });
                 }
@@ -8240,7 +8579,15 @@ impl<'a> Checker<'a> {
             }
             K::Binary(op, a, b) if matches!(op, BinOp::And | BinOp::Or) => {
                 if has_await(&b) {
-                    self.await_in_branch(b.span);
+                    // `a && await b()`: the right side runs, and waits, only when it is needed.
+                    let dest = self.lift_dest(&ty, span, out);
+                    let a = self.lift_expr(*a, out);
+                    let place = self.mk(K::Local(dest.unwrap()), Ty::Bool, span);
+                    out.push(ir::Stmt::Assign { place: place.clone(), op: None, value: a, span });
+                    let cond = if op == BinOp::And { place } else { self.mk(K::Unary(UnOp::Not, Box::new(place)), Ty::Bool, span) };
+                    let then = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(cond), then, els: None });
+                    return self.lifted_value(dest.unwrap(), &ty, span);
                 }
                 K::Binary(op, Box::new(self.lift_expr(*a, out)), b)
             }
@@ -8294,31 +8641,78 @@ impl<'a> Checker<'a> {
             K::Array(vals) => K::Array(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::ListLit(vals) => K::ListLit(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::Coalesce(a, b, bo) => {
-                if has_await(&b) {
-                    self.await_in_branch(b.span);
+                if !has_await(&b) {
+                    K::Coalesce(Box::new(self.lift_expr(*a, out)), b, bo)
+                } else {
+                    // `a ?? await b()`: the fallback is worked out first, and only when `a`
+                    // has no value; then `??` chooses between the two as before.
+                    let a = self.lift_expr(*a, out);
+                    let (aty, asp) = (a.ty.clone(), a.span);
+                    let view = self.is_owned(&aty) && self.category(&a) != Cat::Owned;
+                    let aid = self.lift_local(aty.clone(), if view { LocalKind::View } else { LocalKind::Owning }, asp);
+                    out.push(ir::Stmt::Let { local: aid, init: a });
+                    let place = self.mk(K::Local(aid), aty.clone(), asp);
+                    let test = if matches!(aty, Ty::Option(_)) { Builtin::IsNone } else { Builtin::IsError };
+                    let missing = self.mk(K::Builtin(test, vec![ir::Arg { expr: place, mode: ParamMode::Read }]), Ty::Bool, asp);
+                    let (bty, bsp) = (b.ty.clone(), b.span);
+                    let dest = self.lift_dest(&bty, bsp, out);
+                    let then = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(missing), then, els: None });
+                    let a2 = if bo { self.mk(K::Local(aid), aty, asp) } else { self.lifted_value(aid, &aty, asp) };
+                    let b2 = match dest {
+                        Some(id) if bo => self.mk(K::Local(id), bty, bsp),
+                        _ => self.lift_result(dest, bty, bsp),
+                    };
+                    K::Coalesce(Box::new(a2), Box::new(b2), bo)
                 }
-                K::Coalesce(Box::new(self.lift_expr(*a, out)), b, bo)
             }
+            // A value whose branches wait becomes statements: each branch stores its value in
+            // a variable, which stands where the value was.
             K::If(c, a, b) => {
-                if has_await(&a) || has_await(&b) {
-                    self.await_in_branch(span);
+                if !has_await(&a) && !has_await(&b) {
+                    K::If(Box::new(self.lift_expr(*c, out)), a, b)
+                } else {
+                    let c = self.lift_expr(*c, out);
+                    let dest = self.lift_dest(&ty, span, out);
+                    let then = self.lift_branch(*a, dest);
+                    let els = self.lift_branch(*b, dest);
+                    out.push(ir::Stmt::If { cond: ir::Cond::Bool(c), then, els: Some(els) });
+                    return self.lift_result(dest, ty, span);
                 }
-                K::If(Box::new(self.lift_expr(*c, out)), a, b)
             }
             K::Match(m) => {
                 let ir::Match { scrut, arms, ty: mty, by_ref } = *m;
-                if arms.iter().any(|a| match &a.body {
+                let waits = arms.iter().any(|a| match &a.body {
                     ir::ArmBody::Expr(x) => has_await(x),
                     ir::ArmBody::Block(b) => has_await(&self.mk(K::Block(Box::new(b.clone()), None), Ty::Void, span)),
-                }) {
-                    self.await_in_branch(span);
-                }
+                });
                 let scrut = self.lift_expr(scrut, out);
-                K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
+                if !waits {
+                    K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
+                } else {
+                    let dest = self.lift_dest(&ty, span, out);
+                    let arms = arms
+                        .into_iter()
+                        .map(|arm| {
+                            let body = match arm.body {
+                                ir::ArmBody::Expr(x) => self.lift_branch(x, dest),
+                                ir::ArmBody::Block(b) => self.lift_block_owned(b),
+                            };
+                            ir::Arm { pats: arm.pats, body: ir::ArmBody::Block(body) }
+                        })
+                        .collect();
+                    out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms, ty: Ty::Void, by_ref })));
+                    return self.lift_result(dest, ty, span);
+                }
             }
-            K::Block(b, t) => {
-                self.await_in_branch(span);
-                K::Block(b, t)
+            K::Block(b, tail) => {
+                let dest = self.lift_dest(&ty, span, out);
+                let mut b = self.lift_block_owned(*b);
+                if let Some(t) = tail {
+                    b.stmts.extend(self.lift_branch(*t, dest).stmts);
+                }
+                out.push(ir::Stmt::Block(b));
+                return self.lift_result(dest, ty, span);
             }
             K::Iter(mut l) => {
                 let seq = std::mem::replace(&mut l.seq, ir::Expr::poison(span));

@@ -1,0 +1,19 @@
+error[E0308]: `slot` is used after `groups` was changed
+  --> compiler/tests/errors/view_map_slot_cleared.uni:5:11
+   |
+ 3 |     const slot = groups.get_or_insert("a", [])
+   |           ---- `slot` is a view of `groups`, not a copy
+ 4 |     groups.clear()
+   |     -------------- `groups` is changed here
+ 5 |     print(slot)
+   |           ^^^^ `slot` points into `groups` as it was before
+
+error[E0308]: `found` is used after `groups` was changed
+  --> compiler/tests/errors/view_map_slot_cleared.uni:8:15
+   |
+ 6 |     if const found = groups.get("b") {
+   |              ----- `found` is a view of `groups`, not a copy
+ 7 |         groups.remove("b")
+   |         ------------------ `groups` is changed here
+ 8 |         print(found)
+   |               ^^^^^ `found` points into `groups` as it was before

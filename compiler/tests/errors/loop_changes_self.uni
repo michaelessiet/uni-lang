@@ -1,0 +1,21 @@
+struct Bag {
+    items: List<String>
+    count: i64 = 0
+
+    fn add(mut self, item: str) {
+        self.items.push(item.copy())
+    }
+
+    fn double(mut self) {
+        for item in self.items {
+            // A field beside the list is separate; a `mut self` method may change the list.
+            self.count += 1
+            self.add("more")
+        }
+    }
+}
+
+fn main() {
+    var bag = Bag { items: ["a".copy()] }
+    bag.double()
+}

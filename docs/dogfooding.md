@@ -20,12 +20,12 @@ uni test examples/24_notes_service
 
 | File | What it uses |
 |---|---|
-| `main.uni` | The app as a `shared` value, handlers as closures over it, a router with middleware, `serve`, a graceful `stop`, and starting again from the saved file |
+| `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved file |
 | `notes/note.uni` | Structs with defaults, an enum implementing `Display`, `Result<T, E>` with a custom error, JSON in and out, `test` blocks |
 | `notes/store.uni` | State behind a `Mutex`, copies that share it, file I/O on a worker thread with `spawn`, `?` through `Result`s |
 | `web/session.uni` | Sessions in cookies signed with HMAC-SHA256, constant-time comparison, base64url |
 | `web/live.uni` | A WebSocket hub: every client hears each change; clients that are gone are dropped |
-| `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204 |
+| `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204; a draft taken out of a `Result` by `match`, and `await` inside an `if` value |
 | `scenario.uni` | A scripted client: several `http.Client`s with their own cookies, a forged session, 25 requests at once, a body over the limit (413), and the WebSocket |
 | `public/` | Static files |
 
@@ -54,39 +54,73 @@ tests:
   with no mutable globals, handlers had no way to reach the app's state.
 - `uni test --filter` listed and counted files none of whose tests matched.
 
-### Rough edges still open
+The CSV benchmark hit a silent trap, `var g = map.get_or_insert(key, Group {})`, where
+`g.count += 1` changed a copy and the map never saw it. That is now E0211. Looking at what
+else a `var` bound to a place could do found that the rule "the owner is frozen while a view
+is in use" (SPEC.md 10.3) was written down but never checked, so safe code could read freed
+memory:
 
-Each one below has a workaround in the example, but writing it shows where Uni gets in the
-way. They are the first fixes for the next step.
+- A list changed through a view of it (`var first = lists[0]`, then `first.push(1)`) left
+  the real list pointing at a freed buffer. Nothing is changed through a view now (E0206).
+- A view used after its owner changed (`const first = names[0]`, `names.clear()`,
+  `print(first)`) read freed memory. Now E0308, with a fix that adds `.copy()`.
+- A list or map changed inside the `for` loop going through it. Now E0309; changing elements
+  in place, or changing and then leaving the loop, is still allowed.
+- `text.push(text)`, `items.extend(items[0..1])` and a closure using the value its call
+  changes all read data while it moved. Now E0208.
+- A value moved in one pass of a loop and used in the next, when a `continue` came between
+  them, was not reported as E0301.
 
-1. **`await` inside a `match` or `if` used as a value is E0707.** `return match x { Some(n) => { await save(); ok(n) } ... }`
-   has to be rewritten with `if const` and early returns. Arms of a `match` statement, as
-   opposed to a `match` value, should be allowed to await.
-2. **A temporary's payload cannot be moved.** `store.create(draft.ok()!)` is a view of a
-   temporary, so passing it to an `own` parameter fails (E0303). The same happens with a
-   `match` on a temporary `Result`: `Err(e) => Err(e)` needs `e.copy()`. Moving out of a
-   temporary that is dropped anyway should be allowed.
-3. **Interpolation cannot hold braces.** `"{if a { "x" } else { "y" }}"` is an error, so a
-   `const` is needed first.
-4. **Selective imports read differently from module imports.** `import notes.store.Store`
-   looks for a file named `Store.uni`; it must be `import notes.store.{Store}`. The error
-   should suggest the braces when the last part is a type name.
-5. **Keywords block common names.** `any` (and `test`, `type`) cannot be method names, so the
-   router has `all` instead of `any`. Keywords could be allowed after `.` and in method names.
-6. **No async closures.** A handler with state is a closure that returns a task, which works,
-   but `async (req) => { ... }` with `await` inside would be simpler.
-7. **The `json` module name blocks `fn json`**, so the constructor is `http.json_response`.
+The check runs with the move checker, following the function's control flow, with fields
+tracked separately; the standard library and every example compiled unchanged under it.
+
+### The rough edges, fixed
+
+The first version of this document listed ten places where Uni got in the way. All ten are
+fixed, each with a regression test, and the example no longer works around them.
+
+1. **`await` inside a `match` or `if` used as a value** works, and so does `await` on the
+   right of `&&`, `||` and `??`. The branches become statements that store their value in a
+   variable. E0707 is left for `defer` and for the place that is assigned to.
+2. **A value can be taken out of a temporary.** `store.create(draft.ok()!)` moves the draft,
+   and a `match` on a temporary lets its arms take what they bind: `Err(e) => Err(e)`.
+3. **Interpolation can hold braces**: `"{if a { "x" } else { "y" }}"`.
+4. **`import notes.store.Store`** says that `Store` is a name inside `notes/store.uni` and
+   offers the fix, `import notes.store.{Store}`.
+5. **Keywords can be method and field names**, since those are written after a dot or before a
+   colon. The router's `all` is `any` now.
+6. **Async closures**: `async (req) => { ... }` with `await` inside. Each call starts a task
+   with its own copies of what the body uses, so the task may outlive the closure.
+7. **A function may share the name of an imported module**, which is only written before a
+   dot. `http.json_response` is `http.json` now.
+8. **Fixed arrays have `sort`, `sort_by`, `reverse` and `swap`**, in place.
+9. **`map.keys().to_list()` works**: `to_list()` copies values that belong to what it iterates.
+10. **`shared mut` is checked across handles.** A debug build stops the program when an object
+    is changed through one handle while a view made through another is still used (SPEC.md
+    section 15). The object counts the changes to each place inside it, and views (`var`
+    views too), `for` loops and iterator chains check the counters of the places they depend
+    on. What a call is given is held while it runs, so a change is stopped where it is made.
+    Places are told apart exactly as the compiler tells them apart, so code it accepts is
+    never stopped. The same work found that a later argument could change what an earlier
+    one pointed into (`show(items[0], grow(mut items))`); that is E0208 now.
+
+### Still open
+
+- **`shared mut` in a plain release build** is unchecked, as the specification says.
+  `uni build --release --checked` keeps the checks in an optimised program (the CSV benchmark
+  ran about 13% slower with them); a server that shares `shared mut` state should ship that
+  way, or keep the state in a `Mutex`.
+- **A view passed through an interface or a `fn` value** is not held during the call, so a
+  change made meanwhile is caught only if the view is used afterwards.
+- **An async closure inside a generic function** is not supported yet (E0900).
+- **An async closure cannot change what it captures**: every call gets copies. State that
+  handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 
 ## The next step
 
 In order, each with the example above (or a new one) as its test.
 
-### 1. Fix the rough edges
-
-Items 1, 2, 4 and 5 above, in the compiler, with the example's workarounds removed where they
-are no longer needed. Items 6 and 7 are language changes to settle in the spec first.
-
-### 2. A `sqlite` module
+### 1. A `sqlite` module
 
 Most programs need a database. SQLite through the existing C interop, loaded like OpenSSL
 (with `dlopen`, so programs build without it).
@@ -112,14 +146,36 @@ async fn main(): Result<void> {
 - Then `notes/store.uni` moves from a JSON file to SQLite, and the scenario checks that notes
   survive a restart as before.
 
-### 3. A second program of a different shape
+### 2. A second program of a different shape
 
 A command-line tool, as the other half of what Uni is for: for example a `grep`-like search
 over a folder, with arguments, `fs` walks, `spawn` for parallel reads, colored output and an
 exit status. Its own `test` blocks and an `.out` file, like the notes service.
 
-### 4. Performance
+### 3. Performance
 
+Done so far:
+
+- **`examples/25_csv_benchmark.uni`** makes, reads and works through a 50 MB CSV file, and
+  `bench/csv` has the same program in C, Rust, Go and Python. On the test machine Uni takes
+  0.67s with a 105 MB peak; C takes 1.08s with the same memory, Rust 0.75s
+  ([the table](../bench/csv/README.md)). Writing it led to four runtime fixes: interpolation
+  straight into the string being built, exact integer and fixed-decimal formatting without
+  `snprintf`, a sort generated for the element type, and a faster UTF-8 check.
+- **Build times.** The C compiler was the whole cost: the front end takes about 0.05s for the
+  notes service, the C compiler 0.9s. Now a build cache skips unchanged programs (0.95s to
+  0.02s), only reachable functions are written to C (a small program importing `http` went
+  from 800 KB of C to 66 KB), async functions share their cleanup code, and debug builds
+  leave out `-g`. A first build of the notes service takes 0.6s.
+
+Still to do:
+
+- **Editing one file rebuilds the whole program** (0.6s for the notes service, most of it
+  the standard library's C). The fix is one C file per module, compiled in parallel and
+  cached separately, so a change costs only its own module. The runtime's global state has
+  to move out of `static` variables first.
+- **Exits in ordinary functions repeat their cleanup**, as async functions did: code size
+  grows with exits × variables. Shared cleanup labels would shrink the C further.
 - A benchmark of the notes service in release builds (requests per second, memory per
   connection), kept in `bench/` beside the C-parity gate.
 - The event loop waits with `poll()`, which is O(connections) per wakeup. Use `epoll` on

@@ -1,0 +1,6 @@
+error[E0301]: `text` was moved and can no longer be used
+  --> compiler/tests/errors/move_then_continue.uni:9:18
+   |
+ 9 |             keep(text)
+   |                  ^^^^ moved into `keep` here, on an earlier pass of the loop
+suggestion: keep both: change `text` to `text.copy()` on line 9

@@ -546,11 +546,11 @@ pub fn cmd_new(args: &[String]) -> i32 {
     let dir = PathBuf::from(name);
     let pname = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().replace('-', "_");
     if !valid_name(&pname) {
-        eprintln!("uni: `{}` cannot name a package: names are snake_case, as in `todo_list`", pname);
+        crate::ui::error(&format!("`{}` cannot name a package: names are snake_case, as in `todo_list`", pname));
         return 2;
     }
     if dir.exists() {
-        eprintln!("uni: {} already exists", dir.display());
+        crate::ui::error(&format!("{} already exists", dir.display()));
         return 1;
     }
     let files = [
@@ -559,12 +559,12 @@ pub fn cmd_new(args: &[String]) -> i32 {
         (".gitignore", format!("/{}\n", pname)),
     ];
     if std::fs::create_dir_all(&dir).is_err() {
-        eprintln!("uni: cannot create {}", dir.display());
+        crate::ui::error(&format!("cannot create {}", dir.display()));
         return 1;
     }
     for (f, text) in files {
         if let Err(e) = std::fs::write(dir.join(f), text) {
-            eprintln!("uni: cannot write {}: {}", f, e);
+            crate::ui::error(&format!("cannot write {}: {}", f, e));
             return 1;
         }
     }
@@ -624,13 +624,13 @@ pub fn cmd_add(args: &[String]) -> i32 {
     }
     let name = plain[0];
     if !valid_name(name) {
-        eprintln!("uni: `{}` cannot name a dependency: names are snake_case, as in `json_tools`", name);
+        crate::ui::error(&format!("`{}` cannot name a dependency: names are snake_case, as in `json_tools`", name));
         return 2;
     }
     let root = match project_dir() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
@@ -639,12 +639,12 @@ pub fn cmd_add(args: &[String]) -> i32 {
         (format!("{{ path = {} }}", toml::quote(&p)), format!("{} from {}", name, p))
     } else {
         let Some(url) = plain.get(1) else {
-            eprintln!("uni: `uni add {}` needs a git URL, or `--path DIR`", name);
+            crate::ui::error(&format!("`uni add {}` needs a git URL, or `--path DIR`", name));
             return 2;
         };
         if let Some(rev) = flag("--rev") {
             if let Err(e) = cache.commit_of(url, &rev) {
-                eprintln!("uni: {}", e);
+                crate::ui::error(&format!("{}", e));
                 return 1;
             }
             (format!("{{ git = {}, rev = {} }}", toml::quote(url), toml::quote(&rev)), format!("{} {} ({})", name, rev, url))
@@ -653,18 +653,18 @@ pub fn cmd_add(args: &[String]) -> i32 {
                 Some(v) => match parse_version(v) {
                     Some(v) => v,
                     None => {
-                        eprintln!("uni: `{}` is not a version such as `1.2.0`", v);
+                        crate::ui::error(&format!("`{}` is not a version such as `1.2.0`", v));
                         return 2;
                     }
                 },
                 None => match cache.versions(url) {
                     Ok(vs) if !vs.is_empty() => vs.last().unwrap().0,
                     Ok(_) => {
-                        eprintln!("uni: {} has no version tags; name a branch or commit with `--rev`", url);
+                        crate::ui::error(&format!("{} has no version tags; name a branch or commit with `--rev`", url));
                         return 1;
                     }
                     Err(e) => {
-                        eprintln!("uni: {}", e);
+                        crate::ui::error(&format!("{}", e));
                         return 1;
                     }
                 },
@@ -676,7 +676,7 @@ pub fn cmd_add(args: &[String]) -> i32 {
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let new = set_dependency(&old, name, &value);
     if let Err(e) = std::fs::write(&path, &new) {
-        eprintln!("uni: cannot write uni.toml: {}", e);
+        crate::ui::error(&format!("cannot write uni.toml: {}", e));
         return 1;
     }
     match prepare_with(&root, &mut cache) {
@@ -686,7 +686,7 @@ pub fn cmd_add(args: &[String]) -> i32 {
         }
         Err(e) => {
             let _ = std::fs::write(&path, old);
-            eprintln!("uni: {}\nuni.toml was left as it was", e);
+            crate::ui::error(&format!("{}\nuni.toml was left as it was", e));
             1
         }
     }
@@ -700,18 +700,18 @@ pub fn cmd_remove(args: &[String]) -> i32 {
     let root = match project_dir() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
     let path = root.join("uni.toml");
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let Some(new) = remove_dependency(&old, name) else {
-        eprintln!("uni: uni.toml has no dependency `{}`", name);
+        crate::ui::error(&format!("uni.toml has no dependency `{}`", name));
         return 1;
     };
     if let Err(e) = std::fs::write(&path, new) {
-        eprintln!("uni: cannot write uni.toml: {}", e);
+        crate::ui::error(&format!("cannot write uni.toml: {}", e));
         return 1;
     }
     match prepare(&root, true) {
@@ -720,7 +720,7 @@ pub fn cmd_remove(args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             1
         }
     }
@@ -732,7 +732,7 @@ pub fn cmd_update(args: &[String]) -> i32 {
     let root = match project_dir() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
@@ -740,7 +740,7 @@ pub fn cmd_update(args: &[String]) -> i32 {
         Ok(Some(m)) => m,
         Ok(None) => return 0,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
@@ -756,7 +756,7 @@ pub fn cmd_update(args: &[String]) -> i32 {
         let vs = match cache.versions(url) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("uni: {}", e);
+                crate::ui::error(&format!("{}", e));
                 return 1;
             }
         };
@@ -769,7 +769,7 @@ pub fn cmd_update(args: &[String]) -> i32 {
     }
     if changed > 0 {
         if let Err(e) = std::fs::write(&path, &text) {
-            eprintln!("uni: cannot write uni.toml: {}", e);
+            crate::ui::error(&format!("cannot write uni.toml: {}", e));
             return 1;
         }
     } else {
@@ -779,7 +779,7 @@ pub fn cmd_update(args: &[String]) -> i32 {
     match prepare_with(&root, &mut cache) {
         Ok(_) => 0,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             1
         }
     }
@@ -789,7 +789,7 @@ pub fn cmd_fetch(_args: &[String]) -> i32 {
     let root = match project_dir() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
@@ -799,7 +799,7 @@ pub fn cmd_fetch(_args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             1
         }
     }
@@ -810,7 +810,7 @@ pub fn cmd_deps(_args: &[String]) -> i32 {
     let root = match project_dir() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             return 1;
         }
     };
@@ -832,7 +832,7 @@ pub fn cmd_deps(_args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("uni: {}", e);
+            crate::ui::error(&format!("{}", e));
             1
         }
     }

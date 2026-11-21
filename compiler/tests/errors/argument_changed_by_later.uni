@@ -1,0 +1,16 @@
+fn grow(mut items: List<String>): i64 {
+    items.push("more".copy())
+    return items.len
+}
+
+fn show(first: str, count: i64) {
+    print("{first} {count}")
+}
+
+fn main() {
+    var items: List<String> = ["a".copy()]
+    // `items[0]` is worked out first, and `grow` then moves the list's elements.
+    show(items[0], grow(mut items))
+    // A number is copied, so this is fine.
+    show("n", items.len + grow(mut items))
+}

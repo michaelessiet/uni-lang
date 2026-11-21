@@ -1,0 +1,53 @@
+interface Matcher {
+    fn test(self, text: str): bool
+}
+
+struct Token implements Matcher {
+    type: String
+    in: i64 = 0
+    default: i64 = 1
+    int: i64 = 2
+
+    fn any(self, items: [i64]): bool {
+        return items.iter().any((n) => n == self.in)
+    }
+
+    fn test(self, text: str): bool {
+        return self.type == text
+    }
+
+    fn match(self, other: Token): bool {
+        return self.type == other.type
+    }
+}
+
+enum Step {
+    Go(for: i64, type: String)
+    Stop
+
+    fn continue(self): bool {
+        return match self {
+            Go(n, _) => n > 0
+            Stop => false
+        }
+    }
+}
+
+fn check<T: Matcher>(m: T, text: str): bool {
+    return m.test(text)
+}
+
+fn main() {
+    const t = Token { type: "name", in: 3 }
+    print(t.any([1, 2, 3]))
+    print(t.test("name"))
+    print(t.match(Token { type: "other" }))
+    print(check(t, "name"))
+    print(t.default + t.int)
+    print(t)
+    const s = Step.Go(for: 2, type: "x")
+    print(s.continue())
+    print(Step.Stop.continue())
+    const m = Map<bool, i64> { true: 1, false: 0 }
+    print(m[true])
+}

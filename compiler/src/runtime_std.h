@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -27,7 +28,7 @@ static char *uni_cpath(uni_str s) {
 }
 
 /* `cannot <what> "<path>": <reason>` */
-static uni_String uni_io_error(const char *what, uni_str path, int code) {
+static UNI_COLD uni_String uni_io_error(const char *what, uni_str path, int code) {
     uni_String e = {0};
     uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
     uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
@@ -46,6 +47,18 @@ static uni_String uni_io_error(const char *what, uni_str path, int code) {
 
 static bool uni_utf8_valid(const uint8_t *p, int64_t n) {
     for (int64_t i = 0; i < n;) {
+        /* Plain ASCII, which most text is, eight bytes at a time. */
+        while (i + 8 <= n) {
+            uint64_t word;
+            memcpy(&word, p + i, 8);
+            if (word & UINT64_C(0x8080808080808080)) break;
+            i += 8;
+        }
+        if (i >= n) break;
+        if (p[i] < 0x80) {
+            i++;
+            continue;
+        }
         int64_t w;
         if (uni_utf8_decode(p + i, n - i, &w) == 0xFFFD && !(n - i >= 3 && p[i] == 0xEF && p[i + 1] == 0xBF && p[i + 2] == 0xBD)) return false;
         i += w;
@@ -238,6 +251,17 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
     return true;
 }
 
+/* The most memory the program has held at once, in bytes. */
+static int64_t uni_os_peak_memory(void) {
+    struct rusage u;
+    if (getrusage(RUSAGE_SELF, &u) != 0) return 0;
+#if defined(__APPLE__)
+    return (int64_t)u.ru_maxrss;
+#else
+    return (int64_t)u.ru_maxrss * 1024;
+#endif
+}
+
 static UNI_NORETURN void uni_os_exit(int64_t code) {
     fflush(stdout);
     fflush(stderr);
@@ -404,7 +428,7 @@ static int64_t uni_sys_utc_offset_min(int64_t unix_ms) {
     return (int64_t)lt.tm_gmtoff / 60;
 }
 
-static uni_String uni_net_error(const char *what, uni_str host, int64_t port, const char *reason) {
+static UNI_COLD uni_String uni_net_error(const char *what, uni_str host, int64_t port, const char *reason) {
     uni_String e = {0};
     uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
     uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});

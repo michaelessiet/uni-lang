@@ -1,6 +1,6 @@
 //! C generation: one C file for the whole program (SPEC.md section 17).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{BinOp, ParamMode, UnOp};
 use crate::check::always_returns;
@@ -159,6 +159,52 @@ pub struct Options {
     pub test: bool,
 }
 
+/// The locals a pattern binds, each with the path from the matched value to its part: the
+/// same paths the move checker uses, so both agree on which parts are separate.
+fn pat_paths(p: &Pat, path: &mut Vec<u32>, out: &mut Vec<(usize, Vec<u32>)>) {
+    let mut inside = |seg: u32, a: &Pat, path: &mut Vec<u32>| {
+        path.push(seg);
+        pat_paths(a, path, out);
+        path.pop();
+    };
+    match p {
+        Pat::Bind(id) => out.push((*id, path.clone())),
+        Pat::Variant { index, args, .. } => {
+            for (k, a) in args.iter().enumerate() {
+                inside(0x2_0000 | ((*index as u32) << 8) | k as u32, a, path);
+            }
+        }
+        Pat::Tuple(args) => {
+            for (k, a) in args.iter().enumerate() {
+                inside(0x1_0000 | k as u32, a, path);
+            }
+        }
+        Pat::Some(a) => inside(0xF_0001, a, path),
+        Pat::Ok(a) => inside(0xF_0004, a, path),
+        Pat::Err(a) => inside(0xF_0005, a, path),
+        _ => {}
+    }
+}
+
+/// A view into a `shared mut` object, for the debug check that it is not changed meanwhile.
+#[derive(Clone)]
+struct Origin {
+    /// C for the object's address.
+    object: String,
+    /// What the object holds.
+    ty: Ty,
+    /// The path of fields from the object's value to what is viewed.
+    path: Vec<u32>,
+    /// Inside an element of the list or map at `path`.
+    deep: bool,
+    /// The variable holding the counters as they were, and the function that reads them.
+    guard: Option<(String, String)>,
+    /// A `var` view, which may point somewhere else later: `object` is null when it is not
+    /// inside a shared object, the function is held in a variable, and `ty` and `path` say
+    /// nothing.
+    dynamic: bool,
+}
+
 struct Scope {
     drops: Vec<(String, Ty)>,
     loop_body: bool,
@@ -195,6 +241,21 @@ struct Gen<'a> {
     weak_types: HashSet<Ty>,
     /// Reference-counted boxes whose layout is written once every other type is defined.
     pending_rc: Vec<Ty>,
+    /// Debug builds: the places inside each `shared mut` type that the program changes, as
+    /// (path of fields, inside an element). Each has a counter in the object.
+    shared_changes: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
+    /// Debug builds: the functions that read those counters for one view: (name, type, path,
+    /// inside an element, a loop's sequence). Written once every change is known.
+    shared_checks: Vec<(String, Ty, Vec<u32>, bool, bool)>,
+    /// Debug builds: the views in this function that point into a `shared mut` object.
+    origins: HashMap<usize, Origin>,
+    /// Debug builds: the places inside each `shared mut` type that calls are given, as
+    /// `shared_changes`. Each has a counter in the object, above zero during such a call.
+    shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
+    /// The functions that add up those counters for one changed place: (name, type, path, inside an element).
+    shared_held_fns: Vec<(String, Ty, Vec<u32>, bool)>,
+    /// `mut` arguments whose call checks them itself before it holds them.
+    own_holds: HashSet<(u32, u32)>,
     /// Types whose `shared` handles cross threads: their counts change atomically.
     atomic_types: HashSet<Ty>,
     /// Generating an async function: locals and temporaries live in its frame, `F->name`.
@@ -206,6 +267,15 @@ struct Gen<'a> {
     /// A function of `io`, `fs`, `os` or `process` is called.
     uses_std: bool,
     uses_sync: bool,
+    /// The functions the program can reach, and those still to be generated. Nothing else is
+    /// written to the C file, so a program pays only for the parts of a module it uses.
+    needed: Vec<bool>,
+    queue: Vec<usize>,
+    fn_texts: Vec<(usize, String)>,
+    /// In an async function: the cleanup helpers made so far (what each drops, and its name),
+    /// and their C code. Exits share them, so cleanup code does not grow with exits × variables.
+    shared_cleanups: Vec<(Vec<String>, String)>,
+    shared_cleanup_code: String,
     /// A value the next block owns from its start: an `if const` binding of a new value.
     pending_drop: Option<(String, Ty)>,
 }
@@ -233,6 +303,12 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         scopes: vec![],
         weak_types: HashSet::new(),
         pending_rc: vec![],
+        shared_changes: vec![],
+        shared_checks: vec![],
+        origins: HashMap::new(),
+        shared_holds: vec![],
+        shared_held_fns: vec![],
+        own_holds: HashSet::new(),
         atomic_types: HashSet::new(),
         async_mode: false,
         frame_fields: vec![],
@@ -240,6 +316,11 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         uses_map: false,
         uses_std: false,
         uses_sync: false,
+        needed: vec![false; p.fns.len()],
+        queue: vec![],
+        fn_texts: vec![],
+        shared_cleanups: vec![],
+        shared_cleanup_code: String::new(),
         pending_drop: None,
     };
     g.weak_types = weak_types(p);
@@ -384,7 +465,10 @@ fn is_simple(e: &ir::Expr) -> bool {
 enum Pass {
     Value,
     Borrow,
+    /// By address, to be read.
     Addr,
+    /// By address, to be changed: a `mut` argument.
+    Change,
 }
 
 fn wrap(prelude: String, e: String) -> String {
@@ -733,6 +817,29 @@ impl<'a> Gen<'a> {
                 return self.drop_fn(inner);
             }
         }
+        if let Ty::Boxed(inner) = t {
+            // Two functions, shaped so that freeing a tree of boxes costs what hand-written C
+            // does: the test for an empty box is inlined where the box is dropped, and one
+            // function drops a value and frees its own box, calling itself for the boxes
+            // inside. (The value's own drop function is inlined into it; `noinline` keeps the
+            // C compiler from folding the recursion the other way round.)
+            let inner = (**inner).clone();
+            let m = self.mangle(t);
+            let (name, free_name) = (format!("uni_drop_{}", m), format!("uni_free_{}", m));
+            if self.helpers.insert(name.clone()) {
+                let ct = self.c_type(t);
+                self.protos.push_str(&format!("static inline void {}({} *x);\nstatic __attribute__((noinline)) void {}({} p);\n", name, ct, free_name, ct));
+                let d = self.drop_stmt(&inner, "p");
+                self.helpers_out.push_str(&format!(
+                    "static __attribute__((noinline)) void {free}({ct} p) {{\n    {d} free(p);\n}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
+                    free = free_name,
+                    ct = ct,
+                    d = d,
+                    name = name
+                ));
+            }
+            return name;
+        }
         let name = format!("uni_drop_{}", self.mangle(t));
         let ct = self.c_type(t);
         let proto = format!("static void {}({} *x)", name, ct);
@@ -763,10 +870,7 @@ impl<'a> Gen<'a> {
                     }
                     b.push_str("    free(x->ptr);\n");
                 }
-                Ty::Boxed(e) => {
-                    let d = g.drop_stmt(e, "*x");
-                    b.push_str(&format!("    if (*x) {{ {} free(*x); }}\n", d));
-                }
+                Ty::Boxed(_) => unreachable!("boxes have their own drop functions"),
                 Ty::Map(..) | Ty::Set(_) => {
                     let (k, v) = map_parts(&t);
                     let dk = g.drop_stmt(&k, "&x->keys[e]");
@@ -1092,6 +1196,7 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         if let Some(f) = display {
+            self.need(f);
             let fname = self.p.fns[f].c_name.clone();
             let by_ref = self.p.fns[f].params.first().map(|&p| self.p.fns[f].locals[p].by_ref).unwrap_or(false);
             let arg = if by_ref { "&x" } else { "x" };
@@ -1248,11 +1353,13 @@ impl<'a> Gen<'a> {
         let it = self.c_type(inner);
         let name = format!("uni_rc_{}_{}", op, self.mangle(inner));
         let weak = self.has_weak(inner);
+        // Debug builds keep change counters after the value, which start at zero.
+        let alloc = if self.debug() { "uni_alloc_zeroed(1, sizeof *p)" } else { "uni_alloc(sizeof *p)" };
         if self.atomic_types.contains(inner) {
             // Handles of this type are copied and dropped on worker threads too.
             return match op {
                 "new" => self.helper(&name, format!("static inline {} *{}({} v)", rt, name, it), move |_| {
-                    format!("    {} *p = uni_alloc(sizeof *p);\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, if weak { "    p->weak = 1;\n" } else { "" })
+                    format!("    {} *p = {};\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, alloc, if weak { "    p->weak = 1;\n" } else { "" })
                 }),
                 "inc" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) __atomic_fetch_add(&p->strong, 1, __ATOMIC_RELAXED);\n    return p;\n".into()),
                 "weak" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) __atomic_fetch_add(&p->weak, 1, __ATOMIC_RELAXED);\n    return p;\n".into()),
@@ -1265,7 +1372,7 @@ impl<'a> Gen<'a> {
         match op {
             "new" => self.helper(&name, format!("static inline {} *{}({} v)", rt, name, it), move |_| {
                 // Strong handles together hold one weak reference, so the value's own drop can never free its box.
-                format!("    {} *p = uni_alloc(sizeof *p);\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, if weak { "    p->weak = 1;\n" } else { "" })
+                format!("    {} *p = {};\n    p->strong = 1;\n{}    p->value = v;\n    return p;\n", rt, alloc, if weak { "    p->weak = 1;\n" } else { "" })
             }),
             "inc" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) p->strong++;\n    return p;\n".into()),
             "weak" => self.helper(&name, format!("static inline {} *{}({} *p)", rt, name, rt), |_| "    if (p) p->weak++;\n    return p;\n".into()),
@@ -1364,6 +1471,7 @@ impl<'a> Gen<'a> {
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
             F::FsRemove => result(None, false, format!("uni_fs_remove({}, {})", a[0], er)),
             F::FsRename => result(None, false, format!("uni_fs_rename({}, {}, {})", a[0], a[1], er)),
+            F::OsPeakMemory => "uni_os_peak_memory()".into(),
             F::OsCwd => result(Some("uni_String"), false, format!("uni_os_cwd({}, {})", vr, er)),
             F::ProcessRun => result(Some("int64_t"), false, format!("uni_process_run({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::ProcessOutput => result(Some("uni_String"), false, format!("uni_process_output({}, {}, {}, {})", a[0], a[1], vr, er)),
@@ -1718,14 +1826,23 @@ impl<'a> Gen<'a> {
                 code.push_str(&format!("int64_t {} = 0; ", n));
             }
         }
+        // Debug builds: a chain over part of a `shared mut` object checks, before each
+        // element, that the steps so far left it alone.
+        let mut going = String::new();
+        if let Some(o) = self.shared_origin(&l.seq).filter(|o| !o.dynamic) {
+            let f = self.shared_check_fn(&o, true);
+            let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
+            code.push_str(&format!("void *{} = (void *)({}); uint32_t {} = {}({}); ", object, o.object, seen, f, object));
+            going = format!("uni_view_check({}({}), {}, {}); ", f, object, seen, self.loc(l.seq.span));
+        }
         let first_value = match head {
             None => {
                 let i = self.fresh_name("i");
-                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ ", stop, i, i, len, i));
+                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}", stop, i, i, len, i, going));
                 format!("{}[{}]", ptr, i)
             }
             Some(h) => {
-                code.push_str(&format!("bool {} = false; {} {{ {} ", stop, h, fetch));
+                code.push_str(&format!("bool {} = false; {} {{ {}{} ", stop, h, going, fetch));
                 ptr
             }
         };
@@ -2125,6 +2242,7 @@ impl<'a> Gen<'a> {
         let mut entries = vec![format!("{}_drop", name), format!("{}_copy", name), format!("{}_fmt", name)];
         let methods = self.p.interfaces[i].methods.clone();
         for (m, fid) in methods.iter().zip(fids) {
+            self.need(fid);
             let f = &self.p.fns[fid];
             let rt = self.c_type(&m.ret);
             let mut ps = vec!["void *self".to_string()];
@@ -2161,7 +2279,7 @@ impl<'a> Gen<'a> {
         let mut vals = vec![format!("{}.data", d)];
         for a in &args[1..] {
             let v = match a.mode {
-                ParamMode::Mut => self.addr_arg(&a.expr),
+                ParamMode::Mut => self.mut_arg(&a.expr),
                 ParamMode::Own => self.expr(&a.expr),
                 ParamMode::Read => self.borrow(&a.expr),
             };
@@ -2291,9 +2409,23 @@ impl<'a> Gen<'a> {
             }
             self.ensure_enum(i);
         }
+        // Start from `main` (or the tests) and generate what it reaches.
+        if self.opts.test {
+            for t in self.p.tests.clone() {
+                self.need(t);
+            }
+        } else if let Some(m) = self.p.main {
+            self.need(m);
+        }
+        self.generate_needed();
+        let main = self.main_fn();
+        self.generate_needed();
+        self.fn_texts.sort_by_key(|(i, _)| *i);
+        for (_, text) in std::mem::take(&mut self.fn_texts) {
+            self.funcs.push_str(&text);
+        }
         let mut fn_protos = String::new();
-        let selected: Vec<usize> =
-            (0..self.p.fns.len()).filter(|&i| (self.opts.test || self.p.fns[i].is_test.is_none()) && self.p.fns[i].tparams.is_empty()).collect();
+        let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
         for &i in &selected {
             let f = &self.p.fns[i];
             if f.is_extern {
@@ -2308,18 +2440,47 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
         }
-        for &i in &selected {
-            if self.p.fns[i].is_extern {
-                continue;
+        // Debug builds: one function per kind of view, adding up the counters of the changes
+        // that would end it.
+        for (fname, ty, path, deep, is_loop) in std::mem::take(&mut self.shared_checks) {
+            let rt = self.rc_type(&ty);
+            let changes = self.shared_changes.iter().find(|(t, _)| *t == ty).map(|(_, c)| c.clone()).unwrap_or_default();
+            let mut sum = String::from("0");
+            for (k, (cpath, cdeep)) in changes.iter().enumerate() {
+                let overlap = cpath.iter().zip(&path).all(|(a, b)| a == b);
+                // Changing one element in place leaves a loop's sequence as it was.
+                let in_place = is_loop && !deep && *cdeep && *cpath == path;
+                if overlap && !in_place {
+                    sum.push_str(&format!(" + p->ver[{}]", k));
+                }
             }
-            self.function(i);
+            fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
+            self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
         }
-        let main = self.main_fn();
+        // And one per kind of change, adding up the calls that hold what it would change.
+        for (fname, ty, path, _deep) in std::mem::take(&mut self.shared_held_fns) {
+            let rt = self.rc_type(&ty);
+            let holds = self.shared_holds.iter().find(|(t, _)| *t == ty).map(|(_, c)| c.clone()).unwrap_or_default();
+            let mut sum = String::from("0");
+            for (j, (hpath, _)) in holds.iter().enumerate() {
+                if hpath.iter().zip(&path).all(|(a, b)| a == b) {
+                    sum.push_str(&format!(" + p->hold[{}]", j));
+                }
+            }
+            fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
+            self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
+        }
         while let Some(t) = self.pending_rc.pop() {
             let name = format!("uni_Rc_{}", self.mangle(&t));
             let it = self.c_type(&t);
             let weak = if self.has_weak(&t) { "int64_t weak; " } else { "" };
-            self.defs.push_str(&format!("struct {} {{ int64_t strong; {}{} value; }};\n", name, weak, it));
+            let n = self.shared_changes.iter().find(|(c, _)| *c == t).map(|(_, c)| c.len()).unwrap_or(0);
+            let mut ver = if n > 0 { format!(" uint32_t ver[{}];", n) } else { String::new() };
+            let m = self.shared_holds.iter().find(|(c, _)| *c == t).map(|(_, c)| c.len()).unwrap_or(0);
+            if m > 0 {
+                ver.push_str(&format!(" uint32_t hold[{}];", m));
+            }
+            self.defs.push_str(&format!("struct {} {{ int64_t strong; {}{} value;{} }};\n", name, weak, it, ver));
         }
         let mut out = String::new();
         out.push_str(RUNTIME);
@@ -2356,6 +2517,53 @@ impl<'a> Gen<'a> {
         out.push_str(&self.funcs);
         out.push_str(&main);
         out
+    }
+
+    fn need(&mut self, f: usize) {
+        if !self.needed[f] {
+            self.needed[f] = true;
+            self.queue.push(f);
+        }
+    }
+
+    /// Generates every function waiting in the queue, and whatever they call in turn. Each
+    /// round first finds everything reachable through calls, then generates it in the order
+    /// of the source: the order helpers are first needed in decides the order they are
+    /// written in, and with it what the C compiler inlines into what.
+    fn generate_needed(&mut self) {
+        loop {
+            let mut stack = std::mem::take(&mut self.queue);
+            if stack.is_empty() {
+                break;
+            }
+            let mut batch = vec![];
+            while let Some(i) = stack.pop() {
+                batch.push(i);
+                let mut body = self.p.fns[i].body.clone();
+                let mut found = vec![];
+                ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+                    K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
+                    K::Closure(c) => found.push(c.fid),
+                    _ => {}
+                });
+                for f in found {
+                    if !self.needed[f] {
+                        self.needed[f] = true;
+                        stack.push(f);
+                    }
+                }
+            }
+            batch.sort();
+            for i in batch {
+                if !self.p.fns[i].is_extern {
+                    // Kept apart, so the functions can be written in the order of the source.
+                    let start = self.funcs.len();
+                    self.function(i);
+                    let text = self.funcs.split_off(start);
+                    self.fn_texts.push((i, text));
+                }
+            }
+        }
     }
 
     fn signature(&mut self, f: &Function) -> String {
@@ -2406,18 +2614,12 @@ impl<'a> Gen<'a> {
             s.push_str("    int passed = 0, failed = 0;\n    const char *uni_filter = getenv(\"UNI_TEST_FILTER\");\n");
             for &t in &self.p.tests {
                 let f = &self.p.fns[t];
-                let name = f.is_test.clone().unwrap_or_default();
-                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", c_string(name.as_bytes())));
+                let name = c_string(f.is_test.clone().unwrap_or_default().as_bytes());
+                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", name));
                 let rt = self.c_type(&f.ret);
-                let line = format!("ok      {}\n", name);
-                let fail = format!("FAILED  {}\n", name);
                 s.push_str(&format!(
-                    "    {{\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            fputs({}, stdout); failed++;\n            fflush(stdout); fputs(\"error: \", stderr); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            fputs({}, stdout); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        fputs({}, stdout); failed++;\n    }}\n    }}\n",
-                    rt,
-                    f.c_name,
-                    c_string(fail.as_bytes()),
-                    c_string(line.as_bytes()),
-                    c_string(fail.as_bytes())
+                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
+                    rt, f.c_name, name, name, name
                 ));
             }
             s.push_str("    printf(\"%d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n");
@@ -2432,7 +2634,7 @@ impl<'a> Gen<'a> {
             } else {
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                     rt, rt
                 ));
             }
@@ -2443,7 +2645,7 @@ impl<'a> Gen<'a> {
         } else {
             let rt = self.c_type(&f.ret);
             s.push_str(&format!(
-                "    {} r = {}();\n    if (r.is_err) {{\n        fflush(stdout);\n        fputs(\"error: \", stderr);\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                 rt, f.c_name
             ));
         }
@@ -2460,6 +2662,7 @@ impl<'a> Gen<'a> {
         self.out = String::new();
         self.ind = 1;
         self.temps = vec![];
+        self.origins = HashMap::new();
         let sig = self.signature(f);
         let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
         for &p in &f.params {
@@ -2505,9 +2708,12 @@ impl<'a> Gen<'a> {
         self.out = String::new();
         self.ind = 1;
         self.temps = vec![];
+        self.origins = HashMap::new();
         self.async_mode = true;
         self.frame_fields = vec![];
         self.resume_points = 0;
+        self.shared_cleanups = vec![];
+        self.shared_cleanup_code = String::new();
         let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
         let mut params = vec![];
         for &p in &f.params {
@@ -2553,6 +2759,9 @@ impl<'a> Gen<'a> {
         }
         self.defs.push_str(&format!("struct {} {{\n    uni_task hdr;\n{}}};\n", frame, fields));
         let poll = format!("uni_poll_{}", f.c_name);
+        let cleanups = std::mem::take(&mut self.shared_cleanup_code);
+        self.shared_cleanups = vec![];
+        self.funcs.push_str(&cleanups);
         self.funcs.push_str(&format!("static int {}(uni_task *t) {{\n    struct {} *F = (struct {} *)t;\n{}}}\n\n", poll, frame, frame, body));
         let sig = self.signature(f);
         let mut ctor = format!("{} {{\n    struct {} *F = (struct {} *)uni_task_new(sizeof *F, {});\n", sig, frame, frame, poll);
@@ -2726,10 +2935,52 @@ impl<'a> Gen<'a> {
                 out.push(d);
             }
         }
+        self.share_cleanup(out)
+    }
+
+    /// In an async function every variable lives in the frame, so the drops at an exit can
+    /// move into a helper that takes the frame. The list at one exit ends with the list of an
+    /// earlier one (variables are dropped newest first), so each helper drops what is new and
+    /// calls the helper before it.
+    fn share_cleanup(&mut self, stmts: Vec<String>) -> Vec<String> {
+        fn frame_drop(s: &str) -> bool {
+            let ident = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+            match s.strip_suffix(");").and_then(|r| r.split_once("(&F->")) {
+                Some((f, field)) => ident(f) && ident(field),
+                None => false,
+            }
+        }
+        if !self.async_mode {
+            return stmts;
+        }
+        let start = stmts.iter().rposition(|s| !frame_drop(s)).map(|i| i + 1).unwrap_or(0);
+        let tail = &stmts[start..];
+        if tail.len() < 4 {
+            return stmts;
+        }
+        let name = match self.shared_cleanups.iter().find(|(l, _)| l.as_slice() == tail) {
+            Some((_, n)) => n.clone(),
+            None => {
+                let f = self.f.unwrap();
+                let name = format!("uni_clean{}_{}", self.shared_cleanups.len(), f.c_name);
+                // The longest earlier list this one ends with.
+                let base = self.shared_cleanups.iter().filter(|(l, _)| l.len() < tail.len() && tail.ends_with(l)).max_by_key(|(l, _)| l.len()).cloned();
+                let (own, call) = match &base {
+                    Some((l, n)) => (&tail[..tail.len() - l.len()], format!(" {}(F);", n)),
+                    None => (tail, String::new()),
+                };
+                self.shared_cleanup_code.push_str(&format!("static void {}(struct uni_frame_{} *F) {{ {}{} }}\n", name, f.c_name, own.join(" "), call));
+                self.shared_cleanups.push((tail.to_vec(), name.clone()));
+                name
+            }
+        };
+        let mut out = stmts[..start].to_vec();
+        out.push(format!("{}(F);", name));
         out
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        self.view_checks(s);
         self.temps.push(vec![]);
         let saved = std::mem::take(&mut self.out);
         // A mutex locked in this statement is released when it ends, or at any exit from it.
@@ -2791,6 +3042,7 @@ impl<'a> Gen<'a> {
                     let n = self.lname(&l.c_name);
                     self.scopes.last_mut().unwrap().drops.push((n, l.ty.clone()));
                 }
+                self.guard_local(*local, init, &[], false);
             }
             Stmt::LetTuple { locals, init, owning } => {
                 let ct = self.c_type(&init.ty);
@@ -2921,6 +3173,7 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::ForEach { index, elem, by_ref, seq, body } => {
+                let going = self.loop_guard(seq);
                 let st = self.c_type(&seq.ty);
                 let s0 = self.fresh_name("seq");
                 let i0 = self.fresh_name("i");
@@ -2962,6 +3215,9 @@ impl<'a> Gen<'a> {
                     let d = self.decl("int64_t", &n, &i);
                     self.line(&d);
                 }
+                if let Some(check) = &going {
+                    self.line(check);
+                }
                 if let Some(el) = elem {
                     let l = self.local(*el);
                     let et = self.c_type(&l.ty);
@@ -2972,6 +3228,7 @@ impl<'a> Gen<'a> {
                         let d = self.decl(&et, &l.c_name, &format!("{}[{}]", ptr, i));
                         self.line(&d);
                     }
+                    self.guard_local(*el, seq, &[], true);
                 }
                 self.block(body, true);
                 self.ind -= 1;
@@ -2993,6 +3250,7 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::ForSource { source, first, second, seq, body } => {
+                let going = self.loop_guard(seq);
                 let sl = self.source_loop(source, seq);
                 self.line("{");
                 self.ind += 1;
@@ -3001,6 +3259,9 @@ impl<'a> Gen<'a> {
                 }
                 self.line(&format!("{} {{", sl.head));
                 self.ind += 1;
+                if let Some(check) = &going {
+                    self.line(check);
+                }
                 if !sl.fetch.is_empty() {
                     self.line(&sl.fetch);
                 }
@@ -3010,6 +3271,7 @@ impl<'a> Gen<'a> {
                         let lt = self.c_type(&l.ty);
                         let d = self.decl(&lt, &l.c_name, &v);
                         self.line(&d);
+                        self.guard_local(*id, seq, &[], true);
                     }
                 }
                 self.block(body, true);
@@ -3098,6 +3360,20 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
+        if let Some(bump) = self.shared_bump(place, span) {
+            self.line(&format!("{};", bump));
+        }
+        self.assign_inner(place, op, value, span);
+        // A `var` view was pointed somewhere else: so is what it depends on.
+        if let K::Local(id) = place.kind {
+            if let Some(g) = self.origins.get(&id).cloned().filter(|o| o.dynamic) {
+                let to = self.shared_origin(value);
+                self.point_guard(&g, to);
+            }
+        }
+    }
+
+    fn assign_inner(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
         if let (None, K::Index(m, k)) = (op, &place.kind) {
             if let Ty::Map(..) = &m.ty {
                 // `map[key] = value` inserts the key if it is missing.
@@ -3176,6 +3452,7 @@ impl<'a> Gen<'a> {
                     self.ind += 1;
                     let d = self.decl(&lt, &l.c_name, &val);
                     self.line(&d);
+                    self.guard_local(*id, opt, &[0xF_0001], false);
                     self.ind -= 1;
                     if owning {
                         self.pending_drop = Some((self.lname(&l.c_name), l.ty.clone()));
@@ -3254,6 +3531,13 @@ impl<'a> Gen<'a> {
             }
             for b in binds {
                 self.line(&b);
+            }
+            if self.debug() && arm.pats.len() == 1 {
+                let mut bound = vec![];
+                pat_paths(&arm.pats[0], &mut vec![], &mut bound);
+                for (id, path) in bound {
+                    self.guard_local(id, &m.scrut, &path, false);
+                }
             }
             match &arm.body {
                 ir::ArmBody::Block(b) => self.block(b, false),
@@ -3463,6 +3747,312 @@ impl<'a> Gen<'a> {
         format!("&{}", lv)
     }
 
+    /// The address of a `mut` argument, which the call may change.
+    fn mut_arg(&mut self, e: &ir::Expr) -> String {
+        let lv = self.lvalue(e);
+        match self.shared_bump(e, e.span) {
+            Some(bump) => format!("({}, &{})", bump, lv),
+            None => format!("&{}", lv),
+        }
+    }
+
+    // ---------- `shared mut` values changed while viewed (debug builds) ----------
+    //
+    // Changing a `shared mut` object through one handle while a view made through another
+    // is still used cannot be seen by the compiler (SPEC.md section 15). In a debug build
+    // every change adds one to a counter kept in the object for the place changed, and a view
+    // kept in a variable remembers the counters of the places that overlap what it points
+    // into; using the view after they moved stops the program. Paths of fields are compared
+    // exactly as the compiler compares them, so a program it accepts is never stopped.
+
+    /// The `shared mut` object a place is inside, with the path to it from the object's value.
+    fn shared_origin(&mut self, e: &ir::Expr) -> Option<Origin> {
+        if !self.debug() {
+            return None;
+        }
+        let (seg, base) = match &e.kind {
+            K::Coerce(Coerce::SharedDeref, h) => {
+                let Ty::Shared(inner, true) = &h.ty else { return None };
+                if !is_simple(h) {
+                    return None;
+                }
+                let ty = (**inner).clone();
+                let handle = self.expr(h);
+                return Some(Origin { object: handle, ty, path: vec![], deep: false, guard: None, dynamic: false });
+            }
+            K::Local(id) => return self.origins.get(id).cloned(),
+            K::Field(b, i) => (*i as u32, b),
+            K::TupleField(b, i) => (0x1_0000 | *i as u32, b),
+            K::ErrorMessage(b) => (0xF_0000, b),
+            K::Unwrap(b) => (0xF_0001, b),
+            K::Coerce(Coerce::BoxDeref, b) => (0xF_0002, b),
+            K::Index(b, _) => {
+                if matches!(b.ty, Ty::Ptr(_)) {
+                    return None;
+                }
+                let mut o = self.shared_origin(b)?;
+                o.deep = true;
+                return Some(o);
+            }
+            K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => {
+                let mut o = self.shared_origin(&args[0].expr)?;
+                o.deep = true;
+                return Some(o);
+            }
+            K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, b) => return self.shared_origin(b),
+            K::Builtin(Builtin::StrTrim, args) => return self.shared_origin(&args[0].expr),
+            // A returned view points into what the function was given.
+            K::Call(f, _, args) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
+                for a in args {
+                    if a.mode != ParamMode::Own {
+                        if let Some(o) = self.shared_origin(&a.expr) {
+                            return Some(o);
+                        }
+                    }
+                }
+                return None;
+            }
+            _ => return None,
+        };
+        let mut o = self.shared_origin(base)?;
+        if !o.deep {
+            o.path.push(seg);
+        }
+        Some(o)
+    }
+
+    /// The index of `key` in the list kept for `ty`, added if it is new.
+    fn class_index(lists: &mut Vec<(Ty, Vec<(Vec<u32>, bool)>)>, ty: &Ty, key: (Vec<u32>, bool)) -> usize {
+        match lists.iter_mut().find(|(t, _)| t == ty) {
+            Some((_, list)) => match list.iter().position(|c| *c == key) {
+                Some(k) => k,
+                None => {
+                    list.push(key);
+                    list.len() - 1
+                }
+            },
+            None => {
+                lists.push((ty.clone(), vec![key]));
+                0
+            }
+        }
+    }
+
+    /// C that counts a change to `place`, if it is inside a `shared mut` object, after
+    /// checking that no call in progress was given what it changes.
+    fn shared_bump(&mut self, place: &ir::Expr, span: Span) -> Option<String> {
+        // `map[key] = value` may add an entry, which changes the map itself.
+        let target = match &place.kind {
+            K::Index(m, _) if matches!(m.ty, Ty::Map(..)) => &**m,
+            _ => place,
+        };
+        let o = self.shared_origin(target)?;
+        if o.dynamic {
+            return None;
+        }
+        let rt = self.rc_type(&o.ty);
+        let k = Self::class_index(&mut self.shared_changes, &o.ty, (o.path.clone(), o.deep));
+        let bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        if self.own_holds.contains(&(place.span.lo, place.span.hi)) {
+            return Some(bump);
+        }
+        let held = self.shared_held_fn(&o);
+        Some(format!("uni_hold_check({}({}), {}), {}", held, o.object, self.loc(span), bump))
+    }
+
+    /// The function that adds up the calls holding what a change at this place would touch.
+    fn shared_held_fn(&mut self, o: &Origin) -> String {
+        let found = self.shared_held_fns.iter().find(|(_, t, p, d)| *t == o.ty && *p == o.path && *d == o.deep).map(|c| c.0.clone());
+        if let Some(name) = found {
+            return name;
+        }
+        self.rc_type(&o.ty);
+        let name = format!("uni_held_{}", self.shared_held_fns.len());
+        self.shared_held_fns.push((name.clone(), o.ty.clone(), o.path.clone(), o.deep));
+        name
+    }
+
+    /// The function that adds up the counters a view of this kind depends on.
+    fn shared_check_fn(&mut self, o: &Origin, is_loop: bool) -> String {
+        let found = self.shared_checks.iter().find(|(_, t, p, d, l)| *t == o.ty && *p == o.path && *d == o.deep && *l == is_loop).map(|c| c.0.clone());
+        if let Some(name) = found {
+            return name;
+        }
+        self.rc_type(&o.ty);
+        let name = format!("uni_ver_{}", self.shared_checks.len());
+        self.shared_checks.push((name.clone(), o.ty.clone(), o.path.clone(), o.deep, is_loop));
+        name
+    }
+
+    /// A local was just given its value from `from`. If that makes it a view into a
+    /// `shared mut` object, the counters it depends on are remembered beside it.
+    fn guard_local(&mut self, id: usize, from: &ir::Expr, path: &[u32], element: bool) {
+        if !self.debug() {
+            return;
+        }
+        self.origins.remove(&id);
+        let l = self.local(id);
+        let points = l.by_ref || crate::check::is_view_type(&l.ty) || (l.kind == LocalKind::View && self.owned(&l.ty));
+        if !points {
+            return;
+        }
+        let through = l.by_ref && l.mutable;
+        let rebound = l.mutable && !l.by_ref;
+        let origin = self.shared_origin(from);
+        // A `var` view may be pointed somewhere else later, and a view made from one does not
+        // know where that points: what they depend on is kept in variables.
+        if rebound || origin.as_ref().map(|o| o.dynamic).unwrap_or(false) {
+            let (object, seen, f) = (self.fresh_name("gb"), self.fresh_name("gs"), self.fresh_name("gf"));
+            for (ct, n) in [("void *", &object), ("uint32_t", &seen), ("uni_ver_fn", &f)] {
+                let d = self.decl(ct, n, "0");
+                self.line(&d);
+            }
+            let o = Origin { object: self.lname(&object), ty: Ty::Poison, path: vec![], deep: true, guard: Some((self.lname(&seen), self.lname(&f))), dynamic: true };
+            self.point_guard(&o, origin);
+            self.origins.insert(id, o);
+            return;
+        }
+        let Some(mut o) = origin else { return };
+        if !o.deep {
+            o.path.extend_from_slice(path);
+            o.deep = element;
+        }
+        let object = self.fresh_name("gb");
+        let d = self.decl("void *", &object, &format!("(void *)({})", o.object));
+        self.line(&d);
+        o.object = self.lname(&object);
+        o.guard = None;
+        // Changes made through a `for mut` element or a `mut` binding are counted, and the
+        // binding itself stays usable after them.
+        if !through {
+            let f = self.shared_check_fn(&o, false);
+            let seen = self.fresh_name("gs");
+            let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
+            self.line(&d);
+            o.guard = Some((self.lname(&seen), f));
+        }
+        self.origins.insert(id, o);
+    }
+
+    /// Sets the variables of a `var` view's guard for the value it was just given.
+    fn point_guard(&mut self, guard: &Origin, value: Option<Origin>) {
+        let Some((seen, f)) = &guard.guard else { return };
+        match value {
+            None => self.line(&format!("{} = 0;", guard.object)),
+            Some(Origin { object, guard: Some((s2, f2)), dynamic: true, .. }) => {
+                self.line(&format!("{} = {}; {} = {}; {} = {};", guard.object, object, seen, s2, f, f2));
+            }
+            Some(o) => {
+                let vf = self.shared_check_fn(&o, false);
+                self.line(&format!("{} = (void *)({}); {} = {}({}); {} = {};", guard.object, o.object, seen, vf, guard.object, f, vf));
+            }
+        }
+    }
+
+    /// A `for` loop is about to go through `seq`. If that is inside a `shared mut` object, its
+    /// counters are remembered now; the returned check runs at the start of every pass.
+    fn loop_guard(&mut self, seq: &ir::Expr) -> Option<String> {
+        let o = self.shared_origin(seq)?;
+        if o.dynamic {
+            return None;
+        }
+        let f = self.shared_check_fn(&o, true);
+        let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
+        let d = self.decl("void *", &object, &format!("(void *)({})", o.object));
+        self.line(&d);
+        let object = self.lname(&object);
+        let d = self.decl("uint32_t", &seen, &format!("{}({})", f, object));
+        self.line(&d);
+        Some(format!("uni_view_check({}({}), {}, {});", f, object, self.lname(&seen), self.loc(seq.span)))
+    }
+
+    /// A call is given places inside `shared mut` objects, to read or to change. While it
+    /// runs, the object counts them as held, and a change to what is held, made through any
+    /// handle, stops the program where it is made. Returns the C to put before the call and
+    /// the C to put after it.
+    fn call_guards(&mut self, args: &[ir::Arg], span: Span) -> (String, String) {
+        let (mut before, mut after) = (String::new(), String::new());
+        if !self.debug() {
+            return (before, after);
+        }
+        for a in args {
+            let viewed = a.mode == ParamMode::Read && (self.owned(&a.expr.ty) || crate::check::is_view_type(&a.expr.ty));
+            if !viewed && a.mode != ParamMode::Mut {
+                continue;
+            }
+            let Some(o) = self.shared_origin(&a.expr) else { continue };
+            let object = self.fresh_name("gb");
+            if o.dynamic {
+                // Where a `var` view points is known only as the program runs: it is checked
+                // when the call comes back.
+                let Some((_, f)) = &o.guard else { continue };
+                let seen = self.fresh_name("gs");
+                before.push_str(&format!("void *{} = {}; uint32_t {} = {} ? {}({}) : 0; ", object, o.object, seen, object, f, object));
+                after.push_str(&format!("if ({}) uni_view_check({}({}), {}, {}); ", object, f, object, seen, self.loc(span)));
+                continue;
+            }
+            let rt = self.rc_type(&o.ty);
+            if a.mode == ParamMode::Mut {
+                // The call's own change is checked here, before the call holds the place.
+                let held = self.shared_held_fn(&o);
+                before.push_str(&format!("uni_hold_check({}({}), {}); ", held, o.object, self.loc(a.expr.span)));
+                self.own_holds.insert((a.expr.span.lo, a.expr.span.hi));
+            }
+            let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
+            before.push_str(&format!("{} *{} = ({} *)({}); {}->hold[{}]++; ", rt, object, rt, o.object, object, j));
+            after.push_str(&format!("{}->hold[{}]--; ", object, j));
+        }
+        (before, after)
+    }
+
+    /// Before a statement: the views it uses must not have had their object changed.
+    fn view_checks(&mut self, s: &Stmt) {
+        if self.origins.is_empty() || self.origins.values().all(|o| o.guard.is_none()) {
+            return;
+        }
+        let mut heads: Vec<&ir::Expr> = vec![];
+        let mut span = None;
+        match s {
+            Stmt::Let { init, .. } | Stmt::LetTuple { init, .. } => heads.push(init),
+            Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) | Stmt::Return(Some(e)) => heads.push(e),
+            Stmt::Assign { place, value, span: sp, .. } => {
+                heads.push(value);
+                if !matches!(place.kind, K::Local(_)) {
+                    heads.push(place);
+                }
+                span = Some(*sp);
+            }
+            Stmt::If { cond: ir::Cond::Bool(e), .. } | Stmt::If { cond: ir::Cond::Some { opt: e, .. }, .. } | Stmt::While { cond: e, .. } => heads.push(e),
+            Stmt::ForRange { lo, hi, .. } => {
+                heads.push(lo);
+                heads.push(hi);
+            }
+            Stmt::ForEach { seq, .. } | Stmt::ForSource { seq, .. } => heads.push(seq),
+            Stmt::Match(m) => heads.push(&m.scrut),
+            Stmt::Await { task, .. } => heads.push(task),
+            _ => {}
+        }
+        let mut used: Vec<usize> = vec![];
+        for h in heads {
+            let mut probe = h.clone();
+            ir::walk_expr_mut(&mut probe, &mut |e| {
+                if let K::Local(id) = e.kind {
+                    if !used.contains(&id) {
+                        used.push(id);
+                    }
+                }
+            });
+            span = span.or(Some(h.span));
+        }
+        let Some(span) = span else { return };
+        for id in used {
+            let Some(Origin { object, guard: Some((seen, f)), dynamic, .. }) = self.origins.get(&id).cloned() else { continue };
+            let loc = self.loc(span);
+            let known = if dynamic { format!("if ({}) ", object) } else { String::new() };
+            self.line(&format!("{}uni_view_check({}({}), {}, {});", known, f, object, seen, loc));
+        }
+    }
+
     /// Generates operands so they run left to right, as Uni requires. C leaves the order of
     /// arguments and operands unspecified, so when two or more have side effects they are
     /// evaluated into temporaries first, in source order.
@@ -3475,10 +4065,11 @@ impl<'a> Gen<'a> {
                 Pass::Value => self.expr(e),
                 Pass::Borrow => self.borrow(e),
                 Pass::Addr => self.addr_arg(e),
+                Pass::Change => self.mut_arg(e),
             };
             if hoist && !matches!(e.ty, Ty::Never | Ty::Void | Ty::Poison) {
                 let mut t = self.c_type(&e.ty);
-                if *p == Pass::Addr {
+                if matches!(p, Pass::Addr | Pass::Change) {
                     t.push_str(" *");
                 }
                 let n = self.fresh_name("h");
@@ -3577,7 +4168,7 @@ impl<'a> Gen<'a> {
                     .map(|(i, a)| {
                         let by_ref = f.params.get(i).map(|&p| f.locals[p].by_ref).unwrap_or(false);
                         let pass = match a.mode {
-                            ParamMode::Mut => Pass::Addr,
+                            ParamMode::Mut => Pass::Change,
                             ParamMode::Own => Pass::Value,
                             ParamMode::Read if by_ref => Pass::Addr,
                             ParamMode::Read => Pass::Borrow,
@@ -3585,8 +4176,24 @@ impl<'a> Gen<'a> {
                         (&a.expr, pass)
                     })
                     .collect();
+                // Debug builds: what the call is given of a `shared mut` object is held while
+                // it runs.
+                let (before, after) = if !f.ret_ref && !f.is_async { self.call_guards(args, span) } else { (String::new(), String::new()) };
                 let (prelude, out) = self.operands(&items);
                 let call = format!("{}({})", f.c_name, out.join(", "));
+                {
+                    {
+                    if !before.is_empty() {
+                        return if matches!(e.ty, Ty::Void | Ty::Never) {
+                            format!("({{ {}{}{}; {}}})", before, prelude, call, after)
+                        } else {
+                            let rt = self.c_type(&e.ty);
+                            let r = self.fresh_name("cr");
+                            format!("({{ {}{}{} {} = {}; {}{}; }})", before, prelude, rt, r, call, after, r)
+                        };
+                    }
+                    }
+                }
                 if f.ret_ref {
                     if prelude.is_empty() {
                         format!("(*{})", call)
@@ -3639,7 +4246,10 @@ impl<'a> Gen<'a> {
                     _ => {
                         let ex = self.early_return(Some(format!("({}){{ .is_err = true, .err = {}.err }}", rt, r)));
                         let val = if e.ty == Ty::Void { "(void)0".to_string() } else { format!("{}.ok", r) };
-                        format!("({{ {} {} = {}; if ({}.is_err) {{ {} }} {}; }})", it, r, v, r, ex, val)
+                        // The error path is marked unlikely: without that, each `?` halves how
+                        // often the C compiler thinks the code after it runs, and after a few
+                        // it stops inlining there.
+                        format!("({{ {} {} = {}; if (__builtin_expect({}.is_err, 0)) {{ {} }} {}; }})", it, r, v, r, ex, val)
                     }
                 }
             }
@@ -3802,14 +4412,20 @@ impl<'a> Gen<'a> {
                 }
             }
             K::ErrorNew(msg) => {
+                // `error("...")` goes through a cold function, which tells the C compiler that
+                // the branch it is on is the unlikely one.
                 let v = self.expr(msg);
-                format!("((uni_Error){{ .message = {} }})", v)
+                format!("uni_error_new({})", v)
             }
             K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty),
             K::Await(_) => unreachable!("`await` is lifted into statements by the checker"),
             K::Null => {
                 let ct = self.c_type(&e.ty);
                 format!("(({})0)", ct)
+            }
+            K::Empty => {
+                let ct = self.c_type(&e.ty);
+                format!("(({}){{0}})", ct)
             }
             K::CStr(text) => format!("((uint8_t *){})", c_string(text.as_bytes())),
             K::CValue(name) => format!("({})", name),
@@ -4255,8 +4871,18 @@ impl<'a> Gen<'a> {
                 let c = self.cmp_expr(&elem, "x", "y");
                 let cmp_body = format!("    {} x = *(const {} *)a, y = *(const {} *)b;\n    return {};\n", et, et, et, c);
                 let cmp = self.helper(&cmp_name, format!("static int {}(const void *a, const void *b)", cmp_name), move |_| cmp_body);
+                let _ = cmp;
+                // A merge sort written out for the element type, so comparisons are inlined:
+                // short runs by insertion, then merged back and forth between two buffers.
+                // Equal elements keep their order.
+                let less = if elem.is_numeric() || matches!(elem, Ty::Char | Ty::Bool) { "((Y) < (X))".to_string() } else { format!("({} < 0)", self.cmp_expr(&elem, "(Y)", "(X)")) };
+                let less_ji = less.replace("(Y)", "src[j]").replace("(X)", "src[i]");
+                let less_ins = less.replace("(Y)", "x").replace("(X)", "a[j - 1]");
                 self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
-                    format!("    if (l->len > 1) qsort(l->ptr, (size_t)l->len, sizeof *l->ptr, {});\n", cmp)
+                    format!(
+                        "    int64_t n = l->len;\n    if (n < 2) return;\n    {et} *a = l->ptr;\n    enum {{ RUN = 24 }};\n    for (int64_t lo = 0; lo < n; lo += RUN) {{\n        int64_t hi = lo + RUN < n ? lo + RUN : n;\n        for (int64_t i = lo + 1; i < hi; i++) {{\n            {et} x = a[i];\n            int64_t j = i;\n            while (j > lo && {less_ins}) {{ a[j] = a[j - 1]; j--; }}\n            a[j] = x;\n        }}\n    }}\n    if (n <= RUN) return;\n    {et} *tmp = uni_alloc(sizeof *tmp * (size_t)n), *src = a, *dst = tmp;\n    for (int64_t w = RUN; w < n; w *= 2) {{\n        for (int64_t lo = 0; lo < n; lo += 2 * w) {{\n            int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;\n            int64_t i = lo, j = mid, k = lo;\n            while (i < mid && j < hi) {{ if ({less_ji}) dst[k++] = src[j++]; else dst[k++] = src[i++]; }}\n            while (i < mid) dst[k++] = src[i++];\n            while (j < hi) dst[k++] = src[j++];\n        }}\n        {et} *t = src; src = dst; dst = t;\n    }}\n    if (src != a) memcpy(a, src, sizeof *a * (size_t)n);\n    free(tmp);\n",
+                        et = et, less_ins = less_ins, less_ji = less_ji
+                    )
                 })
             }
             _ => unreachable!(),
@@ -4264,6 +4890,29 @@ impl<'a> Gen<'a> {
     }
 
     fn builtin(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
+        // `text.push("{a},{b}\n")` writes the pieces straight into `text`, with no string in
+        // between, unless a piece reads `text` itself.
+        if b == Builtin::StringPush {
+            let inner = match &args[1].expr.kind {
+                K::Coerce(Coerce::StrView, x) => &**x,
+                _ => &args[1].expr,
+            };
+            if let (K::Interp(parts), Some(root)) = (&inner.kind, crate::check::place_root(&args[0].expr)) {
+                let mut reads_target = false;
+                let mut probe = inner.clone();
+                ir::walk_expr_mut(&mut probe, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
+                if !reads_target {
+                    let target = self.mut_arg(&args[0].expr);
+                    let o = self.fresh_name("o");
+                    let mut code = format!("uni_out {} = uni_out_string({}); ", o, target);
+                    for p in parts {
+                        code.push_str(&self.write_part(&format!("&{}", o), p));
+                        code.push(' ');
+                    }
+                    return format!("({{ {}}})", code);
+                }
+            }
+        }
         // Builtins that take several arguments get them evaluated left to right.
         let special = matches!(b, Builtin::Print | Builtin::Eprint | Builtin::ListContains | Builtin::ListFilled);
         if !special && args.len() >= 2 && args.iter().filter(|a| !is_simple(&a.expr)).count() >= 2 {
@@ -4271,7 +4920,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .map(|a| {
                     let p = match a.mode {
-                        ParamMode::Mut => Pass::Addr,
+                        ParamMode::Mut => Pass::Change,
                         ParamMode::Own => Pass::Value,
                         ParamMode::Read => Pass::Borrow,
                     };
@@ -4292,6 +4941,20 @@ impl<'a> Gen<'a> {
         self.builtin_inner(b, args, ty, span)
     }
 
+    /// `sort`, `reverse` and `swap` on a fixed array use the list's code, through a list
+    /// header laid over the array's elements. Returns the list type and, for an array, how
+    /// to write that header given the array's address (`{}`).
+    fn array_as_list(&mut self, t: &Ty) -> (Ty, Option<String>) {
+        match t {
+            Ty::Array(elem, n) => {
+                let lt = Ty::List(elem.clone());
+                let ct = self.c_type(&lt);
+                (lt, Some(format!("&({}){{ .ptr = ({{}})->a, .len = {}, .cap = {} }}", ct, n, n)))
+            }
+            _ => (t.clone(), None),
+        }
+    }
+
     fn builtin_inner(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
         let arg = |g: &mut Self, i: usize| -> String {
             let a = &args[i];
@@ -4299,7 +4962,7 @@ impl<'a> Gen<'a> {
                 return v.clone();
             }
             match a.mode {
-                ParamMode::Mut => g.addr_arg(&a.expr),
+                ParamMode::Mut => g.mut_arg(&a.expr),
                 ParamMode::Own => g.expr(&a.expr),
                 ParamMode::Read => g.borrow(&a.expr),
             }
@@ -4624,12 +5287,22 @@ impl<'a> Gen<'a> {
                     Builtin::ListRetain => "retain",
                     _ => "sort",
                 };
+                let (lt, over) = self.array_as_list(&lt);
                 let f = self.list_helper(&lt, op);
-                let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                // A closure runs during these: the list is held meanwhile.
+                let (before, after) = if matches!(b, Builtin::ListSortBy | Builtin::ListRetain) { self.call_guards(&args[..1], span) } else { (String::new(), String::new()) };
+                let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                if let Some(over) = over {
+                    vals[0] = over.replace("{}", &vals[0]);
+                }
+                if !before.is_empty() {
+                    return format!("({{ {}{}({}); {}}})", before, f, vals.join(", "), after);
+                }
                 format!("{}({})", f, vals.join(", "))
             }
             Builtin::ListSwap | Builtin::ListInsert | Builtin::ListRemove => {
                 let lt = args[0].expr.ty.clone();
+                let (lt, over) = self.array_as_list(&lt);
                 let op = match b {
                     Builtin::ListSwap => "swap",
                     Builtin::ListInsert => "insert",
@@ -4637,6 +5310,9 @@ impl<'a> Gen<'a> {
                 };
                 let f = self.list_helper(&lt, op);
                 let mut vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                if let Some(over) = over {
+                    vals[0] = over.replace("{}", &vals[0]);
+                }
                 vals.push(self.loc(span));
                 format!("{}({})", f, vals.join(", "))
             }
