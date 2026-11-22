@@ -1,0 +1,17 @@
+# Node
+node_modules/
+build/
+prebuilds/
+
+# Rust
+target/
+Cargo.lock
+
+# tree-sitter build output
+*.wasm
+*.so
+*.dylib
+*.dll
+*.a
+*.o
+*.obj

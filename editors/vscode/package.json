@@ -1,0 +1,393 @@
+{
+  "name": "uni-lang",
+  "displayName": "Uni",
+  "description": "Uni language support: highlighting, the uni lsp language server, run, test and debug.",
+  "version": "0.1.0",
+  "publisher": "uni-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Testing",
+    "Debuggers"
+  ],
+  "keywords": [
+    "uni",
+    "language server"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:uni",
+    "workspaceContains:uni.toml"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "uni",
+        "aliases": [
+          "Uni",
+          "uni"
+        ],
+        "extensions": [
+          ".uni"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "uni",
+        "scopeName": "source.uni",
+        "path": "./syntaxes/uni.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.uni.codeblock",
+        "path": "./syntaxes/uni.markdown-injection.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.uni": "uni"
+        }
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "uni",
+        "scopes": {
+          "enumMember": [
+            "variable.other.enummember.uni"
+          ],
+          "namespace": [
+            "entity.name.namespace.uni"
+          ],
+          "interface": [
+            "entity.name.type.interface.uni"
+          ],
+          "struct": [
+            "entity.name.type.struct.uni"
+          ],
+          "enum": [
+            "entity.name.type.enum.uni"
+          ],
+          "typeParameter": [
+            "entity.name.type.parameter.uni"
+          ],
+          "property": [
+            "variable.other.property.uni"
+          ],
+          "method": [
+            "entity.name.function.method.uni"
+          ]
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "uni",
+        "path": "./snippets/uni.json"
+      }
+    ],
+    "configuration": {
+      "title": "Uni",
+      "properties": {
+        "uni.path": {
+          "type": "string",
+          "default": "uni",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `uni` executable: a name found on `PATH`, or a full path. The language server is this program run as `uni lsp`."
+        },
+        "uni.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Log the messages between VS Code and the language server in the \"Uni Language Server\" output."
+        },
+        "uni.fixOnSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "markdownDescription": "Apply every safe fix when a Uni file is saved, as `uni fix` does. Safe fixes are the quick fixes the language server marks as preferred."
+        },
+        "uni.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Show `Run` and `Debug` above `fn main`."
+        },
+        "uni.debug.adapter": {
+          "type": "string",
+          "enum": [
+            "lldb-dap",
+            "lldb"
+          ],
+          "enumDescriptions": [
+            "The LLDB DAP extension (llvm-vs-code-extensions.lldb-dap)",
+            "CodeLLDB (vadimcn.vscode-lldb)"
+          ],
+          "default": "lldb-dap",
+          "scope": "window",
+          "markdownDescription": "The debugger extension that `Uni: Debug File` and `uni` launch configurations start."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[uni]": {
+        "editor.formatOnSave": true,
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.detectIndentation": false,
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "commands": [
+      {
+        "command": "uni.run",
+        "title": "Run File",
+        "category": "Uni",
+        "icon": "$(play)"
+      },
+      {
+        "command": "uni.test",
+        "title": "Test File",
+        "category": "Uni",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "uni.debug",
+        "title": "Debug File",
+        "category": "Uni",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "uni.explain",
+        "title": "Explain Error",
+        "category": "Uni"
+      },
+      {
+        "command": "uni.applySafeFixes",
+        "title": "Apply Safe Fixes",
+        "category": "Uni"
+      },
+      {
+        "command": "uni.restartServer",
+        "title": "Restart Language Server",
+        "category": "Uni"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "uni.run",
+          "when": "editorLangId == uni"
+        },
+        {
+          "command": "uni.test",
+          "when": "editorLangId == uni"
+        },
+        {
+          "command": "uni.debug",
+          "when": "editorLangId == uni"
+        },
+        {
+          "command": "uni.applySafeFixes",
+          "when": "editorLangId == uni"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "uni.run",
+          "when": "resourceLangId == uni",
+          "group": "navigation@1"
+        },
+        {
+          "command": "uni.debug",
+          "when": "resourceLangId == uni",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "uni"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "uni",
+        "label": "Uni",
+        "languages": [
+          "uni"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The Uni file or project folder to build with `uni build -g` and debug.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments for the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The folder the program runs in.",
+                "default": "${workspaceFolder}"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables for the program.",
+                "default": {}
+              },
+              "adapter": {
+                "type": "string",
+                "enum": [
+                  "lldb-dap",
+                  "lldb"
+                ],
+                "description": "The debugger extension to use. The default is the `uni.debug.adapter` setting."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the start of the program.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "uni",
+            "request": "launch",
+            "name": "Uni: debug this file",
+            "program": "${file}",
+            "args": [],
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Uni: Debug File",
+            "description": "Build the open Uni file with `uni build -g` and debug it. The extension builds it and starts the debugger named by `uni.debug.adapter`.",
+            "body": {
+              "type": "uni",
+              "request": "launch",
+              "name": "Uni: debug this file",
+              "program": "^\"\\${file}\"",
+              "args": [],
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "Uni: Debug with lldb-dap",
+            "description": "Build the open Uni file with the `uni: build debug` task, then launch it through the LLDB DAP extension.",
+            "body": {
+              "type": "lldb-dap",
+              "request": "launch",
+              "name": "Uni: debug (lldb-dap)",
+              "program": "^\"\\${fileDirname}/\\${fileBasenameNoExtension}\"",
+              "args": [],
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "preLaunchTask": "uni: build debug"
+            }
+          },
+          {
+            "label": "Uni: Debug with CodeLLDB",
+            "description": "Build the open Uni file with the `uni: build debug` task, then launch it through CodeLLDB.",
+            "body": {
+              "type": "lldb",
+              "request": "launch",
+              "name": "Uni: debug (CodeLLDB)",
+              "program": "^\"\\${fileDirname}/\\${fileBasenameNoExtension}\"",
+              "args": [],
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "preLaunchTask": "uni: build debug"
+            }
+          }
+        ]
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "uni",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "build",
+              "check",
+              "test",
+              "run",
+              "fmt",
+              "fix"
+            ],
+            "description": "The `uni` command to run."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its arguments, as on the command line."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "uni",
+        "label": "Uni errors",
+        "owner": "uni-cli",
+        "source": "uni",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(error|warning)(?:\\[([A-Z]\\d+)\\])?: (.*)$",
+            "severity": 1,
+            "code": 2,
+            "message": 3
+          },
+          {
+            "regexp": "^\\s*--> (.+):(\\d+):(\\d+)\\s*$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "sync-grammar": "node scripts/sync-grammar.js",
+    "test": "node scripts/sync-grammar.js --check && node test/smoke.js",
+    "package": "npm run sync-grammar && npx @vscode/vsce package --allow-missing-repository --skip-license"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

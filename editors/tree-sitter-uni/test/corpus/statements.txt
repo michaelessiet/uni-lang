@@ -1,0 +1,542 @@
+================================================================================
+Bindings and assignment
+================================================================================
+
+fn main() {
+    const a = 1
+    var b: i64 = 2
+    const (x, (y, _)) = pair
+    b = 3
+    b += 1
+    b -= 1
+    b *= 2
+    b /= 2
+    b %= 2
+    b &= 1
+    b |= 1
+    b ^= 1
+    b <<= 1
+    b >>= 1
+    items[0].name = "x"
+    p.* = 4
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (integer_literal))
+      (variable_declaration
+        (identifier)
+        (type_identifier)
+        (integer_literal))
+      (variable_declaration
+        (tuple_binding
+          (identifier)
+          (tuple_binding
+            (identifier)
+            (identifier)))
+        (identifier))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (field_expression
+          (index_expression
+            (identifier)
+            (integer_literal))
+          (identifier))
+        (string_literal
+          (string_content)))
+      (assignment_statement
+        (deref_expression
+          (identifier))
+        (integer_literal)))))
+
+================================================================================
+Loops
+================================================================================
+
+fn main() {
+    while i < 10 { i += 1 }
+    while const line = lines.next() {
+        print(line)
+    }
+    for x in items {}
+    for i, x in items {}
+    for mut x in items {}
+    for (k, v) in pairs {}
+    for _ in 0..3 {
+        break
+    }
+    for i in 0..=n { continue }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (while_statement
+        (binary_expression
+          (identifier)
+          (integer_literal))
+        (block
+          (assignment_statement
+            (identifier)
+            (integer_literal))))
+      (while_statement
+        (let_condition
+          (identifier)
+          (call_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (arguments)))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (identifier)))))))
+      (for_statement
+        (identifier)
+        (identifier)
+        (block))
+      (for_statement
+        (identifier)
+        (identifier)
+        (identifier)
+        (block))
+      (for_statement
+        (identifier)
+        (identifier)
+        (block))
+      (for_statement
+        (tuple_binding
+          (identifier)
+          (identifier))
+        (identifier)
+        (block))
+      (for_statement
+        (identifier)
+        (binary_expression
+          (integer_literal)
+          (integer_literal))
+        (block
+          (break_statement)))
+      (for_statement
+        (identifier)
+        (binary_expression
+          (integer_literal)
+          (identifier))
+        (block
+          (continue_statement))))))
+
+================================================================================
+Return, defer, assert, unsafe
+================================================================================
+
+fn main() {
+    defer file.close()
+    assert x > 0
+    unsafe {
+        p.* = 1
+    }
+    return
+}
+
+fn other(): i64 {
+    return 1
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (defer_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments)))
+      (assert_statement
+        (binary_expression
+          (identifier)
+          (integer_literal)))
+      (unsafe_block
+        (block
+          (assignment_statement
+            (deref_expression
+              (identifier))
+            (integer_literal))))
+      (return_statement)))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal)))))
+
+================================================================================
+If and else
+================================================================================
+
+fn main() {
+    if a { b() }
+    if a {
+        b()
+    } else if c {
+        d()
+    } else {
+        e()
+    }
+    if const v = lookup(key) {
+        use(v)
+    }
+    else {
+        none()
+    }
+    const s = if ok { "yes" } else { "no" }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (else_clause
+            (if_expression
+              (identifier)
+              (block
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (arguments))))
+              (else_clause
+                (block
+                  (expression_statement
+                    (call_expression
+                      (identifier)
+                      (arguments)))))))))
+      (expression_statement
+        (if_expression
+          (let_condition
+            (identifier)
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (identifier)))))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier))))))
+          (else_clause
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments)))))))
+      (variable_declaration
+        (identifier)
+        (if_expression
+          (identifier)
+          (block
+            (expression_statement
+              (string_literal
+                (string_content))))
+          (else_clause
+            (block
+              (expression_statement
+                (string_literal
+                  (string_content))))))))))
+
+================================================================================
+Match
+================================================================================
+
+fn main() {
+    match shape {
+        Circle(r) => print(r)
+        Rect(w, mut h) => {
+            print(w)
+        }
+        Dot => print("dot"),
+        _ => {}
+    }
+    const n = match x {
+        0 => "zero"
+        1 | 2 | -3 => "small",
+        'a' => "char"
+        "s" => "string"
+        true => "bool"
+        (0, _) => "tuple"
+        other => "large"
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (call_expression
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier)))))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier)
+                (mut_pattern
+                  (identifier)))
+              (block
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (arguments
+                      (argument
+                        (identifier)))))))
+            (match_arm
+              (identifier)
+              (call_expression
+                (identifier)
+                (arguments
+                  (argument
+                    (string_literal
+                      (string_content))))))
+            (match_arm
+              (identifier)
+              (block)))))
+      (variable_declaration
+        (identifier)
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (integer_literal)
+              (string_literal
+                (string_content)))
+            (match_arm
+              (integer_literal)
+              (integer_literal)
+              (negative_literal
+                (integer_literal))
+              (string_literal
+                (string_content)))
+            (match_arm
+              (char_literal)
+              (string_literal
+                (string_content)))
+            (match_arm
+              (string_literal
+                (string_content))
+              (string_literal
+                (string_content)))
+            (match_arm
+              (boolean_literal)
+              (string_literal
+                (string_content)))
+            (match_arm
+              (tuple_pattern
+                (integer_literal)
+                (identifier))
+              (string_literal
+                (string_content)))
+            (match_arm
+              (identifier)
+              (string_literal
+                (string_content)))))))))
+
+================================================================================
+Newlines
+================================================================================
+
+fn main() {
+    const total = first +
+        second
+    const chained = items
+        .iter()
+        // a comment between the lines
+        .map((n) => n * 2)
+
+        .sum()
+    const either = a
+        ?? b
+    const both = a
+        && b
+        || c
+    call(
+        1,
+        2,
+    )
+    const list = [
+        1,
+        2
+    ]
+    const v = p.*
+    -x
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (field_expression
+            (call_expression
+              (field_expression
+                (call_expression
+                  (field_expression
+                    (identifier)
+                    (identifier))
+                  (arguments))
+                (comment)
+                (identifier))
+              (arguments
+                (argument
+                  (closure_expression
+                    (closure_parameters
+                      (closure_parameter
+                        (identifier)))
+                    (binary_expression
+                      (identifier)
+                      (integer_literal))))))
+            (identifier))
+          (arguments)))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (integer_literal))
+            (argument
+              (integer_literal)))))
+      (variable_declaration
+        (identifier)
+        (list_expression
+          (integer_literal)
+          (integer_literal)))
+      (variable_declaration
+        (identifier)
+        (deref_expression
+          (identifier)))
+      (expression_statement
+        (unary_expression
+          (identifier))))))
+
+================================================================================
+Comments
+================================================================================
+
+/// Adds numbers.
+fn add() {} // trailing
+// plain
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (doc_comment)
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block))
+  (comment)
+  (comment))

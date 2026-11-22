@@ -1,0 +1,243 @@
+================================================================================
+Numbers
+================================================================================
+
+fn main() {
+    a = 42
+    a = 1_000_000
+    a = 0xFF
+    a = 0b1010
+    a = 0o17
+    a = 3.14
+    a = 1e-9
+    a = 2.5E+3
+    a = 1..2
+    a = t.0
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (integer_literal))
+      (assignment_statement
+        (identifier)
+        (float_literal))
+      (assignment_statement
+        (identifier)
+        (float_literal))
+      (assignment_statement
+        (identifier)
+        (float_literal))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (integer_literal)
+          (integer_literal)))
+      (assignment_statement
+        (identifier)
+        (field_expression
+          (identifier)
+          (integer_literal))))))
+
+================================================================================
+Characters, booleans, null
+================================================================================
+
+fn main() {
+    a = 'a'
+    a = '\n'
+    a = '\''
+    a = '\u{1F600}'
+    a = true
+    a = false
+    a = null
+    a = self
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (char_literal))
+      (assignment_statement
+        (identifier)
+        (char_literal))
+      (assignment_statement
+        (identifier)
+        (char_literal))
+      (assignment_statement
+        (identifier)
+        (char_literal))
+      (assignment_statement
+        (identifier)
+        (boolean_literal))
+      (assignment_statement
+        (identifier)
+        (boolean_literal))
+      (assignment_statement
+        (identifier)
+        (null_literal))
+      (assignment_statement
+        (identifier)
+        (self)))))
+
+================================================================================
+Strings
+================================================================================
+
+fn main() {
+    a = ""
+    a = "plain // not a comment"
+    a = "esc \n \" \{ \} \u{41}"
+    a = "hi {name}!"
+    a = "{a}{b} {c}"
+    a = "{total:.2} {n:>8} {n:<8} {n:08} {n:x} {n:8.3}"
+    a = "{if ok { "yes" } else { "no" }}"
+    a = "{f(x, "s")[0].y + 1}"
+    a = "{Point { x: 1 }.x}"
+    a = c"hello\n"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (string_literal))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content)))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content)
+          (interpolation
+            (identifier))
+          (string_content)))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (interpolation
+            (identifier))
+          (interpolation
+            (identifier))
+          (string_content)
+          (interpolation
+            (identifier))))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (interpolation
+            (if_expression
+              (identifier)
+              (block
+                (expression_statement
+                  (string_literal
+                    (string_content))))
+              (else_clause
+                (block
+                  (expression_statement
+                    (string_literal
+                      (string_content)))))))))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (interpolation
+            (binary_expression
+              (field_expression
+                (index_expression
+                  (call_expression
+                    (identifier)
+                    (arguments
+                      (argument
+                        (identifier))
+                      (argument
+                        (string_literal
+                          (string_content)))))
+                  (integer_literal))
+                (identifier))
+              (integer_literal)))))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (interpolation
+            (field_expression
+              (struct_expression
+                (identifier)
+                (initializer_list
+                  (field_initializer
+                    (identifier)
+                    (integer_literal))))
+              (identifier)))))
+      (assignment_statement
+        (identifier)
+        (c_string_literal
+          (string_content)
+          (escape_sequence))))))

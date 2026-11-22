@@ -1,0 +1,427 @@
+================================================================================
+Imports
+================================================================================
+
+import math
+import util.money as fmt
+import store.item.{Item, Category as Cat}
+import pkg json.parser
+import c "math.h" link "m"
+import c "stdio.h" as io
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (import_list
+      (import_item
+        (identifier))
+      (import_item
+        (identifier)
+        (identifier))))
+  (import_declaration
+    (identifier)
+    (module_path
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (identifier)
+    (string_literal
+      (string_content))
+    (identifier)
+    (string_literal
+      (string_content)))
+  (import_declaration
+    (identifier)
+    (string_literal
+      (string_content))
+    (identifier)))
+
+================================================================================
+Constants and type aliases
+================================================================================
+
+const MAX_SIZE = 64
+pub const NAME: str = "uni"
+type Pair<T> = (T, T)
+pub type Scores = Map<str, i64>
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (integer_literal))
+  (const_declaration
+    (visibility_modifier)
+    (identifier)
+    (type_identifier)
+    (string_literal
+      (string_content)))
+  (type_alias
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (tuple_type
+      (type_identifier)
+      (type_identifier)))
+  (type_alias
+    (visibility_modifier)
+    (identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))))
+
+================================================================================
+Functions
+================================================================================
+
+fn add(a: i64, b: i64 = 1): i64 {
+    return a + b
+}
+
+pub async fn fetch(own url: String, mut out: List<u8>): Result<void> {
+}
+
+unsafe fn poke(p: *u8) {}
+
+fn first<T: Show + Eq, U>(items: [T]): &mut T {
+    return items[0]
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)
+        (integer_literal)))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (void_type)))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier))))
+    (block))
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)
+        (type_identifier)
+        (type_identifier))
+      (type_parameter
+        (identifier)))
+    (parameters
+      (parameter
+        (identifier)
+        (slice_type
+          (type_identifier))))
+    (reference_type
+      (type_identifier))
+    (block
+      (return_statement
+        (index_expression
+          (identifier)
+          (integer_literal))))))
+
+================================================================================
+Attributes and extern
+================================================================================
+
+@blocking
+pub fn slow() {}
+
+pub @inline fn fast() {}
+
+extern fn strlen(s: *u8): i64
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (attribute
+      (identifier))
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (block))
+  (function_declaration
+    (visibility_modifier)
+    (attribute
+      (identifier))
+    (identifier)
+    (parameters)
+    (block))
+  (extern_declaration
+    (function_signature
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (pointer_type
+            (type_identifier))))
+      (type_identifier))))
+
+================================================================================
+Structs
+================================================================================
+
+struct Point {
+    x: f64 = 0.0
+    y: f64, type: str
+
+    fn len(self): f64 {
+        return self.x
+    }
+
+    pub fn any(mut self, own other: Point) {}
+    @blocking
+    async fn load(self) {}
+}
+
+struct Stack<T> implements Show, Sized<T> { items: List<T> }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (field_declaration
+        (identifier)
+        (type_identifier)
+        (float_literal))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (function_declaration
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier)
+        (block
+          (return_statement
+            (field_expression
+              (self)
+              (identifier)))))
+      (function_declaration
+        (visibility_modifier)
+        (identifier)
+        (parameters
+          (parameter
+            (self))
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (block))
+      (function_declaration
+        (attribute
+          (identifier))
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (block))))
+  (struct_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (implements_clause
+      (type_identifier)
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier))))
+    (struct_body
+      (field_declaration
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))))
+
+================================================================================
+Enums
+================================================================================
+
+enum Direction { North, East, South, West }
+
+enum Shape implements Show {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64),
+    Dot
+
+    fn area(self): f64 { return 0.0 }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (identifier)
+    (enum_body
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier))))
+  (enum_declaration
+    (identifier)
+    (implements_clause
+      (type_identifier))
+    (enum_body
+      (enum_variant
+        (identifier)
+        (variant_fields
+          (field_declaration
+            (identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier)
+        (variant_fields
+          (field_declaration
+            (identifier)
+            (type_identifier))
+          (field_declaration
+            (identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier))
+      (function_declaration
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier)
+        (block
+          (return_statement
+            (float_literal)))))))
+
+================================================================================
+Interfaces
+================================================================================
+
+interface Show {
+    fn show(self): String
+    async fn load(mut self, id: i64): Result<void>,
+    fn type(self): str
+}
+
+interface Container<T> {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (interface_body
+      (function_signature
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier))
+      (function_signature
+        (identifier)
+        (parameters
+          (parameter
+            (self))
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (void_type))))
+      (function_signature
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier))))
+  (interface_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (interface_body)))
+
+================================================================================
+Tests
+================================================================================
+
+test "adds two numbers" {
+    assert add(1, 2) == 3
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (test_declaration
+    (string_literal
+      (string_content))
+    (block
+      (assert_statement
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (integer_literal))
+              (argument
+                (integer_literal))))
+          (integer_literal))))))

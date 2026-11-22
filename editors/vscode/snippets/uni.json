@@ -1,0 +1,87 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "description": "A function",
+    "body": ["fn ${1:name}(${2}): ${3:void} {", "\t$0", "}"]
+  },
+  "Async function": {
+    "prefix": ["async fn", "afn"],
+    "description": "An async function",
+    "body": ["async fn ${1:name}(${2}): ${3:Result<void>} {", "\t$0", "}"]
+  },
+  "Main": {
+    "prefix": "main",
+    "description": "The program's entry point",
+    "body": ["fn main() {", "\t$0", "}"]
+  },
+  "Main with errors": {
+    "prefix": "mainr",
+    "description": "An entry point that can use `?`",
+    "body": ["fn main(): Result<void> {", "\t$0", "}"]
+  },
+  "Struct": {
+    "prefix": "struct",
+    "description": "A struct with a field and a method",
+    "body": ["struct ${1:Name} {", "\t${2:field}: ${3:i64}", "", "\tfn ${4:method}(self)${5} {", "\t\t$0", "\t}", "}"]
+  },
+  "Enum": {
+    "prefix": "enum",
+    "description": "An enum",
+    "body": ["enum ${1:Name} {", "\t${2:First}", "\t${3:Second}($4)", "}"]
+  },
+  "Interface": {
+    "prefix": "interface",
+    "description": "An interface",
+    "body": ["interface ${1:Name} {", "\tfn ${2:method}(self)${3}", "}"]
+  },
+  "Match": {
+    "prefix": "match",
+    "description": "A match statement",
+    "body": ["match ${1:value} {", "\t${2:Pattern} => ${3:result}", "\t_ => $0", "}"]
+  },
+  "Test": {
+    "prefix": "test",
+    "description": "A test block, run by `uni test`",
+    "body": ["test \"${1:what it checks}\" {", "\tassert $0", "}"]
+  },
+  "For": {
+    "prefix": "for",
+    "description": "A loop over a collection or a range",
+    "body": ["for ${1:item} in ${2:items} {", "\t$0", "}"]
+  },
+  "For range": {
+    "prefix": "fori",
+    "description": "A loop over a range of numbers",
+    "body": ["for ${1:i} in 0..${2:count} {", "\t$0", "}"]
+  },
+  "While": {
+    "prefix": "while",
+    "description": "A while loop",
+    "body": ["while ${1:condition} {", "\t$0", "}"]
+  },
+  "If": {
+    "prefix": "if",
+    "description": "An if statement",
+    "body": ["if ${1:condition} {", "\t$0", "}"]
+  },
+  "If else": {
+    "prefix": "ife",
+    "description": "An if statement with an else branch",
+    "body": ["if ${1:condition} {", "\t$2", "} else {", "\t$0", "}"]
+  },
+  "If const": {
+    "prefix": ["if const", "ifc"],
+    "description": "Unwrap an optional when it has a value",
+    "body": ["if const ${1:value} = ${2:optional} {", "\t$0", "}"]
+  },
+  "Print": {
+    "prefix": "print",
+    "description": "Print a line",
+    "body": ["print(\"$1\")$0"]
+  },
+  "Import C": {
+    "prefix": "importc",
+    "description": "Import a C header",
+    "body": ["import c \"${1:stdio.h}\""]
+  }
+}

@@ -1,0 +1,33 @@
+# Uni for Helix. Append this to ~/.config/helix/languages.toml
+# (or to .helix/languages.toml in a project). See README.md.
+
+[[language]]
+name = "uni"
+scope = "source.uni"
+injection-regex = "uni"
+file-types = ["uni"]
+roots = ["uni.toml"]
+comment-tokens = ["//", "///"]
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["uni-lsp"]
+# `uni fmt` formats files in place and cannot read standard input, so there is
+# no `formatter` entry: `:format` and format-on-save go through the language
+# server, which answers textDocument/formatting.
+auto-format = true
+
+[language.auto-pairs]
+'(' = ')'
+'{' = '}'
+'[' = ']'
+'"' = '"'
+
+[language-server.uni-lsp]
+command = "uni"
+args = ["lsp"]
+
+[[grammar]]
+name = "uni"
+# Set `rev` to a commit of the repository (a full hash; Helix needs one).
+source = { git = "https://github.com/michaelessiet/uni-lang", rev = "REPLACE_WITH_COMMIT_HASH", subpath = "editors/tree-sitter-uni" }
+# From a local checkout instead:
+# source = { path = "/path/to/uni-lang/editors/tree-sitter-uni" }

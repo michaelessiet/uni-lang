@@ -1,0 +1,757 @@
+================================================================================
+Operators
+================================================================================
+
+fn main() {
+    x = a + b * c - d / e % f
+    x = a +% b -% c *% d
+    x = a == b || c != d && e < f
+    x = a <= b
+    x = a >= b
+    x = a > b
+    x = a & b | c ^ d
+    x = a << 2 >> 1
+    x = -a + !b - ~c
+    x = a ?? b ?? c
+    x = &a
+    x = a as i64 + 1
+    x = a as f64? ?? 0.0
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (identifier))))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (binary_expression
+            (identifier)
+            (identifier))))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (binary_expression
+              (identifier)
+              (identifier)))))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (binary_expression
+            (identifier)
+            (identifier))))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (integer_literal))
+          (integer_literal)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (unary_expression
+              (identifier))
+            (unary_expression
+              (identifier)))
+          (unary_expression
+            (identifier))))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier)))
+      (assignment_statement
+        (identifier)
+        (reference_expression
+          (identifier)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (cast_expression
+            (identifier)
+            (type_identifier))
+          (integer_literal)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (cast_expression
+            (identifier)
+            (optional_type
+              (type_identifier)))
+          (float_literal))))))
+
+================================================================================
+Postfix
+================================================================================
+
+fn main() {
+    a.b.c(1)[2].0.1
+    f(x)?
+    g(x)!
+    const r = await task
+    const s = await fetch(url)?.body!
+    p.*.field
+    routes.any(f).type.match
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (field_expression
+          (field_expression
+            (index_expression
+              (call_expression
+                (field_expression
+                  (field_expression
+                    (identifier)
+                    (identifier))
+                  (identifier))
+                (arguments
+                  (argument
+                    (integer_literal))))
+              (integer_literal))
+            (integer_literal))
+          (integer_literal)))
+      (expression_statement
+        (try_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))))
+      (expression_statement
+        (unwrap_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))))
+      (variable_declaration
+        (identifier)
+        (await_expression
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (unwrap_expression
+          (field_expression
+            (try_expression
+              (await_expression
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (identifier))))))
+            (identifier))))
+      (expression_statement
+        (field_expression
+          (deref_expression
+            (identifier))
+          (identifier)))
+      (expression_statement
+        (field_expression
+          (field_expression
+            (call_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (arguments
+                (argument
+                  (identifier))))
+            (identifier))
+          (identifier))))))
+
+================================================================================
+Calls and arguments
+================================================================================
+
+fn main() {
+    f()
+    f(1, name: 2, mut x, type: mut y,)
+    repeat(3) {
+        total += 1
+    }
+    spawn(() => fib(25))
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (integer_literal))
+            (argument
+              (identifier)
+              (integer_literal))
+            (argument
+              (identifier))
+            (argument
+              (identifier)
+              (identifier)))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (integer_literal)))
+          (block
+            (assignment_statement
+              (identifier)
+              (integer_literal)))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (closure_expression
+                (closure_parameters)
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (integer_literal))))))))))))
+
+================================================================================
+Generics in expressions
+================================================================================
+
+fn main() {
+    const a = List<i64>.new()
+    const b = Map<str, List<i64>>.new()
+    const c = arena.alloc<Token>(n)
+    const d = shapes.Stack<i64>.new()
+    const e = Stack<i64> { items: [] }
+    const f = a < b
+    const g = a < b && c > (d)
+    const h = size_of<Point>()
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (field_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (identifier))
+          (arguments)))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (field_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)
+                (generic_type
+                  (type_identifier)
+                  (type_arguments
+                    (type_identifier)))))
+            (identifier))
+          (arguments)))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (argument
+              (identifier)))))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (field_expression
+            (generic_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type_identifier)))
+            (identifier))
+          (arguments)))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (identifier)
+              (list_expression)))))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (binary_expression
+            (identifier)
+            (parenthesized_expression
+              (identifier)))))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (arguments))))))
+
+================================================================================
+Struct, map and set literals
+================================================================================
+
+fn main() {
+    const p = Point { x: 1, y: 2 }
+    const q = Point {
+        x: 1
+        type: "t",
+    }
+    const e = Empty {}
+    const m = Map<str, i64> { "a": 1, "b": 2 }
+    const s = Set<i64> { 1, 2, 3 }
+    const c = shapes.Circle { radius: 1.0 }
+    const n = Scores {
+        key: 1
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (identifier)
+              (integer_literal))
+            (field_initializer
+              (identifier)
+              (integer_literal)))))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (identifier)
+              (integer_literal))
+            (field_initializer
+              (identifier)
+              (string_literal
+                (string_content))))))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (identifier)
+          (initializer_list)))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)
+              (type_identifier)))
+          (initializer_list
+            (map_entry
+              (string_literal
+                (string_content))
+              (integer_literal))
+            (map_entry
+              (string_literal
+                (string_content))
+              (integer_literal)))))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (initializer_list
+            (integer_literal)
+            (integer_literal)
+            (integer_literal))))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (initializer_list
+            (field_initializer
+              (identifier)
+              (float_literal)))))
+      (variable_declaration
+        (identifier)
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (identifier)
+              (integer_literal))))))))
+
+================================================================================
+No struct literal in a header
+================================================================================
+
+fn main() {
+    if x == Red { a() }
+    for item in Items { b() }
+    while ready(queue) { c() }
+    match Kind.of(x) { _ => d() }
+    if f(Point { x: 1 }) { e() }
+    if (Point { x: 1 }).x > 0 { e() }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (for_statement
+        (identifier)
+        (identifier)
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments)))))
+      (while_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (identifier))))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments)))))
+      (expression_statement
+        (match_expression
+          (call_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (arguments
+              (argument
+                (identifier))))
+          (match_block
+            (match_arm
+              (identifier)
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (expression_statement
+        (if_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (struct_expression
+                  (identifier)
+                  (initializer_list
+                    (field_initializer
+                      (identifier)
+                      (integer_literal)))))))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (field_expression
+              (parenthesized_expression
+                (struct_expression
+                  (identifier)
+                  (initializer_list
+                    (field_initializer
+                      (identifier)
+                      (integer_literal)))))
+              (identifier))
+            (integer_literal))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))
+
+================================================================================
+Closures
+================================================================================
+
+fn main() {
+    const a = (x) => x + 1
+    const b = (x: i64, y: i64) => {
+        return x + y
+    }
+    const c = () => 0
+    const d = async (req) => {
+        await handle(req)
+    }
+    const e = (a + b) * c
+    const f = (a, b)
+    const g = ((x) => x)(1)
+    items.sort_by((a, b) => a.len < b.len)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (closure_expression
+          (closure_parameters
+            (closure_parameter
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (integer_literal))))
+      (variable_declaration
+        (identifier)
+        (closure_expression
+          (closure_parameters
+            (closure_parameter
+              (identifier)
+              (type_identifier))
+            (closure_parameter
+              (identifier)
+              (type_identifier)))
+          (block
+            (return_statement
+              (binary_expression
+                (identifier)
+                (identifier))))))
+      (variable_declaration
+        (identifier)
+        (closure_expression
+          (closure_parameters)
+          (integer_literal)))
+      (variable_declaration
+        (identifier)
+        (closure_expression
+          (closure_parameters
+            (closure_parameter
+              (identifier)))
+          (block
+            (expression_statement
+              (await_expression
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (identifier)))))))))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (parenthesized_expression
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (tuple_expression
+          (identifier)
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (call_expression
+          (parenthesized_expression
+            (closure_expression
+              (closure_parameters
+                (closure_parameter
+                  (identifier)))
+              (identifier)))
+          (arguments
+            (argument
+              (integer_literal)))))
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (closure_expression
+                (closure_parameters
+                  (closure_parameter
+                    (identifier))
+                  (closure_parameter
+                    (identifier)))
+                (binary_expression
+                  (field_expression
+                    (identifier)
+                    (identifier))
+                  (field_expression
+                    (identifier)
+                    (identifier)))))))))))
+
+================================================================================
+Handles and collections
+================================================================================
+
+fn main() {
+    const a = shared Node { value: 1 }
+    const b = shared mut List<i64>.new()
+    const c = weak a
+    const d = [1, 2, 3]
+    const e = []
+    const f = (1, "two", 3.0)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (handle_expression
+          (struct_expression
+            (identifier)
+            (initializer_list
+              (field_initializer
+                (identifier)
+                (integer_literal))))))
+      (variable_declaration
+        (identifier)
+        (handle_expression
+          (call_expression
+            (field_expression
+              (generic_expression
+                (identifier)
+                (type_arguments
+                  (type_identifier)))
+              (identifier))
+            (arguments))))
+      (variable_declaration
+        (identifier)
+        (handle_expression
+          (identifier)))
+      (variable_declaration
+        (identifier)
+        (list_expression
+          (integer_literal)
+          (integer_literal)
+          (integer_literal)))
+      (variable_declaration
+        (identifier)
+        (list_expression))
+      (variable_declaration
+        (identifier)
+        (tuple_expression
+          (integer_literal)
+          (string_literal
+            (string_content))
+          (float_literal))))))

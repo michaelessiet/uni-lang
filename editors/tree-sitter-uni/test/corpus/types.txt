@@ -1,0 +1,151 @@
+================================================================================
+Type forms
+================================================================================
+
+fn f(
+    a: i64?,
+    b: List<Map<str, [u8]>>,
+    c: [f64; 3],
+    d: (i64, str),
+    e: fn(i64, str): bool,
+    g: fn(),
+    h: *u8,
+    i: shared mut Node,
+    j: weak Node?,
+    k: any Show,
+    l: any shapes.Shape,
+    m: shapes.Stack<i64>,
+    n: List<fn(i64): i64>,
+    o: **void,
+) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)
+                (slice_type
+                  (type_identifier)))))))
+      (parameter
+        (identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal)))
+      (parameter
+        (identifier)
+        (tuple_type
+          (type_identifier)
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (function_type
+          (parameter_types
+            (type_identifier)
+            (type_identifier))
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (function_type
+          (parameter_types)))
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (handle_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (optional_type
+          (handle_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (interface_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (interface_type
+          (qualified_type
+            (identifier)
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (generic_type
+          (qualified_type
+            (identifier)
+            (type_identifier))
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (function_type
+              (parameter_types
+                (type_identifier))
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (pointer_type
+          (pointer_type
+            (void_type)))))
+    (block)))
+
+================================================================================
+Return types
+================================================================================
+
+fn a(): void {}
+fn b(): &Point {}
+fn c(): &mut List<i64> {}
+fn d(): fn(i64): i64? {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (void_type)
+    (block))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (reference_type
+      (type_identifier))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (reference_type
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier))))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (function_type
+      (parameter_types
+        (type_identifier))
+      (optional_type
+        (type_identifier)))
+    (block)))

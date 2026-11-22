@@ -1,0 +1,14 @@
+[
+  {
+    "label": "uni run $ZED_RELATIVE_FILE",
+    "command": "uni",
+    "args": ["run", "\"$ZED_FILE\""],
+    "tags": ["uni-main"]
+  },
+  {
+    "label": "uni test: $ZED_CUSTOM_uni_test_name",
+    "command": "uni",
+    "args": ["test", "--filter", "\"$ZED_CUSTOM_uni_test_name\"", "\"$ZED_FILE\""],
+    "tags": ["uni-test"]
+  }
+]
