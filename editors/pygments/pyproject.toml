@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pygments-uni"
+version = "0.1.0"
+description = "Pygments lexer for the Uni programming language"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+dependencies = ["Pygments>=2.11"]
+keywords = ["pygments", "uni", "lexer", "syntax highlighting"]
+
+[project.entry-points."pygments.lexers"]
+uni = "pygments_uni:UniLexer"
+
+[tool.setuptools]
+packages = ["pygments_uni"]

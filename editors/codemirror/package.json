@@ -1,0 +1,42 @@
+{
+  "name": "codemirror-lang-uni",
+  "version": "0.1.0",
+  "description": "Uni language support for CodeMirror 6 (Lezer grammar, highlighting, indentation, folding, completion)",
+  "type": "module",
+  "main": "dist/index.cjs",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./legacy": "./legacy/uni-cm5.js"
+  },
+  "sideEffects": false,
+  "files": ["dist", "src", "legacy"],
+  "scripts": {
+    "build:parser": "lezer-generator src/uni.grammar -o src/parser.js",
+    "build": "npm run build:parser && node build.mjs",
+    "test": "npm run build && node --test --test-reporter=spec test/*.test.js"
+  },
+  "keywords": ["codemirror", "lezer", "uni", "syntax", "highlighting"],
+  "license": "MIT",
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.0.0",
+    "@codemirror/language": "^6.0.0",
+    "@lezer/common": "^1.0.0",
+    "@lezer/highlight": "^1.0.0",
+    "@lezer/lr": "^1.0.0"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.0.0",
+    "@codemirror/state": "^6.0.0",
+    "@codemirror/view": "^6.0.0",
+    "@lezer/generator": "^1.0.0",
+    "codemirror": "^6.0.0",
+    "codemirror5": "npm:codemirror@^5.65.0",
+    "esbuild": "^0.24.0"
+  }
+}

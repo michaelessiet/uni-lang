@@ -1,0 +1,111 @@
+// SYNTAX TEST "Packages/Uni/Uni.sublime-syntax"
+// Generated assertions for Sublime Text's syntax test runner and syntect's `syntest`.
+
+import util.text.{shout, Style}
+// <- keyword.control.import.uni
+//     ^^^^ entity.name.namespace.uni
+//                ^^^^^ variable.other.uni
+//                       ^^^^^ support.class.uni
+
+const MAX_SIZE: i64 = 1_000_000
+// <- keyword.declaration.uni
+//    ^^^^^^^^ variable.other.constant.uni
+//              ^^^ support.type.uni
+//                    ^^^^^^^^^ constant.numeric.integer.decimal.uni
+
+const MASK = 0xFF_FF | 0b1010 | 3.14e-2
+//           ^^^^^^^ constant.numeric.integer.hexadecimal.uni
+//                     ^^^^^^ constant.numeric.integer.binary.uni
+//                              ^^^^^^^ constant.numeric.float.decimal.uni
+
+  @inline
+//^^^^^^^ variable.annotation.uni
+
+pub fn describe<T: Shape>(shape: T): String {
+// <- storage.modifier.uni
+//  ^^ keyword.declaration.function.uni
+//     ^^^^^^^^ entity.name.function.uni
+//                 ^^^^^ support.class.uni
+//                                   ^^^^^^ support.type.uni
+
+    return "{shape.name()} has area {shape.area():.2}\n"
+//  ^^^^^^ keyword.control.uni
+//         ^ string.quoted.double.uni punctuation.definition.string.begin.uni
+//          ^ meta.interpolation.uni punctuation.section.interpolation.begin.uni
+//           ^^^^^ meta.interpolation.uni variable.other.uni - string
+//                 ^^^^ meta.interpolation.uni variable.function.uni - string
+//                        ^^^^^^^^^^ string.quoted.double.uni - meta.interpolation
+//                                               ^^^ meta.interpolation.uni constant.other.placeholder.uni
+//                                                   ^^ string.quoted.double.uni constant.character.escape.uni
+
+struct Token implements Show {
+// <- keyword.declaration.struct.uni
+//     ^^^^^ entity.name.struct.uni
+//           ^^^^^^^^^^ storage.modifier.uni
+
+    type: str
+//  ^^^^ variable.other.member.uni - keyword
+//        ^^^ support.type.uni
+
+    fn any(self, mut other: Token): bool { return self.type == other.type }
+//     ^^^ entity.name.function.uni - keyword
+//         ^^^^ variable.language.self.uni
+//               ^^^ storage.modifier.uni
+//                                                     ^^^^ variable.other.member.uni - keyword
+//                                                          ^^ keyword.operator.comparison.uni
+
+    const token = Token { type: "name", span: (1, 2) }
+//                        ^^^^ variable.other.member.uni - keyword
+//                               ^^^^ string.quoted.double.uni
+
+    var grid = List<List<i64>>.new()
+//  ^^^ keyword.declaration.uni
+//             ^^^^ support.type.uni
+//                             ^^^ variable.function.uni
+
+    const label = "{if grid.len > 0 { "full" } else { "empty" }} \{literal\} {MAX_SIZE:>8}"
+//                  ^^ meta.interpolation.uni keyword.control.uni - string
+//                                     ^^^^ meta.interpolation.uni string.quoted.double.uni
+//                                             ^^^^ meta.interpolation.uni keyword.control.uni - string
+//                                                               ^^ string.quoted.double.uni constant.character.escape.uni - meta.interpolation
+//                                                                 ^^^^^^^ string.quoted.double.uni - meta.interpolation
+//                                                                                    ^^^ constant.other.placeholder.uni
+
+    const after = 1
+//  ^^^^^ keyword.declaration.uni - string
+//                ^ constant.numeric.integer.decimal.uni
+
+    const path = c"/tmp/file"
+//                 ^^^^^^^^^ string.quoted.double.c.uni
+
+    const letter = '\n'
+//                 ^^^^ string.quoted.single.uni
+
+    for i in 0..10 {
+//  ^^^ keyword.control.uni
+//        ^^ keyword.control.uni
+//           ^ constant.numeric.integer.decimal.uni
+//            ^^ keyword.operator.range.uni
+//              ^^ constant.numeric.integer.decimal.uni
+
+        if i % 2 == 0 && token.any(mut token) { continue }
+//                             ^^^ variable.function.uni - keyword
+//                                              ^^^^^^^^ keyword.control.uni
+
+    const value: i64? = None
+//                      ^^^^ constant.language.null.uni
+
+        Some(n) => print("got {n}"),
+//      ^^^^ support.function.uni
+//              ^^ keyword.operator.arrow.uni
+//                 ^^^^^ variable.function.uni
+//                             ^^ meta.interpolation.uni
+
+    unsafe { ptr.* = null } // trailing comment
+//  ^^^^^^ storage.modifier.uni
+//                   ^^^^ constant.language.null.uni
+//                          ^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.uni
+
+test "tokens compare by type" {
+// <- keyword.declaration.uni
+//    ^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.uni

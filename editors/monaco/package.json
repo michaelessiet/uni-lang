@@ -1,0 +1,20 @@
+{
+  "name": "monaco-uni",
+  "version": "0.1.0",
+  "description": "Monarch tokenizer and language configuration for Uni in the Monaco Editor",
+  "type": "module",
+  "main": "uni.monarch.js",
+  "exports": "./uni.monarch.js",
+  "types": "uni.monarch.d.ts",
+  "files": ["uni.monarch.js", "uni.monarch.d.ts"],
+  "scripts": {
+    "test": "node test/bundle.mjs && node --test --test-reporter=spec test/*.test.mjs"
+  },
+  "keywords": ["monaco", "monarch", "uni", "syntax"],
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "jsdom": "^25.0.0",
+    "monaco-editor": "^0.52.0"
+  }
+}

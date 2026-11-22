@@ -1,0 +1,380 @@
+// Lezer grammar for Uni (SPEC.md sections 3 and 23, compiler/src/parser.rs).
+//
+// The grammar is a little looser than the compiler: declarations and
+// statements may appear at any level, so that snippets highlight too.
+// The context-sensitive parts live in tokens.js:
+//   - newline: a statement end, only where the grammar can take one and the
+//     next line does not start with `.`, `??`, `&&`, `||` or `else`
+//   - fieldName / memberKw: a name before `:` or after `.`, keywords included
+//   - structBrace / blockBrace: `{` of a struct literal or a trailing block,
+//     never in the header of `if`, `while`, `for` or `match`
+//   - genericOpen: `<` of type arguments in an expression (`List<i64>.new()`)
+//   - closureOpen: `(` of a closure's parameters (`(a, b) => a + b`)
+//   - FormatSpec: `:.2` at the end of a string interpolation
+
+@precedence {
+  typeop @right,
+  member,
+  call,
+  postfix,
+  prefix,
+  cast @left,
+  times @left,
+  plus @left,
+  shift @left,
+  bitand @left,
+  bitxor @left,
+  bitor @left,
+  range @left,
+  compare @left,
+  and @left,
+  or @left,
+  coalesce @left,
+  else @right,
+  closure,
+  statement
+}
+
+@top Program { statements }
+
+@context trackContext from "./tokens.js"
+
+@external tokens uniTokens from "./tokens.js" {
+  newline,
+  fieldName,
+  memberKw,
+  structBrace[@name="{"],
+  blockBrace[@name="{"],
+  genericOpen[@name="<"],
+  closureOpen[@name="("],
+  FormatSpec,
+  shiftRight,
+  greaterEqual,
+  shiftRightAssign
+}
+
+@external specialize {capIdent} specializeCap from "./tokens.js" { constIdent, noneKw[@name=None] }
+
+@skip { space | lineBreak | LineComment | DocComment }
+
+statements { statement? (newline statement?)* }
+
+statement {
+  ImportDeclaration |
+  FunctionDeclaration |
+  ExternDeclaration |
+  StructDeclaration |
+  EnumDeclaration |
+  InterfaceDeclaration |
+  TypeAlias |
+  TestDeclaration |
+  VariableDeclaration |
+  WhileStatement |
+  ForStatement |
+  ReturnStatement |
+  BreakStatement { kw<"break"> } |
+  ContinueStatement { kw<"continue"> } |
+  AssertStatement { kw<"assert"> expression } |
+  DeferStatement { kw<"defer"> expression } |
+  UnsafeBlock { kw<"unsafe"> Block } |
+  AssignStatement { expression AssignOp expression } |
+  ExpressionStatement { expression }
+}
+
+modifiers { (Attribute | kw<"pub">)+ }
+
+Attribute { "@" AttributeName { identifier | capIdent | memberKw } }
+
+ImportDeclaration {
+  kw<"import"> (
+    ckw<"pkg">? ImportPath |
+    ckw<"c"> String (ckw<"link"> String)?
+  ) (kw<"as"> ImportAlias { identifier | capIdent | constIdent })?
+}
+
+ImportPath {
+  namespace ("." namespace)* ("." ImportList)?
+}
+
+ImportList { braceL commaSep<ImportName> braceR }
+
+ImportName { (identifier | capIdent | constIdent) (kw<"as"> (identifier | capIdent | constIdent))? }
+
+fnHead {
+  modifiers? kw<"unsafe">? kw<"async">? kw<"fn"> FunctionName TypeParams? ParamList ReturnType?
+}
+
+FunctionDeclaration { fnHead Block }
+
+FunctionSignature { fnHead }
+
+ExternDeclaration {
+  modifiers? kw<"extern"> kw<"fn"> FunctionName TypeParams? ParamList ReturnType?
+}
+
+FunctionName { identifier | memberKw }
+
+ParamList { parenL commaSep<Param> parenR }
+
+Param {
+  (kw<"mut"> | kw<"own">)? (kw<"self"> | VariableDefinition ":" type ("=" expression)?)
+}
+
+ReturnType { ":" ("&" kw<"mut">?)? type }
+
+TypeParams { "<" commaSep<TypeParam> ">" }
+
+TypeParam { TypeDefinition (":" type ("+" type)*)? }
+
+Implements { kw<"implements"> type ("," type)* }
+
+StructDeclaration {
+  modifiers? kw<"struct"> TypeDefinition TypeParams? Implements? StructBody
+}
+
+StructBody { braceL members<FieldDeclaration | FunctionDeclaration> braceR }
+
+FieldDeclaration { FieldName ":" type ("=" expression)? }
+
+FieldName { fieldName }
+
+EnumDeclaration {
+  modifiers? kw<"enum"> TypeDefinition TypeParams? Implements? EnumBody
+}
+
+EnumBody { braceL members<Variant | FunctionDeclaration> braceR }
+
+Variant { VariantName { capIdent | constIdent | noneKw } VariantFields? }
+
+VariantFields { parenL commaSep<FieldDeclaration> parenR }
+
+InterfaceDeclaration {
+  modifiers? kw<"interface"> TypeDefinition TypeParams? InterfaceBody
+}
+
+InterfaceBody { braceL members<FunctionSignature> braceR }
+
+TypeAlias { modifiers? kw<"type"> TypeDefinition TypeParams? "=" type }
+
+TestDeclaration { kw<"test"> String Block }
+
+VariableDeclaration {
+  modifiers? (kw<"const"> | kw<"var">) binding (":" type)? "=" expression
+}
+
+binding { VariableDefinition | ConstDefinition { constIdent | capIdent } | TupleBinding }
+
+TupleBinding { parenL commaSep<binding> parenR }
+
+WhileStatement { kw<"while"> condition Block }
+
+ForStatement { kw<"for"> kw<"mut">? binding ("," binding)? kw<"in"> expression Block }
+
+ReturnStatement { kw<"return"> expression? }
+
+condition { expression | LetCondition { kw<"const"> binding "=" expression } }
+
+Block { braceL statements braceR }
+
+trailingBlock[@name=Block] { blockBrace statements braceR }
+
+// Types
+
+type {
+  TypeName |
+  QualifiedType |
+  GenericType { (TypeName | QualifiedType) !typeop TypeArgs } |
+  OptionalType { type !typeop "?" } |
+  ArrayType { bracketL type (";" expression)? bracketR } |
+  TupleType { parenL commaSep<type> parenR } |
+  FunctionType { kw<"fn"> parenL commaSep<type> parenR (!typeop ":" type)? } |
+  PointerType { "*" type } |
+  HandleType { (kw<"shared"> | kw<"weak">) kw<"mut">? type } |
+  AnyType { kw<"any"> (TypeName | QualifiedType) } |
+  kw<"void">
+}
+
+QualifiedType { TypeName !typeop "." TypeName }
+
+TypeName { identifier | capIdent | constIdent | noneKw }
+
+namespace[@name=Namespace] { identifier }
+
+TypeDefinition { capIdent | constIdent | noneKw | identifier }
+
+TypeArgs { "<" commaSep<type> ">" }
+
+exprTypeArgs[@name=TypeArgs] { genericOpen commaSep<type> ">" }
+
+// Expressions
+
+expression {
+  Integer | Float | Char | String | CString |
+  Boolean |
+  kw<"null"> | kw<"self"> | noneKw |
+  VariableName { identifier } |
+  exprType |
+  ConstName |
+  ParenthesizedExpression { parenL commaSep<expression> parenR } |
+  ListExpression { bracketL commaSep<expression> bracketR } |
+  IfExpression |
+  MatchExpression |
+  ClosureExpression |
+  UnaryExpression { !prefix (ArithOp<"-"> | LogicOp<"!"> | BitOp<"~"> | BitOp<"&">) expression } |
+  HandleExpression { !prefix (kw<"shared"> kw<"mut">? | kw<"weak">) expression } |
+  AwaitExpression { !prefix kw<"await"> expression } |
+  BinaryExpression |
+  CastExpression { expression !cast kw<"as"> type } |
+  MemberExpression {
+    expression !member "." (PropertyName | exprType | noneKw | ConstName | TupleIndex { Integer } | DerefOp { "*" })
+  } |
+  CallExpression { expression !call ArgList trailingBlock? } |
+  GenericExpression { expression !call exprTypeArgs } |
+  IndexExpression { expression !call bracketL expression bracketR } |
+  StructLiteral { expression !call StructLiteralBody } |
+  TryExpression { expression !postfix "?" } |
+  UnwrapExpression { expression !postfix "!" }
+}
+
+PropertyName { identifier | memberKw }
+
+exprType[@name=TypeName] { capIdent }
+
+ConstName { constIdent }
+
+Boolean { kw<"true"> | kw<"false"> }
+
+BinaryExpression {
+  expression !times (ArithOp<"*" | "/" | "%" | "*%">) expression |
+  expression !plus (ArithOp<"+" | "-" | "+%" | "-%">) expression |
+  expression !shift (BitOp<"<<" | shiftRight>) expression |
+  expression !bitand BitOp<"&"> expression |
+  expression !bitxor BitOp<"^"> expression |
+  expression !bitor BitOp<"|"> expression |
+  expression !range (RangeOp { ".." | "..=" }) expression |
+  expression !compare (CompareOp<"==" | "!=" | "<" | "<=" | ">" | greaterEqual>) expression |
+  expression !and LogicOp<"&&"> expression |
+  expression !or LogicOp<"||"> expression |
+  expression !coalesce LogicOp<"??"> expression
+}
+
+ArgList { parenL commaSep<Argument> parenR }
+
+Argument { (ArgumentName { fieldName } ":")? kw<"mut">? expression }
+
+StructLiteralBody { structBrace members<Entry> braceR }
+
+Entry {
+  FieldName ":" expression |
+  expression (":" expression)?
+}
+
+IfExpression {
+  kw<"if"> condition Block (!else kw<"else"> (IfExpression | Block))?
+}
+
+MatchExpression { kw<"match"> expression MatchBody }
+
+MatchBody { braceL members<MatchArm> braceR }
+
+MatchArm { pattern ("|" pattern)* "=>" (expression | Block) }
+
+pattern {
+  VariableDefinition |
+  BindingPattern { kw<"mut"> VariableDefinition } |
+  VariantPattern { (exprType | ConstName | noneKw) PatternArgs? } |
+  LiteralPattern { ArithOp<"-">? (Integer | Float) | Char | Boolean | kw<"null"> | String } |
+  TuplePattern { parenL commaSep<pattern> parenR }
+}
+
+PatternArgs { parenL commaSep<pattern> parenR }
+
+ClosureExpression {
+  kw<"async">? ClosureParams "=>" (expression !closure | Block)
+}
+
+ClosureParams { closureOpen commaSep<ClosureParam> parenR }
+
+ClosureParam { VariableDefinition (":" type)? }
+
+VariableDefinition { identifier }
+
+// Strings
+
+@skip {} {
+  String { stringStart (stringContent | Escape | Interpolation)* stringEnd }
+  CString { cStringStart (cStringContent | cEscape)* cStringEnd }
+}
+
+Interpolation { InterpolationStart expression FormatSpec? braceR }
+
+@local tokens {
+  stringEnd { '"' }
+  Escape { "\\" (![u\n] | "u" | "u{" ![}\n"]* braceR) }
+  InterpolationStart[@name="{"] { "{" }
+  @else stringContent
+}
+
+@local tokens {
+  cStringEnd { '"' }
+  cEscape[@name=Escape] { "\\" ![\n] }
+  @else cStringContent
+}
+
+// Helpers
+
+kw<term> { @specialize[@name={term}]<identifier, term> }
+
+ckw<term> { @extend[@name={term}]<identifier, term> }
+
+commaSep<item> { (item ("," item)* ","?)? }
+
+members<item> { item? ((newline | ",") item?)* }
+
+ArithOp<expr> { expr }
+LogicOp<expr> { expr }
+BitOp<expr> { expr }
+CompareOp<expr> { expr }
+
+AssignOp { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | shiftRightAssign }
+
+@tokens {
+  space { $[ \t\r]+ }
+  lineBreak { "\n" }
+  LineComment { "//" ![\n]* }
+  DocComment { "///" ![\n]* }
+
+  identifier { $[a-z_] $[a-zA-Z0-9_]* }
+  capIdent { $[A-Z] $[a-zA-Z0-9_]* }
+
+  hex { $[0-9a-fA-F_] }
+  Integer {
+    "0" $[xX] hex* | "0" $[bB] $[01_]* | "0" $[oO] $[0-7_]* | @digit $[0-9_]*
+  }
+  exponent { $[eE] $[+\-]? @digit+ }
+  Float {
+    @digit $[0-9_]* "." @digit $[0-9_]* exponent? | @digit $[0-9_]* exponent
+  }
+
+  Char { "'" (!['\\\n] | "\\" (![u\n] | "u" | "u{" ![}\n']* "}")) "'" }
+
+  stringStart { '"' }
+  cStringStart { 'c"' }
+
+  braceL[@name="{"] { "{" }
+  braceR[@name="}"] { "}" }
+  parenL[@name="("] { "(" }
+  parenR[@name=")"] { ")" }
+  bracketL[@name="["] { "[" }
+  bracketR[@name="]"] { "]" }
+
+  "<" ">"
+  "." "," ":" ";" "@" "=>" "?" "!"
+
+  @precedence { DocComment, LineComment, "/" }
+  @precedence { cStringStart, identifier }
+  @precedence { Float, Integer }
+  @precedence { "..=", "..", "." }
+}
+
+@detectDelim

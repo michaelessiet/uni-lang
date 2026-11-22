@@ -1,0 +1,105 @@
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {createRequire} from "node:module"
+import {uniFiles} from "./files.mjs"
+
+// CodeMirror 5's headless runMode, with the legacy mode loaded into it.
+const CodeMirror = createRequire(import.meta.url)("codemirror5/addon/runmode/runmode.node.js")
+const source = readFileSync(new URL("../legacy/uni-cm5.js", import.meta.url), "utf8")
+new Function("CodeMirror", source)(CodeMirror)
+
+const fixture = readFileSync(new URL("./fixture.uni", import.meta.url), "utf8")
+
+function tokens(text) {
+  const out = []
+  let pos = 0
+  CodeMirror.runMode(text, "text/x-uni", (token, style) => {
+    out.push({from: pos, text: token, style: style || null})
+    pos += token.length
+  })
+  return out
+}
+
+const fixtureTokens = tokens(fixture)
+
+function styleOf(token, context = token) {
+  const at = fixture.indexOf(context)
+  assert.ok(at >= 0, `fixture has no ${JSON.stringify(context)}`)
+  const from = at + context.indexOf(token)
+  const found = fixtureTokens.find(t => t.from <= from && t.from + t.text.length >= from + token.length)
+  return found ? found.style : null
+}
+
+test("the mode and MIME type are registered", () => {
+  assert.equal(CodeMirror.resolveMode("text/x-uni").name, "uni")
+})
+
+test("every real .uni file tokenizes, and the text is kept", () => {
+  const files = uniFiles()
+  for (const file of files) {
+    assert.equal(tokens(file.text).map(t => t.text).join(""), file.text, file.name)
+  }
+  console.log(`tokenized ${files.length} files`)
+})
+
+test("fixture tokens", () => {
+  assert.equal(styleOf("fn", "fn main"), "keyword")
+  assert.equal(styleOf("return", "return self"), "keyword")
+  assert.equal(styleOf("main", "fn main"), "def")
+  assert.equal(styleOf("i64", "MAX_SIZE: i64"), "type")
+  assert.equal(styleOf("Token", "struct Token"), "type")
+  assert.equal(styleOf("MAX_SIZE", "const MAX_SIZE"), "variable-2")
+  assert.equal(styleOf("// Tricky lines"), "comment")
+  assert.equal(styleOf("1_000_000"), "number")
+  assert.equal(styleOf("0xFF_FF"), "number")
+  assert.equal(styleOf("3.14e-2"), "number")
+  assert.equal(styleOf("0", "0..10"), "number")
+  assert.equal(styleOf("10", "0..10"), "number")
+  assert.equal(styleOf("@inline"), "meta")
+  assert.equal(styleOf("None", "= None"), "atom")
+  assert.equal(styleOf("'\\n'", "letter = '\\n'"), "string")
+  assert.equal(styleOf('c"/tmp/file"'.slice(0, 2), 'c"/tmp/file"'), "string")
+})
+
+test("a keyword after a dot or before a colon is a name", () => {
+  assert.equal(styleOf("type", "type: str"), "property")
+  assert.equal(styleOf("type", "self.type"), "property")
+  assert.equal(styleOf("type", 'type: "name"'), "property")
+  assert.equal(styleOf("any", "fn any(self"), "def")
+  assert.equal(styleOf("any", "token.any("), "property")
+})
+
+test("strings and interpolation", () => {
+  assert.equal(styleOf("has area", '"{shape.name()} has area'), "string")
+  assert.equal(styleOf("{", "{shape.name()}"), "bracket")
+  assert.equal(styleOf("shape", "{shape.name()}"), "variable")
+  assert.equal(styleOf(":.2", "area():.2}"), "string-2")
+  assert.equal(styleOf("\\n", '.2}\\n"'), "string-2")
+  assert.equal(styleOf("if", '"{if grid.len'), "keyword")
+  assert.equal(styleOf("full", '{ "full" }'), "string")
+  assert.equal(styleOf("else", '} else { "empty"'), "keyword")
+  assert.equal(styleOf("\\{", "\\{literal"), "string-2")
+  assert.equal(styleOf("literal", "\\{literal"), "string")
+  assert.equal(styleOf(":>8", "{MAX_SIZE:>8}"), "string-2")
+  assert.equal(styleOf(":5", "{MASK:5}"), "string-2")
+  assert.equal(styleOf(":x", "{MASK:x}"), "string-2")
+  assert.equal(styleOf(":<8.2", "{RATIO:<8.2}"), "string-2")
+  assert.equal(styleOf("const", "const path"), "keyword")
+})
+
+test("indentation follows the braces", () => {
+  const mode = CodeMirror.getMode({indentUnit: 4}, "uni")
+  const state = CodeMirror.startState(mode)
+  const lines = ["fn main() {", "    if a {", "        b(", "            c)", "    }", "}"]
+  const got = []
+  for (const line of lines) {
+    got.push(mode.indent(state, line.trim()))
+    const stream = new CodeMirror.StringStream(line)
+    while (!stream.eol()) {
+      mode.token(stream, state)
+      stream.start = stream.pos
+    }
+  }
+  assert.deepEqual(got, [0, 4, 8, 12, 4, 0])
+})

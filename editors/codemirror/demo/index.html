@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uni in CodeMirror 6</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; }
+  #editor { border: 1px solid #c8c8c8; }
+  .cm-editor { font-size: 14px; }
+  .cm-scroller { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+<h1>Uni in CodeMirror 6</h1>
+<p>Highlighting, indentation, folding, bracket matching, <kbd>Ctrl</kbd>+<kbd>/</kbd> comments and
+completion (<kbd>Ctrl</kbd>+<kbd>Space</kbd>) come from <code>codemirror-lang-uni</code>.
+If the editor is missing, run <code>npm install &amp;&amp; npm run build</code> in <code>editors/codemirror</code>.</p>
+<div id="editor"></div>
+<script type="text/plain" id="source">
+// Generics are compiled once per type. `any Interface` picks the method at run time.
+import math
+
+interface Shape {
+    fn area(self): f64
+    fn name(self): str
+}
+
+struct Circle implements Shape {
+    radius: f64
+
+    fn area(self): f64 { return math.PI * self.radius * self.radius }
+    fn name(self): str { return "circle" }
+}
+
+struct Token {
+    type: str
+    fn any(self, other: Token): bool { return self.type == other.type }
+}
+
+fn describe<T: Shape>(shape: T): String {
+    return "{shape.name()} with area {shape.area():.2}"
+}
+
+fn main() {
+    const circle = Circle { radius: 1.0 }
+    print(describe(circle))
+
+    var grid = List<List<i64>>.new()
+    for i in 0..3 {
+        grid.push([i, i * 2])
+    }
+    const label = "{if grid.len > 0 { "full" } else { "empty" }} \{braces\}"
+    const first: i64? = None
+    match first {
+        Some(n) => print("first: {n}"),
+        None => print(label),
+    }
+}
+
+test "area of the unit circle" {
+    assert Circle { radius: 1.0 }.area() > 3.14
+}
+</script>
+<script src="demo.bundle.js"></script>
+</body>
+</html>

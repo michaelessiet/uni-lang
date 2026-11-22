@@ -1,0 +1,12 @@
+{
+	"shell_cmd": "uni run \"$file\"",
+	"selector": "source.uni",
+	"working_dir": "$file_path",
+	// error[E0201]: message
+	//   --> path/to/file.uni:3:5
+	"file_regex": "^\\s*--> (.+?):(\\d+):(\\d+)()$",
+	"variants": [
+		{ "name": "Check", "shell_cmd": "uni check \"$file\"" },
+		{ "name": "Test", "shell_cmd": "uni test \"$file\"" }
+	]
+}
