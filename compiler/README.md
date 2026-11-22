@@ -167,8 +167,8 @@ Known gaps in checking:
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
   number.
-- Debug builds do not yet emit `#line` directives, so a C debugger shows the
-  generated C.
+- In a debugger (`uni build -g`) a local `total` appears as `total_`, and the locals of an
+  `async fn` are fields of its frame, `F->total_`.
 
 ## Errors
 

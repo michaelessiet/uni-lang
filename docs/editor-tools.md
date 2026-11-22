@@ -9,6 +9,41 @@ understands the language.
 This document says what to build, in what order, and how to know it is done. Decisions marked
 **Open** are for whoever implements it, recorded in `SPEC.md` section 19 once made.
 
+## Status
+
+Built, with tests in `compiler/tests/lsp.rs` and `compiler/tests/debug.rs`:
+
+- **Error recovery.** The parser carries on at the next statement, member or declaration.
+  The lexer leaves out a line it cannot read, and forgets a parenthesis left open before a
+  line that starts a declaration. No existing `.expected` file changed.
+- **The position index** (`compiler/src/index.rs`), filled while checking when asked for.
+- **`uni lsp`** with every feature listed in section 1. Errors arrive 43 ms after an edit on
+  the notes service, by checking the whole program again each time.
+- **Editors** in [`editors/`](../editors/README.md): VS Code, a tree-sitter grammar, Zed,
+  Helix, Neovim, a TextMate grammar, CodeMirror and the common highlighters.
+- **Debugging**: `uni build -g`, and `uni debugger` for the lldb and gdb formatters.
+
+Decisions made:
+
+- **While a file has syntax errors, only those are shown.** The checker still runs on what
+  parsed, for hover and completion, but its errors would mostly be about the missing parts.
+- **Completion after a dot on a line that does not parse yet** checks the program once more
+  with a name put in after the dot. A half-typed `value.` takes the next line as its
+  continuation, so there is no tree to read the answer from otherwise.
+- **Signature help reads the text** back to the open parenthesis, then finds the function by
+  name, because the call being typed rarely parses.
+- **The standard library is written out** to a temporary folder for go to definition, since
+  it lives inside the compiler.
+- **`uni lsp` and `uni dev` are separate processes** for now.
+- **Locals keep a `_` in the debugger** (`total_`): the C name avoids clashing with C's own
+  names, and renaming it for debug builds would bring the clashes back.
+- **Async frames** show their locals as fields of `F`. Formatters for frames are not written.
+
+Not done: the error code does not link to its `uni explain` text (the VS Code extension
+offers "Explain" as an action instead); rename does not follow a method into the interface
+it implements; and the examples `26_snip` and `27_lens` this document mentions were never
+merged, so the tests use the notes service.
+
 ## What exists to build on
 
 - `uni check --json` prints each diagnostic as an object with its code, a span, related places

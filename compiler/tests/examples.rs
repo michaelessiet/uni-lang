@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 /// The runnable examples this compiler supports. The rest need later milestones.
 const RUNNABLE: &[&str] = &[
     "01_hello",
+    "26_live_reload",
     "02_bindings",
     "03_control_flow",
     "04_functions",

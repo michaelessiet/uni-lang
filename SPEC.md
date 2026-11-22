@@ -942,6 +942,11 @@ system is `@blocking` (section 21), and everything that can fail returns a
 | `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it |
 | `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0 |
 
+| `dev` | |
+|---|---|
+| `dev.keep(value): T` | `value`; under `uni dev`, the state kept from before `main` was started again (section 19) |
+| `dev.checkpoint()`, `dev.checkpoint(mut state)` | Does nothing; under `uni dev`, a point where changed code may be taken, and the state to keep |
+
 `result ?? fallback` on a `Result<void>` runs `fallback` when there is an
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
@@ -1377,7 +1382,8 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run [--release] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni` |
+| `uni run [--release] [--watch] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
+| `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
 | `uni check [paths] [--json]` | Report errors without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
@@ -1385,6 +1391,8 @@ The first codes, each with a worked example in `examples/errors/`:
 | `uni fix [paths]` | Apply every safe fix |
 | `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
 | `uni clean` | Remove the cached builds |
+| `uni lsp` | The language server, started by editors |
+| `uni debugger` | Write the lldb and gdb scripts that show Uni values, and say how to load them |
 
 Paths are files and folders, and default to the current folder. In a folder
 every `.uni` file is used (folders whose names start with `.` are skipped),
@@ -1442,6 +1450,80 @@ correct part of the program does (`const` to `var`, adding `mut` at a call,
 adding an `import`, adding `pub` in the file that declares an item). It
 checks again after each round, since one fix can make another possible, and
 reports the errors left. Suggestions are never applied automatically.
+
+**More than one error.** A syntax error does not stop the parser: it is
+reported, and parsing carries on at the next statement, the next member of
+the type, or the next declaration, so a file reports every syntax error it
+has. While a program has syntax errors, only those are reported; the rest of
+the checks wait until it parses.
+
+**The language server.** `uni lsp` speaks the Language Server Protocol on
+standard input and output. It is the compiler itself: it finds the program a
+file belongs to (the nearest `main.uni` above it whose program imports the
+file, or else the file alone), reads the editor's unsaved text in place of
+the files on disk, and checks the program as `uni check` does. It gives
+errors as you type, with related places; formatting; each error's fixes as
+code actions, the safe ones marked preferred; hover with the type and the
+comment above the declaration; go to definition, into the standard library
+too; references and rename across files; completion after a dot, of names in
+scope and of module paths after `import`; signature help; document and
+workspace symbols; inlay hints for types that were worked out; semantic
+tokens; and folding. `editors/` holds the extensions and grammars for
+editors and highlighters, and `uni lsp --help` says how to start it from any
+other editor.
+
+**Debugging.** `uni build -g` records which Uni line every line of the
+generated C came from, so `lldb` and `gdb` step through the `.uni` files,
+take breakpoints in them and name them in backtraces. `uni debugger` writes
+scripts for both debuggers that show a `String` as its text, a list by its
+elements, a map by its size and an optional as its value or `None`. A local
+`total` appears as `total_`.
+
+**Running while writing.** `uni run --watch` builds and runs the program
+again whenever one of its files changes. While the program has errors they
+are shown and the last good build keeps running. Its state is lost at each
+restart.
+
+`uni dev` keeps the program running and puts the changed code into it. The
+program's functions are called through a table; a change is compiled into a
+library, loaded when the program is at a safe point, and from then on calls
+reach the new functions. The safe points are an idle event loop in an async
+program, `time.sleep_blocking`, and `dev.checkpoint()`. A task keeps the
+code it started with: a request being served finishes on the old code and
+the next one gets the new. A closure also keeps the code it was made with.
+
+Some changes cannot be swapped in: a struct or enum whose layout changed, a
+changed `main`, a changed closure. Then:
+
+- a program that hands its state over has `main` started again in the new
+  code, with that state;
+- any other program is started again from nothing.
+
+Either way `uni dev` says which happened and why, as in `restarted: the type
+of Counter.count changed from i64 to String`.
+
+```uni
+import dev
+
+fn main() {
+    var state = dev.keep(State {})      // the state, kept across restarts of `main`
+    while state.running {
+        update(mut state)
+        dev.checkpoint(mut state)       // new code may be taken here
+    }
+}
+```
+
+`dev.keep(value)` gives back `value`, except after such a restart, when the
+state the old `main` had at `dev.checkpoint(mut state)` is put into it:
+fields with the same name and the same layout are carried over, a new field
+keeps what `value` gave it, a field whose type changed starts again, and
+nested structs are carried over field by field in the same way. What was not
+kept is named. An async program cannot be restarted this way, since its
+tasks are still running; it is started again from nothing.
+
+Outside `uni dev`, `dev.keep` is its argument and `dev.checkpoint` does
+nothing; ordinary and release builds contain no table and no reload code.
 
 ## 20. Tests [core]
 

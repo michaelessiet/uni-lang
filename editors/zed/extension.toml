@@ -10,7 +10,7 @@ repository = "https://github.com/michaelessiet/uni-lang"
 repository = "https://github.com/michaelessiet/uni-lang"
 # Zed fetches the grammar at this commit. Replace it with the full hash of a
 # commit that contains editors/tree-sitter-uni (see README.md).
-rev = "0000000000000000000000000000000000000000"
+rev = "bc4ed5292adf71d8e197beb614a121d4892e55fb"
 path = "editors/tree-sitter-uni"
 
 [language_servers.uni]

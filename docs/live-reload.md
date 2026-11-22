@@ -14,6 +14,47 @@ rather than fitted afterwards.
 This document says what to build, in what order, and how to know it is done. Decisions marked
 **Open** are for whoever implements it, recorded in `SPEC.md` once made.
 
+## Status
+
+Built, with tests in `compiler/tests/reload.rs`, and described in `SPEC.md` section 19:
+
+- **`uni run --watch`**, as in mode 1 below.
+- **`uni dev`**: the function table, libraries loaded at safe points, tasks finishing on the
+  code they started with, errors shown while the old code runs, and a one-line report of
+  each change. On the test machine a function edit takes effect in about 140 ms in a small
+  program and under 300 ms in an HTTP server.
+- **State across layout changes**, for a program that hands its state over with
+  `dev.keep` and `dev.checkpoint(mut state)`: `main` starts again in the new code and the
+  state is carried over field by field. `examples/26_live_reload.uni` is written for this.
+- **Restart with a reason** for everything else.
+
+Decisions made, and where the build differs from the plan below:
+
+- **Hooks are a `dev` module**, with `dev.keep` and `dev.checkpoint`. `dev.reloaded()` is not
+  built.
+- **The host is the first build of the program itself**, not a separate executable: it is
+  compiled with the runtime's state exported, and later versions are libraries that use it.
+- **The whole program is compiled for each change**, not only the module that changed. One
+  C file per module is still to do; it is what would bring a large program's reload time
+  down.
+- **Migration copies bytes, it does not run generated code.** The new `main` builds its
+  state as usual, and the old state's fields are copied over the fields that match by name
+  and layout. So a new field gets whatever `main` gave it, not only a declared default, and
+  no migration function is generated. Values replaced this way, and fields that were
+  removed, are not freed.
+- **A field whose type changed does not force a full restart** when the state is handed
+  over: that field starts again and the rest is kept.
+- **An async program is restarted from nothing** when a layout or `main` changes, because
+  its tasks hold values of the old layout. Only code changes are swapped into it.
+- **Closures keep the code they were made with**, like tasks. A change to a closure counts
+  as a change to `main`.
+- **A method called through `any Interface`** on a value boxed before the reload still runs
+  the old method: the table of methods was made by the old code.
+- **A panic in reloaded code ends the program**, as it always does; it is not caught.
+- **Safe points**: an idle event loop, `time.sleep_blocking`, and `dev.checkpoint()`. A
+  synchronous program that never reaches one is restarted after three seconds, with that
+  as the reason.
+
 ## What makes this tractable in Uni
 
 - **No mutable globals.** A program's state is held in `main`'s variables, in values reached
