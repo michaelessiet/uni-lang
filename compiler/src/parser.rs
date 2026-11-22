@@ -315,6 +315,14 @@ impl<'a> Parser<'a> {
                 let lo = self.advance().span;
                 let name = match self.peek().clone() {
                     Tok::Str(parts) => {
+                        if parts.iter().any(|p| !matches!(p, RawPart::Lit(_))) {
+                            return Err(Diagnostic::new(
+                                "E0001",
+                                "a test's name cannot contain `{...}`".to_string(),
+                                self.span(),
+                                "a test's name is fixed text; write `\\{` for a brace",
+                            ));
+                        }
                         self.advance();
                         let mut s = String::new();
                         for p in parts {

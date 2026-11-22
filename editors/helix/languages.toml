@@ -28,6 +28,6 @@ args = ["lsp"]
 [[grammar]]
 name = "uni"
 # Set `rev` to a commit of the repository (a full hash; Helix needs one).
-source = { git = "https://github.com/michaelessiet/uni-lang", rev = "bc4ed5292adf71d8e197beb614a121d4892e55fb", subpath = "editors/tree-sitter-uni" }
+source = { git = "https://github.com/michaelessiet/uni-lang", rev = "cf2e4badd31ef91f9cf61755b837b96fd02e0bed", subpath = "editors/tree-sitter-uni" }
 # From a local checkout instead:
 # source = { path = "/path/to/uni-lang/editors/tree-sitter-uni" }
