@@ -56,8 +56,7 @@ syn match uniFloat "\<\d[0-9_]*[eE][+-]\=\d\+\>"
 syn match uniEscape contained "\\\%(u{\x*}\|.\)"
 syn region uniString start=+"+ end=+"+ end=+$+ contains=uniEscape,uniInterpolation,@Spell
 syn region uniCString start=+\<c"+ end=+"+ end=+$+ contains=uniEscape
-syn region uniInterpolation matchgroup=uniInterpolationDelimiter start="{" end="}" end="$" contained contains=TOP,uniFormatSpec,uniInterpolationBraces
-syn region uniInterpolationBraces start="{" end="}" end="$" contained transparent contains=TOP,uniInterpolationBraces
+syn region uniInterpolation matchgroup=uniInterpolationDelimiter start="{" end="}" end="$" contained contains=@uniCode,uniFormatSpec
 syn match uniFormatSpec contained ":\%([<>.x0-9]\)\@=\%([<>]\d\+\|\d*\)\%(\.\d\+\)\=x\=}\@="
 syn match uniCharacter "'\%([^'\\]\|\\\%(u{\x*}\|.\)\)'" contains=uniEscape
 
@@ -66,6 +65,9 @@ syn match uniComment "//.*$" contains=uniTodo,@Spell
 syn match uniDocComment "///.*$" contains=uniTodo,@Spell
 
 syn region uniBlock start="{" end="}" transparent fold
+
+" Everything that can stand in an expression, for interpolations.
+syn cluster uniCode contains=uniFuncCall,uniType,uniConstant,uniConditional,uniRepeat,uniStatement,uniKeyword,uniStructure,uniStorage,uniModifier,uniInclude,uniBoolean,uniNull,uniSelf,uniBuiltinType,uniBuiltinFunc,uniMember,uniMethodCall,uniField,uniOperator,uniAttribute,uniNumber,uniFloat,uniString,uniCString,uniCharacter,uniBlock
 
 syn sync minlines=200
 
