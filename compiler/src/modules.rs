@@ -83,7 +83,7 @@ fn canon(p: &Path) -> PathBuf {
 /// Whether a file's text declares a public item with this name.
 fn declares(text: &str, name: &str) -> bool {
     text.lines().any(|l| {
-        let Some(rest) = l.strip_prefix("pub ") else { return false };
+        let Some(rest) = l.strip_prefix("pub ").or_else(|| l.strip_prefix("export ")) else { return false };
         // `struct Name`, `fn name(`, `async fn name(`, `const NAME`.
         rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).take(3).any(|w| w == name)
     })

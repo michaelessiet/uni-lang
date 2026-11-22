@@ -188,7 +188,7 @@
     },
     "keyword-as-field": {
       "name": "variable.other.property.uni",
-      "match": "\\b(?:any|as|assert|async|await|break|const|continue|defer|else|enum|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while)\\b(?=\\s*:)"
+      "match": "\\b(?:any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while)\\b(?=\\s*:)"
     },
     "declarations": {
       "patterns": [
@@ -273,7 +273,7 @@
         },
         { "name": "storage.type.function.uni", "match": "\\bfn\\b" },
         { "name": "storage.type.uni", "match": "\\b(?:const|var|struct|enum|interface|type|extern)\\b" },
-        { "name": "storage.modifier.uni", "match": "\\b(?:mut|own|pub|shared|weak|async|unsafe|any)\\b" },
+        { "name": "storage.modifier.uni", "match": "\\b(?:mut|own|pub|export|shared|weak|async|unsafe|any)\\b" },
         { "name": "keyword.other.implements.uni", "match": "\\bimplements\\b" },
         { "name": "keyword.control.import.uni", "match": "\\bimport\\b" },
         { "name": "keyword.operator.as.uni", "match": "\\bas\\b" }

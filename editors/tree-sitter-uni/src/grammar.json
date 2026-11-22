@@ -95,8 +95,17 @@
       ]
     },
     "visibility_modifier": {
-      "type": "STRING",
-      "value": "pub"
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "pub"
+        },
+        {
+          "type": "STRING",
+          "value": "export"
+        }
+      ]
     },
     "_modifiers": {
       "type": "CHOICE",
@@ -879,6 +888,10 @@
               {
                 "type": "STRING",
                 "value": "pub"
+              },
+              {
+                "type": "STRING",
+                "value": "export"
               },
               {
                 "type": "STRING",
@@ -4352,6 +4365,10 @@
                       },
                       {
                         "type": "STRING",
+                        "value": "export"
+                      },
+                      {
+                        "type": "STRING",
                         "value": "return"
                       },
                       {
@@ -5650,6 +5667,10 @@
                       {
                         "type": "STRING",
                         "value": "pub"
+                      },
+                      {
+                        "type": "STRING",
+                        "value": "export"
                       },
                       {
                         "type": "STRING",

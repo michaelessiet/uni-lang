@@ -464,7 +464,7 @@ async function applySafeFixes() {
 // ---------------------------------------------------------------------------------------
 // Run | Debug above `fn main`
 
-const MAIN_PATTERN = /^(?:pub[ \t]+)?(?:async[ \t]+)?fn[ \t]+main[ \t]*\(/;
+const MAIN_PATTERN = /^(?:(?:pub|export)[ \t]+)?(?:async[ \t]+)?fn[ \t]+main[ \t]*\(/;
 
 const codeLensProvider = {
     provideCodeLenses(document) {

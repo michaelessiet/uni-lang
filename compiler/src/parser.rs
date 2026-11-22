@@ -112,7 +112,9 @@ impl<'a> Parser<'a> {
     }
 
     fn error_expected(&self, what: &str) -> Diagnostic {
-        let found = describe(self.peek());
+        // `export` is `pub` to the parser; the message names what was written.
+        let sp = self.span();
+        let found = if self.at(&Tok::Pub) && self.src.get(sp.lo as usize..sp.hi as usize) == Some("export") { "`export`".to_string() } else { describe(self.peek()) };
         Diagnostic::new("E0001", format!("expected {}, found {}", what, found), self.span(), format!("expected {} here", what))
     }
     fn expect(&mut self, t: Tok) -> PResult<Span> {

@@ -74,7 +74,8 @@ fn keyword(s: &str) -> Option<Tok> {
         "mut" => Tok::Mut,
         "null" => Tok::Null,
         "own" => Tok::Own,
-        "pub" => Tok::Pub,
+        // `export` is another spelling of `pub`.
+        "pub" | "export" => Tok::Pub,
         "return" => Tok::Return,
         "self" => Tok::SelfKw,
         "shared" => Tok::Shared,
@@ -315,7 +316,7 @@ impl<'a> Lexer<'a> {
         let rest = self.src[self.pos..self.end].trim_start_matches([' ', '\t']);
         let word: &str = &rest[..rest.find(|c: char| !is_ident_char(c)).unwrap_or(rest.len())];
         let after = rest[word.len()..].trim_start_matches(' ');
-        matches!(word, "pub" | "fn" | "struct" | "enum" | "import" | "test" | "interface" | "const" | "var" | "return" | "for" | "while" | "break" | "continue" | "defer")
+        matches!(word, "pub" | "export" | "fn" | "struct" | "enum" | "import" | "test" | "interface" | "const" | "var" | "return" | "for" | "while" | "break" | "continue" | "defer")
             && !after.starts_with(':')
             && !(word == "fn" && after.starts_with('('))
     }

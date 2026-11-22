@@ -227,7 +227,7 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
 
 const KEYWORDS: &[&str] = &[
     "as", "assert", "async", "await", "break", "const", "continue", "defer", "else", "enum", "extern", "false", "fn", "for", "if", "implements", "import", "in", "interface", "match", "mut", "null",
-    "own", "pub", "return", "self", "shared", "struct", "test", "true", "type", "unsafe", "var", "weak", "while",
+    "own", "pub", "export", "return", "self", "shared", "struct", "test", "true", "type", "unsafe", "var", "weak", "while",
 ];
 const BUILTINS: &[(&str, &str)] = &[
     ("print", "fn print(value)"),

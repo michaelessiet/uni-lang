@@ -98,9 +98,9 @@ fn main(): Result<void> {
 Keywords:
 
 ```
-any as assert async await break const continue defer else enum extern false
-fn for if implements import in interface match mut null own pub return self
-shared struct test true type unsafe var void weak while
+any as assert async await break const continue defer else enum export extern
+false fn for if implements import in interface match mut null own pub return
+self shared struct test true type unsafe var void weak while
 ```
 
 A keyword can still be the name of a method, a field or a part of an enum
@@ -731,6 +731,9 @@ const PI_ISH = 3.14                 // private to this file
   E0506, with a fix that adds `pub`; an item the module does not have is
   E0505. The fields and methods of a `pub` type are public; whether they can
   be private is an open question (section 24).
+- `export` is another spelling of `pub`, for those who know it from
+  JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
+  file may use both, and `uni fmt` leaves each as written.
 - Imports may form cycles: the whole program is checked and compiled at once,
   as one C file, so the order of files never matters.
 - The program's `main` and `test` blocks are those of the file given to
@@ -1759,7 +1762,7 @@ program      = { import } { item }
 import       = "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
-item         = [ "pub" ] ( const | function | struct | enum | interface | alias )
+item         = [ "pub" | "export" ] ( const | function | struct | enum | interface | alias )
              | test | extern
 
 const        = "const" NAME [ ":" type ] "=" expr

@@ -75,7 +75,7 @@ const BINARY_OPERATORS = [
 const NAME_KEYWORDS = [
   'any', 'as', 'assert', 'async', 'await', 'break', 'const', 'continue', 'defer', 'else', 'enum',
   'extern', 'fn', 'for', 'if', 'implements', 'import', 'in', 'interface', 'match', 'mut', 'own',
-  'pub', 'return', 'shared', 'struct', 'test', 'type', 'unsafe', 'var', 'void', 'weak', 'while',
+  'pub', 'export', 'return', 'shared', 'struct', 'test', 'type', 'unsafe', 'var', 'void', 'weak', 'while',
 ];
 // After a dot every keyword is a name.
 const DOT_KEYWORDS = [...NAME_KEYWORDS, 'self', 'true', 'false', 'null'];
@@ -203,7 +203,7 @@ export default grammar({
 
     attribute: $ => seq('@', field('name', $.identifier)),
 
-    visibility_modifier: _ => 'pub',
+    visibility_modifier: _ => choice('pub', 'export'),
 
     _modifiers: $ => choice(
       seq(repeat1($.attribute), optional($.visibility_modifier)),
