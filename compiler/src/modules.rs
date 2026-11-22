@@ -15,7 +15,7 @@ use crate::pkg::Packages;
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys", "dev"];
 
 /// Modules of the standard library written in Uni, built into the compiler. Like the others,
 /// no file can replace them. They reach the operating system through the internal `sys` module.

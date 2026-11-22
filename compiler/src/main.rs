@@ -5,6 +5,7 @@ mod cache;
 mod check;
 mod cimport;
 mod codegen;
+mod dev;
 mod diag;
 mod exhaust;
 mod explain;
@@ -35,7 +36,17 @@ fn usage(s: ui::Stream) -> String {
     ui::help(env!("CARGO_PKG_VERSION"), s)
 }
 
+extern "C" {
+    fn signal(signum: i32, handler: usize) -> usize;
+}
+
 fn main() {
+    // Output into a pipe that was closed (`uni explain | head`) ends the program quietly,
+    // as it does for other command-line tools.
+    #[cfg(unix)]
+    unsafe {
+        signal(13, 0);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
@@ -70,6 +81,13 @@ fn main() {
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
         "lsp" => lsp::run(rest),
+        "dev" => match rest.first() {
+            Some(file) if !file.starts_with('-') => dev::run_dev(file, &rest[1..]),
+            _ => {
+                ui::error("`uni dev` needs a file or folder: uni dev FILE [ARGS...]");
+                2
+            }
+        },
         "debugger" => cmd_debugger(),
         other => {
             ui::error(&format!("unknown command `{}`; `uni help` lists the commands", other));
@@ -578,7 +596,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let program = front_end(l, opts.test, false)?;
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info });
+    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -642,12 +660,14 @@ fn cmd_run(args: &[String]) -> i32 {
     // Options come before the file; everything after it goes to the program.
     let mut opts = BuildOptions::default();
     let mut at = 0;
+    let mut watch = false;
     while let Some(a) = args.get(at).filter(|a| a.starts_with('-')) {
         match a.as_str() {
             "--release" => opts.release = true,
             "--checked" => opts.checked = true,
+            "--watch" => watch = true,
             other => {
-                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release` and `--checked` before the file", other));
+                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked` and `--watch` before the file", other));
                 return 2;
             }
         }
@@ -657,6 +677,9 @@ fn cmd_run(args: &[String]) -> i32 {
         ui::error("`uni run` needs a file or folder: uni run [--release] FILE [ARGS...]");
         return 2;
     };
+    if watch {
+        return dev::run_watch(file, &args[at + 1..], &opts);
+    }
     let src = load(file);
     match build(&src, &opts) {
         Some(a) => run_binary(&a.exe, &args[at + 1..]),
@@ -834,7 +857,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info });
+        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false });
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

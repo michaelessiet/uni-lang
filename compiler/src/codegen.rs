@@ -14,6 +14,7 @@ pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
 pub const RUNTIME_SYNC: &str = include_str!("runtime_sync.h");
 pub const RUNTIME_MAP: &str = include_str!("runtime_map.h");
 pub const RUNTIME_STD: &str = include_str!("runtime_std.h");
+pub const RUNTIME_DEV: &str = include_str!("runtime_dev.h");
 
 // ---------- layout ----------
 
@@ -160,6 +161,31 @@ pub struct Options {
     /// `-g`: say which Uni line each statement came from, so a debugger steps through the
     /// Uni source and takes breakpoints in it.
     pub lines: bool,
+    /// `uni dev`: a build whose code can be replaced while it runs. Calls between the
+    /// program's functions go through a table, and the same C serves as the host program
+    /// (`-DUNI_DEV_HOST`) and as a library loaded into it later (`-DUNI_DEV_LIB`).
+    pub dev: bool,
+}
+
+/// What `uni dev` compares between two versions of a program to decide how the new one can
+/// take over from the old.
+#[derive(Default, Clone, Debug)]
+pub struct DevInfo {
+    /// Every struct and enum, by its Uni name, with a description of its whole layout.
+    pub layouts: Vec<(String, String)>,
+    /// A hash of `main` as generated: a changed `main` only takes effect by starting it again.
+    pub main_hash: u64,
+    /// The program hands its state over with `dev.keep` and `dev.checkpoint(mut state)`.
+    pub keeps_state: bool,
+    pub is_async: bool,
+}
+
+pub fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 /// The locals a pattern binds, each with the path from the matched value to its part: the
@@ -256,6 +282,11 @@ struct Gen<'a> {
     line_files: Vec<String>,
     /// With `-g`: the `#line` of the statement being generated.
     cur_line: Option<String>,
+    /// Reloadable builds: each function's name with the type of a pointer to it, the text of
+    /// every function by index, and whether `dev.keep` is used.
+    dev_casts: Vec<(String, String)>,
+    fn_texts_all: Vec<(usize, String)>,
+    dev_keeps: bool,
     /// Debug builds: the places inside each `shared mut` type that calls are given, as
     /// `shared_changes`. Each has a counter in the object, above zero during such a call.
     shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
@@ -288,6 +319,10 @@ struct Gen<'a> {
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
+    generate_dev(p, src, opts).0
+}
+
+pub fn generate_dev(p: &Program, src: &Source, opts: &Options) -> (String, DevInfo) {
     let mut g = Gen {
         p,
         src,
@@ -315,6 +350,9 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         origins: HashMap::new(),
         line_files: vec![],
         cur_line: None,
+        dev_casts: vec![],
+        fn_texts_all: vec![],
+        dev_keeps: false,
         shared_holds: vec![],
         shared_held_fns: vec![],
         own_holds: HashSet::new(),
@@ -335,7 +373,9 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
     g.weak_types = weak_types(p);
     g.atomic_types = atomic_types(p);
     g.compute_owned();
-    g.run()
+    let mut info = DevInfo::default();
+    let c = g.run(&mut info);
+    (c, info)
 }
 
 /// Every `T` with a `weak T` anywhere in the program.
@@ -2394,7 +2434,7 @@ impl<'a> Gen<'a> {
 
     // ---------- program ----------
 
-    fn run(mut self) -> String {
+    fn run(mut self, info: &mut DevInfo) -> String {
         // Forward declarations of every user type; plain enums in full.
         for s in self.p.structs.iter().filter(|s| !s.is_abstract() && s.tparams.is_empty()) {
             self.fwd.push_str(&format!("typedef struct {} {};\n", s.c_name, s.c_name));
@@ -2427,11 +2467,14 @@ impl<'a> Gen<'a> {
             self.need(m);
         }
         self.generate_needed();
-        let main = self.main_fn();
+        let mut main = self.main_fn();
         self.generate_needed();
         self.fn_texts.sort_by_key(|(i, _)| *i);
-        for (_, text) in std::mem::take(&mut self.fn_texts) {
+        for (i, text) in std::mem::take(&mut self.fn_texts) {
             self.funcs.push_str(&text);
+            if self.opts.dev {
+                self.fn_texts_all.push((i, text));
+            }
         }
         let mut fn_protos = String::new();
         let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
@@ -2448,6 +2491,9 @@ impl<'a> Gen<'a> {
             let sig = self.signature(&self.p.fns[i]);
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
+        }
+        if self.opts.dev {
+            main = self.dev_main(&main, &selected, &mut fn_protos, info);
         }
         // Debug builds: one function per kind of view, adding up the counters of the changes
         // that would end it.
@@ -2504,6 +2550,9 @@ impl<'a> Gen<'a> {
         }
         if self.uses_std {
             out.push_str(RUNTIME_STD);
+        }
+        if self.opts.dev {
+            out.push_str(RUNTIME_DEV);
         }
         if !self.p.c_headers.is_empty() {
             out.push_str("\n/* ---------- imported C headers ---------- */\n");
@@ -2607,7 +2656,138 @@ impl<'a> Gen<'a> {
         if f.reorder {
             attrs.push_str("UNI_REORDER_ATTR ");
         }
+        // In a reloadable build the name is in parentheses: `name(...)` is a macro that
+        // calls through the function table, and must not expand where it is declared.
+        // Closures are numbered as they are found, so one version's are not another's: they
+        // are called directly and keep the code they were made with.
+        if self.opts.dev && f.closure.is_none() && f.name != "closure" {
+            self.dev_casts.push((f.c_name.clone(), format!("{} (*)({})", ret, params.join(", "))));
+            return format!("static {}{} ({})({})", attrs, ret, f.c_name, params.join(", "));
+        }
         format!("static {}{} {}({})", attrs, ret, f.c_name, params.join(", "))
+    }
+
+    /// A description of a type's whole layout: two versions of a program can share a value
+    /// only if this is the same in both.
+    fn layout_of(&mut self, t: &Ty, seen: &mut Vec<Ty>) -> String {
+        match t {
+            Ty::Struct(id) => {
+                let name = self.p.structs[*id].c_name.clone();
+                if seen.contains(t) {
+                    return name;
+                }
+                seen.push(t.clone());
+                let fields: Vec<(String, Ty)> = self.p.structs[*id].fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                let parts: Vec<String> = fields.iter().map(|(n, ft)| format!("{}:{}", n, self.layout_of(ft, seen))).collect();
+                seen.pop();
+                format!("{}{{{}}}", name, parts.join(","))
+            }
+            Ty::Enum(id) => {
+                let name = self.p.enums[*id].name.clone();
+                if seen.contains(t) {
+                    return name;
+                }
+                seen.push(t.clone());
+                let variants: Vec<(String, Vec<Ty>)> = self.p.enums[*id].variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|f| f.ty.clone()).collect())).collect();
+                let parts: Vec<String> = variants.iter().map(|(n, fs)| format!("{}({})", n, fs.iter().map(|ft| self.layout_of(ft, seen)).collect::<Vec<_>>().join(","))).collect();
+                seen.pop();
+                format!("{}[{}]", name, parts.join("|"))
+            }
+            Ty::List(e) | Ty::Slice(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Ptr(e) | Ty::Iter(e) | Ty::Range(e) => {
+                format!("{}<{}>", self.c_type(t), self.layout_of(e, seen))
+            }
+            Ty::Array(e, n) => format!("[{};{}]", self.layout_of(e, seen), n),
+            Ty::Shared(e, _) | Ty::Weak(e, _) => format!("{}<{}>", self.c_type(t), self.layout_of(e, seen)),
+            Ty::Result(a, b) | Ty::Map(a, b) => format!("{}<{},{}>", self.c_type(t), self.layout_of(a, seen), self.layout_of(b, seen)),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(|x| self.layout_of(x, seen)).collect::<Vec<_>>().join(",")),
+            // A function value is code of the version that made it; its type is its shape.
+            other => self.c_type(other),
+        }
+    }
+
+    /// The end of a reloadable build's C: the program's `main` as a function any version
+    /// can supply, the layouts of its types, the function table, and the entry point that
+    /// installs this version.
+    fn dev_main(&mut self, main: &str, selected: &[usize], fn_protos: &mut String, info: &mut DevInfo) -> String {
+        let body_at = main.find("    /*body*/\n").expect("main has a body");
+        let (init, body) = (&main["int main(int argc, char **argv) {\n".len()..body_at], &main[body_at + "    /*body*/\n".len()..]);
+        let mut out = format!("static int uni_program_main(void) {{\n{}\n", body);
+        // Layouts, for carrying state from one version to the next.
+        let structs: Vec<usize> = (0..self.p.structs.len()).filter(|i| !self.p.structs[*i].is_abstract() && self.p.structs[*i].tparams.is_empty()).collect();
+        let mut rows = vec![];
+        for &i in &structs {
+            let st = self.p.structs[i].clone();
+            if !self.user_done.contains(&Ty::Struct(i)) {
+                continue;
+            }
+            let mut fields = vec![];
+            for f in &st.fields {
+                let layout = self.layout_of(&f.ty, &mut vec![]);
+                let ct = self.c_type(&f.ty);
+                fields.push(format!("{{ {}, {}, UINT64_C({}), offsetof({}, {}), sizeof((({} *)0)->{}) }}", c_string(f.name.as_bytes()), c_string(ct.as_bytes()), fnv(&layout), st.c_name, field_name(&f.name), st.c_name, field_name(&f.name)));
+            }
+            let whole = self.layout_of(&Ty::Struct(i), &mut vec![]);
+            if !fields.is_empty() {
+                out.push_str(&format!("static const uni_dev_field uni_dev_fields_{}[] = {{ {} }};\n", st.c_name, fields.join(", ")));
+            }
+            rows.push(format!("{{ {}, UINT64_C({}), sizeof({}), {}, {} }}", c_string(st.c_name.as_bytes()), fnv(&whole), st.c_name, fields.len(), if fields.is_empty() { "NULL".to_string() } else { format!("uni_dev_fields_{}", st.c_name) }));
+        }
+        out.push_str(&format!("static const uni_dev_type uni_dev_types[] = {{ {} }};\n", if rows.is_empty() { "{ \"\", 0, 0, 0, NULL }".to_string() } else { rows.join(", ") }));
+        out.push_str(&format!("static const uni_dev_unit uni_dev_this = {{ uni_dev_types, {}, uni_program_main }};\n", rows.len()));
+        // The function table: one cell per function, shared by every version loaded.
+        let casts = std::mem::take(&mut self.dev_casts);
+        let mut slots: Vec<(String, String)> = vec![];
+        for &i in selected {
+            let f = &self.p.fns[i];
+            if f.is_extern || f.closure.is_some() || f.name == "closure" {
+                continue;
+            }
+            if let Some((_, cast)) = casts.iter().find(|(n, _)| *n == f.c_name) {
+                if !slots.iter().any(|(n, _)| *n == f.c_name) {
+                    slots.push((f.c_name.clone(), cast.clone()));
+                }
+            }
+        }
+        fn_protos.push_str(&format!("static void **uni_slot_v[{}];\n", slots.len().max(1)));
+        let mut install = String::new();
+        for (k, (name, cast)) in slots.iter().enumerate() {
+            // A function whose signature changed gets a cell of its own: code still running
+            // with the old one keeps calling the old function.
+            fn_protos.push_str(&format!("#define {}(...) (({})(*uni_slot_v[{}]))(__VA_ARGS__)\n", name, cast, k));
+            install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({}); __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes()), k, name));
+        }
+        out.push_str(&format!(
+            "__attribute__((visibility(\"default\"))) void uni_dev_entry(void) {{\n{}{}    uni_dev_current = &uni_dev_this;\n}}\n#ifdef UNI_DEV_HOST\nint main(int argc, char **argv) {{\n{}    return uni_dev_main(uni_dev_entry);\n}}\n#endif\n",
+            install,
+            init.replace("    uni_init(argc, argv, ", "    uni_source_path = (").lines().filter(|l| !l.contains("uni_source_path = (")).map(|l| format!("{}\n", l)).collect::<String>(),
+            init.lines().filter(|l| l.contains("uni_init(")).map(|l| format!("{}\n", l)).collect::<String>(),
+        ));
+        // What `uni dev` compares between versions.
+        for i in 0..self.p.structs.len() {
+            if !self.p.structs[i].is_abstract() && self.p.structs[i].tparams.is_empty() {
+                let l = self.layout_of(&Ty::Struct(i), &mut vec![]);
+                info.layouts.push((self.p.structs[i].c_name.clone(), l));
+            }
+        }
+        for i in 0..self.p.enums.len() {
+            if !self.p.enums[i].is_abstract() {
+                let l = self.layout_of(&Ty::Enum(i), &mut vec![]);
+                info.layouts.push((self.p.enums[i].name.clone(), l));
+            }
+        }
+        if let Some(m) = self.p.main {
+            // `main`, and every closure: neither is replaced in a running program.
+            let mut text = self.fn_texts_all.iter().find(|(i, _)| *i == m).map(|(_, t)| t.clone()).unwrap_or_default();
+            for (i, t) in &self.fn_texts_all {
+                if self.p.fns[*i].name == "closure" {
+                    text.push_str(t);
+                }
+            }
+            info.main_hash = fnv(&text);
+            info.is_async = self.p.fns[m].is_async;
+        }
+        info.keeps_state = self.dev_keeps;
+        out
     }
 
     fn main_fn(&mut self) -> String {
@@ -2617,6 +2797,9 @@ impl<'a> Gen<'a> {
         if self.src.files.len() > 1 {
             let others: Vec<String> = self.src.files[1..].iter().map(|f| c_string(f.path.as_bytes())).collect();
             s.push_str(&format!("    static const char *const uni_files[] = {{ {} }};\n    uni_source_files = uni_files;\n", others.join(", ")));
+        }
+        if self.opts.dev {
+            s.push_str("    /*body*/\n");
         }
         if self.opts.test {
             // `uni test --filter TEXT` runs only the tests whose names contain TEXT.
@@ -5304,6 +5487,35 @@ impl<'a> Gen<'a> {
             Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
             Builtin::NowMs => "uni_now_ms()".into(),
+            // `dev.keep(value)`: after a restart by `uni dev`, the state the last version
+            // handed over is put into the value. Otherwise it is the value.
+            Builtin::DevKeep => {
+                let v = arg(self, 0);
+                if !self.opts.dev {
+                    return v;
+                }
+                self.dev_keeps = true;
+                let t = args[0].expr.ty.clone();
+                let (ct, layout) = (self.c_type(&t), self.layout_of(&t, &mut vec![]));
+                let k = self.fresh_name("keep");
+                format!("({{ {} {} = {}; uni_dev_keep(&{}, sizeof {}, {}, UINT64_C({})); {}; }})", ct, k, v, k, k, c_string(ct.as_bytes()), fnv(&layout), k)
+            }
+            // `dev.checkpoint()`: a point where new code may be taken; with the state, a
+            // point where `main` may be started again in new code.
+            Builtin::DevCheckpoint => {
+                if !self.opts.dev {
+                    return "((void)0)".into();
+                }
+                match args.first() {
+                    Some(a) => {
+                        let t = a.expr.ty.clone();
+                        let (ct, layout) = (self.c_type(&t), self.layout_of(&t, &mut vec![]));
+                        let v = arg(self, 0);
+                        format!("uni_dev_poll({}, sizeof({}), {}, UINT64_C({}))", v, ct, c_string(ct.as_bytes()), fnv(&layout))
+                    }
+                    None => "uni_dev_poll(NULL, 0, NULL, 0)".into(),
+                }
+            }
             Builtin::TaskCancel => format!("({{ uni_task *_c = {}; uni_task_drop(&_c); }})", arg(self, 0)),
             Builtin::TaskIsDone => format!("uni_task_is_done({})", arg(self, 0)),
             Builtin::TaskDetach => format!("uni_task_detach({})", arg(self, 0)),

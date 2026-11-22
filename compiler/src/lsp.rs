@@ -514,6 +514,11 @@ impl Server {
         let lo = a.offset(f, r.get("start").get("line").int().unwrap_or(0) as usize, r.get("start").get("character").int().unwrap_or(0) as usize);
         let hi = a.offset(f, r.get("end").get("line").int().unwrap_or(0) as usize, r.get("end").get("character").int().unwrap_or(0) as usize);
         let mut out = vec![];
+        // Only quick fixes are offered: a request for other kinds gets nothing.
+        let only = params.get("context").get("only");
+        if !only.is_null() && !only.items().iter().any(|k| k.str().map(|k| k.is_empty() || "quickfix".starts_with(k) || k.starts_with("quickfix")).unwrap_or(false)) {
+            return Json::Arr(vec![]);
+        }
         for d in &a.diags {
             if a.src.file_index(d.span.lo) != f || d.span.hi < lo || d.span.lo > hi {
                 continue;

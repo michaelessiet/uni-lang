@@ -14,8 +14,8 @@ typedef struct uni_mutex {
 } uni_mutex;
 
 /* The mutexes this thread holds, so that locking one twice is a panic instead of a hang. */
-static _Thread_local uni_mutex *uni_held[16];
-static _Thread_local int uni_nheld;
+UNI_GLOBAL _Thread_local uni_mutex *uni_held[16];
+UNI_GLOBAL _Thread_local int uni_nheld;
 
 static uni_mutex *uni_mutex_new(size_t size, void (*drop)(void *)) {
     uni_mutex *m = (uni_mutex *)uni_alloc(sizeof(uni_mutex) + size);

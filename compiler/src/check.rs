@@ -7152,6 +7152,48 @@ impl<'a> Checker<'a> {
     }
 
     fn module_call(&mut self, m: &str, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if m == "dev" {
+            // For `uni dev`: where a running program may take new code, and the state it
+            // hands from one version of itself to the next.
+            match (name.name.as_str(), args.len()) {
+                ("keep", 1) => {
+                    let v = self.expr(&args[0].value, None);
+                    let v = self.consume(v);
+                    let ty = v.ty.clone();
+                    return self.mk(K::Builtin(Builtin::DevKeep, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), ty, span);
+                }
+                ("checkpoint", 0) => return self.mk(K::Builtin(Builtin::DevCheckpoint, vec![]), Ty::Void, span),
+                ("checkpoint", 1) => {
+                    let v = self.expr(&args[0].value, None);
+                    if args[0].mut_span.is_none() {
+                        let text = self.text(args[0].value.span);
+                        self.err(
+                            Diagnostic::new("E0202", "`dev.checkpoint` may put new state in its argument, so the call must say `mut`", args[0].value.span, "passed without `mut`")
+                                .fix(format!("write `mut {}`", text), vec![edit(Span::empty_at(args[0].value.span.lo), "mut ")]),
+                        );
+                    }
+                    if !is_place(&v) {
+                        if !v.ty.is_poison() {
+                            self.err(Diagnostic::new("E0205", "`dev.checkpoint` takes the variable that holds the program's state", args[0].value.span, "this is not a variable"));
+                        }
+                        return ir::Expr::poison(span);
+                    }
+                    self.check_mutable(&v, args[0].value.span, Some("`dev.checkpoint` may replace it here"));
+                    return self.mk(K::Builtin(Builtin::DevCheckpoint, vec![ir::Arg { expr: v, mode: ParamMode::Mut }]), Ty::Void, span);
+                }
+                ("keep", n) | ("checkpoint", n) => {
+                    self.arity_error(&format!("`dev.{}`", name.name), 1, n, span);
+                    for a in args {
+                        self.expr(&a.value, None);
+                    }
+                    return ir::Expr::poison(span);
+                }
+                _ => {
+                    self.err(Diagnostic::new("E0505", format!("module `dev` has no function `{}`", name.name), name.span, "it has `keep` and `checkpoint`"));
+                    return ir::Expr::poison(span);
+                }
+            }
+        }
         if m == "time" {
             let (b, n, rt) = match name.name.as_str() {
                 "sleep" => (Builtin::Sleep, 1, Ty::Task(Box::new(Ty::Void))),
@@ -8896,6 +8938,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "os" => &["args", "env", "exit", "cwd", "peak_memory"],
         "process" => &["run", "output"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
+        "dev" => &["keep", "checkpoint"],
         _ => &[],
     }
 }

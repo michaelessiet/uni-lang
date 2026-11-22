@@ -219,6 +219,9 @@ pub enum Builtin {
     ChanTryReceive,
     ChanClose,
     NowMs,
+    /// `dev.keep(value)` and `dev.checkpoint()`: for `uni dev`, and nothing otherwise.
+    DevKeep,
+    DevCheckpoint,
     TaskCancel,
     TaskIsDone,
     StringNew,
