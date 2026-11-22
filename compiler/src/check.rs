@@ -298,6 +298,9 @@ pub struct Checker<'a> {
     c_items: Option<crate::cimport::Probed>,
     uses_async: bool,
     closure_count: usize,
+    /// The function being checked and how many closures it has had so far: a closure is
+    /// named after both, so its name stays the same when other functions change.
+    closure_home: (String, usize),
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -583,6 +586,7 @@ impl<'a> Checker<'a> {
             c_items: None,
             uses_async: false,
             closure_count: 0,
+            closure_home: (String::from("top"), 0),
         }
     }
 
@@ -2370,6 +2374,7 @@ impl<'a> Checker<'a> {
         let name = info.name.clone();
         let Some(body) = info.body else { return };
         let c_name = info.c_name.clone();
+        self.closure_home = (c_name.clone(), 0);
         let test_name = info.test_name.clone();
         let (reorder, noinline, inline) = match info.decl {
             Some(d) => (
@@ -6069,7 +6074,8 @@ impl<'a> Checker<'a> {
         }
         self.closure_count += 1;
         let fid = self.fns.len();
-        let c_name = format!("uni_closure_{}_task", self.closure_count);
+        self.closure_home.1 += 1;
+        let c_name = format!("uni_closure_{}_{}_task", self.closure_home.0, self.closure_home.1);
         let hidden = format!("async closure {}", self.closure_count);
         let mut infos = vec![];
         for ((name, _), ty) in params.iter().zip(&ptys) {
@@ -6271,7 +6277,8 @@ impl<'a> Checker<'a> {
         }
         self.closure_count += 1;
         let fid = self.fns.len();
-        let c_name = format!("uni_closure_{}", self.closure_count);
+        self.closure_home.1 += 1;
+        let c_name = format!("uni_closure_{}_{}", self.closure_home.0, self.closure_home.1);
         let tparams = self.cur.tparams.clone();
         self.fns.push(FnInfo {
             name: "closure".into(),

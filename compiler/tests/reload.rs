@@ -147,6 +147,50 @@ fn a_loop_keeps_its_state() {
     assert!(j > k, "{} then {}", k, j);
 }
 
+const MADE_BEFORE: &str = "import dev
+import time
+
+interface Shape {
+    fn name(self): String
+}
+
+struct Dot implements Shape {
+    size: i64 = 1
+
+    fn name(self): String {
+        return \"dot v1\"
+    }
+}
+
+fn main() {
+    const base = 10
+    const add: fn(i64): i64 = (n) => n + base
+    const shape: Box<any Shape> = Box.new(Dot {})
+    var i = 0
+    while i < 100000 {
+        i += 1
+        print(\"{shape.name()} add={add(1)}\")
+        time.sleep_blocking(20)
+        dev.checkpoint()
+    }
+}
+";
+
+/// A closure and an `any` value made before a reload run the code loaded since.
+#[test]
+fn values_made_before_a_reload_run_new_code() {
+    let mut s = Session::start("made", &["dev", "made.uni"], &[("made.uni", MADE_BEFORE)]);
+    s.out("the first line", |l| l == "dot v1 add=11");
+    s.edit("made.uni", "return \"dot v1\"", "return \"dot v2\"");
+    s.err("the reload", |l| l.contains("reloaded made.uni"));
+    s.out("the new method", |l| l == "dot v2 add=11");
+    // The closure's body: it lives in `main`, which is not started again for it.
+    s.edit("made.uni", "(n) => n + base", "(n) => n * 2 + base");
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("restarted"));
+    assert!(said.contains("reloaded made.uni"), "{}", said);
+    s.out("the new closure", |l| l == "dot v2 add=12");
+}
+
 const SERVER: &str = "import http
 import time
 

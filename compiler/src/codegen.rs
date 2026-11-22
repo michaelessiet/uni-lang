@@ -285,6 +285,8 @@ struct Gen<'a> {
     /// Reloadable builds: each function's name with the type of a pointer to it, the text of
     /// every function by index, and whether `dev.keep` is used.
     dev_casts: Vec<(String, String)>,
+    /// The stubs closure values point at in a reloadable build.
+    dev_stubs: String,
     fn_texts_all: Vec<(usize, String)>,
     dev_keeps: bool,
     /// Debug builds: the places inside each `shared mut` type that calls are given, as
@@ -351,6 +353,7 @@ pub fn generate_dev(p: &Program, src: &Source, opts: &Options) -> (String, DevIn
         line_files: vec![],
         cur_line: None,
         dev_casts: vec![],
+        dev_stubs: String::new(),
         fn_texts_all: vec![],
         dev_keeps: false,
         shared_holds: vec![],
@@ -1778,8 +1781,12 @@ impl<'a> Gen<'a> {
         let f = &self.p.fns[c.fid];
         let ft = self.c_type(ty);
         let caps = f.closure.clone().unwrap_or_default();
+        // In a reloadable build a closure value points at a stub that calls the closure's
+        // code through the function table, so a closure made before a reload runs the code
+        // loaded since.
+        let call = if self.opts.dev { format!("{}_stub", f.c_name) } else { f.c_name.clone() };
         if caps.is_empty() {
-            return format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, f.c_name);
+            return format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, call);
         }
         let env = self.env_struct(f);
         if !c.owned {
@@ -1798,7 +1805,7 @@ impl<'a> Gen<'a> {
                 self.temps.last_mut().expect("closures appear inside statements").push((format!("struct {} {}", env, e), Ty::Poison, false));
                 e
             };
-            return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, f.c_name, e);
+            return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, call, e);
         }
         // Owned: the captures move into one allocation, freed with the closure.
         let drop_name = format!("uni_envdrop_{}", f.c_name);
@@ -1815,7 +1822,7 @@ impl<'a> Gen<'a> {
             let v = self.expr(x);
             code.push_str(&format!("{}->{} = {}; ", e, f.locals[id].c_name, v));
         }
-        format!("({{ {}({}){{ .call = {}, .env = {}, .drop = {} }}; }})", code, ft, f.c_name, e, drop_name)
+        format!("({{ {}({}){{ .call = {}, .env = {}, .drop = {} }}; }})", code, ft, call, e, drop_name)
     }
 
     fn call_value(&mut self, f: &ir::Expr, args: &[ir::Expr]) -> String {
@@ -2660,8 +2667,21 @@ impl<'a> Gen<'a> {
         // calls through the function table, and must not expand where it is declared.
         // Closures are numbered as they are found, so one version's are not another's: they
         // are called directly and keep the code they were made with.
-        if self.opts.dev && f.closure.is_none() && f.name != "closure" {
-            self.dev_casts.push((f.c_name.clone(), format!("{} (*)({})", ret, params.join(", "))));
+        if self.opts.dev {
+            let cast = format!("{} (*)({})", ret, params.join(", "));
+            if !self.dev_casts.iter().any(|(n, _)| *n == f.c_name) {
+                if let Some(caps) = &f.closure {
+                    // The stub a closure value points at. What it captures is part of the
+                    // table's key: a closure made with other captures keeps its own code.
+                    let names: Vec<String> = params.iter().map(|p| p.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string()).collect();
+                    let ps = &params;
+                    let env: Vec<String> = caps.iter().map(|&(id, by_ref)| format!("{}{} {}", self.c_type(&f.locals[id].ty), if by_ref { "*" } else { "" }, f.locals[id].c_name)).collect();
+                    self.dev_stubs.push_str(&format!("static {} {}_stub({}) {{ {}{}({}); }}\n", ret, f.c_name, ps.join(", "), if ret == "void" { "" } else { "return " }, f.c_name, names.join(", ")));
+                    self.dev_casts.push((f.c_name.clone(), format!("{}/*{}*/", cast, env.join(";"))));
+                } else {
+                    self.dev_casts.push((f.c_name.clone(), cast));
+                }
+            }
             return format!("static {}{} ({})({})", attrs, ret, f.c_name, params.join(", "));
         }
         format!("static {}{} {}({})", attrs, ret, f.c_name, params.join(", "))
@@ -2739,7 +2759,7 @@ impl<'a> Gen<'a> {
         let mut slots: Vec<(String, String)> = vec![];
         for &i in selected {
             let f = &self.p.fns[i];
-            if f.is_extern || f.closure.is_some() || f.name == "closure" {
+            if f.is_extern {
                 continue;
             }
             if let Some((_, cast)) = casts.iter().find(|(n, _)| *n == f.c_name) {
@@ -2756,6 +2776,7 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&format!("#define {}(...) (({})(*uni_slot_v[{}]))(__VA_ARGS__)\n", name, cast, k));
             install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({}); __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes()), k, name));
         }
+        fn_protos.push_str(&std::mem::take(&mut self.dev_stubs));
         out.push_str(&format!(
             "__attribute__((visibility(\"default\"))) void uni_dev_entry(void) {{\n{}{}    uni_dev_current = &uni_dev_this;\n}}\n#ifdef UNI_DEV_HOST\nint main(int argc, char **argv) {{\n{}    return uni_dev_main(uni_dev_entry);\n}}\n#endif\n",
             install,
@@ -2776,13 +2797,8 @@ impl<'a> Gen<'a> {
             }
         }
         if let Some(m) = self.p.main {
-            // `main`, and every closure: neither is replaced in a running program.
-            let mut text = self.fn_texts_all.iter().find(|(i, _)| *i == m).map(|(_, t)| t.clone()).unwrap_or_default();
-            for (i, t) in &self.fn_texts_all {
-                if self.p.fns[*i].name == "closure" {
-                    text.push_str(t);
-                }
-            }
+            // `main` is not replaced in a running program.
+            let text = self.fn_texts_all.iter().find(|(i, _)| *i == m).map(|(_, t)| t.clone()).unwrap_or_default();
             info.main_hash = fnv(&text);
             info.is_async = self.p.fns[m].is_async;
         }
