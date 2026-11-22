@@ -12,9 +12,14 @@ to start the server from an editor not listed here.
 | [`neovim/`](neovim/) | Neovim | Tree-sitter highlighting, filetype, `vim.lsp` setup |
 | [`helix/`](helix/) | Helix | `languages.toml` and the queries |
 | [`jetbrains/`](jetbrains/) | IntelliJ IDEA and the other JetBrains editors | The TextMate grammar, and the server through LSP4IJ |
+| [`vim/`](vim/) | Vim, and Neovim without tree-sitter | Syntax, indentation, filetype settings, `:make` with `uni check` |
+| [`emacs/`](emacs/) | Emacs | `uni-mode`: highlighting, indentation, compile and format commands, Eglot setup |
 | [`sublime/`](sublime/) | Sublime Text, and `bat` | A `.sublime-syntax` file |
+| [`kate/`](kate/) | Kate, KWrite, KDevelop, Pandoc | A KSyntaxHighlighting definition |
+| [`nano/`](nano/) | GNU nano | A `nanorc` file |
 | [`codemirror/`](codemirror/) | CodeMirror 6 and 5 | A language package for web editors |
 | [`monaco/`](monaco/) | Monaco | A Monarch grammar and language configuration |
+| [`ace/`](ace/) | Ace | An editor mode |
 | [`tree-sitter-uni/`](tree-sitter-uni/) | Anything that uses tree-sitter | The grammar, the queries, Rust and Node bindings |
 | [`textmate/`](textmate/) | Anything that reads TextMate grammars | `uni.tmLanguage.json` |
 | [`shiki/`](shiki/) | Shiki: VitePress, Astro, Docusaurus | The grammar as a Shiki language |
