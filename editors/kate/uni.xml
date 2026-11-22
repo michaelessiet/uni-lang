@@ -3,7 +3,7 @@
 [
   <!ENTITY name "[A-Za-z_][A-Za-z0-9_]*">
   <!ENTITY escape "\\(?:u\{[0-9a-fA-F]*\}|.)">
-  <!ENTITY keywords "any|as|assert|async|await|break|const|continue|defer|else|enum|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while">
+  <!ENTITY keywords "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while">
 ]>
 <!-- Uni syntax for KSyntaxHighlighting: Kate, KWrite, KDevelop, and Pandoc (skylighting). -->
 <language name="Uni" section="Sources" version="1" kateversion="5.0" indenter="cstyle"
@@ -35,6 +35,7 @@
       <item>mut</item>
       <item>own</item>
       <item>pub</item>
+      <item>export</item>
       <item>shared</item>
       <item>struct</item>
       <item>test</item>

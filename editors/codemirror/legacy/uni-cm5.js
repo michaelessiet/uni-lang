@@ -14,7 +14,7 @@
   }
 
   var keywords = words(
-    "any as assert async await break const continue defer else enum extern fn for if implements " +
+    "any as assert async await break const continue defer else enum export extern fn for if implements " +
     "import in interface match mut own pub return shared struct test type unsafe var void weak while")
   var atoms = words("true false null None self")
   var builtinTypes = words("i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool char str")

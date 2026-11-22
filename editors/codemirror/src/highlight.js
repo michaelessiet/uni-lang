@@ -4,7 +4,7 @@ export const uniHighlighting = styleTags({
   "if else match while for in break continue return await defer": t.controlKeyword,
   "fn struct enum interface type const var test extern": t.definitionKeyword,
   "import pkg c link": t.moduleKeyword,
-  "pub mut own shared weak unsafe async any implements": t.modifier,
+  "pub export mut own shared weak unsafe async any implements": t.modifier,
   "as assert": t.operatorKeyword,
   "void": t.standard(t.typeName),
   self: t.self,

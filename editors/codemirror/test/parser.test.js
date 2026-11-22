@@ -92,6 +92,7 @@ test("keywords", () => {
   assert.equal(classOf("return", "return self.type"), "keyword control")
   assert.equal(classOf("if", "if i % 2"), "keyword control")
   assert.equal(classOf("pub", "pub fn"), "keyword modifier")
+  assert.equal(classOf("export", "export fn"), "keyword modifier")
   assert.equal(classOf("mut", "mut out"), "keyword modifier")
   assert.equal(classOf("import", "import util"), "keyword module")
   assert.equal(classOf("link", 'link "m"'), "keyword module")

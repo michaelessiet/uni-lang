@@ -21,6 +21,11 @@ const MASK = 0xFF_FF | 0b1010 | 3.14e-2
   @inline
 //^^^^^^^ variable.annotation.uni
 
+export struct Exported {}
+// <- storage.modifier.uni
+//     ^^^^^^ keyword.declaration.struct.uni
+//            ^^^^^^^^ entity.name.struct.uni
+
 pub fn describe<T: Shape>(shape: T): String {
 // <- storage.modifier.uni
 //  ^^ keyword.declaration.function.uni

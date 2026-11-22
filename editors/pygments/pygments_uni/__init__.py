@@ -9,7 +9,7 @@ __all__ = ["UniLexer"]
 __version__ = "0.1.0"
 
 KEYWORDS = (
-    "any", "as", "assert", "async", "await", "break", "continue", "defer", "else", "for",
+    "any", "as", "assert", "async", "await", "break", "continue", "defer", "else", "export", "for",
     "if", "implements", "in", "match", "mut", "own", "pub", "return", "shared", "unsafe",
     "weak", "while",
 )

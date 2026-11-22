@@ -8,7 +8,7 @@ scope: source.uni
 
 variables:
   ident: '[A-Za-z_][A-Za-z0-9_]*'
-  keywords: 'any|as|assert|async|await|break|const|continue|defer|else|enum|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while'
+  keywords: 'any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while'
   builtin_types: 'i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena'
   escape: '\\(?:u\{[0-9a-fA-F]*\}|.)'
   format_spec: ':(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})'
@@ -79,7 +79,7 @@ contexts:
       scope: keyword.control.uni
     - match: '\b(?:fn|struct|enum|interface|type|const|var|test|extern)\b'
       scope: keyword.declaration.uni
-    - match: '\b(?:pub|mut|own|shared|weak|unsafe|async|any|implements)\b'
+    - match: '\b(?:pub|export|mut|own|shared|weak|unsafe|async|any|implements)\b'
       scope: storage.modifier.uni
     - match: '\b(?:as|assert)\b'
       scope: keyword.operator.word.uni

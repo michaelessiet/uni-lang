@@ -2,7 +2,7 @@
 //   <script src="prism.js"></script><script src="prism-uni.js"></script>
 // or in Node: global.Prism = require("prismjs"); require("./prism-uni.js")
 (function (Prism) {
-  var keywords = "any|as|assert|async|await|break|const|continue|defer|else|enum|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while"
+  var keywords = "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while"
 
   // `{` ... `}` with braces and strings inside, three levels deep: enough for
   // "{if ok { "yes" } else { "no" }}". A regular expression cannot go deeper.

@@ -73,6 +73,8 @@ test("every real .uni file tokenizes, and no line ends inside a string", () => {
 test("keywords, types, functions", () => {
   assert.equal(typeOf("fn", "fn main"), "keyword")
   assert.equal(typeOf("return", "return self"), "keyword")
+  assert.equal(typeOf("export", "export fn"), typeOf("pub", "pub fn"))
+  assert.equal(typeOf("export", "export fn"), "keyword")
   assert.equal(typeOf("test", 'test "tokens'), "keyword")
   assert.equal(typeOf("main", "fn main"), "function.declaration")
   assert.equal(typeOf("print", "print(token"), "function")

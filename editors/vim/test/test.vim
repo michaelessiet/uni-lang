@@ -61,6 +61,8 @@ try
   call s:Group('fn', 'fn main', 'uniKeyword')
   call s:Group('main', 'fn main', 'uniFuncDef')
   call s:Group('return', 'return self', 'uniStatement')
+  call s:Group('pub', 'pub fn', 'uniModifier')
+  call s:Group('export', 'export fn', 'uniModifier')
   call s:Group('struct', 'struct Token', 'uniStructure')
   call s:Group('Token', 'struct Token', 'uniTypeDef')
   call s:Group('test', 'test "tokens', 'uniStorage')

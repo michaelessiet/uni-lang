@@ -1,0 +1,40 @@
+## Syntax highlighting for Uni in GNU nano.
+## Put `include "/path/to/uni.nanorc"` in ~/.nanorc.
+
+syntax uni "\.uni$"
+comment "//"
+
+# Function calls and definitions.
+color brightblue "\<[a-z_][A-Za-z0-9_]*\("
+color normal "\("
+
+# Types (capitalised names and built-ins), constants in upper case.
+color brightcyan "\<[A-Z][A-Za-z0-9_]*\>"
+color brightcyan "\<(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|void)\>"
+color magenta "\<[A-Z][A-Z0-9_]+\>"
+
+# Keywords.
+color brightgreen "\<(any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|weak|while)\>"
+color brightmagenta "\<(true|false|null|None|self)\>"
+
+# A keyword after a dot is a member name: token.type, items.any(f).
+color normal "\.[a-z_][A-Za-z0-9_]*"
+color brightblue "\.[a-z_][A-Za-z0-9_]*\("
+color normal "[.(]"
+
+# Numbers.
+color brightred "\<(0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\>"
+
+# Attributes.
+color cyan "@[A-Za-z_][A-Za-z0-9_]*"
+
+# Strings, with escapes and {interpolation} braces picked out, and characters.
+color yellow ""([^"\\]|\\.)*""
+color yellow "'([^'\\]|\\.[^']*)'"
+color brightyellow "\\(u\{[0-9a-fA-F]*\}|.)"
+
+# Comments.
+color brightblack "(^|[[:space:]])//.*"
+
+# Trailing whitespace.
+color ,red "[[:space:]]+$"

@@ -68,6 +68,7 @@ class UniLexerTest < Minitest::Test
   def test_keywords_types_functions
     assert_equal Keyword::Declaration, token_at('fn', 'fn main')
     assert_equal Keyword, token_at('return', 'return self')
+    assert_equal Keyword, token_at('export', 'export fn')
     assert_equal Keyword::Declaration, token_at('test', 'test "tokens')
     assert_equal Keyword::Namespace, token_at('import', 'import util')
     assert_equal Keyword::Namespace, token_at('link', 'link "m"')

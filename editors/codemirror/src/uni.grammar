@@ -81,7 +81,7 @@ statement {
   ExpressionStatement { expression }
 }
 
-modifiers { (Attribute | kw<"pub">)+ }
+modifiers { (Attribute | kw<"pub"> | kw<"export">)+ }
 
 Attribute { "@" AttributeName { identifier | capIdent | memberKw } }
 

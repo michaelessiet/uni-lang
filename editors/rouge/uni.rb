@@ -17,7 +17,7 @@ module Rouge
 
       def self.keywords
         @keywords ||= Set.new %w(
-          any as assert async await break continue defer else for if implements in
+          any as assert async await break continue defer else export for if implements in
           match mut own pub return shared unsafe weak while
         )
       end
@@ -44,7 +44,7 @@ module Rouge
       end
 
       all_keywords = %w(
-        any as assert async await break const continue defer else enum extern fn
+        any as assert async await break const continue defer else enum export extern fn
         for if implements import in interface match mut own pub return shared
         struct test type unsafe var void weak while
       ).join('|')

@@ -177,6 +177,7 @@ class Bat(unittest.TestCase):
         self.assertEqual(len({keyword, string, comment, number, plain}), 5)
 
         self.assertEqual(self.colour("return", "return self"), keyword)
+        self.assertEqual(self.colour("export", "export fn"), self.colour("pub", "pub fn"))
         self.assertEqual(self.colour("0xFF_FF"), number)
         self.assertEqual(self.colour("3.14e-2"), number)
         self.assertEqual(self.colour("0", "0..10"), number)

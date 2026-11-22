@@ -61,7 +61,7 @@
 
 (defconst uni-keywords
   '("any" "as" "assert" "async" "await" "break" "const" "continue" "defer" "else"
-    "enum" "extern" "fn" "for" "if" "implements" "import" "in" "interface" "match"
+    "enum" "export" "extern" "fn" "for" "if" "implements" "import" "in" "interface" "match"
     "mut" "own" "pub" "return" "shared" "struct" "test" "type" "unsafe" "var"
     "void" "weak" "while")
   "Uni's keywords, without the constants `true', `false', `null' and `self'.")
@@ -304,8 +304,8 @@ the buffer is saved and `uni fmt' rewrites its file."
   "Keymap for `uni-mode'.")
 
 (defvar uni-imenu-generic-expression
-  `(("Functions" ,(concat "^\\s-*\\(?:pub\\s-+\\)?\\(?:unsafe\\s-+\\)?\\(?:async\\s-+\\)?fn\\s-+\\(" uni--name-regexp "\\)") 1)
-    ("Types" "^\\s-*\\(?:pub\\s-+\\)?\\(?:struct\\|enum\\|interface\\|type\\)\\s-+\\([A-Z][A-Za-z0-9_]*\\)" 1)
+  `(("Functions" ,(concat "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:unsafe\\s-+\\)?\\(?:async\\s-+\\)?fn\\s-+\\(" uni--name-regexp "\\)") 1)
+    ("Types" "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:struct\\|enum\\|interface\\|type\\)\\s-+\\([A-Z][A-Za-z0-9_]*\\)" 1)
     ("Tests" "^test\\s-+\"\\([^\"\n]*\\)\"" 1))
   "How imenu finds the declarations of a Uni file.")
 

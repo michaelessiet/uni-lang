@@ -3,7 +3,7 @@ import {snippetCompletion, ifNotIn, completeFromList} from "@codemirror/autocomp
 
 const keywords = [
   "any", "as", "assert", "async", "await", "break", "const", "continue", "defer", "else",
-  "enum", "extern", "false", "fn", "for", "if", "implements", "import", "in", "interface",
+  "enum", "export", "extern", "false", "fn", "for", "if", "implements", "import", "in", "interface",
   "match", "mut", "null", "own", "pub", "return", "self", "shared", "struct", "test", "true",
   "type", "unsafe", "var", "void", "weak", "while"
 ]

@@ -7,7 +7,7 @@ const NL = 10, CR = 13, SPACE = 32, TAB = 9
 
 const KEYWORD_NAMES = new Set([
   "any", "as", "assert", "async", "await", "break", "const", "continue", "defer", "else",
-  "enum", "extern", "fn", "for", "if", "implements", "import", "in", "interface", "match",
+  "enum", "export", "extern", "fn", "for", "if", "implements", "import", "in", "interface", "match",
   "mut", "own", "pub", "return", "shared", "struct", "test", "type", "unsafe", "var",
   "void", "weak", "while"
 ])

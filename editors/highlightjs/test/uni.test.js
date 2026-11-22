@@ -35,6 +35,7 @@ test("every real .uni file highlights without an illegal match, text kept", () =
 test("keywords, types, functions", () => {
   assert.equal(scopeOf("fn", "fn main"), "hljs-keyword")
   assert.equal(scopeOf("return", "return self"), "hljs-keyword")
+  assert.equal(scopeOf("export", "export fn"), "hljs-keyword")
   assert.equal(scopeOf("test", 'test "tokens'), "hljs-keyword")
   assert.equal(scopeOf("main", "fn main"), "hljs-title")
   assert.equal(scopeOf("describe", "fn describe"), "hljs-title")

@@ -12,6 +12,8 @@ pub fn describe<T: Shape>(shape: T, mut out: List<String>): String {
     return "{shape.name()} has area {shape.area():.2}\n"
 }
 
+export fn exported(): i64 { return MAX_SIZE }
+
 struct Token implements Show {
     type: str
     span: (i64, i64) = (0, 0)

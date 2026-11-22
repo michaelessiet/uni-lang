@@ -45,6 +45,7 @@ test("every real .uni file tokenizes, text kept", () => {
 test("keywords, types, functions", () => {
   assert.equal(typesOf("fn", "fn main"), "keyword")
   assert.equal(typesOf("return", "return self"), "keyword")
+  assert.equal(typesOf("export", "export fn"), "keyword")
   assert.equal(typesOf("test", 'test "tokens'), "keyword")
   assert.equal(typesOf("main", "fn main"), "function-definition")
   assert.equal(typesOf("print", "print(token"), "function")

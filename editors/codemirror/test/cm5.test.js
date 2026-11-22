@@ -46,6 +46,7 @@ test("every real .uni file tokenizes, and the text is kept", () => {
 test("fixture tokens", () => {
   assert.equal(styleOf("fn", "fn main"), "keyword")
   assert.equal(styleOf("return", "return self"), "keyword")
+  assert.equal(styleOf("export", "export fn"), "keyword")
   assert.equal(styleOf("main", "fn main"), "def")
   assert.equal(styleOf("i64", "MAX_SIZE: i64"), "type")
   assert.equal(styleOf("Token", "struct Token"), "type")

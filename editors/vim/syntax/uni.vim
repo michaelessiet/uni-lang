@@ -24,7 +24,7 @@ syn match uniStatement "\<\%(break\|continue\|return\|defer\|await\|assert\)\>"
 syn match uniKeyword "\<fn\>" nextgroup=uniFuncDef skipwhite
 syn match uniStructure "\<\%(struct\|enum\|interface\|type\)\>" nextgroup=uniTypeDef skipwhite
 syn match uniStorage "\<\%(const\|var\|test\|extern\)\>"
-syn match uniModifier "\<\%(pub\|mut\|own\|shared\|weak\|unsafe\|async\|any\|implements\|as\)\>"
+syn match uniModifier "\<\%(pub\|export\|mut\|own\|shared\|weak\|unsafe\|async\|any\|implements\|as\)\>"
 syn match uniInclude "\<import\>"
 syn match uniBoolean "\<\%(true\|false\)\>"
 syn match uniNull "\<\%(null\|None\)\>"
@@ -39,7 +39,7 @@ syn match uniTypeDef "\u\w*" contained
 " at the name. `hs=s+1` leaves the dot itself unhighlighted.
 syn match uniMember "\.\@1<!\.\l\w*"hs=s+1
 syn match uniMethodCall "\.\@1<!\.\l\w*\ze("hs=s+1
-syn match uniField "\<\%(any\|as\|assert\|async\|await\|break\|const\|continue\|defer\|else\|enum\|extern\|fn\|for\|if\|implements\|import\|in\|interface\|match\|mut\|own\|pub\|return\|shared\|struct\|test\|type\|unsafe\|var\|void\|weak\|while\)\>\ze[ \t]*:"
+syn match uniField "\<\%(any\|as\|assert\|async\|await\|break\|const\|continue\|defer\|else\|enum\|export\|extern\|fn\|for\|if\|implements\|import\|in\|interface\|match\|mut\|own\|pub\|return\|shared\|struct\|test\|type\|unsafe\|var\|void\|weak\|while\)\>\ze[ \t]*:"
 
 syn match uniOperator "=>\|??\|&&\|||\|\.\.=\=\|<<=\=\|>>=\=\|[-+*]%\|[-+*/%&|^!=<>]=\=\|[~?]"
 syn match uniAttribute "@\h\w*"

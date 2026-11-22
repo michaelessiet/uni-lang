@@ -70,6 +70,8 @@ class Fixture(unittest.TestCase):
     def test_keywords_types_functions(self):
         self.assertIs(token_at("fn", "fn main"), Keyword.Declaration)
         self.assertIs(token_at("return", "return self"), Keyword)
+        self.assertIs(token_at("export", "export fn"), token_at("pub", "pub fn"))
+        self.assertIs(token_at("export", "export fn"), Keyword)
         self.assertIs(token_at("test", 'test "tokens'), Keyword.Declaration)
         self.assertIs(token_at("import", "import util"), Keyword.Namespace)
         self.assertIs(token_at("link", 'link "m"'), Keyword.Namespace)

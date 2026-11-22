@@ -53,6 +53,7 @@
   (uni-test-with-fixture
    (should (eq (uni-test-face "fn" "fn main") 'font-lock-keyword-face))
    (should (eq (uni-test-face "return" "return self") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "export" "export fn") 'font-lock-keyword-face))
    (should (eq (uni-test-face "test" "test \"tokens") 'font-lock-keyword-face))
    (should (eq (uni-test-face "main" "fn main") 'font-lock-function-name-face))
    (should (eq (uni-test-face "describe" "fn describe") 'font-lock-function-name-face))
