@@ -1,0 +1,125 @@
+// The notes, and the JSON file they are kept in between runs.
+import fs
+import json
+
+pub struct Note {
+    id: i64
+    title: String
+    body: String
+    tags: List<String> = List<String>.new()
+    pinned: bool = false
+    created: i64
+    updated: i64
+
+    pub fn has_tag(self, tag: str): bool {
+        for t in self.tags {
+            if t == tag {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether the title, body or a tag holds `query`, ignoring case.
+    pub fn matches(self, query: str): bool {
+        const q = query.to_lower()
+        if self.title.to_lower().contains(q) || self.body.to_lower().contains(q) {
+            return true
+        }
+        for t in self.tags {
+            if t.contains(q) {
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fn to_json(self): json.Value {
+        var v = json.object()
+        v.set("id", json.int(self.id))
+        v.set("title", json.text(self.title))
+        v.set("body", json.text(self.body))
+        var tags = json.array()
+        for t in self.tags {
+            tags.push(json.text(t))
+        }
+        v.set("tags", tags)
+        v.set("pinned", json.boolean(self.pinned))
+        v.set("created", json.int(self.created))
+        v.set("updated", json.int(self.updated))
+        return v
+    }
+}
+
+fn from_json(v: json.Value): Note? {
+    var tags: List<String> = []
+    const given = v.get("tags")
+    for i in 0..given.len() {
+        if const t = given.at(i).as_text() {
+            tags.push(t)
+        }
+    }
+    const created = v.get("created").as_int() ?? 0
+    return Note {
+        id: v.get("id").as_int()?
+        title: v.get("title").as_text()?
+        body: v.get("body").as_text() ?? "".copy()
+        tags: tags
+        pinned: v.get("pinned").as_bool() ?? false
+        created: created
+        updated: v.get("updated").as_int() ?? created
+    }
+}
+
+pub struct Store {
+    path: String
+    next_id: i64 = 1
+    notes: List<Note> = List<Note>.new()
+
+    // Where the note with this id is in `notes`.
+    pub fn index_of(self, id: i64): i64? {
+        for i, n in self.notes {
+            if n.id == id {
+                return i
+            }
+        }
+        return None
+    }
+
+    pub fn add(mut self, title: str, body: str, tags: [String], now: i64): i64 {
+        const id = self.next_id
+        self.next_id += 1
+        self.notes.push(Note { id: id, title: title.copy(), body: body.copy(), tags: tags.copy(), created: now, updated: now })
+        return id
+    }
+
+    @blocking
+    pub fn save(self): Result<void> {
+        var arr = json.array()
+        for n in self.notes {
+            arr.push(n.to_json())
+        }
+        var v = json.object()
+        v.set("next_id", json.int(self.next_id))
+        v.set("notes", arr)
+        return fs.write_text(self.path, v.pretty())
+    }
+}
+
+// The store kept at `path`; empty when the file is not there yet.
+@blocking
+pub fn open(path: str): Result<Store> {
+    var store = Store { path: path.copy() }
+    if !fs.exists(path) {
+        return store
+    }
+    const v = json.parse(fs.read_text(path)?)?
+    const saved = v.get("notes")
+    for i in 0..saved.len() {
+        if const n = from_json(saved.at(i)) {
+            store.notes.push(n)
+        }
+    }
+    store.next_id = v.get("next_id").as_int() ?? store.notes.len + 1
+    return store
+}

@@ -1,0 +1,140 @@
+lens · a CSV viewer for the terminal, written in Uni
+Run `lens file.csv` to open a file, or pipe one in. A tour, as keys and screens:
+
+── keys: (none) · the file as it opens ──
+   │ name      type         moons    diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+ 1 › Mercury   terrestrial  0        4879           0.39           1407.6
+ 2 │ Venus     terrestrial  0        12104          0.72           5832.5
+ 3 │ Earth     terrestrial  1        12756          1.00           23.9
+ 4 │ Mars      terrestrial  2        6792           1.52           24.6
+ 5 │ Jupiter   gas giant    97       142984         5.20           9.9
+ 6 │ Saturn    gas giant    274      120536         9.58           10.7
+ 7 │ Uranus    ice giant    29       51118          19.19          17.2
+ 8 │ Neptune   ice giant    16       49528          30.07          16.1
+ 9 │ Ceres     dwarf        0        939            2.77           9.1
+ planets.csv  ROWS  row 1/13
+
+── keys: jjjj · down four rows ──
+   │ name      type         moons    diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+ 1 │ Mercury   terrestrial  0        4879           0.39           1407.6
+ 2 │ Venus     terrestrial  0        12104          0.72           5832.5
+ 3 │ Earth     terrestrial  1        12756          1.00           23.9
+ 4 │ Mars      terrestrial  2        6792           1.52           24.6
+ 5 › Jupiter   gas giant    97       142984         5.20           9.9
+ 6 │ Saturn    gas giant    274      120536         9.58           10.7
+ 7 │ Uranus    ice giant    29       51118          19.19          17.2
+ 8 │ Neptune   ice giant    16       49528          30.07          16.1
+ 9 │ Ceres     dwarf        0        939            2.77           9.1
+ planets.csv  ROWS  row 5/13
+
+── keys: ⇥llJJg · select columns, move to moons, sort it twice (most first), go to the top ──
+   │ name      type         moons ▼  diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+ 6 › Saturn    gas giant    274      120536         9.58           10.7
+ 5 │ Jupiter   gas giant    97       142984         5.20           9.9
+ 7 │ Uranus    ice giant    29       51118          19.19          17.2
+ 8 │ Neptune   ice giant    16       49528          30.07          16.1
+10 │ Pluto     dwarf        5        2377           39.48          153.3
+ 4 │ Mars      terrestrial  2        6792           1.52           24.6
+11 │ Haumea    dwarf        2        1632           43.13          3.9
+ 3 │ Earth     terrestrial  1        12756          1.00           23.9
+12 │ Makemake  dwarf        1        1430           45.79          22.8
+ planets.csv  COLUMNS  row 1/13 · col 3/8 moons · moons ▼
+
+── keys: /giant⏎n · find "giant" (shown in capitals here, in yellow on a terminal), then the next ──
+   │ name      type         moons ▼  diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+ 6 │ Saturn    gas GIANT    274      120536         9.58           10.7
+ 5 › Jupiter   gas GIANT    97       142984         5.20           9.9
+ 7 │ Uranus    ice GIANT    29       51118          19.19          17.2
+ 8 │ Neptune   ice GIANT    16       49528          30.07          16.1
+10 │ Pluto     dwarf        5        2377           39.48          153.3
+ 4 │ Mars      terrestrial  2        6792           1.52           24.6
+11 │ Haumea    dwarf        2        1632           43.13          3.9
+ 3 │ Earth     terrestrial  1        12756          1.00           23.9
+12 │ Makemake  dwarf        1        1430           45.79          22.8
+ planets.csv  COLUMNS  row 2/13 · col 3/8 moons · /giant 2/4 · moons ▼
+
+── keys: &dwarf⏎ · keep only the rows that say dwarf ──
+   │ name      type         moons ▼  diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+10 › Pluto     dwarf        5        2377           39.48          153.3
+11 │ Haumea    dwarf        2        1632           43.13          3.9
+12 │ Makemake  dwarf        1        1430           45.79          22.8
+13 │ Eris      dwarf        1        2326           67.86          378.9
+ 9 │ Ceres     dwarf        0        939            2.77           9.1
+
+
+
+
+ planets.csv  COLUMNS  row 1/5 of 13 · col 3/8 moons · /giant 0/0 · &dwarf · m
+
+── keys: *name|moons|notes⏎ · and only these columns ──
+   │ name      moons ▼  notes
+───┼──────────────────────────────────────────────────────────────────────────
+10 › Pluto     5        A planet until 2006
+11 │ Haumea    2        Shaped like a rugby ball
+12 │ Makemake  1
+13 │ Eris      1        The reason Pluto was reclassifi…
+ 9 │ Ceres     0        The largest body in the asteroi…
+
+
+
+
+ planets.csv  COLUMNS  row 1/5 of 13 · col 1/3 name · /giant 0/0 · &dwarf · *n
+
+── keys: mm^E · mark two rows and print them as CSV on the way out ──
+name,type,moons,diameter_km,distance_au,day_hours,discovered,notes
+Pluto,dwarf,5,2377,39.48,153.3,1930,A planet until 2006
+Haumea,dwarf,2,1632,43.13,3.9,2004,Shaped like a rugby ball
+
+── keys: ? · the keys ──
+   │ name      moons ▼  notes
+───┼──────────────────────────────────────────────────────────────────────────
+  hjkl ←↓↑→     Move, or scroll the columns in row mode
+  ^f ^b  d u    A window, or half of one, down and up
+  g G  12G      Top, bottom, row 12
+  /text         Find and highlight; n and N go to the next and previous
+  &text         Show only the rows that match
+  *text         Show only the columns whose name matches
+  Tab           Select rows, columns or cells
+  J  ⇧↓         Sort by the selected column; again for the other way
+  > <           Widen or narrow the selected column
+  f3            Freeze three columns on the left
+  # @           Find, or filter, rows like the selected cell
+  m M  ^e       Mark a row, clear marks, print the marked rows and quit
+  Enter         Print the selected cell and quit (cell mode)
+  r  Esc        Reset the view; clear the search
+  q             Quit · text separated by | finds any of its parts
+
+ Press any key to go back
+
+── keys: Esc r9G · close the help, reset, go to row 9 ──
+   │ name      type         moons    diameter_km    distance_au    day_hours
+───┼──────────────────────────────────────────────────────────────────────────
+ 4 │ Mars      terrestrial  2        6792           1.52           24.6
+ 5 │ Jupiter   gas giant    97       142984         5.20           9.9
+ 6 │ Saturn    gas giant    274      120536         9.58           10.7
+ 7 │ Uranus    ice giant    29       51118          19.19          17.2
+ 8 │ Neptune   ice giant    16       49528          30.07          16.1
+ 9 › Ceres     dwarf        0        939            2.77           9.1
+10 ▌ Pluto     dwarf        5        2377           39.48          153.3
+11 ▌ Haumea    dwarf        2        1632           43.13          3.9
+12 │ Makemake  dwarf        1        1430           45.79          22.8
+ planets.csv  COLUMNS  row 9/13 · col 1/8 name · 2 marked
+
+── keys: ⇥⇥f1⏎llll · back to rows, freeze the first column, scroll right ──
+   │ name     ┃ day_hours    discovered    notes
+───┼──────────────────────────────────────────────────────────────────────────
+ 4 │ Mars     ┃ 24.6         prehistoric   Olympus Mons, the tallest volca…
+ 5 │ Jupiter  ┃ 9.9          prehistoric   The Great Red Spot, a storm wid…
+ 6 │ Saturn   ┃ 10.7         prehistoric   Rings of ice and rock
+ 7 │ Uranus   ┃ 17.2         1781          Rolls around the Sun on its side
+ 8 │ Neptune  ┃ 16.1         1846          Found by "pen and paper" before…
+ 9 › Ceres    ┃ 9.1          1801          The largest body in the asteroi…
+10 ▌ Pluto    ┃ 153.3        1930          A planet until 2006
+11 ▌ Haumea   ┃ 3.9          2004          Shaped like a rugby ball
+12 │ Makemake ┃ 22.8         2005
+ planets.csv  ROWS  row 9/13 · 2 marked

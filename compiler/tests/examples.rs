@@ -31,6 +31,8 @@ const RUNNABLE: &[&str] = &[
     "22_files",
     "23_modules",
     "24_notes_service",
+    "26_snip",
+    "27_lens",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.

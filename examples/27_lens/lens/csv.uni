@@ -1,0 +1,142 @@
+// Reading CSV text into rows of cells, and writing rows back out.
+
+pub struct Table {
+    headers: List<String>
+    rows: List<List<String>>
+}
+
+// The separator the first line uses most, outside quotes: `,`, tab, `;` or `|`.
+pub fn detect(text: str): u8 {
+    const candidates: [u8; 4] = [',', '\t', ';', '|']
+    var counts: [i64; 4] = [0, 0, 0, 0]
+    var quoted = false
+    for b in text.bytes() {
+        if b == '\n' && !quoted {
+            break
+        }
+        if b == '"' {
+            quoted = !quoted
+        } else if !quoted {
+            for k in 0..4 {
+                if b == candidates[k] {
+                    counts[k] += 1
+                }
+            }
+        }
+    }
+    var best = 0
+    for k in 1..4 {
+        if counts[k] > counts[best] {
+            best = k
+        }
+    }
+    return candidates[best]
+}
+
+// RFC 4180: fields may be quoted, a quote inside one is written twice, and a
+// quoted field may hold the separator and line breaks. Short rows are padded.
+pub fn parse(text: str, sep: u8, has_headers: bool): Table {
+    var rows: List<List<String>> = []
+    var row: List<String> = []
+    var field = String.new()
+    var started = false
+    var i = 0
+    const n = text.len
+    while i < n {
+        const b = text[i]
+        if b == '"' && field.len == 0 {
+            i += 1
+            var from = i
+            while i < n {
+                if text[i] == '"' {
+                    field.push(text[from..i])
+                    if i + 1 < n && text[i + 1] == '"' {
+                        field.push("\"")
+                        i += 2
+                        from = i
+                        continue
+                    }
+                    i += 1
+                    from = -1
+                    break
+                }
+                i += 1
+            }
+            if from >= 0 {
+                field.push(text[from..n])
+            }
+            started = true
+        } else if b == sep {
+            row.push(field)
+            field = String.new()
+            started = true
+            i += 1
+        } else if b == '\n' || b == '\r' {
+            if started || field.len > 0 {
+                row.push(field)
+                field = String.new()
+                rows.push(row)
+                row = []
+            }
+            started = false
+            i += 1
+        } else {
+            const from = i
+            while i < n && text[i] != sep && text[i] != '\n' && text[i] != '\r' {
+                i += 1
+            }
+            field.push(text[from..i])
+            started = true
+        }
+    }
+    if started || field.len > 0 {
+        row.push(field)
+        rows.push(row)
+    }
+
+    var width = 0
+    for r in rows {
+        if r.len > width {
+            width = r.len
+        }
+    }
+    for mut r in rows {
+        while r.len < width {
+            r.push("".copy())
+        }
+    }
+    var headers: List<String> = []
+    if has_headers && rows.len > 0 {
+        headers = rows.remove(0)
+    } else {
+        for k in 0..width {
+            headers.push("{k + 1}")
+        }
+    }
+    return Table { headers: headers, rows: rows }
+}
+
+// A cell as CSV: quoted when it holds the separator, a quote or a line break.
+pub fn quote(cell: str, sep: u8): String {
+    var plain = true
+    for b in cell.bytes() {
+        if b == sep || b == '"' || b == '\n' || b == '\r' {
+            plain = false
+        }
+    }
+    if plain {
+        return cell.copy()
+    }
+    return "\"{cell.replace("\"", "\"\"")}\""
+}
+
+pub fn line(cells: [String], sep: u8): String {
+    var out = String.new()
+    for k, cell in cells {
+        if k > 0 {
+            out.push_char(sep as char)
+        }
+        out.push(quote(cell, sep))
+    }
+    return out
+}

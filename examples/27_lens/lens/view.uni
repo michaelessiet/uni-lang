@@ -1,0 +1,966 @@
+// What is on screen and how keys change it. Nothing here touches the terminal:
+// `render` gives the lines of one screen, so a test can drive it with keys.
+import lens.csv.{Table, line}
+
+pub enum Key {
+    Char(c: char)
+    Ctrl(c: char)
+    Up
+    Down
+    Left
+    Right
+    PageUp
+    PageDown
+    Home
+    End
+    CtrlLeft
+    CtrlRight
+    ShiftDown
+    Enter
+    Tab
+    Esc
+    Backspace
+}
+
+pub enum Mode { Rows, Columns, Cells }
+
+enum Prompt { Idle, Find, Filter, Pick, Freeze }
+
+const MAX_WIDTH = 32
+fn palette(): List<str> {
+    return ["38;2;56;224;250", "38;2;191;131;252", "38;2;66;229;126", "38;2;234;179;8", "38;2;241;91;91", "38;2;96;165;250"]
+}
+
+const HEADER = "1;38;2;56;224;250"
+const DIM = "38;2;110;122;138"
+const SELECTED = "48;2;38;52;72"
+const CURSOR = "1;48;2;62;84;116"
+const FOUND = "1;30;48;2;234;179;8"
+const MARKED = "38;2;234;179;8"
+const BAR = "38;2;226;232;240;48;2;30;41;59"
+const BAR_KEY = "1;30;48;2;66;229;126"
+const BAR_MODE = "1;30;48;2;56;224;250"
+
+// A search: text, or several separated by `|`. Lower-case text ignores case.
+pub struct Query {
+    alts: List<String>
+    fold: bool
+
+    pub fn of(text: str, ignore_case: bool): Query {
+        var upper = false
+        for c in text.chars() {
+            if c >= 'A' && c <= 'Z' {
+                upper = true
+            }
+        }
+        const fold = ignore_case || !upper
+        var alts: List<String> = []
+        for part in text.split("|") {
+            if part.len > 0 {
+                alts.push(if fold { part.to_lower() } else { part.copy() })
+            }
+        }
+        return Query { alts: alts, fold: fold }
+    }
+
+    pub fn is_empty(self): bool {
+        return self.alts.len == 0
+    }
+
+    pub fn hits(self, text: str): bool {
+        if self.fold {
+            const lower = text.to_lower()
+            for a in self.alts {
+                if lower.contains(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        for a in self.alts {
+            if text.contains(a) {
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fn hits_row(self, cells: [String]): bool {
+        for cell in cells {
+            if self.hits(cell) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The first match in `text` at or after `from`: where it starts, and its length.
+    fn next(self, text: str, from: i64): (i64, i64)? {
+        var best = -1
+        var size = 0
+        for a in self.alts {
+            if const i = text[from..text.len].find(a) {
+                if best < 0 || i < best {
+                    best = i
+                    size = a.len
+                }
+            }
+        }
+        if best < 0 {
+            return None
+        }
+        return (from + best, size)
+    }
+}
+
+pub struct View {
+    table: Table
+    name: String
+    sep: u8 = ','
+    width: i64 = 80
+    height: i64 = 24
+    color: bool = false
+    colorful: bool = false
+    ignore_case: bool = false
+    cursor: bool = true                     // whether the selected row is shown
+
+    natural: List<i64> = List<i64>.new()    // each column's width as the data asks
+    widths: List<i64> = List<i64>.new()     // as shown, after `<` and `>`
+    rows: List<i64> = List<i64>.new()       // the table rows shown, in order
+    cols: List<i64> = List<i64>.new()       // the table columns shown, in order
+    found: List<i64> = List<i64>.new()      // positions in `rows` that match `find`
+
+    top: i64 = 0                            // first position in `rows` on screen
+    left: i64 = 0                           // columns scrolled past, after the frozen ones
+    row: i64 = 0                            // selected position in `rows`
+    col: i64 = 0                            // selected position in `cols`
+    mode: Mode = Mode.Rows
+    freeze: i64 = 0
+
+    find: String = String.new()
+    filter: String = String.new()
+    pick: String = String.new()
+    sort_col: i64 = -1
+    sort_desc: bool = false
+    marks: Set<i64> = Set<i64>.new()
+
+    prompt: Prompt = Prompt.Idle
+    typed: String = String.new()
+    count: String = String.new()
+    message: String = String.new()
+    help: bool = false
+    quit: bool = false
+    output: String? = None
+
+    // Ready to show: widths measured and rows chosen.
+    pub fn start(mut self) {
+        self.natural.clear()
+        for k, h in self.table.headers {
+            var w = text_width(h) + 2
+            for r in self.table.rows {
+                const n = text_width(r[k])
+                if n > w {
+                    w = n
+                }
+            }
+            self.natural.push(clamp(w, 3, MAX_WIDTH))
+        }
+        self.widths = self.natural.copy()
+        self.refresh()
+    }
+
+    // The terminal changed size: keep the selection on screen.
+    pub fn set_size(mut self, width: i64, height: i64) {
+        if width == self.width && height == self.height {
+            return
+        }
+        self.width = width
+        self.height = height
+        self.move_row(0)
+        self.move_col(0)
+    }
+
+    // For printing: no wider than the columns need, nor than `most`.
+    pub fn shrink_to(mut self, most: i64) {
+        var need = self.gutter() + 3
+        for c in self.cols {
+            need += self.widths[c] + 2
+        }
+        self.set_size(clamp(need - 2, 10, most), self.rows.len + 3)
+    }
+
+    fn body_height(self): i64 {
+        return clamp(self.height - 3, 1, 1000000)
+    }
+
+    // Chooses and orders the rows and columns again after a change.
+    fn refresh(mut self) {
+        const kept = if self.rows.len > 0 && self.row < self.rows.len { self.rows[self.row] } else { -1 }
+        self.rows.clear()
+        const f = Query.of(self.filter, self.ignore_case)
+        for i, r in self.table.rows {
+            if f.is_empty() || f.hits_row(r) {
+                self.rows.push(i)
+            }
+        }
+        if self.sort_col >= 0 {
+            const c = self.sort_col
+            const desc = self.sort_desc
+            const t = self.table.copy()
+            self.rows.sort_by((a, b) => before(t.rows[a][c], t.rows[b][c], desc))
+        }
+        self.cols.clear()
+        const p = Query.of(self.pick, self.ignore_case)
+        for k, h in self.table.headers {
+            if p.is_empty() || p.hits(h) {
+                self.cols.push(k)
+            }
+        }
+        self.found.clear()
+        const q = Query.of(self.find, self.ignore_case)
+        if !q.is_empty() {
+            for pos, i in self.rows {
+                if q.hits_row(self.table.rows[i]) {
+                    self.found.push(pos)
+                }
+            }
+        }
+        if kept >= 0 {
+            for pos, i in self.rows {
+                if i == kept {
+                    self.row = pos
+                }
+            }
+        }
+        self.move_row(0)
+        self.move_col(0)
+    }
+
+    fn move_row(mut self, by: i64) {
+        self.row = clamp(self.row + by, 0, self.rows.len - 1)
+        const body = self.body_height()
+        if self.row < self.top {
+            self.top = self.row
+        }
+        if self.row >= self.top + body {
+            self.top = self.row - body + 1
+        }
+        self.top = clamp(self.top, 0, clamp(self.rows.len - body, 0, self.rows.len))
+    }
+
+    fn scroll(mut self, by: i64) {
+        self.left = clamp(self.left + by, 0, clamp(self.cols.len - self.frozen() - 1, 0, self.cols.len))
+    }
+
+    fn frozen(self): i64 {
+        return clamp(self.freeze, 0, self.cols.len)
+    }
+
+    // In row mode the columns scroll; otherwise the selection moves and the view follows.
+    fn move_col(mut self, by: i64) {
+        if self.mode == Mode.Rows {
+            self.scroll(by)
+            return
+        }
+        self.col = clamp(self.col + by, 0, self.cols.len - 1)
+        const fz = self.frozen()
+        if self.col < fz {
+            return
+        }
+        if self.col - fz < self.left {
+            self.left = self.col - fz
+        }
+        while self.left < self.col - fz && !self.on_screen(self.col) {
+            self.left += 1
+        }
+    }
+
+    fn on_screen(self, pos: i64): bool {
+        for shown in self.columns() {
+            if shown.0 == pos {
+                return true
+            }
+        }
+        return false
+    }
+
+    fn gutter(self): i64 {
+        return clamp(digits(self.table.rows.len), 2, 12)
+    }
+
+    // The columns that fit: their position in `cols` and the width they get.
+    fn columns(self): List<(i64, i64)> {
+        var order: List<i64> = []
+        const fz = self.frozen()
+        for p in 0..fz {
+            order.push(p)
+        }
+        for p in fz + self.left..self.cols.len {
+            order.push(p)
+        }
+        var shown: List<(i64, i64)> = []
+        var room = self.width - self.gutter() - 3
+        for p in order {
+            if room <= 0 {
+                break
+            }
+            var w = self.widths[self.cols[p]]
+            if w > room {
+                w = room
+            }
+            shown.push((p, w))
+            room -= w + text_width(self.gap(p))
+        }
+        return shown
+    }
+
+    pub fn key(mut self, k: Key) {
+        self.message.clear()
+        if self.prompt != Prompt.Idle {
+            self.prompt_key(k)
+            return
+        }
+        if self.help {
+            self.help = false
+            return
+        }
+        match k {
+            Char(c) => self.char_key(c),
+            Ctrl(c) => self.ctrl_key(c),
+            Up => self.move_row(-1),
+            Down => self.move_row(1),
+            Left => self.move_col(-1),
+            Right => self.move_col(1),
+            PageUp => self.move_row(-self.body_height()),
+            PageDown => self.move_row(self.body_height()),
+            Home => self.move_row(-self.rows.len),
+            End => self.move_row(self.rows.len),
+            CtrlLeft => self.move_col(-self.cols.len),
+            CtrlRight => self.move_col(self.cols.len),
+            ShiftDown => self.sort(),
+            Enter => self.enter(),
+            Tab => self.next_mode(),
+            Esc => self.clear_search(),
+            Backspace => {}
+        }
+        if !matches_digit(k) {
+            self.count.clear()
+        }
+    }
+
+    fn char_key(mut self, c: char) {
+        if c >= '0' && c <= '9' {
+            self.count.push_char(c)
+            return
+        }
+        const half = self.body_height() / 2
+        match c {
+            'q' => { self.quit = true },
+            'j' => self.move_row(1),
+            'k' => self.move_row(-1),
+            'h' => self.move_col(-1),
+            'l' => self.move_col(1),
+            'd' => self.move_row(half),
+            'u' => self.move_row(-half),
+            'g' => self.move_row(-self.rows.len),
+            'G' => self.go_to(),
+            '/' => self.ask(Prompt.Find),
+            '&' => self.ask(Prompt.Filter),
+            '*' => self.ask(Prompt.Pick),
+            'f' => self.ask(Prompt.Freeze),
+            'n' => self.next_found(1),
+            'N' => self.next_found(-1),
+            'J' => self.sort(),
+            '>' => self.resize(2),
+            '<' => self.resize(-2),
+            'm' => self.mark(),
+            'M' => self.clear_marks(),
+            'r' => self.reset(),
+            'H' | '?' => { self.help = true },
+            '#' => self.from_cell(true),
+            '@' => self.from_cell(false),
+            _ => {}
+        }
+    }
+
+    fn ctrl_key(mut self, c: char) {
+        const half = self.body_height() / 2
+        match c {
+            'f' => self.move_row(self.body_height()),
+            'b' => self.move_row(-self.body_height()),
+            'd' => self.move_row(half),
+            'u' => self.move_row(-half),
+            'h' => self.move_col(-4),
+            'l' => self.move_col(4),
+            'j' => self.sort(),
+            'e' => self.print_marks(),
+            'c' => { self.quit = true },
+            _ => {}
+        }
+    }
+
+    fn ask(mut self, p: Prompt) {
+        self.prompt = p
+        self.typed.clear()
+    }
+
+    fn prompt_key(mut self, k: Key) {
+        match k {
+            Char(c) => self.typed.push_char(c),
+            Backspace => { self.typed = drop_last(self.typed) },
+            Esc | Ctrl(_) => { self.prompt = Prompt.Idle },
+            Enter => self.answer(),
+            _ => {}
+        }
+    }
+
+    fn answer(mut self) {
+        const text = self.typed.copy()
+        const p = self.prompt
+        self.prompt = Prompt.Idle
+        match p {
+            Find => {
+                self.find = text
+                self.refresh()
+                if self.found.len == 0 && self.find.len > 0 {
+                    self.message = "Nothing matches \"{self.find}\""
+                } else {
+                    self.next_found(0)
+                }
+            }
+            Filter => {
+                self.filter = text
+                self.row = 0
+                self.refresh()
+            }
+            Pick => {
+                self.pick = text
+                self.left = 0
+                self.col = 0
+                self.refresh()
+            }
+            Freeze => {
+                self.freeze = i64.parse(text) ?? 0
+                self.left = 0
+            }
+            Idle => {}
+        }
+    }
+
+    // `n` and `N`: the next match below (or above) the selected row, round the end.
+    fn next_found(mut self, way: i64) {
+        if self.found.len == 0 {
+            return
+        }
+        var pick = self.found[0]
+        if way > 0 {
+            pick = self.found[0]
+            for pos in self.found {
+                if pos > self.row {
+                    pick = pos
+                    break
+                }
+            }
+        } else if way < 0 {
+            pick = self.found[self.found.len - 1]
+            for pos in self.found {
+                if pos < self.row {
+                    pick = pos
+                }
+            }
+        } else {
+            for pos in self.found {
+                if pos >= self.row {
+                    pick = pos
+                    break
+                }
+            }
+        }
+        self.move_row(pick - self.row)
+    }
+
+    fn go_to(mut self) {
+        if self.count.len == 0 {
+            self.move_row(self.rows.len)
+            return
+        }
+        const n = i64.parse(self.count) ?? 1
+        self.move_row(n - 1 - self.row)
+    }
+
+    fn next_mode(mut self) {
+        self.mode = match self.mode {
+            Rows => Mode.Columns,
+            Columns => Mode.Cells,
+            Cells => Mode.Rows,
+        }
+        if self.mode == Mode.Columns {
+            const shown = self.columns()
+            if shown.len > 0 {
+                self.col = shown[0].0
+            }
+        }
+    }
+
+    fn selected_column(self): i64 {
+        if self.mode == Mode.Rows || self.cols.len == 0 {
+            return -1
+        }
+        return self.cols[self.col]
+    }
+
+    // `J`: sorts by the selected column, then the other way, then not at all.
+    fn sort(mut self) {
+        const c = self.selected_column()
+        if c < 0 {
+            self.message = "Press Tab to select a column to sort by"
+            return
+        }
+        if self.sort_col != c {
+            self.sort_col = c
+            self.sort_desc = false
+        } else if !self.sort_desc {
+            self.sort_desc = true
+        } else {
+            self.sort_col = -1
+        }
+        self.refresh()
+    }
+
+    fn resize(mut self, by: i64) {
+        const c = self.selected_column()
+        if c < 0 {
+            self.message = "Press Tab to select a column to resize"
+            return
+        }
+        self.widths[c] = clamp(self.widths[c] + by, 3, 200)
+    }
+
+    fn mark(mut self) {
+        if self.rows.len == 0 {
+            return
+        }
+        const i = self.rows[self.row]
+        if !self.marks.remove(i) {
+            self.marks.insert(i)
+        }
+        self.move_row(1)
+    }
+
+    fn clear_marks(mut self) {
+        self.marks.clear()
+    }
+
+    // Ctrl-e: the marked rows, with the header, are printed on the way out.
+    fn print_marks(mut self) {
+        if self.marks.len == 0 {
+            self.message = "No rows are marked; press m to mark one"
+            return
+        }
+        var out = line(self.table.headers, self.sep)
+        for i, r in self.table.rows {
+            if self.marks.contains(i) {
+                out.push("\n")
+                out.push(line(r, self.sep))
+            }
+        }
+        self.output = out
+        self.quit = true
+    }
+
+    // Enter in cell mode prints the cell on the way out.
+    fn enter(mut self) {
+        if self.mode != Mode.Cells || self.rows.len == 0 || self.cols.len == 0 {
+            return
+        }
+        self.output = self.table.rows[self.rows[self.row]][self.cols[self.col]].copy()
+        self.quit = true
+    }
+
+    // `#` finds rows like the selected cell; `@` keeps only them.
+    fn from_cell(mut self, find: bool) {
+        if self.mode != Mode.Cells || self.rows.len == 0 || self.cols.len == 0 {
+            self.message = "Press Tab twice to select a cell first"
+            return
+        }
+        const text = self.table.rows[self.rows[self.row]][self.cols[self.col]].copy()
+        if find {
+            self.find = text
+        } else {
+            self.filter = text
+        }
+        self.refresh()
+    }
+
+    fn clear_search(mut self) {
+        if self.find.len > 0 {
+            self.find.clear()
+        } else {
+            self.filter.clear()
+        }
+        self.refresh()
+    }
+
+    fn reset(mut self) {
+        self.find.clear()
+        self.filter.clear()
+        self.pick.clear()
+        self.sort_col = -1
+        self.freeze = 0
+        self.left = 0
+        self.widths = self.natural.copy()
+        self.refresh()
+    }
+
+    // One screen: the header, a rule, the rows, and the status bar.
+    pub fn render(self): List<String> {
+        var out: List<String> = []
+        const shown = self.columns()
+        const gw = self.gutter()
+        const find = Query.of(self.find, self.ignore_case)
+        const sel = self.selected_column()
+
+        var head = Line { color: self.color, width: self.width }
+        head.text(" ".repeat(gw), "")
+        head.text(" │ ", DIM)
+        for s in shown {
+            const c = self.cols[s.0]
+            var name = self.table.headers[c].copy()
+            if c == self.sort_col {
+                name.push(if self.sort_desc { " ▼" } else { " ▲" })
+            }
+            const style = if c == sel { "{HEADER};4" } else { HEADER.copy() }
+            head.text(fit(name, s.1), style)
+            head.text(self.gap(s.0), DIM)
+        }
+        out.push(head.done())
+
+        var rule = Line { color: self.color, width: self.width }
+        rule.text("{"─".repeat(gw)}─┼─{"─".repeat(clamp(self.width - gw - 3, 0, 10000))}", DIM)
+        out.push(rule.done())
+
+        if self.help {
+            const rows = help_rows()
+            for k in 0..self.body_height() {
+                var l = Line { color: self.color, width: self.width }
+                if k < rows.len {
+                    l.text("  {rows[k].0:<14}", HEADER)
+                    l.text(rows[k].1, "")
+                }
+                out.push(l.done())
+            }
+        } else {
+            const colors = palette()
+            for k in 0..self.body_height() {
+                const pos = self.top + k
+                var l = Line { color: self.color, width: self.width }
+                var fill = ""
+                if pos < self.rows.len {
+                    const i = self.rows[pos]
+                    const here = self.cursor && pos == self.row
+                    if here && self.mode == Mode.Rows {
+                        fill = SELECTED
+                    }
+                    const marked = self.marks.contains(i)
+                    const num = "{i + 1}"
+                    l.text(" ".repeat(gw - num.len), "")
+                    l.text(num, if marked { MARKED } else if here { "1" } else { DIM })
+                    if marked {
+                        l.text(" ▌ ", MARKED)
+                    } else if here && !self.color {
+                        l.text(" › ", "")
+                    } else {
+                        l.text(" │ ", DIM)
+                    }
+                    for s in shown {
+                        const c = self.cols[s.0]
+                        var bg = ""
+                        if here && self.mode == Mode.Rows || s.0 == self.col && self.mode == Mode.Columns {
+                            bg = SELECTED
+                        }
+                        if here && s.0 == self.col && self.mode == Mode.Cells {
+                            bg = CURSOR
+                        }
+                        var fg = ""
+                        if self.colorful {
+                            fg = colors[c % colors.len]
+                        }
+                        const base = join_style(fg, bg)
+                        l.found(fit(self.table.rows[i][c], s.1), base, find)
+                        l.text(self.gap(s.0), fill)
+                    }
+                }
+                out.push(l.done_with(fill))
+            }
+        }
+        out.push(self.status())
+        return out
+    }
+
+    // What goes after a column: a bar after the frozen ones, otherwise spaces.
+    fn gap(self, pos: i64): str {
+        if self.frozen() > 0 && pos == self.frozen() - 1 {
+            return " ┃ "
+        }
+        return "  "
+    }
+
+    fn status(self): String {
+        var bar = Line { color: self.color, width: self.width }
+        const label = match self.prompt {
+            Find => "Find: /",
+            Filter => "Filter rows: &",
+            Pick => "Filter columns: *",
+            Freeze => "Freeze columns: ",
+            Idle => "",
+        }
+        if label.len > 0 {
+            bar.text(" {label}{self.typed}▏", BAR)
+            return bar.done_with(BAR)
+        }
+        if self.help {
+            bar.text(" Press any key to go back", BAR)
+            return bar.done_with(BAR)
+        }
+        if self.message.len > 0 {
+            bar.text(" {self.message}", BAR)
+            return bar.done_with(BAR)
+        }
+        bar.text(" {self.name} ", BAR_KEY)
+        const mode = match self.mode {
+            Rows => "ROWS",
+            Columns => "COLUMNS",
+            Cells => "CELLS",
+        }
+        bar.text(" {mode} ", BAR_MODE)
+        var info = String.new()
+        const total = self.table.rows.len
+        if self.rows.len == 0 {
+            info.push(" no rows")
+        } else {
+            info.push(" row {self.row + 1}/{self.rows.len}")
+        }
+        if self.rows.len != total {
+            info.push(" of {total}")
+        }
+        if self.mode != Mode.Rows && self.cols.len > 0 {
+            info.push(" · col {self.col + 1}/{self.cols.len} {self.table.headers[self.cols[self.col]]}")
+        }
+        if self.find.len > 0 {
+            var at = 0
+            for k, pos in self.found {
+                if pos == self.row {
+                    at = k + 1
+                }
+            }
+            info.push(" · /{self.find} {at}/{self.found.len}")
+        }
+        if self.filter.len > 0 {
+            info.push(" · &{self.filter}")
+        }
+        if self.pick.len > 0 {
+            info.push(" · *{self.pick}")
+        }
+        if self.sort_col >= 0 {
+            info.push(" · {self.table.headers[self.sort_col]} {if self.sort_desc { "▼" } else { "▲" }}")
+        }
+        if self.marks.len > 0 {
+            info.push(" · {self.marks.len} marked")
+        }
+        bar.text(info, BAR)
+        return bar.done_with(BAR)
+    }
+}
+
+fn help_rows(): List<(str, str)> {
+    return [
+        ("hjkl ←↓↑→", "Move, or scroll the columns in row mode"),
+        ("^f ^b  d u", "A window, or half of one, down and up"),
+        ("g G  12G", "Top, bottom, row 12"),
+        ("/text", "Find and highlight; n and N go to the next and previous"),
+        ("&text", "Show only the rows that match"),
+        ("*text", "Show only the columns whose name matches"),
+        ("Tab", "Select rows, columns or cells"),
+        ("J  ⇧↓", "Sort by the selected column; again for the other way"),
+        ("> <", "Widen or narrow the selected column"),
+        ("f3", "Freeze three columns on the left"),
+        ("# @", "Find, or filter, rows like the selected cell"),
+        ("m M  ^e", "Mark a row, clear marks, print the marked rows and quit"),
+        ("Enter", "Print the selected cell and quit (cell mode)"),
+        ("r  Esc", "Reset the view; clear the search"),
+        ("q", "Quit · text separated by | finds any of its parts"),
+    ]
+}
+
+// A line of the screen being built, keeping count of the columns it fills.
+struct Line {
+    color: bool
+    width: i64
+    out: String = String.new()
+    used: i64 = 0
+
+    // `t` in `style`, as much of it as there is room for.
+    fn text(mut self, t: str, style: str) {
+        const room = self.width - self.used
+        if room <= 0 || t.len == 0 {
+            return
+        }
+        const part = if text_width(t) > room { take(t, room) } else { t.copy() }
+        self.used += text_width(part)
+        if self.color && style.len > 0 {
+            self.out.push("\u{1b}[{style}m{part}\u{1b}[0m")
+        } else {
+            self.out.push(part)
+        }
+    }
+
+    // `t` in `base`, with the matches of `q` marked.
+    fn found(mut self, t: str, base: str, q: Query) {
+        if q.is_empty() {
+            self.text(t, base)
+            return
+        }
+        const folded = if q.fold { t.to_lower() } else { t.copy() }
+        if folded.len != t.len {
+            self.text(t, if q.hits(t) { FOUND } else { base })
+            return
+        }
+        var at = 0
+        while const m = q.next(folded, at) {
+            self.text(t[at..m.0], base)
+            if self.color {
+                self.text(t[m.0..m.0 + m.1], FOUND)
+            } else {
+                self.text(t[m.0..m.0 + m.1].to_upper(), "")
+            }
+            at = m.0 + m.1
+        }
+        self.text(t[at..t.len], base)
+    }
+
+    fn done(self): String {
+        return self.done_with("")
+    }
+
+    // The line filled to the width of the screen (plain text is not filled).
+    fn done_with(self, style: str): String {
+        var out = self.out.copy()
+        if self.used < self.width && self.color {
+            const pad = " ".repeat(self.width - self.used)
+            if style.len > 0 {
+                out.push("\u{1b}[{style}m{pad}\u{1b}[0m")
+            } else {
+                out.push(pad)
+            }
+        }
+        return out
+    }
+}
+
+fn join_style(fg: str, bg: str): String {
+    if fg.len == 0 {
+        return bg.copy()
+    }
+    if bg.len == 0 {
+        return fg.copy()
+    }
+    return "{fg};{bg}"
+}
+
+fn matches_digit(k: Key): bool {
+    return match k {
+        Char(c) => c >= '0' && c <= '9',
+        _ => false,
+    }
+}
+
+// Whether cell `a` comes before `b`: numbers by value, text ignoring case, empty last.
+fn before(a: str, b: str, desc: bool): bool {
+    if a.len == 0 || b.len == 0 {
+        return a.len > 0 && b.len == 0
+    }
+    const x = f64.parse(a)
+    const y = f64.parse(b)
+    if x.is_ok() && y.is_ok() {
+        const p = x ?? 0.0
+        const q = y ?? 0.0
+        return if desc { p > q } else { p < q }
+    }
+    const la = a.to_lower()
+    const lb = b.to_lower()
+    return if desc { la > lb } else { la < lb }
+}
+
+fn clamp(n: i64, lo: i64, hi: i64): i64 {
+    if n < lo {
+        return lo
+    }
+    if n > hi {
+        return hi
+    }
+    return n
+}
+
+fn digits(n: i64): i64 {
+    return "{n}".len
+}
+
+// Columns a text fills: one per character.
+fn text_width(t: str): i64 {
+    return t.chars().count()
+}
+
+// The first `n` characters of `t`.
+fn take(t: str, n: i64): String {
+    var out = String.new()
+    var k = 0
+    for c in t.chars() {
+        if k == n {
+            break
+        }
+        out.push_char(c)
+        k += 1
+    }
+    return out
+}
+
+// A cell cut or padded to `width`, on one line.
+fn fit(cell: str, width: i64): String {
+    var out = String.new()
+    var n = 0
+    const total = text_width(cell)
+    for c in cell.chars() {
+        if n == width - 1 && total > width {
+            out.push("…")
+            n += 1
+            break
+        }
+        if n == width {
+            break
+        }
+        if c == '\n' || c == '\r' || c == '\t' {
+            out.push_char(' ')
+        } else {
+            out.push_char(c)
+        }
+        n += 1
+    }
+    while n < width {
+        out.push_char(' ')
+        n += 1
+    }
+    return out
+}
+
+fn drop_last(text: str): String {
+    var out = String.new()
+    const n = text_width(text)
+    var k = 0
+    for c in text.chars() {
+        if k < n - 1 {
+            out.push_char(c)
+        }
+        k += 1
+    }
+    return out
+}
