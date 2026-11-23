@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language
+[
+  <!ENTITY name "[A-Za-z_][A-Za-z0-9_]*">
+  <!ENTITY escape "\\(?:u\{[0-9a-fA-F]*\}|.)">
+  <!ENTITY keywords "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while">
+]>
+<!-- Uni syntax for KSyntaxHighlighting: Kate, KWrite, KDevelop, and Pandoc (skylighting). -->
+<language name="Uni" section="Sources" version="1" kateversion="5.0" indenter="cstyle"
+          extensions="*.uni" mimetype="text/x-uni" priority="5" license="MIT">
+  <highlighting>
+    <list name="control">
+      <item>if</item>
+      <item>else</item>
+      <item>match</item>
+      <item>while</item>
+      <item>for</item>
+      <item>in</item>
+      <item>break</item>
+      <item>continue</item>
+      <item>return</item>
+      <item>await</item>
+      <item>defer</item>
+    </list>
+    <list name="keywords">
+      <item>any</item>
+      <item>as</item>
+      <item>assert</item>
+      <item>async</item>
+      <item>const</item>
+      <item>enum</item>
+      <item>extern</item>
+      <item>implements</item>
+      <item>interface</item>
+      <item>mut</item>
+      <item>own</item>
+      <item>pub</item>
+      <item>export</item>
+      <item>shared</item>
+      <item>struct</item>
+      <item>test</item>
+      <item>type</item>
+      <item>unsafe</item>
+      <item>var</item>
+      <item>weak</item>
+    </list>
+    <list name="types">
+      <item>i8</item>
+      <item>i16</item>
+      <item>i32</item>
+      <item>i64</item>
+      <item>u8</item>
+      <item>u16</item>
+      <item>u32</item>
+      <item>u64</item>
+      <item>f32</item>
+      <item>f64</item>
+      <item>bool</item>
+      <item>char</item>
+      <item>str</item>
+      <item>void</item>
+      <item>String</item>
+      <item>List</item>
+      <item>Map</item>
+      <item>Set</item>
+      <item>Box</item>
+      <item>Result</item>
+      <item>Task</item>
+      <item>Mutex</item>
+      <item>Channel</item>
+      <item>Error</item>
+      <item>Arena</item>
+    </list>
+    <list name="constants">
+      <item>true</item>
+      <item>false</item>
+      <item>null</item>
+      <item>None</item>
+    </list>
+    <list name="builtins">
+      <item>self</item>
+      <item>Some</item>
+      <item>Ok</item>
+      <item>Err</item>
+    </list>
+
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <IncludeRules context="Code"/>
+        <DetectChar attribute="Symbol" char="{" beginRegion="Brace"/>
+        <DetectChar attribute="Symbol" char="}" endRegion="Brace"/>
+      </context>
+
+      <context name="Code" attribute="Normal Text" lineEndContext="#stay">
+        <DetectSpaces/>
+        <StringDetect attribute="Documentation" context="DocComment" String="///"/>
+        <Detect2Chars attribute="Comment" context="Comment" char="/" char1="/"/>
+        <RegExpr attribute="String" context="CString" String="\bc&quot;"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Char" String="'(?:[^'\\]|&escape;)'"/>
+        <RegExpr attribute="Hex" String="\b0[xX][0-9a-fA-F_]+\b"/>
+        <RegExpr attribute="Binary" String="\b0[bB][01_]+\b"/>
+        <RegExpr attribute="Octal" String="\b0[oO][0-7_]+\b"/>
+        <RegExpr attribute="Float" String="\b\d[\d_]*(?:\.\d[\d_]*(?:[eE][+-]?\d+)?|[eE][+-]?\d+)\b"/>
+        <RegExpr attribute="Decimal" String="\b\d[\d_]*\b"/>
+        <RegExpr attribute="Attribute" String="@&name;"/>
+
+        <!-- A name after a dot or before a colon is never a keyword:
+             token.type, items.any(f), Token { type: "x" }. -->
+        <RegExpr attribute="Operator" String="\.\.=?"/>
+        <DetectChar attribute="Symbol" context="Member" char="."/>
+        <RegExpr attribute="Normal Text" String="\b(?:&keywords;)\b(?=[ \t]*:)"/>
+
+        <WordDetect attribute="Keyword" context="FunctionName" String="fn"/>
+        <WordDetect attribute="Import" context="Import" String="import"/>
+        <keyword attribute="Control Flow" String="control"/>
+        <keyword attribute="Keyword" String="keywords"/>
+        <keyword attribute="Data Type" String="types"/>
+        <keyword attribute="Constant" String="constants"/>
+        <keyword attribute="Built In" String="builtins"/>
+        <RegExpr attribute="Constant" String="\b[A-Z][A-Z0-9_]+\b"/>
+        <RegExpr attribute="Type" String="\b[A-Z][A-Za-z0-9_]*\b"/>
+        <RegExpr attribute="Function" String="\b[a-z_][A-Za-z0-9_]*(?=\()"/>
+        <DetectIdentifier/>
+        <AnyChar attribute="Operator" String="+-*/%=!&lt;&gt;&amp;|^~?"/>
+        <AnyChar attribute="Symbol" String="()[],:;"/>
+      </context>
+
+      <context name="Member" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <RegExpr attribute="Function" context="#pop" String="[a-z_][A-Za-z0-9_]*(?=\()"/>
+        <RegExpr attribute="Member" context="#pop" String="[a-z_][A-Za-z0-9_]*"/>
+        <RegExpr attribute="Decimal" context="#pop" String="\d+"/>
+      </context>
+
+      <context name="FunctionName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <RegExpr attribute="Function" context="#pop" String="&name;"/>
+      </context>
+
+      <context name="Import" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <RegExpr attribute="Import" String="\b(?:pkg|c)\b(?=\s+[\w&quot;])"/>
+        <RegExpr attribute="Import" String="\b(?:link|as)\b"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Module" String="\b[a-z_][A-Za-z0-9_]*\b"/>
+        <RegExpr attribute="Type" String="\b[A-Z][A-Za-z0-9_]*\b"/>
+        <DetectChar attribute="Symbol" char="."/>
+      </context>
+
+      <context name="Comment" attribute="Comment" lineEndContext="#pop">
+        <DetectSpaces/>
+        <DetectIdentifier/>
+      </context>
+
+      <context name="DocComment" attribute="Documentation" lineEndContext="#pop">
+        <DetectSpaces/>
+        <DetectIdentifier/>
+      </context>
+
+      <!-- A string never runs past its line. -->
+      <context name="String" attribute="String" lineEndContext="#pop">
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+        <RegExpr attribute="Escape" String="&escape;"/>
+        <DetectChar attribute="Interpolation" context="Interpolation" char="{"/>
+      </context>
+
+      <context name="CString" attribute="String" lineEndContext="#pop">
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+        <RegExpr attribute="Escape" String="&escape;"/>
+      </context>
+
+      <!-- The expression of "{expr}" or "{expr:spec}". Braces inside it pair
+           up: "{if ok { "yes" } else { "no" }}". -->
+      <context name="Interpolation" attribute="Normal Text" lineEndContext="#pop#pop">
+        <DetectChar attribute="Interpolation" context="#pop" char="}"/>
+        <RegExpr attribute="Format" String=":(?=[&lt;&gt;.x\d])(?:[&lt;&gt;]\d+|\d*)(?:\.\d+)?x?(?=\})"/>
+        <DetectChar attribute="Symbol" context="Braces" char="{"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <context name="Braces" attribute="Normal Text" lineEndContext="#pop">
+        <DetectChar attribute="Symbol" context="#pop" char="}"/>
+        <DetectChar attribute="Symbol" context="Braces" char="{"/>
+        <IncludeRules context="Code"/>
+      </context>
+    </contexts>
+
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal" spellChecking="false"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword" spellChecking="false"/>
+      <itemData name="Control Flow" defStyleNum="dsControlFlow" spellChecking="false"/>
+      <itemData name="Import" defStyleNum="dsImport" spellChecking="false"/>
+      <itemData name="Module" defStyleNum="dsNormal" spellChecking="false"/>
+      <itemData name="Data Type" defStyleNum="dsDataType" spellChecking="false"/>
+      <itemData name="Type" defStyleNum="dsDataType" spellChecking="false"/>
+      <itemData name="Constant" defStyleNum="dsConstant" spellChecking="false"/>
+      <itemData name="Built In" defStyleNum="dsBuiltIn" spellChecking="false"/>
+      <itemData name="Function" defStyleNum="dsFunction" spellChecking="false"/>
+      <itemData name="Member" defStyleNum="dsVariable" spellChecking="false"/>
+      <itemData name="Attribute" defStyleNum="dsAttribute" spellChecking="false"/>
+      <itemData name="Decimal" defStyleNum="dsDecVal" spellChecking="false"/>
+      <itemData name="Hex" defStyleNum="dsBaseN" spellChecking="false"/>
+      <itemData name="Binary" defStyleNum="dsBaseN" spellChecking="false"/>
+      <itemData name="Octal" defStyleNum="dsBaseN" spellChecking="false"/>
+      <itemData name="Float" defStyleNum="dsFloat" spellChecking="false"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Char" defStyleNum="dsChar" spellChecking="false"/>
+      <itemData name="Escape" defStyleNum="dsSpecialChar" spellChecking="false"/>
+      <itemData name="Interpolation" defStyleNum="dsSpecialChar" spellChecking="false"/>
+      <itemData name="Format" defStyleNum="dsSpecialString" spellChecking="false"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="Documentation" defStyleNum="dsDocumentation"/>
+      <itemData name="Operator" defStyleNum="dsOperator" spellChecking="false"/>
+      <itemData name="Symbol" defStyleNum="dsNormal" spellChecking="false"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments>
+      <comment name="singleLine" start="//" position="afterwhitespace"/>
+    </comments>
+    <keywords casesensitive="1"/>
+    <folding indentationsensitive="0"/>
+  </general>
+</language>

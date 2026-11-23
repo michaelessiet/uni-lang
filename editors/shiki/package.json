@@ -1,0 +1,14 @@
+{
+  "name": "uni-shiki",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Uni highlighting for Shiki, from the TextMate grammar",
+  "type": "module",
+  "exports": "./uni.mjs",
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "shiki": "^3.0.0"
+  }
+}

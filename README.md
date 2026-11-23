@@ -72,14 +72,19 @@ python3 bench/run.py
    Next, before step 7: building real programs in Uni and fixing what they
    find ([docs/dogfooding.md](docs/dogfooding.md)). The first is
    `examples/24_notes_service`, the end-to-end test of the language.
-7. Editor tools: a language server (`uni lsp`) with diagnostics as you type,
-   hover, go to definition, rename and completion; extensions for VS Code and
-   a tree-sitter grammar; and debugging by Uni line in `lldb` and `gdb`
-   ([docs/editor-tools.md](docs/editor-tools.md)).
-8. Live reload: `uni run --watch`, then `uni dev`, which swaps changed code
-   into the running program and keeps its state, migrating structs whose
-   fields changed and restarting with a reason when it cannot
-   ([docs/live-reload.md](docs/live-reload.md)).
+7. Editor tools. (Done: a parser that carries on after an error; `uni lsp`
+   with errors as you type, formatting, fixes, hover, go to definition,
+   references, rename, completion, signature help, symbols, inlay hints,
+   semantic tokens and folding; extensions and grammars for VS Code, Zed,
+   Neovim, Helix, CodeMirror and the common highlighters in
+   [editors/](editors/README.md); and debugging by Uni line in `lldb` and
+   `gdb` with `uni build -g`. See [docs/editor-tools.md](docs/editor-tools.md).)
+8. Live reload. (Done: `uni run --watch`, and `uni dev`, which swaps changed
+   code into the running program and keeps its state, starts `main` again
+   with the state migrated when a struct's fields changed, and restarts with
+   a reason when it cannot. A reload compiles only the functions that
+   changed. Still to do: reload on devices. See
+   [docs/live-reload.md](docs/live-reload.md).)
 9. Desktop platform layer and renderer (macOS, Windows, Linux).
 10. UI toolkit: layout, text, widgets, accessibility, reloadable from the start.
 11. iOS and Android.

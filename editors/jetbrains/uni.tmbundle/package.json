@@ -1,0 +1,32 @@
+{
+  "name": "uni",
+  "displayName": "Uni",
+  "description": "Uni syntax highlighting, as a TextMate bundle for JetBrains IDEs",
+  "version": "0.1.0",
+  "publisher": "uni-lang",
+  "engines": {
+    "vscode": "*"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "uni",
+        "aliases": [
+          "Uni",
+          "uni"
+        ],
+        "extensions": [
+          ".uni"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "uni",
+        "scopeName": "source.uni",
+        "path": "./syntaxes/uni.tmLanguage.json"
+      }
+    ]
+  }
+}

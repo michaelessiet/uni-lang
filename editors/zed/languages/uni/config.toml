@@ -1,0 +1,16 @@
+name = "Uni"
+grammar = "uni"
+path_suffixes = ["uni"]
+line_comments = ["// ", "/// "]
+tab_size = 4
+hard_tabs = false
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+    { start = "'", end = "'", close = true, newline = false, not_in = ["string", "comment"] },
+]
+# Letters, digits and `_` are always word characters; Uni names use nothing else.
+word_characters = []

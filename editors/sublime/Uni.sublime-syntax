@@ -1,0 +1,267 @@
+%YAML 1.2
+---
+# Uni syntax for Sublime Text, and for syntect-based tools such as bat.
+name: Uni
+file_extensions:
+  - uni
+scope: source.uni
+
+variables:
+  ident: '[A-Za-z_][A-Za-z0-9_]*'
+  keywords: 'any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while'
+  builtin_types: 'i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena'
+  escape: '\\(?:u\{[0-9a-fA-F]*\}|.)'
+  format_spec: ':(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})'
+
+contexts:
+  main:
+    - include: code
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+    - match: '\}'
+      scope: punctuation.section.block.end.uni
+
+  code:
+    - include: comments
+    - include: strings
+    - include: numbers
+    - match: '(@){{ident}}'
+      scope: variable.annotation.uni
+      captures:
+        1: punctuation.definition.annotation.uni
+
+    # A name after a dot or before a colon is never a keyword:
+    # `token.type`, `items.any(f)`, `Token { type: "x" }`.
+    - match: '\.\.=?'
+      scope: keyword.operator.range.uni
+    - match: '(\.)([a-z_][A-Za-z0-9_]*)(?=\()'
+      captures:
+        1: punctuation.accessor.dot.uni
+        2: variable.function.uni
+    - match: '(\.)([a-z_][A-Za-z0-9_]*)'
+      captures:
+        1: punctuation.accessor.dot.uni
+        2: variable.other.member.uni
+    - match: '(\.)(\d+)'
+      captures:
+        1: punctuation.accessor.dot.uni
+        2: constant.numeric.integer.uni
+    - match: '\b(?:{{keywords}})\b(?=[ \t]*:)'
+      scope: variable.other.member.uni
+
+    - match: '\b(fn)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.function.uni
+        2: entity.name.function.uni
+    - match: '\b(struct)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.struct.uni
+        2: entity.name.struct.uni
+    - match: '\b(enum)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.enum.uni
+        2: entity.name.enum.uni
+    - match: '\b(interface)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.interface.uni
+        2: entity.name.interface.uni
+    - match: '\b(type)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.type.uni
+        2: entity.name.type.uni
+    - match: '\b(import)\b(?:\s+(pkg|c)\b(?=\s+[\w"]))?'
+      captures:
+        1: keyword.control.import.uni
+        2: keyword.control.import.uni
+      push: import
+
+    - match: '\b(?:if|else|match|while|for|in|break|continue|return|await|defer)\b'
+      scope: keyword.control.uni
+    - match: '\b(?:fn|struct|enum|interface|type|const|var|test|extern)\b'
+      scope: keyword.declaration.uni
+    - match: '\b(?:pub|export|mut|own|shared|weak|unsafe|async|any|implements)\b'
+      scope: storage.modifier.uni
+    - match: '\b(?:as|assert)\b'
+      scope: keyword.operator.word.uni
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.boolean.uni
+    - match: '\b(?:null|None)\b'
+      scope: constant.language.null.uni
+    - match: '\bself\b'
+      scope: variable.language.self.uni
+    - match: '\b(?:void|{{builtin_types}})\b'
+      scope: support.type.uni
+    - match: '\b(?:Some|Ok|Err)\b'
+      scope: support.function.uni
+    - match: '\b[A-Z][A-Z0-9_]+\b'
+      scope: variable.other.constant.uni
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: support.class.uni
+    - match: '\b[a-z_][A-Za-z0-9_]*(?=\()'
+      scope: variable.function.uni
+    - match: '\b[a-z_][A-Za-z0-9_]*\b'
+      scope: variable.other.uni
+
+    - match: '=>'
+      scope: keyword.operator.arrow.uni
+    - match: '\?\?|&&|\|\||!(?!=)'
+      scope: keyword.operator.logical.uni
+    - match: '<<=|>>=|[-+*/%&|^]='
+      scope: keyword.operator.assignment.augmented.uni
+    - match: '==|!=|<=|>=|<(?!<)|>(?!>)'
+      scope: keyword.operator.comparison.uni
+    - match: '='
+      scope: keyword.operator.assignment.uni
+    - match: '[+\-*]%|[-+*/%]'
+      scope: keyword.operator.arithmetic.uni
+    - match: '<<|>>|[&|^~]'
+      scope: keyword.operator.bitwise.uni
+    - match: '\?'
+      scope: keyword.operator.optional.uni
+    - match: ','
+      scope: punctuation.separator.uni
+    - match: ':'
+      scope: punctuation.separator.type.uni
+    - match: ';'
+      scope: punctuation.separator.uni
+    - match: '\.'
+      scope: punctuation.accessor.dot.uni
+    - match: '\('
+      scope: punctuation.section.group.begin.uni
+    - match: '\)'
+      scope: punctuation.section.group.end.uni
+    - match: '\['
+      scope: punctuation.section.brackets.begin.uni
+    - match: '\]'
+      scope: punctuation.section.brackets.end.uni
+
+  comments:
+    - match: '///'
+      scope: punctuation.definition.comment.uni
+      push:
+        - meta_scope: comment.line.documentation.uni
+        - match: $\n?
+          pop: true
+    - match: '//'
+      scope: punctuation.definition.comment.uni
+      push:
+        - meta_scope: comment.line.double-slash.uni
+        - match: $\n?
+          pop: true
+
+  numbers:
+    - match: '\b0[xX][0-9a-fA-F_]+\b'
+      scope: constant.numeric.integer.hexadecimal.uni
+    - match: '\b0[bB][01_]+\b'
+      scope: constant.numeric.integer.binary.uni
+    - match: '\b0[oO][0-7_]+\b'
+      scope: constant.numeric.integer.octal.uni
+    - match: '\b\d[\d_]*\.\d[\d_]*(?:[eE][+-]?\d+)?\b'
+      scope: constant.numeric.float.decimal.uni
+    - match: '\b\d[\d_]*[eE][+-]?\d+\b'
+      scope: constant.numeric.float.decimal.uni
+    - match: '\b\d[\d_]*\b'
+      scope: constant.numeric.integer.decimal.uni
+
+  strings:
+    - match: 'c"'
+      scope: punctuation.definition.string.begin.uni
+      push: c-string
+    - match: '"'
+      scope: punctuation.definition.string.begin.uni
+      push: string
+    - match: "'(?:[^'\\\\\\n]|{{escape}})'"
+      scope: string.quoted.single.uni
+
+  string:
+    - meta_scope: string.quoted.double.uni
+    - match: '"'
+      scope: punctuation.definition.string.end.uni
+      pop: true
+    - match: '{{escape}}'
+      scope: constant.character.escape.uni
+    - match: '\{'
+      scope: punctuation.section.interpolation.begin.uni
+      push: interpolation
+    # A string never runs past its line.
+    - match: $
+      pop: true
+
+  c-string:
+    - meta_scope: string.quoted.double.c.uni
+    - match: '"'
+      scope: punctuation.definition.string.end.uni
+      pop: true
+    - match: '{{escape}}'
+      scope: constant.character.escape.uni
+    - match: $
+      pop: true
+
+  # The expression of "{expr}" or "{expr:spec}". Braces inside it pair up:
+  # "{if ok { "yes" } else { "no" }}".
+  interpolation:
+    - clear_scopes: 1
+    - meta_scope: meta.interpolation.uni
+    - meta_content_scope: source.uni.embedded
+    - match: '\}'
+      scope: punctuation.section.interpolation.end.uni
+      pop: true
+    - match: '{{format_spec}}'
+      scope: constant.other.placeholder.uni
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      push: interpolation-braces
+    - match: $
+      pop: true
+    - include: code
+
+  interpolation-braces:
+    - match: '\}'
+      scope: punctuation.section.block.end.uni
+      pop: true
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      push: interpolation-braces
+    - match: $
+      pop: true
+    - include: code
+
+  import:
+    - match: '\b(?:link|as)\b'
+      scope: keyword.control.import.uni
+    - match: '"'
+      scope: punctuation.definition.string.begin.uni
+      push: string
+    - match: '\b[a-z_][A-Za-z0-9_]*\b'
+      scope: entity.name.namespace.uni
+    - match: '\.(?=\{)'
+      scope: punctuation.accessor.dot.uni
+      set: import-list
+    - match: '\.'
+      scope: punctuation.accessor.dot.uni
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: support.class.uni
+    - match: '(?=//)'
+      pop: true
+    - match: $
+      pop: true
+    - match: '(?=\S)'
+      pop: true
+
+  import-list:
+    - match: '\{'
+      scope: punctuation.section.braces.begin.uni
+    - match: '\}'
+      scope: punctuation.section.braces.end.uni
+      pop: true
+    - include: comments
+    - match: '\bas\b'
+      scope: keyword.control.import.uni
+    - match: '\b[A-Z][A-Z0-9_]+\b'
+      scope: variable.other.constant.uni
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: support.class.uni
+    - match: '\b[a-z_][A-Za-z0-9_]*\b'
+      scope: variable.other.uni
+    - match: ','
+      scope: punctuation.separator.uni

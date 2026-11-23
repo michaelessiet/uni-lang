@@ -14,6 +14,7 @@ pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
 pub const RUNTIME_SYNC: &str = include_str!("runtime_sync.h");
 pub const RUNTIME_MAP: &str = include_str!("runtime_map.h");
 pub const RUNTIME_STD: &str = include_str!("runtime_std.h");
+pub const RUNTIME_DEV: &str = include_str!("runtime_dev.h");
 
 // ---------- layout ----------
 
@@ -157,6 +158,37 @@ fn int_lit(v: i128, k: IntKind) -> String {
 pub struct Options {
     pub release: bool,
     pub test: bool,
+    /// `-g`: say which Uni line each statement came from, so a debugger steps through the
+    /// Uni source and takes breakpoints in it.
+    pub lines: bool,
+    /// `uni dev`: a build whose code can be replaced while it runs. Calls between the
+    /// program's functions go through a table, and the same C serves as the host program
+    /// (`-DUNI_DEV_HOST`) and as a library loaded into it later (`-DUNI_DEV_LIB`).
+    pub dev: bool,
+}
+
+/// What `uni dev` compares between two versions of a program to decide how the new one can
+/// take over from the old.
+#[derive(Default, Clone, Debug)]
+pub struct DevInfo {
+    /// Every struct and enum, by its Uni name, with a description of its whole layout.
+    pub layouts: Vec<(String, String)>,
+    /// A hash of `main` as generated: a changed `main` only takes effect by starting it again.
+    pub main_hash: u64,
+    /// The program hands its state over with `dev.keep` and `dev.checkpoint(mut state)`.
+    pub keeps_state: bool,
+    pub is_async: bool,
+    /// Every function, by its C name: a hash of its code as generated, and of its
+    /// signature. A reload compiles only the functions whose code changed.
+    pub fns: Vec<(String, u64, u64)>,
+}
+
+pub fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 /// The locals a pattern binds, each with the path from the matched value to its part: the
@@ -249,6 +281,18 @@ struct Gen<'a> {
     shared_checks: Vec<(String, Ty, Vec<u32>, bool, bool)>,
     /// Debug builds: the views in this function that point into a `shared mut` object.
     origins: HashMap<usize, Origin>,
+    /// With `-g`: the full path of each source file, for `#line`.
+    line_files: Vec<String>,
+    /// With `-g`: the `#line` of the statement being generated.
+    cur_line: Option<String>,
+    /// Reloadable builds: each function's name with the type of a pointer to it, the text of
+    /// every function by index, and whether `dev.keep` is used.
+    dev_casts: Vec<(String, String)>,
+    only: Option<&'a HashSet<String>>,
+    /// The stubs closure values point at in a reloadable build.
+    dev_stubs: String,
+    fn_texts_all: Vec<(usize, String)>,
+    dev_keeps: bool,
     /// Debug builds: the places inside each `shared mut` type that calls are given, as
     /// `shared_changes`. Each has a counter in the object, above zero during such a call.
     shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
@@ -281,7 +325,15 @@ struct Gen<'a> {
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
+    generate_dev(p, src, opts, None).0
+}
+
+/// With `only`, a reloadable build that defines just the functions named (by C name): the
+/// others are declared, and calls to them go through the function table to the code that is
+/// already loaded.
+pub fn generate_dev(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>) -> (String, DevInfo) {
     let mut g = Gen {
+        only,
         p,
         src,
         opts,
@@ -306,6 +358,12 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
         shared_changes: vec![],
         shared_checks: vec![],
         origins: HashMap::new(),
+        line_files: vec![],
+        cur_line: None,
+        dev_casts: vec![],
+        dev_stubs: String::new(),
+        fn_texts_all: vec![],
+        dev_keeps: false,
         shared_holds: vec![],
         shared_held_fns: vec![],
         own_holds: HashSet::new(),
@@ -326,7 +384,9 @@ pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
     g.weak_types = weak_types(p);
     g.atomic_types = atomic_types(p);
     g.compute_owned();
-    g.run()
+    let mut info = DevInfo::default();
+    let c = g.run(&mut info);
+    (c, info)
 }
 
 /// Every `T` with a `weak T` anywhere in the program.
@@ -1729,8 +1789,12 @@ impl<'a> Gen<'a> {
         let f = &self.p.fns[c.fid];
         let ft = self.c_type(ty);
         let caps = f.closure.clone().unwrap_or_default();
+        // In a reloadable build a closure value points at a stub that calls the closure's
+        // code through the function table, so a closure made before a reload runs the code
+        // loaded since.
+        let call = if self.opts.dev { format!("{}_stub", f.c_name) } else { f.c_name.clone() };
         if caps.is_empty() {
-            return format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, f.c_name);
+            return format!("(({}){{ .call = {}, .env = NULL, .drop = NULL }})", ft, call);
         }
         let env = self.env_struct(f);
         if !c.owned {
@@ -1749,7 +1813,7 @@ impl<'a> Gen<'a> {
                 self.temps.last_mut().expect("closures appear inside statements").push((format!("struct {} {}", env, e), Ty::Poison, false));
                 e
             };
-            return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, f.c_name, e);
+            return format!("({{ {} = (struct {}){{ {} }}; ({}){{ .call = {}, .env = &{}, .drop = NULL }}; }})", e, env, ptrs.join(", "), ft, call, e);
         }
         // Owned: the captures move into one allocation, freed with the closure.
         let drop_name = format!("uni_envdrop_{}", f.c_name);
@@ -1766,7 +1830,7 @@ impl<'a> Gen<'a> {
             let v = self.expr(x);
             code.push_str(&format!("{}->{} = {}; ", e, f.locals[id].c_name, v));
         }
-        format!("({{ {}({}){{ .call = {}, .env = {}, .drop = {} }}; }})", code, ft, f.c_name, e, drop_name)
+        format!("({{ {}({}){{ .call = {}, .env = {}, .drop = {} }}; }})", code, ft, call, e, drop_name)
     }
 
     fn call_value(&mut self, f: &ir::Expr, args: &[ir::Expr]) -> String {
@@ -2385,7 +2449,7 @@ impl<'a> Gen<'a> {
 
     // ---------- program ----------
 
-    fn run(mut self) -> String {
+    fn run(mut self, info: &mut DevInfo) -> String {
         // Forward declarations of every user type; plain enums in full.
         for s in self.p.structs.iter().filter(|s| !s.is_abstract() && s.tparams.is_empty()) {
             self.fwd.push_str(&format!("typedef struct {} {};\n", s.c_name, s.c_name));
@@ -2417,12 +2481,24 @@ impl<'a> Gen<'a> {
         } else if let Some(m) = self.p.main {
             self.need(m);
         }
+        if let Some(only) = self.only {
+            // What is to be defined is found by name: the code that would have led to it
+            // (a method reached only through `any`, say) is not generated here.
+            for i in 0..self.p.fns.len() {
+                if only.contains(&self.p.fns[i].c_name) {
+                    self.need(i);
+                }
+            }
+        }
         self.generate_needed();
-        let main = self.main_fn();
+        let mut main = self.main_fn();
         self.generate_needed();
         self.fn_texts.sort_by_key(|(i, _)| *i);
-        for (_, text) in std::mem::take(&mut self.fn_texts) {
+        for (i, text) in std::mem::take(&mut self.fn_texts) {
             self.funcs.push_str(&text);
+            if self.opts.dev {
+                self.fn_texts_all.push((i, text));
+            }
         }
         let mut fn_protos = String::new();
         let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
@@ -2439,6 +2515,9 @@ impl<'a> Gen<'a> {
             let sig = self.signature(&self.p.fns[i]);
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
+        }
+        if self.opts.dev {
+            main = self.dev_main(&main, &selected, &mut fn_protos, info);
         }
         // Debug builds: one function per kind of view, adding up the counters of the changes
         // that would end it.
@@ -2495,6 +2574,9 @@ impl<'a> Gen<'a> {
         }
         if self.uses_std {
             out.push_str(RUNTIME_STD);
+        }
+        if self.opts.dev {
+            out.push_str(RUNTIME_DEV);
         }
         if !self.p.c_headers.is_empty() {
             out.push_str("\n/* ---------- imported C headers ---------- */\n");
@@ -2555,7 +2637,15 @@ impl<'a> Gen<'a> {
             }
             batch.sort();
             for i in batch {
+                if self.only.is_some_and(|o| !o.contains(&self.p.fns[i].c_name)) {
+                    continue;
+                }
                 if !self.p.fns[i].is_extern {
+                    if self.opts.dev {
+                        // Temporaries are numbered from one in each function, so a change
+                        // to one function leaves the text of the others as it was.
+                        self.tmp = 0;
+                    }
                     // Kept apart, so the functions can be written in the order of the source.
                     let start = self.funcs.len();
                     self.function(i);
@@ -2598,7 +2688,152 @@ impl<'a> Gen<'a> {
         if f.reorder {
             attrs.push_str("UNI_REORDER_ATTR ");
         }
+        // In a reloadable build the name is in parentheses: `name(...)` is a macro that
+        // calls through the function table, and must not expand where it is declared.
+        // Closures are numbered as they are found, so one version's are not another's: they
+        // are called directly and keep the code they were made with.
+        if self.opts.dev {
+            let cast = format!("{} (*)({})", ret, params.join(", "));
+            if !self.dev_casts.iter().any(|(n, _)| *n == f.c_name) {
+                if let Some(caps) = &f.closure {
+                    // The stub a closure value points at. What it captures is part of the
+                    // table's key: a closure made with other captures keeps its own code.
+                    let names: Vec<String> = params.iter().map(|p| p.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string()).collect();
+                    let ps = &params;
+                    let env: Vec<String> = caps.iter().map(|&(id, by_ref)| format!("{}{} {}", self.c_type(&f.locals[id].ty), if by_ref { "*" } else { "" }, f.locals[id].c_name)).collect();
+                    self.dev_stubs.push_str(&format!("static {} {}_stub({}) {{ {}{}({}); }}\n", ret, f.c_name, ps.join(", "), if ret == "void" { "" } else { "return " }, f.c_name, names.join(", ")));
+                    self.dev_casts.push((f.c_name.clone(), format!("{}/*{}*/", cast, env.join(";"))));
+                } else {
+                    self.dev_casts.push((f.c_name.clone(), cast));
+                }
+            }
+            return format!("static {}{} ({})({})", attrs, ret, f.c_name, params.join(", "));
+        }
         format!("static {}{} {}({})", attrs, ret, f.c_name, params.join(", "))
+    }
+
+    /// A description of a type's whole layout: two versions of a program can share a value
+    /// only if this is the same in both.
+    fn layout_of(&mut self, t: &Ty, seen: &mut Vec<Ty>) -> String {
+        match t {
+            Ty::Struct(id) => {
+                let name = self.p.structs[*id].c_name.clone();
+                if seen.contains(t) {
+                    return name;
+                }
+                seen.push(t.clone());
+                let fields: Vec<(String, Ty)> = self.p.structs[*id].fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                let parts: Vec<String> = fields.iter().map(|(n, ft)| format!("{}:{}", n, self.layout_of(ft, seen))).collect();
+                seen.pop();
+                format!("{}{{{}}}", name, parts.join(","))
+            }
+            Ty::Enum(id) => {
+                let name = self.p.enums[*id].name.clone();
+                if seen.contains(t) {
+                    return name;
+                }
+                seen.push(t.clone());
+                let variants: Vec<(String, Vec<Ty>)> = self.p.enums[*id].variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|f| f.ty.clone()).collect())).collect();
+                let parts: Vec<String> = variants.iter().map(|(n, fs)| format!("{}({})", n, fs.iter().map(|ft| self.layout_of(ft, seen)).collect::<Vec<_>>().join(","))).collect();
+                seen.pop();
+                format!("{}[{}]", name, parts.join("|"))
+            }
+            Ty::List(e) | Ty::Slice(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Ptr(e) | Ty::Iter(e) | Ty::Range(e) => {
+                format!("{}<{}>", self.c_type(t), self.layout_of(e, seen))
+            }
+            Ty::Array(e, n) => format!("[{};{}]", self.layout_of(e, seen), n),
+            Ty::Shared(e, _) | Ty::Weak(e, _) => format!("{}<{}>", self.c_type(t), self.layout_of(e, seen)),
+            Ty::Result(a, b) | Ty::Map(a, b) => format!("{}<{},{}>", self.c_type(t), self.layout_of(a, seen), self.layout_of(b, seen)),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(|x| self.layout_of(x, seen)).collect::<Vec<_>>().join(",")),
+            // A function value is code of the version that made it; its type is its shape.
+            other => self.c_type(other),
+        }
+    }
+
+    /// The end of a reloadable build's C: the program's `main` as a function any version
+    /// can supply, the layouts of its types, the function table, and the entry point that
+    /// installs this version.
+    fn dev_main(&mut self, main: &str, selected: &[usize], fn_protos: &mut String, info: &mut DevInfo) -> String {
+        let body_at = main.find("    /*body*/\n").expect("main has a body");
+        let (init, body) = (&main["int main(int argc, char **argv) {\n".len()..body_at], &main[body_at + "    /*body*/\n".len()..]);
+        let mut out = format!("static int uni_program_main(void) {{\n{}\n", body);
+        // Layouts, for carrying state from one version to the next.
+        let structs: Vec<usize> = (0..self.p.structs.len()).filter(|i| !self.p.structs[*i].is_abstract() && self.p.structs[*i].tparams.is_empty()).collect();
+        let mut rows = vec![];
+        for &i in &structs {
+            let st = self.p.structs[i].clone();
+            if !self.user_done.contains(&Ty::Struct(i)) {
+                continue;
+            }
+            let mut fields = vec![];
+            for f in &st.fields {
+                let layout = self.layout_of(&f.ty, &mut vec![]);
+                let ct = self.c_type(&f.ty);
+                fields.push(format!("{{ {}, {}, UINT64_C({}), offsetof({}, {}), sizeof((({} *)0)->{}) }}", c_string(f.name.as_bytes()), c_string(ct.as_bytes()), fnv(&layout), st.c_name, field_name(&f.name), st.c_name, field_name(&f.name)));
+            }
+            let whole = self.layout_of(&Ty::Struct(i), &mut vec![]);
+            if !fields.is_empty() {
+                out.push_str(&format!("static const uni_dev_field uni_dev_fields_{}[] = {{ {} }};\n", st.c_name, fields.join(", ")));
+            }
+            rows.push(format!("{{ {}, UINT64_C({}), sizeof({}), {}, {} }}", c_string(st.c_name.as_bytes()), fnv(&whole), st.c_name, fields.len(), if fields.is_empty() { "NULL".to_string() } else { format!("uni_dev_fields_{}", st.c_name) }));
+        }
+        out.push_str(&format!("static const uni_dev_type uni_dev_types[] = {{ {} }};\n", if rows.is_empty() { "{ \"\", 0, 0, 0, NULL }".to_string() } else { rows.join(", ") }));
+        out.push_str(&format!("static const uni_dev_unit uni_dev_this = {{ uni_dev_types, {}, uni_program_main }};\n", rows.len()));
+        // The function table: one cell per function, shared by every version loaded.
+        let casts = std::mem::take(&mut self.dev_casts);
+        let mut slots: Vec<(String, String)> = vec![];
+        for &i in selected {
+            let f = &self.p.fns[i];
+            if f.is_extern {
+                continue;
+            }
+            if let Some((_, cast)) = casts.iter().find(|(n, _)| *n == f.c_name) {
+                if !slots.iter().any(|(n, _)| *n == f.c_name) {
+                    slots.push((f.c_name.clone(), cast.clone()));
+                }
+            }
+        }
+        fn_protos.push_str(&format!("static void **uni_slot_v[{}];\n", slots.len().max(1)));
+        let mut install = String::new();
+        for (k, (name, cast)) in slots.iter().enumerate() {
+            // A function whose signature changed gets a cell of its own: code still running
+            // with the old one keeps calling the old function.
+            fn_protos.push_str(&format!("#define {}(...) (({})(*uni_slot_v[{}]))(__VA_ARGS__)\n", name, cast, k));
+            install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({});\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes())));
+            if self.only.is_none_or(|o| o.contains(name)) {
+                install.push_str(&format!("    __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, name));
+            }
+            let text = self.fn_texts_all.iter().find(|(i, _)| self.p.fns[*i].c_name == *name).map(|(_, t)| fnv(t)).unwrap_or(0);
+            info.fns.push((name.clone(), text, fnv(cast)));
+        }
+        fn_protos.push_str(&std::mem::take(&mut self.dev_stubs));
+        out.push_str(&format!(
+            "__attribute__((visibility(\"default\"))) void uni_dev_entry(void) {{\n{}{}    uni_dev_current = &uni_dev_this;\n}}\n#ifdef UNI_DEV_HOST\nint main(int argc, char **argv) {{\n{}    return uni_dev_main(uni_dev_entry);\n}}\n#endif\n",
+            install,
+            init.replace("    uni_init(argc, argv, ", "    uni_source_path = (").lines().filter(|l| !l.contains("uni_source_path = (")).map(|l| format!("{}\n", l)).collect::<String>(),
+            init.lines().filter(|l| l.contains("uni_init(")).map(|l| format!("{}\n", l)).collect::<String>(),
+        ));
+        // What `uni dev` compares between versions.
+        for i in 0..self.p.structs.len() {
+            if !self.p.structs[i].is_abstract() && self.p.structs[i].tparams.is_empty() {
+                let l = self.layout_of(&Ty::Struct(i), &mut vec![]);
+                info.layouts.push((self.p.structs[i].c_name.clone(), l));
+            }
+        }
+        for i in 0..self.p.enums.len() {
+            if !self.p.enums[i].is_abstract() {
+                let l = self.layout_of(&Ty::Enum(i), &mut vec![]);
+                info.layouts.push((self.p.enums[i].name.clone(), l));
+            }
+        }
+        if let Some(m) = self.p.main {
+            // `main` is not replaced in a running program.
+            let text = self.fn_texts_all.iter().find(|(i, _)| *i == m).map(|(_, t)| t.clone()).unwrap_or_default();
+            info.main_hash = fnv(&text);
+            info.is_async = self.p.fns[m].is_async;
+        }
+        info.keeps_state = self.dev_keeps;
+        out
     }
 
     fn main_fn(&mut self) -> String {
@@ -2608,6 +2843,9 @@ impl<'a> Gen<'a> {
         if self.src.files.len() > 1 {
             let others: Vec<String> = self.src.files[1..].iter().map(|f| c_string(f.path.as_bytes())).collect();
             s.push_str(&format!("    static const char *const uni_files[] = {{ {} }};\n    uni_source_files = uni_files;\n", others.join(", ")));
+        }
+        if self.opts.dev {
+            s.push_str("    /*body*/\n");
         }
         if self.opts.test {
             // `uni test --filter TEXT` runs only the tests whose names contain TEXT.
@@ -2781,6 +3019,14 @@ impl<'a> Gen<'a> {
     // ---------- statements ----------
 
     fn line(&mut self, s: &str) {
+        // With `-g`, every line of C says which Uni line it belongs to; otherwise the lines
+        // after a statement's first would count on into the Uni lines below it.
+        if let Some(d) = &self.cur_line {
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
+            self.out.push_str(d);
+        }
         for _ in 0..self.ind {
             self.out.push_str("    ");
         }
@@ -2979,7 +3225,67 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// Joins generated lines so they can sit inside a statement expression. With `-g` the
+    /// `#line` of each statement inside stays on a line of its own, and the line of the
+    /// statement around them is given again after them.
+    fn one_line(&self, code: &str) -> String {
+        let mut out = String::new();
+        let mut marked = false;
+        for l in code.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+            if l.starts_with("#line ") {
+                out.push('\n');
+                out.push_str(l);
+                out.push('\n');
+                marked = true;
+            } else {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                out.push_str(l);
+            }
+        }
+        if let (true, Some(d)) = (marked, &self.cur_line) {
+            out.push('\n');
+            out.push_str(d);
+        }
+        out
+    }
+
+    /// `#line` for a statement, in builds for a debugger.
+    fn line_directive(&mut self, s: &Stmt) {
+        if !self.opts.lines || self.f.is_none() {
+            return;
+        }
+        let span = match s {
+            Stmt::Let { init: e, .. } | Stmt::LetTuple { init: e, .. } | Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) | Stmt::Return(Some(e)) | Stmt::Defer(e) => e.span,
+            Stmt::Assign { place, .. } => place.span,
+            Stmt::If { cond: ir::Cond::Bool(e), .. } | Stmt::If { cond: ir::Cond::Some { opt: e, .. }, .. } | Stmt::While { cond: e, .. } => e.span,
+            Stmt::ForRange { lo, .. } => lo.span,
+            Stmt::ForEach { seq, .. } | Stmt::ForSource { seq, .. } => seq.span,
+            Stmt::Match(m) => m.scrut.span,
+            Stmt::Await { task, .. } => task.span,
+            _ => return,
+        };
+        if span == Span::default() {
+            return;
+        }
+        let f = self.src.file_index(span.lo);
+        let (line, _) = self.src.line_col(span.lo);
+        if self.line_files.len() <= f {
+            // Full paths, so the debugger finds the files wherever it is started.
+            self.line_files = self.src.files.iter().map(|x| std::path::Path::new(&x.path).canonicalize().map(|p| p.display().to_string()).unwrap_or(x.path.clone())).collect();
+        }
+        self.cur_line = Some(format!("#line {} {}\n", line, c_string(self.line_files[f].as_bytes())));
+    }
+
     fn stmt(&mut self, s: &Stmt) {
+        let outer = self.cur_line.clone();
+        self.line_directive(s);
+        self.stmt_inner(s);
+        self.cur_line = outer;
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
         self.view_checks(s);
         self.temps.push(vec![]);
         let saved = std::mem::take(&mut self.out);
@@ -4312,9 +4618,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; if ({}) {{ {} }} else {{ {} }} {}; }})", rt, target, cv, one_line(&then_code), one_line(&else_code), target)
+                    format!("({{ {} {}; if ({}) {{ {} }} else {{ {} }} {}; }})", rt, target, cv, self.one_line(&then_code), self.one_line(&else_code), target)
                 } else {
-                    format!("({{ if ({}) {{ {} }} else {{ {} }} }})", cv, one_line(&then_code), one_line(&else_code))
+                    format!("({{ if ({}) {{ {} }} else {{ {} }} }})", cv, self.one_line(&then_code), self.one_line(&else_code))
                 }
             }
             K::Match(m) => {
@@ -4328,9 +4634,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                    format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
-                    format!("({{ {} }})", one_line(&code))
+                    format!("({{ {} }})", self.one_line(&code))
                 }
             }
             K::Block(..) => {
@@ -4344,9 +4650,9 @@ impl<'a> Gen<'a> {
                 self.ind = saved_ind;
                 if has_value {
                     let rt = self.c_type(&e.ty);
-                    format!("({{ {} {}; {} {}; }})", rt, target, one_line(&code), target)
+                    format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
-                    format!("({{ {} }})", one_line(&code))
+                    format!("({{ {} }})", self.one_line(&code))
                 }
             }
             K::StructLit(sid, vals) => {
@@ -5227,6 +5533,35 @@ impl<'a> Gen<'a> {
             Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
             Builtin::NowMs => "uni_now_ms()".into(),
+            // `dev.keep(value)`: after a restart by `uni dev`, the state the last version
+            // handed over is put into the value. Otherwise it is the value.
+            Builtin::DevKeep => {
+                let v = arg(self, 0);
+                if !self.opts.dev {
+                    return v;
+                }
+                self.dev_keeps = true;
+                let t = args[0].expr.ty.clone();
+                let (ct, layout) = (self.c_type(&t), self.layout_of(&t, &mut vec![]));
+                let k = self.fresh_name("keep");
+                format!("({{ {} {} = {}; uni_dev_keep(&{}, sizeof {}, {}, UINT64_C({})); {}; }})", ct, k, v, k, k, c_string(ct.as_bytes()), fnv(&layout), k)
+            }
+            // `dev.checkpoint()`: a point where new code may be taken; with the state, a
+            // point where `main` may be started again in new code.
+            Builtin::DevCheckpoint => {
+                if !self.opts.dev {
+                    return "((void)0)".into();
+                }
+                match args.first() {
+                    Some(a) => {
+                        let t = a.expr.ty.clone();
+                        let (ct, layout) = (self.c_type(&t), self.layout_of(&t, &mut vec![]));
+                        let v = arg(self, 0);
+                        format!("uni_dev_poll({}, sizeof({}), {}, UINT64_C({}))", v, ct, c_string(ct.as_bytes()), fnv(&layout))
+                    }
+                    None => "uni_dev_poll(NULL, 0, NULL, 0)".into(),
+                }
+            }
             Builtin::TaskCancel => format!("({{ uni_task *_c = {}; uni_task_drop(&_c); }})", arg(self, 0)),
             Builtin::TaskIsDone => format!("uni_task_is_done({})", arg(self, 0)),
             Builtin::TaskDetach => format!("uni_task_detach({})", arg(self, 0)),
@@ -5378,7 +5713,4 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// Joins generated lines so they can sit inside a statement expression.
-fn one_line(code: &str) -> String {
-    code.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
-}
+

@@ -30,20 +30,20 @@ struct uni_task {
     bool detached;                 /* runs on with no handle; its result is dropped */
 };
 
-static uni_task *uni_ready_head, *uni_ready_tail;
-static uni_task **uni_timers;
-static int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
-static int64_t uni_jobs_pending;
-static int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
+UNI_GLOBAL uni_task *uni_ready_head, *uni_ready_tail;
+UNI_GLOBAL uni_task **uni_timers;
+UNI_GLOBAL int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
+UNI_GLOBAL int64_t uni_jobs_pending;
+UNI_GLOBAL int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
 
-static pthread_mutex_t uni_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t uni_work_cv = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t uni_done_cv = PTHREAD_COND_INITIALIZER;
-static uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
-static int uni_workers;
+UNI_GLOBAL pthread_mutex_t uni_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+UNI_GLOBAL pthread_cond_t uni_work_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
+UNI_GLOBAL pthread_cond_t uni_done_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
+UNI_GLOBAL uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
+UNI_GLOBAL int uni_workers;
 
 /* The event loop sleeps in `poll()`; a byte written here wakes it from another thread. */
-static int uni_wake_fds[2] = {-1, -1};
+UNI_GLOBAL int uni_wake_fds[2] UNI_INIT({-1, -1});
 
 static void uni_wake_loop(void) {
     int fd = __atomic_load_n(&uni_wake_fds[1], __ATOMIC_ACQUIRE);
@@ -62,6 +62,17 @@ static int64_t uni_now_ms(void) {
 
 static void uni_sleep_blocking(int64_t ms) {
     if (ms <= 0) return;
+#ifdef UNI_DEV
+    /* A sleeping program can take new code: it wakes now and then to look. */
+    while (ms > 0) {
+        uni_dev_poll(NULL, 0, NULL, 0);
+        int64_t part = ms > 25 ? 25 : ms;
+        struct timespec slice = {0, (long)part * 1000000};
+        while (nanosleep(&slice, &slice) != 0) {}
+        ms -= part;
+    }
+    return;
+#endif
     struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
     while (nanosleep(&ts, &ts) != 0) {}
 }
@@ -191,7 +202,7 @@ static uni_task *uni_sleep(int64_t ms) {
 
 /* ---------- worker threads ---------- */
 
-static _Thread_local bool uni_is_worker;
+UNI_GLOBAL _Thread_local bool uni_is_worker;
 
 static void *uni_worker_main(void *arg) {
     (void)arg;
@@ -312,8 +323,8 @@ struct uni_io {
     int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
 };
 
-static uni_io **uni_io_waiting;
-static int64_t uni_io_count, uni_io_cap;
+UNI_GLOBAL uni_io **uni_io_waiting;
+UNI_GLOBAL int64_t uni_io_count, uni_io_cap;
 
 static void uni_io_unlist(uni_io *io) {
     if (io->slot < 0) return;
@@ -420,6 +431,25 @@ static void uni_io_wait(int timeout_ms) {
 
 /* ---------- the event loop ---------- */
 
+#ifdef UNI_DEV
+#define UNI_DEV_ASYNC 1
+/* How many tasks other than the one running are still alive: waiting for time, for input
+ * or output, for a worker thread, or to be run. `main` can be started again in new code
+ * only when there are none, since each holds values laid out by the old code. */
+UNI_UNUSED static int64_t uni_dev_tasks_alive(void) {
+    int64_t n = uni_timer_count + uni_io_count + uni_jobs_pending + __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE);
+    for (uni_task *t = uni_ready_head; t; t = t->next) n++;
+    return n;
+}
+/* The event loop is about to be abandoned and started again. */
+UNI_UNUSED static void uni_dev_loop_reset(void) {
+    int r = uni_wake_fds[0], w = __atomic_exchange_n(&uni_wake_fds[1], -1, __ATOMIC_ACQ_REL);
+    uni_wake_fds[0] = -1;
+    if (r >= 0) close(r);
+    if (w >= 0) close(w);
+}
+#endif
+
 static void uni_run(uni_task *main_task) {
     int p[2];
     if (pipe(p) == 0) {
@@ -456,6 +486,12 @@ static void uni_run(uni_task *main_task) {
             int64_t wait = uni_timers[0]->deadline - uni_now_ms();
             timeout = wait > 0 ? (int)(wait > 1000000 ? 1000000 : wait) : 0;
         }
+#ifdef UNI_DEV
+        /* Nothing is running: a safe point to take new code. */
+        uni_dev_poll(NULL, 0, NULL, 0);
+        if (uni_ready_head) continue;
+        if (timeout < 0 || timeout > 40) timeout = 40;
+#endif
         uni_io_wait(timeout);
     }
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();

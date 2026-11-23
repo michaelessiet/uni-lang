@@ -1,0 +1,13 @@
+{
+  "name": "uni-textmate-grammar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The TextMate grammar for the Uni programming language, and its tests",
+  "scripts": {
+    "test": "node test/run.js"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.0.0"
+  }
+}

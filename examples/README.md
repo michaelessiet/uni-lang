@@ -44,6 +44,9 @@ say. Run all commands from the repository root.
 
 ## The benchmark
 
+`26_live_reload.uni` is written to be edited while it runs: `uni dev
+examples/26_live_reload.uni 1000 500`, then change it and save.
+
 `25_csv_benchmark.uni` tests speed and memory: it writes a CSV file of random
 rows (50 MB unless told otherwise), reads it back, and sums, groups, sorts
 and computes Fibonacci numbers over it, timing each phase and reporting the

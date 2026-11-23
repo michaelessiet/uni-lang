@@ -1,0 +1,130 @@
+/*
+Language: Uni
+Description: Uni is a compiled language with ownership, string interpolation and no semicolons.
+Category: system
+*/
+
+/** @type {import("highlight.js").LanguageFn} */
+function uni(hljs) {
+  const regex = hljs.regex
+  const KEYWORD_LIST = [
+    "any", "as", "assert", "async", "await", "break", "const", "continue", "defer", "else",
+    "enum", "export", "extern", "fn", "for", "if", "implements", "import", "in", "interface", "match",
+    "mut", "own", "pub", "return", "shared", "struct", "test", "type", "unsafe", "var",
+    "void", "weak", "while"
+  ]
+  const RELEVANT = {fn: 3, implements: 3, defer: 2, own: 3, shared: 2, weak: 2, mut: 2, unsafe: 2, test: 2}
+  const LITERALS = ["true", "false", "null", "None"]
+  const TYPES = [
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str",
+    "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "Error", "Arena"
+  ]
+  const BUILT_INS = ["Some", "Ok", "Err", "self"]
+  const KEYWORDS = {
+    $pattern: /[A-Za-z_]\w*/,
+    // The numbers are relevance for auto-detection: words that set Uni apart.
+    keyword: KEYWORD_LIST.map(word => RELEVANT[word] ? word + "|" + RELEVANT[word] : word),
+    literal: LITERALS,
+    type: TYPES,
+    built_in: BUILT_INS
+  }
+  const IDENT = /[A-Za-z_]\w*/
+  const NOT_KEYWORD = "(?!(?:" + KEYWORD_LIST.join("|") + ")\\b)"
+
+  const ESCAPE = {scope: "char.escape", match: /\\(?:u\{[0-9a-fA-F]*\}|.)/}
+  const FORMAT_SPEC = {scope: "meta", match: /:(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})/}
+  // `{` ... `}` inside an interpolation: braces pair up, as in
+  // "{if ok { "yes" } else { "no" }}".
+  const BRACES = {begin: /\{/, end: /\}/, keywords: KEYWORDS, contains: []}
+  const INTERPOLATION = {
+    scope: "subst",
+    begin: /\{/,
+    end: /\}/,
+    keywords: KEYWORDS,
+    contains: []
+  }
+  const STRING = {
+    scope: "string",
+    begin: /"/,
+    end: /"|$/,
+    contains: [ESCAPE, INTERPOLATION]
+  }
+  const C_STRING = {
+    scope: "string",
+    begin: /\bc"/,
+    end: /"|$/,
+    contains: [ESCAPE]
+  }
+  const CHAR = {scope: "string", match: /'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F]*\}|.))'/}
+  const NUMBER = {
+    scope: "number",
+    relevance: 0,
+    match: /\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/
+  }
+  const COMMENT = hljs.COMMENT(/\/\//, /$/, {relevance: 0})
+  const ATTRIBUTE = {scope: "meta", match: /@[A-Za-z_]\w*/}
+
+  // A name after a dot or before a colon is never a keyword:
+  // `token.type`, `items.any(f)`, `Token { type: "x" }`.
+  const MEMBER = {
+    relevance: 0,
+    variants: [
+      {match: [/\./, /[a-z_]\w*/, /(?=\()/], scope: {2: "title.function.invoke"}},
+      {match: [/\./, /[a-z_]\w*/], scope: {2: "property"}}
+    ]
+  }
+  const FIELD_NAMED_AS_KEYWORD = {
+    relevance: 0,
+    match: regex.concat("\\b(?:" + KEYWORD_LIST.join("|") + ")\\b", /(?=[ \t]*:)/)
+  }
+  const RANGE = {relevance: 0, match: /\.\.=?/}
+
+  const FUNCTION_DEFINITION = {
+    relevance: 2,
+    match: [/\bfn/, /\s+/, IDENT],
+    scope: {1: "keyword", 3: "title.function"}
+  }
+  const TYPE_DEFINITION = {
+    match: [/\b(?:struct|enum|interface|type)/, /\s+/, /[A-Z]\w*/],
+    scope: {1: "keyword", 3: "title.class"}
+  }
+  const TEST = {
+    relevance: 5,
+    match: [/\btest/, /\s+/, /(?=")/],
+    scope: {1: "keyword"}
+  }
+  const CALL = {
+    relevance: 0,
+    match: regex.concat(/\b/, NOT_KEYWORD, /[a-z_]\w*(?=\()/),
+    scope: "title.function.invoke"
+  }
+  const CONSTANT = {relevance: 0, scope: "variable.constant", match: /\b[A-Z][A-Z0-9_]+\b/}
+  const TYPE_NAME = {
+    relevance: 0,
+    match: regex.concat("\\b(?!(?:" + [...TYPES, ...LITERALS, ...BUILT_INS].join("|") + ")\\b)", /[A-Z]\w*/),
+    scope: "title.class"
+  }
+  const OPERATOR = {
+    relevance: 0,
+    scope: "operator",
+    match: /=>|\?\?|&&|\|\||<<=?|[+\-*]%|[-+*\/%&|^!=<>]=?|[~?]/
+  }
+
+  const CODE = [
+    COMMENT, C_STRING, STRING, CHAR, NUMBER, ATTRIBUTE, RANGE, MEMBER, FIELD_NAMED_AS_KEYWORD,
+    FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, CALL, CONSTANT, TYPE_NAME, OPERATOR
+  ]
+  BRACES.contains = [BRACES, ...CODE]
+  INTERPOLATION.contains = [FORMAT_SPEC, BRACES, ...CODE]
+
+  return {
+    name: "Uni",
+    aliases: ["uni"],
+    keywords: KEYWORDS,
+    illegal: /<\/|#include|\$\w|;\s*$/,
+    contains: CODE
+  }
+}
+
+module.exports = uni
+module.exports.default = uni

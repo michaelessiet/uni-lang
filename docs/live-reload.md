@@ -14,6 +14,55 @@ rather than fitted afterwards.
 This document says what to build, in what order, and how to know it is done. Decisions marked
 **Open** are for whoever implements it, recorded in `SPEC.md` once made.
 
+## Status
+
+Built, with tests in `compiler/tests/reload.rs`, and described in `SPEC.md` section 19:
+
+- **`uni run --watch`**, as in mode 1 below.
+- **`uni dev`**: the function table, libraries loaded at safe points, tasks finishing on the
+  code they started with, errors shown while the old code runs, and a one-line report of
+  each change. On the test machine a function edit takes effect in about 140 ms in a small
+  program and about 190 ms in the notes service.
+- **State across layout changes**, for a program that hands its state over with
+  `dev.keep` and `dev.checkpoint(mut state)`: `main` starts again in the new code and the
+  state is carried over field by field. `examples/26_live_reload.uni` is written for this.
+- **Restart with a reason** for everything else.
+
+Decisions made, and where the build differs from the plan below:
+
+- **Hooks are a `dev` module**, with `dev.keep` and `dev.checkpoint`. `dev.reloaded()` is not
+  built.
+- **The host is the first build of the program itself**, not a separate executable: it is
+  compiled with the runtime's state exported, and later versions are libraries that use it.
+- **A reload compiles only the functions that changed**, which is finer than the one C file
+  per module the plan asks for. The program is checked and generated whole, which takes
+  tens of milliseconds, and the text of each function is compared with what the running
+  program has. The library holds only the functions that differ; everything else is
+  declared and reached through the function table. A changed signature compiles the whole
+  program, since every caller changes with it. On the notes service this took a reload
+  from over a second to about 190 ms. Ordinary builds are still one C file.
+- **Migration copies bytes, it does not run generated code.** The new `main` builds its
+  state as usual, and the old state's fields are copied over the fields that match by name
+  and layout. So a new field gets whatever `main` gave it, not only a declared default, and
+  no migration function is generated. Values replaced this way, and fields that were
+  removed, are not freed.
+- **A field whose type changed does not force a full restart** when the state is handed
+  over: that field starts again and the rest is kept.
+- **An async `main` starts again with its state only when it is the one task alive** at
+  `dev.checkpoint(mut state)`. Any other task holds values laid out by the old code, so
+  with one running the program starts from nothing, and the report says how many there
+  were. A server is always in that case: its connections are tasks.
+- **Closures take new code too.** A closure is named after the function it is written in
+  and its place there, and a closure value points at a stub that goes through the function
+  table. A closure whose captures changed is a different closure: the ones already made
+  keep their code.
+- **A method called through `any Interface`** on a value boxed before the reload runs the
+  new method: the table of methods calls through the function table.
+- **A panic in reloaded code ends the program**, as it always does; it is not caught.
+- **Safe points**: an idle event loop, `time.sleep_blocking`, and `dev.checkpoint()`. A
+  synchronous program that never reaches one is restarted after three seconds, with that
+  as the reason.
+
 ## What makes this tractable in Uni
 
 - **No mutable globals.** A program's state is held in `main`'s variables, in values reached

@@ -1,0 +1,3 @@
+# Until Uni is in GitHub Linguist: show .uni files with Rust's highlighting on github.com.
+# It is only close. Copy this line into the .gitattributes at the root of a repository.
+*.uni linguist-language=Rust

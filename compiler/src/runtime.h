@@ -21,6 +21,23 @@
 #define UNI_COLD __attribute__((cold, noinline))
 #define UNI_UNUSED __attribute__((unused))
 
+/* The runtime's own state. In a reloadable build (`uni dev`) it lives in the host program,
+ * and the libraries loaded into it use the host's; otherwise it is private to the program. */
+#if defined(UNI_DEV_LIB)
+#define UNI_GLOBAL extern
+#define UNI_INIT(...)
+#elif defined(UNI_DEV_HOST)
+#define UNI_GLOBAL
+#define UNI_INIT(...) = __VA_ARGS__
+#else
+#define UNI_GLOBAL static
+#define UNI_INIT(...) = __VA_ARGS__
+#endif
+#if defined(UNI_DEV_HOST) || defined(UNI_DEV_LIB)
+#define UNI_DEV 1
+static void uni_dev_poll(void *state, size_t size, const char *type, uint64_t hash);
+#endif
+
 typedef struct uni_str {
     const uint8_t *ptr;
     int64_t len;
@@ -58,15 +75,15 @@ typedef struct uni_out {
 #define UNI_STR(lit, n) ((uni_str){(const uint8_t *)(lit), (n)})
 #define UNI_STRING(lit, n) ((uni_String){(uint8_t *)(lit), (n), 0})
 
-static const char *uni_source_path;
+UNI_GLOBAL const char *uni_source_path;
 /* Files after the first in a program of several: a location's line is 1000000 times its file
  * number plus its line in that file. */
-static const char *const *uni_source_files;
-static uni_out uni_stdout_v;
-static uni_out uni_stderr_v;
-static uni_Slice_str uni_args;
-static jmp_buf uni_test_jmp;
-static int uni_test_active;
+UNI_GLOBAL const char *const *uni_source_files;
+UNI_GLOBAL uni_out uni_stdout_v;
+UNI_GLOBAL uni_out uni_stderr_v;
+UNI_GLOBAL uni_Slice_str uni_args;
+UNI_GLOBAL jmp_buf uni_test_jmp;
+UNI_GLOBAL int uni_test_active;
 
 /* ---------- failure ---------- */
 
@@ -802,6 +819,8 @@ static bool uni_parse_float(uni_str s, double *out) {
 
 static void uni_init(int argc, char **argv, const char *path) {
     uni_source_path = path;
+    /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
+    if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);
     uni_stdout_v.file = stdout;
     uni_stderr_v.file = stderr;
     uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));

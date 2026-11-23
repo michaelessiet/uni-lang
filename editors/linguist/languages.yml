@@ -1,0 +1,12 @@
+# The entry for Uni in lib/linguist/languages.yml of github-linguist/linguist.
+# Entries there are in alphabetical order. `language_id` is not written by hand:
+# `script/update-ids` adds it.
+Uni:
+  type: programming
+  color: "#2F6FDE"
+  extensions:
+  - ".uni"
+  tm_scope: source.uni
+  ace_mode: rust
+  codemirror_mode: rust
+  codemirror_mime_type: text/x-rustsrc

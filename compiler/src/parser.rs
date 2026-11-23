@@ -14,17 +14,45 @@ pub struct Parser<'a> {
     no_struct: bool,
     /// The function about to be parsed is a method, whose name may be a keyword.
     member_fn: bool,
+    /// Keep going after a syntax error: the error is recorded and parsing resumes at the
+    /// next statement or item, so that the rest of the file is still understood.
+    recover: bool,
+    errors: Vec<Diagnostic>,
 }
 
-pub fn parse_program(src: &str) -> PResult<Program> {
-    parse_range(src, 0, src.len())
-}
-
-/// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`.
-pub fn parse_range(src: &str, lo: usize, hi: usize) -> PResult<Program> {
-    let toks = lexer::lex_range(src, lo, hi, false)?;
-    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false };
-    p.program()
+/// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`. A
+/// syntax error does not end it: every error is returned, with the
+/// tree of everything that could be parsed. An editor's file is nearly always wrong
+/// somewhere while it is typed, and the rest must still be checked.
+pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagnostic>) {
+    let mut errors = vec![];
+    // The lexer stops at an error (an unfinished string, say). The line it is on is left
+    // out and the rest is read again.
+    let mut scratch: Option<String> = None;
+    let toks = loop {
+        match lexer::lex_range(scratch.as_deref().unwrap_or(src), lo, hi, false) {
+            Ok(t) => break t,
+            Err(d) => {
+                let text = scratch.get_or_insert_with(|| src.to_string());
+                let at = (d.span.lo as usize).clamp(lo, hi.max(lo));
+                let from = text[lo..at].rfind('\n').map(|i| lo + i + 1).unwrap_or(lo);
+                let to = text[at..hi].find('\n').map(|i| at + i).unwrap_or(hi);
+                let unchanged = text[from..to].trim().is_empty();
+                // Characters of several bytes become as many spaces, so offsets stay put.
+                let blank: String = " ".repeat(to - from);
+                text.replace_range(from..to, &blank);
+                errors.push(d);
+                if unchanged || errors.len() > 50 {
+                    break vec![Token { tok: Tok::Eof, span: Span::new(hi, hi) }];
+                }
+            }
+        }
+    };
+    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![] };
+    let program = p.program().unwrap_or(Program { items: vec![], public: vec![] });
+    errors.extend(p.errors);
+    crate::diag::normalize(&mut errors);
+    (program, errors)
 }
 
 fn is_type_name(s: &str) -> bool {
@@ -84,7 +112,9 @@ impl<'a> Parser<'a> {
     }
 
     fn error_expected(&self, what: &str) -> Diagnostic {
-        let found = describe(self.peek());
+        // `export` is `pub` to the parser; the message names what was written.
+        let sp = self.span();
+        let found = if self.at(&Tok::Pub) && self.src.get(sp.lo as usize..sp.hi as usize) == Some("export") { "`export`".to_string() } else { describe(self.peek()) };
         Diagnostic::new("E0001", format!("expected {}, found {}", what, found), self.span(), format!("expected {} here", what))
     }
     fn expect(&mut self, t: Tok) -> PResult<Span> {
@@ -151,12 +181,102 @@ impl<'a> Parser<'a> {
         let mut public = vec![];
         self.skip_newlines();
         while !self.at(&Tok::Eof) {
-            let (item, is_pub) = self.item()?;
-            items.push(item);
-            public.push(is_pub);
-            self.end_of_statement()?;
+            let start = self.pos;
+            match self.item().and_then(|i| self.end_of_statement().map(|_| i)) {
+                Ok((item, is_pub)) => {
+                    items.push(item);
+                    public.push(is_pub);
+                }
+                Err(d) if self.recover => {
+                    self.errors.push(d);
+                    self.skip_to_item(start);
+                }
+                Err(d) => return Err(d),
+            }
         }
         Ok(Program { items, public })
+    }
+
+    /// Whether the token at `i` is the first thing on its line, with no indentation.
+    fn at_line_start(&self, i: usize) -> bool {
+        let lo = self.toks[i].span.lo as usize;
+        lo == 0 || self.src.as_bytes()[lo - 1] == b'\n'
+    }
+
+    fn starts_item(t: &Tok) -> bool {
+        matches!(t, Tok::Fn | Tok::Struct | Tok::Enum | Tok::Const | Tok::Test | Tok::Import | Tok::Interface | Tok::Type | Tok::Pub | Tok::At | Tok::Async | Tok::Extern | Tok::Unsafe)
+    }
+
+    /// After an error in an item that began at `start`: on to the next item, which is the
+    /// next declaration written at the start of a line.
+    fn skip_to_item(&mut self, start: usize) {
+        if self.pos == start && !self.at(&Tok::Eof) {
+            self.pos += 1;
+        }
+        while !self.at(&Tok::Eof) && !(Self::starts_item(self.peek()) && self.at_line_start(self.pos)) {
+            self.pos += 1;
+        }
+    }
+
+    /// How far the token at `i` is from the start of its line, if it is the first on it.
+    fn indent_of(&self, i: usize) -> Option<usize> {
+        let lo = self.toks[i].span.lo as usize;
+        let line = self.src[..lo].rfind('\n').map(|n| n + 1).unwrap_or(0);
+        if self.src[line..lo].chars().all(|c| c == ' ' || c == '\t') { Some(lo - line) } else { None }
+    }
+
+    /// After an error in a member of a struct or enum that began at `start`: on to the next
+    /// line indented as that member was, which is the next member or the closing brace.
+    /// False if the type's body ended without one (a declaration follows at the margin).
+    fn skip_to_member(&mut self, start: usize) -> bool {
+        self.member_fn = false;
+        let col = self.indent_of(start).unwrap_or(4);
+        if self.pos == start && !self.at(&Tok::Eof) {
+            self.pos += 1;
+        }
+        loop {
+            if self.at(&Tok::Eof) {
+                return false;
+            }
+            if let Some(c) = self.indent_of(self.pos).filter(|_| !self.at(&Tok::Newline)) {
+                if c == col && !self.at(&Tok::RBrace) && self.pos > start {
+                    return true;
+                }
+                if c < col {
+                    // The brace that closes the type, or something else at the margin.
+                    return self.at(&Tok::RBrace);
+                }
+            }
+            self.pos += 1;
+        }
+    }
+
+    /// After an error in a statement that began at `start`: on to the next line of the
+    /// same block, or to the brace that closes it.
+    fn skip_to_statement(&mut self, start: usize) {
+        let mut depth = 0i32;
+        let mut moved = self.pos > start;
+        loop {
+            match self.peek() {
+                Tok::Eof => return,
+                // A declaration at the start of a line: the block was never closed.
+                t if Self::starts_item(t) && self.at_line_start(self.pos) && moved => return,
+                Tok::Newline if depth <= 0 && moved => {
+                    self.skip_newlines();
+                    return;
+                }
+                Tok::RBrace if depth <= 0 => {
+                    if moved {
+                        return;
+                    }
+                }
+                Tok::LBrace | Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RBrace | Tok::RParen | Tok::RBracket => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+            moved = true;
+        }
     }
 
     fn attrs(&mut self) -> PResult<Vec<Ident>> {
@@ -195,6 +315,14 @@ impl<'a> Parser<'a> {
                 let lo = self.advance().span;
                 let name = match self.peek().clone() {
                     Tok::Str(parts) => {
+                        if parts.iter().any(|p| !matches!(p, RawPart::Lit(_))) {
+                            return Err(Diagnostic::new(
+                                "E0001",
+                                "a test's name cannot contain `{...}`".to_string(),
+                                self.span(),
+                                "a test's name is fixed text; write `\\{` for a brace",
+                            ));
+                        }
                         self.advance();
                         let mut s = String::new();
                         for p in parts {
@@ -434,19 +562,33 @@ impl<'a> Parser<'a> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
-                let attrs = self.attrs()?;
-                self.eat(&Tok::Pub);
-                self.member_fn = true;
-                methods.push(self.fn_decl(attrs)?);
-                if !self.at(&Tok::RBrace) {
-                    self.end_of_statement()?;
+            let start = self.pos;
+            let member = (|| -> PResult<()> {
+                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
+                    let attrs = self.attrs()?;
+                    self.eat(&Tok::Pub);
+                    self.member_fn = true;
+                    methods.push(self.fn_decl(attrs)?);
+                    if !self.at(&Tok::RBrace) {
+                        self.end_of_statement()?;
+                    }
+                } else {
+                    fields.push(self.field()?);
+                    if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
+                        self.end_of_statement()?;
+                    }
                 }
-            } else {
-                fields.push(self.field()?);
-                if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
-                    self.end_of_statement()?;
+                Ok(())
+            })();
+            match member {
+                Ok(()) => {}
+                Err(d) if self.recover => {
+                    self.errors.push(d);
+                    if !self.skip_to_member(start) {
+                        break;
+                    }
                 }
+                Err(d) => return Err(d),
             }
         }
         Ok(StructDecl { name, generics, implements, fields, methods })
@@ -465,30 +607,44 @@ impl<'a> Parser<'a> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
-                let attrs = self.attrs()?;
-                self.eat(&Tok::Pub);
-                self.member_fn = true;
-                methods.push(self.fn_decl(attrs)?);
-                if !self.at(&Tok::RBrace) {
+            let start = self.pos;
+            let member = (|| -> PResult<()> {
+                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
+                    let attrs = self.attrs()?;
+                    self.eat(&Tok::Pub);
+                    self.member_fn = true;
+                    methods.push(self.fn_decl(attrs)?);
+                    if !self.at(&Tok::RBrace) {
+                        self.end_of_statement()?;
+                    }
+                    return Ok(());
+                }
+                let vname = self.ident()?;
+                let mut fields = vec![];
+                if self.eat(&Tok::LParen) {
+                    while !self.at(&Tok::RParen) {
+                        fields.push(self.field()?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Tok::RParen)?;
+                }
+                variants.push(Variant { name: vname, fields });
+                if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
                 }
-                continue;
-            }
-            let vname = self.ident()?;
-            let mut fields = vec![];
-            if self.eat(&Tok::LParen) {
-                while !self.at(&Tok::RParen) {
-                    fields.push(self.field()?);
-                    if !self.eat(&Tok::Comma) {
+                Ok(())
+            })();
+            match member {
+                Ok(()) => {}
+                Err(d) if self.recover => {
+                    self.errors.push(d);
+                    if !self.skip_to_member(start) {
                         break;
                     }
                 }
-                self.expect(Tok::RParen)?;
-            }
-            variants.push(Variant { name: vname, fields });
-            if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
-                self.end_of_statement()?;
+                Err(d) => return Err(d),
             }
         }
         Ok(EnumDecl { name, generics, implements, variants, methods })
@@ -654,8 +810,19 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::Eof) {
                 return Err(self.error_expected("`}`"));
             }
-            stmts.push(self.stmt()?);
-            self.end_of_statement()?;
+            let start = self.pos;
+            match self.stmt().and_then(|s| self.end_of_statement().map(|_| s)) {
+                Ok(s) => stmts.push(s),
+                Err(d) if self.recover => {
+                    self.errors.push(d);
+                    self.skip_to_statement(start);
+                    if Self::starts_item(self.peek()) && self.at_line_start(self.pos) {
+                        self.no_struct = saved;
+                        return Ok(Block { stmts, span: lo.to(self.prev_span()) });
+                    }
+                }
+                Err(d) => return Err(d),
+            }
         }
         let hi = self.expect(Tok::RBrace)?;
         self.no_struct = saved;
@@ -1194,6 +1361,15 @@ impl<'a> Parser<'a> {
                             let span = e.span.to(name.span);
                             e = Expr { kind: ExprKind::Field(Box::new(e), name), span };
                         }
+                        // `value.` with the name still to be typed: the value is kept, so an
+                        // editor can say what may follow.
+                        _ if self.recover && !matches!(self.peek(), Tok::Ident(_)) => {
+                            let at = self.prev_span();
+                            self.errors.push(self.error_expected("a name"));
+                            let name = Ident { name: String::new(), span: Span::empty_at(at.hi) };
+                            let span = e.span.to(at);
+                            e = Expr { kind: ExprKind::Field(Box::new(e), name), span };
+                        }
                         _ => {
                             let name = self.ident()?;
                             let span = e.span.to(name.span);
@@ -1303,7 +1479,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false };
+                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![] };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));

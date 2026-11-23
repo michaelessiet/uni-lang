@@ -1,0 +1,21 @@
+id = "uni"
+name = "Uni"
+description = "Uni language support: syntax highlighting, outline, run buttons and the `uni lsp` language server."
+version = "0.1.0"
+schema_version = 1
+authors = ["The Uni authors"]
+repository = "https://github.com/michaelessiet/uni-lang"
+
+[grammars.uni]
+repository = "https://github.com/michaelessiet/uni-lang"
+# Zed fetches the grammar at this commit. Replace it with the full hash of a
+# commit that contains editors/tree-sitter-uni (see README.md).
+rev = "cf2e4badd31ef91f9cf61755b837b96fd02e0bed"
+path = "editors/tree-sitter-uni"
+
+[language_servers.uni]
+name = "Uni Language Server"
+languages = ["Uni"]
+
+[language_servers.uni.language_ids]
+"Uni" = "uni"

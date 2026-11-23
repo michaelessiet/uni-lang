@@ -201,7 +201,8 @@ pub fn help(version: &str, s: Stream) -> String {
         (
             "Run and build",
             &[
-                ("run FILE [ARGS...]", "Build and run; a folder means its main.uni", "--release  --checked (before FILE)"),
+                ("run FILE [ARGS...]", "Build and run; a folder means its main.uni", "--release  --checked  --watch (before FILE)"),
+                ("dev FILE [ARGS...]", "Run, and put changed code into the running program", ""),
                 ("build FILE", "Build an executable", "--release  --checked  --cpu native  -g  -o PATH  --emit-c"),
                 ("test [PATHS...]", "Run the `test` blocks of files and folders", "--filter TEXT"),
                 ("check [PATHS...]", "Report errors without building (default: this folder)", "--json"),
@@ -213,6 +214,8 @@ pub fn help(version: &str, s: Stream) -> String {
                 ("fmt [PATHS...]", "Rewrite files in the canonical format", "--check"),
                 ("fix [PATHS...]", "Apply every safe fix", ""),
                 ("explain [CODE]", "Describe an error code, or list them all", ""),
+                ("lsp", "The language server, started by editors (`uni lsp --help`)", ""),
+                ("debugger", "Set up lldb and gdb to show Uni values; build with `-g`", ""),
             ],
         ),
         (

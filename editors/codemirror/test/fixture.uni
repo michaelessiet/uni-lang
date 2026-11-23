@@ -1,0 +1,58 @@
+// Tricky lines, shared by the tests of every highlighter in editors/.
+/// A documentation comment.
+import util.text.{shout, Style}
+import c "math.h" link "m"
+
+const MAX_SIZE: i64 = 1_000_000
+const MASK = 0xFF_FF | 0b1010 | 0o17
+const RATIO = 3.14e-2
+
+@inline
+pub fn describe<T: Shape>(shape: T, mut out: List<String>): String {
+    return "{shape.name()} has area {shape.area():.2}\n"
+}
+
+export fn exported(): i64 { return MAX_SIZE }
+
+struct Token implements Show {
+    type: str
+    span: (i64, i64) = (0, 0)
+
+    fn any(self, mut other: Token): bool { return self.type == other.type }
+}
+
+enum Light { Red, Amber, Green(level: u8) }
+
+fn main() {
+    const token = Token { type: "name", span: (1, 2) }
+    print(token.type)
+    var grid = List<List<i64>>.new()
+    const names = Map<String, i64> { "a": 1, "b": 2 }
+    const label = "{if grid.len > 0 { "full" } else { "empty" }} \{literal\} {MAX_SIZE:>8}"
+    const path = c"/tmp/file"
+    const letter = '\n'
+    const quote = '"'
+    const double = (x: i64) => x * 2
+    for i in 0..10 {
+        if i % 2 == 0 && token.any(mut token) { continue }
+        grid.push([i, double(i)])
+    }
+    const first = grid.first() ?? []
+    print("{MASK:5}|{MASK:x}|{RATIO:<8.2}")
+    const value: i64? = None
+    match value {
+        Some(n) => print("got {n}"),
+        None => print("nothing"),
+    }
+    const shifted = 1 << 4 >> 2
+    const total = grid
+        .map((row) => row.len)
+        .sum()
+    unsafe { ptr.* = null }
+    assert true != false
+}
+
+test "tokens compare by type" {
+    const a = Token { type: "x" }
+    assert a.any(a)
+}

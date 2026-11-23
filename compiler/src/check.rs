@@ -187,6 +187,10 @@ struct Ctx {
     blocking: Blocking,
     /// Inside an `unsafe` block or an `unsafe fn`.
     unsafe_ok: bool,
+    /// For the editor index: the body this context checks, and the locals whose types were
+    /// worked out, not written.
+    scope: Span,
+    inferred: Vec<usize>,
 }
 
 impl Ctx {
@@ -212,6 +216,8 @@ impl Ctx {
             is_async: false,
             blocking: Blocking::Allowed,
             unsafe_ok: false,
+            scope: Span::default(),
+            inferred: vec![],
         }
     }
 }
@@ -234,6 +240,10 @@ pub struct Checker<'a> {
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
     consts: Vec<ConstInfo<'a>>,
+    /// Filled for editors (`uni lsp`); `None` when only compiling.
+    pub index: Option<std::rc::Rc<std::cell::RefCell<crate::index::Index>>>,
+    /// Uses of declared names, resolved into the index once everything is declared.
+    index_refs: Vec<(Sym, Span)>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
     /// The files this file imports as modules, by the name used here. A function may share
@@ -288,6 +298,9 @@ pub struct Checker<'a> {
     c_items: Option<crate::cimport::Probed>,
     uses_async: bool,
     closure_count: usize,
+    /// The function being checked and how many closures it has had so far: a closure is
+    /// named after both, so its name stays the same when other functions change.
+    closure_home: (String, usize),
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -529,6 +542,8 @@ pub fn is_view_type(t: &Ty) -> bool {
 impl<'a> Checker<'a> {
     pub fn new(src: &'a Source) -> Checker<'a> {
         Checker {
+            index: None,
+            index_refs: vec![],
             src,
             diags: vec![],
             structs: vec![],
@@ -571,6 +586,7 @@ impl<'a> Checker<'a> {
             c_items: None,
             uses_async: false,
             closure_count: 0,
+            closure_home: (String::from("top"), 0),
         }
     }
 
@@ -604,6 +620,9 @@ impl<'a> Checker<'a> {
     }
 
     fn add_ref(&mut self, sym: Sym, span: Span) {
+        if self.index.is_some() {
+            self.index_refs.push((sym, span));
+        }
         self.refs.entry(sym).or_default().push(span);
     }
 
@@ -649,6 +668,7 @@ impl<'a> Checker<'a> {
         for i in 0..self.fns.len() {
             self.check_fn(i);
         }
+        self.finish_index();
         self.check_naming();
         self.enter(0);
         let main = self.globals.get("main").and_then(|s| if let Sym::Fn(f) = s { Some(*f) } else { None });
@@ -856,6 +876,7 @@ impl<'a> Checker<'a> {
                 Some(list) => {
                     for (n, alias) in list {
                         let Some(sym) = self.module_item(target, n) else { continue };
+                        self.add_ref(sym, n.span);
                         let local = alias.as_ref().unwrap_or(n);
                         if let Some(prev) = self.globals.get(&local.name).copied() {
                             let at = self.sym_span(prev);
@@ -2353,6 +2374,7 @@ impl<'a> Checker<'a> {
         let name = info.name.clone();
         let Some(body) = info.body else { return };
         let c_name = info.c_name.clone();
+        self.closure_home = (c_name.clone(), 0);
         let test_name = info.test_name.clone();
         let (reorder, noinline, inline) = match info.decl {
             Some(d) => (
@@ -2362,7 +2384,7 @@ impl<'a> Checker<'a> {
             ),
             None => (false, false, false),
         };
-        self.cur = Ctx { ret: ret.clone(), ret_span, fn_name: name.clone(), ..Ctx::global() };
+        self.cur = Ctx { ret: ret.clone(), ret_span, fn_name: name.clone(), scope: body.span, ..Ctx::global() };
         let is_async = self.fns[fid].is_async;
         let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
@@ -2449,6 +2471,7 @@ impl<'a> Checker<'a> {
             self.naming_error(kind, "snake_case", &lname, decl, uses, fixed);
         }
         let ctx = std::mem::replace(&mut self.cur, Ctx::global());
+        self.index_ctx(&ctx);
         let mut locals = ctx.locals;
         // Parameters passed by pointer.
         for &p in &params {
@@ -2673,6 +2696,7 @@ impl<'a> Checker<'a> {
     }
 
     fn let_stmt(&mut self, kw: Span, is_var: bool, binding: &ast::Binding, ty: Option<&ast::TypeExpr>, value: &ast::Expr, out: &mut Vec<ir::Stmt>) {
+        let annotated = ty.is_some();
         let declared = ty.map(|t| self.resolve_type(t));
         let init = match &declared {
             Some(t) => self.expr_as(value, t),
@@ -2711,6 +2735,9 @@ impl<'a> Checker<'a> {
                 let kind = if view { LocalKind::View } else { LocalKind::Owning };
                 let ty = init.ty.clone();
                 let id = self.new_local(&name.name, ty, kind, is_var, name.span, Some(kw));
+                if !annotated {
+                    self.cur.inferred.push(id);
+                }
                 self.cur.locals[id].sources = sources;
                 out.push(ir::Stmt::Let { local: id, init });
             }
@@ -4410,6 +4437,12 @@ impl<'a> Checker<'a> {
     }
 
     fn field(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span, _exp: Option<&Ty>) -> ir::Expr {
+        if self.index.is_some() {
+            self.index_static_dot(base, name);
+            if name.name.is_empty() && (self.imported_module(base).is_some() || self.module_of_quiet(base) || self.type_of_name(base).is_some()) {
+                return ir::Expr::poison(span);
+            }
+        }
         if let Some(m) = self.imported_module(base) {
             if !name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) || self.own_items[m].get(&name.name).map(|i| matches!(i.0, Sym::Const(_))).unwrap_or(false) {
                 let Some(sym) = self.module_item(m, name) else { return ir::Expr::poison(span) };
@@ -4484,6 +4517,11 @@ impl<'a> Checker<'a> {
         }
         let b = self.expr(base, None);
         let b = self.auto_deref(b);
+        self.index_dot(name, &b.ty.clone());
+        if name.name.is_empty() {
+            // `value.` with nothing after it yet: the parser has reported it.
+            return ir::Expr::poison(span);
+        }
         match &b.ty.clone() {
             Ty::Struct(sid) => {
                 if let Some(fi) = self.structs[*sid].fields.iter().position(|f| f.name == name.name) {
@@ -6036,7 +6074,8 @@ impl<'a> Checker<'a> {
         }
         self.closure_count += 1;
         let fid = self.fns.len();
-        let c_name = format!("uni_closure_{}_task", self.closure_count);
+        self.closure_home.1 += 1;
+        let c_name = format!("uni_closure_{}_{}_task", self.closure_home.0, self.closure_home.1);
         let hidden = format!("async closure {}", self.closure_count);
         let mut infos = vec![];
         for ((name, _), ty) in params.iter().zip(&ptys) {
@@ -6075,6 +6114,7 @@ impl<'a> Checker<'a> {
             ret: exp_ret.clone().unwrap_or(Ty::Poison),
             fn_name: "closure".into(),
             closure_owned: true,
+            scope: span,
             infer_ret: exp_ret.is_none(),
             is_async: true,
             blocking: Blocking::Async,
@@ -6130,6 +6170,7 @@ impl<'a> Checker<'a> {
         last_use_moves(&mut block, &self.cur.local_refs);
         self.lift_awaits(&mut block);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
+        self.index_ctx(&ctx);
         let ret = ctx.ret.clone();
         let mut locals = ctx.locals;
         // What the body uses of the enclosing function becomes further parameters.
@@ -6236,7 +6277,8 @@ impl<'a> Checker<'a> {
         }
         self.closure_count += 1;
         let fid = self.fns.len();
-        let c_name = format!("uni_closure_{}", self.closure_count);
+        self.closure_home.1 += 1;
+        let c_name = format!("uni_closure_{}_{}", self.closure_home.0, self.closure_home.1);
         let tparams = self.cur.tparams.clone();
         self.fns.push(FnInfo {
             name: "closure".into(),
@@ -6262,6 +6304,7 @@ impl<'a> Checker<'a> {
             ret: exp_ret.clone().unwrap_or(Ty::Poison),
             fn_name: "closure".into(),
             closure_owned: !borrowed,
+            scope: span,
             no_return: if trailing { Some("a trailing block") } else { None },
             infer_ret: infer,
             tparams: tparams.clone(),
@@ -6313,6 +6356,7 @@ impl<'a> Checker<'a> {
         let mut block = block;
         last_use_moves(&mut block, &self.cur.local_refs);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
+        self.index_ctx(&ctx);
         let ret = ctx.ret.clone();
         // What the closure captures, as values of the enclosing function.
         let mut inits = vec![];
@@ -7115,6 +7159,48 @@ impl<'a> Checker<'a> {
     }
 
     fn module_call(&mut self, m: &str, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if m == "dev" {
+            // For `uni dev`: where a running program may take new code, and the state it
+            // hands from one version of itself to the next.
+            match (name.name.as_str(), args.len()) {
+                ("keep", 1) => {
+                    let v = self.expr(&args[0].value, None);
+                    let v = self.consume(v);
+                    let ty = v.ty.clone();
+                    return self.mk(K::Builtin(Builtin::DevKeep, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), ty, span);
+                }
+                ("checkpoint", 0) => return self.mk(K::Builtin(Builtin::DevCheckpoint, vec![]), Ty::Void, span),
+                ("checkpoint", 1) => {
+                    let v = self.expr(&args[0].value, None);
+                    if args[0].mut_span.is_none() {
+                        let text = self.text(args[0].value.span);
+                        self.err(
+                            Diagnostic::new("E0202", "`dev.checkpoint` may put new state in its argument, so the call must say `mut`", args[0].value.span, "passed without `mut`")
+                                .fix(format!("write `mut {}`", text), vec![edit(Span::empty_at(args[0].value.span.lo), "mut ")]),
+                        );
+                    }
+                    if !is_place(&v) {
+                        if !v.ty.is_poison() {
+                            self.err(Diagnostic::new("E0205", "`dev.checkpoint` takes the variable that holds the program's state", args[0].value.span, "this is not a variable"));
+                        }
+                        return ir::Expr::poison(span);
+                    }
+                    self.check_mutable(&v, args[0].value.span, Some("`dev.checkpoint` may replace it here"));
+                    return self.mk(K::Builtin(Builtin::DevCheckpoint, vec![ir::Arg { expr: v, mode: ParamMode::Mut }]), Ty::Void, span);
+                }
+                ("keep", n) | ("checkpoint", n) => {
+                    self.arity_error(&format!("`dev.{}`", name.name), 1, n, span);
+                    for a in args {
+                        self.expr(&a.value, None);
+                    }
+                    return ir::Expr::poison(span);
+                }
+                _ => {
+                    self.err(Diagnostic::new("E0505", format!("module `dev` has no function `{}`", name.name), name.span, "it has `keep` and `checkpoint`"));
+                    return ir::Expr::poison(span);
+                }
+            }
+        }
         if m == "time" {
             let (b, n, rt) = match name.name.as_str() {
                 "sleep" => (Builtin::Sleep, 1, Ty::Task(Box::new(Ty::Void))),
@@ -7507,6 +7593,7 @@ impl<'a> Checker<'a> {
         }
         let recv = self.auto_deref(recv);
         let rty = recv.ty.clone();
+        self.index_dot(name, &rty);
         let m = name.name.as_str();
         if rty.is_poison() {
             for a in args {
@@ -8736,5 +8823,421 @@ impl<'a> Checker<'a> {
             other => other,
         };
         ir::Expr { kind, ty, span }
+    }
+}
+
+// ---------- the editor index ----------
+
+use crate::index::{Kind as IxKind, Member};
+
+/// The methods of built-in types, for completion: (name, signature).
+fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
+    match t {
+        Ty::Str | Ty::String => &[
+            ("len", "len: i64"),
+            ("is_empty", "fn is_empty(): bool"),
+            ("starts_with", "fn starts_with(prefix: str): bool"),
+            ("ends_with", "fn ends_with(suffix: str): bool"),
+            ("contains", "fn contains(part: str): bool"),
+            ("find", "fn find(part: str): i64?"),
+            ("trim", "fn trim(): str"),
+            ("to_upper", "fn to_upper(): String"),
+            ("to_lower", "fn to_lower(): String"),
+            ("replace", "fn replace(from: str, to: str): String"),
+            ("repeat", "fn repeat(count: i64): String"),
+            ("split", "fn split(separator: str): iterator of str"),
+            ("lines", "fn lines(): iterator of str"),
+            ("chars", "fn chars(): iterator of char"),
+            ("bytes", "fn bytes(): iterator of u8"),
+            ("copy", "fn copy(): String"),
+            ("to_c", "fn to_c(): CString"),
+            ("push", "fn push(text: str)"),
+            ("push_char", "fn push_char(c: char)"),
+            ("clear", "fn clear()"),
+        ],
+        Ty::List(_) => &[
+            ("len", "len: i64"),
+            ("push", "fn push(value: T)"),
+            ("pop", "fn pop(): T?"),
+            ("insert", "fn insert(index: i64, value: T)"),
+            ("remove", "fn remove(index: i64): T"),
+            ("swap", "fn swap(a: i64, b: i64)"),
+            ("clear", "fn clear()"),
+            ("contains", "fn contains(value: T): bool"),
+            ("first", "fn first(): T?"),
+            ("last", "fn last(): T?"),
+            ("sort", "fn sort()"),
+            ("sort_by", "fn sort_by(less: fn(T, T): bool)"),
+            ("retain", "fn retain(keep: fn(T): bool)"),
+            ("reverse", "fn reverse()"),
+            ("extend", "fn extend(items: [T])"),
+            ("iter", "fn iter(): iterator of T"),
+            ("join", "fn join(separator: str): String"),
+            ("copy", "fn copy(): List<T>"),
+        ],
+        Ty::Slice(_) | Ty::Array(..) => &[
+            ("len", "len: i64"),
+            ("contains", "fn contains(value: T): bool"),
+            ("first", "fn first(): T?"),
+            ("last", "fn last(): T?"),
+            ("iter", "fn iter(): iterator of T"),
+            ("join", "fn join(separator: str): String"),
+            ("sort", "fn sort()"),
+            ("sort_by", "fn sort_by(less: fn(T, T): bool)"),
+            ("reverse", "fn reverse()"),
+            ("swap", "fn swap(a: i64, b: i64)"),
+            ("copy", "fn copy(): List<T>"),
+        ],
+        Ty::Map(..) => &[
+            ("len", "len: i64"),
+            ("get", "fn get(key: K): V?"),
+            ("get_or_insert", "fn get_or_insert(key: K, start: V): &mut V"),
+            ("remove", "fn remove(key: K): V?"),
+            ("contains", "fn contains(key: K): bool"),
+            ("clear", "fn clear()"),
+            ("keys", "fn keys(): iterator of K"),
+            ("values", "fn values(): iterator of V"),
+            ("entries", "fn entries(): iterator of (K, V)"),
+            ("copy", "fn copy(): Map<K, V>"),
+        ],
+        Ty::Set(_) => &[
+            ("len", "len: i64"),
+            ("insert", "fn insert(value: T): bool"),
+            ("contains", "fn contains(value: T): bool"),
+            ("remove", "fn remove(value: T): bool"),
+            ("clear", "fn clear()"),
+            ("iter", "fn iter(): iterator of T"),
+        ],
+        Ty::Iter(_) => &[
+            ("map", "fn map(f: fn(T): U): iterator of U"),
+            ("filter", "fn filter(keep: fn(T): bool): iterator of T"),
+            ("enumerate", "fn enumerate(): iterator of (i64, T)"),
+            ("to_list", "fn to_list(): List<T>"),
+            ("sum", "fn sum(): T"),
+            ("count", "fn count(): i64"),
+            ("any", "fn any(test: fn(T): bool): bool"),
+            ("all", "fn all(test: fn(T): bool): bool"),
+        ],
+        Ty::Option(_) => &[("is_some", "fn is_some(): bool"), ("is_none", "fn is_none(): bool"), ("copy", "fn copy(): T?")],
+        Ty::Result(..) => &[("is_ok", "fn is_ok(): bool"), ("is_error", "fn is_error(): bool"), ("ok", "fn ok(): T?"), ("err", "fn err(): E?")],
+        Ty::Error => &[("message", "message: String")],
+        Ty::Task(_) => &[("wait", "fn wait(): T"), ("cancel", "fn cancel()"), ("is_done", "fn is_done(): bool"), ("detach", "fn detach()")],
+        Ty::Mutex(_) => &[("lock", "fn lock(): &mut T")],
+        Ty::Channel(_) => &[
+            ("send", "fn send(value: T)"),
+            ("receive", "fn receive(): Task<T?>"),
+            ("receive_blocking", "fn receive_blocking(): T?"),
+            ("try_receive", "fn try_receive(): T?"),
+            ("close", "fn close()"),
+        ],
+        Ty::Weak(..) => &[("get", "fn get(): shared T?")],
+        Ty::Arena => &[("alloc", "fn alloc<T>(count: i64): *T"), ("release", "fn release()")],
+        _ => &[],
+    }
+}
+
+/// The built-in modules' members worth offering after `math.`, `fs.` and the like.
+fn std_module_members(m: &str) -> &'static [&'static str] {
+    match m {
+        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
+        "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
+        "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
+        "os" => &["args", "env", "exit", "cwd", "peak_memory"],
+        "process" => &["run", "output"],
+        "time" => &["now_ms", "sleep", "sleep_blocking"],
+        "dev" => &["keep", "checkpoint"],
+        _ => &[],
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// Whether `base` names a built-in module, without reporting a missing import.
+    fn module_of_quiet(&self, base: &ast::Expr) -> bool {
+        matches!(&base.kind, ast::ExprKind::Name(n) if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none())
+    }
+
+    /// `fn name(a: A, mut b: B): R`, and the parameters one by one.
+    fn signature(&self, f: usize) -> (String, Vec<String>) {
+        let info = &self.fns[f];
+        let mut params = vec![];
+        for p in &info.params {
+            if p.is_self {
+                continue;
+            }
+            let mode = match p.mode {
+                ParamMode::Mut => "mut ",
+                ParamMode::Own => "own ",
+                ParamMode::Read => "",
+            };
+            params.push(format!("{}{}: {}", mode, p.name, self.show(&p.ty)));
+        }
+        let this = info.params.first().filter(|p| p.is_self).map(|p| match p.mode {
+            ParamMode::Mut => "mut self",
+            ParamMode::Own => "own self",
+            ParamMode::Read => "self",
+        });
+        let all: Vec<String> = this.map(|t| t.to_string()).into_iter().chain(params.iter().cloned()).collect();
+        let ret = if info.ret == Ty::Void { String::new() } else { format!(": {}{}", if info.ret_ref { "&" } else { "" }, self.show(&info.ret)) };
+        let owner = match &info.owner {
+            Some(t) => format!("{}.", self.show(t)),
+            None => String::new(),
+        };
+        let name = info.test_name.clone().map(|t| format!("test \"{}\"", t)).unwrap_or_else(|| format!("{}fn {}{}", if info.is_async { "async " } else { "" }, owner, info.name));
+        (format!("{}({}){}", name, all.join(", "), ret), params)
+    }
+
+    fn fn_member(&self, name: &str, f: usize) -> Member {
+        let (label, _) = self.signature(f);
+        let params = self.fns[f].params.iter().filter(|p| !p.is_self && p.default.is_none()).map(|p| p.name.clone()).collect();
+        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params) }
+    }
+
+    /// What may follow a dot after a value of type `t`.
+    fn members_of(&self, t: &Ty) -> Vec<Member> {
+        let mut out = vec![];
+        let t = match t {
+            Ty::Shared(i, _) | Ty::Boxed(i) => &**i,
+            other => other,
+        };
+        match t {
+            Ty::Struct(sid) => {
+                for f in &self.structs[*sid].fields {
+                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None });
+                }
+                let tid = self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid);
+                let mut methods: Vec<(&String, &usize)> = self.structs[*sid].methods.iter().chain(self.structs[tid].methods.iter()).collect();
+                methods.sort();
+                methods.dedup_by(|a, b| a.0 == b.0);
+                for (n, f) in methods {
+                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) {
+                        out.push(self.fn_member(n, *f));
+                    }
+                }
+            }
+            Ty::Enum(eid) => {
+                let tid = self.enums[*eid].template.as_ref().map(|t| t.0).unwrap_or(*eid);
+                let mut methods: Vec<(&String, &usize)> = self.enums[*eid].methods.iter().chain(self.enums[tid].methods.iter()).collect();
+                methods.sort();
+                methods.dedup_by(|a, b| a.0 == b.0);
+                for (n, f) in methods {
+                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) {
+                        out.push(self.fn_member(n, *f));
+                    }
+                }
+            }
+            Ty::Tuple(ts) => {
+                for (i, x) in ts.iter().enumerate() {
+                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None });
+                }
+            }
+            _ => {}
+        }
+        for (name, sig) in builtin_members(t) {
+            let is_fn = sig.starts_with("fn ");
+            let params = if is_fn {
+                let inner = &sig[sig.find('(').map(|i| i + 1).unwrap_or(0)..sig.rfind(')').unwrap_or(sig.len())];
+                Some(if inner.is_empty() { vec![] } else { inner.split(", ").map(|p| p.split(':').next().unwrap_or("").to_string()).collect() })
+            } else {
+                None
+            };
+            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params });
+        }
+        if !matches!(t, Ty::Poison | Ty::Void | Ty::Never) && !out.iter().any(|m| m.name == "copy") {
+            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(t)), params: Some(vec![]) });
+        }
+        out
+    }
+
+    fn sym_member(&self, name: &str, sym: Sym) -> Option<Member> {
+        Some(match sym {
+            Sym::Fn(f) => self.fn_member(name, f),
+            Sym::Struct(_) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None },
+            Sym::Enum(_) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None },
+            Sym::Const(_) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None },
+            Sym::Iface(_) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None },
+            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None },
+            Sym::Alias(_) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None },
+            _ => return None,
+        })
+    }
+
+    /// A name after a dot that follows a value: record what could stand there.
+    fn index_dot(&mut self, name: &ast::Ident, t: &Ty) {
+        let Some(ix) = self.index.clone() else { return };
+        let members = self.members_of(t);
+        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
+    }
+
+    /// A name after a dot that follows a module or a type: `json.`, `Shape.`, `List<i64>.`.
+    fn index_static_dot(&mut self, base: &ast::Expr, name: &ast::Ident) {
+        let Some(ix) = self.index.clone() else { return };
+        let mut members = vec![];
+        if let Some(m) = self.imported_module(base) {
+            let mut items: Vec<(&String, &(Sym, bool, Span))> = self.own_items[m].iter().filter(|(_, v)| v.1).collect();
+            items.sort_by_key(|(n, _)| n.to_string());
+            members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
+        } else if let ast::ExprKind::Name(n) = &base.kind {
+            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
+                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None }).collect();
+            } else if self.lookup_local(&n.name).is_none() {
+                match self.globals.get(&n.name).copied() {
+                    Some(Sym::Enum(e)) => {
+                        for v in &self.enums[e].variants {
+                            let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.name, self.show(&f.ty))).collect();
+                            let detail = if fields.is_empty() { v.name.clone() } else { format!("{}({})", v.name, fields.join(", ")) };
+                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) } });
+                        }
+                        let mut ms: Vec<(&String, &usize)> = self.enums[e].methods.iter().collect();
+                        ms.sort();
+                        members.extend(ms.into_iter().filter(|(_, f)| !self.fns[**f].params.first().map(|p| p.is_self).unwrap_or(false)).map(|(n, f)| self.fn_member(n, *f)));
+                    }
+                    Some(Sym::Struct(sid)) => {
+                        let mut ms: Vec<(&String, &usize)> = self.structs[sid].methods.iter().collect();
+                        ms.sort();
+                        members.extend(ms.into_iter().filter(|(_, f)| !self.fns[**f].params.first().map(|p| p.is_self).unwrap_or(false)).map(|(n, f)| self.fn_member(n, *f)));
+                    }
+                    _ => return,
+                }
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
+        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
+    }
+
+    /// The locals of a function or closure that has just been checked.
+    fn index_ctx(&mut self, ctx: &Ctx) {
+        let Some(ix) = self.index.clone() else { return };
+        let mut ix = ix.borrow_mut();
+        for (i, l) in ctx.locals.iter().enumerate() {
+            if l.name == "_" || l.decl == Span::default() {
+                continue;
+            }
+            let (kw, kind) = match l.kind {
+                LocalKind::Param(ParamMode::Mut) => ("mut ", IxKind::Parameter),
+                LocalKind::Param(ParamMode::Own) => ("own ", IxKind::Parameter),
+                LocalKind::Param(ParamMode::Read) => ("", IxKind::Parameter),
+                _ if l.kw.is_some() && l.mutable => ("var ", IxKind::Variable),
+                _ => ("const ", IxKind::Variable),
+            };
+            let ty = self.show(&l.ty);
+            let view = if l.kind == LocalKind::View && self.is_owned(&l.ty) { "  // a view, not a copy" } else { "" };
+            let hover = format!("{}{}: {}{}", kw, l.name, ty, view);
+            let captured = matches!(l.kind, LocalKind::Capture(_));
+            if !captured {
+                ix.uses.push(crate::index::Use { span: l.decl, decl: l.decl, kind, hover: hover.clone(), mutable: l.mutable });
+                ix.locals.push(crate::index::Local { name: l.name.clone(), detail: ty.clone(), decl: l.decl, scope: ctx.scope, kind });
+                if ctx.inferred.contains(&i) && !l.ty.is_poison() {
+                    ix.inlays.push((l.decl.hi, format!(": {}", ty)));
+                }
+            }
+            for r in ctx.local_refs.get(i).into_iter().flatten() {
+                // A closure records where it is written as a use of what it captures.
+                if (r.hi - r.lo) as usize == l.name.len() {
+                    ix.uses.push(crate::index::Use { span: *r, decl: l.decl, kind, hover: hover.clone(), mutable: l.mutable });
+                }
+            }
+        }
+    }
+
+    /// Once every function is checked: the declared names, their uses, and what each module
+    /// can name.
+    fn finish_index(&mut self) {
+        let Some(ix) = self.index.clone() else { return };
+        let describe = |c: &Self, s: Sym| -> Option<(Span, IxKind, String)> {
+            Some(match s {
+                Sym::Fn(f) => (c.fns[f].span, if c.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, c.signature(f).0),
+                Sym::Struct(i) => {
+                    let st = &c.structs[i];
+                    let fields: Vec<String> = st.fields.iter().map(|f| format!("    {}: {}", f.name, c.show(&f.ty))).collect();
+                    (st.span, IxKind::Struct, if fields.is_empty() { format!("struct {}", c.show(&Ty::Struct(i))) } else { format!("struct {} {{\n{}\n}}", c.show(&Ty::Struct(i)), fields.join("\n")) })
+                }
+                Sym::Enum(i) => {
+                    let en = &c.enums[i];
+                    let vs: Vec<String> = en
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            let fs: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.name, c.show(&f.ty))).collect();
+                            if fs.is_empty() { format!("    {}", v.name) } else { format!("    {}({})", v.name, fs.join(", ")) }
+                        })
+                        .collect();
+                    (en.span, IxKind::Enum, format!("enum {} {{\n{}\n}}", c.show(&Ty::Enum(i)), vs.join("\n")))
+                }
+                Sym::Const(i) => {
+                    let ty = c.consts[i].value.as_ref().map(|v| c.show(&v.ty)).unwrap_or_default();
+                    (c.consts[i].span, IxKind::Constant, if ty.is_empty() { format!("const {}", c.consts[i].name) } else { format!("const {}: {}", c.consts[i].name, ty) })
+                }
+                Sym::Variant(e, v) => {
+                    let var = &c.enums[e].variants[v];
+                    let fs: Vec<String> = var.fields.iter().map(|f| format!("{}: {}", f.name, c.show(&f.ty))).collect();
+                    (var.span, IxKind::Variant, if fs.is_empty() { format!("{}.{}", c.enums[e].name, var.name) } else { format!("{}.{}({})", c.enums[e].name, var.name, fs.join(", ")) })
+                }
+                Sym::Field(st, f) => {
+                    let fi = &c.structs[st].fields[f];
+                    // A generic struct's instances share the fields of its template.
+                    let span = c.structs[st].template.as_ref().and_then(|(t, _)| c.structs[*t].fields.get(f)).map(|x| x.span).unwrap_or(fi.span);
+                    (span, IxKind::Field, format!("{}.{}: {}", c.structs[st].name, fi.name, c.show(&fi.ty)))
+                }
+                Sym::Iface(i) => (c.ifaces[i].span, IxKind::Interface, format!("interface {}", c.ifaces[i].name)),
+                Sym::TParam(p) => (c.tparams[p as usize].span, IxKind::TypeParameter, c.tparams[p as usize].name.clone()),
+                Sym::Module(_) | Sym::Alias(_) => return None,
+            })
+        };
+        let mut out = ix.borrow_mut();
+        // Declarations, whether used or not.
+        let mut syms: Vec<Sym> = vec![];
+        syms.extend((0..self.fns.len()).filter(|f| self.fns[*f].name != "closure" && self.fns[*f].test_name.is_none()).map(Sym::Fn));
+        for (i, s) in self.structs.iter().enumerate() {
+            if s.template.as_ref().map(|t| t.0 == i).unwrap_or(true) {
+                syms.push(Sym::Struct(i));
+                syms.extend((0..s.fields.len()).map(|f| Sym::Field(i, f)));
+            }
+        }
+        for (i, e) in self.enums.iter().enumerate() {
+            if e.template.as_ref().map(|t| t.0 == i).unwrap_or(true) {
+                syms.push(Sym::Enum(i));
+                syms.extend((0..e.variants.len()).map(|v| Sym::Variant(i, v)));
+            }
+        }
+        syms.extend((0..self.consts.len()).map(Sym::Const));
+        syms.extend((0..self.ifaces.len()).map(Sym::Iface));
+        for s in syms {
+            if let Some((decl, kind, hover)) = describe(self, s) {
+                if decl != Span::default() {
+                    out.uses.push(crate::index::Use { span: decl, decl, kind, hover, mutable: false });
+                }
+            }
+        }
+        // An instance of a generic struct or enum is declared where its template is.
+        let home = |c: &Self, s: Sym| match s {
+            Sym::Struct(i) => Sym::Struct(c.structs[i].template.as_ref().map(|t| t.0).unwrap_or(i)),
+            Sym::Enum(i) => Sym::Enum(c.enums[i].template.as_ref().map(|t| t.0).unwrap_or(i)),
+            Sym::Variant(e, v) => Sym::Variant(c.enums[e].template.as_ref().map(|t| t.0).unwrap_or(e), v),
+            other => other,
+        };
+        for (s, span) in std::mem::take(&mut self.index_refs) {
+            let Some((_, kind, hover)) = describe(self, s) else { continue };
+            let Some((decl, _, _)) = describe(self, home(self, s)) else { continue };
+            if decl != Span::default() {
+                out.uses.push(crate::index::Use { span, decl, kind, hover, mutable: false });
+            }
+        }
+        out.uses.sort_by_key(|u| (u.span.lo, u.span.hi));
+        out.uses.dedup_by(|a, b| a.span == b.span && a.decl == b.decl);
+        // What each module can name without a dot.
+        let n = self.module_names.len().max(1);
+        for m in 0..n {
+            let prev = self.enter(m);
+            let mut names: Vec<(String, Sym)> = self.globals.iter().map(|(k, v)| (k.clone(), *v)).collect();
+            names.extend(self.imports.keys().map(|k| (k.clone(), Sym::Module(0))));
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            names.dedup_by(|a, b| a.0 == b.0);
+            let members = names.into_iter().filter(|(k, _)| !k.contains(' ')).filter_map(|(k, v)| self.sym_member(&k, v)).collect();
+            out.globals.push(members);
+            self.enter(prev);
+        }
     }
 }

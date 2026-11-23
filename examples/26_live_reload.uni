@@ -1,0 +1,42 @@
+// A program written to be changed while it runs.
+//
+//   uni dev examples/26_live_reload.uni
+//
+// Then edit this file and save. Change what `describe` says and the next line shows it, with
+// the count going on from where it was. Add a field with a default to `State`, or change the
+// loop in `main`, and `main` starts again in the new code with the state it had. `uni dev`
+// says what it did each time. Run in the ordinary way (`uni run`), `dev.keep` gives back its
+// argument and `dev.checkpoint` does nothing.
+import dev
+import os
+import time
+
+struct State {
+    ticks: i64 = 0
+    total: i64 = 0
+}
+
+fn describe(s: State): String {
+    return "tick {s.ticks}: total {s.total}"
+}
+
+fn step(mut s: State) {
+    s.ticks += 1
+    s.total += s.ticks * s.ticks
+}
+
+fn main() {
+    // How many ticks to run for, and how long each takes: `uni dev FILE 1000 500`.
+    const args = os.args()
+    const limit = if args.len > 1 { i64.parse(args[1]) ?? 5 } else { 5 }
+    const pause = if args.len > 2 { i64.parse(args[2]) ?? 0 } else { 0 }
+    // The state survives a restart of `main` under `uni dev`.
+    var state = dev.keep(State {})
+    while state.ticks < limit {
+        step(mut state)
+        print(describe(state))
+        time.sleep_blocking(pause)
+        // A point where new code may be taken, and where `main` may start again.
+        dev.checkpoint(mut state)
+    }
+}

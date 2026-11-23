@@ -1,0 +1,110 @@
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {createRequire} from "node:module"
+import hljs from "highlight.js/lib/common"
+import uni from "../uni.js"
+import {uniFiles, fixture, htmlSpans, offsetOf} from "../../codemirror/test/files.mjs"
+
+hljs.registerLanguage("uni", uni)
+
+const spans = htmlSpans(hljs.highlight(fixture, {language: "uni"}).value)
+
+// The innermost class of `token` where it appears inside `context`.
+function scopeOf(token, context) {
+  const from = offsetOf(fixture, token, context)
+  const span = spans.find(s => s.from <= from && s.to >= from + token.length)
+  assert.ok(span, `${JSON.stringify(token)} is split over several spans`)
+  return span.classes.length ? span.classes.filter(c => c.startsWith("hljs-")).pop() : null
+}
+
+function outerScopes(token, context) {
+  const from = offsetOf(fixture, token, context)
+  return spans.find(s => s.from <= from && s.to > from).classes
+}
+
+test("every real .uni file highlights without an illegal match, text kept", () => {
+  const files = uniFiles()
+  for (const file of files) {
+    const result = hljs.highlight(file.text, {language: "uni"})
+    assert.equal(result.illegal, false, file.name)
+    assert.equal(htmlSpans(result.value).map(s => s.text).join(""), file.text, file.name)
+  }
+  console.log(`highlighted ${files.length} files`)
+})
+
+test("keywords, types, functions", () => {
+  assert.equal(scopeOf("fn", "fn main"), "hljs-keyword")
+  assert.equal(scopeOf("return", "return self"), "hljs-keyword")
+  assert.equal(scopeOf("export", "export fn"), "hljs-keyword")
+  assert.equal(scopeOf("test", 'test "tokens'), "hljs-keyword")
+  assert.equal(scopeOf("main", "fn main"), "hljs-title")
+  assert.equal(scopeOf("describe", "fn describe"), "hljs-title")
+  assert.equal(scopeOf("print", "print(token"), "hljs-title")
+  assert.equal(scopeOf("i64", "MAX_SIZE: i64"), "hljs-type")
+  assert.equal(scopeOf("String", "): String"), "hljs-type")
+  assert.equal(scopeOf("Token", "struct Token"), "hljs-title")
+  assert.equal(scopeOf("Shape", "T: Shape"), "hljs-title")
+  assert.equal(scopeOf("MAX_SIZE", "const MAX_SIZE"), "hljs-variable")
+  assert.equal(scopeOf("None", "= None"), "hljs-literal")
+  assert.equal(scopeOf("true", "assert true"), "hljs-literal")
+  assert.equal(scopeOf("self", "self.type"), "hljs-built_in")
+})
+
+test("a keyword after a dot or before a colon is a name", () => {
+  assert.equal(scopeOf("type", "type: str"), null)
+  assert.equal(scopeOf("type", "self.type"), "hljs-property")
+  assert.equal(scopeOf("type", 'type: "name"'), null)
+  assert.equal(scopeOf("type", "token.type"), "hljs-property")
+  assert.equal(scopeOf("any", "fn any(self"), "hljs-title")
+  assert.equal(scopeOf("any", "token.any("), "hljs-title")
+})
+
+test("strings, interpolation, escapes", () => {
+  assert.equal(scopeOf("has area", '"{shape.name()} has area'), "hljs-string")
+  assert.deepEqual(outerScopes("shape", "{shape.name()}"), ["hljs-string", "hljs-subst"])
+  assert.equal(scopeOf("name", "{shape.name()}"), "hljs-title")
+  assert.equal(scopeOf(":.2", "area():.2}"), "hljs-meta")
+  assert.equal(scopeOf("\\n", '.2}\\n"'), "hljs-char")
+  assert.equal(scopeOf("if", '"{if grid.len'), "hljs-keyword")
+  assert.equal(scopeOf("full", '{ "full" }'), "hljs-string")
+  assert.equal(scopeOf("else", '} else { "empty"'), "hljs-keyword")
+  assert.equal(scopeOf("\\{", "\\{literal"), "hljs-char")
+  assert.equal(scopeOf("literal", "\\{literal"), "hljs-string")
+  assert.equal(scopeOf(":>8", "{MAX_SIZE:>8}"), "hljs-meta")
+  assert.equal(scopeOf(":5", "{MASK:5}"), "hljs-meta")
+  assert.equal(scopeOf(":<8.2", "{RATIO:<8.2}"), "hljs-meta")
+  // The string ends where it should: the next line is code again.
+  assert.equal(scopeOf("const", "const path"), "hljs-keyword")
+  assert.equal(scopeOf("/tmp/file", 'c"/tmp/file"'), "hljs-string")
+  assert.equal(scopeOf("'\\n'", "letter = '\\n'"), "hljs-string")
+  assert.equal(scopeOf("'\"'", "quote = '\"'"), "hljs-string")
+  assert.equal(scopeOf("const", "const double"), "hljs-keyword")
+})
+
+test("comments, numbers, attributes", () => {
+  assert.equal(scopeOf("// Tricky lines", "// Tricky lines"), "hljs-comment")
+  assert.equal(scopeOf("1_000_000"), "hljs-number")
+  assert.equal(scopeOf("0xFF_FF"), "hljs-number")
+  assert.equal(scopeOf("0b1010"), "hljs-number")
+  assert.equal(scopeOf("3.14e-2"), "hljs-number")
+  assert.equal(scopeOf("0", "0..10"), "hljs-number")
+  assert.equal(scopeOf("10", "0..10"), "hljs-number")
+  assert.equal(scopeOf("@inline"), "hljs-meta")
+})
+
+test("the CommonJS build registers too", () => {
+  const cjs = createRequire(import.meta.url)("../dist/uni.cjs")
+  const other = hljs.newInstance()
+  other.registerLanguage("uni", cjs)
+  assert.match(other.highlight("fn main() {}", {language: "uni"}).value, /hljs-keyword/)
+})
+
+test("auto-detection picks Uni for Uni code", () => {
+  // Among highlight.js's common languages (lib/common). Against all 190
+  // languages detection is unreliable: short files score higher as DNS zone files.
+  assert.equal(hljs.highlightAuto(fixture).language, "uni")
+  const files = uniFiles().filter(f => f.text.length > 400)
+  const detected = files.filter(f => hljs.highlightAuto(f.text).language == "uni")
+  console.log(`auto-detected ${detected.length}/${files.length} files as Uni`)
+  assert.ok(detected.length >= files.length * 0.7, `only ${detected.length}/${files.length} files detected`)
+})

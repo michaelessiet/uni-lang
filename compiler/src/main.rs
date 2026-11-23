@@ -5,12 +5,16 @@ mod cache;
 mod check;
 mod cimport;
 mod codegen;
+mod dev;
 mod diag;
 mod exhaust;
 mod explain;
 mod fmt;
+mod index;
 mod ir;
+mod json;
 mod lexer;
+mod lsp;
 mod modules;
 mod mono;
 mod moves;
@@ -32,7 +36,17 @@ fn usage(s: ui::Stream) -> String {
     ui::help(env!("CARGO_PKG_VERSION"), s)
 }
 
+extern "C" {
+    fn signal(signum: i32, handler: usize) -> usize;
+}
+
 fn main() {
+    // Output into a pipe that was closed (`uni explain | head`) ends the program quietly,
+    // as it does for other command-line tools.
+    #[cfg(unix)]
+    unsafe {
+        signal(13, 0);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
@@ -66,6 +80,15 @@ fn main() {
         "deps" => pkg::cmd_deps(rest),
         "fix" => cmd_fix(rest),
         "explain" => cmd_explain(rest),
+        "lsp" => lsp::run(rest),
+        "dev" => match rest.first() {
+            Some(file) if !file.starts_with('-') => dev::run_dev(file, &rest[1..]),
+            _ => {
+                ui::error("`uni dev` needs a file or folder: uni dev FILE [ARGS...]");
+                2
+            }
+        },
+        "debugger" => cmd_debugger(),
         other => {
             ui::error(&format!("unknown command `{}`; `uni help` lists the commands", other));
             2
@@ -392,6 +415,31 @@ fn cmd_fix(args: &[String]) -> i32 {
     }
 }
 
+/// Writes the debugger scripts that show Uni values as Uni writes them, and says how to
+/// load them.
+fn cmd_debugger() -> i32 {
+    let dir = pkg::home().join("debug");
+    let files = [("uni_lldb.py", include_str!("../debug/uni_lldb.py")), ("uni_gdb.py", include_str!("../debug/uni_gdb.py"))];
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        ui::error(&format!("cannot make {}: {}", dir.display(), e));
+        return 2;
+    }
+    for (name, text) in files {
+        if let Err(e) = std::fs::write(dir.join(name), text) {
+            ui::error(&format!("cannot write {}: {}", dir.join(name).display(), e));
+            return 2;
+        }
+    }
+    println!("Build with `uni build -g FILE`, then debug the program with lldb or gdb: breakpoints and");
+    println!("stepping follow the Uni source. To show text, lists, maps and optionals as values, add");
+    println!();
+    println!("  to ~/.lldbinit:  command script import {}", dir.join("uni_lldb.py").display());
+    println!("  to ~/.gdbinit:   source {}", dir.join("uni_gdb.py").display());
+    println!();
+    println!("A variable `total` appears as `total_`: the C name has a `_` after it.");
+    0
+}
+
 fn cmd_explain(args: &[String]) -> i32 {
     if args.first().map(|a| a.as_str()) == Some("--write-examples") {
         // For the compiler's tests: every example as a file of its own.
@@ -511,7 +559,19 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
     let result = cmd.output();
     let ok = match result {
-        Ok(o) if o.status.success() => true,
+        Ok(o) if o.status.success() => {
+            // On macOS the debug information is gathered into `out.dSYM` beside the
+            // executable. Clang does this itself when it compiles and links in one step; a
+            // compiler that does not leaves it to `dsymutil`.
+            if opts.debug_info && cfg!(target_os = "macos") {
+                let mut dsym = out.as_os_str().to_owned();
+                dsym.push(".dSYM");
+                if !Path::new(&dsym).exists() {
+                    let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
+                }
+            }
+            true
+        }
         Ok(o) => {
             ui::error("internal error: the generated C did not compile. This is a compiler bug.");
             eprintln!("{}", String::from_utf8_lossy(&o.stderr));
@@ -540,7 +600,10 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let src = &l.src;
     // A C header's contents are not part of the key, so programs that import C are always built.
     let imports_c = l.mods.iter().any(|m| m.ast.items.iter().any(|i| matches!(i, ast::Item::Import(imp) if imp.c_header.is_some())));
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
+    // executable, which the cache does not keep.
+    let split_debug = opts.debug_info && cfg!(target_os = "macos");
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
         return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
@@ -548,7 +611,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let program = front_end(l, opts.test, false)?;
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test });
+    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false });
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -579,6 +642,20 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     }
 }
 
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Builds a program and puts the executable at `out`.
 fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     let Some(a) = build(l, opts) else { return false };
@@ -589,6 +666,20 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
         let _ = std::fs::remove_file(&tmp);
         ui::error(&format!("cannot write {}: {}", out.display(), e));
         return false;
+    }
+    // The debug information of a macOS `-g` build goes with the executable.
+    let with_dsym = |p: &Path| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(".dSYM");
+        PathBuf::from(s)
+    };
+    let (from, to) = (with_dsym(&a.exe), with_dsym(out));
+    if from.is_dir() {
+        let _ = std::fs::remove_dir_all(&to);
+        if let Err(e) = copy_dir(&from, &to) {
+            ui::error(&format!("cannot write {}: {}", to.display(), e));
+            return false;
+        }
     }
     let p = ui::Paint::of(ui::Stream::Err);
     let size = std::fs::metadata(out).map(|m| ui::size(m.len())).unwrap_or_default();
@@ -612,12 +703,14 @@ fn cmd_run(args: &[String]) -> i32 {
     // Options come before the file; everything after it goes to the program.
     let mut opts = BuildOptions::default();
     let mut at = 0;
+    let mut watch = false;
     while let Some(a) = args.get(at).filter(|a| a.starts_with('-')) {
         match a.as_str() {
             "--release" => opts.release = true,
             "--checked" => opts.checked = true,
+            "--watch" => watch = true,
             other => {
-                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release` and `--checked` before the file", other));
+                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked` and `--watch` before the file", other));
                 return 2;
             }
         }
@@ -627,6 +720,9 @@ fn cmd_run(args: &[String]) -> i32 {
         ui::error("`uni run` needs a file or folder: uni run [--release] FILE [ARGS...]");
         return 2;
     };
+    if watch {
+        return dev::run_watch(file, &args[at + 1..], &opts);
+    }
     let src = load(file);
     match build(&src, &opts) {
         Some(a) => run_binary(&a.exe, &args[at + 1..]),
@@ -804,7 +900,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false });
+        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false });
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);
