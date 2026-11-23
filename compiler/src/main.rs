@@ -559,7 +559,19 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
     let result = cmd.output();
     let ok = match result {
-        Ok(o) if o.status.success() => true,
+        Ok(o) if o.status.success() => {
+            // On macOS the debug information is gathered into `out.dSYM` beside the
+            // executable. Clang does this itself when it compiles and links in one step; a
+            // compiler that does not leaves it to `dsymutil`.
+            if opts.debug_info && cfg!(target_os = "macos") {
+                let mut dsym = out.as_os_str().to_owned();
+                dsym.push(".dSYM");
+                if !Path::new(&dsym).exists() {
+                    let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
+                }
+            }
+            true
+        }
         Ok(o) => {
             ui::error("internal error: the generated C did not compile. This is a compiler bug.");
             eprintln!("{}", String::from_utf8_lossy(&o.stderr));
@@ -588,7 +600,10 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let src = &l.src;
     // A C header's contents are not part of the key, so programs that import C are always built.
     let imports_c = l.mods.iter().any(|m| m.ast.items.iter().any(|i| matches!(i, ast::Item::Import(imp) if imp.c_header.is_some())));
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
+    // executable, which the cache does not keep.
+    let split_debug = opts.debug_info && cfg!(target_os = "macos");
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
         return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
@@ -627,6 +642,20 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     }
 }
 
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Builds a program and puts the executable at `out`.
 fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     let Some(a) = build(l, opts) else { return false };
@@ -637,6 +666,20 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
         let _ = std::fs::remove_file(&tmp);
         ui::error(&format!("cannot write {}: {}", out.display(), e));
         return false;
+    }
+    // The debug information of a macOS `-g` build goes with the executable.
+    let with_dsym = |p: &Path| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(".dSYM");
+        PathBuf::from(s)
+    };
+    let (from, to) = (with_dsym(&a.exe), with_dsym(out));
+    if from.is_dir() {
+        let _ = std::fs::remove_dir_all(&to);
+        if let Err(e) = copy_dir(&from, &to) {
+            ui::error(&format!("cannot write {}: {}", to.display(), e));
+            return false;
+        }
     }
     let p = ui::Paint::of(ui::Stream::Err);
     let size = std::fs::metadata(out).map(|m| ui::size(m.len())).unwrap_or_default();
