@@ -83,8 +83,8 @@ python3 bench/run.py
 8. Live reload. (Done: `uni run --watch`, and `uni dev`, which swaps changed
    code into the running program and keeps its state, starts `main` again
    with the state migrated when a struct's fields changed, and restarts with
-   a reason when it cannot. Still to do: compiling only the module that
-   changed, and reload on devices. See
+   a reason when it cannot. A reload compiles only the functions that
+   changed. Still to do: reload on devices. See
    [docs/live-reload.md](docs/live-reload.md).)
 9. Desktop platform layer and renderer (macOS, Windows, Linux).
 10. UI toolkit: layout, text, widgets, accessibility, reloadable from the start.

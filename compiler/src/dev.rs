@@ -125,9 +125,26 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 /// Builds one version of a program in the reloadable form: the host executable that starts
 /// it, or a library with new code for a host that is running.
-fn build_unit(l: &Loaded, host: bool, out: &Path) -> Option<DevInfo> {
+/// A version of the program, checked and generated but not yet compiled.
+struct Unit {
+    program: crate::ir::Program,
+    c: String,
+    info: DevInfo,
+}
+
+fn dev_options() -> codegen::Options {
+    codegen::Options { release: false, test: false, lines: false, dev: true }
+}
+
+fn gen_unit(l: &Loaded) -> Option<Unit> {
     let program = crate::front_end(l, false, false)?;
-    let (c, info) = codegen::generate_dev(&program, &l.src, &codegen::Options { release: false, test: false, lines: false, dev: true });
+    let (c, info) = codegen::generate_dev(&program, &l.src, &dev_options(), None);
+    Some(Unit { program, c, info })
+}
+
+/// Compiles a version: the host executable, or a library for the running program to load.
+fn compile_unit(l: &Loaded, u: &Unit, c: &str, host: bool, out: &Path) -> bool {
+    let program = &u.program;
     let mut extra: Vec<String> = vec![];
     if !program.c_headers.is_empty() {
         let dir = Path::new(&l.src.path).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
@@ -143,11 +160,26 @@ fn build_unit(l: &Loaded, host: bool, out: &Path) -> Option<DevInfo> {
             extra.extend(["-undefined".to_string(), "dynamic_lookup".to_string()]);
         }
     }
-    if crate::compile_c(&c, out, &BuildOptions::default(), &extra) {
-        Some(info)
-    } else {
-        None
+    crate::compile_c(c, out, &BuildOptions::default(), &extra)
+}
+
+/// The code the running program has, by function: hashes of its text and its signature.
+type LoadedFns = std::collections::HashMap<String, (u64, u64)>;
+
+/// The functions of the new version whose code the running program does not have yet.
+/// `None` when a function's signature changed: then every caller is compiled again too.
+fn changed_fns(loaded: &LoadedFns, new: &DevInfo) -> Option<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    for (name, text, cast) in &new.fns {
+        match loaded.get(name) {
+            Some((_, c)) if c != cast => return None,
+            Some((t, _)) if t == text => {}
+            _ => {
+                out.insert(name.clone());
+            }
+        }
     }
+    Some(out)
 }
 
 /// `a:T,b:U` inside the outermost braces of a layout, as (name, type) pairs.
@@ -306,6 +338,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
     let mut running: Option<Running> = None;
     // What the running program was built from, and the `main` it is actually executing.
     let mut current: Option<DevInfo> = None;
+    let mut loaded = LoadedFns::new();
     let mut pending_why: Vec<PathBuf> = vec![];
     let mut first = true;
     loop {
@@ -322,20 +355,41 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
         if let (true, Some(old)) = (alive, current.clone()) {
             version += 1;
             let lib = dir.join(format!("v{}.{}", version, if cfg!(target_os = "macos") { "dylib" } else { "so" }));
-            match build_unit(&l, false, &lib) {
+            let unit = gen_unit(&l);
+            let layout = unit.as_ref().and_then(|u| layout_change(&old, &u.info));
+            let main_changed = unit.as_ref().is_some_and(|u| u.info.main_hash != old.main_hash);
+            // Code alone changed: only the functions that differ are compiled.
+            let only = if layout.is_none() && !main_changed { unit.as_ref().and_then(|u| changed_fns(&loaded, &u.info)) } else { None };
+            let built = unit.filter(|u| match &only {
+                Some(names) if names.is_empty() => true,
+                Some(names) => {
+                    let c = codegen::generate_dev(&u.program, &l.src, &dev_options(), Some(names)).0;
+                    compile_unit(&l, u, &c, false, &lib)
+                }
+                None => compile_unit(&l, u, &u.c, false, &lib),
+            });
+            match built.map(|u| u.info) {
                 None => {
                     note("•", "the program keeps running the last good code");
                     done = true;
                 }
+                Some(new) if only.as_ref().is_some_and(|n| n.is_empty()) => {
+                    note("↻", &format!("{} changed, but not the program's code ({})", changed_text, ui::duration(started.elapsed())));
+                    current = Some(DevInfo { main_hash: old.main_hash, ..new });
+                    done = true;
+                }
                 Some(new) => {
                     let r = running.as_mut().unwrap();
-                    let layout = layout_change(&old, &new);
-                    let main_changed = new.main_hash != old.main_hash;
                     if layout.is_none() && !main_changed {
                         let _ = writeln!(r.stream, "load {}", lib.display());
                         match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
                             Some(line) if line.starts_with("loaded") => {
                                 note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
+                                for (name, text, cast) in &new.fns {
+                                    if only.as_ref().is_none_or(|o| o.contains(name)) {
+                                        loaded.insert(name.clone(), (*text, *cast));
+                                    }
+                                }
                                 current = Some(DevInfo { main_hash: old.main_hash, ..new });
                                 done = true;
                             }
@@ -362,6 +416,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                                     "state not handed over: `main` did not call `dev.keep`".to_string()
                                 };
                                 note("↻", &format!("restarted `main` in {}: {} ({})", ui::duration(started.elapsed()), why, state));
+                                loaded = new.fns.iter().map(|(n, t, c)| (n.clone(), (*t, *c))).collect();
                                 current = Some(new);
                                 done = true;
                             }
@@ -375,7 +430,8 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             }
         }
         if !done {
-            match build_unit(&l, true, &exe) {
+            let unit = gen_unit(&l).filter(|u| compile_unit(&l, u, &u.c, true, &exe));
+            match unit.map(|u| u.info) {
                 Some(info) => {
                     if let Some(r) = running.take() {
                         r.stop();
@@ -383,6 +439,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                     running = start(&exe, args, &listener, &sock);
                     let Some(r) = running.as_mut() else { return 2 };
                     let _ = r.expect(&["started"], Duration::from_secs(5));
+                    loaded = info.fns.iter().map(|(n, t, c)| (n.clone(), (*t, *c))).collect();
                     current = Some(info);
                     if !first {
                         let why = restart_reason.unwrap_or_else(|| "the program had stopped".to_string());

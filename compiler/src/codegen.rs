@@ -178,6 +178,9 @@ pub struct DevInfo {
     /// The program hands its state over with `dev.keep` and `dev.checkpoint(mut state)`.
     pub keeps_state: bool,
     pub is_async: bool,
+    /// Every function, by its C name: a hash of its code as generated, and of its
+    /// signature. A reload compiles only the functions whose code changed.
+    pub fns: Vec<(String, u64, u64)>,
 }
 
 pub fn fnv(text: &str) -> u64 {
@@ -285,6 +288,7 @@ struct Gen<'a> {
     /// Reloadable builds: each function's name with the type of a pointer to it, the text of
     /// every function by index, and whether `dev.keep` is used.
     dev_casts: Vec<(String, String)>,
+    only: Option<&'a HashSet<String>>,
     /// The stubs closure values point at in a reloadable build.
     dev_stubs: String,
     fn_texts_all: Vec<(usize, String)>,
@@ -321,11 +325,15 @@ struct Gen<'a> {
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
-    generate_dev(p, src, opts).0
+    generate_dev(p, src, opts, None).0
 }
 
-pub fn generate_dev(p: &Program, src: &Source, opts: &Options) -> (String, DevInfo) {
+/// With `only`, a reloadable build that defines just the functions named (by C name): the
+/// others are declared, and calls to them go through the function table to the code that is
+/// already loaded.
+pub fn generate_dev(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>) -> (String, DevInfo) {
     let mut g = Gen {
+        only,
         p,
         src,
         opts,
@@ -2473,6 +2481,15 @@ impl<'a> Gen<'a> {
         } else if let Some(m) = self.p.main {
             self.need(m);
         }
+        if let Some(only) = self.only {
+            // What is to be defined is found by name: the code that would have led to it
+            // (a method reached only through `any`, say) is not generated here.
+            for i in 0..self.p.fns.len() {
+                if only.contains(&self.p.fns[i].c_name) {
+                    self.need(i);
+                }
+            }
+        }
         self.generate_needed();
         let mut main = self.main_fn();
         self.generate_needed();
@@ -2620,7 +2637,15 @@ impl<'a> Gen<'a> {
             }
             batch.sort();
             for i in batch {
+                if self.only.is_some_and(|o| !o.contains(&self.p.fns[i].c_name)) {
+                    continue;
+                }
                 if !self.p.fns[i].is_extern {
+                    if self.opts.dev {
+                        // Temporaries are numbered from one in each function, so a change
+                        // to one function leaves the text of the others as it was.
+                        self.tmp = 0;
+                    }
                     // Kept apart, so the functions can be written in the order of the source.
                     let start = self.funcs.len();
                     self.function(i);
@@ -2774,7 +2799,12 @@ impl<'a> Gen<'a> {
             // A function whose signature changed gets a cell of its own: code still running
             // with the old one keeps calling the old function.
             fn_protos.push_str(&format!("#define {}(...) (({})(*uni_slot_v[{}]))(__VA_ARGS__)\n", name, cast, k));
-            install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({}); __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes()), k, name));
+            install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({});\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes())));
+            if self.only.is_none_or(|o| o.contains(name)) {
+                install.push_str(&format!("    __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, name));
+            }
+            let text = self.fn_texts_all.iter().find(|(i, _)| self.p.fns[*i].c_name == *name).map(|(_, t)| fnv(t)).unwrap_or(0);
+            info.fns.push((name.clone(), text, fnv(cast)));
         }
         fn_protos.push_str(&std::mem::take(&mut self.dev_stubs));
         out.push_str(&format!(

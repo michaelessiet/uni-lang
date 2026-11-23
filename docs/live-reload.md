@@ -22,7 +22,7 @@ Built, with tests in `compiler/tests/reload.rs`, and described in `SPEC.md` sect
 - **`uni dev`**: the function table, libraries loaded at safe points, tasks finishing on the
   code they started with, errors shown while the old code runs, and a one-line report of
   each change. On the test machine a function edit takes effect in about 140 ms in a small
-  program and under 300 ms in an HTTP server.
+  program and about 190 ms in the notes service.
 - **State across layout changes**, for a program that hands its state over with
   `dev.keep` and `dev.checkpoint(mut state)`: `main` starts again in the new code and the
   state is carried over field by field. `examples/26_live_reload.uni` is written for this.
@@ -34,9 +34,13 @@ Decisions made, and where the build differs from the plan below:
   built.
 - **The host is the first build of the program itself**, not a separate executable: it is
   compiled with the runtime's state exported, and later versions are libraries that use it.
-- **The whole program is compiled for each change**, not only the module that changed. One
-  C file per module is still to do; it is what would bring a large program's reload time
-  down.
+- **A reload compiles only the functions that changed**, which is finer than the one C file
+  per module the plan asks for. The program is checked and generated whole, which takes
+  tens of milliseconds, and the text of each function is compared with what the running
+  program has. The library holds only the functions that differ; everything else is
+  declared and reached through the function table. A changed signature compiles the whole
+  program, since every caller changes with it. On the notes service this took a reload
+  from over a second to about 190 ms. Ordinary builds are still one C file.
 - **Migration copies bytes, it does not run generated code.** The new `main` builds its
   state as usual, and the old state's fields are copied over the fields that match by name
   and layout. So a new field gets whatever `main` gave it, not only a declared default, and
