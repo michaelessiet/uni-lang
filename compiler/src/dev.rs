@@ -20,7 +20,21 @@ pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTim
     if toml.is_file() {
         files.push(toml);
     }
-    files.into_iter().map(|f| (f.clone(), stamp(&f))).collect()
+    // A file is stamped after it was read, so a write that ended in between would go unseen.
+    // A file whose text on disk is not the text that was read has no stamp, so it counts as
+    // changed at once: an editor that empties a file before writing it is caught this way.
+    let read: std::collections::HashMap<&str, &str> = l.src.files.iter().map(|f| (f.path.as_str(), &l.src.text[f.base..f.base + f.len])).collect();
+    files
+        .into_iter()
+        .map(|f| {
+            let t = stamp(&f);
+            let same = match read.get(f.to_string_lossy().as_ref()) {
+                Some(text) => std::fs::read_to_string(&f).map(|now| now == *text).unwrap_or(true),
+                None => true,
+            };
+            (f, if same { t } else { None })
+        })
+        .collect()
 }
 
 fn stamp(p: &Path) -> Option<SystemTime> {
