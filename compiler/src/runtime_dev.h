@@ -166,6 +166,15 @@ UNI_UNUSED static void uni_dev_poll(void *state, size_t size, const char *type, 
         if (strncmp(cmd, "load ", 5) == 0) {
             if (uni_dev_load(cmd + 5)) uni_dev_say("loaded");
         } else if (restart) {
+#ifdef UNI_DEV_ASYNC
+            /* Other tasks hold values the old code laid out: `main` cannot leave them. */
+            int64_t alive = uni_dev_tasks_alive();
+            if (alive) {
+                uni_dev_say("busy %lld", (long long)alive);
+                continue;
+            }
+            uni_dev_loop_reset();
+#endif
             /* The state moves out of the frame that is about to be abandoned. */
             free(uni_dev_kept);
             uni_dev_kept = malloc(size ? size : 1);

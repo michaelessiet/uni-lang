@@ -431,6 +431,25 @@ static void uni_io_wait(int timeout_ms) {
 
 /* ---------- the event loop ---------- */
 
+#ifdef UNI_DEV
+#define UNI_DEV_ASYNC 1
+/* How many tasks other than the one running are still alive: waiting for time, for input
+ * or output, for a worker thread, or to be run. `main` can be started again in new code
+ * only when there are none, since each holds values laid out by the old code. */
+UNI_UNUSED static int64_t uni_dev_tasks_alive(void) {
+    int64_t n = uni_timer_count + uni_io_count + uni_jobs_pending + __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE);
+    for (uni_task *t = uni_ready_head; t; t = t->next) n++;
+    return n;
+}
+/* The event loop is about to be abandoned and started again. */
+UNI_UNUSED static void uni_dev_loop_reset(void) {
+    int r = uni_wake_fds[0], w = __atomic_exchange_n(&uni_wake_fds[1], -1, __ATOMIC_ACQ_REL);
+    uni_wake_fds[0] = -1;
+    if (r >= 0) close(r);
+    if (w >= 0) close(w);
+}
+#endif
+
 static void uni_run(uni_task *main_task) {
     int p[2];
     if (pipe(p) == 0) {

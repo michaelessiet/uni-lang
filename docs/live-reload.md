@@ -44,12 +44,16 @@ Decisions made, and where the build differs from the plan below:
   removed, are not freed.
 - **A field whose type changed does not force a full restart** when the state is handed
   over: that field starts again and the rest is kept.
-- **An async program is restarted from nothing** when a layout or `main` changes, because
-  its tasks hold values of the old layout. Only code changes are swapped into it.
-- **Closures keep the code they were made with**, like tasks. A change to a closure counts
-  as a change to `main`.
-- **A method called through `any Interface`** on a value boxed before the reload still runs
-  the old method: the table of methods was made by the old code.
+- **An async `main` starts again with its state only when it is the one task alive** at
+  `dev.checkpoint(mut state)`. Any other task holds values laid out by the old code, so
+  with one running the program starts from nothing, and the report says how many there
+  were. A server is always in that case: its connections are tasks.
+- **Closures take new code too.** A closure is named after the function it is written in
+  and its place there, and a closure value points at a stub that goes through the function
+  table. A closure whose captures changed is a different closure: the ones already made
+  keep their code.
+- **A method called through `any Interface`** on a value boxed before the reload runs the
+  new method: the table of methods calls through the function table.
 - **A panic in reloaded code ends the program**, as it always does; it is not caught.
 - **Safe points**: an idle event loop, `time.sleep_blocking`, and `dev.checkpoint()`. A
   synchronous program that never reaches one is restarted after three seconds, with that

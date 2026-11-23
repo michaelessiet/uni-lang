@@ -1493,10 +1493,12 @@ library, loaded when the program is at a safe point, and from then on calls
 reach the new functions. The safe points are an idle event loop in an async
 program, `time.sleep_blocking`, and `dev.checkpoint()`. A task keeps the
 code it started with: a request being served finishes on the old code and
-the next one gets the new. A closure also keeps the code it was made with.
+the next one gets the new. Closures and `any` values made before the change
+run the new code when they are next called; a closure whose captures changed
+keeps the code it was made with.
 
-Some changes cannot be swapped in: a struct or enum whose layout changed, a
-changed `main`, a changed closure. Then:
+Some changes cannot be swapped in: a struct or enum whose layout changed, or
+a changed `main`. Then:
 
 - a program that hands its state over has `main` started again in the new
   code, with that state;
@@ -1522,8 +1524,9 @@ state the old `main` had at `dev.checkpoint(mut state)` is put into it:
 fields with the same name and the same layout are carried over, a new field
 keeps what `value` gave it, a field whose type changed starts again, and
 nested structs are carried over field by field in the same way. What was not
-kept is named. An async program cannot be restarted this way, since its
-tasks are still running; it is started again from nothing.
+kept is named. An async `main` is started again this way only when no other
+task is alive at the checkpoint, since a task holds values laid out by the
+old code; otherwise the program is started again from nothing.
 
 Outside `uni dev`, `dev.keep` is its argument and `dev.checkpoint` does
 nothing; ordinary and release builds contain no table and no reload code.
@@ -1538,7 +1541,7 @@ test "clamp keeps values in range" {
 ```
 
 A `test` block may appear in any file and may use `?`; an error fails the
-test. `uni test file.uni` prints one line per test and a final count, and
+test. Its name is fixed text: `{...}` in it is an error. `uni test file.uni` prints one line per test and a final count, and
 exits with status 1 if any test failed:
 
 ```

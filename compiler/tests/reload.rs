@@ -191,6 +191,53 @@ fn values_made_before_a_reload_run_new_code() {
     s.out("the new closure", |l| l == "dot v2 add=12");
 }
 
+const ASYNC_COUNTER: &str = "import dev
+import time
+
+struct State {
+    count: i64 = 0
+}
+
+async fn tick(): i64 {
+    await time.sleep(20)
+    return 1
+}
+
+async fn background() {
+    await time.sleep(600000)
+}
+
+async fn main() {
+    var state = dev.keep(State {})
+    while state.count < 100000 {
+        state.count += await tick()
+        print(\"count {state.count}\")
+        dev.checkpoint(mut state)
+    }
+}
+";
+
+/// An async `main` that hands its state over starts again with it when no other task is
+/// alive, and the program starts from nothing, with the reason, when one is.
+#[test]
+fn an_async_main_keeps_its_state_when_it_is_alone() {
+    let mut s = Session::start("async", &["dev", "a.uni"], &[("a.uni", ASYNC_COUNTER)]);
+    s.out("the first line", |l| l == "count 1");
+    s.edit("a.uni", "    count: i64 = 0\n", "    count: i64 = 0\n    step: i64 = 1000\n");
+    s.edit("a.uni", "state.count += await tick()", "state.count += state.step + await tick()");
+    let said = s.err("the restart of main", |l| l.contains("restarted"));
+    assert!(said.contains("restarted `main`") && said.contains("state kept"), "{}", said);
+    let n = number(&s.out("a count above a thousand", |l| number(l) > 1000));
+    // With a task in the background, its values are of the old code: a fresh start.
+    s.edit("a.uni", "    var state = dev.keep(State {})\n", "    const bg = background()\n    var state = dev.keep(State {})\n");
+    s.err("main changed", |l| l.contains("restarted `main`"));
+    s.edit("a.uni", "    step: i64 = 1000\n", "    step: i64 = 1000\n    extra: i64 = 0\n");
+    let said = s.err("the fresh start", |l| l.contains("restarted:"));
+    assert!(said.contains("another task was still running") && said.contains("state lost"), "{}", said);
+    assert!(n > 1001, "{}", n);
+    s.out("a count from the start", |l| l == "count 1001");
+}
+
 const SERVER: &str = "import http
 import time
 

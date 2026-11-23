@@ -342,11 +342,16 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                             Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
                             None => restart_reason = Some("the program did not reach a point where code can be swapped; a loop that never waits needs `dev.checkpoint()`".to_string()),
                         }
-                    } else if old.keeps_state && new.keeps_state && !new.is_async && !old.is_async {
+                    } else if old.keeps_state && new.keeps_state && old.is_async == new.is_async {
                         // `main` starts again in the new code, and gets its state back from `dev.keep`.
                         let why = layout.clone().unwrap_or_else(|| "`main` or a closure changed".to_string());
                         let _ = writeln!(r.stream, "restart {}", lib.display());
-                        match r.expect(&["restarted", "failed"], Duration::from_secs(3)) {
+                        match r.expect(&["restarted", "failed", "busy"], Duration::from_secs(3)) {
+                            Some(line) if line.starts_with("busy") => {
+                                let n = line.trim_start_matches("busy").trim();
+                                let tasks = if n == "1" { "another task was".to_string() } else { format!("{} other tasks were", n) };
+                                restart_reason = Some(format!("{}, and {} still running with values of the old code", why, tasks));
+                            }
                             Some(line) if line.starts_with("restarted") => {
                                 let kept = r.expect(&["kept", "lost"], Duration::from_secs(3)).unwrap_or_default();
                                 let state = if let Some(detail) = kept.strip_prefix("kept") {
