@@ -56,8 +56,9 @@ python3 bench/run.py
 4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
    `os` and `process` modules, and programs of several files with `import`
-   and `pub`. The `random`, `date`, `json`, `encoding`, `crypto`, `net` and
-   `http` modules are written in Uni and built into the compiler. Network I/O
+   and `pub`. The `random`, `date`, `json`, `encoding`, `crypto`, `regex`,
+   `args`, `log`, `template`, `net` and `http` modules are written in Uni and
+   built into the compiler ([docs/std/](docs/std/)). Network I/O
    runs on the async event loop with time limits, TLS for clients and
    servers, and blocking versions for code that is not async. `http` has a
    router with middleware, keep-alive, limits, static files, streaming and

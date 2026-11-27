@@ -954,8 +954,9 @@ system is `@blocking` (section 21), and everything that can fail returns a
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
-`net` and `http` are ordinary Uni source, built into the compiler and
-imported like the others.
+`regex`, `args`, `log`, `template`, `net` and `http` are ordinary Uni source,
+built into the compiler and imported like the others. `docs/std/` describes
+each in full.
 The network functions are async, with `_blocking` versions for a `main` that
 is not async, tests and worker threads.
 
@@ -999,6 +1000,30 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 | `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
 | `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
+
+| `regex` | |
+|---|---|
+| `regex.compile(pattern, ignore_case): Result<Regex>` | Classes, `\d \w \s \b`, anchors, groups (`(?: )`, `(?<name> )`), `\|`, greedy and lazy quantifiers, flags `(?ims)`. Matching is linear in the text (a Pike VM); errors give the byte offset |
+| `re.is_match(text)`, `re.find(text): Match?`, `re.find_at(text, start)`, `re.find_all(text)`, `re.count(text)` | Leftmost-first matches, as in Perl |
+| `re.replace(text, with)`, `re.replace_first`, `re.replace_with(text, f)`, `re.split(text)` | `with` may hold `$1`, `${name}`, `$$`; `replace` replaces every match, as `str.replace` does |
+| `m.start()`, `m.end()`, `m.text()`, `m.group(i)`, `m.named(name)`, `m.span(i)` | A `Match` owns copies of its groups |
+| `regex.escape(text)` | A pattern that matches `text` itself |
+
+| `args` | |
+|---|---|
+| `args.parser(name, about): Parser` | `p.flag(name, short, help)`, `p.option(name, short, help, default, required, many, value_name, choices)`, `p.positional(name, help, required, many, default)`, `p.command(sub)` |
+| `p.parse(argv): Result<Args>`, `p.parse_or_exit(argv)`, `p.help()` | `argv` as `os.args()` gives it; `parse_or_exit` prints the help or the error and exits |
+| `a.flag(name)`, `a.count(name)`, `a.get(name)`, `a.all(name)`, `a.int(name)`, `a.command()`, `a.help()` | Values by name; a name never declared is a panic |
+
+| `log` | |
+|---|---|
+| `log.new(level, json, time)`, `log.from_env()`, `log.memory()` | A `Logger` writing to standard error; set from `UNI_LOG` and `UNI_LOG_FORMAT`; keeping lines for tests |
+| `l.debug(msg, fields)`, `l.info`, `l.warn`, `l.error`, `l.log(level, msg, fields)` | `fields` are `[(str, str)]`; lines are text with `key=value` or JSON |
+| `l.with(fields)`, `l.enabled(level)`, `l.set_level(level)`, `l.lines()` | Copies share where lines go, from any thread |
+
+| `template` | |
+|---|---|
+| `template.compile(text, html): Result<Template>`, `t.render(data: json.Value): Result<String>` | `{{path}}` escaped for HTML, `{{{path}}}` raw, `{{#if}}`, `{{#unless}}`, `{{#each}}` with `{{else}}`, `{{! }}`; errors name the line |
 
 In `net` and `http`, functions without `_blocking` are for async code and
 return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.

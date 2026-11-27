@@ -1,0 +1,73 @@
+-- values
+[Hello, Ada &lt;Lovelace&gt;!]
+[ada is 36, score 9.5, admin true]
+[first tag: math, second: code]
+[null is [], zero is 0]
+[escaped &lt;b&gt;bold&lt;/b&gt; and it&#39;s &quot;quoted&quot;]
+[raw <b>bold</b> and <b>bold</b>]
+[no tags at all]
+[literal {{name}} and } and { alone]
+[é Ada &lt;Lovelace&gt; ü]
+-- if, unless, else
+[admin]
+[no]
+[no]
+[n n n y]
+[not a guest]
+[nested]
+-- each
+[Tea: 3; Cake &amp; cream: 4.5; ]
+[0=math, 1=code.]
+[first math code ]
+[none]
+[null is empty]
+[en=English fr=French ]
+[Tea for ada; Cake &amp; cream for ada; ]
+[Tea=3 Cake &amp; cream=4.5 ]
+[Tea, and Cake &amp; cream]
+[Tea/math/0 Tea/code/1 Cake &amp; cream/math/0 Cake &amp; cream/code/1 ]
+-- lines
+<ul>
+    <li>Tea</li>
+    <li>Cake &amp; cream</li>
+</ul>
+done
+
+<ul>
+    <li>none</li>
+</ul>
+done
+
+[  inline Ada &lt;Lovelace&gt;
+end]
+[a b
+]
+-- compile once, render many
+<p>Ada (36)</p>
+<p>Alan &amp; co (41)</p>
+<p>Grace (85)</p>
+-- plain text
+<b>bold</b> & it's "quoted"
+&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;
+-- errors
+error: line 1: `nope` is not in the data
+error: line 2: `user.nope` is not in the data
+error: line 1: `user.tags.5` is not in the data
+error: line 1: `user` is an object; put in one of its fields, as in `{{user.name}}`
+error: line 1: `items` is a list; go through it with `{{#each items}}`
+error: line 1: `{{#each zero}}` needs a list or an object
+error: line 1: `nope` is not in the data
+error: line 3: `{{` is never closed with `}}`
+error: line 1: `{{{` is never closed with `}}}`
+error: line 1: the comment is never closed with `--}}`
+error: line 1: `{{}}` is empty; put a name in it, as in `{{name}}`
+error: line 1: `a b` is not a path; write names joined by dots, as in `user.name`
+error: line 1: `a..b` is not a path; write names joined by dots, as in `user.name`
+error: line 1: unknown block `{{#with}}`; the blocks are `#if`, `#unless` and `#each`
+error: line 1: `{{#if}}` needs a value, as in `{{#if items}}`
+error: line 4: `{{/if}}` does not close `{{#each}}` from line 3
+error: line 1: `{{#if}}` is never closed with `{{/if}}`
+error: line 1: `{{/if}}` closes nothing
+error: line 1: `{{else}}` outside `{{#if}}`, `{{#unless}}` or `{{#each}}`
+error: line 1: a second `{{else}}` in `{{#if}}` from line 1
+error: line 1: `@index` is not in the data

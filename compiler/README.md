@@ -109,6 +109,10 @@ and `bench/uni/bench.uni`:
   `dirent`, programs with `posix_spawnp`. Each runtime function reports
   success and writes its value and error message through pointers, and the
   generated code wraps them in a `Result`.
+- The modules written in Uni, in `std/` and listed in `STD_SOURCES` in `modules.rs`:
+  `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
+  `net` and `http`. They are compiled with the program like its own files; only they may
+  use the internal `sys` module. `docs/std/` describes them.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).

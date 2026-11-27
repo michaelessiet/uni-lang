@@ -681,6 +681,45 @@ fn standard_input() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n2\nNone\n", "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// `args` with real command-line arguments: `parse_or_exit` prints the help or the error and
+/// exits; and `log.from_env` reads `UNI_LOG` and `UNI_LOG_FORMAT`.
+#[test]
+fn args_and_log_in_a_program() {
+    let dir = std::env::temp_dir().join(format!("uni-args-log-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tool.uni");
+    let src = "import args\nimport log\nimport os\n\nfn main() {\n    var p = args.parser(\"tool\", about: \"Says hello.\")\n    p.flag(\"loud\", short: \"l\", help: \"Shout\")\n    p.positional(\"name\")\n    const a = p.parse_or_exit(os.args())\n    const l = log.from_env(time: false)\n    l.debug(\"parsed\", [(\"name\", a.get(\"name\") ?? \"\".copy())])\n    l.info(\"hello\")\n    print(if a.flag(\"loud\") { \"HELLO\" } else { \"hello\" })\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let file = path.to_str().unwrap();
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.arg("run").arg(file).args(args).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"));
+        c.env_remove("UNI_LOG").env_remove("UNI_LOG_FORMAT");
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (code, out, err) = run(&["ada", "-l"], &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "HELLO\n", "INFO  hello\n"));
+    let (code, out, _) = run(&["--help"], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("Usage: tool [options] <name>\n\nSays hello.\n"), "{}", out);
+    let (code, out, err) = run(&["ada", "--lod"], &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(err, "error: unknown option `--lod`; did you mean `--loud`?\nRun `tool --help` for more.\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "debug")]);
+    assert_eq!(err, "DEBUG parsed name=ada\nINFO  hello\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "warn")]);
+    assert_eq!(err, "");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG_FORMAT", "json")]);
+    assert_eq!(err, "{\"level\":\"info\",\"msg\":\"hello\"}\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "loud")]);
+    assert!(err.starts_with("WARN  ignoring UNI_LOG: unknown log level \"loud\""), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- a small JSON reader for comparing diagnostics ----------
 
 #[derive(Debug, PartialEq, Clone)]

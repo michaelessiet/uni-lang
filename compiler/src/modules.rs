@@ -27,6 +27,10 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("json", include_str!("../std/json.uni")),
     ("net", include_str!("../std/net.uni")),
     ("http", include_str!("../std/http.uni")),
+    ("regex", include_str!("../std/regex.uni")),
+    ("args", include_str!("../std/args.uni")),
+    ("log", include_str!("../std/log.uni")),
+    ("template", include_str!("../std/template.uni")),
 ];
 
 pub fn std_source(name: &str) -> Option<&'static str> {

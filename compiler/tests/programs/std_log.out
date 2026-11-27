@@ -1,0 +1,49 @@
+-- text
+DEBUG starting up
+INFO  listening port=8080 host=localhost
+WARN  disk almost full free="2 GB" path=/var/data
+ERROR cannot connect error="connection \"refused\"" empty="" eq="a=b"
+INFO  two\nlines tab="a\tb" slash="c:\\x"
+-- minimum level
+false
+true
+warn
+false
+WARN  shown
+ERROR shown too
+DEBUG now shown
+true
+true
+-- fields from `with`
+DEBUG started request=r-5 path=/home
+INFO  done request=r-5 path=/home status=200 ms=3
+DEBUG started request=r-8 path=/missing
+WARN  not found request=r-8 path=/missing status=404
+INFO  from the child service=api
+INFO  from the parent
+6
+-- JSON lines
+{"level":"info","msg":"listening","port":"8080"}
+{"level":"error","msg":"quote \" and \\ and\nnewline","user":"ada","k":"v"}
+{"level":"warn","msg":"replaced"}
+"info" "listening"
+"error" "quote \" and \\ and\nnewline"
+"warn" "replaced"
+-- timestamps
+35
+-
+T
+.
+Z INFO  tick
+Some(24)
+-- levels by name
+Ok(debug)
+Ok(warn)
+Ok(error)
+Ok(off)
+Err(Error { message: "unknown log level \"loud\"; the levels are debug, info, warn, error and off" })
+-- threads
+100
+100
+-- standard error
+0

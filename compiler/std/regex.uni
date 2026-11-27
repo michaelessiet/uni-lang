@@ -1,0 +1,1204 @@
+// Regular expressions, matched in time linear in the length of the text.
+//
+// A pattern is compiled once into a small program. Matching runs it as a Pike VM, which
+// follows every way the pattern could match at the same time, so no pattern and no text can
+// make it slow: there is no backtracking. Matches are leftmost-first, as in Perl, Python and
+// JavaScript: alternatives are tried in order, and greedy quantifiers prefer more.
+//
+// Text is UTF-8: `.` and classes match whole characters. `\d`, `\w`, `\s` and `\b` are ASCII.
+
+// The most a counted repetition such as `a{2,5}` may ask for.
+const MAX_REPEAT = 1000
+
+// The most instructions a compiled pattern may have.
+const MAX_PROGRAM = 100000
+
+// Kinds of `Assert`.
+const AT_START = 0
+const AT_END = 1
+const AT_LINE_START = 2
+const AT_LINE_END = 3
+const AT_WORD = 4
+const AT_NOT_WORD = 5
+
+// One step of a compiled pattern.
+enum Inst {
+    // One character.
+    Char(c: u32)
+    // A character in `classes[index]`.
+    Class(index: i64)
+    // Any character; `newline` says whether `\n` is one.
+    Any(newline: bool)
+    // Go on at both `first` and `second`, preferring `first`.
+    Split(first: i64, second: i64)
+    Jump(to: i64)
+    // Records the position in capture slot `slot`.
+    Save(slot: i64)
+    // Goes on only where the position is what `kind` asks for.
+    Assert(kind: i64)
+    Match
+}
+
+// The parsed pattern, as a tree of nodes that refer to each other by index.
+enum Node {
+    Empty
+    Char(c: u32)
+    Class(index: i64)
+    Any(newline: bool)
+    Assert(kind: i64)
+    // `index` is the capture group's number, or -1 for `(?: )`.
+    Group(child: i64, index: i64)
+    Concat(items: List<i64>)
+    Alt(items: List<i64>)
+    // `max` is -1 for no limit.
+    Repeat(child: i64, min: i64, max: i64, greedy: bool)
+}
+
+// What an escape such as `\n` or `\d` stands for.
+enum Escape {
+    Char(c: u32)
+    Class(ranges: List<(u32, u32)>)
+    Assert(kind: i64)
+}
+
+// A compiled regular expression. Compile it once with `regex.compile` and use it many times;
+// it can be shared between threads.
+pub struct Regex implements Display {
+    source: String
+    prog: List<Inst>
+    // Character classes as sorted ranges of code points that do not overlap.
+    classes: List<List<(u32, u32)>>
+    // The name of each group, "" when it has none; group 0 is the whole match.
+    names: List<String>
+    // Text every match starts with, used to skip ahead.
+    prefix: String
+    // Whether every match must start where the search starts.
+    anchored: bool
+
+    // Whether the pattern matches anywhere in `text`.
+    pub fn is_match(self, text: str): bool {
+        var caps = List<i64>.new()
+        return self.search(text, 0, 0, mut caps)
+    }
+
+    // The first match in `text`, if there is one.
+    pub fn find(self, text: str): Match? {
+        return self.find_at(text, 0)
+    }
+
+    // The first match that starts at byte `start` or later. `^` and `\b` still see the text
+    // before `start`.
+    pub fn find_at(self, text: str, start: i64): Match? {
+        if start < 0 || start > text.len {
+            return None
+        }
+        var caps = List<i64>.filled(-1, self.names.len * 2)
+        if !self.search(text, start, caps.len, mut caps) {
+            return None
+        }
+        return self.make_match(text, caps)
+    }
+
+    // Every match, from left to right, that does not overlap the one before. An empty match
+    // right where the previous one ended is skipped.
+    pub fn find_all(self, text: str): List<Match> {
+        var out = List<Match>.new()
+        var pos = 0
+        var last_end = -1
+        var caps = List<i64>.filled(-1, self.names.len * 2)
+        while pos <= text.len {
+            if !self.search(text, pos, caps.len, mut caps) {
+                break
+            }
+            const s = caps[0]
+            const e = caps[1]
+            if s == e && e == last_end {
+                if pos >= text.len {
+                    break
+                }
+                pos += char_width(text, pos)
+                continue
+            }
+            out.push(self.make_match(text, caps))
+            last_end = e
+            if s == e {
+                if e >= text.len {
+                    break
+                }
+                pos = e + char_width(text, e)
+            } else {
+                pos = e
+            }
+        }
+        return out
+    }
+
+    // The number of matches `find_all` gives.
+    pub fn count(self, text: str): i64 {
+        return self.find_all(text).len
+    }
+
+    // `text` with every match replaced by `with`, as `str.replace` replaces every
+    // occurrence. In `with`, `$0` is the whole match, `$1` or `${1}` a group, `${name}` a
+    // named group and `$$` a dollar sign. A group that did not take part gives nothing.
+    pub fn replace(self, text: str, with: str): String {
+        return self.replace_some(text, with, -1)
+    }
+
+    // `text` with the first match replaced by `with`, which may refer to groups as in `replace`.
+    pub fn replace_first(self, text: str, with: str): String {
+        return self.replace_some(text, with, 1)
+    }
+
+    // `text` with every match replaced by what `f` returns for it.
+    pub fn replace_with(self, text: str, f: fn(Match): String): String {
+        var out = String.new()
+        var last = 0
+        for m in self.find_all(text) {
+            out.push(text[last..m.start()])
+            out.push(f(m))
+            last = m.end()
+        }
+        out.push(text[last..text.len])
+        return out
+    }
+
+    // The pieces of `text` between matches, including empty ones, as `str.split` gives them.
+    pub fn split(self, text: str): List<String> {
+        var out = List<String>.new()
+        var last = 0
+        for m in self.find_all(text) {
+            out.push(text[last..m.start()].copy())
+            last = m.end()
+        }
+        out.push(text[last..text.len].copy())
+        return out
+    }
+
+    // The pattern as it was written.
+    pub fn pattern(self): str {
+        return self.source
+    }
+
+    // The number of capture groups, not counting the whole match.
+    pub fn group_count(self): i64 {
+        return self.names.len - 1
+    }
+
+    // The number of the group with this name.
+    pub fn group_index(self, name: str): i64? {
+        for i, n in self.names {
+            if i > 0 && n == name {
+                return i
+            }
+        }
+        return None
+    }
+
+    pub fn display(self): String {
+        return self.source.copy()
+    }
+
+    fn replace_some(self, text: str, with: str, limit: i64): String {
+        var out = String.new()
+        var last = 0
+        var done = 0
+        for m in self.find_all(text) {
+            if limit >= 0 && done >= limit {
+                break
+            }
+            out.push(text[last..m.start()])
+            expand(m, with, mut out)
+            last = m.end()
+            done += 1
+        }
+        out.push(text[last..text.len])
+        return out
+    }
+
+    fn make_match(self, text: str, caps: [i64]): Match {
+        var groups = List<String?>.new()
+        var spans = List<i64>.new()
+        for g in 0..self.names.len {
+            const s = caps[g * 2]
+            const e = caps[g * 2 + 1]
+            if s >= 0 && e >= s {
+                groups.push(Some(text[s..e].copy()))
+                spans.push(s)
+                spans.push(e)
+            } else {
+                groups.push(None)
+                spans.push(-1)
+                spans.push(-1)
+            }
+        }
+        var by_name = Map<String, i64>.new()
+        for i, n in self.names {
+            if !n.is_empty() {
+                by_name[n] = i
+            }
+        }
+        return Match { groups: groups, spans: spans, by_name: by_name }
+    }
+
+    // Runs the program from `start`. With `ncap` slots, fills `caps` with the leftmost-first
+    // match's positions; with none, stops at the first match found.
+    fn search(self, text: str, start: i64, ncap: i64, mut caps: List<i64>): bool {
+        const n = self.prog.len
+        var cur = List<i64>.with_capacity(n)
+        var cur_caps = List<i64>.filled(-1, n * ncap)
+        var next = List<i64>.with_capacity(n)
+        var next_caps = List<i64>.filled(-1, n * ncap)
+        var seen = List<i64>.filled(0, n)
+        var stack = List<i64>.new()
+        var work = List<i64>.filled(-1, ncap)
+        var gen = 1
+        var matched = false
+        var pos = start
+        while true {
+            if !matched && (!self.anchored || pos == start) {
+                if cur.len == 0 && self.prefix.len > 0 {
+                    match text[pos..text.len].find(self.prefix) {
+                        Some(i) => {
+                            pos += i
+                        }
+                        None => {
+                            break
+                        }
+                    }
+                }
+                for j in 0..ncap {
+                    work[j] = -1
+                }
+                add(self.prog, text, mut cur, mut cur_caps, mut seen, gen, mut stack, mut work, ncap, 0, pos)
+            }
+            if cur.len == 0 {
+                if matched || self.anchored || pos >= text.len {
+                    break
+                }
+                pos += char_width(text, pos)
+                gen += 1
+                continue
+            }
+            var c: u32 = 0
+            var w = 0
+            if pos < text.len {
+                const (code, width) = decode(text, pos)
+                c = code
+                w = width
+            }
+            gen += 1
+            next.clear()
+            for i in 0..cur.len {
+                const pc = cur[i]
+                const ok = match self.prog[pc] {
+                    Char(want) => w > 0 && c == want,
+                    Class(k) => w > 0 && in_class(self.classes[k], c),
+                    Any(newline) => w > 0 && (newline || c != 10),
+                    _ => false,
+                }
+                if ok {
+                    for j in 0..ncap {
+                        work[j] = cur_caps[i * ncap + j]
+                    }
+                    add(self.prog, text, mut next, mut next_caps, mut seen, gen, mut stack, mut work, ncap, pc + 1, pos + w)
+                } else if self.prog[pc] == Inst.Match {
+                    matched = true
+                    for j in 0..ncap {
+                        caps[j] = cur_caps[i * ncap + j]
+                    }
+                    if ncap == 0 {
+                        return true
+                    }
+                    // Threads after this one have lower priority: they are dropped.
+                    break
+                }
+            }
+            const t = cur
+            cur = next
+            next = t
+            const tc = cur_caps
+            cur_caps = next_caps
+            next_caps = tc
+            if pos >= text.len {
+                break
+            }
+            pos += w
+        }
+        return matched
+    }
+}
+
+// A match: where it is in the text, and what each group matched.
+pub struct Match implements Display {
+    // The text of each group; group 0 is the whole match.
+    groups: List<String?>
+    // The start and end of each group, -1 for a group that did not take part.
+    spans: List<i64>
+    by_name: Map<String, i64>
+
+    // The byte offset where the match starts.
+    pub fn start(self): i64 {
+        return self.spans[0]
+    }
+
+    // The byte offset just after the match.
+    pub fn end(self): i64 {
+        return self.spans[1]
+    }
+
+    // The matched text.
+    pub fn text(self): str {
+        return match self.groups[0] {
+            Some(t) => t,
+            None => "",
+        }
+    }
+
+    // What group `i` matched; group 0 is the whole match. `None` for a group that did not
+    // take part, or that the pattern does not have.
+    pub fn group(self, i: i64): String? {
+        if i < 0 || i >= self.groups.len {
+            return None
+        }
+        return self.groups[i].copy()
+    }
+
+    // What the group with this name matched.
+    pub fn named(self, name: str): String? {
+        return match self.by_name.get(name) {
+            Some(i) => self.group(i),
+            None => None,
+        }
+    }
+
+    // Where group `i` starts and ends.
+    pub fn span(self, i: i64): (i64, i64)? {
+        if i < 0 || i >= self.groups.len || self.spans[i * 2] < 0 {
+            return None
+        }
+        return (self.spans[i * 2], self.spans[i * 2 + 1])
+    }
+
+    // The number of groups, counting the whole match as group 0.
+    pub fn len(self): i64 {
+        return self.groups.len
+    }
+
+    pub fn display(self): String {
+        return "Match({self.start()}..{self.end()}, \"{self.text()}\")"
+    }
+}
+
+// Compiles a pattern. `ignore_case` is the same as starting the pattern with `(?i)`.
+// The error gives the byte offset in the pattern where the problem is.
+pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex> {
+    var p = Parser { ignore_case: ignore_case }
+    p.names.push("".copy())
+    const root = p.alternation(pattern)?
+    if p.pos < pattern.len {
+        // Only an unmatched `)` stops the top level early.
+        return error("invalid regex at byte {p.pos}: `)` without an opening `(`")
+    }
+    var prog = List<Inst>.new()
+    prog.push(Inst.Save(0))
+    emit(p.nodes, mut prog, root)
+    prog.push(Inst.Save(1))
+    prog.push(Inst.Match)
+    if prog.len > MAX_PROGRAM {
+        return error("invalid regex: the pattern is too large once its repetitions are written out")
+    }
+    // A literal start, and whether the pattern is anchored at the start of the text.
+    var prefix = String.new()
+    var anchored = false
+    var pc = 0
+    while pc < prog.len {
+        match prog[pc] {
+            Save(_) => {
+                pc += 1
+            }
+            Char(c) => {
+                prefix.push_char(c as char)
+                pc += 1
+            }
+            Assert(kind) => {
+                anchored = prefix.is_empty() && kind == AT_START
+                break
+            }
+            _ => {
+                break
+            }
+        }
+    }
+    return Regex { source: pattern.copy(), prog: prog, classes: p.classes, names: p.names, prefix: prefix, anchored: anchored }
+}
+
+// `text` with every character that means something in a pattern escaped, so that it matches
+// itself.
+pub fn escape(text: str): String {
+    var out = String.new()
+    for c in text.chars() {
+        if "\\.+*?()|[]\{\}^$#&-~".contains_char(c) {
+            out.push("\\")
+        }
+        out.push_char(c)
+    }
+    return out
+}
+
+// ---------- parsing ----------
+
+struct Parser {
+    pos: i64 = 0
+    nodes: List<Node> = List<Node>.new()
+    classes: List<List<(u32, u32)>> = List<List<(u32, u32)>>.new()
+    names: List<String> = List<String>.new()
+    ignore_case: bool = false
+    multi_line: bool = false
+    dot_all: bool = false
+    depth: i64 = 0
+
+    fn add(mut self, own node: Node): i64 {
+        self.nodes.push(node)
+        return self.nodes.len - 1
+    }
+
+    fn add_class(mut self, own ranges: List<(u32, u32)>): i64 {
+        var r = if self.ignore_case { fold_case(ranges) } else { ranges }
+        self.classes.push(normalize(r))
+        return self.add(Node.Class(self.classes.len - 1))
+    }
+
+    // One character, matched in either case when the pattern ignores case.
+    fn add_char(mut self, c: u32): i64 {
+        if self.ignore_case {
+            var r = List<(u32, u32)>.new()
+            r.push((c, c))
+            const folded = fold_case(r)
+            if folded.len > 1 {
+                return self.add_class(folded)
+            }
+        }
+        return self.add(Node.Char(c))
+    }
+
+    // `a|b|c`
+    fn alternation(mut self, p: str): Result<i64> {
+        var items = List<i64>.new()
+        items.push(self.concat(p)?)
+        while self.pos < p.len && p[self.pos] == '|' {
+            self.pos += 1
+            items.push(self.concat(p)?)
+        }
+        if items.len == 1 {
+            return items[0]
+        }
+        return self.add(Node.Alt(items))
+    }
+
+    // Items one after another, up to `|`, `)` or the end.
+    fn concat(mut self, p: str): Result<i64> {
+        var items = List<i64>.new()
+        while self.pos < p.len && p[self.pos] != '|' && p[self.pos] != ')' {
+            const atom = self.atom(p)?
+            if atom < 0 {
+                // A flag group such as `(?i)`: it changes the flags for the rest of the group.
+                continue
+            }
+            items.push(self.repeat(p, atom)?)
+        }
+        if items.len == 0 {
+            return self.add(Node.Empty)
+        }
+        if items.len == 1 {
+            return items[0]
+        }
+        return self.add(Node.Concat(items))
+    }
+
+    // The quantifiers after an atom: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, each optionally
+    // followed by `?` to make it lazy.
+    fn repeat(mut self, p: str, atom: i64): Result<i64> {
+        var node = atom
+        var counted = false
+        while self.pos < p.len {
+            const q = self.pos
+            const c = p[q]
+            var min = 0
+            var max = -1
+            if c == '*' {
+                self.pos += 1
+            } else if c == '+' {
+                min = 1
+                self.pos += 1
+            } else if c == '?' {
+                max = 1
+                self.pos += 1
+            } else if c == '{' && q + 1 < p.len && is_digit(p[q + 1]) {
+                self.pos += 1
+                min = self.number(p)?
+                max = min
+                if self.pos < p.len && p[self.pos] == ',' {
+                    self.pos += 1
+                    max = if self.pos < p.len && is_digit(p[self.pos]) { self.number(p)? } else { -1 }
+                }
+                if self.pos >= p.len || p[self.pos] != '}' {
+                    return error("invalid regex at byte {q}: a repetition such as `\{2,5\}` must end with `\}`")
+                }
+                self.pos += 1
+                if max >= 0 && min > max {
+                    return error("invalid regex at byte {q}: the repetition's minimum is larger than its maximum")
+                }
+                if min > MAX_REPEAT || max > MAX_REPEAT {
+                    return error("invalid regex at byte {q}: a repetition may be at most {MAX_REPEAT}")
+                }
+            } else {
+                break
+            }
+            if counted {
+                return error("invalid regex at byte {q}: two quantifiers in a row; put the first in a group")
+            }
+            counted = true
+            var greedy = true
+            if self.pos < p.len && p[self.pos] == '?' {
+                greedy = false
+                self.pos += 1
+            }
+            match self.nodes[node] {
+                Assert(_) => {
+                    return error("invalid regex at byte {q}: an anchor such as `^` cannot be repeated")
+                }
+                Empty => {
+                    return error("invalid regex at byte {q}: nothing to repeat")
+                }
+                _ => {}
+            }
+            node = self.add(Node.Repeat(node, min, max, greedy))
+        }
+        return node
+    }
+
+    fn number(mut self, p: str): Result<i64> {
+        var n = 0
+        while self.pos < p.len && is_digit(p[self.pos]) {
+            n = n * 10 + (p[self.pos] - '0') as i64
+            if n > 100000 {
+                return error("invalid regex at byte {self.pos}: the number is too large")
+            }
+            self.pos += 1
+        }
+        return n
+    }
+
+    // One item; -1 for a group that only sets flags.
+    fn atom(mut self, p: str): Result<i64> {
+        const at = self.pos
+        const c = p[at]
+        if c == '(' {
+            return self.group(p)
+        }
+        if c == '[' {
+            self.pos += 1
+            const ranges = self.class(p, at)?
+            self.classes.push(ranges)
+            return self.add(Node.Class(self.classes.len - 1))
+        }
+        if c == '.' {
+            self.pos += 1
+            return self.add(Node.Any(self.dot_all))
+        }
+        if c == '^' {
+            self.pos += 1
+            return self.add(Node.Assert(if self.multi_line { AT_LINE_START } else { AT_START }))
+        }
+        if c == '$' {
+            self.pos += 1
+            return self.add(Node.Assert(if self.multi_line { AT_LINE_END } else { AT_END }))
+        }
+        if c == '*' || c == '+' || c == '?' {
+            return error("invalid regex at byte {at}: `{c as char}` has nothing before it to repeat")
+        }
+        if c == '\\' {
+            return match self.escape(p, false)? {
+                Char(ch) => self.add_char(ch),
+                Class(ranges) => self.add_class(ranges),
+                Assert(kind) => self.add(Node.Assert(kind)),
+            }
+        }
+        const (ch, w) = decode(p, at)
+        self.pos += w
+        return self.add_char(ch)
+    }
+
+    // `( )`, `(?: )`, `(?<name> )`, `(?P<name> )`, `(?i)` and `(?i: )`.
+    fn group(mut self, p: str): Result<i64> {
+        const at = self.pos
+        self.pos += 1
+        if self.depth >= 250 {
+            return error("invalid regex at byte {at}: groups are nested too deeply")
+        }
+        var index = -1
+        const saved = (self.ignore_case, self.multi_line, self.dot_all)
+        if self.pos < p.len && p[self.pos] == '?' {
+            self.pos += 1
+            if self.pos >= p.len {
+                return error("invalid regex at byte {at}: the group never ends")
+            }
+            const k = p[self.pos]
+            if k == ':' {
+                self.pos += 1
+            } else if k == '<' && self.pos + 1 < p.len && (p[self.pos + 1] == '=' || p[self.pos + 1] == '!') {
+                return error("invalid regex at byte {at}: look-behind is not supported")
+            } else if k == '=' || k == '!' {
+                return error("invalid regex at byte {at}: look-ahead is not supported")
+            } else if k == '<' || (k == 'P' && self.pos + 1 < p.len && p[self.pos + 1] == '<') {
+                self.pos += if k == 'P' { 2 } else { 1 }
+                const name_at = self.pos
+                while self.pos < p.len && is_word(p[self.pos]) {
+                    self.pos += 1
+                }
+                const name = p[name_at..self.pos]
+                if name.is_empty() || is_digit(name[0]) {
+                    return error("invalid regex at byte {name_at}: a group name is letters, digits and `_`, and does not start with a digit")
+                }
+                if self.pos >= p.len || p[self.pos] != '>' {
+                    return error("invalid regex at byte {self.pos}: expected `>` after the group name")
+                }
+                for n in self.names {
+                    if n == name {
+                        return error("invalid regex at byte {name_at}: two groups are named `{name}`")
+                    }
+                }
+                self.pos += 1
+                index = self.names.len
+                self.names.push(name.copy())
+            } else {
+                // Flags: `(?i)`, `(?im-s)`, `(?i: )`.
+                var on = true
+                var some = false
+                while self.pos < p.len && p[self.pos] != ')' && p[self.pos] != ':' {
+                    const f = p[self.pos]
+                    if f == '-' && on {
+                        on = false
+                    } else if f == 'i' {
+                        self.ignore_case = on
+                    } else if f == 'm' {
+                        self.multi_line = on
+                    } else if f == 's' {
+                        self.dot_all = on
+                    } else {
+                        return error("invalid regex at byte {self.pos}: unknown flag `{f as char}`; the flags are `i`, `m` and `s`")
+                    }
+                    some = true
+                    self.pos += 1
+                }
+                if self.pos >= p.len {
+                    return error("invalid regex at byte {at}: the group never ends")
+                }
+                if !some {
+                    return error("invalid regex at byte {at}: expected flags after `(?`")
+                }
+                if p[self.pos] == ')' {
+                    // The flags hold until the end of the enclosing group.
+                    self.pos += 1
+                    return -1
+                }
+                self.pos += 1
+            }
+        } else {
+            index = self.names.len
+            self.names.push("".copy())
+        }
+        self.depth += 1
+        const inner = self.alternation(p)?
+        self.depth -= 1
+        if self.pos >= p.len || p[self.pos] != ')' {
+            return error("invalid regex at byte {at}: `(` is never closed")
+        }
+        self.pos += 1
+        self.ignore_case = saved.0
+        self.multi_line = saved.1
+        self.dot_all = saved.2
+        return self.add(Node.Group(inner, index))
+    }
+
+    // The ranges of a class such as `[a-z_]` or `[^0-9]`; `pos` is just after the `[`.
+    fn class(mut self, p: str, at: i64): Result<List<(u32, u32)>> {
+        var ranges = List<(u32, u32)>.new()
+        var negate = false
+        if self.pos < p.len && p[self.pos] == '^' {
+            negate = true
+            self.pos += 1
+        }
+        var first = true
+        while true {
+            if self.pos >= p.len {
+                return error("invalid regex at byte {at}: `[` is never closed")
+            }
+            const c = p[self.pos]
+            if c == ']' && !first {
+                self.pos += 1
+                break
+            }
+            first = false
+            const item_at = self.pos
+            var lo: u32 = 0
+            if c == '\\' {
+                match self.escape(p, true)? {
+                    Char(ch) => {
+                        lo = ch
+                    }
+                    Class(more) => {
+                        ranges.extend(more)
+                        continue
+                    }
+                    Assert(_) => {
+                        return error("invalid regex at byte {item_at}: an anchor cannot be inside a class")
+                    }
+                }
+            } else {
+                const (ch, w) = decode(p, self.pos)
+                lo = ch
+                self.pos += w
+            }
+            var hi = lo
+            if self.pos + 1 < p.len && p[self.pos] == '-' && p[self.pos + 1] != ']' {
+                self.pos += 1
+                const end_at = self.pos
+                if p[self.pos] == '\\' {
+                    match self.escape(p, true)? {
+                        Char(ch) => {
+                            hi = ch
+                        }
+                        _ => {
+                            return error("invalid regex at byte {end_at}: a range must end with a character")
+                        }
+                    }
+                } else {
+                    const (ch, w) = decode(p, self.pos)
+                    hi = ch
+                    self.pos += w
+                }
+                if hi < lo {
+                    return error("invalid regex at byte {item_at}: the range `{p[item_at..self.pos]}` is backwards")
+                }
+            }
+            ranges.push((lo, hi))
+        }
+        // Case is folded before negating, so that `(?i)[^a]` matches neither `a` nor `A`.
+        var r = if self.ignore_case { fold_case(ranges) } else { normalize(ranges) }
+        if negate {
+            r = complement(r)
+        }
+        return r
+    }
+
+    // An escape, from its `\`. In a class, `\b` is a backspace.
+    fn escape(mut self, p: str, in_class: bool): Result<Escape> {
+        const at = self.pos
+        if at + 1 >= p.len {
+            return error("invalid regex at byte {at}: `\\` at the end of the pattern")
+        }
+        const c = p[at + 1]
+        self.pos += 2
+        if c == 'd' || c == 'D' || c == 'w' || c == 'W' || c == 's' || c == 'S' {
+            var r = List<(u32, u32)>.new()
+            if c == 'd' || c == 'D' {
+                r.push((48, 57))
+            } else if c == 'w' || c == 'W' {
+                r.push((48, 57))
+                r.push((65, 90))
+                r.push((95, 95))
+                r.push((97, 122))
+            } else {
+                r.push((9, 13))
+                r.push((32, 32))
+            }
+            if c == 'D' || c == 'W' || c == 'S' {
+                return Escape.Class(complement(r))
+            }
+            return Escape.Class(r)
+        }
+        if c == 'b' {
+            return if in_class { Escape.Char(8) } else { Escape.Assert(AT_WORD) }
+        }
+        if !in_class && (c == 'B' || c == 'A' || c == 'z') {
+            return Escape.Assert(if c == 'B' { AT_NOT_WORD } else if c == 'A' { AT_START } else { AT_END })
+        }
+        if c == 'n' {
+            return Escape.Char(10)
+        }
+        if c == 't' {
+            return Escape.Char(9)
+        }
+        if c == 'r' {
+            return Escape.Char(13)
+        }
+        if c == 'f' {
+            return Escape.Char(12)
+        }
+        if c == 'v' {
+            return Escape.Char(11)
+        }
+        if c == '0' {
+            return Escape.Char(0)
+        }
+        if c == 'x' || c == 'u' {
+            // `\x41`, `\x{1F600}`, `\u{e9}`
+            var digits = 0
+            var v: u32 = 0
+            var braces = false
+            if self.pos < p.len && p[self.pos] == '{' {
+                braces = true
+                self.pos += 1
+            } else if c == 'u' {
+                return error("invalid regex at byte {at}: write `\\u\{...\}` with the code point in hex")
+            }
+            while self.pos < p.len && hex_value(p[self.pos]) >= 0 && (braces || digits < 2) {
+                v = v * 16 + hex_value(p[self.pos]) as u32
+                digits += 1
+                self.pos += 1
+                if v > 0x10FFFF {
+                    return error("invalid regex at byte {at}: the code point is too large")
+                }
+            }
+            if braces {
+                if self.pos >= p.len || p[self.pos] != '}' || digits == 0 {
+                    return error("invalid regex at byte {at}: expected hex digits and `\}`")
+                }
+                self.pos += 1
+            } else if digits != 2 {
+                return error("invalid regex at byte {at}: `\\x` takes two hex digits, or more in braces")
+            }
+            if v >= 0xD800 && v <= 0xDFFF {
+                return error("invalid regex at byte {at}: a surrogate is not a character")
+            }
+            return Escape.Char(v)
+        }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) {
+            return error("invalid regex at byte {at}: unknown escape `\\{c as char}`")
+        }
+        // Any other character escaped stands for itself: `\.`, `\*`, `\\`, `\é`.
+        const (ch, w) = decode(p, at + 1)
+        self.pos = at + 1 + w
+        return Escape.Char(ch)
+    }
+}
+
+// ---------- compiling ----------
+
+// Writes the instructions for node `i`.
+fn emit(nodes: [Node], mut prog: List<Inst>, i: i64) {
+    if prog.len > MAX_PROGRAM {
+        return
+    }
+    match nodes[i] {
+        Empty => {}
+        Char(c) => prog.push(Inst.Char(c)),
+        Class(k) => prog.push(Inst.Class(k)),
+        Any(newline) => prog.push(Inst.Any(newline)),
+        Assert(kind) => prog.push(Inst.Assert(kind)),
+        Group(child, index) => {
+            if index >= 0 {
+                prog.push(Inst.Save(index * 2))
+            }
+            emit(nodes, mut prog, child)
+            if index >= 0 {
+                prog.push(Inst.Save(index * 2 + 1))
+            }
+        }
+        Concat(items) => {
+            for item in items {
+                emit(nodes, mut prog, item)
+            }
+        }
+        Alt(items) => {
+            var jumps = List<i64>.new()
+            for k in 0..items.len - 1 {
+                const split = prog.len
+                prog.push(Inst.Split(split + 1, -1))
+                emit(nodes, mut prog, items[k])
+                jumps.push(prog.len)
+                prog.push(Inst.Jump(-1))
+                prog[split] = Inst.Split(split + 1, prog.len)
+            }
+            emit(nodes, mut prog, items[items.len - 1])
+            for j in jumps {
+                prog[j] = Inst.Jump(prog.len)
+            }
+        }
+        Repeat(child, min, max, greedy) => {
+            // The copies that must match.
+            const fixed = if max < 0 && min > 0 { min - 1 } else { min }
+            for _ in 0..fixed {
+                emit(nodes, mut prog, child)
+            }
+            if max < 0 && min > 0 {
+                // `x+`: the last copy loops.
+                const top = prog.len
+                emit(nodes, mut prog, child)
+                const after = prog.len + 1
+                prog.push(if greedy { Inst.Split(top, after) } else { Inst.Split(after, top) })
+            } else if max < 0 {
+                // `x*`
+                const top = prog.len
+                prog.push(Inst.Split(-1, -1))
+                emit(nodes, mut prog, child)
+                prog.push(Inst.Jump(top))
+                const after = prog.len
+                prog[top] = if greedy { Inst.Split(top + 1, after) } else { Inst.Split(after, top + 1) }
+            } else {
+                // `x{n,m}`: up to m - n more copies, each of which may be skipped.
+                var splits = List<i64>.new()
+                for _ in min..max {
+                    splits.push(prog.len)
+                    prog.push(Inst.Split(-1, -1))
+                    emit(nodes, mut prog, child)
+                    if prog.len > MAX_PROGRAM {
+                        return
+                    }
+                }
+                const after = prog.len
+                for s in splits {
+                    prog[s] = if greedy { Inst.Split(s + 1, after) } else { Inst.Split(after, s + 1) }
+                }
+            }
+        }
+    }
+}
+
+// ---------- matching ----------
+
+// Adds the thread at `pc` to a list, following jumps, splits, saves and assertions to the
+// instructions that read a character. `seen` keeps a thread from being added twice in one
+// step, which also ends loops that match nothing. `work` holds the thread's capture slots.
+fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut caps: List<i64>, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut work: List<i64>, ncap: i64, pc0: i64, at: i64) {
+    // Entries are pairs: (-1, pc) explores `pc`; (slot, value) puts a slot back.
+    stack.clear()
+    stack.push(-1)
+    stack.push(pc0)
+    while stack.len > 0 {
+        const v = stack.pop() ?? 0
+        const k = stack.pop() ?? 0
+        if k >= 0 {
+            work[k] = v
+            continue
+        }
+        var pc = v
+        while seen[pc] != gen {
+            seen[pc] = gen
+            match prog[pc] {
+                Jump(to) => {
+                    pc = to
+                }
+                Split(first, second) => {
+                    stack.push(-1)
+                    stack.push(second)
+                    pc = first
+                }
+                Save(slot) => {
+                    if slot < ncap {
+                        stack.push(slot)
+                        stack.push(work[slot])
+                        work[slot] = at
+                    }
+                    pc += 1
+                }
+                Assert(kind) => {
+                    if !holds(kind, text, at) {
+                        break
+                    }
+                    pc += 1
+                }
+                _ => {
+                    const slot = pcs.len
+                    pcs.push(pc)
+                    for j in 0..ncap {
+                        caps[slot * ncap + j] = work[j]
+                    }
+                    break
+                }
+            }
+        }
+    }
+}
+
+fn holds(kind: i64, text: str, at: i64): bool {
+    if kind == AT_START {
+        return at == 0
+    }
+    if kind == AT_END {
+        return at == text.len
+    }
+    if kind == AT_LINE_START {
+        return at == 0 || text[at - 1] == '\n'
+    }
+    if kind == AT_LINE_END {
+        return at == text.len || text[at] == '\n'
+    }
+    const before = at > 0 && is_word(text[at - 1])
+    const after = at < text.len && is_word(text[at])
+    return if kind == AT_WORD { before != after } else { before == after }
+}
+
+fn in_class(ranges: [(u32, u32)], c: u32): bool {
+    var lo = 0
+    var hi = ranges.len
+    while lo < hi {
+        const mid = (lo + hi) / 2
+        const r = ranges[mid]
+        if c < r.0 {
+            hi = mid
+        } else if c > r.1 {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    return false
+}
+
+// ---------- replacing ----------
+
+// Writes `with` for match `m`, putting in the groups it refers to.
+fn expand(m: Match, with: str, mut out: String) {
+    var i = 0
+    var run = 0
+    while i < with.len {
+        if with[i] != '$' || i + 1 >= with.len {
+            i += 1
+            continue
+        }
+        out.push(with[run..i])
+        const c = with[i + 1]
+        if c == '$' {
+            out.push("$")
+            i += 2
+        } else if is_digit(c) {
+            var j = i + 1
+            var n = 0
+            while j < with.len && is_digit(with[j]) && n < 1000 {
+                n = n * 10 + (with[j] - '0') as i64
+                j += 1
+            }
+            out.push(m.group(n) ?? "".copy())
+            i = j
+        } else if c == '{' {
+            const close = with[i + 2..with.len].find("\}") ?? -1
+            if close < 0 {
+                out.push("$")
+                i += 1
+            } else {
+                const name = with[i + 2..i + 2 + close]
+                const value = match i64.parse(name) {
+                    Ok(n) => m.group(n),
+                    Err(_) => m.named(name),
+                }
+                out.push(value ?? "".copy())
+                i = i + 3 + close
+            }
+        } else {
+            out.push("$")
+            i += 1
+        }
+        run = i
+    }
+    out.push(with[run..with.len])
+}
+
+// ---------- characters ----------
+
+// The character at byte `pos` and its length in bytes.
+fn decode(t: str, pos: i64): (u32, i64) {
+    const b0 = t[pos] as u32
+    if b0 < 0x80 {
+        return (b0, 1)
+    }
+    const left = t.len - pos
+    if b0 >= 0xF0 && left >= 4 {
+        return (((b0 & 7) << 18) | ((t[pos + 1] as u32 & 63) << 12) | ((t[pos + 2] as u32 & 63) << 6) | (t[pos + 3] as u32 & 63), 4)
+    }
+    if b0 >= 0xE0 && left >= 3 {
+        return (((b0 & 15) << 12) | ((t[pos + 1] as u32 & 63) << 6) | (t[pos + 2] as u32 & 63), 3)
+    }
+    if b0 >= 0xC0 && left >= 2 {
+        return (((b0 & 31) << 6) | (t[pos + 1] as u32 & 63), 2)
+    }
+    return (0xFFFD, 1)
+}
+
+fn char_width(t: str, pos: i64): i64 {
+    const b = t[pos]
+    return if b < 0x80 { 1 } else if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 }
+}
+
+fn is_digit(b: u8): bool {
+    return b >= '0' && b <= '9'
+}
+
+fn is_word(b: u8): bool {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b) || b == '_'
+}
+
+fn hex_value(b: u8): i64 {
+    const d = b as i64
+    return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
+}
+
+// Sorts ranges and joins those that overlap or touch.
+fn normalize(own ranges: List<(u32, u32)>): List<(u32, u32)> {
+    var r = ranges
+    r.sort()
+    var out = List<(u32, u32)>.new()
+    for x in r {
+        if out.len > 0 && x.0 <= out[out.len - 1].1 + 1 {
+            if x.1 > out[out.len - 1].1 {
+                out[out.len - 1] = (out[out.len - 1].0, x.1)
+            }
+        } else {
+            out.push(x)
+        }
+    }
+    return out
+}
+
+// Every character not in `ranges`.
+fn complement(own ranges: List<(u32, u32)>): List<(u32, u32)> {
+    const r = normalize(ranges)
+    var out = List<(u32, u32)>.new()
+    var next: u32 = 0
+    for x in r {
+        if x.0 > next {
+            out.push((next, x.0 - 1))
+        }
+        next = x.1 + 1
+    }
+    if next <= 0x10FFFF {
+        out.push((next, 0x10FFFF))
+    }
+    return out
+}
+
+// The ranges with the other case of each letter added: ASCII, Latin-1, Greek and Cyrillic.
+fn fold_case(own ranges: List<(u32, u32)>): List<(u32, u32)> {
+    // Upper-case blocks and how far below them the lower-case letters are.
+    const blocks: [(u32, u32, u32); 7] = [(0x41, 0x5A, 32), (0xC0, 0xD6, 32), (0xD8, 0xDE, 32), (0x391, 0x3A1, 32), (0x3A3, 0x3AB, 32), (0x410, 0x42F, 32), (0x400, 0x40F, 80)]
+    var out = ranges.copy()
+    for r in ranges {
+        for b in blocks {
+            // Upper case in the range: add the lower case.
+            const lo = if r.0 > b.0 { r.0 } else { b.0 }
+            const hi = if r.1 < b.1 { r.1 } else { b.1 }
+            if lo <= hi {
+                out.push((lo + b.2, hi + b.2))
+            }
+            // Lower case in the range: add the upper case.
+            const llo = if r.0 > b.0 + b.2 { r.0 } else { b.0 + b.2 }
+            const lhi = if r.1 < b.1 + b.2 { r.1 } else { b.1 + b.2 }
+            if llo <= lhi {
+                out.push((llo - b.2, lhi - b.2))
+            }
+        }
+    }
+    return normalize(out)
+}

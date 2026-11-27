@@ -1,0 +1,114 @@
+Usage: tool [options] --level <level> <input> [rest]...
+
+Copies files, slowly.
+
+Arguments:
+  <input>               The file to read
+  [rest]...             More files
+
+Options:
+  -v, --verbose         Say more; give it twice to say even more
+      --dry-run         Show what would happen
+  -o, --out <file>      Where to write (default: a.out)
+  -l, --level <level>   How hard to try (required)
+  -t, --tag <tag>       A label to add (may be given more than once)
+      --color <color>   When to use color (one of: auto, always, never; default: auto)
+  -h, --help            Show this help
+
+-- flags, options and positionals
+-l 3 in.txt => verbose=0 dry-run=false out=Some("a.out") level=Some("3") tags=[] color=Some("auto") input=Some("in.txt") rest=[]
+--level=3 in.txt b.txt c.txt => verbose=0 dry-run=false out=Some("a.out") level=Some("3") tags=[] color=Some("auto") input=Some("in.txt") rest=["b.txt", "c.txt"]
+--verbose -v --level high in.txt => verbose=2 dry-run=false out=Some("a.out") level=Some("high") tags=[] color=Some("auto") input=Some("in.txt") rest=[]
+-vv -l3 -oout.bin in.txt => verbose=2 dry-run=false out=Some("out.bin") level=Some("3") tags=[] color=Some("auto") input=Some("in.txt") rest=[]
+-vo x.bin -l 1 in.txt => verbose=1 dry-run=false out=Some("x.bin") level=Some("1") tags=[] color=Some("auto") input=Some("in.txt") rest=[]
+-l 1 --out first --out second in.txt => verbose=0 dry-run=false out=Some("second") level=Some("1") tags=[] color=Some("auto") input=Some("in.txt") rest=[]
+-l 1 -t a --tag b --tag=c in.txt => verbose=0 dry-run=false out=Some("a.out") level=Some("1") tags=["a", "b", "c"] color=Some("auto") input=Some("in.txt") rest=[]
+--dry-run in.txt --level 2 more.txt => verbose=0 dry-run=true out=Some("a.out") level=Some("2") tags=[] color=Some("auto") input=Some("in.txt") rest=["more.txt"]
+-l 1 --color never in.txt => verbose=0 dry-run=false out=Some("a.out") level=Some("1") tags=[] color=Some("never") input=Some("in.txt") rest=[]
+-l 1 -- -not-an-option --nor-this => verbose=0 dry-run=false out=Some("a.out") level=Some("1") tags=[] color=Some("auto") input=Some("-not-an-option") rest=["--nor-this"]
+-l -5 -3 => verbose=0 dry-run=false out=Some("a.out") level=Some("-5") tags=[] color=Some("auto") input=Some("-3") rest=[]
+-l 1 - x => verbose=0 dry-run=false out=Some("a.out") level=Some("1") tags=[] color=Some("auto") input=Some("-") rest=["x"]
+--out= -l 1 x => verbose=0 dry-run=false out=Some("") level=Some("1") tags=[] color=Some("auto") input=Some("x") rest=[]
+--help => help, 16 lines
+--bogus -h => error: unknown option `--bogus`
+-vh => help, 16 lines
+-- mistakes
+in.txt => error: missing required option `--level <level>`
+-l 1 => error: missing argument <input>
+--verbos -l 1 in.txt => error: unknown option `--verbos`; did you mean `--verbose`?
+--lvel 1 in.txt => error: unknown option `--lvel`; did you mean `--level`?
+--zzz in.txt => error: unknown option `--zzz`
+-x in.txt => error: unknown option `-x`
+-l => error: `-l` needs a value
+in.txt --level => error: `--level` needs a value
+--level --verbose in.txt => error: `--level` needs a value
+--verbose=yes -l 1 in.txt => error: `--verbose` is a flag and takes no value
+-l 1 --color pink in.txt => error: `--color` must be one of `auto`, `always`, `never`, not "pink"
+-- no positional rest
+ada => Some("ada") Some("hello")
+ada hi => Some("ada") Some("hi")
+ada hi extra => error: unexpected argument `extra`
+ => error: missing argument <name>
+Some("Usage: greet <name> [greeting]\n\nTakes one name.\n\nArguments:\n  <name>\n  [greeting]   (default: hello)\n\nOptions:\n  -h, --help   Show this help\n")
+-- numbers
+Ok(Some(8)) Ok(None)
+Err(Error { message: "`--jobs` expects a whole number, not \"many\"" })
+Ok(Some(10))
+10
+None
+-- commands
+commit -m first -a => commit -m Some("first") all=true quiet=false
+-q commit --message=second => commit -m Some("second") all=false quiet=true
+commit -m third --quiet => commit -m Some("third") all=false quiet=true
+remote add origin https://example.com/x.git => remote add Some("origin") Some("https://example.com/x.git") quiet=false
+remote remove origin => remote remove Some("origin")
+log -n 5 => log, at most Ok(Some(5))
+log => log, at most Ok(None)
+ => error: expected a command: `commit`, `remote`, `log`
+comit -m x => error: unknown command `comit`; did you mean `commit`?
+remote => error: expected a command: `add`, `remove`
+remote add origin => error: missing argument <url>
+commit => error: missing required option `--message <message>`
+log --all => error: unknown option `--all`
+--help => help:
+Usage: git [options] <command>
+
+A content tracker.
+
+Options:
+  -q, --quiet   Say less
+  -h, --help    Show this help
+
+Commands:
+  commit        Record changes
+  remote        Manage remotes
+  log           Show history
+
+Run `git <command> --help` for a command's options.
+
+remote --help => help:
+Usage: git remote <command>
+
+Manage remotes
+
+Options:
+  -h, --help   Show this help
+
+Commands:
+  add          Add a remote
+  remove       Remove a remote
+
+Run `git remote <command> --help` for a command's options.
+
+remote add -h => help:
+Usage: git remote add <name> <url>
+
+Add a remote
+
+Arguments:
+  <name>
+  <url>
+
+Options:
+  -h, --help   Show this help
+
