@@ -186,12 +186,19 @@ fn main() {
     const ratio = score as f64 / 3.0
     print("{name} has {score} points, {small}, {ratio:.2}")
     print("[{name:<6}] [{score:>5}] [{score:05}] [{255:x}] of {MAX_USERS}")
+    const card = """
+        Name:  {name}
+        Score: {score}
+        """
+    print(card)
 }
 ```
 
 ```
 Ada has 42 points, 199, 14.00
 [Ada   ] [   42] [00042] [ff] of 100
+Name:  Ada
+Score: 42
 ```
 
 - `const` is deep: nothing reachable through it can change. `var` can.
@@ -199,6 +206,8 @@ Ada has 42 points, 199, 14.00
   converts. Integers are `i8` to `i64` and `u8` to `u64`, floats `f32` and `f64`.
 - Statements end at the end of a line. There are no semicolons.
 - Text is built with interpolation, `"{expr}"` or `"{expr:format}"`, not with `+`.
+- A `"""` string spans lines. The indentation of the closing `"""` is removed from every
+  line, and the last line break is dropped.
 - Top-level bindings are constants known at compile time. There are no mutable globals.
 
 ### 2. Functions
@@ -340,6 +349,7 @@ fn main() {
     const kind = match n {
         0 => "zero"
         1 | 2 | 3 => "small"
+        m if m < 10 => "medium"         // a guard: the arm runs only when it is true
         _ => "large"
     }
     print(kind)
@@ -350,11 +360,12 @@ fn main() {
 Circle(1.0): 3.14
 Rect(2.0, 3.0): 6.00
 Dot: 0.00
-large
+medium
 ```
 
-A `match` must cover every case; a missing one is a compile error. Inside `match` the
-variants are written without the type's name.
+A `match` must cover every case; a missing one is a compile error, and an arm with an `if`
+guard does not count as covering its pattern. Inside `match` the variants are written
+without the type's name.
 
 ### 6. Optionals and errors
 
@@ -405,6 +416,9 @@ and then, on standard error, `error: port out of range: 0`, with exit status 1.
   runs only when there is a value, and `opt!` asserts there is one.
 - `Result<T>` is a value or an `Error` with a `message`; `Result<T, E>` uses your own error
   type, usually an enum. `?` returns the error to the caller.
+- `?` converts between error types. Your own error type becomes an `Error` if it
+  implements `Display`, and becomes another error type `E` if `E` has a static
+  `fn from(e: YourError): E`. See SPEC.md section 9.4.
 - There are no exceptions, and a `Result` cannot be ignored by accident: `_ = f()` discards
   one on purpose.
 
