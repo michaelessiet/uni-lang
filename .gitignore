@@ -26,3 +26,6 @@ a.out
 
 # Editors' packages and builds.
 node_modules/
+
+# What `uni-fuzz` keeps: the programs it found failing, and its scratch files.
+compiler/fuzz/work/

@@ -1,0 +1,18 @@
+[package]
+name = "uni-fuzz"
+version = "0.1.0"
+edition = "2021"
+description = "Random Uni programs and a differential harness for the Uni compiler"
+license = "MIT"
+publish = false
+rust-version = "1.82"
+
+[[bin]]
+name = "uni-fuzz"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
