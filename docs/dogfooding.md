@@ -63,10 +63,11 @@ The `sqlite` module found two more, both by running its test under the sanitizer
   for 0 bytes.
 
 The CSV benchmark hit a silent trap, `var g = map.get_or_insert(key, Group {})`, where
-`g.count += 1` changed a copy and the map never saw it. That is now E0211. Looking at what
-else a `var` bound to a place could do found that the rule "the owner is frozen while a view
-is in use" (SPEC.md 10.3) was written down but never checked, so safe code could read freed
-memory:
+`g.count += 1` changed a copy and the map never saw it. That is now E0211, and
+`mut g = map.get_or_insert(key, Group {})` names the entry's place instead (SPEC.md 10.3).
+Looking at what else a `var` bound to a place could do found that the rule "the owner is
+frozen while a view is in use" (SPEC.md 10.3) was written down but never checked, so safe
+code could read freed memory:
 
 - A list changed through a view of it (`var first = lists[0]`, then `first.push(1)`) left
   the real list pointing at a freed buffer. Nothing is changed through a view now (E0206).
@@ -152,8 +153,6 @@ fixed, each with a regression test, and the example no longer works around them.
   way, or keep the state in a `Mutex`.
 - **A view passed through an interface or a `fn` value** is not held during the call, so a
   change made meanwhile is caught only if the view is used afterwards.
-- **An async closure cannot change what it captures**: every call gets copies. State that
-  handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 
 ## The next step
 

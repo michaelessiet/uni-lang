@@ -1,5 +1,7 @@
 error[E0209]: cannot modify `count` inside this closure
   --> compiler/tests/errors/modify_owned_capture.uni:4:9
    |
+ 2 |     var count = 0
+   |         ----- keep state that changes between calls in a `shared mut` value and capture its handle, or in a struct with a `mut self` method
  4 |         count += 1
-   |         ^^^^^ a returned or stored closure holds its own copy, which cannot change
+   |         ^^^^^ this closure keeps its own copy of `count`, so the change would not reach the `count` declared here

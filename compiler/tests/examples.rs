@@ -337,6 +337,18 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":11:11",
         ),
+        // A mutable view, left behind by a change made through another handle. Its own
+        // changes do not stop it.
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    mut first = a.items[0]\n    first.push(2)\n    b.items.clear()\n    first.push(3)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:5",
+        ),
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    for mut x in a.items {\n        x.push(2)\n        b.items.clear()\n        x.push(3)\n    }\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:9",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));

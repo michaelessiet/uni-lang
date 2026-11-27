@@ -1,0 +1,47 @@
+// Mutable views in async code and into `shared mut` objects.
+import time
+
+struct Job {
+    input: i64
+    result: i64 = 0
+    log: List<String> = []
+}
+
+struct Board {
+    jobs: List<Job>
+    done: i64 = 0
+}
+
+async fn work(n: i64): i64 {
+    await time.sleep(1)
+    return n * n
+}
+
+async fn main() {
+    // A local's place may be named across `await`: no other task can reach it.
+    var jobs: List<Job> = [Job { input: 2 }, Job { input: 3 }]
+    for mut job in jobs {
+        job.result = await work(job.input)
+        job.log.push("did {job.input}")
+    }
+    mut first = jobs[0]
+    await time.sleep(1)
+    first.result += 1
+    print("{jobs[0].result} {jobs[1].result} {jobs[1].log}")
+
+    // A `shared mut` object: the place is named again after each `await`.
+    const board = shared mut Board { jobs: [Job { input: 4 }] }
+    const other = board
+    mut job = board.jobs[0]
+    job.result = job.input * 10
+    // Another field, through another handle: the view is not disturbed.
+    other.done += 1
+    job.log.push("set")
+    const r = await work(5)
+    mut again = board.jobs[0]
+    again.result += r
+    for mut j in other.jobs {
+        j.log.push("seen")
+    }
+    print("{board.jobs[0].result} {board.jobs[0].log} {board.done}")
+}

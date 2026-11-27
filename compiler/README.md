@@ -58,8 +58,9 @@ UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" uni run examples/21_async.uni
 Every runnable example except the ones listed below, all of `examples/errors/`,
 and `bench/uni/bench.uni`:
 
-- Bindings, top-level constants, every operator of section 6, `as`, literal
-  typing from context, wrapping operators.
+- Bindings, `mut` names for places (mutable views), top-level constants,
+  every operator of section 6, `as`, literal typing from context, wrapping
+  operators.
 - `if`/`match` as statements and values, `while`, `for` over ranges (with
   `.step`), arrays, lists and slices, `for i, x`, `for mut x`, `break`,
   `continue`, `assert`, `panic`.
@@ -185,9 +186,7 @@ Known gaps in checking:
   in use.
 - The debug check for modifying a `shared mut` object while a view into it is
   in use (section 15) is not emitted yet.
-- An owned closure cannot modify what it captured (an open question in
-  SPEC.md section 24; for now it is an error, E0209), and closures cannot be
-  copied (E0138).
+- Closures cannot be copied (E0138).
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
@@ -248,6 +247,10 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0208 | A `mut` argument that overlaps another argument |
 | E0209 | Modifying a variable an owned closure captured |
 | E0210 | Modifying data inside a `shared` (not `shared mut`) value |
+| E0211 | A `var` that copies a value out of `map.get_or_insert` |
+| E0212 | An owner used while a mutable view of it is in use |
+| E0213 | `mut name = ...` on something that is not a place |
+| E0214 | A mutable view into `shared mut` data used after `await` |
 | E0301 | Use of a moved value |
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |

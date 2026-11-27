@@ -1,0 +1,9 @@
+error[E0214]: `first` is used after an `await` while it points into a `shared mut` object
+   --> compiler/tests/errors/mut_view_across_await.uni:12:5
+    |
+  9 |     mut first = state.items[0]
+    |         ----- `first` is a mutable view into `state`; name the place again after the `await`
+ 11 |     await time.sleep(1)
+    |           ------------- the task waits here
+ 12 |     first.push(3)
+    |     ^^^^^ other tasks may have changed or freed the place while this one waited

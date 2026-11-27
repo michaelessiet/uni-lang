@@ -447,7 +447,7 @@ export default grammar({
 
     variable_declaration: $ =>
       seq(
-        field('kind', choice('const', 'var')),
+        field('kind', choice('const', 'var', 'mut')),
         field('pattern', $._binding),
         optional(seq(':', field('type', $._type))),
         '=',

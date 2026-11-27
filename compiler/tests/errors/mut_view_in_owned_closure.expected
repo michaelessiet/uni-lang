@@ -1,0 +1,7 @@
+error[E0307]: this closure keeps `first`, which is a view, so it cannot outlive it
+  --> compiler/tests/errors/mut_view_in_owned_closure.uni:8:17
+   |
+ 7 |     mut first = lists[0]
+   |         ----- `first` refers to data owned elsewhere; capture a `.copy()` instead
+ 8 |     print(later(() => first.len))
+   |                 ^^^^^^^^^^^^^^^ a returned or stored closure owns what it captures

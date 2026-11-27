@@ -200,6 +200,7 @@ const name = "Ada"          // immutable
 var score = 40              // mutable
 var small: u8 = 200         // explicit type
 const (q, r) = divmod(17, 5)
+mut first = lists[0]        // a name for a place, changed in place (section 10.3)
 ```
 
 - `const` is **deep**: nothing reachable through a `const` binding can be
@@ -207,6 +208,9 @@ const (q, r) = divmod(17, 5)
   struct. The only exceptions are `shared mut` handles and raw pointers, whose
   mutability is part of their type.
 - `var` allows reassignment and modification.
+- `mut` names a place that already exists (a variable, a field, an element or a
+  map entry) so that it can be changed where it is: `first.push(x)` changes
+  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3).
 - `let` does not exist.
 - Top-level bindings must be `const` with a value known at compile time.
   There are no mutable globals.
@@ -382,9 +386,30 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   there are no other arguments. `return` is not allowed inside a trailing block.
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
   modify the variables around it, cannot be stored, and costs nothing.
-- A closure that is returned, stored in a field, or passed to an `own`
-  parameter is **owned**: every variable it uses is moved (or copied, if plain)
-  into it. It cannot capture views. If it captures anything, it allocates once.
+- A closure that is returned, stored in a field or a variable, or passed to an
+  `own` parameter is **owned**: every variable it uses is moved (or copied, if
+  plain) into it when it is made. It cannot capture views. If it captures
+  anything, it allocates once.
+- An owned closure never changes what it captured (E0209). A change would go
+  to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
+  change `n`. And since calling a `fn` value changes nothing, any `fn` value
+  may be called through a `const`, a read-only parameter or a `shared` handle,
+  by any number of tasks; there is one `fn` type, not a second one for
+  closures that change. (A `fn` value never moves to another thread, E0706:
+  what it captured is hidden by its type.) State that lasts between calls is kept where its type
+  says it can change: a `shared mut` value or a `Mutex` whose handle the
+  closure captures, or a struct with a `mut self` method in place of the
+  closure:
+
+  ```uni
+  fn counter(): fn(): i64 {
+      const count = shared mut Count {}
+      return () => {
+          count.n += 1
+          return count.n
+      }
+  }
+  ```
 - `async (params) => body` is a closure whose body may `await`; calling it
   starts a task (section 21).
 
@@ -647,12 +672,14 @@ The rules:
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view.
-4. **Mutable views are not stored.** A function may return `&mut T`; the
-   result must be used immediately, as an assignment target or a `mut`
-   argument, as in `counts.get_or_insert(word, 0) += 1`. Nothing is changed
-   through a view held in a variable (E0206). `var n = counts.get_or_insert(word, 0)`
-   would copy a plain value out of the map, so that changes to `n` were lost;
-   it is E0211.
+4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
+   place, and changes made through `first` go to it. While it is in use, its
+   owner is reached only through it (below). A view declared with `const` or
+   `var` changes nothing (E0206), and `var n = counts.get_or_insert(word, 0)`
+   would copy a plain value out of the map, so that changes to `n` were lost
+   (E0211); both errors suggest `mut`. A mutable view cannot be returned,
+   stored or captured by an owned closure: those need an owner, made with
+   `.copy()`.
 
 `&` appears only in return types. Parameters are already views, and locals
 infer it.
@@ -685,19 +712,68 @@ print(first)                        // E0308 if this line is added
 - **A call does not change what its other arguments point into** (E0208):
   `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
   is a closure that uses the value its call changes, as in
-  `items.sort_by((a, b) => a + items.len < b)`. Arguments that are copied
-  (numbers, plain structs) are free: `items.push(items.len)`.
+  `items.sort_by((a, b) => a + items.len < b)`, or that changes what another
+  argument points into, as in `each(() => items[0].push(1), items)`. Arguments
+  that are copied (numbers, plain structs) are free: `items.push(items.len)`.
 - **A `for` loop freezes what it goes through** (E0309): the list, map, set or
   text cannot grow, shrink or be replaced inside the loop. Changing an element
   in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
   is a change followed by `break` or `return`.
-- **A change through a mutable view** (a `for mut` element, a `mut` pattern
-  binding) ends the other views of the same data, but not the views it was
-  made from.
+- **A change through a mutable view** (a `mut` name, a `for mut` element, a
+  `mut` pattern binding) ends the other views of the same data, but not the
+  views it was made from.
+- **A deferred expression** uses its views when its block exits, so they must
+  still be good then: `const first = names[0]`, `defer print(first)`, then
+  `names.clear()` is E0308.
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used.
 
 To keep data across a change, copy it: `const first = names[0].copy()`.
+
+**Mutable views.** `mut name = place` names a place in data owned elsewhere so
+that it can be changed in place. The place is a variable, a field, an element
+(`items[i]`, `grid[r][c]`), the value of an optional (`maybe!`),
+the value of a map entry (`map.get_or_insert(key, start)`), or any of these
+inside a `shared mut` object; the owner must be one that may change (a `var`,
+a `mut` parameter, `mut self`). A new value, a view such as `str` or a slice
+element, and a locked value cannot be named this way (E0213, E0713).
+
+```uni
+var groups = Map<String, Group>.new()
+for row in rows {
+    mut g = groups.get_or_insert(row.key, Group {})
+    g.count += 1                    // changes the entry in the map
+    g.total += row.value
+}
+
+mut first = lists[0]
+first.push(4)                       // changes lists[0]
+first = [7]                         // replaces lists[0]; the old list is freed
+print(lists)                        // fine: `first` is not used again
+```
+
+- **The owner is reached only through it.** From the declaration to its last
+  use, the data the view points into cannot be read, changed, moved or viewed
+  again except through the view (E0212). `print(lists.len)` between
+  `mut first = lists[0]` and `first.push(4)` is refused, and so is a second
+  `mut b = lists[1]` while `first` is in use. Fields are separate, as for other
+  views: `mut name = user.name` leaves `user.visits` free.
+- A `for mut` element and a `mut` pattern binding are mutable views too, and
+  follow the same rule: `for mut x in items { x += items[0] }` is E0212.
+- **Assigning to it changes the place.** A `mut` name is never pointed
+  somewhere else.
+- **It does not escape.** It is a view: returning it, storing it in a field,
+  moving it into an `own` parameter or capturing it in an owned closure needs
+  `.copy()` (E0303, E0307). A closure passed to a call may change the place
+  through it.
+- **Across `await`.** While a task waits, other tasks run, and they may change
+  a `shared mut` object through their own handles. A mutable view into one
+  cannot be used after an `await` (E0214); name the place again. A view into a
+  local's data may cross an `await`: no other task can reach it.
+- **`shared mut`.** Through one handle the rules above apply. A change made
+  through another handle while the view is in use stops a debug build where
+  the view is next used (section 15).
+- In C it is a pointer to the place, so it costs nothing.
 
 ### 10.4 Why this is enough
 
@@ -1531,7 +1607,9 @@ counters for the places inside it:
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
   each remember the counters of the places they depend on, and check them
-  where the view is next used and before each element. The program stops with
+  where the view is next used and before each element. A mutable view (a `mut`
+  name, a `for mut` element, a `mut` binding) takes the counters again after
+  each change made through it. The program stops with
   "a `shared mut` value was changed while a view of it was still in use".
 - **Calls.** While a call runs, what it was given of the object, to read or as
   `mut`, is counted as held; so is a list during `sort_by` and `retain`. A
@@ -1961,8 +2039,8 @@ task may outlive the closure and the function that made it. Handles are
 copied as handles: the tasks share the object. It follows that the body cannot
 change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
-shared state behind `shared mut` or a `Mutex`. An async closure may be written
-inside a generic function; a value of a type parameter is copied with
+shared state behind `shared mut` or a `Mutex` (section 8.2). An async closure
+may be written inside a generic function; a value of a type parameter is copied with
 `.copy()` like any other, so the type argument must own its data and be one
 that can be copied (E0315, E0316; section 11), as for the type parameters of a
 generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
@@ -2150,6 +2228,7 @@ type_atom    = path [ "<" type { "," type } ">" ]
 
 block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
+             | "mut" NAME [ ":" type ] "=" place
              | place assign_op expr
              | "if" condition block { "else" "if" condition block } [ "else" block ]
              | "while" condition block
@@ -2183,6 +2262,4 @@ interpolation = "{" expr [ ":" format ] "}"
 
 ## 24. Open questions
 
-- Local mutable views.
-- Whether an owned closure may modify the values it captured.
 - Everything marked [draft] above.

@@ -1,0 +1,10 @@
+error[E0308]: `first` is used after `names` was changed
+  --> compiler/tests/errors/view_used_in_defer.uni:4:11
+   |
+ 3 |     const first = names[0]
+   |           ----- `first` is a view of `names`, not a copy
+ 4 |     defer print(first)
+   |           ^^^^^^^^^^^^ deferred to the end of the block, where `first` points into `names` as it was before
+ 5 |     names.clear()
+   |     ------------- `names` is changed here
+suggestion: keep a copy: change `names[0]` to `names[0].copy()` on line 3

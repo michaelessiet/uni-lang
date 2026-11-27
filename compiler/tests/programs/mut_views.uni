@@ -1,0 +1,150 @@
+// `mut name = place`: a name for a place in data owned elsewhere, changed in place.
+
+struct Group {
+    count: i64 = 0
+    total: f64 = 0.0
+    names: List<String> = []
+}
+
+struct User {
+    name: String
+    visits: i64
+    tags: List<String> = []
+}
+
+struct Shelf {
+    rows: List<List<String>>
+
+    fn add(mut self, row: i64, item: str) {
+        mut r = self.rows[row]
+        r.push(item.copy())
+        if r.len > 2 {
+            r.remove(0)
+        }
+    }
+}
+
+struct Node {
+    value: i64
+    next: Box<Node>?
+}
+
+fn grow(mut items: List<i64>, n: i64) {
+    for i in 0..n {
+        items.push(i)
+    }
+}
+
+fn bump_first(mut lists: List<List<i64>>) {
+    mut first = lists[0]
+    first.push(first.len)
+    grow(mut first, 2)
+}
+
+fn first_copy<T>(mut items: List<T>): T? {
+    if items.len == 0 {
+        return None
+    }
+    mut top = items[0]
+    return Some(top.copy())
+}
+
+fn twice(f: fn()) {
+    f()
+    f()
+}
+
+fn later(own f: fn(): i64): i64 {
+    return f()
+}
+
+fn main() {
+    // An element of a list, changed through a local name.
+    var lists: List<List<i64>> = [[1], [2, 3]]
+    mut first = lists[0]
+    first.push(10)
+    first[0] = 5
+    grow(mut first, 1)
+    for mut x in first {
+        x *= 2
+    }
+    print(lists)
+
+    // Assigning to the name changes the place: the old list is freed.
+    mut second = lists[1]
+    second = [7, 8, 9]
+    print(lists)
+
+    // An element of an element.
+    var grid: List<List<i64>> = [[0, 0], [0, 0]]
+    mut cell = grid[1][0]
+    cell = 7
+    cell += 1
+    print(grid)
+
+    // Map entries: `get_or_insert` gives the place.
+    var groups = Map<String, Group>.new()
+    for word in "a b a c a".split(" ") {
+        mut g = groups.get_or_insert(word, Group {})
+        g.count += 1
+        g.total += 0.5
+        g.names.push("{word}{g.count}")
+    }
+    for name, g in groups {
+        print("{name}: {g.count} {g.total} {g.names}")
+    }
+    var counts = Map<String, i64>.new()
+    mut n = counts.get_or_insert("x", 0)
+    n += 41
+    n = n + 1
+    print(counts)
+
+    // Fields are separate: the other fields stay free while `name` is in use.
+    var u = User { name: "ana", visits: 0 }
+    mut name = u.name
+    name.push("!")
+    u.visits += 1
+    u.tags.push("new")
+    name.push("?")
+    print("{u.name} {u.visits} {u.tags}")
+
+    // Through a `mut` parameter and `mut self`.
+    bump_first(mut lists)
+    print(lists[0])
+    var shelf = Shelf { rows: [[], []] }
+    for item in ["a", "b", "c", "d"] {
+        shelf.add(1, item)
+    }
+    print(shelf.rows)
+
+    // Inside a box and an optional.
+    var list = Node { value: 1, next: Box.new(Node { value: 2, next: None }) }
+    mut tail = list.next!
+    tail.value += 40
+    print(list.next!.value)
+    var maybe: List<i64>? = [1]
+    mut inner = maybe!
+    inner.push(2)
+    print(maybe)
+
+    // A generic function.
+    var words: List<String> = ["pear", "fig"]
+    print(first_copy(mut words) ?? "none")
+
+    // A borrowed closure changes the place through the name.
+    mut row = grid[0]
+    twice(() => row.push(1))
+    print(grid)
+
+    // An owned closure gets a copy of a number named by `mut`.
+    mut c = counts.get_or_insert("y", 1)
+    print(later(() => c + 1))
+    c += 1
+    print(counts)
+
+    // Once the name is no longer used, the owner is free again.
+    mut last = lists[1]
+    last.push(4)
+    lists.push([])
+    print(lists)
+}

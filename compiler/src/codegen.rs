@@ -287,6 +287,8 @@ struct Gen<'a> {
     shared_checks: Vec<(String, Ty, Vec<u32>, bool, bool)>,
     /// Debug builds: the views in this function that point into a `shared mut` object.
     origins: HashMap<usize, Origin>,
+    /// For each mutable view into a `shared mut` object, the mutable views it was made from.
+    mut_via: HashMap<usize, Vec<usize>>,
     /// With `-g`: the full path of each source file, for `#line`.
     line_files: Vec<String>,
     /// With `-g`: the `#line` of the statement being generated.
@@ -426,6 +428,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         shared_changes: vec![],
         shared_checks: vec![],
         origins: HashMap::new(),
+        mut_via: HashMap::new(),
         line_files: vec![],
         cur_line: None,
         dev_casts: vec![],
@@ -3098,6 +3101,7 @@ impl<'a> Gen<'a> {
         self.ind = 1;
         self.temps = vec![];
         self.origins = HashMap::new();
+        self.mut_via = HashMap::new();
         let sig = self.signature(f);
         let mut param_scope = Scope { drops: vec![], loop_body: false, temp_depth: 0 };
         for &p in &f.params {
@@ -3144,6 +3148,7 @@ impl<'a> Gen<'a> {
         self.ind = 1;
         self.temps = vec![];
         self.origins = HashMap::new();
+        self.mut_via = HashMap::new();
         self.async_mode = true;
         self.frame_fields = vec![];
         self.resume_points = 0;
@@ -3538,6 +3543,14 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let ct = self.c_type(&l.ty);
+                // `mut name = place`: a pointer to the place.
+                if l.by_ref {
+                    let v = self.lvalue(init);
+                    let d = self.decl(&format!("{} *", ct), &l.c_name, &format!("&{}", v));
+                    self.line(&d);
+                    self.guard_local(*local, init, &[], false);
+                    return;
+                }
                 let v = if l.kind == LocalKind::View { self.borrow(init) } else { self.expr(init) };
                 let d = self.decl(&ct, &l.c_name, &v);
                 self.line(&d);
@@ -4447,12 +4460,31 @@ impl<'a> Gen<'a> {
         }
         let rt = self.rc_type(&o.ty);
         let k = Self::class_index(&mut self.shared_changes, &o.ty, (o.path.clone(), o.deep));
-        let bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        let mut bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        // A change made through a mutable view does not end it, nor the mutable views it was
+        // made from: each counts the change as seen, if it is one of those it depends on.
+        if let Some(root) = crate::check::place_root(target).filter(|r| self.mutable_view(*r)) {
+            let mut through = vec![root];
+            through.extend(self.mut_via.get(&root).cloned().unwrap_or_default());
+            for v in through {
+                if let Some(Origin { guard: Some((seen, _)), dynamic: false, path, .. }) = self.origins.get(&v) {
+                    if o.path.iter().zip(path).all(|(a, b)| a == b) {
+                        bump = format!("{}, {}++", bump, seen);
+                    }
+                }
+            }
+        }
         if self.own_holds.contains(&(place.span.lo, place.span.hi)) {
             return Some(bump);
         }
         let held = self.shared_held_fn(&o);
         Some(format!("uni_hold_check({}({}), {}), {}", held, o.object, self.loc(span), bump))
+    }
+
+    /// `mut x = place`, a `for mut` element or a `mut` binding.
+    fn mutable_view(&self, id: usize) -> bool {
+        let l = self.local(id);
+        l.by_ref && l.mutable && matches!(l.kind, LocalKind::View | LocalKind::Owning)
     }
 
     /// The function that adds up the calls holding what a change at this place would touch.
@@ -4491,7 +4523,6 @@ impl<'a> Gen<'a> {
         if !points {
             return;
         }
-        let through = l.by_ref && l.mutable;
         let rebound = l.mutable && !l.by_ref;
         let origin = self.shared_origin(from);
         // A `var` view may be pointed somewhere else later, and a view made from one does not
@@ -4517,14 +4548,21 @@ impl<'a> Gen<'a> {
         self.line(&d);
         o.object = self.lname(&object);
         o.guard = None;
-        // Changes made through a `for mut` element or a `mut` binding are counted, and the
-        // binding itself stays usable after them.
-        if !through {
-            let f = self.shared_check_fn(&o, false);
-            let seen = self.fresh_name("gs");
-            let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
-            self.line(&d);
-            o.guard = Some((self.lname(&seen), f));
+        // A mutable view (`mut x = place`, a `for mut` element, a `mut` binding) is checked
+        // too: changes made through it are counted, and it takes the counters again after
+        // each, so only changes made through other handles stop it (`shared_bump`).
+        let f = self.shared_check_fn(&o, false);
+        let seen = self.fresh_name("gs");
+        let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
+        self.line(&d);
+        o.guard = Some((self.lname(&seen), f));
+        if l.by_ref && l.mutable {
+            let mut via = vec![];
+            if let Some(r) = crate::check::place_root(from).filter(|r| *r != id && self.mutable_view(*r) && self.origins.contains_key(r)) {
+                via.push(r);
+                via.extend(self.mut_via.get(&r).cloned().unwrap_or_default());
+            }
+            self.mut_via.insert(id, via);
         }
         self.origins.insert(id, o);
     }

@@ -203,6 +203,9 @@ struct Ctx {
     /// worked out, not written.
     scope: Span,
     inferred: Vec<usize>,
+    /// Views declared with `const` or `var` from a place that could be named with `mut`
+    /// instead, with the keyword, for the fix that says so.
+    place_views: Vec<(usize, Span)>,
 }
 
 impl Ctx {
@@ -231,6 +234,7 @@ impl Ctx {
             unsafe_ok: false,
             scope: Span::default(),
             inferred: vec![],
+            place_views: vec![],
         }
     }
 }
@@ -2911,6 +2915,7 @@ impl<'a> Checker<'a> {
                 out.push(ir::Stmt::Defer(e));
             }
             ast::Stmt::Let { kw, is_var, binding, ty, value } => self.let_stmt(*kw, *is_var, binding, ty.as_ref(), value, out),
+            ast::Stmt::MutLet { kw, name, ty, value } => self.mut_let(*kw, name, ty.as_ref(), value, out),
             ast::Stmt::Assign { target, op, op_span, value } => self.assign(target, *op, *op_span, value, out),
             ast::Stmt::Expr(e) => match &e.kind {
                 ast::ExprKind::If(ifx) => {
@@ -3088,7 +3093,8 @@ impl<'a> Checker<'a> {
                             name.span,
                             format!("changes to `{}` would not reach `{}`", name.name, map),
                         )
-                        .related(value.span, "this is the value's place: change it there, or use `const` to only read it"),
+                        .related(value.span, "this is the value's place: name it with `mut` to change it there, or use `const` to only read it")
+                        .suggestion(format!("name the value's place: change `var` to `mut` on line {}", self.line_of(kw)), vec![edit(kw, "mut")]),
                     );
                 }
                 let cat = self.category(&init);
@@ -3096,11 +3102,15 @@ impl<'a> Checker<'a> {
                 if view {
                     self.no_locked_view(&init);
                 }
+                let nameable = view && nameable_place(&init) && !through_view(&init) && self.could_change(&init);
                 let init = if view { init } else { self.consume(init) };
                 let sources = self.view_sources(&init);
                 let kind = if view { LocalKind::View } else { LocalKind::Owning };
                 let ty = init.ty.clone();
                 let id = self.new_local(&name.name, ty, kind, is_var, name.span, Some(kw));
+                if nameable {
+                    self.cur.place_views.push((id, kw));
+                }
                 if !annotated {
                     self.cur.inferred.push(id);
                 }
@@ -3147,6 +3157,65 @@ impl<'a> Checker<'a> {
                 let _ = span;
                 out.push(ir::Stmt::LetTuple { locals, init, owning: !view });
             }
+        }
+    }
+
+    /// `mut name = place`: a name for a place in data owned elsewhere. Changes made through
+    /// it go to the place; the moves checker keeps the owner untouched while it is in use.
+    fn mut_let(&mut self, kw: Span, name: &ast::Ident, ty: Option<&ast::TypeExpr>, value: &ast::Expr, out: &mut Vec<ir::Stmt>) {
+        let annotated = ty.is_some();
+        let declared = ty.map(|t| self.resolve_type(t));
+        let init = match &declared {
+            Some(t) => self.expr_as(value, t),
+            None => self.expr(value, None),
+        };
+        if init.ty.is_poison() || !self.no_locked_view(&init) {
+            // Reported already.
+        } else if !nameable_place(&init) || is_view_type(&init.ty) {
+            let text = self.text(value.span);
+            let ref_call = matches!(&init.kind, K::Call(f, _, _) if self.fns[*f].ret_ref);
+            let view = is_view_type(&init.ty) || ref_call || through_view(&init);
+            let mut d = if view {
+                Diagnostic::new("E0213", format!("`mut {}` cannot name `{}`, which is reached through a view", name.name, text), value.span, "a view cannot change what it refers to; name the owner's place instead, or take a `mut` parameter")
+            } else {
+                Diagnostic::new("E0213", format!("`mut {}` needs a place to name, and `{}` is a temporary value", name.name, text), value.span, "only a variable, a field, an element or `map.get_or_insert(key, value)` can be named with `mut`")
+            };
+            if !view {
+                let line = self.line_of(kw);
+                d = d.suggestion(format!("keep the value in a new variable: change `mut` to `var` on line {}", line), vec![edit(kw, "var")]);
+            }
+            self.err(d);
+        } else {
+            self.check_mutable(&init, value.span, Some("named by `mut`"));
+        }
+        let owned = self.is_owned(&init.ty);
+        let kind = if owned { LocalKind::View } else { LocalKind::Owning };
+        let sources = self.view_sources(&init);
+        let id = self.new_local(&name.name, init.ty.clone(), kind, true, name.span, Some(kw));
+        if !annotated {
+            self.cur.inferred.push(id);
+        }
+        self.cur.locals[id].sources = sources;
+        // Also after an error, so that the uses report nothing more.
+        self.cur.locals[id].by_ref = true;
+        out.push(ir::Stmt::Let { local: id, init });
+    }
+
+    /// Whether `check_mutable` would accept the place, worked out without reporting anything.
+    fn could_change(&self, target: &ir::Expr) -> bool {
+        if through_pointer(target) {
+            return true;
+        }
+        if let Some(m) = through_shared(target) {
+            return m;
+        }
+        let Some(root) = place_root(target) else { return false };
+        let l = &self.cur.locals[root];
+        match l.kind {
+            LocalKind::Param(ParamMode::Mut) => true,
+            LocalKind::Param(_) | LocalKind::Capture(false) => false,
+            LocalKind::View => l.by_ref && l.mutable,
+            _ => l.mutable,
         }
     }
 
@@ -3201,13 +3270,18 @@ impl<'a> Checker<'a> {
                 self.err(d);
                 false
             }
+            // An owned closure works on copies made when it was created; a change would never
+            // reach the variable outside, and calling a `fn` value never changes it.
             LocalKind::Capture(false) => {
-                self.err(Diagnostic::new(
-                    "E0209",
-                    format!("cannot modify `{}` inside this closure", l.name),
-                    span,
-                    "a returned or stored closure holds its own copy, which cannot change",
-                ));
+                self.err(
+                    Diagnostic::new(
+                        "E0209",
+                        format!("cannot modify `{}` inside this closure", l.name),
+                        span,
+                        format!("this closure keeps its own copy of `{}`, so the change would not reach the `{}` declared here", l.name, l.name),
+                    )
+                    .related(l.decl, "keep state that changes between calls in a `shared mut` value and capture its handle, or in a struct with a `mut self` method"),
+                );
                 false
             }
             _ if !l.mutable => {
@@ -3241,7 +3315,12 @@ impl<'a> Checker<'a> {
                     (Some(o), None) => format!("it is a view of `{}`; change `{}` itself, or copy with `.copy()` where `{}` is declared", o, o, l.name),
                     (None, _) => "it refers to data owned elsewhere; make an owned copy with `.copy()` where it is declared".to_string(),
                 };
-                self.err(Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, label).related(l.decl, "declared here, as a view"));
+                let mut d = Diagnostic::new("E0206", format!("`{}` is a view and cannot be modified", l.name), span, label).related(l.decl, "declared here, as a view");
+                if let Some(&(_, kw)) = self.cur.place_views.iter().find(|(id, _)| *id == root) {
+                    let word = self.text(kw);
+                    d = d.suggestion(format!("name the place itself: change `{}` to `mut` on line {}", word, self.line_of(kw)), vec![edit(kw, "mut")]);
+                }
+                self.err(d);
                 false
             }
             _ => true,
@@ -7001,15 +7080,19 @@ impl<'a> Checker<'a> {
             if by_ref {
                 inits.push(place);
             } else {
-                if is_view_type(&pty) {
+                // A name bound to part of another value (`const first = lists[0]`, `mut first = ...`) is a view too.
+                let view_local = self.cur.locals[parent].kind == LocalKind::View && self.is_owned(&pty);
+                if is_view_type(&pty) || view_local {
                     let name = self.cur.locals[parent].name.clone();
                     let decl = self.cur.locals[parent].decl;
                     self.err(
                         Diagnostic::new("E0307", format!("this closure keeps `{}`, which is a view, so it cannot outlive it", name), span, "a returned or stored closure owns what it captures")
                             .related(decl, format!("`{}` refers to data owned elsewhere; capture a `.copy()` instead", name)),
                     );
+                    inits.push(place);
+                } else {
+                    inits.push(self.consume(place));
                 }
-                inits.push(self.consume(place));
             }
             caps.push((own, by_ref));
         }
@@ -9256,6 +9339,18 @@ pub fn is_place(e: &ir::Expr) -> bool {
     }
 }
 
+/// A place that `mut name = ...` can point at for as long as the name is used: one kept in
+/// a variable, not a temporary or a locked value.
+pub fn nameable_place(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Local(_) | K::Deref(_) => true,
+        K::Builtin(Builtin::MapSlot, args) => nameable_place(&args[0].expr),
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, b) | K::Unwrap(b) => nameable_place(b),
+        K::Index(b, _) => matches!(b.ty, Ty::Ptr(_)) || (!matches!(b.ty, Ty::Slice(_)) && nameable_place(b)),
+        _ => false,
+    }
+}
+
 /// Whether a place is memory reached through a raw pointer.
 pub fn through_pointer(e: &ir::Expr) -> bool {
     match &e.kind {
@@ -10157,11 +10252,19 @@ impl<'a> Checker<'a> {
                 LocalKind::Param(ParamMode::Mut) => ("mut ", IxKind::Parameter),
                 LocalKind::Param(ParamMode::Own) => ("own ", IxKind::Parameter),
                 LocalKind::Param(ParamMode::Read) => ("", IxKind::Parameter),
+                // `mut x = place`, a `for mut` element or a `mut` binding.
+                LocalKind::View | LocalKind::Owning if l.by_ref && l.mutable => ("mut ", IxKind::Variable),
                 _ if l.kw.is_some() && l.mutable => ("var ", IxKind::Variable),
                 _ => ("const ", IxKind::Variable),
             };
             let ty = self.show(&l.ty);
-            let view = if l.kind == LocalKind::View && self.is_owned(&l.ty) { "  // a view, not a copy" } else { "" };
+            let view = if l.by_ref && l.mutable && matches!(l.kind, LocalKind::View | LocalKind::Owning) {
+                "  // a mutable view: changes go to the place it names"
+            } else if l.kind == LocalKind::View && self.is_owned(&l.ty) {
+                "  // a view, not a copy"
+            } else {
+                ""
+            };
             let hover = format!("{}{}: {}{}", kw, l.name, ty, view);
             let captured = matches!(l.kind, LocalKind::Capture(_));
             if !captured {
