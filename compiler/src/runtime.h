@@ -512,8 +512,10 @@ static inline uni_out uni_out_string(uni_String *s) {
 }
 
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
-    if (o->file)
-        fwrite(p, 1, (size_t)n, o->file);
+    if (o->file) {
+        /* An empty view may have a null pointer, which `fwrite` must not be given. */
+        if (n > 0) fwrite(p, 1, (size_t)n, o->file);
+    }
     else
         uni_string_push_bytes(o->buf, p, n);
 }
