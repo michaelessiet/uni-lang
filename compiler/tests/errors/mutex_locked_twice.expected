@@ -1,0 +1,6 @@
+error[E0158]: `stats` is locked twice in one statement
+  --> compiler/tests/errors/mutex_locked_twice.uni:8:25
+   |
+ 8 |     stats.lock().best = stats.lock().hits * 2
+   |                         ^^^^^^^^^^^^ locked again here, so this would wait for the lock to its left
+   |     ------------ locked here, and held until the statement ends

@@ -752,6 +752,49 @@ fn walk_match_mut(m: &mut Match, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
+/// The expressions directly inside `e`, in order; the arms of a `match` and the statements
+/// of a block are left out.
+pub fn children(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        ExprKind::Interp(parts) => parts.iter().filter_map(|p| if let IPart::Expr(x, _) = p { Some(x) } else { None }).collect(),
+        ExprKind::Field(b, _)
+        | ExprKind::ErrorMessage(b)
+        | ExprKind::TupleField(b, _)
+        | ExprKind::Len(b)
+        | ExprKind::Unary(_, b)
+        | ExprKind::Cast(b)
+        | ExprKind::Coerce(_, b)
+        | ExprKind::Move(b)
+        | ExprKind::Try(b, None)
+        | ExprKind::Unwrap(b)
+        | ExprKind::SharedNew(b)
+        | ExprKind::WeakNew(b)
+        | ExprKind::HandleCopy(b, _)
+        | ExprKind::Await(b)
+        | ExprKind::AddrOf(b)
+        | ExprKind::Deref(b)
+        | ExprKind::ErrorNew(b) => vec![b],
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) | ExprKind::Try(a, Some(b)) => vec![a, b],
+        ExprKind::SliceRange(a, b, c, _) | ExprKind::If(a, b, c) => vec![a, b, c],
+        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => args.iter().map(|a| &a.expr).collect(),
+        ExprKind::Closure(c) => c.captures.iter().collect(),
+        ExprKind::CallValue(callee, args) => std::iter::once(&**callee).chain(args.iter()).collect(),
+        ExprKind::Iter(l) => {
+            let mut out: Vec<&Expr> = vec![&l.seq];
+            if let IterSource::Split(sep) = &l.source {
+                out.push(sep);
+            }
+            out.extend(l.stages.iter().filter_map(|s| s.body.as_ref()));
+            out.extend(l.body.as_ref());
+            out
+        }
+        ExprKind::Match(m) => vec![&m.scrut],
+        ExprKind::Block(_, tail) => tail.iter().map(|t| &**t).collect(),
+        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => items.iter().collect(),
+        _ => vec![],
+    }
+}
+
 pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match &mut e.kind {
         ExprKind::Interp(parts) => {

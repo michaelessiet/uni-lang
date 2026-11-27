@@ -234,6 +234,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0138 | Copying a value that holds a closure |
 | E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
+| E0158 | One mutex locked twice in one statement |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |

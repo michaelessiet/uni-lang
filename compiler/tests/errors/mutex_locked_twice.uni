@@ -1,0 +1,10 @@
+struct Stats {
+    hits: i64
+    best: i64
+}
+
+fn main() {
+    const stats = Mutex.new(Stats { hits: 3, best: 0 })
+    stats.lock().best = stats.lock().hits * 2
+    print(stats.lock().best)
+}

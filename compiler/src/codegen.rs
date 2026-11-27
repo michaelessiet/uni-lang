@@ -2172,6 +2172,14 @@ impl<'a> Gen<'a> {
                 drops.push(' ');
             }
         }
+        // A mutex the steps lock is held for one element, not for the rest of the statement,
+        // so that the next element can lock it again.
+        let locks = l.stages.iter().filter_map(|s| s.body.as_ref()).chain(l.body.as_ref()).any(expr_locks);
+        if locks {
+            let mk = self.fresh_name("mk");
+            decls = format!("int {} = uni_lock_mark(); {}", mk, decls);
+            drops.push_str(&format!("uni_unlock_to({}); ", mk));
+        }
         code.push_str(&format!("{{ {}{}{} }} if ({}) break; }} ", decls, body, drops, stop));
         if sink == ir::SinkKind::ToList {
             let r = self.fresh_name("r");

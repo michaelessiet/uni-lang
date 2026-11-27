@@ -1994,8 +1994,14 @@ ends (or, in the head of an `if`, loop or `match`, until that expression has
 its value), including when the statement leaves early through `?`, `return`
 or `break`. So nothing can keep a view into the locked value (E0713): take a
 number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
-(E0712). Locking a mutex the same thread already holds, as in
-`m.lock() += m.lock()`, is a panic instead of a hang.
+(E0712). Locking the same mutex twice in one statement, as in
+`m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
+in a statement of its own. In an iterator chain each element locks and
+releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
+Two different mutexes may be locked in one statement, in the order it reaches
+them; as in C, threads that lock the same two in opposite orders can wait for
+each other forever. Locking a mutex the same thread already holds through
+another handle to it is a panic instead of a hang.
 
 **Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
 threads send to and receive from, in order. Like a mutex it is a handle, and

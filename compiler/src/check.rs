@@ -425,6 +425,125 @@ fn parse_int_literal(text: &str) -> Option<u128> {
     }
 }
 
+/// A mutex locked twice in one statement: the first `lock()` holds it until the statement
+/// ends, so the second would wait for it forever (E0158). Only the head of an `if`, loop or
+/// `match` is part of its statement; the branches of an `if` or `match` value never both run.
+fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnostic> {
+    fn key(e: &ir::Expr) -> Option<String> {
+        match &e.kind {
+            K::Local(id) => Some(id.to_string()),
+            K::Field(b, i) => Some(format!("{}.{}", key(b)?, i)),
+            K::TupleField(b, i) => Some(format!("{}.t{}", key(b)?, i)),
+            K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, b) => key(b),
+            _ => None,
+        }
+    }
+    struct Walk<'s> {
+        src: &'s crate::source::Source,
+        out: Vec<Diagnostic>,
+    }
+    impl Walk<'_> {
+        /// `held` is what the statement has locked before `e` runs.
+        fn expr(&mut self, e: &ir::Expr, held: &mut Vec<(String, Span)>) {
+            match &e.kind {
+                K::Builtin(Builtin::MutexLock, args) => {
+                    self.expr(&args[0].expr, held);
+                    let Some(k) = key(&args[0].expr) else { return };
+                    if let Some((_, first)) = held.iter().find(|(h, _)| *h == k) {
+                        let name = self.src.slice(args[0].expr.span).to_string();
+                        if !self.out.iter().any(|d| d.span == e.span) {
+                            self.out.push(
+                                Diagnostic::new("E0158", format!("`{}` is locked twice in one statement", name), e.span, "locked again here, so this would wait for the lock to its left")
+                                    .related(*first, "locked here, and held until the statement ends"),
+                            );
+                        }
+                    } else {
+                        held.push((k, e.span));
+                    }
+                }
+                K::If(c, a, b) => {
+                    self.expr(c, held);
+                    let mut h2 = held.clone();
+                    self.expr(a, held);
+                    self.expr(b, &mut h2);
+                    for x in h2 {
+                        if !held.iter().any(|(h, _)| *h == x.0) {
+                            held.push(x);
+                        }
+                    }
+                }
+                K::Match(m) => {
+                    self.expr(&m.scrut, held);
+                    let before = held.clone();
+                    for arm in &m.arms {
+                        let mut h2 = before.clone();
+                        if let Some(g) = &arm.guard {
+                            self.expr(g, &mut h2);
+                        }
+                        if let ir::ArmBody::Expr(x) = &arm.body {
+                            self.expr(x, &mut h2);
+                        }
+                        for x in h2 {
+                            if !held.iter().any(|(h, _)| *h == x.0) {
+                                held.push(x);
+                            }
+                        }
+                    }
+                }
+                // Statements in a value are statements of their own; only the value counts.
+                K::Block(_, tail) => {
+                    if let Some(t) = tail {
+                        self.expr(t, held);
+                    }
+                }
+                // Each element of a chain is a statement of its own (`codegen.rs`), but what
+                // the statement holds is still held.
+                K::Iter(l) => {
+                    self.expr(&l.seq, held);
+                    if let ir::IterSource::Split(sep) = &l.source {
+                        self.expr(sep, held);
+                    }
+                    let mut h2 = held.clone();
+                    for st in &l.stages {
+                        if let Some(b) = &st.body {
+                            self.expr(b, &mut h2);
+                        }
+                    }
+                    if let Some(b) = &l.body {
+                        self.expr(b, &mut h2);
+                    }
+                }
+                _ => {
+                    for k in ir::children(e) {
+                        self.expr(k, held);
+                    }
+                }
+            }
+        }
+    }
+    let mut w = Walk { src, out: vec![] };
+    for s in stmts {
+        let mut held = vec![];
+        match s {
+            ir::Stmt::Let { init: e, .. } | ir::Stmt::LetTuple { init: e, .. } | ir::Stmt::Discard(e) | ir::Stmt::Expr(e) | ir::Stmt::Assert(e, _) | ir::Stmt::Defer(e) => w.expr(e, &mut held),
+            ir::Stmt::Return(Some(e)) => w.expr(e, &mut held),
+            ir::Stmt::Assign { place, value, .. } => {
+                w.expr(place, &mut held);
+                w.expr(value, &mut held);
+            }
+            ir::Stmt::If { cond: ir::Cond::Bool(e), .. } | ir::Stmt::If { cond: ir::Cond::Some { opt: e, .. }, .. } | ir::Stmt::While { cond: e, .. } => w.expr(e, &mut held),
+            ir::Stmt::ForEach { seq, .. } | ir::Stmt::ForSource { seq, .. } => w.expr(seq, &mut held),
+            ir::Stmt::ForRange { lo, hi, .. } => {
+                w.expr(lo, &mut held);
+                w.expr(hi, &mut held);
+            }
+            ir::Stmt::Match(m) => w.expr(&m.scrut, &mut held),
+            _ => {}
+        }
+    }
+    w.out
+}
+
 /// A number on its own, which an interpolation would only copy into the text: `{4}`.
 fn is_literal(e: &ast::Expr) -> bool {
     match &e.kind {
@@ -2861,6 +2980,14 @@ impl<'a> Checker<'a> {
     // ---------- statements ----------
 
     fn stmt(&mut self, s: &ast::Stmt, out: &mut Vec<ir::Stmt>) {
+        let start = out.len();
+        self.stmt_kind(s, out);
+        for d in double_locks(&out[start..], self.src) {
+            self.err(d);
+        }
+    }
+
+    fn stmt_kind(&mut self, s: &ast::Stmt, out: &mut Vec<ir::Stmt>) {
         match s {
             ast::Stmt::Unsafe { body, .. } => {
                 let saved = std::mem::replace(&mut self.cur.unsafe_ok, true);
