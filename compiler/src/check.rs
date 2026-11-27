@@ -292,6 +292,9 @@ pub struct Checker<'a> {
     alias_args: HashMap<String, Ty>,
     /// Types that implement `Display`: (is a struct, id).
     display_types: HashSet<(bool, usize)>,
+    /// The static `from` functions of each type, which may be several: (is a struct, id of
+    /// the template).
+    froms: HashMap<(bool, usize), Vec<usize>>,
     /// `import c`: headers, libraries, the names the C namespaces go by, and what the
     /// headers declare, read when first needed.
     c_headers: Vec<String>,
@@ -582,6 +585,7 @@ impl<'a> Checker<'a> {
             aliases: vec![],
             alias_args: HashMap::new(),
             display_types: HashSet::new(),
+            froms: HashMap::new(),
             c_headers: vec![],
             c_links: vec![],
             c_aliases: HashMap::new(),
@@ -661,6 +665,7 @@ impl<'a> Checker<'a> {
         self.compute_owned();
         self.check_recursive_types();
         self.resolve_signatures();
+        self.check_froms();
         self.check_implements();
         self.check_field_views();
         for i in 0..self.consts.len() {
@@ -972,7 +977,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports E0508 when method or static function `f` cannot be called here.
-    fn check_fn_visible(&mut self, f: usize, use_span: Span) {
+    fn check_fn_visible(&mut self, f: usize, use_span: Span, label: &str) {
         let decl = self.fns[f].span;
         if self.member_visible(decl, self.fns[f].public) {
             return;
@@ -985,7 +990,8 @@ impl<'a> Checker<'a> {
         };
         let at = self.fns[f].decl.map(|d| d.span.lo).unwrap_or(decl.lo);
         let name = self.fns[f].name.clone();
-        let d = self.private_member(if is_method { "method" } else { "function" }, &name, &tname, use_span, decl, at);
+        let mut d = self.private_member(if is_method { "method" } else { "function" }, &name, &tname, use_span, decl, at);
+        d.label = label.to_string();
         self.err(d);
     }
 
@@ -1738,10 +1744,17 @@ impl<'a> Checker<'a> {
             for m in &decl.methods {
                 let tname = decl.name.name.clone();
                 let fid = self.push_fn(m, Some((Ty::Struct(sid), tname)));
-                if self.structs[sid].methods.contains_key(&m.name.name) || seen.contains_key(&m.name.name) {
+                // A type may have several `from` functions, told apart by what they take.
+                let again = self.structs[sid].methods.contains_key(&m.name.name);
+                if m.name.name == "from" {
+                    self.add_from((true, sid), fid);
+                }
+                if (again && m.name.name != "from") || seen.contains_key(&m.name.name) {
                     self.err(Diagnostic::new("E0112", format!("`{}` is declared twice in `{}`", m.name.name, decl.name.name), m.name.span, "declared again here"));
                 }
-                self.structs[sid].methods.insert(m.name.name.clone(), fid);
+                if !(again && m.name.name == "from") {
+                    self.structs[sid].methods.insert(m.name.name.clone(), fid);
+                }
             }
         }
         self.generic_scope.clear();
@@ -1776,9 +1789,116 @@ impl<'a> Checker<'a> {
             for m in &decl.methods {
                 let tname = decl.name.name.clone();
                 let fid = self.push_fn(m, Some((Ty::Enum(eid), tname)));
+                if m.name.name == "from" {
+                    self.add_from((false, eid), fid);
+                    if self.enums[eid].methods.contains_key("from") {
+                        continue;
+                    }
+                }
                 self.enums[eid].methods.insert(m.name.name.clone(), fid);
             }
         }
+    }
+
+    /// Records a `from` function; each after the first gets a C name of its own.
+    fn add_from(&mut self, key: (bool, usize), fid: usize) {
+        let list = self.froms.entry(key).or_default();
+        if !list.is_empty() {
+            let n = list.len() + 1;
+            self.fns[fid].c_name = format!("{}_{}", self.fns[fid].c_name, n);
+        }
+        list.push(fid);
+    }
+
+    /// A type with several `from` functions: each takes one value and no `self`, and no two
+    /// take the same type, so a call or a `?` can tell which one is meant.
+    fn check_froms(&mut self) {
+        let mut keys: Vec<(bool, usize)> = self.froms.keys().copied().collect();
+        keys.sort();
+        for key in keys {
+            let list = self.froms[&key].clone();
+            if list.len() < 2 {
+                continue;
+            }
+            let tname = if key.0 { self.structs[key.1].name.clone() } else { self.enums[key.1].name.clone() };
+            let own = if key.0 { self.structs[key.1].tparams.len() } else { self.enums[key.1].tparams.len() };
+            let mut seen: Vec<(Ty, Span)> = vec![];
+            for f in list {
+                let info = &self.fns[f];
+                let span = info.span;
+                if info.params.len() != 1 || info.params[0].is_self || info.tparams.len() != own {
+                    self.err(Diagnostic::new(
+                        "E0112",
+                        format!("`{}` has several `from` functions, so each must take one value", tname),
+                        span,
+                        "this one takes `self`, type parameters or a number of values other than one",
+                    ));
+                    continue;
+                }
+                let t = info.params[0].ty.clone();
+                if let Some((_, prev)) = seen.iter().find(|(p, _)| *p == t) {
+                    let prev = *prev;
+                    let shown = self.show(&t);
+                    self.err(
+                        Diagnostic::new("E0112", format!("`{}` has two `from` functions that take `{}`", tname, shown), span, "declared again here")
+                            .related(prev, "first declared here"),
+                    );
+                    continue;
+                }
+                seen.push((t, span));
+            }
+        }
+    }
+
+    /// Which of several `from` functions a call `Type.from(value)` means: the one taking the
+    /// value's type, or else the only one the value converts to. Reports E0145 when none or
+    /// several fit.
+    fn pick_from(&mut self, list: &[usize], tname: &str, owner: &Ty, args: &[ast::Arg]) -> Option<usize> {
+        let [arg] = args else { return Some(list[0]) };
+        if arg.name.is_some() || matches!(arg.value.kind, ast::ExprKind::Closure { .. } | ast::ExprKind::AsyncClosure(_)) {
+            return Some(list[0]);
+        }
+        let sub = self.owner_subst(owner);
+        let mut params = vec![];
+        for &f in list {
+            let pt = self.fns[f].params.first().map(|p| p.ty.clone()).unwrap_or(Ty::Poison);
+            params.push((f, self.subst(&pt, &sub)));
+        }
+        // Looked at for its type only: the call checks it again, which reports any error once.
+        let before = self.diags.len();
+        let v = self.expr(&arg.value, None);
+        self.diags.truncate(before);
+        if v.ty.is_poison() {
+            return Some(list[0]);
+        }
+        if let Some((f, _)) = params.iter().find(|(_, t)| *t == v.ty) {
+            return Some(*f);
+        }
+        let mut fits = vec![];
+        for (f, t) in &params {
+            let before = self.diags.len();
+            let x = self.expr_as(&arg.value, t);
+            if self.diags.len() == before && !x.ty.is_poison() {
+                fits.push((*f, t.clone()));
+            }
+            self.diags.truncate(before);
+        }
+        if fits.len() == 1 {
+            return Some(fits[0].0);
+        }
+        let shown = self.show(&v.ty);
+        let d = if fits.is_empty() {
+            let takes: Vec<String> = params.iter().map(|(_, t)| format!("`{}`", self.show(t))).collect();
+            Diagnostic::new("E0145", format!("no `from` of `{}` takes `{}`", tname, shown), arg.value.span, format!("its `from` functions take {}", join_or(&takes)))
+        } else {
+            let takes: Vec<String> = fits.iter().map(|(_, t)| format!("`{}`", self.show(t))).collect();
+            Diagnostic::new("E0145", format!("`{}.from` could take this value as {}", tname, join_or(&takes)), arg.value.span, format!("say which with `as`, as in `{} as {}`", self.text(arg.value.span), self.show(&fits[0].1)))
+        };
+        self.err(d.related(self.fns[list[0]].span, "`from` declared here"));
+        for a in args {
+            self.expr(&a.value, None);
+        }
+        None
     }
 
     fn compute_owned(&mut self) {
@@ -2610,7 +2730,7 @@ impl<'a> Checker<'a> {
                 let mut early = None;
                 let mut copy = e.clone();
                 ir::walk_expr_mut(&mut copy, &mut |x| {
-                    if matches!(x.kind, K::Try(_)) && early.is_none() {
+                    if matches!(x.kind, K::Try(..)) && early.is_none() {
                         early = Some(x.span);
                     }
                 });
@@ -5204,19 +5324,15 @@ impl<'a> Checker<'a> {
 
     fn try_value(&mut self, v: ir::Expr, span: Span) -> ir::Expr {
         let ret = self.cur.ret.clone();
+        let mut conv = None;
         let inner = match (&v.ty, &ret) {
             (Ty::Poison, _) | (_, Ty::Poison) => return ir::Expr::poison(span),
             (Ty::Option(t), Ty::Option(_)) => (**t).clone(),
             (Ty::Result(t, e1), Ty::Result(_, e2)) => {
                 if e1 != e2 {
-                    let a = self.show(e1);
-                    let b = self.show(&ret);
-                    let mut d = Diagnostic::new("E0121", format!("`?` cannot pass {} `{}` error to a function that returns `{}`", article(&a), a, b), span, "the error types differ");
-                    if let Some(rs) = self.cur.ret_span {
-                        d = d.related(rs, "declared return type");
-                    }
-                    self.err(d);
-                    return ir::Expr::poison(span);
+                    let (e1, e2) = ((**e1).clone(), (**e2).clone());
+                    let Some(c) = self.error_conversion(&e1, &e2, &ret, span) else { return ir::Expr::poison(span) };
+                    conv = Some(Box::new(c));
                 }
                 (**t).clone()
             }
@@ -5243,7 +5359,127 @@ impl<'a> Checker<'a> {
             }
         };
         let v = self.consume(v);
-        self.mk(K::Try(Box::new(v)), inner, span)
+        self.mk(K::Try(Box::new(v), conv), inner, span)
+    }
+
+    /// How `?` turns an error of type `from` into the function's error type `to`: a type that
+    /// implements `Display` becomes an `Error` with that text, and a type with a static
+    /// `from` taking `from` becomes what it returns. Reports E0121 when there is no way.
+    fn error_conversion(&mut self, from: &Ty, to: &Ty, ret: &Ty, span: Span) -> Option<ir::Expr> {
+        let leaf = self.mk(K::TryErr, from.clone(), span);
+        if *to == Ty::Error {
+            if let Some(f) = self.display_method(from) {
+                let call = self.direct_call(f, vec![ir::Arg { expr: leaf, mode: ParamMode::Read }], self.owner_subst(from), span);
+                return Some(self.mk(K::ErrorNew(Box::new(call)), Ty::Error, span));
+            }
+        } else if let Some(f) = self.from_function(to, from) {
+            self.check_fn_visible(f, span, "`?` converts the error with it");
+            let mode = self.fns[f].params[0].mode;
+            let arg = if mode == ParamMode::Own { self.mk(K::Move(Box::new(leaf)), from.clone(), span) } else { leaf };
+            return Some(self.direct_call(f, vec![ir::Arg { expr: arg, mode }], self.owner_subst(to), span));
+        }
+        let a = self.show(from);
+        let b = self.show(ret);
+        let (label, hint) = match (from, to) {
+            (Ty::Struct(_) | Ty::Enum(_), Ty::Error) => (
+                format!("`{}` does not implement `Display`", a),
+                self.type_decl(from).map(|at| (at, format!("add `implements Display` and `fn display(self): String` to `{}`, and `?` will convert it", a))),
+            ),
+            (_, Ty::Struct(_) | Ty::Enum(_)) => {
+                let c = self.show(to);
+                (
+                    format!("`{}` has no `from` that takes `{}`", c, a),
+                    self.type_decl(to).map(|at| (at, format!("add `fn from(own e: {}): {}` to `{}`, and `?` will convert with it", a, c, c))),
+                )
+            }
+            _ => ("the error types differ".to_string(), None),
+        };
+        let mut d = Diagnostic::new("E0121", format!("`?` cannot pass {} `{}` error to a function that returns `{}`", article(&a), a, b), span, label);
+        if let Some(rs) = self.cur.ret_span {
+            d = d.related(rs, "declared return type");
+        }
+        if let Some((at, note)) = hint {
+            d = d.related(at, note);
+        }
+        self.err(d);
+        None
+    }
+
+    /// Where a struct or enum is declared.
+    fn type_decl(&self, t: &Ty) -> Option<Span> {
+        match t {
+            Ty::Struct(sid) => Some(self.structs[*sid].span),
+            Ty::Enum(eid) => Some(self.enums[*eid].span),
+            _ => None,
+        }
+    }
+
+    /// The type arguments of a generic struct or enum instance, for calling its functions.
+    fn owner_subst(&self, t: &Ty) -> HashMap<u32, Ty> {
+        match t {
+            Ty::Struct(sid) => self.struct_subst(*sid),
+            Ty::Enum(eid) => self.enum_subst(*eid),
+            _ => HashMap::new(),
+        }
+    }
+
+    /// The `display` method of a type that implements `Display`.
+    fn display_method(&self, t: &Ty) -> Option<usize> {
+        let (key, methods) = match t {
+            Ty::Struct(sid) => ((true, self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid)), &self.structs[*sid].methods),
+            Ty::Enum(eid) => ((false, self.enums[*eid].template.as_ref().map(|t| t.0).unwrap_or(*eid)), &self.enums[*eid].methods),
+            _ => return None,
+        };
+        if !self.display_types.contains(&key) {
+            return None;
+        }
+        methods.get("display").copied()
+    }
+
+    /// The static `from` functions of a struct or enum.
+    fn from_functions(&self, t: &Ty) -> Vec<usize> {
+        let key = match t {
+            Ty::Struct(sid) => (true, self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid)),
+            Ty::Enum(eid) => (false, self.enums[*eid].template.as_ref().map(|t| t.0).unwrap_or(*eid)),
+            _ => return vec![],
+        };
+        self.froms.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// The `from` of type `to` that `?` converts an error of type `from` with: a static
+    /// function taking exactly that type, with no type parameters of its own.
+    fn from_function(&mut self, to: &Ty, from: &Ty) -> Option<usize> {
+        let sub = self.owner_subst(to);
+        let owner_params = match to {
+            Ty::Struct(sid) => self.structs[self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid)].tparams.len(),
+            Ty::Enum(eid) => self.enums[self.enums[*eid].template.as_ref().map(|t| t.0).unwrap_or(*eid)].tparams.len(),
+            _ => 0,
+        };
+        for f in self.from_functions(to) {
+            let info = &self.fns[f];
+            if info.params.len() != 1 || info.params[0].is_self || info.is_async || info.tparams.len() != owner_params {
+                continue;
+            }
+            let (pt, rt) = (info.params[0].ty.clone(), info.ret.clone());
+            if self.subst(&pt, &sub) == *from && self.subst(&rt, &sub) == *to {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// A call the compiler makes itself, with arguments already checked.
+    fn direct_call(&mut self, f: usize, args: Vec<ir::Arg>, subst: HashMap<u32, Ty>, span: Span) -> ir::Expr {
+        let name = self.fns[f].name.clone();
+        if self.fns[f].blocking {
+            self.blocking_call(&name, span);
+        }
+        if self.fns[f].is_unsafe && !self.cur.unsafe_ok {
+            self.err(Diagnostic::new("E0602", format!("`{}` is an unsafe function", name), span, "this `?` calls it; convert the error inside an `unsafe { }` block"));
+        }
+        let targs: Vec<Ty> = self.fns[f].tparams.iter().map(|p| subst.get(p).cloned().unwrap_or(Ty::Param(*p))).collect();
+        let ret = self.subst(&self.fns[f].ret.clone(), &subst);
+        self.mk(K::Call(f, targs, args), ret, span)
     }
 
     fn block_value(&mut self, b: &ast::Block, exp: Option<&Ty>) -> ir::Expr {
@@ -7570,8 +7806,18 @@ impl<'a> Checker<'a> {
                 };
                 let sid = &sid;
                 if let Some(&f) = self.structs[*sid].methods.get(&name.name) {
+                    let list = if name.name == "from" { self.from_functions(&Ty::Struct(*sid)) } else { vec![] };
+                    let f = if list.len() > 1 {
+                        let tname = self.structs[*sid].name.clone();
+                        match self.pick_from(&list, &tname, &Ty::Struct(*sid), args) {
+                            Some(f) => f,
+                            None => return ir::Expr::poison(span),
+                        }
+                    } else {
+                        f
+                    };
                     self.add_ref(Sym::Fn(f), name.span);
-                    self.check_fn_visible(f, name.span);
+                    self.check_fn_visible(f, name.span, "used here");
                     if self.fns[f].params.first().map(|p| p.is_self).unwrap_or(false) {
                         self.err(Diagnostic::new(
                             "E0109",
@@ -7658,8 +7904,18 @@ impl<'a> Checker<'a> {
                     return self.mk(K::Variant(eid, vi, vals), Ty::Enum(eid), span);
                 }
                 if let Some(&f) = self.enums[eid].methods.get(&name.name) {
+                    let list = if name.name == "from" { self.from_functions(&Ty::Enum(eid)) } else { vec![] };
+                    let f = if list.len() > 1 {
+                        let tname = self.enums[eid].name.clone();
+                        match self.pick_from(&list, &tname, &Ty::Enum(eid), args) {
+                            Some(f) => f,
+                            None => return ir::Expr::poison(span),
+                        }
+                    } else {
+                        f
+                    };
                     self.add_ref(Sym::Fn(f), name.span);
-                    self.check_fn_visible(f, name.span);
+                    self.check_fn_visible(f, name.span, "used here");
                     let sub = self.enum_subst(eid);
                     return self.call_expr(f, args, span, None, sub);
                 }
@@ -7870,7 +8126,7 @@ impl<'a> Checker<'a> {
         };
         if let Some(f) = user {
             self.add_ref(Sym::Fn(f), name.span);
-            self.check_fn_visible(f, name.span);
+            self.check_fn_visible(f, name.span, "used here");
             let first = self.fns[f].params.first();
             let Some(selfp) = first.filter(|p| p.is_self) else {
                 let tn = self.show(&rty);
@@ -8272,6 +8528,14 @@ fn join_and(items: &[String]) -> String {
         0 => String::new(),
         1 => items[0].clone(),
         _ => format!("{} and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
+    }
+}
+
+fn join_or(items: &[String]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        _ => format!("{} or {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
     }
 }
 
@@ -8923,7 +9187,7 @@ impl<'a> Checker<'a> {
             K::Cast(b) => K::Cast(Box::new(self.lift_expr(*b, out))),
             K::Coerce(c, b) => K::Coerce(c, Box::new(self.lift_expr(*b, out))),
             K::Move(b) => K::Move(Box::new(self.lift_expr(*b, out))),
-            K::Try(b) => K::Try(Box::new(self.lift_expr(*b, out))),
+            K::Try(b, conv) => K::Try(Box::new(self.lift_expr(*b, out)), conv),
             K::Unwrap(b) => K::Unwrap(Box::new(self.lift_expr(*b, out))),
             K::ErrorNew(b) => K::ErrorNew(Box::new(self.lift_expr(*b, out))),
             K::SharedNew(b) => K::SharedNew(Box::new(self.lift_expr(*b, out))),

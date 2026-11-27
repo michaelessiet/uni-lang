@@ -1,0 +1,9 @@
+error[E0121]: `?` cannot pass a `ParseError` error to a function that returns `Result<i64, AppError>`
+   --> compiler/tests/errors/try_error_without_from.uni:18:15
+    |
+  5 | enum AppError {
+    |      -------- add `fn from(own e: ParseError): AppError` to `AppError`, and `?` will convert with it
+ 17 | fn load(text: str): Result<i64, AppError> {
+    |                     --------------------- declared return type
+ 18 |     const n = number(text)?
+    |               ^^^^^^^^^^^^^ `AppError` has no `from` that takes `ParseError`

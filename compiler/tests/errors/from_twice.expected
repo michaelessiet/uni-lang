@@ -1,0 +1,7 @@
+error[E0112]: `AppError` has two `from` functions that take `i64`
+  --> compiler/tests/errors/from_twice.uni:8:8
+   |
+ 4 |     fn from(code: i64): AppError {
+   |        ---- first declared here
+ 8 |     fn from(n: i64): AppError {
+   |        ^^^^ declared again here

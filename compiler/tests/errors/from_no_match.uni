@@ -1,0 +1,17 @@
+enum AppError {
+    Code(code: i64)
+    Text(text: String)
+
+    fn from(code: i64): AppError {
+        return AppError.Code(code)
+    }
+
+    fn from(own text: String): AppError {
+        return AppError.Text(text)
+    }
+}
+
+fn main() {
+    const e = AppError.from(true)
+    print(e)
+}

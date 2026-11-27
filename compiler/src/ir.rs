@@ -435,8 +435,11 @@ pub enum ExprKind {
     Coerce(Coerce, Box<Expr>),
     /// Takes the value out of an owning place; the place becomes unusable.
     Move(Box<Expr>),
-    /// `x?`: the success value, or an early return.
-    Try(Box<Expr>),
+    /// `x?`: the success value, or an early return. The second part, when there is one,
+    /// converts the error to the function's error type; it holds one `TryErr`.
+    Try(Box<Expr>, Option<Box<Expr>>),
+    /// Inside the conversion of a `Try`: the error being passed on, owned by the `Try`.
+    TryErr,
     /// `x!`
     Unwrap(Box<Expr>),
     /// `a ?? b`; the bool is true when the result is a view into `a` or `b`.
@@ -715,7 +718,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | ExprKind::Cast(b)
         | ExprKind::Coerce(_, b)
         | ExprKind::Move(b)
-        | ExprKind::Try(b)
+        | ExprKind::Try(b, None)
         | ExprKind::Unwrap(b)
         | ExprKind::SharedNew(b)
         | ExprKind::WeakNew(b)
@@ -724,7 +727,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | ExprKind::AddrOf(b)
         | ExprKind::Deref(b)
         | ExprKind::ErrorNew(b) => walk_expr_mut(b, f),
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) => {
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) | ExprKind::Try(a, Some(b)) => {
             walk_expr_mut(a, f);
             walk_expr_mut(b, f);
         }

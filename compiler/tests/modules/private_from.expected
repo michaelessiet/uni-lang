@@ -1,0 +1,11 @@
+error[E0508]: function `from` of `AppError` is private to module `app.errors`
+  --> compiler/tests/modules/private_from/main.uni:4:12
+   |
+ 4 |     return i64.parse(text)?
+   |            ^^^^^^^^^^^^^^^^ `?` converts the error with it
+   |
+  --> compiler/tests/modules/private_from/app/errors.uni:4:8
+   |
+ 4 |     fn from(own e: Error): AppError {
+   |        ---- declared here without `pub`
+fix: add `pub` before `from` in compiler/tests/modules/private_from/app/errors.uni

@@ -1,0 +1,9 @@
+error[E0121]: `?` cannot pass a `ParseError` error to a function that returns `Result<i64>`
+   --> compiler/tests/errors/try_error_without_display.uni:17:12
+    |
+  1 | enum ParseError {
+    |      ---------- add `implements Display` and `fn display(self): String` to `ParseError`, and `?` will convert it
+ 16 | fn double(text: str): Result<i64> {
+    |                       ----------- declared return type
+ 17 |     return number(text)? * 2
+    |            ^^^^^^^^^^^^^ `ParseError` does not implement `Display`

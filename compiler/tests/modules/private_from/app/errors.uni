@@ -1,0 +1,7 @@
+pub enum AppError {
+    Failed(message: String)
+
+    fn from(own e: Error): AppError {
+        return AppError.Failed(e.message)
+    }
+}

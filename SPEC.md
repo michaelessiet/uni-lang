@@ -472,8 +472,8 @@ fn parse_port(text: str): Result<u16> {
   `message: String` field; `error("...")` creates one.
 - `Result<T, E>` uses your own error type, typically a plain enum, and then
   costs no more than a C error code.
-- `value?` unwraps `Ok` or returns the error from the enclosing function. The
-  error types must match.
+- `value?` unwraps `Ok` or returns the error from the enclosing function,
+  converting it when the function's error type is different (below).
 - `match`, `??`, `.is_ok()` and `.is_error()` also work on results. The
   patterns are `Ok(value)` and `Err(e)`; with an enum error type,
   `Err(MissingKey)` matches one variant.
@@ -482,6 +482,50 @@ fn parse_port(text: str): Result<u16> {
 - A `Result` cannot be silently dropped. Write `_ = f()` to discard one.
 - `main` may return `Result<void>`. If it returns an error, the program prints
   `error: <message>` to standard error and exits with status 1.
+
+**Converting errors with `?`.** When the error of `value?` has another type
+than the function's, `?` converts it, and only then:
+
+- To the built-in `Error`, when the error's type implements `Display`. The
+  message is its `display()`. So a function returning `Result<T>` can use `?`
+  on a `Result<T, ParseError>`, and so can `main` and `test` blocks.
+- To any other type `E`, through a static function of `E` named `from` that
+  takes the error's type and returns `E`. It may take the error with `own`.
+
+```uni
+enum AppError implements Display {
+    Parse(error: ParseError)
+    Io(message: String)
+
+    fn from(own e: ParseError): AppError { return AppError.Parse(e) }
+    fn from(own e: Error): AppError { return AppError.Io(e.message) }
+
+    fn display(self): String {
+        return match self {
+            Parse(e) => "bad config: {e}",
+            Io(m) => m.copy(),
+        }
+    }
+}
+
+fn load(path: str): Result<Config, AppError> {
+    const text = fs.read_text(path)?        // an `Error`, through the second `from`
+    return parse_config(text)?              // a `ParseError`, through the first
+}
+```
+
+- A type may have several `from` functions, each taking one value of a
+  different type; `from` is the only name a type may declare more than once.
+  `AppError.from(e)` calls the one that takes `e`'s type; when none does, or
+  a value such as a literal fits several, it is E0145. Two `from` functions
+  that take the same type are E0112.
+- There is one step at most: an error is not converted to `Error` and then on
+  to another type. A `from` declared in another file must be `pub`
+  (section 12). Errors whose type is a type parameter are not converted.
+- With no way to convert, `?` is E0121, and the message names what to add:
+  `implements Display` with a `display` method, or a `from` function.
+- The conversion runs only when there is an error, in async functions too;
+  it costs one call.
 
 ## 10. Memory [core]
 
@@ -1847,7 +1891,6 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 ## 24. Open questions
 
-- Automatic conversion between error types for `?`.
 - Guards in `match` arms.
 - Multi-line string literals.
 - Local mutable views.
