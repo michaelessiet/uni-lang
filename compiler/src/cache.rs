@@ -47,6 +47,21 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Which build of a command `name` is: its path, size and modification time.
+pub fn tool_identity(name: &str) -> String {
+    find_in_path(name).map(|p| identity(&p)).unwrap_or_else(|| name.to_string())
+}
+
+/// A hash of several texts, kept apart from each other.
+pub fn hash(parts: &[&str]) -> String {
+    let mut h = Sha256::new();
+    for s in parts {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    }
+    h.hex()
+}
+
 /// The key for a build of `src` with these settings. `settings` holds the options that change
 /// the output (debug or release, tests, flags).
 pub fn key(src: &Source, settings: &str, cc: &str) -> String {
@@ -57,7 +72,7 @@ pub fn key(src: &Source, settings: &str, cc: &str) -> String {
     };
     part("uni-build-1");
     part(&std::env::current_exe().map(|p| identity(&p)).unwrap_or_default());
-    part(&find_in_path(cc).map(|p| identity(&p)).unwrap_or_else(|| cc.to_string()));
+    part(&tool_identity(cc));
     part(settings);
     for f in &src.files {
         part(&f.path);
@@ -91,31 +106,103 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
     let d = dir();
     let path = d.join(key);
     std::fs::rename(staged, &path).ok()?;
-    if let Ok(rd) = std::fs::read_dir(&d) {
-        let mut entries: Vec<(SystemTime, PathBuf)> =
-            rd.filter_map(|e| e.ok()).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
-        if entries.len() > MAX_ENTRIES {
+    prune(&d, MAX_ENTRIES);
+    Some(path)
+}
+
+/// Removes the oldest files of a folder beyond `keep`.
+fn prune(d: &Path, keep: usize) {
+    if let Ok(rd) = std::fs::read_dir(d) {
+        let mut entries: Vec<(SystemTime, PathBuf)> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                if m.is_file() {
+                    Some((m.modified().ok()?, e.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if entries.len() > keep {
             entries.sort();
-            for (_, p) in &entries[..entries.len() - MAX_ENTRIES] {
+            for (_, p) in &entries[..entries.len() - keep] {
                 let _ = std::fs::remove_file(p);
             }
         }
     }
+}
+
+// ---------- object files ----------
+
+/// How many object files are kept: a program is a few dozen.
+const MAX_OBJECTS: usize = 4000;
+
+/// Where the object files of debug builds are kept, by a hash of their C and how it was
+/// compiled (`objects.rs`).
+pub fn objects_dir() -> PathBuf {
+    dir().join("objects")
+}
+
+/// Where the runtime of debug builds is kept, compiled once for each C compiler and flags.
+pub fn runtime_dir() -> PathBuf {
+    dir().join("runtime")
+}
+
+/// The object file for a key, if there is one. Using it marks it as recent.
+pub fn object(key: &str) -> Option<PathBuf> {
+    let path = objects_dir().join(format!("{}.o", key));
+    if !path.is_file() {
+        return None;
+    }
+    if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+        let _ = f.set_modified(SystemTime::now());
+    }
     Some(path)
 }
 
-/// Removes every cached executable; returns how many there were and their total size.
+/// Where to compile the object file for a key before `store_object` puts it in place.
+pub fn object_staging(key: &str) -> Option<PathBuf> {
+    let d = objects_dir();
+    std::fs::create_dir_all(&d).ok()?;
+    let n = std::time::SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    Some(d.join(format!("{}.o.tmp{}-{}", key, std::process::id(), n)))
+}
+
+/// Moves a compiled object file into place.
+pub fn store_object(staged: &Path, key: &str) -> Option<PathBuf> {
+    let path = objects_dir().join(format!("{}.o", key));
+    std::fs::rename(staged, &path).ok()?;
+    Some(path)
+}
+
+/// Removes the oldest object files beyond the limit; done after a build that added some.
+pub fn prune_objects() {
+    prune(&objects_dir(), MAX_OBJECTS);
+}
+
+/// Removes every cached executable, object file and runtime; returns how many executables
+/// there were and the total size of everything removed.
 pub fn clear() -> (usize, u64) {
-    let (mut n, mut bytes) = (0, 0);
-    if let Ok(rd) = std::fs::read_dir(dir()) {
+    /// Removes the files of a folder, and with `deep` its folders too.
+    fn walk(d: &Path, deep: bool, n: &mut usize, bytes: &mut u64) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.filter_map(|e| e.ok()) {
-            if let Ok(m) = e.metadata() {
-                if m.is_file() && std::fs::remove_file(e.path()).is_ok() {
-                    n += 1;
-                    bytes += m.len();
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if deep {
+                    walk(&e.path(), deep, n, bytes);
+                    let _ = std::fs::remove_dir(e.path());
                 }
+            } else if std::fs::remove_file(e.path()).is_ok() {
+                *n += 1;
+                *bytes += m.len();
             }
         }
     }
+    let (mut n, mut bytes, mut parts) = (0, 0, 0);
+    walk(&dir(), false, &mut n, &mut bytes);
+    walk(&objects_dir(), true, &mut parts, &mut bytes);
+    walk(&runtime_dir(), true, &mut parts, &mut bytes);
     (n, bytes)
 }

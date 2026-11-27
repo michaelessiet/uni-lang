@@ -2483,6 +2483,7 @@ impl<'a> Checker<'a> {
             };
         }
         self.out[fid] = Some(ir::Function {
+            span: self.fns[fid].span,
             name,
             c_name,
             params,
@@ -6207,6 +6208,7 @@ impl<'a> Checker<'a> {
         }
         self.fns[fid].ret = ret.clone();
         self.out[fid] = Some(ir::Function {
+            span: self.fns[fid].span,
             name: "closure".into(),
             c_name,
             params: pids,
@@ -6383,6 +6385,7 @@ impl<'a> Checker<'a> {
             caps.push((own, by_ref));
         }
         self.out[fid] = Some(ir::Function {
+            span: self.fns[fid].span,
             name: "closure".into(),
             c_name,
             params: pids,

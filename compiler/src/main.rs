@@ -16,6 +16,7 @@ mod json;
 mod lexer;
 mod lsp;
 mod modules;
+mod objects;
 mod mono;
 mod moves;
 mod parser;
@@ -25,6 +26,7 @@ mod source;
 mod toml;
 mod types;
 mod ui;
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
@@ -523,6 +525,50 @@ impl Drop for Artifact {
     }
 }
 
+/// The C compiler's flags for a build, without its files: the same for every C file of a
+/// program and for linking them.
+fn c_flags(opts: &BuildOptions) -> Vec<String> {
+    let mut flags: Vec<String> = vec![];
+    if opts.release {
+        flags.extend(["-O3".into(), "-ffp-contract=off".into()]);
+    } else {
+        flags.extend(["-O0".into(), "-ffp-contract=off".into()]);
+    }
+    // Uni's own messages carry source positions already; `-g` is for stepping through the C.
+    if opts.debug_info {
+        flags.push("-g".into());
+    }
+    if opts.cpu_native {
+        if std::env::consts::ARCH == "aarch64" {
+            flags.push("-mcpu=native".into());
+        } else {
+            flags.push("-march=native".into());
+        }
+    }
+    // Without this the C compiler turns "allocate, then store zeros" into `calloc`, which in
+    // common C libraries is slower than `malloc` for small objects (it skips the per-thread
+    // cache). Zeroed lists still ask for `calloc` themselves.
+    flags.push("-fno-builtin-calloc".into());
+    flags.extend(["-std=gnu11".into(), "-w".into(), "-pthread".into()]);
+    // Extra C compiler flags, for example sanitizers when testing the compiler itself.
+    if let Ok(extra) = std::env::var("UNI_CFLAGS") {
+        flags.extend(extra.split_whitespace().map(|s| s.to_string()));
+    }
+    flags
+}
+
+/// On macOS the debug information is gathered into `out.dSYM` beside the executable. Clang
+/// does this itself when it compiles and links in one step; otherwise `dsymutil` does.
+fn gather_debug_info(out: &Path, opts: &BuildOptions) {
+    if opts.debug_info && cfg!(target_os = "macos") {
+        let mut dsym = out.as_os_str().to_owned();
+        dsym.push(".dSYM");
+        if !Path::new(&dsym).exists() {
+            let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
+        }
+    }
+}
+
 fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) -> bool {
     let dir = scratch_dir();
     let c_path = dir.join("program.c");
@@ -531,45 +577,12 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
         return false;
     }
     let mut cmd = Command::new(c_compiler());
-    if opts.release {
-        cmd.args(["-O3", "-ffp-contract=off"]);
-    } else {
-        cmd.args(["-O0", "-ffp-contract=off"]);
-    }
-    // Uni's own messages carry source positions already; `-g` is for stepping through the C.
-    if opts.debug_info {
-        cmd.arg("-g");
-    }
-    if opts.cpu_native {
-        if std::env::consts::ARCH == "aarch64" {
-            cmd.arg("-mcpu=native");
-        } else {
-            cmd.arg("-march=native");
-        }
-    }
-    // Without this the C compiler turns "allocate, then store zeros" into `calloc`, which in
-    // common C libraries is slower than `malloc` for small objects (it skips the per-thread
-    // cache). Zeroed lists still ask for `calloc` themselves.
-    cmd.arg("-fno-builtin-calloc");
-    cmd.args(["-std=gnu11", "-w", "-pthread"]);
-    // Extra C compiler flags, for example sanitizers when testing the compiler itself.
-    if let Ok(extra) = std::env::var("UNI_CFLAGS") {
-        cmd.args(extra.split_whitespace());
-    }
+    cmd.args(c_flags(opts));
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
     let result = cmd.output();
     let ok = match result {
         Ok(o) if o.status.success() => {
-            // On macOS the debug information is gathered into `out.dSYM` beside the
-            // executable. Clang does this itself when it compiles and links in one step; a
-            // compiler that does not leaves it to `dsymutil`.
-            if opts.debug_info && cfg!(target_os = "macos") {
-                let mut dsym = out.as_os_str().to_owned();
-                dsym.push(".dSYM");
-                if !Path::new(&dsym).exists() {
-                    let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
-                }
-            }
+            gather_debug_info(out, opts);
             true
         }
         Ok(o) => {
@@ -611,7 +624,28 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let program = front_end(l, opts.test, false)?;
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false });
+    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
+    if objects::wanted(&program, opts) {
+        // A debug build: a C file per Uni file, each compiled only when its C changed.
+        let parts = codegen::generate_parts(&program, src, &copts);
+        let build = |out: &Path| objects::build(&parts, &program, src, out, opts);
+        if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
+            if !build(&staged) {
+                let _ = std::fs::remove_file(&staged);
+                return None;
+            }
+            if let Some(exe) = cache::store(&staged, key) {
+                return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
+            }
+            let _ = std::fs::remove_file(&staged);
+        }
+        let dir = scratch_dir();
+        let exe = dir.join("program");
+        let ok = build(&exe);
+        let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
+        return if ok { Some(artifact) } else { None };
+    }
+    let c = codegen::generate(&program, src, &copts);
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {

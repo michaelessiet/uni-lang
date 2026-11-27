@@ -591,6 +591,9 @@ pub struct Function {
     pub is_async: bool,
     /// An `extern fn`: a C function with no body, called through its own C declaration.
     pub is_extern: bool,
+    /// Where it is written: its name, or a closure's start. A debug build compiles each
+    /// file's functions as a C file of their own (`units.rs`).
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

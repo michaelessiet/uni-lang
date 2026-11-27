@@ -386,13 +386,15 @@ static int uni_io_next_deadline(void) {
 
 /* Sleeps until a socket is ready, another thread wakes the loop, a deadline passes or
  * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. */
+UNI_GLOBAL struct pollfd *uni_io_fds;
+UNI_GLOBAL uni_io **uni_io_snap;
+UNI_GLOBAL int64_t uni_io_fds_cap, uni_io_snap_cap;
 static void uni_io_wait(int timeout_ms) {
-    static struct pollfd *fds;
-    static uni_io **snap;
-    static int64_t cap, snap_cap;
     int64_t n = uni_io_count + 1;
-    if (n > cap) uni_grow((void **)&fds, &cap, n, sizeof *fds);
-    if (n > snap_cap) uni_grow((void **)&snap, &snap_cap, n, sizeof *snap);
+    if (n > uni_io_fds_cap) uni_grow((void **)&uni_io_fds, &uni_io_fds_cap, n, sizeof *uni_io_fds);
+    if (n > uni_io_snap_cap) uni_grow((void **)&uni_io_snap, &uni_io_snap_cap, n, sizeof *uni_io_snap);
+    struct pollfd *fds = uni_io_fds;
+    uni_io **snap = uni_io_snap;
     int dl = uni_io_next_deadline();
     if (dl >= 0 && (timeout_ms < 0 || dl < timeout_ms)) timeout_ms = dl;
     fds[0] = (struct pollfd){uni_wake_fds[0], POLLIN, 0};
