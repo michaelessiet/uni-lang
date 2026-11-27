@@ -328,6 +328,16 @@ pub enum StdFn {
     SysWriteBytesAsync,
     SysTlsConnectAsync,
     SysTlsAcceptAsync,
+    SysProcSpawn,
+    SysProcWait,
+    SysProcTryWait,
+    SysProcKill,
+    SysProcWaitAsync,
+    SysProcCollect,
+    SysProcTake,
+    SysZlibNew,
+    SysZlibFeed,
+    SysZlibEnd,
 }
 
 #[derive(Clone, Debug)]

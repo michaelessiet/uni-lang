@@ -1,0 +1,117 @@
+import process
+
+@blocking
+fn blocking_part(): Result<void> {
+    // The two simple functions.
+    print(process.output("printf", ["%s-%s\n", "a", "b"])?)
+    print(process.run("sh", ["-c", "exit 3"])?)
+
+    // Output and error apart, and the exit status.
+    const out = process.command("sh", ["-c", "echo out; echo err >&2; exit 2"]).output_blocking()?
+    print("{out.status} {out.status.code} {out.status.success()}")
+    print("stdout {out.text().trim()}, stderr {out.error_text().trim()}")
+
+    // Input, and much output on both streams at once, which must not get stuck.
+    const big = "x".repeat(200000)
+    const echoed = process.command("sh", ["-c", "cat; cat >&2 < /dev/null; yes e | head -c 300000 >&2"]).stdin_text(big).output_blocking()?
+    print("{echoed.stdout.len} {echoed.stderr.len} {echoed.status.success()}")
+
+    // The folder and the environment.
+    const here = process.command("sh", ["-c", "pwd"]).cwd("compiler/tests").output_blocking()?
+    print(here.text().trim().ends_with("/compiler/tests"))
+    const env = process.command("sh", ["-c", "echo \"[$UNI_A] [$UNI_B] [$HOME]\""]).env("UNI_A", "one").env("UNI_B", "two").env_remove("UNI_B").env_remove("HOME").output_blocking()?
+    print(env.text().trim())
+    const clean = process.command("env", []).clear_env().env("ONLY", "this").output_blocking()?
+    print(clean.text().trim())
+
+    // A signal.
+    const killed = process.command("sh", ["-c", "kill -9 $$"]).output_blocking()?
+    print("{killed.status} {killed.status.code} {killed.status.signal}")
+
+    // Inherited output, and input given to `status`.
+    const st = process.command("sh", ["-c", "read line; echo \"got $line\""]).stdin_text("hello\n").status_blocking()?
+    print(st.success())
+
+    // A child to talk to.
+    var cat = process.command("cat", []).stdin(process.Stdio.Piped).stdout(process.Stdio.Piped).spawn()?
+    print(cat.try_wait()?)
+    cat.stdin.write_blocking("one\n")?
+    print(String.from_utf8(cat.stdout.read_blocking()?)?.trim())
+    cat.stdin.write_blocking("two\n")?
+    cat.stdin.close()
+    print(cat.stdout.read_text_blocking()?.trim())
+    print(cat.wait_blocking()?)
+    print(cat.wait_blocking()?)
+    cat.stdout.close()
+
+    // One program feeding another.
+    var a = process.command("printf", ["c\\nb\\na\\n"]).stdout(process.Stdio.Piped).spawn()?
+    const sorted = process.command("sort", []).stdin_from(mut a.stdout).output_blocking()?
+    print(sorted.text().trim().split("\n").to_list())
+    print(a.wait_blocking()?.success())
+
+    // Killing a child that would run for long.
+    const sleeper = process.command("sleep", ["30"]).spawn()?
+    sleeper.kill()?
+    print(sleeper.wait_blocking()?)
+    sleeper.kill()?
+
+    // A child that does not read its input.
+    print(process.command("true", []).stdin_text(big).output_blocking()?.status)
+    var gone = process.command("true", []).stdin(process.Stdio.Piped).spawn()?
+    _ = gone.wait_blocking()?
+    print(gone.stdin.write_blocking(big))
+    gone.stdin.close()
+
+    // Errors.
+    print(process.command("no-such-program-uni", []).output_blocking())
+    print(process.command("pwd", []).cwd("no/such/folder").output_blocking())
+    print(process.command("cat", []).stdin_text("x").spawn())
+    print(process.command("true", []).spawn()?.stdout.read_blocking())
+    print(process.output("sh", ["-c", "exit 4"]))
+}
+
+async fn async_part(): Result<void> {
+    const out = await process.command("sh", ["-c", "echo async out; echo async err >&2"]).output()?
+    print("{out.text().trim()} / {out.error_text().trim()} / {out.status}")
+    const fed = await process.command("wc", ["-c"]).stdin_bytes("12345".bytes().to_list()).output()?
+    print(fed.text().trim())
+    print(await process.command("sh", ["-c", "exit 5"]).status())
+
+    // Two children at once, piped one into the other, and read as they write.
+    var a = process.command("sh", ["-c", "for i in 1 2 3; do echo line $i; sleep 0.05; done"]).stdout(process.Stdio.Piped).spawn()?
+    var b = process.command("tr", ["a-z", "A-Z"]).stdin_from(mut a.stdout).stdout(process.Stdio.Piped).spawn()?
+    var got = List<u8>.new()
+    while true {
+        const part = await b.stdout.read()?
+        if part.len == 0 {
+            break
+        }
+        got.extend(part)
+    }
+    print(String.from_utf8(got)?.trim().split("\n").to_list())
+    print("{await a.wait()?} {await b.wait()?}")
+    b.stdout.close()
+
+    // Output of a child that was started first.
+    const c = process.command("sh", ["-c", "echo started; echo oops >&2"]).stdout(process.Stdio.Piped).stderr(process.Stdio.Piped).spawn()?
+    const done = await c.output()?
+    print("{done.text().trim()} {done.error_text().trim()}")
+
+    // A read that waits too long.
+    var slow = process.command("sleep", ["5"]).stdout(process.Stdio.Piped).spawn()?
+    const r = await slow.stdout.with_timeout(50).read()
+    print(r)
+    if const e = r.err() {
+        print(process.is_timeout(e))
+    }
+    slow.kill()?
+    print(await slow.wait()?)
+    slow.stdout.close()
+}
+
+async fn main(): Result<void> {
+    const t = spawn(() => blocking_part())
+    await t?
+    await async_part()?
+}

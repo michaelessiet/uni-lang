@@ -3,10 +3,12 @@
 // The server answers each connection in a task of its own, keeps connections alive between
 // requests, limits sizes and times, and routes requests to async handlers through a `Router`
 // with path parameters, middleware, static files, CORS and WebSockets. The client reuses
-// connections, follows redirects, uses proxies and has time limits.
+// connections, follows redirects, uses proxies, has time limits, and decompresses responses
+// sent with `content-encoding: gzip` or `deflate`.
 //
 // In async code the functions return tasks to `await`; each has a `_blocking` version for code
 // that is not async. Header names are kept in lower case.
+import compress
 import crypto
 import date
 import encoding
@@ -2027,6 +2029,15 @@ fn parse_response(b: [u8], head_only: bool): Result<Response> {
                 }
             }
             body.extend(rest[0..n])
+        }
+        // A body the server compressed is given as it was before.
+        const coding = (headers.get("content-encoding") ?? "").trim().to_lower()
+        if coding == "gzip" || coding == "x-gzip" || coding == "deflate" {
+            if body.len > 0 {
+                body = if coding == "deflate" { compress.zlib_decode(body) ?? compress.deflate_decode(body)? } else { compress.gzip_decode(body)? }
+            }
+            headers.remove("content-encoding")
+            headers.remove("content-length")
         }
     }
     return Response { status: status, headers: headers, body: body }

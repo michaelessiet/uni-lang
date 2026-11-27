@@ -15,7 +15,7 @@ use crate::pkg::Packages;
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys", "dev"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev"];
 
 /// Modules of the standard library written in Uni, built into the compiler. Like the others,
 /// no file can replace them. They reach the operating system through the internal `sys` module.
@@ -27,6 +27,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("json", include_str!("../std/json.uni")),
     ("net", include_str!("../std/net.uni")),
     ("http", include_str!("../std/http.uni")),
+    ("process", include_str!("../std/process.uni")),
+    ("compress", include_str!("../std/compress.uni")),
 ];
 
 pub fn std_source(name: &str) -> Option<&'static str> {

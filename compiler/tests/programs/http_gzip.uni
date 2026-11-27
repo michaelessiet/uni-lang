@@ -1,0 +1,36 @@
+import compress
+import http
+
+const TEXT = "a body the server sent compressed"
+
+async fn handler(req: http.Request): http.Response {
+    const data = TEXT.bytes().to_list()
+    var res = http.text(200, TEXT)
+    if req.path() == "/gzip" {
+        res = http.bytes(200, compress.gzip(data) ?? data, "text/plain")
+        res.set_header("content-encoding", "gzip")
+    } else if req.path() == "/deflate" {
+        res = http.bytes(200, compress.zlib(data) ?? data, "text/plain")
+        res.set_header("content-encoding", "deflate")
+    } else if req.path() == "/raw" {
+        res = http.bytes(200, compress.deflate(data) ?? data, "text/plain")
+        res.set_header("content-encoding", "deflate")
+    } else if req.path() == "/broken" {
+        res = http.text(200, "not gzip at all")
+        res.set_header("content-encoding", "gzip")
+    }
+    return res
+}
+
+async fn main(): Result<void> {
+    const server = http.listen(0)?
+    const running = server.run(handler)
+    const base = "http://127.0.0.1:{server.port()}"
+    for path in ["/plain", "/gzip", "/deflate", "/raw"] {
+        const r = await http.get("{base}{path}")?
+        print("{path}: {r.text()}, content-encoding {r.header("content-encoding") ?? "none"}")
+    }
+    print(await http.get("{base}/broken"))
+    running.cancel()
+    server.close()
+}

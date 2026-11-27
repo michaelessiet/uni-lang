@@ -454,7 +454,8 @@ fn item_span(item: &ast::Item) -> Span {
     }
 }
 
-/// The functions of the `io`, `fs`, `os` and `process` modules: parameters, result, and
+/// The functions of the `io`, `fs` and `os` modules, and of `sys` for the standard library's
+/// Uni modules (among them `process` and `compress`): parameters, result, and
 /// whether they may wait (`@blocking`).
 fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
     use ir::StdFn as F;
@@ -483,9 +484,9 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
         ("os", "peak_memory") => (F::OsPeakMemory, vec![], I64, false),
-        ("process", "run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
-        ("process", "output") => (F::ProcessOutput, vec![Ty::Str, strs], res(Ty::String), true),
         // Internal to the standard library's Uni modules.
+        ("sys", "process_run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
+        ("sys", "process_output") => (F::ProcessOutput, vec![Ty::Str, strs.clone()], res(Ty::String), true),
         ("sys", "secure_random") => (F::SysSecureRandom, vec![I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
         ("sys", "random_u64") => (F::SysRandomU64, vec![], Ty::Int(IntKind::U64), false),
         ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
@@ -513,6 +514,20 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_bytes_async") => (F::SysWriteBytesAsync, vec![I64, I64, bytes.clone(), I64], task(res(Ty::Void)), false),
         ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64, I64], task(res(I64)), false),
+        // Child processes: program, arguments, folder, environment changes, whether to start
+        // from an empty environment, and how each of the three streams is connected.
+        ("sys", "proc_spawn") => (F::SysProcSpawn, vec![Ty::Str, strs.clone(), Ty::Str, strs, Ty::Bool, I64, I64, I64], res(Ty::List(Box::new(I64))), false),
+        ("sys", "proc_wait") => (F::SysProcWait, vec![I64], res(I64), true),
+        ("sys", "proc_try_wait") => (F::SysProcTryWait, vec![I64], res(I64), false),
+        ("sys", "proc_kill") => (F::SysProcKill, vec![I64, I64], res(Ty::Void), false),
+        ("sys", "proc_wait_async") => (F::SysProcWaitAsync, vec![I64], task(res(I64)), false),
+        ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64], res(I64), true),
+        ("sys", "proc_take") => (F::SysProcTake, vec![I64, I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
+        // Compression: whether to compress, the format (0 deflate, 1 zlib, 2 gzip, 3 either of
+        // the last two) and the level.
+        ("sys", "zlib_new") => (F::SysZlibNew, vec![Ty::Bool, I64, I64], res(I64), false),
+        ("sys", "zlib_feed") => (F::SysZlibFeed, vec![I64, bytes, Ty::Bool], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), false),
+        ("sys", "zlib_end") => (F::SysZlibEnd, vec![I64], Ty::Void, false),
         _ => return None,
     })
 }
@@ -523,7 +538,6 @@ fn std_names(m: &str) -> &'static str {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
         "os" => "`args`, `env`, `exit`, `cwd` and `peak_memory`",
-        "process" => "`run` and `output`",
         _ => "",
     }
 }
@@ -1518,7 +1532,7 @@ impl<'a> Checker<'a> {
                             "E0501",
                             format!("unknown module `{}`", name),
                             imp.span,
-                            "the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `encoding`, `crypto`, `net` and `http`",
+                            "the standard library has `math`, `os`, `time`, `io`, `fs`, `process`, `random`, `date`, `json`, `encoding`, `crypto`, `compress`, `net` and `http`",
                         ));
                         continue;
                     }
@@ -4327,6 +4341,15 @@ impl<'a> Checker<'a> {
     }
 
     fn unknown_name(&mut self, id: &ast::Ident) {
+        // A standard module written in Uni, such as `process` or `json`.
+        if crate::modules::std_source(&id.name).is_some() {
+            let at = Span::empty_at(self.src.files[self.src.file_index(id.span.lo)].base as u32);
+            self.err(
+                Diagnostic::new("E0504", format!("module `{}` is not imported", id.name), id.span, "used here")
+                    .fix(format!("add `import {}` at the top of the file", id.name), vec![edit(at, format!("import {}\n", id.name))]),
+            );
+            return;
+        }
         let mut candidates: Vec<(String, Option<Span>)> = vec![];
         for scope in &self.cur.scopes {
             for &l in scope {
@@ -8943,7 +8966,6 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
         "os" => &["args", "env", "exit", "cwd", "peak_memory"],
-        "process" => &["run", "output"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         _ => &[],
