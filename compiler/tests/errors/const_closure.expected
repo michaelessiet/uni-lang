@@ -1,0 +1,5 @@
+error[E0120]: a top-level constant must be known at compile time
+  --> compiler/tests/errors/const_closure.uni:1:20
+   |
+ 1 | const LIMIT: i64 = count([1, 2], (x) => x > 1)
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^ this value is computed when the program runs

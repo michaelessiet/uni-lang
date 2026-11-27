@@ -1,0 +1,15 @@
+const LIMIT: i64 = count([1, 2], (x) => x > 1)
+
+fn count(xs: [i64], keep: fn(i64): bool): i64 {
+    var n = 0
+    for x in xs {
+        if keep(x) {
+            n += 1
+        }
+    }
+    return n
+}
+
+fn main() {
+    print(LIMIT)
+}

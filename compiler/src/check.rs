@@ -922,10 +922,11 @@ impl<'a> Checker<'a> {
         self.check_froms();
         self.check_implements();
         self.check_field_views();
+        // Sized before the constants: a closure in one (an error) is a function too.
+        self.out = (0..self.fns.len()).map(|_| None).collect();
         for i in 0..self.consts.len() {
             self.check_const(i);
         }
-        self.out = (0..self.fns.len()).map(|_| None).collect();
         for i in 0..self.fns.len() {
             self.check_fn(i);
         }
@@ -1351,7 +1352,12 @@ impl<'a> Checker<'a> {
                 self.err(unsupported("generic interfaces", decl.name.span));
             }
             let mut methods = vec![];
+            let mut seen: Vec<&str> = vec![];
             for m in &decl.methods {
+                if seen.contains(&m.name.name.as_str()) {
+                    self.err(Diagnostic::new("E0112", format!("`{}` is declared twice in `{}`", m.name.name, decl.name.name), m.name.span, "declared again here"));
+                }
+                seen.push(&m.name.name);
                 if !m.generics.is_empty() {
                     self.err(unsupported("generic interface methods", m.name.span));
                 }
@@ -2832,7 +2838,9 @@ impl<'a> Checker<'a> {
                 // Reported once per local, with every use, after the function is checked.
             }
         }
-        let base = format!("{}_", name.trim_start_matches('_'));
+        // `_0` is a name, but `0_` is not one in C.
+        let trimmed = name.trim_start_matches('_');
+        let base = if trimmed.starts_with(|c: char| c.is_ascii_digit()) { format!("v{}_", trimmed) } else { format!("{}_", trimmed) };
         let mut c_name = base.clone();
         let mut n = 2;
         while self.cur.c_names.contains(&c_name) {
