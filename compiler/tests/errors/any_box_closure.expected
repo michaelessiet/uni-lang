@@ -1,0 +1,5 @@
+error[E0138]: `Holder` cannot be boxed as `any Runner` because it holds a closure or a task
+   --> compiler/tests/errors/any_box_closure.uni:21:32
+    |
+ 21 |     const b: Box<any Runner> = Box.new(Holder { f: make() })
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a `Box<any Runner>` can be copied, and what it holds cannot

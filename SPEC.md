@@ -787,6 +787,32 @@ interface Store {
 ```
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
+- A `Box<any I>` can be copied, which copies the value inside, so a value that
+  holds a closure or a task cannot be boxed as `any I` (E0138).
+
+**What generic code does with a type argument.** A type parameter may stand for
+any type, but the type argument must suit what the generic code does with
+values of it. The compiler works this out from the body of each generic
+function, following its calls to other generic functions, and checks every
+call, function value and closure that gives type arguments:
+
+- Code that **keeps** values of `T` after the call that made them cannot be
+  given a view-bound type for `T` (E0315): `str`, `[T]`, `List<str>`, or a
+  struct holding one. A value is kept when it is an argument or the result of
+  an async function, what an async closure uses (each task keeps a copy),
+  what an owned closure captures, or the contents of a `shared` value. So
+  `later<str>(text)` is refused when `later` is async; `later<String>` is not.
+- Code that **copies** values of `T` cannot be given a type that cannot be
+  copied (E0316): a closure, a task, or a type holding one, and a `shared`
+  handle to one, since `x.copy()` on a handle copies the object. Values are
+  copied by `.copy()`, by the copies a task keeps (an async function's
+  read-only slice arguments, what an async closure uses), by `List.filled`
+  and `extend`, and by boxing as `any I`. `fn dup<T>(x: T): T { return x.copy() }`
+  cannot be given a closure; a list of `shared` handles to closures can be
+  copied, and the copies share the closures.
+
+The error points at the call that gives the type argument, and at the place in
+the generic code that keeps or copies the value.
 
 ## 12. Modules [core]
 
@@ -1906,7 +1932,9 @@ change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
 shared state behind `shared mut` or a `Mutex`. An async closure may be written
 inside a generic function; a value of a type parameter is copied with
-`.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+`.copy()` like any other, so the type argument must own its data and be one
+that can be copied (E0315, E0316; section 11), as for the type parameters of a
+generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is

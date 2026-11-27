@@ -112,6 +112,14 @@ fixed, each with a regression test, and the example no longer works around them.
     Places are told apart exactly as the compiler tells them apart, so code it accepts is
     never stopped. The same work found that a later argument could change what an earlier
     one pointed into (`show(items[0], grow(mut items))`); that is E0208 now.
+11. **Type arguments are checked against what generic code does with them.** A type parameter
+    could stand for a view in an async function or an async closure, as in `later<str>(text)`,
+    and the task kept the view after the text changed; it could stand for a closure, and
+    `fn dup<T>(x: T): T { return x.copy() }` freed the closure twice. Now the compiler works out
+    which type parameters each generic function keeps (in a task, an owned closure or a
+    `shared` value) or copies, following its calls, and refuses a view for the first (E0315)
+    and a closure or task for the second (E0316) at the call that gives the type. Boxing a
+    value that holds a closure as `any I`, which `.copy()` would copy, is E0138.
 
 ### Still open
 
@@ -121,11 +129,6 @@ fixed, each with a regression test, and the example no longer works around them.
   way, or keep the state in a `Mutex`.
 - **A view passed through an interface or a `fn` value** is not held during the call, so a
   change made meanwhile is caught only if the view is used afterwards.
-- **A type parameter can stand for a view** in an async function or an async closure inside a
-  generic function, as in `later<str>(text)`. The task then keeps the view, and nothing checks
-  that the data lives as long as the task does. Likewise a type parameter can stand for a
-  closure, which cannot be copied: `fn dup<T>(x: T): T { return x.copy() }` given a closure
-  frees it twice.
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 - **A closure's parameter types are not inferred for a generic parameter** whose type
