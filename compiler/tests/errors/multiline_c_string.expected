@@ -1,0 +1,5 @@
+error[E0001]: a C string cannot span several lines
+  --> compiler/tests/errors/multiline_c_string.uni:2:15
+   |
+ 2 |     const t = c"""
+   |               ^^^^ write `c"..."` on one line, with `\n` for each line break

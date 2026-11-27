@@ -30,8 +30,11 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
     // out and the rest is read again.
     let mut scratch: Option<String> = None;
     let toks = loop {
-        match lexer::lex_range(scratch.as_deref().unwrap_or(src), lo, hi, false) {
-            Ok(t) => break t,
+        match lexer::lex_range_recovering(scratch.as_deref().unwrap_or(src), lo, hi, false) {
+            Ok((t, soft)) => {
+                errors.extend(soft);
+                break t;
+            }
             Err(d) => {
                 let text = scratch.get_or_insert_with(|| src.to_string());
                 let at = (d.span.lo as usize).clamp(lo, hi.max(lo));

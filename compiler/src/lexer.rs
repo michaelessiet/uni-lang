@@ -251,12 +251,15 @@ pub struct Lexer<'a> {
     brackets: Vec<char>,
     tokens: Vec<Token>,
     comments: bool,
+    /// Errors after which lexing went on: the layout of a multi-line string.
+    soft: Vec<Diagnostic>,
 }
 
 /// Every token of `src` with comments, and without newline tokens: for the formatter, which
 /// takes the text of each token from its span.
 pub fn lex_for_format(src: &str) -> Result<Vec<Token>, Diagnostic> {
-    let mut lx = Lexer { src, pos: 0, end: src.len(), brackets: vec![], tokens: vec![], comments: true };
+    let mut lx = Lexer { src, pos: 0, end: src.len(), brackets: vec![], tokens: vec![], comments: true, soft: vec![] };
+    // A badly laid out multi-line string is still one token, kept as written.
     lx.run()?;
     Ok(lx.tokens.into_iter().filter(|t| t.tok != Tok::Newline).collect())
 }
@@ -272,9 +275,19 @@ pub fn starts_continuation(t: &Tok) -> bool {
 
 /// Lexes `src[lo..hi]`. Inside an interpolation newlines are never significant.
 pub fn lex_range(src: &str, lo: usize, hi: usize, nested: bool) -> Result<Vec<Token>, Diagnostic> {
-    let mut lx = Lexer { src, pos: lo, end: hi, brackets: if nested { vec!['('] } else { vec![] }, tokens: vec![], comments: false };
+    let (toks, soft) = lex_range_recovering(src, lo, hi, nested)?;
+    match soft.into_iter().next() {
+        Some(d) => Err(d),
+        None => Ok(toks),
+    }
+}
+
+/// Like `lex_range`, but the errors after which the tokens still make sense are returned
+/// beside them.
+pub fn lex_range_recovering(src: &str, lo: usize, hi: usize, nested: bool) -> Result<(Vec<Token>, Vec<Diagnostic>), Diagnostic> {
+    let mut lx = Lexer { src, pos: lo, end: hi, brackets: if nested { vec!['('] } else { vec![] }, tokens: vec![], comments: false, soft: vec![] };
     lx.run()?;
-    Ok(cleanup_newlines(lx.tokens, hi))
+    Ok((cleanup_newlines(lx.tokens, hi), lx.soft))
 }
 
 fn cleanup_newlines(tokens: Vec<Token>, end: usize) -> Vec<Token> {
@@ -379,6 +392,11 @@ impl<'a> Lexer<'a> {
                         self.push(Tok::Comment, lo);
                     }
                 }
+                '"' if self.src[self.pos..self.end].starts_with("\"\"\"") => {
+                    self.pos += 3;
+                    let parts = self.multiline_string(lo)?;
+                    self.push(Tok::Str(parts), lo);
+                }
                 '"' => {
                     self.bump();
                     let parts = self.string(lo)?;
@@ -408,7 +426,13 @@ impl<'a> Lexer<'a> {
                         self.bump();
                     }
                     let word = &self.src[lo..self.pos];
-                    if word == "c" && self.peek() == Some('"') {
+                    if word == "c" && self.src[self.pos..self.end].starts_with("\"\"\"") {
+                        let d = self.err(lo, self.pos + 3, "a C string cannot span several lines", "write `c\"...\"` on one line, with `\\n` for each line break");
+                        self.soft.push(d);
+                        self.pos += 3;
+                        self.multiline_string(lo)?;
+                        self.push(Tok::CStr(String::new()), lo);
+                    } else if word == "c" && self.peek() == Some('"') {
                         self.bump();
                         let parts = self.string(lo)?;
                         let mut text = String::new();
@@ -671,59 +695,7 @@ impl<'a> Lexer<'a> {
                     let v = self.escape(lo)?;
                     lit.push(char::from_u32(v).unwrap());
                 }
-                Some('{') => {
-                    if !lit.is_empty() {
-                        parts.push(RawPart::Lit(std::mem::take(&mut lit)));
-                    }
-                    let start = self.pos;
-                    let mut depth = 0i32;
-                    let mut braces = 0i32;
-                    let mut last_colon: Option<usize> = None;
-                    loop {
-                        let p = self.pos;
-                        match self.bump() {
-                            None | Some('\n') => {
-                                return Err(self.err(at, p, "unterminated interpolation", "expected `}` to close this `{`"));
-                            }
-                            // Braces inside the expression pair up: `{if a { "x" } else { "y" }}`.
-                            Some('}') if braces == 0 => break,
-                            Some('{') => braces += 1,
-                            Some('}') => braces -= 1,
-                            Some('(') | Some('[') => depth += 1,
-                            Some(')') | Some(']') => depth -= 1,
-                            Some(':') if depth == 0 && braces == 0 => last_colon = Some(p),
-                            Some('"') => {
-                                // A string inside the interpolation.
-                                loop {
-                                    match self.bump() {
-                                        None | Some('\n') => {
-                                            return Err(self.err(p, self.pos, "unterminated string", "the string starts here and has no closing `\"`"));
-                                        }
-                                        Some('\\') => {
-                                            self.bump();
-                                        }
-                                        Some('"') => break,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    let close = self.pos - 1;
-                    let mut hi = close;
-                    let mut spec = None;
-                    if let Some(c) = last_colon {
-                        if let Some(s) = parse_spec(&self.src[c + 1..close]) {
-                            spec = Some(s);
-                            hi = c;
-                        }
-                    }
-                    if self.src[start..hi].trim().is_empty() {
-                        return Err(self.err(at, close + 1, "empty interpolation", "write an expression between `{` and `}`, or `\\{` for a brace"));
-                    }
-                    parts.push(RawPart::Expr { lo: start, hi, spec });
-                }
+                Some('{') => self.interpolation(at, &mut parts, &mut lit)?,
                 Some('}') => {
                     return Err(self.err(at, at + 1, "unmatched `}` in a string", "write `\\}` for a literal brace"));
                 }
@@ -734,6 +706,156 @@ impl<'a> Lexer<'a> {
             parts.push(RawPart::Lit(lit));
         }
         Ok(parts)
+    }
+
+    /// Lexes a `"""` string after its opening quotes. The text starts on the next line and
+    /// ends at the line before the closing `"""`, which goes on a line of its own; the
+    /// indentation of that line is removed from every line of the text.
+    ///
+    /// Mistakes in its layout are kept in `soft` and the string still ends where it seems to,
+    /// so that its lines are not read as code.
+    fn multiline_string(&mut self, lo: usize) -> Result<Vec<RawPart>, Diagnostic> {
+        let rest = self.src[self.pos..self.end].trim_start_matches([' ', '\t', '\r']);
+        let eol = rest.find('\n').unwrap_or(rest.len());
+        if eol > 0 {
+            let at = self.end - rest.len();
+            let d = self.err(lo, at + eol, "the text of a multi-line string starts on the line after `\"\"\"`", "nothing else may follow `\"\"\"` on this line");
+            self.soft.push(d);
+        }
+        let body = (self.end - rest.len() + eol + 1).min(self.end);
+        // The first pass finds the closing line and its indentation, the second removes it.
+        self.pos = body;
+        let (_, indent) = self.multiline_body(lo, None)?;
+        self.pos = body;
+        self.multiline_body(lo, Some(&indent)).map(|(parts, _)| parts)
+    }
+
+    fn multiline_body(&mut self, lo: usize, indent: Option<&str>) -> Result<(Vec<RawPart>, String), Diagnostic> {
+        let mut parts = vec![];
+        let mut lit = String::new();
+        let mut line_start = true;
+        // Whether this is the second pass, which reports what is wrong.
+        let report = indent.is_some();
+        let found = loop {
+            if line_start {
+                line_start = false;
+                let ls = self.pos;
+                let text = &self.src[ls..self.end];
+                let ws = text.len() - text.trim_start_matches([' ', '\t']).len();
+                if text[ws..].starts_with("\"\"\"") {
+                    // The line break before the closing line is not part of the text.
+                    if lit.ends_with('\n') {
+                        lit.pop();
+                    }
+                    self.pos = ls + ws + 3;
+                    break text[..ws].to_string();
+                }
+                if let Some(ind) = indent {
+                    let blank = text[ws..].starts_with('\n') || text[ws..].starts_with("\r\n");
+                    if text[..ws].starts_with(ind) {
+                        self.pos = ls + ind.len();
+                    } else if blank {
+                        self.pos = ls + ws;
+                    } else {
+                        let d = self.err(ls, ls + ws, "this line of a multi-line string is indented less than its closing `\"\"\"`", "every line starts with the indentation of the closing `\"\"\"`");
+                        self.soft.push(d);
+                        self.pos = ls + ws;
+                    }
+                }
+            }
+            let at = self.pos;
+            match self.bump() {
+                None => {
+                    if report {
+                        let d = self.err(lo, lo + 3, "unterminated multi-line string", "the string starts here and has no closing `\"\"\"`");
+                        self.soft.push(d);
+                    }
+                    break String::new();
+                }
+                Some('\r') if self.peek() == Some('\n') => {}
+                Some('\n') => {
+                    lit.push('\n');
+                    line_start = true;
+                }
+                Some('"') if self.src[at..self.end].starts_with("\"\"\"") => {
+                    if report {
+                        let d = self.err(at, at + 3, "the closing `\"\"\"` of a multi-line string goes on a line of its own", "start a new line before it, or write `\\\"\"\"` for three quotes in the text");
+                        self.soft.push(d);
+                    }
+                    self.pos = at + 3;
+                    break String::new();
+                }
+                Some('\\') => {
+                    let v = self.escape(lo)?;
+                    lit.push(char::from_u32(v).unwrap());
+                }
+                Some('{') => self.interpolation(at, &mut parts, &mut lit)?,
+                Some('}') => {
+                    return Err(self.err(at, at + 1, "unmatched `}` in a string", "write `\\}` for a literal brace"));
+                }
+                Some(c) => lit.push(c),
+            }
+        };
+        if !lit.is_empty() || parts.is_empty() {
+            parts.push(RawPart::Lit(lit));
+        }
+        Ok((parts, found))
+    }
+
+    /// An interpolation `{expr}` or `{expr:spec}`, after its `{` at `at`.
+    fn interpolation(&mut self, at: usize, parts: &mut Vec<RawPart>, lit: &mut String) -> Result<(), Diagnostic> {
+        if !lit.is_empty() {
+            parts.push(RawPart::Lit(std::mem::take(lit)));
+        }
+        let start = self.pos;
+        let mut depth = 0i32;
+        let mut braces = 0i32;
+        let mut last_colon: Option<usize> = None;
+        loop {
+            let p = self.pos;
+            match self.bump() {
+                None | Some('\n') => {
+                    return Err(self.err(at, p, "unterminated interpolation", "expected `}` to close this `{`"));
+                }
+                // Braces inside the expression pair up: `{if a { "x" } else { "y" }}`.
+                Some('}') if braces == 0 => break,
+                Some('{') => braces += 1,
+                Some('}') => braces -= 1,
+                Some('(') | Some('[') => depth += 1,
+                Some(')') | Some(']') => depth -= 1,
+                Some(':') if depth == 0 && braces == 0 => last_colon = Some(p),
+                Some('"') => {
+                    // A string inside the interpolation.
+                    loop {
+                        match self.bump() {
+                            None | Some('\n') => {
+                                return Err(self.err(p, self.pos, "unterminated string", "the string starts here and has no closing `\"`"));
+                            }
+                            Some('\\') => {
+                                self.bump();
+                            }
+                            Some('"') => break,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = self.pos - 1;
+        let mut hi = close;
+        let mut spec = None;
+        if let Some(c) = last_colon {
+            if let Some(s) = parse_spec(&self.src[c + 1..close]) {
+                spec = Some(s);
+                hi = c;
+            }
+        }
+        if self.src[start..hi].trim().is_empty() {
+            return Err(self.err(at, close + 1, "empty interpolation", "write an expression between `{` and `}`, or `\\{` for a brace"));
+        }
+        parts.push(RawPart::Expr { lo: start, hi, spec });
+        Ok(())
     }
 }
 

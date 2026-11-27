@@ -1,0 +1,5 @@
+error[E0001]: the closing `"""` of a multi-line string goes on a line of its own
+  --> compiler/tests/errors/multiline_string_closing.uni:4:18
+   |
+ 4 |         last line"""
+   |                  ^^^ start a new line before it, or write `\"""` for three quotes in the text

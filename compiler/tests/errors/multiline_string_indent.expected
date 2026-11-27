@@ -1,0 +1,5 @@
+error[E0001]: this line of a multi-line string is indented less than its closing `"""`
+  --> compiler/tests/errors/multiline_string_indent.uni:4:1
+   |
+ 4 |       second line
+   | ^^^^^^ every line starts with the indentation of the closing `"""`

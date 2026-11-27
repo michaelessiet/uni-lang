@@ -1,0 +1,49 @@
+fn usage(name: str, width: i64): String {
+    // The closing quotes set the indentation that every line loses.
+    return """
+        usage: {name} [options] FILE
+
+          -w N    wrap at N columns (now {width:>3})
+          -q      say nothing
+        """
+}
+
+fn main() {
+    print(usage("wrap", 80))
+    const poem = """
+    roses are red,
+      "violets" are blue,
+    braces \{ and \} and three quotes: \"""
+    """
+    print(poem)
+    print(poem.lines().count())
+    // Escapes work as in other strings, and the last line break can be kept.
+    const lines = """
+        one\ttab
+        two{"\n"}three
+
+        """
+    print(lines.len)
+    print(lines)
+    // Lines of only spaces, shorter than the indentation, are empty lines.
+    const gap = """
+        a
+  
+        b
+        """
+    print(gap == "a\n\nb")
+    const empty = """
+        """
+    print(empty.len)
+    const json = """
+        \{"lines": {poem.lines().count()}\}
+        """.trim()
+    print(json)
+    match "x\ny" {
+        """
+        x
+        y
+        """ => print("matched a pattern")
+        _ => print("no match")
+    }
+}

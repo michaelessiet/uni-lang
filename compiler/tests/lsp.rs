@@ -329,6 +329,33 @@ fn fixes_formatting_and_structure() {
 }
 
 #[test]
+fn multiline_strings() {
+    let dir = std::env::temp_dir().join(format!("uni-lsp-ml-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("text.uni");
+    let text = "fn main() {\n    const name = \"ada\"\n    const text = \"\"\"\n        hello\n        {name}\n        \"\"\"\n    print(text)\n}\n";
+    std::fs::write(&file, text).unwrap();
+    let mut c = Client::start();
+    let (doc, _) = c.open(&file);
+    assert!(c.diagnostics(&file).is_empty());
+    // The string folds like a block, up to its closing quotes.
+    let folds = c.request("textDocument/foldingRange", obj([("textDocument", doc.clone())]));
+    let ranges: Vec<(i64, i64)> = folds.items().iter().map(|f| (f.get("startLine").int().unwrap(), f.get("endLine").int().unwrap())).collect();
+    assert!(ranges.contains(&(2, 4)), "{:?}", ranges);
+    // A name interpolated on a later line of the string is highlighted where it is.
+    let tokens = c.request("textDocument/semanticTokens/full", obj([("textDocument", doc.clone())]));
+    let data: Vec<i64> = tokens.get("data").items().iter().map(|n| n.int().unwrap()).collect();
+    let (mut line, mut col, mut found) = (0, 0, false);
+    for t in data.chunks(5) {
+        col = if t[0] == 0 { col + t[1] } else { t[1] };
+        line += t[0];
+        found |= (line, col, t[2]) == (4, 9, 4);
+    }
+    assert!(found, "{:?}", data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn help_names_the_editors() {
     let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["lsp", "--help"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

@@ -117,6 +117,7 @@ Literals:
 | Bool | `true`, `false` | |
 | Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` |
 | String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
+| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation |
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
 An interpolated expression may be any expression, braces included:
@@ -124,6 +125,27 @@ An interpolated expression may be any expression, braces included:
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
 zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
 `printf` does.
+
+A multi-line string starts with `"""` at the end of a line and ends with
+`"""` on a line of its own. Its text is the lines in between. The indentation
+of the closing line is removed from every line, so the text can be indented
+with the code around it, and the last line break is not part of it:
+
+```uni
+fn usage(name: str): String {
+    return """
+        usage: {name} [options] FILE
+
+          -q    say nothing
+        """
+}
+```
+
+Here the text starts with `usage` and ends with `nothing`. Every line must
+start with the closing line's indentation, except lines of only spaces, which
+become empty lines. Inside, `"` and `""` need no escape, and `\"""` writes
+three quotes. Escapes and interpolation work as in other strings; an
+interpolation stays on one line. C strings are written on one line.
 
 ## 4. Types [core]
 
@@ -1453,6 +1475,8 @@ the program was written with, and decides everything else:
   it, so aligned comments stay aligned.
 - At most one blank line in a row, none just inside a block, and one after
   every top-level declaration that ends with a block.
+- The lines of a multi-line string are kept exactly as written, closing
+  quotes included, since their indentation is part of the text.
 
 The output is checked to hold exactly the input's tokens, so formatting never
 changes what a program does; a file it cannot keep the meaning of is left
@@ -1831,13 +1855,16 @@ primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | "await" expr
 call         = primary "(" [ argument { "," argument } ] ")" [ block ]
 argument     = [ NAME ":" ] [ "mut" ] expr
+
+STRING       = '"' { char | escape | interpolation } '"'
+             | '"""' newline { line } indent '"""'
+interpolation = "{" expr [ ":" format ] "}"
 ```
 
 ## 24. Open questions
 
 - Field and method privacy inside a module's public types.
 - Automatic conversion between error types for `?`.
-- Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
 - Everything marked [draft] above.

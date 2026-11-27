@@ -112,7 +112,8 @@ and `bench/uni/bench.uni`:
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
-- Printing and interpolation of every supported type, with the format specs.
+- Printing and interpolation of every supported type, with the format specs,
+  in one-line strings and in multi-line ones (`"""`).
 - `import math` (`sqrt`, `abs`, `floor`, `ceil`, `round`, `pow`, `sin`, `cos`,
   `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
   `import os` (`os.args()`).
@@ -266,7 +267,7 @@ A debug-build check that fails prints `panic: <what happened>` and the
 
 | File | Stage |
 |---|---|
-| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation; comments too, for `fmt.rs` |
+| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation, the indentation of multi-line strings; comments too, for `fmt.rs` |
 | `parser.rs` | The grammar of section 23 into `ast.rs` |
 | `check.rs` | Names, types, literal typing, implicit conversions and naming rules; lowers to the typed IR in `ir.rs`, where every move, view and conversion is explicit |
 | `exhaust.rs` | `match` exhaustiveness |

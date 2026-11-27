@@ -12,6 +12,8 @@ use crate::lexer::{self, Tok, Token};
 struct Line {
     /// 0-based source line.
     src_line: usize,
+    /// The source line its last token ends on; later than `src_line` after a multi-line string.
+    end_line: usize,
     tokens: Vec<usize>,
 }
 
@@ -21,9 +23,13 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
     let mut lines: Vec<Line> = vec![];
     for (i, t) in toks.iter().enumerate() {
         let l = line_of(t.span.lo as usize);
+        let end = line_of(t.span.hi as usize);
         match lines.last_mut() {
-            Some(last) if last.src_line == l => last.tokens.push(i),
-            _ => lines.push(Line { src_line: l, tokens: vec![i] }),
+            Some(last) if last.end_line == l => {
+                last.tokens.push(i);
+                last.end_line = end;
+            }
+            _ => lines.push(Line { src_line: l, end_line: end, tokens: vec![i] }),
         }
     }
     let text = |i: usize| -> &str { &src[toks[i].span.lo as usize..toks[i].span.hi as usize] };
@@ -41,7 +47,7 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
         // Blank lines: at most one, and none just inside a block.
         if let Some(p) = prev_line {
             let last = &toks[*p.tokens.last().unwrap()].tok;
-            let gap = line.src_line > p.src_line + 1;
+            let gap = line.src_line > p.end_line + 1;
             let opens = matches!(last, Tok::LBrace | Tok::LParen | Tok::LBracket);
             let closes = matches!(ft, Tok::RBrace | Tok::RParen | Tok::RBracket);
             // A top-level declaration that ends with a block is always followed by a blank line.
