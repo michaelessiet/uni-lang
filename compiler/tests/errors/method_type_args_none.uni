@@ -1,0 +1,13 @@
+// A method without type parameters takes no type arguments.
+struct Counter {
+    n: i64
+
+    fn get(self): i64 {
+        return self.n
+    }
+}
+
+fn main() {
+    const c = Counter { n: 1 }
+    print(c.get<i64>())
+}

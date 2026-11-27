@@ -1,0 +1,10 @@
+fn main() {
+    var seen = 0
+    const n: i64? = 3
+    const doubled = match n {
+        Some(v) => v * 2
+        None => seen += 1
+    }
+    print(doubled)
+    print(seen)
+}

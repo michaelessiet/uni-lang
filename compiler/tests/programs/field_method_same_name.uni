@@ -1,0 +1,42 @@
+struct Counter implements Display {
+    count: i64
+    name: String
+    step: fn(i64): i64
+
+    fn count(self): i64 {
+        return self.count * 2
+    }
+
+    fn name(self): str {
+        return self.name
+    }
+
+    fn step(self, n: i64): i64 {
+        return n + 100
+    }
+
+    fn bump(mut self) {
+        self.count += 1
+    }
+
+    fn display(self): String {
+        return "{self.name}={self.count}"
+    }
+}
+
+fn twice(n: i64): i64 {
+    return n * 2
+}
+
+fn main() {
+    var c = Counter { count: 3, name: "c", step: twice }
+    print(c.count)
+    print(c.count())
+    c.bump()
+    print(c.count)
+    print(c.count())
+    print(c.name())
+    print(c.step(1))
+    print((c.step)(1))
+    print(c)
+}

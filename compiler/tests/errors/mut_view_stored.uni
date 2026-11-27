@@ -1,0 +1,11 @@
+struct Holder {
+    items: List<i64>
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    first.push(3)
+    const h = Holder { items: first }
+    print(h.items)
+}

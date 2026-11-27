@@ -372,7 +372,8 @@ pub interface Database {
     async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
     async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
     // Runs `body` in a transaction: committed when it returns `Ok`, rolled back when it
-    // returns an error, which is then given back.
+    // returns an error, which is then given back. A driver implements it with a generic
+    // `transaction<T>` that gives back what the body returns; here `T` is `void`.
     async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
     async fn close(self)
     @blocking

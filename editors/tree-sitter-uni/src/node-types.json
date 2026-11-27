@@ -1149,6 +1149,10 @@
             "named": true
           },
           {
+            "type": "break_statement",
+            "named": true
+          },
+          {
             "type": "c_string_literal",
             "named": true
           },
@@ -1166,6 +1170,10 @@
           },
           {
             "type": "closure_expression",
+            "named": true
+          },
+          {
+            "type": "continue_statement",
             "named": true
           },
           {
@@ -1222,6 +1230,10 @@
           },
           {
             "type": "reference_expression",
+            "named": true
+          },
+          {
+            "type": "return_statement",
             "named": true
           },
           {
@@ -5252,6 +5264,10 @@
         "required": true,
         "types": [
           {
+            "type": "assignment_statement",
+            "named": true
+          },
+          {
             "type": "await_expression",
             "named": true
           },
@@ -5265,6 +5281,10 @@
           },
           {
             "type": "boolean_literal",
+            "named": true
+          },
+          {
+            "type": "break_statement",
             "named": true
           },
           {
@@ -5285,6 +5305,10 @@
           },
           {
             "type": "closure_expression",
+            "named": true
+          },
+          {
+            "type": "continue_statement",
             "named": true
           },
           {
@@ -5341,6 +5365,10 @@
           },
           {
             "type": "reference_expression",
+            "named": true
+          },
+          {
+            "type": "return_statement",
             "named": true
           },
           {
@@ -7797,6 +7825,10 @@
         "types": [
           {
             "type": "const",
+            "named": false
+          },
+          {
+            "type": "mut",
             "named": false
           },
           {

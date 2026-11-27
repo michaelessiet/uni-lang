@@ -3,4 +3,5 @@ error[E0211]: `var g` would hold a copy of the value, not its place in `groups`
    |
  7 |     var g = groups.get_or_insert("a", Group {})
    |         ^ changes to `g` would not reach `groups`
-   |             ----------------------------------- this is the value's place: change it there, or use `const` to only read it
+   |             ----------------------------------- this is the value's place: name it with `mut` to change it there, or use `const` to only read it
+suggestion: name the value's place: change `var` to `mut` on line 7

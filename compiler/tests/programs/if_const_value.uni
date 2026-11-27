@@ -1,0 +1,37 @@
+struct User {
+    name: String
+    age: i64
+}
+
+fn find(users: [User], name: str): User? {
+    for u in users {
+        if u.name == name {
+            return u.copy()
+        }
+    }
+    return None
+}
+
+fn label(n: i64?): String {
+    return if const v = n { "got {v}" } else { "none" }
+}
+
+fn main() {
+    const user: User? = User { name: "ana", age: 30 }
+    const name: str = if const u = user { u.name } else { "nobody" }
+    print(name)
+    const age = if const u = user { u.age } else { 0 }
+    print(age)
+    const users = [User { name: "ben", age: 4 }]
+    const who = if const u = find(users, "ben") { u.name } else { "nobody".copy() }
+    print(who)
+    const missing = if const u = find(users, "cy") { u.name } else if const v = user { v.name.copy() } else { "nobody".copy() }
+    print(missing)
+    print(label(Some(3)))
+    print(label(None))
+    const pair: (i64, str)? = (1, "one")
+    const text = if const (n, word) = pair { "{n} {word}" } else { "" }
+    print(text)
+    const back = if const _ = pair { 1 } else { 0 }
+    print(back)
+}

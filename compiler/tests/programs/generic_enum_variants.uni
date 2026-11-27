@@ -1,0 +1,40 @@
+enum Wrap<T> {
+    Done(value: T)
+    Failed(message: String)
+    Empty
+
+    fn retry(self, own value: T): Wrap<T> {
+        return match self {
+            Failed(_) => Wrap<T>.Done(value),
+            _ => Wrap<T>.Empty,
+        }
+    }
+}
+
+fn attempt<T>(own v: T, ok: bool): Wrap<T> {
+    if ok {
+        return Wrap.Done(v)
+    }
+    return Wrap<T>.Failed("no")
+}
+
+fn nothing<T>(): Wrap<T> {
+    return Wrap<T>.Empty
+}
+
+fn describe<T>(w: Wrap<T>): str {
+    return match w {
+        Done(_) => "done"
+        Failed(_) => "failed"
+        Empty => "empty"
+    }
+}
+
+fn main() {
+    print(attempt(1, true))
+    print(attempt("x", false))
+    print(describe(attempt(2.5, false)))
+    print(describe(nothing<i64>()))
+    print(attempt(3, false).retry(4))
+    print(nothing<String>())
+}

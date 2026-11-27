@@ -1,0 +1,11 @@
+fn twice(f: fn()) {
+    f()
+    f()
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    twice(() => print(lists.len))
+    first.push(4)
+}

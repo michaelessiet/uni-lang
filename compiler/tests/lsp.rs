@@ -167,6 +167,39 @@ fn hover_definition_and_references() {
     assert!(shown.starts_with("```uni\nasync fn guard(") && shown.contains("Middleware"), "{}", shown);
 }
 
+/// A field and a method with one name: `c.count` is the field, `c.count()` the method.
+#[test]
+fn field_and_method_of_one_name() {
+    let mut c = Client::start();
+    let file = root().join("compiler/tests/programs/field_method_same_name.uni");
+    let (doc, text) = c.open(&file);
+    let d = c.at("textDocument/definition", &doc, at(&text, "print(c.count)", 0, 8));
+    assert_eq!(d.get("range").get("start"), &at(&text, "count: i64", 0, 0));
+    let d = c.at("textDocument/definition", &doc, at(&text, "print(c.count())", 0, 8));
+    assert_eq!(d.get("range").get("start"), &at(&text, "fn count(", 0, 3));
+    let h = c.at("textDocument/hover", &doc, at(&text, "print(c.count())", 0, 8));
+    assert!(h.get("contents").get("value").str().unwrap().contains("fn Counter.count(self): i64"), "{:?}", h);
+}
+
+#[test]
+fn method_type_arguments() {
+    let mut c = Client::start();
+    let store = root().join("examples/24_notes_service/notes/store.uni");
+    let (doc, text) = c.open(&store);
+    // A generic method shows its type parameter; written out, the type arguments come between
+    // the name and the parentheses.
+    let t = text.replacen("n.id = await self.db.transaction(", "n.id = await self.db.transaction<i64>(", 1);
+    c.change(&doc, &t);
+    assert!(c.diagnostics(&store).is_empty());
+    let want = "async fn Database.transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>";
+    let h = c.at("textDocument/hover", &doc, at(&t, "transaction<i64>", 0, 3));
+    let shown = h.get("contents").get("value").str().unwrap();
+    assert!(shown.starts_with(&format!("```uni\n{}\n```", want)), "{}", shown);
+    let s = c.at("textDocument/signatureHelp", &doc, at(&t, "transaction<i64>(async", 0, 17));
+    assert_eq!(s.get("signatures").items()[0].get("label").str(), Some(want));
+    assert_eq!(s.get("activeParameter").int(), Some(0));
+}
+
 #[test]
 fn rename_across_files() {
     let mut c = Client::start();
@@ -272,6 +305,13 @@ fn errors_as_you_type() {
     assert_eq!(d.len(), 1, "{:?}", d);
     assert_eq!(d[0].get("code").str(), Some("E0101"));
     assert!(d[0].get("message").str().unwrap().starts_with("expected `i64`, found `Database`"), "{:?}", d);
+    // A warning is shown as one.
+    let t = text.replacen("    pub async fn count(self): Result<i64> {", "    pub async fn count(self): Result<i64> {\n        print(\"\\\\d{4}\")", 1);
+    c.change(&doc, &t);
+    let d = c.diagnostics(&store);
+    assert_eq!(d.len(), 1, "{:?}", d);
+    assert_eq!(d[0].get("code").str(), Some("W0001"));
+    assert_eq!(d[0].get("severity"), &Json::from(2i64));
     // An error in one file caused by a change in another: removing a method breaks its caller.
     let t = text.replacen("pub async fn create(", "pub async fn created(", 1);
     c.change(&doc, &t);
@@ -326,6 +366,28 @@ fn fixes_formatting_and_structure() {
     assert!(data.len() / 5 >= 12, "{:?}", data);
     let found = c.request("workspace/symbol", obj([("query", "are".into())]));
     assert_eq!(found.items().iter().map(|s| s.get("name").str().unwrap()).collect::<Vec<_>>(), ["area"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `mut` name and a `for mut` element say on hover that they change a place in place.
+#[test]
+fn mutable_views_hover() {
+    let dir = std::env::temp_dir().join(format!("uni-lsp-mut-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("views.uni");
+    let text = "fn main() {\n    var lists: List<List<i64>> = [[1], [2]]\n    mut first = lists[0]\n    first.push(3)\n    for mut x in first {\n        x += 1\n    }\n    print(lists)\n}\n";
+    std::fs::write(&file, text).unwrap();
+    let mut c = Client::start();
+    let (doc, _) = c.open(&file);
+    assert!(c.diagnostics(&file).is_empty());
+    let h = c.at("textDocument/hover", &doc, at(text, "first.push", 0, 1));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nmut first: List<i64>  // a mutable view: changes go to the place it names\n```"));
+    let h = c.at("textDocument/hover", &doc, at(text, "x += 1", 0, 0));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nmut x: i64  // a mutable view: changes go to the place it names\n```"));
+    let hints = c.request("textDocument/inlayHint", obj([("textDocument", doc.clone())]));
+    assert_eq!(hints.items().len(), 1, "{:?}", hints);
+    assert_eq!(hints.items()[0].get("label").str(), Some(": List<i64>"));
+    assert_eq!(hints.items()[0].get("position"), &at(text, "mut first", 0, 9));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

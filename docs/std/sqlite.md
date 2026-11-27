@@ -22,11 +22,12 @@ async fn main(): Result<void> {
     for row in await db.query("select id, title from notes where title like ?", [sqlite.text("%o%")])? {
         print("{row.int("id")} {row.text("title")}")
     }
-    await db.transaction(async (tx) => {
+    const id = await db.transaction(async (tx) => {
         await tx.exec("delete from notes where title = ?", [sqlite.text("Groceries")])?
-        await tx.exec("insert into notes (title) values (?)", [sqlite.text("Shopping")])?
-        return
+        const made = await tx.exec("insert into notes (title) values (?)", [sqlite.text("Shopping")])?
+        return made.last_insert_id()
     })?
+    print("Shopping is note {id}")
     await db.close()
 }
 ```
@@ -61,9 +62,14 @@ Copies of a `Database` refer to the same connection. Close it when done.
 |---|---|
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to its placeholders, in order. Several statements separated by `;` run one after another and take the values in turn. Gives `Result<Changes>` |
 | `db.query(sql, params = [])` | The rows of one statement, as `Result<List<Row>>` |
-| `db.transaction(body)` | Runs `body: fn(Tx): Task<Result<void>>` in a transaction: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` then gives back. Other statements on the database wait until it has finished |
+| `db.transaction<T>(body): Task<Result<T>>` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns. Other statements on the database wait until it has finished |
 | `db.close()` | Closes the database after the statements asked for before it; from then on every operation gives an error. Closing twice is harmless |
-| `db.exec_blocking`, `db.query_blocking`, `db.transaction_blocking`, `db.close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
+| `db.exec_blocking`, `db.query_blocking`, `db.transaction_blocking`, `db.close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
+
+`T` is told by what the body returns: `return made.last_insert_id()` makes it `i64`, and a
+body that returns nothing makes it `void`. It may be written out, as in
+`db.transaction<i64>(...)`. Through [`sql.Database`](sql.md#database) the body returns
+`Result<void>`, since an interface's methods have no type parameters.
 
 ## `Tx`
 
@@ -138,9 +144,7 @@ needed.
 
 - A database opened by a path is waited for up to five seconds when another process holds it
   locked.
-- A task cancelled in the middle of a transaction leaves it open, and the database's other
-  statements waiting; let transactions run to the end.
-- The body of a transaction gives back no value. A value it works out, such as the id of a
-  new row, can come out through a `Mutex` the body captures, as
-  `examples/24_notes_service/notes/store.uni` does.
+- A transaction whose task is cancelled is rolled back, after the statement running then (on
+  a worker thread, where it cannot be stopped) has finished, and the database's other
+  statements go on. A statement of the body that had not started by then is not run.
 - Text that is not valid UTF-8 is read with U+FFFD in place of what is not.

@@ -1,0 +1,7 @@
+fn main() {
+    var items: List<i64> = [1, 2, 3]
+    for mut x in items {
+        x += items[0]
+    }
+    print(items)
+}

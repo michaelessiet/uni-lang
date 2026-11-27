@@ -37,7 +37,7 @@ fn total(numbers: [i64]): i64 {
 }
 
 fn main() {
-    const text = \"hello {1}\"
+    const text = \"hello {0 + 1}\"
     const numbers: List<i64> = [1, 2, 3]
     const maybe: i64? = 5
     const none: String? = None

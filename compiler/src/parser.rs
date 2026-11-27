@@ -891,6 +891,14 @@ impl<'a> Parser<'a> {
                 let value = self.expr()?;
                 Ok(Stmt::Let { kw, is_var, binding, ty, value })
             }
+            Tok::Mut => {
+                let kw = self.advance().span;
+                let name = self.ident()?;
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                self.expect(Tok::Eq)?;
+                let value = self.expr()?;
+                Ok(Stmt::MutLet { kw, name, ty, value })
+            }
             Tok::While => {
                 self.advance();
                 // `while const x = next() { ... }` is `while true { if const x = next() { ... } else { break } }`.
@@ -920,13 +928,7 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 Ok(Stmt::For { is_mut, first, second, iter, body, span: lo.to(self.prev_span()) })
             }
-            Tok::Return => {
-                self.advance();
-                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof) { None } else { Some(self.expr()?) };
-                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
-            }
-            Tok::Break => Ok(Stmt::Break(self.advance().span)),
-            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            Tok::Return | Tok::Break | Tok::Continue => self.jump(),
             Tok::Assert => {
                 self.advance();
                 let cond = self.expr()?;
@@ -944,32 +946,52 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let target = self.expr()?;
-                let op = match self.peek() {
-                    Tok::Eq => Some(None),
-                    Tok::PlusEq => Some(Some(BinOp::Add)),
-                    Tok::MinusEq => Some(Some(BinOp::Sub)),
-                    Tok::StarEq => Some(Some(BinOp::Mul)),
-                    Tok::SlashEq => Some(Some(BinOp::Div)),
-                    Tok::PercentEq => Some(Some(BinOp::Rem)),
-                    Tok::AmpEq => Some(Some(BinOp::BitAnd)),
-                    Tok::PipeEq => Some(Some(BinOp::BitOr)),
-                    Tok::CaretEq => Some(Some(BinOp::BitXor)),
-                    Tok::ShlEq => Some(Some(BinOp::Shl)),
-                    _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    let op_lo = self.span();
-                    if op == Some(BinOp::Shr) {
-                        self.advance();
-                        self.advance();
-                    }
-                    self.advance();
-                    let op_span = op_lo.to(self.prev_span());
-                    let value = self.expr()?;
-                    return Ok(Stmt::Assign { target, op, op_span, value });
-                }
-                Ok(Stmt::Expr(target))
+                self.assignment(target)
+            }
+        }
+    }
+
+    /// An expression statement, or an assignment when an assignment operator follows `target`.
+    fn assignment(&mut self, target: Expr) -> PResult<Stmt> {
+        let op = match self.peek() {
+            Tok::Eq => Some(None),
+            Tok::PlusEq => Some(Some(BinOp::Add)),
+            Tok::MinusEq => Some(Some(BinOp::Sub)),
+            Tok::StarEq => Some(Some(BinOp::Mul)),
+            Tok::SlashEq => Some(Some(BinOp::Div)),
+            Tok::PercentEq => Some(Some(BinOp::Rem)),
+            Tok::AmpEq => Some(Some(BinOp::BitAnd)),
+            Tok::PipeEq => Some(Some(BinOp::BitOr)),
+            Tok::CaretEq => Some(Some(BinOp::BitXor)),
+            Tok::ShlEq => Some(Some(BinOp::Shl)),
+            _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let op_lo = self.span();
+            if op == Some(BinOp::Shr) {
+                self.advance();
+                self.advance();
+            }
+            self.advance();
+            let op_span = op_lo.to(self.prev_span());
+            let value = self.expr()?;
+            return Ok(Stmt::Assign { target, op, op_span, value });
+        }
+        Ok(Stmt::Expr(target))
+    }
+
+    /// `return [value]`, `break` or `continue`: a statement, the right side of `??`, or the
+    /// body of a `match` arm.
+    fn jump(&mut self) -> PResult<Stmt> {
+        let lo = self.span();
+        match self.peek() {
+            Tok::Break => Ok(Stmt::Break(self.advance().span)),
+            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            _ => {
+                self.expect(Tok::Return)?;
+                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof | Tok::Comma | Tok::RParen | Tok::RBracket) { None } else { Some(self.expr()?) };
+                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
             }
         }
     }
@@ -1030,7 +1052,22 @@ impl<'a> Parser<'a> {
                 None
             };
             self.expect(Tok::FatArrow)?;
-            let body = if self.at(&Tok::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
+            let body = if self.at(&Tok::LBrace) {
+                ArmBody::Block(self.block()?)
+            } else {
+                // `None => return 0` and `Some(x) => total += x` are statements in a block of their own.
+                let lo = self.span();
+                let s = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+                    self.jump()?
+                } else {
+                    let e = self.expr()?;
+                    self.assignment(e)?
+                };
+                match s {
+                    Stmt::Expr(e) => ArmBody::Expr(e),
+                    s => ArmBody::Block(Block { stmts: vec![s], span: lo.to(self.prev_span()) }),
+                }
+            };
             arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
@@ -1128,7 +1165,14 @@ impl<'a> Parser<'a> {
         let mut l = self.or()?;
         while self.at(&Tok::QQ) {
             self.advance();
-            let r = self.or()?;
+            // `opt ?? return 0`: the right side may leave instead of giving a value.
+            let r = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+                let lo = self.span();
+                let s = self.jump()?;
+                Expr { kind: ExprKind::Jump(Box::new(s)), span: lo.to(self.prev_span()) }
+            } else {
+                self.or()?
+            };
             l = bin(BinOp::Coalesce, l, r);
         }
         Ok(l)

@@ -203,14 +203,6 @@ pub struct Command {
     // Starts the program, with the given way for each stream that was not set. Output that
     // nobody reads goes nowhere (`quiet`) rather than to a pipe that fills up.
     fn start(self, stdin: i64, stdout: i64, stderr: i64, quiet: bool): Result<Child> {
-        var args: List<str> = []
-        for a in self.args {
-            args.push(a)
-        }
-        var env: List<str> = []
-        for e in self.env_changes {
-            env.push(e)
-        }
         var i = if self.in_mode == UNSET { stdin } else { self.in_mode }
         if self.has_input {
             i = PIPED
@@ -223,7 +215,7 @@ pub struct Command {
         if quiet && e == PIPED {
             e = NULL
         }
-        const ids = sys.proc_spawn(self.program, args, self.dir, env, self.env_cleared, i, o, e)?
+        const ids = sys.proc_spawn(self.program, self.args, self.dir, self.env_changes, self.env_cleared, i, o, e)?
         return Child { pid: ids[0], stdin: Pipe { fd: ids[1], which: 0 }, stdout: Pipe { fd: ids[2], which: 1 }, stderr: Pipe { fd: ids[3], which: 2 } }
     }
 }

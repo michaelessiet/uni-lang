@@ -1,0 +1,116 @@
+import time
+
+// A cancelled task frees what it holds and runs its `defer`s, newest first, after the task it
+// was waiting for has done the same.
+struct Res {
+    name: String
+    items: List<String>
+}
+
+async fn inner(own tag: String): i64 {
+    const held = "inner {tag}".to_upper()
+    defer print("  inner defer {tag}")
+    await time.sleep(10000)
+    print("not reached {held}")
+    return 1
+}
+
+async fn worker(own tag: String): i64 {
+    const r = Res { name: tag.copy(), items: ["a".to_upper(), "b".to_upper()] }
+    defer print("  worker defer {r.name}")
+    var total = 0
+    for i in 0..3 {
+        const piece = "piece {i}".to_upper()
+        defer print("  loop defer {i}")
+        if i == 1 {
+            // Cancelled in the middle of an expression: the temporary is freed too.
+            total += combine(piece.copy(), await inner(tag.copy()))
+        }
+        await time.sleep(1)
+    }
+    defer print("not reached either")
+    return total + r.items.len
+}
+
+fn combine(own s: String, n: i64): i64 {
+    return s.len + n
+}
+
+async fn receiver(own ch: Channel<String>, own tag: String): String {
+    defer print("  receiver defer {tag}")
+    const v = await ch.receive() ?? "nothing".copy()
+    return "{tag} got {v}"
+}
+
+// Takes a value, then waits.
+async fn victim(own ch: Channel<String>): String {
+    const v = await ch.receive() ?? "nothing".copy()
+    defer print("  victim defer {v}")
+    await time.sleep(1)
+    print("not reached")
+    return v.copy()
+}
+
+async fn killer(own target: Task<String>, own go: Channel<bool>) {
+    _ = await go.receive()
+    target.cancel()
+}
+
+async fn spawned(): i64 {
+    const held = "spawned".to_upper()
+    defer print("  spawned defer")
+    const n = await spawn(() => {
+        time.sleep_blocking(30)
+        return "job".to_upper()
+    })
+    return held.len + n.len
+}
+
+async fn main() {
+    print("cancel:")
+    const a = worker("a".to_upper())
+    await time.sleep(30)
+    a.cancel()
+    print("dropped at the end of a block:")
+    if true {
+        const d = worker("d".to_upper())
+        await time.sleep(30)
+    }
+    print("cancelled while a worker thread runs its job:")
+    const c = spawned()
+    await time.sleep(5)
+    c.cancel()
+    await time.sleep(50)
+
+    // A value that reached a receive whose task was cancelled before it went on stays in the
+    // channel, for the next receive.
+    print("receives:")
+    const ch = Channel<String>.new()
+    const first = receiver(ch, "first".copy())
+    await time.sleep(1)
+    ch.send("one".to_upper())
+    first.cancel()
+    print(await receiver(ch, "second".copy()))
+    ch.send("two".to_upper())
+    const r = ch.receive()
+    r.cancel()
+    print(ch.try_receive() ?? "lost".copy())
+    // Cancelled after its receive finished but before it went on: it takes the value, which
+    // is freed with the rest, and stops at its next `await`.
+    print("cancelled with a value to take:")
+    const go = Channel<bool>.new()
+    const k = killer(victim(ch), go)
+    await time.sleep(2)
+    // The value reaches the victim's receive, and the killer runs before the victim goes on.
+    ch.send("three".to_upper())
+    go.send(true)
+    await k
+    await time.sleep(5)
+    print(ch.try_receive() ?? "taken".copy())
+
+    // Tasks still running when `main` ends are cancelled, detached ones too.
+    const e = worker("e".to_upper())
+    e.detach()
+    await time.sleep(5)
+    print("main ends")
+}

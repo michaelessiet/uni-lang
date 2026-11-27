@@ -259,12 +259,8 @@ pub struct Regex implements Display {
             if !matched && (!self.anchored || pos == start) {
                 if cur.len == 0 && self.prefix.len > 0 {
                     match text[pos..text.len].find(self.prefix) {
-                        Some(i) => {
-                            pos += i
-                        }
-                        None => {
-                            break
-                        }
+                        Some(i) => pos += i
+                        None => break
                     }
                 }
                 for j in 0..ncap {

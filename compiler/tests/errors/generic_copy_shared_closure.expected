@@ -1,0 +1,7 @@
+error[E0316]: `dup` copies values of `T`, so `T` cannot be `shared fn(): i64`
+  --> compiler/tests/errors/generic_copy_shared_closure.uni:9:15
+   |
+ 3 |     return x.copy()
+   |            -------- copied here
+ 9 |     const g = dup(f)
+   |               ^^^^^^ `T` is `shared fn(): i64` here, which holds a closure or a task and cannot be copied

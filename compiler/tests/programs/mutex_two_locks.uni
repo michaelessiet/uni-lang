@@ -1,0 +1,46 @@
+struct P {
+    x: i64
+    y: i64
+    names: List<String>
+
+    fn add(mut self, n: i64) {
+        self.x += n
+    }
+
+    fn get(self): i64 {
+        return self.x
+    }
+}
+
+fn sum(a: i64, b: i64): i64 {
+    return a + b
+}
+
+fn main() {
+    const a = Mutex.new(P { x: 1, y: 2, names: [] })
+    const b = Mutex.new(P { x: 10, y: 20, names: ["z"] })
+    print(a.lock().x + b.lock().y)
+    a.lock().x += b.lock().y
+    print("{a.lock().x} {b.lock().y}")
+    a.lock().add(b.lock().x)
+    print(a.lock().get() + b.lock().get())
+    print(sum(a.lock().get(), b.lock().get()))
+    a.lock().names.push(b.lock().names[0].copy())
+    if a.lock().x > b.lock().x {
+        print("bigger")
+    }
+    const n = a.lock().x
+    const t = (a.lock().x, b.lock().x)
+    print(t)
+    print(n)
+    const c = Mutex.new(0)
+    const d = Mutex.new(5)
+    c.lock() += d.lock()
+    const items = [1, 2, 3]
+    // Each element of a chain locks and releases on its own.
+    print(items.iter().map((x) => x * d.lock()).sum())
+    print(items.iter().filter((x) => x > c.lock()).count())
+    const v = if items.len > 2 { c.lock() } else { c.lock() + 1 }
+    print(v)
+    print(c.lock())
+}

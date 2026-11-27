@@ -1,0 +1,9 @@
+Ok(11)
+Ok("n is 10")
+Ok(50)
+bound: 5
+bound: 10
+boxed: 5
+boxed: 10
+boxed, later: 5
+Err(Error { message: "10 is too big" })
