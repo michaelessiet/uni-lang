@@ -1862,7 +1862,8 @@ impl<'a> Checker<'a> {
                 if m.name.name == "from" {
                     self.add_from((true, sid), fid);
                 }
-                if (again && m.name.name != "from") || seen.contains_key(&m.name.name) {
+                // A field may share a method's name: `x.count` is the field, `x.count()` the method.
+                if again && m.name.name != "from" {
                     self.err(Diagnostic::new("E0112", format!("`{}` is declared twice in `{}`", m.name.name, decl.name.name), m.name.span, "declared again here"));
                 }
                 if !(again && m.name.name == "from") {

@@ -414,8 +414,10 @@ struct Rect {
 }
 ```
 
-Fields and methods are declared together in the body. A literal must name
-every field that has no default. Fields and methods marked `pub` can be used
+Fields and methods are declared together in the body. A field and a method
+may have the same name: `c.count` reads the field and `c.count()` calls the
+method, so a field that holds a function is then called as `(c.step)(x)`. A
+literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
 equivalent C struct.
 

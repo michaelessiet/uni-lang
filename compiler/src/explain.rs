@@ -67,7 +67,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("fn area(p: Pont): i64 {\n    return 0\n}\n\nstruct Point {\n    x: i64\n}\n\nfn main() {\n    print(area(Point { x: 1 }))\n}\n"),
       Some("fn area(p: Point): i64 {\n    return 0\n}\n\nstruct Point {\n    x: i64\n}\n\nfn main() {\n    print(area(Point { x: 1 }))\n}\n")),
     e("E0112", "a name declared twice",
-      "Two items, two fields, or two locals visible at once share a name. Locals cannot shadow each other within a function.",
+      "Two items, two fields, two methods, or two locals visible at once share a name. Locals cannot shadow each other within a function. A field and a method may share a name: `c.count` reads the field and `c.count()` calls the method.",
       Some("fn main() {\n    const n = 1\n    const n = 2\n    print(n)\n}\n"),
       Some("fn main() {\n    const n = 1\n    const m = 2\n    print(n + m)\n}\n")),
     e("E0113", "an enum with no variants",

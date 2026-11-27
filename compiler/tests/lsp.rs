@@ -167,6 +167,20 @@ fn hover_definition_and_references() {
     assert!(shown.starts_with("```uni\nasync fn guard(") && shown.contains("Middleware"), "{}", shown);
 }
 
+/// A field and a method with one name: `c.count` is the field, `c.count()` the method.
+#[test]
+fn field_and_method_of_one_name() {
+    let mut c = Client::start();
+    let file = root().join("compiler/tests/programs/field_method_same_name.uni");
+    let (doc, text) = c.open(&file);
+    let d = c.at("textDocument/definition", &doc, at(&text, "print(c.count)", 0, 8));
+    assert_eq!(d.get("range").get("start"), &at(&text, "count: i64", 0, 0));
+    let d = c.at("textDocument/definition", &doc, at(&text, "print(c.count())", 0, 8));
+    assert_eq!(d.get("range").get("start"), &at(&text, "fn count(", 0, 3));
+    let h = c.at("textDocument/hover", &doc, at(&text, "print(c.count())", 0, 8));
+    assert!(h.get("contents").get("value").str().unwrap().contains("fn Counter.count(self): i64"), "{:?}", h);
+}
+
 #[test]
 fn rename_across_files() {
     let mut c = Client::start();
