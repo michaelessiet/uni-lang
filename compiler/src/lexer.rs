@@ -802,6 +802,59 @@ impl<'a> Lexer<'a> {
         Ok((parts, found))
     }
 
+    /// Skips a string inside an interpolation, after its `"` at `at`.
+    fn skip_inner_string(&mut self, at: usize) -> Result<(), Diagnostic> {
+        loop {
+            match self.bump() {
+                None | Some('\n') => {
+                    return Err(self.err(at, self.pos, "unterminated string", "the string starts here and has no closing `\"`"));
+                }
+                Some('\\') => {
+                    self.bump();
+                }
+                Some('"') => return Ok(()),
+                Some('{') => {
+                    // An interpolation of the inner string: up to its matching `}`.
+                    let mut braces = 0;
+                    loop {
+                        let p = self.pos;
+                        match self.bump() {
+                            None | Some('\n') => return Err(self.err(at, p, "unterminated interpolation", "expected `}` to close this `{`")),
+                            Some('}') if braces == 0 => break,
+                            Some('{') => braces += 1,
+                            Some('}') => braces -= 1,
+                            Some('"') => self.skip_inner_string(p)?,
+                            Some('\'') => self.skip_inner_char(),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Skips a character literal inside an interpolation, after its `'`. A malformed one is
+    /// reported when the expression itself is read.
+    fn skip_inner_char(&mut self) {
+        loop {
+            match self.peek() {
+                None | Some('\n') => return,
+                Some('\\') => {
+                    self.bump();
+                    self.bump();
+                }
+                Some('\'') => {
+                    self.bump();
+                    return;
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
     /// An interpolation `{expr}` or `{expr:spec}`, after its `{` at `at`.
     fn interpolation(&mut self, at: usize, parts: &mut Vec<RawPart>, lit: &mut String) -> Result<(), Diagnostic> {
         if !lit.is_empty() {
@@ -824,21 +877,10 @@ impl<'a> Lexer<'a> {
                 Some('(') | Some('[') => depth += 1,
                 Some(')') | Some(']') => depth -= 1,
                 Some(':') if depth == 0 && braces == 0 => last_colon = Some(p),
-                Some('"') => {
-                    // A string inside the interpolation.
-                    loop {
-                        match self.bump() {
-                            None | Some('\n') => {
-                                return Err(self.err(p, self.pos, "unterminated string", "the string starts here and has no closing `\"`"));
-                            }
-                            Some('\\') => {
-                                self.bump();
-                            }
-                            Some('"') => break,
-                            _ => {}
-                        }
-                    }
-                }
+                // A string inside the interpolation, which may have interpolations of its own.
+                Some('"') => self.skip_inner_string(p)?,
+                // A character, which may be a brace or a quote: `{c == '}'}`.
+                Some('\'') => self.skip_inner_char(),
                 _ => {}
             }
         }
