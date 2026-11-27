@@ -257,7 +257,7 @@ fn sanitized_programs() {
         return;
     }
     let mut failures = vec![];
-    for name in ["cancel_cleanup", "generic_keep_copy"] {
+    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy"] {
         let rel = format!("compiler/tests/programs/{}.uni", name);
         let out = Command::new(env!("CARGO_BIN_EXE_uni"))
             .args(["run", &rel])

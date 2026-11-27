@@ -138,8 +138,9 @@ needed.
 
 - A database opened by a path is waited for up to five seconds when another process holds it
   locked.
-- A task cancelled in the middle of a transaction leaves it open, and the database's other
-  statements waiting; let transactions run to the end.
+- A transaction whose task is cancelled is rolled back, after the statement running then (on
+  a worker thread, where it cannot be stopped) has finished, and the database's other
+  statements go on. A statement of the body that had not started by then is not run.
 - The body of a transaction gives back no value. A value it works out, such as the id of a
   new row, can come out through a `Mutex` the body captures, as
   `examples/24_notes_service/notes/store.uni` does.

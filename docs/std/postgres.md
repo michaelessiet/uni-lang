@@ -220,4 +220,7 @@ server (`RAISE NOTICE`) are not errors and are dropped.
   `select`.
 - Prepared statements are not kept: each statement is parsed by the server each time.
 - A task cancelled during a statement leaves its connection in an unknown state, so the pool
-  closes that connection.
+  closes that connection. A transaction whose task is cancelled is rolled back that way: the
+  server ends it when its connection closes, and the pool goes on with the others. A task
+  cancelled while it waits for a connection, or while one is being opened, gives its place
+  in the pool back.

@@ -120,6 +120,19 @@ fixed, each with a regression test, and the example no longer works around them.
     `shared` value) or copies, following its calls, and refuses a view for the first (E0315)
     and a closure or task for the second (E0316) at the call that gives the type. Boxing a
     value that holds a closure as `any I`, which `.copy()` would copy, is E0138.
+12. **A task cancelled in the middle of a `db.transaction`** left the SQLite transaction open
+    and the database's other statements waiting for good. `defer`s and drops did run on
+    cancellation, but the gate was given back by plain code after the body. And a value could
+    be lost between two tasks: a receive cancelled after its value arrived dropped it, so a
+    pool's permit or a database's gate was gone. Now a cancelled transaction is rolled back
+    by a job that waits for the statement running then, the value of an unawaited receive goes
+    back to the channel, a cancelled task takes the value of a task that had already finished
+    and stops at its next `await`, and a waiting task is cleaned up at once, the task it waits
+    for first. Detached tasks still running when
+    `main` ends are cancelled too. `compiler/tests/programs/cancel_cleanup.uni` and
+    `sqlite_cancelled_transaction.uni` run under AddressSanitizer in the tests; PostgreSQL and
+    MySQL (tested on MariaDB too) roll back by closing the connection, and a PostgreSQL task
+    cancelled while it waits for a connection gives its place back.
 
 ### Still open
 
@@ -137,8 +150,6 @@ fixed, each with a regression test, and the example no longer works around them.
   E0107, and a method's type arguments cannot be written out. So `db.transaction` takes a
   body that returns `Result<void>`, and `notes/store.uni` takes a new note's id out of its
   transaction through a `Mutex`.
-- **A task cancelled in the middle of a `db.transaction`** leaves the transaction open and
-  the database's other statements waiting, since nothing runs when a task is dropped.
 
 ## The next step
 

@@ -83,21 +83,28 @@ pub struct Database implements common.Database, common.Executor {
     // Runs `body` in a transaction, which is committed when it returns `Ok` and rolled back
     // when it returns an error. Other statements on the database wait until it has finished.
     // Inside, use `tx`, not the database: a statement on `db` would wait for the transaction.
+    // When the task is cancelled first, the transaction is rolled back, after the statement
+    // running then has finished, and the database's other statements go on.
     pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
         if !(await self.gate.receive() ?? false) {
             return Err(self.closed())
         }
         const h = self.handle
-        const begun = await spawn(() => run_exec(h, "begin", []))
+        const open = Mutex.new(true)
+        var ended = false
+        defer abandon(h, open, self.gate, ended)
+        const begun = await spawn(() => run_open(mut open.lock(), h, "begin", []))
         if const e = begun.err() {
+            ended = true
             self.gate.send(true)
             return Err(e.copy())
         }
-        const result = await body(common.Tx.new(Box.new(TxConn { handle: h })))
+        const result = await body(common.Tx.new(Box.new(TxConn { handle: h, open: open })))
         const commit = result.is_ok()
-        const ended = await spawn(() => finish(h, commit))
+        const finished = await spawn(() => finish(mut open.lock(), h, commit))
+        ended = true
         self.gate.send(true)
-        if const e = ended.err() {
+        if const e = finished.err() {
             return Err(e.copy())
         }
         return result
@@ -142,8 +149,9 @@ pub struct Database implements common.Database, common.Executor {
             self.gate.send(true)
             return Err(e.copy())
         }
-        const result = body(common.Tx.new(Box.new(TxConn { handle: self.handle })))
-        const ended = finish(self.handle, result.is_ok())
+        const open = Mutex.new(true)
+        const result = body(common.Tx.new(Box.new(TxConn { handle: self.handle, open: open })))
+        const ended = finish(mut open.lock(), self.handle, result.is_ok())
         self.gate.send(true)
         if const e = ended.err() {
             return Err(e.copy())
@@ -166,28 +174,69 @@ pub struct Database implements common.Database, common.Executor {
     }
 }
 
-// The connection a transaction runs its statements on.
+// The connection a transaction runs its statements on. `open` is held while a statement runs,
+// and is `false` once the transaction has ended.
 struct TxConn implements common.Executor {
     handle: i64
+    open: Mutex<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
         const h = self.handle
-        return await spawn(() => run_exec(h, sql, params))
+        const open = self.open
+        return await spawn(() => run_open(mut open.lock(), h, sql, params))
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
         const h = self.handle
-        return await spawn(() => run_query(h, sql, params))
+        const open = self.open
+        return await spawn(() => query_open(mut open.lock(), h, sql, params))
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
-        return run_exec(self.handle, sql, params)
+        return run_open(mut self.open.lock(), self.handle, sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        return run_query(self.handle, sql, params)
+        return query_open(mut self.open.lock(), self.handle, sql, params)
+    }
+}
+
+// A statement of a transaction, unless it has ended.
+@blocking
+fn run_open(mut open: bool, h: i64, sql: str, params: [Value]): Result<Changes> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    return run_exec(h, sql, params)
+}
+
+@blocking
+fn query_open(mut open: bool, h: i64, sql: str, params: [Value]): Result<List<Row>> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    return run_query(h, sql, params)
+}
+
+// When a transaction's task was cancelled before it ended: a job rolls it back, once the
+// statement running has finished, and opens the database's gate.
+fn abandon(h: i64, open: Mutex<bool>, gate: Channel<bool>, ended: bool) {
+    if ended {
+        return
+    }
+    spawn(() => {
+        roll_back(mut open.lock(), h)
+        gate.send(true)
+    }).detach()
+}
+
+@blocking
+fn roll_back(mut open: bool, h: i64) {
+    if open {
+        open = false
+        _ = run_exec(h, "rollback", [])
     }
 }
 
@@ -374,7 +423,11 @@ fn run_query(h: i64, sql: str, params: [Value]): Result<List<Row>> {
 
 // Ends a transaction: commits, or rolls back. A commit that fails is rolled back.
 @blocking
-fn finish(h: i64, commit: bool): Result<void> {
+fn finish(mut open: bool, h: i64, commit: bool): Result<void> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    open = false
     if commit {
         const done = run_exec(h, "commit", [])
         if const e = done.err() {
