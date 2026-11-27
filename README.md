@@ -128,13 +128,15 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
 4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`,
    `os` and `process` modules, and programs of several files with `import`
-   and `pub`. The `random`, `date`, `json`, `encoding`, `crypto`, `net` and
-   `http` modules are written in Uni and built into the compiler. Network I/O
-   runs on the async event loop with time limits, TLS for clients and
-   servers, and blocking versions for code that is not async. `http` has a
+   and `pub`. The `random`, `date`, `json`, `encoding`, `crypto`, `net`,
+   `http` and `sqlite` modules are written in Uni and built into the compiler.
+   Network I/O runs on the async event loop with time limits, TLS for clients
+   and servers, and blocking versions for code that is not async. `http` has a
    router with middleware, keep-alive, limits, static files, streaming and
    server-sent events, WebSockets, and a client that reuses connections and
-   follows redirects.)
+   follows redirects. `sqlite` runs statements on a worker thread, with values
+   bound to placeholders and transactions; the library is loaded when a
+   database is first opened.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
    `uni fix`, `uni explain` for every error code, and `check` and `test` on
    folders with `--filter`.)
@@ -143,7 +145,8 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    `remove`, `update`, `fetch`, `deps`. A registry can come later.)
    Next, before step 7: building real programs in Uni and fixing what they
    find ([docs/dogfooding.md](docs/dogfooding.md)). The first is
-   `examples/24_notes_service`, the end-to-end test of the language.
+   `examples/24_notes_service`, the end-to-end test of the language, which
+   keeps its notes in SQLite.
 7. Editor tools. (Done: a parser that carries on after an error; `uni lsp`
    with errors as you type, formatting, fixes, hover, go to definition,
    references, rename, completion, signature help, symbols, inlay hints,

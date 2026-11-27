@@ -954,10 +954,10 @@ system is `@blocking` (section 21), and everything that can fail returns a
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
-`net` and `http` are ordinary Uni source, built into the compiler and
-imported like the others.
-The network functions are async, with `_blocking` versions for a `main` that
-is not async, tests and worker threads.
+`net`, `http` and `sqlite` are ordinary Uni source, built into the compiler
+and imported like the others.
+The network and database functions are async, with `_blocking` versions for a
+`main` that is not async, tests and worker threads.
 
 | `random` | |
 |---|---|
@@ -1089,6 +1089,40 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
 for hosts in `no_proxy` and this computer.
+
+**SQLite.** `import sqlite` opens databases with the system's libsqlite3,
+loaded when the first one is opened, so programs need no SQLite to build. On
+macOS the system's own library is used; `UNI_LIBSQLITE3` names the file
+otherwise. Values reach SQL only through `?` placeholders. Each database is
+one connection: in async code its statements run on a worker thread, one at
+a time, in the order they were asked for. See
+[docs/std/sqlite.md](docs/std/sqlite.md).
+
+```uni
+import sqlite
+
+async fn main(): Result<void> {
+    const db = await sqlite.open("notes.db")?
+    await db.exec("create table if not exists notes (id integer primary key, title text)")?
+    await db.exec("insert into notes (title) values (?)", [sqlite.text("Groceries")])?
+    for row in await db.query("select id, title from notes where title like ?", [sqlite.text("%o%")])? {
+        print("{row.int("id")} {row.text("title")}")
+    }
+    await db.close()
+}
+```
+
+| `sqlite` | |
+|---|---|
+| `sqlite.open(path)`, `sqlite.open_blocking(path)` | `Result<Database>`; the file is created when missing, and `":memory:"` is a database in memory |
+| `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
+| `db.query(sql, params)` | `Result<List<Row>>`, from one statement |
+| `db.transaction(body)` | `body: fn(Tx): Task<Result<void>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; other statements wait for it |
+| `db.close()` | After the statements asked for before it; then every use is an error |
+| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
+| `enum Value { Null, Int, Real, Text, Blob }`; `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
+| `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
+| `row.get(name)`, `row.at(i)`, `row.len()`, `row.columns()`, `row.index(name)` | `Value` copies by name or position |
 
 ## 14. Unsafe code and C interop [core]
 

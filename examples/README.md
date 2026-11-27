@@ -38,7 +38,7 @@ say. Run all commands from the repository root.
 | `21_async` | `async fn`, `await`, `spawn`, `time.sleep`, cancellation |
 | `22_files` | `fs`, `os.env`, `process`, `defer` for cleanup |
 | `23_modules/` | A program in several files: `import`, `pub`, `uni.toml` |
-| `24_notes_service/` | The end-to-end test: an HTTP service with a router, middleware, signed-cookie sessions, a JSON API, WebSocket live updates, static files and a store saved to disk, driven by a scripted client; `test` blocks in its modules |
+| `24_notes_service/` | The end-to-end test: an HTTP service with a router, middleware, signed-cookie sessions, a JSON API, WebSocket live updates, static files and notes kept in SQLite, driven by a scripted client; `test` blocks in its modules |
 | `26_snip/` | A note taker for the terminal, after [Snip](https://snip-notes.vercel.app/): colour when writing to a terminal, notes in a JSON file, `$EDITOR`, search with highlights, tags, pins, markdown drawn in the terminal and an interactive shell. With no arguments it plays a scripted tour, which is what `26_snip.out` holds |
 | `27_lens/` | A CSV viewer for the terminal, after [csvlens](https://github.com/ys-l/csvlens): a CSV parser (quotes, line breaks in cells, separator detection), raw keys read from `/dev/tty`, find with highlights, row and column filters, sorting, frozen columns, marks, and a screen drawn by a `View` that knows nothing of terminals. Piped to a file it prints the table; with nothing to read it plays a scripted tour, which is what `27_lens.out` holds |
 

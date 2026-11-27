@@ -20,9 +20,9 @@ uni test examples/24_notes_service
 
 | File | What it uses |
 |---|---|
-| `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved file |
+| `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved database |
 | `notes/note.uni` | Structs with defaults, an enum implementing `Display`, `Result<T, E>` with a custom error, JSON in and out, `test` blocks |
-| `notes/store.uni` | State behind a `Mutex`, copies that share it, file I/O on a worker thread with `spawn`, `?` through `Result`s |
+| `notes/store.uni` | The notes in SQLite: a table of notes and one of tags, statements on a worker thread, transactions, `?` placeholders, a value out of a transaction through a `Mutex` |
 | `web/session.uni` | Sessions in cookies signed with HMAC-SHA256, constant-time comparison, base64url |
 | `web/live.uni` | A WebSocket hub: every client hears each change; clients that are gone are dropped |
 | `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204; a draft taken out of a `Result` by `match`, and `await` inside an `if` value |
@@ -53,6 +53,14 @@ tests:
 - A closure could not start a task: `(req) => handle(req, app)` was E0704. Without that, and
   with no mutable globals, handlers had no way to reach the app's state.
 - `uni test --filter` listed and counted files none of whose tests matched.
+
+The `sqlite` module found two more, both by running its test under the sanitizers:
+
+- An array literal of owned values passed straight to a slice parameter, as in
+  `db.exec(sql, [sqlite.text(name)])`, leaked its elements: the literal was a C compound
+  literal that nothing dropped. It is a temporary now, dropped after the statement.
+- Printing an empty `String` passed a null pointer to `fwrite`, which C does not allow even
+  for 0 bytes.
 
 The CSV benchmark hit a silent trap, `var g = map.get_or_insert(key, Group {})`, where
 `g.count += 1` changed a copy and the map never saw it. That is now E0211. Looking at what
@@ -115,15 +123,26 @@ fixed, each with a regression test, and the example no longer works around them.
 - **An async closure inside a generic function** is not supported yet (E0900).
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.
+- **A closure's parameter types are not inferred for a generic parameter** whose type
+  parameter appears only in the closure's result: with
+  `fn transaction<T>(body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` is
+  E0107, and a method's type arguments cannot be written out. So `db.transaction` takes a
+  body that returns `Result<void>`, and `notes/store.uni` takes a new note's id out of its
+  transaction through a `Mutex`.
+- **A task cancelled in the middle of a `db.transaction`** leaves the transaction open and
+  the database's other statements waiting, since nothing runs when a task is dropped.
 
 ## The next step
 
 In order, each with the example above (or a new one) as its test.
 
-### 1. A `sqlite` module
+### 1. A `sqlite` module (done)
 
-Most programs need a database. SQLite through the existing C interop, loaded like OpenSSL
-(with `dlopen`, so programs build without it).
+Most programs need a database. SQLite, loaded like OpenSSL (with `dlopen`, so programs build
+without it). Done: [docs/std/sqlite.md](std/sqlite.md) describes the module, and
+`compiler/tests/programs/std_sqlite.uni` tests it. The notes service keeps its notes in
+SQLite, with the same output, and still finds them after a restart; it runs clean under the
+three sanitizers. The plan was:
 
 ```uni
 import sqlite

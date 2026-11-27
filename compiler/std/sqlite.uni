@@ -1,0 +1,559 @@
+// SQLite databases. The library, libsqlite3, is loaded when the first database is opened, so
+// programs build without it. Values reach SQL only through `?` placeholders.
+//
+// In async code, statements run on a worker thread and return tasks: `await db.query(...)`.
+// Each database is one connection, and its statements run one at a time, in the order they
+// were asked for. Each operation has a `_blocking` version for code that is not async, such as
+// a plain `main` or a worker thread.
+import sys
+
+// A value in a column, or one bound to a `?` placeholder.
+pub enum Value implements Display {
+    Null
+    Int(value: i64)
+    Real(value: f64)
+    Text(value: String)
+    Blob(bytes: List<u8>)
+
+    pub fn is_null(self): bool {
+        return match self {
+            Null => true,
+            _ => false,
+        }
+    }
+
+    pub fn as_int(self): i64? {
+        return match self {
+            Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    // A real, or an integer as a real.
+    pub fn as_real(self): f64? {
+        return match self {
+            Real(x) => Some(x),
+            Int(n) => Some(n as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_text(self): String? {
+        return match self {
+            Text(s) => Some(s.copy()),
+            _ => None,
+        }
+    }
+
+    pub fn as_blob(self): List<u8>? {
+        return match self {
+            Blob(b) => Some(b.copy()),
+            _ => None,
+        }
+    }
+
+    // `NULL`, the number, the text, or a blob as `x'0a1b'`.
+    pub fn display(self): String {
+        return match self {
+            Null => "NULL".copy(),
+            Int(n) => "{n}",
+            Real(x) => "{x}",
+            Text(s) => s.copy(),
+            Blob(b) => "x'{hex(b)}'",
+        }
+    }
+}
+
+pub fn int(n: i64): Value {
+    return Value.Int(n)
+}
+
+pub fn real(x: f64): Value {
+    return Value.Real(x)
+}
+
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+pub fn blob(bytes: [u8]): Value {
+    return Value.Blob(bytes.iter().to_list())
+}
+
+// `true` as 1 and `false` as 0, as SQLite keeps them.
+pub fn boolean(b: bool): Value {
+    return Value.Int(if b { 1 } else { 0 })
+}
+
+fn hex(bytes: [u8]): String {
+    const digits = "0123456789abcdef"
+    var out = String.new()
+    for b in bytes {
+        out.push(digits[(b >> 4) as i64..(b >> 4) as i64 + 1])
+        out.push(digits[(b & 15) as i64..(b & 15) as i64 + 1])
+    }
+    return out
+}
+
+// A row of a query's result. Its typed getters convert as SQLite does: NULL is 0 or empty,
+// a real gives its whole part as an integer, and numbers give their text.
+pub struct Row implements Display {
+    names: shared List<String>
+    values: List<Value>
+
+    // The number of columns.
+    pub fn len(self): i64 {
+        return self.values.len
+    }
+
+    // The column names, in order.
+    pub fn columns(self): List<String> {
+        var out: List<String> = []
+        for n in self.names {
+            out.push(n.copy())
+        }
+        return out
+    }
+
+    // Where the column called `name` is. Asking for one the row has not stops the program.
+    pub fn index(self, name: str): i64 {
+        for i in 0..self.names.len {
+            if self.names[i] == name {
+                return i
+            }
+        }
+        panic("the row has no column \"{name}\"; its columns are {self.names.join(", ")}")
+    }
+
+    // A copy of the value of a column.
+    pub fn get(self, name: str): Value {
+        return self.values[self.index(name)].copy()
+    }
+
+    // A copy of the value at `index`, from 0.
+    pub fn at(self, index: i64): Value {
+        return self.values[index].copy()
+    }
+
+    pub fn is_null(self, name: str): bool {
+        return self.values[self.index(name)].is_null()
+    }
+
+    pub fn int(self, name: str): i64 {
+        return to_int(self.values[self.index(name)])
+    }
+
+    pub fn real(self, name: str): f64 {
+        return to_real(self.values[self.index(name)])
+    }
+
+    pub fn text(self, name: str): String {
+        return to_text(self.values[self.index(name)])
+    }
+
+    pub fn blob(self, name: str): List<u8> {
+        return match self.values[self.index(name)] {
+            Blob(b) => b.copy(),
+            Null => List<u8>.new(),
+            other => to_text(other).bytes().to_list(),
+        }
+    }
+
+    // `id: 1, title: Groceries`
+    pub fn display(self): String {
+        var out = String.new()
+        for i in 0..self.values.len {
+            if i > 0 {
+                out.push(", ")
+            }
+            out.push("{self.names[i]}: {self.values[i]}")
+        }
+        return out
+    }
+}
+
+fn to_int(v: Value): i64 {
+    return match v {
+        Int(n) => n,
+        Real(x) => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x as i64 } else { 0 },
+        Text(s) => i64.parse(s.trim()) ?? 0,
+        _ => 0,
+    }
+}
+
+fn to_real(v: Value): f64 {
+    return match v {
+        Real(x) => x,
+        Int(n) => n as f64,
+        Text(s) => f64.parse(s.trim()) ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+fn to_text(v: Value): String {
+    return match v {
+        Text(s) => s.copy(),
+        Null => String.new(),
+        Blob(b) => String.from_utf8_lossy(b),
+        other => "{other}",
+    }
+}
+
+// What a statement changed.
+pub struct Changes {
+    rows: i64
+    rowid: i64
+
+    // How many rows the statements inserted, changed or deleted; not counting what triggers did.
+    pub fn count(self): i64 {
+        return self.rows
+    }
+
+    // The rowid (the `integer primary key`) of the row inserted last on the connection.
+    pub fn last_insert_id(self): i64 {
+        return self.rowid
+    }
+}
+
+// An open database. Copies refer to the same connection; close it when done.
+pub struct Database {
+    handle: i64
+    // Holds one value while no statement runs: `true`, or `false` once the database is closed.
+    gate: Channel<bool>
+
+    // Runs `sql` with `params` bound to its `?` placeholders, in order. Several statements
+    // separated by `;` run one after another and take the values in turn.
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.handle
+        const gate = self.gate
+        return await spawn(() => {
+            const r = run_exec(h, sql, params)
+            gate.send(true)
+            return r
+        })
+    }
+
+    // The rows of one statement, as a list.
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.handle
+        const gate = self.gate
+        return await spawn(() => {
+            const r = run_query(h, sql, params)
+            gate.send(true)
+            return r
+        })
+    }
+
+    // Runs `body` in a transaction, which is committed when it returns `Ok` and rolled back
+    // when it returns an error. Other statements on the database wait until it has finished.
+    // Inside, use `tx`, not the database: a statement on `db` would wait for the transaction.
+    pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.handle
+        const begun = await spawn(() => run_exec(h, "begin", []))
+        if const e = begun.err() {
+            self.gate.send(true)
+            return Err(e.copy())
+        }
+        const result = await body(Tx { handle: h })
+        const commit = result.is_ok()
+        const ended = await spawn(() => finish(h, commit))
+        self.gate.send(true)
+        if const e = ended.err() {
+            return Err(e.copy())
+        }
+        return result
+    }
+
+    // Closes the database once the statements asked for before have run. Using it afterwards
+    // is an error.
+    pub async fn close(self) {
+        if await self.gate.receive() ?? false {
+            sys.sqlite_close(self.handle)
+        }
+        self.gate.send(false)
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const r = run_exec(self.handle, sql, params)
+        self.gate.send(true)
+        return r
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const r = run_query(self.handle, sql, params)
+        self.gate.send(true)
+        return r
+    }
+
+    @blocking
+    pub fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const begun = run_exec(self.handle, "begin", [])
+        if const e = begun.err() {
+            self.gate.send(true)
+            return Err(e.copy())
+        }
+        const result = body(Tx { handle: self.handle })
+        const ended = finish(self.handle, result.is_ok())
+        self.gate.send(true)
+        if const e = ended.err() {
+            return Err(e.copy())
+        }
+        return result
+    }
+
+    @blocking
+    pub fn close_blocking(self) {
+        if self.gate.receive_blocking() ?? false {
+            sys.sqlite_close(self.handle)
+        }
+        self.gate.send(false)
+    }
+
+    // The gate stays shut for good.
+    fn closed(self): Error {
+        self.gate.send(false)
+        return error("the database is closed")
+    }
+}
+
+// A transaction in progress, given to the body of `db.transaction`.
+pub struct Tx {
+    handle: i64
+
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        const h = self.handle
+        return await spawn(() => run_exec(h, sql, params))
+    }
+
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        const h = self.handle
+        return await spawn(() => run_query(h, sql, params))
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        return run_exec(self.handle, sql, params)
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return run_query(self.handle, sql, params)
+    }
+}
+
+// Opens the database in the file at `path`, creating it when it is missing; `":memory:"` is
+// a new database in memory. Opening runs on a worker thread.
+pub async fn open(path: str): Result<Database> {
+    const p = path.copy()
+    const h = await spawn(() => sys.sqlite_open(p))?
+    return database(h)
+}
+
+@blocking
+pub fn open_blocking(path: str): Result<Database> {
+    return database(sys.sqlite_open(path)?)
+}
+
+fn database(handle: i64): Database {
+    const gate = Channel<bool>.new()
+    gate.send(true)
+    return Database { handle: handle, gate: gate }
+}
+
+// ---------- running statements, on the thread that holds the connection ----------
+
+// The start of a statement, for messages.
+fn shown(sql: str): String {
+    const s = sql.trim()
+    if s.len <= 60 {
+        return s.copy()
+    }
+    var end = 57
+    while end > 0 && (s[end] & 192) == 128 {
+        end -= 1
+    }
+    return "{s[0..end]}..."
+}
+
+fn failed(sql: str, e: Error): Error {
+    return error("cannot run \"{shown(sql)}\": {e.message}")
+}
+
+// `cannot run "select ?": 2 values were given for 1 placeholder`
+fn miscounted(sql: str, values: i64, placeholders: i64): Error {
+    const v = if values == 1 { "1 value was" } else { "{values} values were" }
+    const p = if placeholders == 1 { "1 placeholder" } else { "{placeholders} placeholders" }
+    return error("cannot run \"{shown(sql)}\": {v} given for {p}")
+}
+
+fn bind(st: i64, at: i64, v: Value): Result<void> {
+    return match v {
+        Null => sys.sqlite_bind_null(st, at),
+        Int(n) => sys.sqlite_bind_int(st, at, n),
+        Real(x) => sys.sqlite_bind_real(st, at, x),
+        Text(s) => sys.sqlite_bind_text(st, at, s),
+        Blob(b) => sys.sqlite_bind_blob(st, at, b),
+    }
+}
+
+// Binds the values from `used` on to the statement's placeholders: how many it took, or an error.
+fn bind_all(st: i64, sql: str, params: [Value], used: i64): Result<i64> {
+    const n = sys.sqlite_param_count(st)
+    if used + n > params.len {
+        return Err(miscounted(sql, params.len, used + n))
+    }
+    for i in 0..n {
+        if const e = bind(st, i + 1, params[used + i]).err() {
+            return Err(failed(sql, e))
+        }
+    }
+    return n
+}
+
+// Runs a prepared statement to its end, adding its rows to `rows` when `keep` is set.
+@blocking
+fn step_all(st: i64, sql: str, mut rows: List<Row>, keep: bool): Result<void> {
+    var names = shared List<String>.new()
+    if keep {
+        var list: List<String> = []
+        for i in 0..sys.sqlite_column_count(st) {
+            list.push(sys.sqlite_column_name(st, i))
+        }
+        names = shared list
+    }
+    while true {
+        const more = sys.sqlite_step(st)
+        if const e = more.err() {
+            return Err(failed(sql, e))
+        }
+        if !(more ?? false) {
+            return
+        }
+        if keep {
+            var values: List<Value> = []
+            for i in 0..names.len {
+                values.push(column(st, i))
+            }
+            rows.push(Row { names: names, values: values })
+        }
+    }
+}
+
+fn column(st: i64, i: i64): Value {
+    return match sys.sqlite_column_type(st, i) {
+        1 => Value.Int(sys.sqlite_column_int(st, i)),
+        2 => Value.Real(sys.sqlite_column_real(st, i)),
+        3 => Value.Text(sys.sqlite_column_text(st, i)),
+        4 => Value.Blob(sys.sqlite_column_blob(st, i)),
+        _ => Value.Null,
+    }
+}
+
+// Every statement in `sql`, in turn.
+@blocking
+fn run_exec(h: i64, sql: str, params: [Value]): Result<Changes> {
+    var start = 0
+    var used = 0
+    var count = 0
+    var none: List<Row> = []
+    while true {
+        const prepared = sys.sqlite_prepare(h, sql, start)
+        if const e = prepared.err() {
+            return Err(failed(sql, e))
+        }
+        const st = prepared ?? 0
+        if st == 0 {
+            break
+        }
+        start = sys.sqlite_tail(h)
+        const bound = bind_all(st, sql, params, used)
+        if bound.is_error() {
+            sys.sqlite_finalize(st)
+            return Err(bound.err()!.copy())
+        }
+        used += bound ?? 0
+        const ran = step_all(st, sql, mut none, false)
+        sys.sqlite_finalize(st)
+        if const e = ran.err() {
+            return Err(e.copy())
+        }
+        count += sys.sqlite_changes(h)
+    }
+    if used < params.len {
+        return Err(miscounted(sql, params.len, used))
+    }
+    return Changes { rows: count, rowid: sys.sqlite_last_id(h) }
+}
+
+// The rows of the one statement in `sql`.
+@blocking
+fn run_query(h: i64, sql: str, params: [Value]): Result<List<Row>> {
+    const prepared = sys.sqlite_prepare(h, sql, 0)
+    if const e = prepared.err() {
+        return Err(failed(sql, e))
+    }
+    const st = prepared ?? 0
+    if st == 0 {
+        return error("cannot run \"{shown(sql)}\": there is no statement in it")
+    }
+    const tail = sys.sqlite_tail(h)
+    const rest = sys.sqlite_prepare(h, sql, tail)
+    if rest.is_error() || (rest ?? 0) != 0 {
+        sys.sqlite_finalize(rest ?? 0)
+        sys.sqlite_finalize(st)
+        return error("cannot run \"{shown(sql)}\" as a query: it holds more than one statement; `exec` runs several")
+    }
+    const bound = bind_all(st, sql, params, 0)
+    if bound.is_error() {
+        sys.sqlite_finalize(st)
+        return Err(bound.err()!.copy())
+    }
+    if (bound ?? 0) < params.len {
+        sys.sqlite_finalize(st)
+        return Err(miscounted(sql, params.len, bound ?? 0))
+    }
+    var rows: List<Row> = []
+    const ran = step_all(st, sql, mut rows, true)
+    sys.sqlite_finalize(st)
+    if const e = ran.err() {
+        return Err(e.copy())
+    }
+    return rows
+}
+
+// Ends a transaction: commits, or rolls back. A commit that fails is rolled back.
+@blocking
+fn finish(h: i64, commit: bool): Result<void> {
+    if commit {
+        const done = run_exec(h, "commit", [])
+        if const e = done.err() {
+            const back = run_exec(h, "rollback", [])
+            return Err(e.copy())
+        }
+        return
+    }
+    const back = run_exec(h, "rollback", [])
+    if const e = back.err() {
+        return Err(e.copy())
+    }
+}

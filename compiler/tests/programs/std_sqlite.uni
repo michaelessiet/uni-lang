@@ -1,0 +1,140 @@
+import crypto
+import encoding
+import fs
+import os
+import sqlite
+import time
+
+fn show(rows: [sqlite.Row]) {
+    for row in rows {
+        print("  {row}")
+    }
+}
+
+async fn add_pair(tx: sqlite.Tx, a: str, b: str): Result<void> {
+    await tx.exec("insert into people (name) values (?)", [sqlite.text(a)])?
+    await tx.exec("insert into people (name) values (?)", [sqlite.text(b)])?
+}
+
+// The `_blocking` versions, for code that is not async: here on a worker thread.
+@blocking
+fn blocking(path: str): Result<void> {
+    const db = sqlite.open_blocking(path)?
+    db.exec_blocking("create table log (id integer primary key, line text); insert into log (line) values (?), (?)", [sqlite.text("one"), sqlite.text("two")])?
+    const tx = db.transaction_blocking((tx) => {
+        tx.exec_blocking("insert into log (line) values (?)", [sqlite.text("three")])?
+        const n = tx.query_blocking("select count(*) as n from log")?
+        print("blocking, inside the transaction: {n[0].int("n")}")
+        return
+    })
+    print("blocking commit: {tx}")
+    const undone = db.transaction_blocking((tx) => {
+        tx.exec_blocking("delete from log")?
+        return error("changed my mind")
+    })
+    print("blocking rollback: {undone}")
+    for row in db.query_blocking("select id, line from log order by id")? {
+        print("  {row.int("id")} {row.text("line")}")
+    }
+    db.close_blocking()
+    print("blocking, closed: {db.exec_blocking("select 1")}")
+}
+
+async fn main(): Result<void> {
+    const db = await sqlite.open(":memory:")?
+
+    // A schema of several statements in one `exec`.
+    await db.exec("create table people (id integer primary key, name text not null unique, age integer, height real, photo blob);\n create index people_age on people (age);")?
+
+    // Every type of value, bound to `?` placeholders.
+    const first = await db.exec("insert into people (name, age, height, photo) values (?, ?, ?, ?)", [sqlite.text("Ada"), sqlite.int(36), sqlite.real(1.65), sqlite.blob([0, 1, 254, 255])])?
+    print("inserted {first.count()}, id {first.last_insert_id()}")
+    const second = await db.exec("insert into people (name, age, height, photo) values (?, ?, ?, ?)", [sqlite.text("Bo Ünal"), sqlite.Value.Null, sqlite.real(-0.5), sqlite.Value.Null])?
+    print("inserted {second.count()}, id {second.last_insert_id()}")
+    await db.exec("insert into people (name, age) values (?, ?), (?, ?)", [sqlite.text("Cy"), sqlite.int(9223372036854775807), sqlite.text("Di"), sqlite.boolean(true)])?
+    const older = await db.exec("update people set age = age + 1 where age < ?", [sqlite.int(100)])?
+    print("updated {older.count()}")
+    const made = await db.exec("create table notes (id integer primary key autoincrement, body text)")?
+    print("create table changed {made.count()}")
+
+    // Rows, by name and by position.
+    const rows = await db.query("select id, name, age, height, photo from people order by id")?
+    show(rows)
+    const ada = rows[0]
+    print("columns: {ada.columns()}, {ada.len()} of them")
+    print("{ada.int("id")} {ada.text("name")} {ada.int("age")} {ada.real("height")} {ada.blob("photo")}")
+    print("at(1): {ada.at(1)}, get(\"age\"): {ada.get("age")}, as_int: {ada.get("age").as_int()}, as_text: {ada.get("age").as_text()}")
+
+    // NULLs: `is_null` tells them apart; the typed getters give 0 or empty.
+    const bo = rows[1]
+    print("age is null: {bo.is_null("age")}, name is null: {bo.is_null("name")}")
+    print("null as int {bo.int("age")}, as real {bo.real("age")}, as text \"{bo.text("age")}\", as blob {bo.blob("photo")}")
+    print("conversions: {ada.text("age")} {ada.real("age")} {ada.int("height")} {ada.text("height")}")
+
+    // Values in a query, and an empty result.
+    const found = await db.query("select name from people where name like ? and age is not ?", [sqlite.text("%y%"), sqlite.Value.Null])?
+    show(found)
+    print("none: {(await db.query("select * from people where id = ?", [sqlite.int(99)])?).len}")
+    const echo = await db.query("select ? as a, ? as b, ? as c, ? as d, ? as e", [sqlite.Value.Null, sqlite.int(-7), sqlite.real(2.5), sqlite.text("it's"), sqlite.blob([])])?
+    show(echo)
+
+    // A transaction that commits, and one rolled back by an error.
+    print("commit: {await db.transaction((tx) => add_pair(tx, "Ed", "Flo"))}")
+    print("rollback: {await db.transaction((tx) => add_pair(tx, "Gus", "Ada"))}")
+    const undone = await db.transaction(async (tx) => {
+        await tx.exec("delete from people")?
+        const left = await tx.query("select count(*) as n from people")?
+        print("  inside: {left[0].int("n")} people")
+        return error("not today")
+    })
+    print("rollback: {undone}")
+    print("people: {(await db.query("select count(*) as n from people")?)[0].int("n")}")
+
+    // Other tasks wait for a transaction to finish, and statements run in the order asked.
+    const slow = db.transaction(async (tx) => {
+        await tx.exec("insert into people (name) values ('Hal')")?
+        await time.sleep(20)
+        await tx.exec("insert into people (name) values ('Ivy')")?
+    })
+    const meanwhile = db.query("select name from people where id > 6 order by id")
+    var inserts: List<Task<Result<sqlite.Changes>>> = []
+    for name in ["Jo", "Kim", "Lu"] {
+        inserts.push(db.exec("insert into people (name) values (?)", [sqlite.text(name)]))
+    }
+    print("slow: {await slow}")
+    print("meanwhile:")
+    show(await meanwhile?)
+    while inserts.len > 0 {
+        const done = await inserts.remove(0)
+        print("insert: id {done?.last_insert_id()}")
+    }
+
+    // Errors say what went wrong, and where.
+    print(await db.exec("selct * from people"))
+    print(await db.query("select * from nobody"))
+    print(await db.exec("insert into people (name) values (?)", [sqlite.text("Ada")]))
+    print(await db.exec("insert into people (name) values (null)"))
+    print(await db.exec("insert into people (name, age) values (?, ?)", [sqlite.text("Mo")]))
+    print(await db.query("select ?", [sqlite.int(1), sqlite.int(2)]))
+    print(await db.query("select 1; select 2"))
+    print(await db.query("  -- nothing\n"))
+    print(await db.exec("select * from people where name = 'a long statement that does not fit in one message' and nothing"))
+
+    await db.close()
+    print("closed: {await db.query("select 1")}")
+    print("closed twice is fine")
+    await db.close()
+
+    // A database in a file keeps what was written.
+    const dir = os.env("TMPDIR") ?? "/tmp".copy()
+    const path = "{dir}/uni-sqlite-test-{encoding.hex(crypto.random_bytes(6))}.db"
+    const p = path.copy()
+    print(await spawn(() => blocking(p)))
+    const again = await sqlite.open(path)?
+    show(await again.query("select count(*) as lines from log")?)
+    await again.close()
+    const p2 = path.copy()
+    const removed = await spawn(() => fs.remove(p2))
+
+    print(await sqlite.open("/nonexistent/dir/x.db"))
+}

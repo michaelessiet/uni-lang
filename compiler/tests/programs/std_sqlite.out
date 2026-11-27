@@ -1,0 +1,50 @@
+inserted 1, id 1
+inserted 1, id 2
+updated 2
+create table changed 0
+  id: 1, name: Ada, age: 37, height: 1.65, photo: x'0001feff'
+  id: 2, name: Bo Ünal, age: NULL, height: -0.5, photo: NULL
+  id: 3, name: Cy, age: 9223372036854775807, height: NULL, photo: NULL
+  id: 4, name: Di, age: 2, height: NULL, photo: NULL
+columns: ["id", "name", "age", "height", "photo"], 5 of them
+1 Ada 37 1.65 [0, 1, 254, 255]
+at(1): Ada, get("age"): 37, as_int: Some(37), as_text: None
+age is null: true, name is null: false
+null as int 0, as real 0.0, as text "", as blob []
+conversions: 37 37.0 1 1.65
+  name: Cy
+none: 0
+  a: NULL, b: -7, c: 2.5, d: it's, e: x''
+commit: Ok()
+rollback: Err(Error { message: "cannot run \"insert into people (name) values (?)\": UNIQUE constraint failed: people.name" })
+  inside: 0 people
+rollback: Err(Error { message: "not today" })
+people: 6
+slow: Ok()
+meanwhile:
+  name: Hal
+  name: Ivy
+insert: id 9
+insert: id 10
+insert: id 11
+Err(Error { message: "cannot run \"selct * from people\": near \"selct\": syntax error" })
+Err(Error { message: "cannot run \"select * from nobody\": no such table: nobody" })
+Err(Error { message: "cannot run \"insert into people (name) values (?)\": UNIQUE constraint failed: people.name" })
+Err(Error { message: "cannot run \"insert into people (name) values (null)\": NOT NULL constraint failed: people.name" })
+Err(Error { message: "cannot run \"insert into people (name, age) values (?, ?)\": 1 value was given for 2 placeholders" })
+Err(Error { message: "cannot run \"select ?\": 2 values were given for 1 placeholder" })
+Err(Error { message: "cannot run \"select 1; select 2\" as a query: it holds more than one statement; `exec` runs several" })
+Err(Error { message: "cannot run \"-- nothing\": there is no statement in it" })
+Err(Error { message: "cannot run \"select * from people where name = 'a long statement that ...\": near \"nothing\": syntax error" })
+closed: Err(Error { message: "the database is closed" })
+closed twice is fine
+blocking, inside the transaction: 3
+blocking commit: Ok()
+blocking rollback: Err(Error { message: "changed my mind" })
+  1 one
+  2 two
+  3 three
+blocking, closed: Err(Error { message: "the database is closed" })
+Ok()
+  lines: 3
+Err(Error { message: "cannot open the database \"/nonexistent/dir/x.db\": unable to open database file" })
