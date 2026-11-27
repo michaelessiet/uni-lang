@@ -789,7 +789,9 @@ impl<'a> Mc<'a> {
             let l = &self.f.locals[id];
             // A view variable is pointed somewhere else; nothing is written through it.
             if !(l.by_ref && l.mutable) && (l.kind == LocalKind::View || is_view_type(&l.ty)) {
-                if l.kind != LocalKind::View {
+                // A `str` or slice variable is itself a view: pointing it elsewhere, as in
+                // `rest = rest[1..rest.len]`, changes no data, so views taken from it stay good.
+                if l.kind != LocalKind::View && !matches!(l.ty, Ty::Str | Ty::Slice(_)) {
                     self.changed(place, span, false, st);
                 }
                 let moved = st.moved[id].clone();

@@ -692,6 +692,9 @@ print(first)                        // E0308 if this line is added
 - **A change** is an assignment, a call that takes the value as `mut` (a
   `mut self` method such as `push` included), a move, or a borrowed closure
   that does one of these.
+- **Pointing a view variable elsewhere is not a change.** A `str` or slice
+  variable is itself a view, so after `rest = rest[1..rest.len]` the views
+  taken from `rest` before still point into the data it pointed into.
 - **Fields are separate.** A view of `user.name` is not disturbed by
   `user.visits += 1`. Elements of a list or map are not told apart: a view of
   `items[0]` ends when any part of `items` changes.

@@ -6604,8 +6604,13 @@ impl<'a> Checker<'a> {
                     }
                     "Some" => {
                         let Some(a) = self.single_arg(args, &n.name, span) else { return ir::Expr::poison(span) };
+                        // Where a `Result<T?>` is expected, as in a `return`, the optional is its value.
                         let inner = match exp {
                             Some(Ty::Option(t)) => Some((**t).clone()),
+                            Some(Ty::Result(v, _)) => match &**v {
+                                Ty::Option(t) => Some((**t).clone()),
+                                _ => None,
+                            },
                             _ => None,
                         };
                         let x = match &inner {

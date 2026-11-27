@@ -1,0 +1,9 @@
+Some([1, 2, 3])
+Some([4, 5])
+Some([])
+Some([1])
+Some([7])
+Some([8, 9])
+h
+ello
+["a", "b", "c"]
