@@ -1831,8 +1831,9 @@ program      = { import } { item }
 import       = "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
-item         = [ "pub" | "export" ] ( const | function | struct | enum | interface | alias )
+item         = [ visibility ] ( const | function | struct | enum | interface | alias )
              | test | extern
+visibility   = "pub" | "export"
 
 const        = "const" NAME [ ":" type ] "=" expr
 function     = { attribute } [ "unsafe" ] [ "async" ] "fn" NAME [ generics ]
@@ -1841,8 +1842,10 @@ param        = [ "mut" | "own" ] ( "self" | NAME ":" type [ "=" expr ] )
 return_type  = [ "&" [ "mut" ] ] type
 generics     = "<" generic { "," generic } ">"
 generic      = TYPE_NAME [ ":" path { "+" path } ]
-struct       = "struct" TYPE_NAME [ generics ] [ implements ] "{" { field | function } "}"
-enum         = "enum" TYPE_NAME [ generics ] [ implements ] "{" { variant | function } "}"
+struct       = "struct" TYPE_NAME [ generics ] [ implements ]
+               "{" { [ visibility ] ( field | function ) } "}"
+enum         = "enum" TYPE_NAME [ generics ] [ implements ]
+               "{" { variant | [ visibility ] function } "}"
 implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
