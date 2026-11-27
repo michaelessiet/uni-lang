@@ -377,9 +377,30 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   there are no other arguments. `return` is not allowed inside a trailing block.
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
   modify the variables around it, cannot be stored, and costs nothing.
-- A closure that is returned, stored in a field, or passed to an `own`
-  parameter is **owned**: every variable it uses is moved (or copied, if plain)
-  into it. It cannot capture views. If it captures anything, it allocates once.
+- A closure that is returned, stored in a field or a variable, or passed to an
+  `own` parameter is **owned**: every variable it uses is moved (or copied, if
+  plain) into it when it is made. It cannot capture views. If it captures
+  anything, it allocates once.
+- An owned closure never changes what it captured (E0209). A change would go
+  to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
+  change `n`. And since calling a `fn` value changes nothing, any `fn` value
+  may be called through a `const`, a read-only parameter or a `shared` handle,
+  by any number of tasks; there is one `fn` type, not a second one for
+  closures that change. (A `fn` value never moves to another thread, E0706:
+  what it captured is hidden by its type.) State that lasts between calls is kept where its type
+  says it can change: a `shared mut` value or a `Mutex` whose handle the
+  closure captures, or a struct with a `mut self` method in place of the
+  closure:
+
+  ```uni
+  fn counter(): fn(): i64 {
+      const count = shared mut Count {}
+      return () => {
+          count.n += 1
+          return count.n
+      }
+  }
+  ```
 - `async (params) => body` is a closure whose body may `await`; calling it
   starts a task (section 21).
 
@@ -1961,8 +1982,8 @@ task may outlive the closure and the function that made it. Handles are
 copied as handles: the tasks share the object. It follows that the body cannot
 change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
-shared state behind `shared mut` or a `Mutex`. An async closure may be written
-inside a generic function; a value of a type parameter is copied with
+shared state behind `shared mut` or a `Mutex` (section 8.2). An async closure
+may be written inside a generic function; a value of a type parameter is copied with
 `.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
@@ -2181,5 +2202,4 @@ interpolation = "{" expr [ ":" format ] "}"
 
 ## 24. Open questions
 
-- Whether an owned closure may modify the values it captured.
 - Everything marked [draft] above.

@@ -683,7 +683,9 @@ circle with area 3.14
 ```
 
 - Closures are `(x) => expr` or `(x) => { ... }`. A closure passed to a function is
-  borrowed and costs nothing; one that is returned or stored owns copies of what it uses.
+  borrowed and costs nothing; one that is returned or stored owns copies of what it uses,
+  and never changes them. State kept between calls goes in a `shared mut` value the
+  closure captures, or in a struct with a `mut self` method.
 - A closure as the last argument can be written as a block after the call:
   `repeat(3) { total += 2 }`.
 - `<T: Ord>` limits a type parameter to types with an interface. `Eq`, `Ord` and `Hash`

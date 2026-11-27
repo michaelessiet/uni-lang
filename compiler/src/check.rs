@@ -3225,13 +3225,18 @@ impl<'a> Checker<'a> {
                 self.err(d);
                 false
             }
+            // An owned closure works on copies made when it was created; a change would never
+            // reach the variable outside, and calling a `fn` value never changes it.
             LocalKind::Capture(false) => {
-                self.err(Diagnostic::new(
-                    "E0209",
-                    format!("cannot modify `{}` inside this closure", l.name),
-                    span,
-                    "a returned or stored closure holds its own copy, which cannot change",
-                ));
+                self.err(
+                    Diagnostic::new(
+                        "E0209",
+                        format!("cannot modify `{}` inside this closure", l.name),
+                        span,
+                        format!("this closure keeps its own copy of `{}`, so the change would not reach the `{}` declared here", l.name, l.name),
+                    )
+                    .related(l.decl, "keep state that changes between calls in a `shared mut` value and capture its handle, or in a struct with a `mut self` method"),
+                );
                 false
             }
             _ if !l.mutable => {

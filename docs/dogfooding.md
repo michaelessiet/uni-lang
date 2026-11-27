@@ -127,8 +127,6 @@ fixed, each with a regression test, and the example no longer works around them.
   that the data lives as long as the task does. Likewise a type parameter can stand for a
   closure, which cannot be copied: `fn dup<T>(x: T): T { return x.copy() }` given a closure
   frees it twice.
-- **An async closure cannot change what it captures**: every call gets copies. State that
-  handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 - **A closure's parameter types are not inferred for a generic parameter** whose type
   parameter appears only in the closure's result: with
   `fn transaction<T>(body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` is

@@ -1,0 +1,101 @@
+// An owned closure never changes what it captured. State that lasts between calls goes
+// where its type says it can change: a `shared mut` value, a `Mutex`, or a struct with a
+// `mut self` method.
+
+struct Count {
+    n: i64 = 0
+}
+
+struct Counter {
+    n: i64 = 0
+    step: i64 = 1
+
+    fn next(mut self): i64 {
+        self.n += self.step
+        return self.n
+    }
+}
+
+struct Button {
+    label: String
+    on_click: fn(): i64
+}
+
+fn counter(): fn(): i64 {
+    const count = shared mut Count {}
+    return () => {
+        count.n += 1
+        return count.n
+    }
+}
+
+fn call_three_times(f: fn(): i64): i64 {
+    return f() + f() + f()
+}
+
+fn repeat(times: i64, f: fn()) {
+    for _ in 0..times {
+        f()
+    }
+}
+
+fn drain(mut c: Counter, times: i64): i64 {
+    var last = 0
+    for _ in 0..times {
+        last = c.next()
+    }
+    return last
+}
+
+fn main() {
+    // A closure that keeps a `shared mut` value: each call sees the last one's change.
+    const next = counter()
+    print(next())
+    print(next())
+    print(call_three_times(next))
+
+    // Stored in a field, and called through a read-only value.
+    const clicks = shared mut Count {}
+    const b = Button { label: "ok", on_click: () => {
+        clicks.n += 10
+        return clicks.n
+    } }
+    print("{b.label}: {(b.on_click)()} {(b.on_click)()} {clicks.n}")
+
+    // Behind a `shared` handle, called directly.
+    const h = shared counter()
+    print("{h()} {h()}")
+
+    // A struct with a `mut self` method: no allocation, and the change is visible.
+    var c = Counter { step: 5 }
+    print(c.next())
+    print(drain(mut c, 3))
+
+    // Captured values are copies made when the closure was created.
+    var base = 100
+    const add = (x: i64) => x + base
+    base = 0
+    print(add(1))
+
+    // A borrowed closure changes the variables around it in place.
+    var total = 0
+    repeat(3) {
+        total += 2
+    }
+    print(total)
+
+    // Threads share state through a `Mutex`.
+    const hits = Mutex.new(0)
+    var tasks: List<Task<void>> = []
+    for _ in 0..4 {
+        tasks.push(spawn(() => {
+            for _ in 0..100 {
+                hits.lock() += 1
+            }
+        }))
+    }
+    while const t = tasks.pop() {
+        t.wait()
+    }
+    print(hits.lock())
+}

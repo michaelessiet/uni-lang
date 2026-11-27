@@ -182,9 +182,7 @@ Known gaps in checking:
   in use.
 - The debug check for modifying a `shared mut` object while a view into it is
   in use (section 15) is not emitted yet.
-- An owned closure cannot modify what it captured (an open question in
-  SPEC.md section 24; for now it is an error, E0209), and closures cannot be
-  copied (E0138).
+- Closures cannot be copied (E0138).
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
