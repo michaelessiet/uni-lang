@@ -1,0 +1,11 @@
+error[E0508]: field `area` of `Circle` is private to module `shapes.circle`
+  --> compiler/tests/modules/private_field/main.uni:6:13
+   |
+ 6 |     print(c.area)
+   |             ^^^^ used here
+   |
+  --> compiler/tests/modules/private_field/shapes/circle.uni:4:5
+   |
+ 4 |     area: f64 = 0.0
+   |     ---- declared here without `pub`
+fix: add `pub` before `area` in compiler/tests/modules/private_field/shapes/circle.uni

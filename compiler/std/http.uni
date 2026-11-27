@@ -25,14 +25,14 @@ pub type Handler = fn(Request): Task<Response>
 pub type Middleware = fn(Request, Next): Task<Response>
 
 pub struct Request {
-    method: String
+    pub method: String
     // The path with its query, as in `/search?q=uni`.
-    target: String
-    version: String = "HTTP/1.1"
-    headers: Map<String, String> = Map<String, String>.new()
-    body: List<u8> = List<u8>.new()
+    pub target: String
+    pub version: String = "HTTP/1.1"
+    pub headers: Map<String, String> = Map<String, String>.new()
+    pub body: List<u8> = List<u8>.new()
     // The parts of the path a route named, as `id` in `/users/:id`.
-    params: Map<String, String> = Map<String, String>.new()
+    pub params: Map<String, String> = Map<String, String>.new()
 
     // A header by name, in any case.
     pub fn header(self, name: str): String? {
@@ -128,11 +128,11 @@ pub struct Request {
 
 // One part of a multipart body: a form field, or a file with its name.
 pub struct Part {
-    name: String
-    filename: String?
-    content_type: String
-    headers: Map<String, String>
-    data: List<u8>
+    pub name: String
+    pub filename: String?
+    pub content_type: String
+    pub headers: Map<String, String>
+    pub data: List<u8>
 
     pub fn text(self): String {
         return String.from_utf8_lossy(self.data)
@@ -140,11 +140,11 @@ pub struct Part {
 }
 
 pub struct Response implements Display {
-    status: i64
-    headers: Map<String, String> = Map<String, String>.new()
-    body: List<u8> = List<u8>.new()
+    pub status: i64
+    pub headers: Map<String, String> = Map<String, String>.new()
+    pub body: List<u8> = List<u8>.new()
     // `set-cookie` lines; there may be several.
-    cookies: List<String> = List<String>.new()
+    pub cookies: List<String> = List<String>.new()
     // When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
     // Set by a WebSocket route: the index of its handler.
@@ -536,19 +536,19 @@ pub fn content_type_for(name: str): str {
 // Limits a server keeps to. Times are in milliseconds.
 pub struct Config {
     // The largest request body; larger ones get 413.
-    max_body: i64 = 10485760
+    pub max_body: i64 = 10485760
     // The largest request line and headers; larger ones get 431.
-    max_header: i64 = 65536
+    pub max_header: i64 = 65536
     // How long a client may take to send a request once it has started.
-    request_timeout_ms: i64 = 30000
+    pub request_timeout_ms: i64 = 30000
     // How long a connection may wait idle for its next request.
-    idle_timeout_ms: i64 = 60000
+    pub idle_timeout_ms: i64 = 60000
     // How long a response may take to be written.
-    write_timeout_ms: i64 = 30000
+    pub write_timeout_ms: i64 = 30000
     // Connections served at once; more wait to be accepted.
-    max_connections: i64 = 1024
+    pub max_connections: i64 = 1024
     // Writes one line per request to standard output.
-    log: bool = false
+    pub log: bool = false
 }
 
 struct State {
@@ -1131,7 +1131,7 @@ pub struct WebSocket {
     client: bool
     state: Mutex<SocketState>
     // The largest message accepted.
-    max_message: i64 = 16777216
+    pub max_message: i64 = 16777216
 
     // The next message; `None` once the connection has closed. Pings are answered.
     pub async fn receive(self): Result<Message?> {
@@ -1382,13 +1382,13 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
 // Makes requests. It keeps connections open for later requests to the same server, follows
 // redirects, and gives each connect, read and write at most `timeout_ms`.
 pub struct Client {
-    timeout_ms: i64 = 30000
+    pub timeout_ms: i64 = 30000
     // How many redirects to follow; 0 returns the redirect itself.
-    max_redirects: i64 = 5
+    pub max_redirects: i64 = 5
     // Sent with every request.
-    headers: Map<String, String> = Map<String, String>.new()
+    pub headers: Map<String, String> = Map<String, String>.new()
     // Whether to keep connections open for later requests.
-    keep_alive: bool = true
+    pub keep_alive: bool = true
     pool: Mutex<Map<String, List<net.Conn>>> = Mutex.new(Map<String, List<net.Conn>>.new())
 
     pub async fn get(self, url: str): Result<Response> {
@@ -1435,9 +1435,9 @@ pub struct Client {
         while true {
             const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
             const fresh = pooled == None
-            var conn = pooled ?? net.Conn { fd: -1 }
-            if fresh {
-                conn = (await open(u, proxy, self.timeout_ms)?).with_timeout(self.timeout_ms)
+            const conn = match pooled {
+                Some(c) => c,
+                None => (await open(u, proxy, self.timeout_ms)?).with_timeout(self.timeout_ms),
             }
             const sent = await conn.write_bytes(request)
             var buf = List<u8>.new()
@@ -1526,9 +1526,9 @@ pub struct Client {
         while true {
             const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
             const fresh = pooled == None
-            var conn = pooled ?? net.Conn { fd: -1 }
-            if fresh {
-                conn = open_blocking(u, proxy, self.timeout_ms)?.with_timeout(self.timeout_ms)
+            const conn = match pooled {
+                Some(c) => c,
+                None => open_blocking(u, proxy, self.timeout_ms)?.with_timeout(self.timeout_ms),
             }
             const sent = conn.write_bytes_blocking(request)
             var buf = List<u8>.new()

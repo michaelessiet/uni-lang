@@ -239,8 +239,9 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0503 | `main` with the wrong signature |
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module (suggestion: the closest name) |
-| E0506 | A private item used from another file (safe fix: add `pub`) |
+| E0506 | A private item used from another file (safe fix: add `pub`, for files of the project) |
 | E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
+| E0508 | A private field, method or static function of a type used from another file (safe fix: add `pub`), or a struct literal there that cannot give a private field |
 | E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
 | E0603 | A C name the headers do not declare, or whose type Uni cannot express |

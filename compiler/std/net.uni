@@ -96,7 +96,7 @@ pub struct Conn {
 pub struct Listener {
     fd: i64
     // The port it listens on; useful after `listen(host, 0)` picked a free one.
-    port: i64
+    pub port: i64
     // The TLS server context, or 0.
     tls: i64 = 0
 

@@ -1,0 +1,11 @@
+error[E0508]: function `unit` of `Circle` is private to module `shapes.circle`
+  --> compiler/tests/modules/private_static/main.uni:4:25
+   |
+ 4 |     print(circle.Circle.unit().radius)
+   |                         ^^^^ used here
+   |
+  --> compiler/tests/modules/private_static/shapes/circle.uni:5:8
+   |
+ 5 |     fn unit(): Circle {
+   |        ---- declared here without `pub`
+fix: add `pub` before `unit` in compiler/tests/modules/private_static/shapes/circle.uni

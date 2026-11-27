@@ -181,7 +181,8 @@ export default grammar({
 
   inline: $ => [$._member_name],
 
-  conflicts: $ => [],
+  // `pub unsafe fn f()` and `pub unsafe: bool` differ only after the keyword.
+  conflicts: $ => [[$._modifiers, $.field_declaration]],
 
   rules: {
     source_file: $ => seq(repeat(seq($._item, $._newline)), optional($._item)),
@@ -323,6 +324,7 @@ export default grammar({
 
     field_declaration: $ =>
       seq(
+        optional($.visibility_modifier),
         field('name', $._member_name),
         ':',
         field('type', $._type),

@@ -105,6 +105,8 @@ struct FnInfo<'a> {
     /// `unsafe fn`: callable only from unsafe code.
     is_unsafe: bool,
     is_extern: bool,
+    /// A method marked `pub`, or one that implements an interface: other modules may call it.
+    public: bool,
 }
 
 /// Whether code may call `@blocking` functions.
@@ -901,11 +903,12 @@ impl<'a> Checker<'a> {
                 let mname = self.module_names[m].clone();
                 let sym = self.own_items[m][&name.name].0;
                 let start = self.item_start(sym, at);
-                self.err(
-                    Diagnostic::new("E0506", format!("`{}` is private to module `{}`", name.name, mname), name.span, "used here")
-                        .related(at, "declared here without `pub`")
-                        .fix(format!("add `pub` before `{}` in {}", name.name, self.src.path_of(at.lo)), vec![edit(Span::empty_at(start), "pub ")]),
-                );
+                let mut d = Diagnostic::new("E0506", format!("`{}` is private to module `{}`", name.name, mname), name.span, "used here").related(at, "declared here without `pub`");
+                // The standard library and dependencies are not this project's to change.
+                if self.module_editable(m) {
+                    d = d.fix(format!("add `pub` before `{}` in {}", name.name, self.src.path_of(at.lo)), vec![edit(Span::empty_at(start), "pub ")]);
+                }
+                self.err(d);
                 // Reported; checking goes on as if it were public, so nothing else is reported for it.
                 Some(sym)
             }
@@ -936,6 +939,75 @@ impl<'a> Checker<'a> {
                 kw_start as u32
             }
         }
+    }
+
+    /// Whether a fix may change the files of module `m`: not those of the standard library
+    /// or of a dependency.
+    fn module_editable(&self, m: usize) -> bool {
+        let p = self.module_prefixes.get(m).map(|p| p.as_str()).unwrap_or("");
+        let dependency = p.strip_prefix("pkg").map(|r| r.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false);
+        !p.starts_with(crate::modules::STD_PREFIX) && !dependency
+    }
+
+    /// Whether the code being checked may use a member of a type declared at `decl`: one
+    /// marked `pub`, or one declared in the same module.
+    fn member_visible(&self, decl: Span, public: bool) -> bool {
+        public || self.module_at(decl) == self.cur_module
+    }
+
+    fn field_public(&self, sid: usize, fi: usize) -> bool {
+        let name = &self.structs[sid].fields[fi].name;
+        self.structs[sid].decl.fields.iter().any(|f| f.name.name == *name && f.public)
+    }
+
+    /// Reports E0508 when field `fi` of struct `sid` cannot be used here.
+    fn check_field_visible(&mut self, sid: usize, fi: usize, use_span: Span) {
+        let decl = self.structs[sid].fields[fi].span;
+        if self.member_visible(decl, self.field_public(sid, fi)) {
+            return;
+        }
+        let (name, tname) = (self.structs[sid].fields[fi].name.clone(), self.structs[sid].decl.name.name.clone());
+        let d = self.private_member("field", &name, &tname, use_span, decl, decl.lo);
+        self.err(d);
+    }
+
+    /// Reports E0508 when method or static function `f` cannot be called here.
+    fn check_fn_visible(&mut self, f: usize, use_span: Span) {
+        let decl = self.fns[f].span;
+        if self.member_visible(decl, self.fns[f].public) {
+            return;
+        }
+        let is_method = self.fns[f].params.first().map(|p| p.is_self).unwrap_or(false);
+        let tname = match &self.fns[f].owner {
+            Some(Ty::Struct(sid)) => self.structs[*sid].decl.name.name.clone(),
+            Some(Ty::Enum(eid)) => self.enums[*eid].decl.name.name.clone(),
+            _ => String::new(),
+        };
+        let at = self.fns[f].decl.map(|d| d.span.lo).unwrap_or(decl.lo);
+        let name = self.fns[f].name.clone();
+        let d = self.private_member(if is_method { "method" } else { "function" }, &name, &tname, use_span, decl, at);
+        self.err(d);
+    }
+
+    /// The name of the module that declares `decl`, as messages show it.
+    fn module_label(&self, decl: Span) -> String {
+        match self.module_names.get(self.module_at(decl)) {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => self.src.path_of(decl.lo).to_string(),
+        }
+    }
+
+    /// E0508: a member of a type used outside the module that declares it, with a fix that
+    /// adds `pub` at `insert_at` when that module is part of this project.
+    fn private_member(&self, what: &str, name: &str, tname: &str, use_span: Span, decl: Span, insert_at: u32) -> Diagnostic {
+        let m = self.module_at(decl);
+        let mname = self.module_label(decl);
+        let mut d = Diagnostic::new("E0508", format!("{} `{}` of `{}` is private to module `{}`", what, name, tname, mname), use_span, "used here")
+            .related(decl, "declared here without `pub`");
+        if self.module_editable(m) {
+            d = d.fix(format!("add `pub` before `{}` in {}", name, self.src.path_of(decl.lo)), vec![edit(Span::empty_at(insert_at), "pub ")]);
+        }
+        d
     }
 
     fn new_tparams(&mut self, generics: &'a [ast::Generic]) -> Vec<u32> {
@@ -1331,6 +1403,8 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     };
+                    // A method an interface asks for is public, as the interface is.
+                    self.fns[fid].public = true;
                     let f = &self.fns[fid];
                     let self_mode = f.params.first().filter(|p| p.is_self).map(|p| p.mode);
                     let got_params: Vec<(ParamMode, Ty)> = f.params.iter().skip(1).map(|p| (p.mode, p.ty.clone())).collect();
@@ -1360,6 +1434,7 @@ impl<'a> Checker<'a> {
                             .related(dspan, "`Display` listed here"),
                     ),
                     Some(f) => {
+                        self.fns[f].public = true;
                         let ok = self.fns[f].params.len() == 1 && self.fns[f].params[0].is_self && self.fns[f].params[0].mode == ParamMode::Read && self.fns[f].ret == Ty::String;
                         if !ok {
                             let fspan = self.fns[f].span;
@@ -1486,6 +1561,7 @@ impl<'a> Checker<'a> {
                         blocking: false,
                         is_unsafe: false,
                         is_extern: false,
+                        public: false,
                     });
                     let _ = id;
                 }
@@ -1616,6 +1692,7 @@ impl<'a> Checker<'a> {
             // Calling C needs `unsafe`, as for an `unsafe fn`.
             is_unsafe: f.is_unsafe || f.is_extern,
             is_extern: f.is_extern,
+            public: f.public,
         });
         if f.is_extern {
             if !f.generics.is_empty() {
@@ -4526,6 +4603,7 @@ impl<'a> Checker<'a> {
             Ty::Struct(sid) => {
                 if let Some(fi) = self.structs[*sid].fields.iter().position(|f| f.name == name.name) {
                     self.add_ref(Sym::Field(*sid, fi), name.span);
+                    self.check_field_visible(*sid, fi, name.span);
                     let t = self.structs[*sid].fields[fi].ty.clone();
                     return self.mk(K::Field(Box::new(b), fi), t, span);
                 }
@@ -4558,6 +4636,7 @@ impl<'a> Checker<'a> {
                 let Ty::Struct(sid) = d.ty else { unreachable!() };
                 match self.structs[sid].fields.iter().position(|f| f.name == name.name) {
                     Some(i) => {
+                        self.check_field_visible(sid, i, name.span);
                         let ft = self.structs[sid].fields[i].ty.clone();
                         self.mk(K::Field(Box::new(d), i), ft, span)
                     }
@@ -5605,6 +5684,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
             self.add_ref(Sym::Field(sid, fi), name.span);
+            self.check_field_visible(sid, fi, name.span);
             if let Some((prev, _)) = given.get(&name.name) {
                 let prev = *prev;
                 self.err(Diagnostic::new("E0112", format!("field `{}` is given twice", name.name), name.span, "given again here").related(prev, "first given here"));
@@ -5617,6 +5697,7 @@ impl<'a> Checker<'a> {
         }
         let mut values = vec![];
         let mut missing = vec![];
+        let mut hidden: Vec<(String, Span)> = vec![];
         let nfields = self.structs[sid].fields.len();
         for fi in 0..nfields {
             let fname = self.structs[sid].fields[fi].name.clone();
@@ -5634,9 +5715,32 @@ impl<'a> Checker<'a> {
                 v.span = span;
                 values.push(v);
             } else {
+                let decl = self.structs[sid].fields[fi].span;
+                if !self.member_visible(decl, self.field_public(sid, fi)) {
+                    hidden.push((fname.clone(), decl));
+                }
                 missing.push(fname);
                 values.push(ir::Expr::poison(span));
             }
+        }
+        if !hidden.is_empty() {
+            // Fields this module cannot name: only the type's own module can create it.
+            let sname = self.structs[sid].decl.name.name.clone();
+            let decl = hidden[0].1;
+            let list = hidden.iter().map(|(n, _)| format!("`{}`", n)).collect::<Vec<_>>();
+            let message = format!(
+                "`{}` cannot be created outside module `{}`: {} {} private and {} no default",
+                sname,
+                self.module_label(decl),
+                if list.len() == 1 { format!("its field {}", list[0]) } else { format!("its fields {}", join_and(&list)) },
+                if list.len() == 1 { "is" } else { "are" },
+                if list.len() == 1 { "has" } else { "have" },
+            );
+            // Making the field `pub` would not be enough: the literal would still lack it.
+            let d = Diagnostic::new("E0508", message, span, "a literal outside the module can give only `pub` fields")
+                .related(decl, "declared here without `pub`");
+            self.err(d);
+            return ir::Expr::poison(span);
         }
         if !missing.is_empty() {
             let sname = self.structs[sid].name.clone();
@@ -6108,6 +6212,7 @@ impl<'a> Checker<'a> {
             blocking: false,
             is_unsafe: false,
             is_extern: false,
+            public: false,
         });
         self.out.push(None);
         let ctx = Ctx {
@@ -6297,6 +6402,7 @@ impl<'a> Checker<'a> {
             blocking: false,
             is_unsafe: false,
             is_extern: false,
+            public: false,
         });
         self.out.push(None);
         let infer = exp_ret.is_none();
@@ -7465,6 +7571,7 @@ impl<'a> Checker<'a> {
                 let sid = &sid;
                 if let Some(&f) = self.structs[*sid].methods.get(&name.name) {
                     self.add_ref(Sym::Fn(f), name.span);
+                    self.check_fn_visible(f, name.span);
                     if self.fns[f].params.first().map(|p| p.is_self).unwrap_or(false) {
                         self.err(Diagnostic::new(
                             "E0109",
@@ -7552,6 +7659,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(&f) = self.enums[eid].methods.get(&name.name) {
                     self.add_ref(Sym::Fn(f), name.span);
+                    self.check_fn_visible(f, name.span);
                     let sub = self.enum_subst(eid);
                     return self.call_expr(f, args, span, None, sub);
                 }
@@ -7762,6 +7870,7 @@ impl<'a> Checker<'a> {
         };
         if let Some(f) = user {
             self.add_ref(Sym::Fn(f), name.span);
+            self.check_fn_visible(f, name.span);
             let first = self.fns[f].params.first();
             let Some(selfp) = first.filter(|p| p.is_self) else {
                 let tn = self.show(&rty);
@@ -9001,7 +9110,11 @@ impl<'a> Checker<'a> {
         };
         match t {
             Ty::Struct(sid) => {
-                for f in &self.structs[*sid].fields {
+                // Only what this module may use: other modules' members marked `pub`.
+                for (fi, f) in self.structs[*sid].fields.iter().enumerate() {
+                    if !self.member_visible(f.span, self.field_public(*sid, fi)) {
+                        continue;
+                    }
                     out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None });
                 }
                 let tid = self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid);
@@ -9009,7 +9122,7 @@ impl<'a> Checker<'a> {
                 methods.sort();
                 methods.dedup_by(|a, b| a.0 == b.0);
                 for (n, f) in methods {
-                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) {
+                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) && self.member_visible(self.fns[*f].span, self.fns[*f].public) {
                         out.push(self.fn_member(n, *f));
                     }
                 }
@@ -9020,7 +9133,7 @@ impl<'a> Checker<'a> {
                 methods.sort();
                 methods.dedup_by(|a, b| a.0 == b.0);
                 for (n, f) in methods {
-                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) {
+                    if self.fns[*f].params.first().map(|p| p.is_self).unwrap_or(false) && self.member_visible(self.fns[*f].span, self.fns[*f].public) {
                         out.push(self.fn_member(n, *f));
                     }
                 }
@@ -9068,6 +9181,11 @@ impl<'a> Checker<'a> {
         ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
     }
 
+    /// Whether `f` is a static function this module may call, for completion after `Type.`.
+    fn static_member(&self, f: usize) -> bool {
+        !self.fns[f].params.first().map(|p| p.is_self).unwrap_or(false) && self.member_visible(self.fns[f].span, self.fns[f].public)
+    }
+
     /// A name after a dot that follows a module or a type: `json.`, `Shape.`, `List<i64>.`.
     fn index_static_dot(&mut self, base: &ast::Expr, name: &ast::Ident) {
         let Some(ix) = self.index.clone() else { return };
@@ -9089,12 +9207,12 @@ impl<'a> Checker<'a> {
                         }
                         let mut ms: Vec<(&String, &usize)> = self.enums[e].methods.iter().collect();
                         ms.sort();
-                        members.extend(ms.into_iter().filter(|(_, f)| !self.fns[**f].params.first().map(|p| p.is_self).unwrap_or(false)).map(|(n, f)| self.fn_member(n, *f)));
+                        members.extend(ms.into_iter().filter(|(_, f)| self.static_member(**f)).map(|(n, f)| self.fn_member(n, *f)));
                     }
                     Some(Sym::Struct(sid)) => {
                         let mut ms: Vec<(&String, &usize)> = self.structs[sid].methods.iter().collect();
                         ms.sort();
-                        members.extend(ms.into_iter().filter(|(_, f)| !self.fns[**f].params.first().map(|p| p.is_self).unwrap_or(false)).map(|(n, f)| self.fn_member(n, *f)));
+                        members.extend(ms.into_iter().filter(|(_, f)| self.static_member(**f)).map(|(n, f)| self.fn_member(n, *f)));
                     }
                     _ => return,
                 }

@@ -1,7 +1,7 @@
 import a.left
 
 pub struct Point {
-    y: i64
+    pub y: i64
 }
 
 pub enum Mode {

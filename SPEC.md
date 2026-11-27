@@ -382,7 +382,8 @@ struct Rect {
 ```
 
 Fields and methods are declared together in the body. A literal must name
-every field that has no default. Structs are laid out exactly like the
+every field that has no default. Fields and methods marked `pub` can be used
+from other files (section 12). Structs are laid out exactly like the
 equivalent C struct.
 
 ### 9.2 Enums and match
@@ -702,7 +703,10 @@ import util.text.{slugify, Style}   // names brought in directly: slugify(title)
 import c "sqlite3.h"                // a C header (section 14)
 
 // shapes/circle.uni
-pub struct Circle { radius: f64 }   // `pub`: other files may use it
+pub struct Circle {                 // `pub`: other files may use it
+    pub radius: f64                 // other files may read and set it
+    label: String = "circle"        // private to this file
+}
 pub fn area(c: Circle): f64 { return PI_ISH * c.radius * c.radius }
 const PI_ISH = 3.14                 // private to this file
 ```
@@ -729,8 +733,26 @@ const PI_ISH = 3.14                 // private to this file
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
-  E0505. The fields and methods of a `pub` type are public; whether they can
-  be private is an open question (section 24).
+  E0505.
+- The fields, methods and static functions of a struct or enum are private to
+  its file in the same way, unless marked `pub`: `pub radius: f64`,
+  `pub fn area(self): f64`. A `pub` member can be used wherever its type can.
+  Using a private one from another file is E0508. The fix that adds `pub`,
+  here and for E0506, is offered only for the project's own files, never for
+  the standard library or a dependency.
+- Enum variants and their values are always public with the enum, so other
+  files can make them and match on them.
+- A method that implements an interface or `Display` is public whether or not
+  it says `pub`: any code can call it through the interface anyway.
+- A struct literal in another file may give only `pub` fields, and the private
+  ones take their defaults. So a module can keep its own state beside the
+  fields its users set (`http.Client { timeout_ms: 5000 }` leaves the
+  connection pool alone). A type with a private field that has no default can
+  only be made in its own file, usually by a `pub` function. Requiring every
+  field to be public instead would forbid that pattern, and requiring none
+  would let other files skip invariants the module keeps.
+- Privacy is about names only: printing a value, `==`, ordering and hashing
+  use every field, private ones too.
 - `export` is another spelling of `pub`, for those who know it from
   JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
   file may use both, and `uni fmt` leaves each as written.
@@ -1825,7 +1847,6 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 ## 24. Open questions
 
-- Field and method privacy inside a module's public types.
 - Automatic conversion between error types for `?`.
 - Guards in `match` arms.
 - Multi-line string literals.

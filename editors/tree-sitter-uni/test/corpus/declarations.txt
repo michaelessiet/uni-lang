@@ -292,6 +292,49 @@ struct Stack<T> implements Show, Sized<T> { items: List<T> }
             (type_identifier)))))))
 
 ================================================================================
+Public fields
+================================================================================
+
+pub struct Config {
+    pub port: i64 = 80
+    pub unsafe: bool
+    pub: str
+    host: String
+
+    pub unsafe fn raw(self) {}
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (visibility_modifier)
+    (identifier)
+    (struct_body
+      (field_declaration
+        (visibility_modifier)
+        (identifier)
+        (type_identifier)
+        (integer_literal))
+      (field_declaration
+        (visibility_modifier)
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (function_declaration
+        (visibility_modifier)
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (block)))))
+
+================================================================================
 Enums
 ================================================================================
 

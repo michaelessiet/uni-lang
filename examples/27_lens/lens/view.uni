@@ -114,15 +114,15 @@ pub struct Query {
 }
 
 pub struct View {
-    table: Table
-    name: String
-    sep: u8 = ','
-    width: i64 = 80
-    height: i64 = 24
-    color: bool = false
-    colorful: bool = false
-    ignore_case: bool = false
-    cursor: bool = true                     // whether the selected row is shown
+    pub table: Table
+    pub name: String
+    pub sep: u8 = ','
+    pub width: i64 = 80
+    pub height: i64 = 24
+    pub color: bool = false
+    pub colorful: bool = false
+    pub ignore_case: bool = false
+    pub cursor: bool = true                     // whether the selected row is shown
 
     natural: List<i64> = List<i64>.new()    // each column's width as the data asks
     widths: List<i64> = List<i64>.new()     // as shown, after `<` and `>`
@@ -137,9 +137,9 @@ pub struct View {
     mode: Mode = Mode.Rows
     freeze: i64 = 0
 
-    find: String = String.new()
-    filter: String = String.new()
-    pick: String = String.new()
+    pub find: String = String.new()
+    pub filter: String = String.new()
+    pub pick: String = String.new()
     sort_col: i64 = -1
     sort_desc: bool = false
     marks: Set<i64> = Set<i64>.new()
@@ -149,8 +149,8 @@ pub struct View {
     count: String = String.new()
     message: String = String.new()
     help: bool = false
-    quit: bool = false
-    output: String? = None
+    pub quit: bool = false
+    pub output: String? = None
 
     // Ready to show: widths measured and rows chosen.
     pub fn start(mut self) {
