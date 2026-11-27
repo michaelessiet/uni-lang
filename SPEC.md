@@ -483,6 +483,14 @@ const empty = Tree<str>.Leaf
 | `opt == None`, `opt != None` | Whether it is empty; works for any optional |
 | `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
 
+The right side of `??` may also leave instead of giving a value: `return`,
+`break`, `continue`, or an expression that never finishes, such as `panic(...)`.
+
+```uni
+const first = items.first() ?? return 0
+const n = i64.parse(text).ok() ?? continue
+```
+
 **Optional chaining.** In `user?.address?.city.to_upper()`, the first `?`
 whose value is `None` makes the whole chain `None`; otherwise the chain goes
 on. The result is an optional, never an optional of an optional, and a value
@@ -2107,6 +2115,7 @@ pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")
 binding      = NAME | "_" | "(" binding { "," binding } ")"
 
 expr         = binary expression over the operators in section 6
+             | expr "??" ( "return" [ expr ] | "break" | "continue" )
 primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
              | type "{" [ field_init { "," field_init } ] "}"

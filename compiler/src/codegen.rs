@@ -4894,7 +4894,12 @@ impl<'a> Gen<'a> {
                 let rt = self.c_type(&e.ty);
                 let c = self.fresh_name("c");
                 let v = self.fresh_name("v");
-                if *borrow {
+                if *borrow && b.ty == Ty::Never {
+                    let la = self.lvalue(a);
+                    let (has, val) = self.opt_parts(&a.ty, &format!("(*{})", c));
+                    let vb = self.expr(b);
+                    format!("(*({{ {} *{} = &{}; if (!({})) {{ (void)({}); }} &{}; }}))", at, c, la, has, vb, val)
+                } else if *borrow {
                     let la = self.lvalue(a);
                     let (has, val) = self.opt_parts(&a.ty, &format!("(*{})", c));
                     // the fallback is generated in its own buffer so its temporaries are conditional
@@ -4911,6 +4916,10 @@ impl<'a> Gen<'a> {
                     if e.ty == Ty::Void {
                         // `result ?? fallback` on a `Result<void>`: the fallback runs on an error.
                         return format!("({{ {} {} = {}; if (!({})) {{ {} (void)({}); }} }})", at, c, va, has, drop_err, vb);
+                    }
+                    if b.ty == Ty::Never {
+                        // `opt ?? return x`: the fallback leaves, so only the value comes out.
+                        return format!("({{ {} {} = {}; if (!({})) {{ {} (void)({}); }} {}; }})", at, c, va, has, drop_err, vb, val);
                     }
                     format!("({{ {} {} = {}; {} {}; if ({}) {} = {}; else {{ {} {} = {}; }} {}; }})", at, c, va, rt, v, has, v, val, drop_err, v, vb, v)
                 }

@@ -110,11 +110,7 @@ pub fn config(text: str): Result<Config> {
             return error("cannot read the PostgreSQL URL: several hosts are not supported")
         }
         if hostport.starts_with("[") {
-            const close = hostport.find("]")
-            if close == None {
-                return error("cannot read the PostgreSQL URL: `[` without `]`")
-            }
-            const end = close ?? 0
+            const end = hostport.find("]") ?? return error("cannot read the PostgreSQL URL: `[` without `]`")
             c.host = hostport[1..end].copy()
             if end + 1 < hostport.len {
                 if hostport[end + 1] != ':' {

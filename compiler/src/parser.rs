@@ -917,13 +917,7 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 Ok(Stmt::For { is_mut, first, second, iter, body, span: lo.to(self.prev_span()) })
             }
-            Tok::Return => {
-                self.advance();
-                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof) { None } else { Some(self.expr()?) };
-                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
-            }
-            Tok::Break => Ok(Stmt::Break(self.advance().span)),
-            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            Tok::Return | Tok::Break | Tok::Continue => self.jump(),
             Tok::Assert => {
                 self.advance();
                 let cond = self.expr()?;
@@ -967,6 +961,21 @@ impl<'a> Parser<'a> {
                     return Ok(Stmt::Assign { target, op, op_span, value });
                 }
                 Ok(Stmt::Expr(target))
+            }
+        }
+    }
+
+    /// `return [value]`, `break` or `continue`: a statement, the right side of `??`, or the
+    /// body of a `match` arm.
+    fn jump(&mut self) -> PResult<Stmt> {
+        let lo = self.span();
+        match self.peek() {
+            Tok::Break => Ok(Stmt::Break(self.advance().span)),
+            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            _ => {
+                self.expect(Tok::Return)?;
+                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof | Tok::Comma | Tok::RParen | Tok::RBracket) { None } else { Some(self.expr()?) };
+                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
             }
         }
     }
@@ -1117,7 +1126,14 @@ impl<'a> Parser<'a> {
         let mut l = self.or()?;
         while self.at(&Tok::QQ) {
             self.advance();
-            let r = self.or()?;
+            // `opt ?? return 0`: the right side may leave instead of giving a value.
+            let r = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+                let lo = self.span();
+                let s = self.jump()?;
+                Expr { kind: ExprKind::Jump(Box::new(s)), span: lo.to(self.prev_span()) }
+            } else {
+                self.or()?
+            };
             l = bin(BinOp::Coalesce, l, r);
         }
         Ok(l)

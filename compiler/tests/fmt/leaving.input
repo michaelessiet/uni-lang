@@ -1,0 +1,10 @@
+fn first(xs: [i64]): i64 {
+    const f = xs.first()??return   -1
+    const g = xs.last()
+        ??return f
+    for x in xs {
+        const y = Some(x)  ??  continue
+        const z = Some(y)??break
+    }
+    return g
+}

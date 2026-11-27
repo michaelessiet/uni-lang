@@ -1103,7 +1103,10 @@ impl<'a> Mc<'a> {
             }
             K::Coalesce(a, b, _) => {
                 self.consumed(a, st, None, None);
-                self.consumed(b, st, None, None);
+                // The fallback runs only when there is no value.
+                let mut s2 = st.clone();
+                self.consumed(b, &mut s2, None, None);
+                *st = merge(st, &s2);
             }
             K::If(c, a, b) => {
                 self.expr(c, st);

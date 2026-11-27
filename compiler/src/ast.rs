@@ -427,6 +427,8 @@ pub enum ExprKind {
     CStr(String),
     /// `value.method<T>`, called with explicit type arguments
     GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
+    /// `return`, `break` or `continue` on the right of `??`: leaves instead of giving a value.
+    Jump(Box<Stmt>),
 }
 
 #[derive(Clone, Debug)]

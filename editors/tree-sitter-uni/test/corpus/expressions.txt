@@ -755,3 +755,60 @@ fn main() {
           (string_literal
             (string_content))
           (float_literal))))))
+
+================================================================================
+Leaving from the right of ??
+================================================================================
+
+fn main() {
+    const a = first(xs) ?? return -1
+    const b = parse(x) ?? continue
+    t += parse(y) ?? break
+    const c = get(m) ?? return
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (return_statement
+            (unary_expression
+              (integer_literal)))))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (continue_statement)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (break_statement)))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (return_statement))))))

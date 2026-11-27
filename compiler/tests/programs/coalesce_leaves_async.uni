@@ -1,0 +1,24 @@
+import time
+
+async fn lookup(names: Map<String, String>, key: String): String {
+    await time.sleep(1)
+    const name = names.get(key) ?? return "missing {key}"
+    await time.sleep(1)
+    return "found {name}"
+}
+
+async fn sum(texts: List<String>): i64 {
+    var t = 0
+    for x in texts {
+        await time.sleep(0)
+        t += i64.parse(x) ?? continue
+    }
+    return t
+}
+
+async fn main() {
+    const names = Map<String, String> { "a": "ana" }
+    print(await lookup(names, "a"))
+    print(await lookup(names, "b"))
+    print(await sum(["1", "x", "2"]))
+}

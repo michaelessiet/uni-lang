@@ -4251,6 +4251,11 @@ impl<'a> Checker<'a> {
                 self.err(Diagnostic::new("E0001", format!("`{}` with type arguments must be called", name.name), span, "add the arguments, as in `arena.alloc<T>(count)`"));
                 ir::Expr::poison(span)
             }
+            ast::ExprKind::Jump(s) => {
+                let mut stmts = vec![];
+                self.stmt(s, &mut stmts);
+                self.mk(K::Block(Box::new(ir::Block { stmts }), None), Ty::Never, span)
+            }
             ast::ExprKind::CollectionLit { ty, entries } => {
                 let t = match &ty.kind {
                     ast::ExprKind::TypePath { name, args } => self.resolve_type(&ast::TypeExpr::Named { name: name.clone(), args: args.clone(), span: ty.span }),
@@ -5070,8 +5075,12 @@ impl<'a> Checker<'a> {
                 };
                 let b = self.expr_as(r, &inner);
                 let owned = self.is_owned(&inner);
-                let borrow = owned && (self.category(&a) != Cat::Owned || self.category(&b) != Cat::Owned);
-                let (a, b) = if borrow || !owned { (a, b) } else { (self.consume(a), self.consume(b)) };
+                // A right side that never gives a value (`?? return`, `?? panic(...)`) leaves
+                // the value to the left side.
+                let never = b.ty == Ty::Never;
+                let borrow = owned && (self.category(&a) != Cat::Owned || (!never && self.category(&b) != Cat::Owned));
+                let (a, b) = if borrow || !owned || never { (a, b) } else { (self.consume(a), self.consume(b)) };
+                let a = if never && owned && !borrow { self.consume(a) } else { a };
                 let a = if !borrow && !owned { a } else { a };
                 self.mk(K::Coalesce(Box::new(a), Box::new(b), borrow), inner, span)
             }
