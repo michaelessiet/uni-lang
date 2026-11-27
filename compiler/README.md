@@ -104,11 +104,16 @@ and `bench/uni/bench.uni`:
   `uni.lock` records every visited version's commit and file hash, so a second
   resolution needs neither the network nor git's tags. `toml.rs` reads the
   subset of TOML these files use and `sha256.rs` hashes package files.
-- The `io`, `fs`, `os` and `process` modules (`runtime_std.h`, included only
-  in programs that use them), on POSIX: files with `stdio`, directories with
-  `dirent`, programs with `posix_spawnp`. Each runtime function reports
-  success and writes its value and error message through pointers, and the
-  generated code wraps them in a `Result`.
+- The `io`, `fs` and `os` modules (`runtime_std.h`, included only in programs
+  that use them), on POSIX: files with `stdio`, directories with `dirent`.
+  Each runtime function reports success and writes its value and error
+  message through pointers, and the generated code wraps them in a `Result`.
+  The modules written in Uni (`std/`) reach the system through the internal
+  `sys` module the same way. `process` runs `process.run` and
+  `process.output` with `posix_spawnp`, and `process.command` with `fork` and
+  `execve`, with pipes the event loop reads and writes and, on Linux, a pidfd
+  it waits on. `compress` and TLS load zlib and OpenSSL with `dlopen` when
+  first used.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
