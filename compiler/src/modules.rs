@@ -25,6 +25,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("crypto", include_str!("../std/crypto.uni")),
     ("date", include_str!("../std/date.uni")),
     ("json", include_str!("../std/json.uni")),
+    ("bson", include_str!("../std/bson.uni")),
     ("net", include_str!("../std/net.uni")),
     ("http", include_str!("../std/http.uni")),
     ("sqlite", include_str!("../std/sqlite.uni")),

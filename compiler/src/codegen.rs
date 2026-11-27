@@ -1589,6 +1589,11 @@ impl<'a> Gen<'a> {
                 format!("({{ uni_String _r = uni_sys_secure_random({}); {} _l; memcpy(&_l, &_r, sizeof _l); _l; }})", a[0], lt)
             }
             F::SysUnixMs => "uni_sys_unix_ms()".into(),
+            F::SysProcessRandom => "uni_sys_process_random()".into(),
+            F::SysProcessCounter => "uni_sys_process_counter()".into(),
+            F::SysOsType => "uni_sys_os_type()".into(),
+            F::SysF64Bits => format!("({{ double _d = {}; uint64_t _u; memcpy(&_u, &_d, sizeof _u); _u; }})", a[0]),
+            F::SysF64FromBits => format!("({{ uint64_t _u = {}; double _d; memcpy(&_d, &_u, sizeof _d); _d; }})", a[0]),
             F::SysUtcOffset => format!("uni_sys_utc_offset_min({})", a[0]),
             F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, true, 0, {}, {})", a[0], a[1], vr, er)),

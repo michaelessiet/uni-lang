@@ -1,0 +1,270 @@
+// BSON: building, reading, encoding and decoding documents, against examples from the BSON
+// corpus, with malformed bytes that must be refused without harm.
+import bson
+import encoding
+import json
+import random
+
+fn norm(text: str): String {
+    return match json.parse(text) {
+        Ok(v) => v.to_json(),
+        Err(e) => "not JSON: {e.message}",
+    }
+}
+
+fn corpus(): Result<void> {
+    var passed = 0
+    for c in valid_cases() {
+        const (name, hex, canonical, relaxed) = c
+        const bytes = encoding.hex_decode(hex)?
+        const d = bson.decode(bytes)?
+        var problems = List<String>.new()
+        if encoding.hex(d.to_bytes()?) != hex {
+            problems.push("encodes differently".copy())
+        }
+        if !name.starts_with("double") && norm(d.to_ext_json(canonical: true)) != norm(canonical) {
+            problems.push("canonical Extended JSON {d.to_ext_json(canonical: true)}")
+        }
+        if relaxed.len > 0 && norm(d.to_ext_json()) != norm(relaxed) {
+            problems.push("relaxed Extended JSON {d.to_ext_json()}")
+        }
+        match bson.parse_json(canonical) {
+            Ok(back) => {
+                if encoding.hex(back.to_bytes()?) != hex {
+                    problems.push("Extended JSON reads back differently".copy())
+                }
+            }
+            Err(e) => problems.push(e.message.copy()),
+        }
+        if problems.len == 0 {
+            passed += 1
+        } else {
+            print("FAILED {name}: {problems.join("; ")}")
+        }
+    }
+    print("corpus: {passed} of {valid_cases().len} valid documents")
+    var refused = 0
+    for c in invalid_cases() {
+        const (name, hex) = c
+        match bson.decode(encoding.hex_decode(hex)?) {
+            Ok(d) => print("FAILED {name}: decoded as {d}"),
+            Err(_) => {
+                refused += 1
+            }
+        }
+    }
+    print("corpus: {refused} of {invalid_cases().len} invalid documents refused")
+}
+
+fn building(): Result<void> {
+    var d = bson.doc([("name", bson.text("Ada")), ("age", bson.int(36)), ("tags", bson.array([bson.text("math"), bson.text("engines")]))])
+    d.set("address", bson.object([("city", bson.text("London")), ("zip", bson.Value.Null)]))
+    d.set("age", bson.int(37))
+    d.prepend("_id", bson.id(bson.parse_object_id("5f2b9a3c1d2e3f4a5b6c7d8e")?))
+    print(d)
+    print(d.keys())
+    print("{d.len()} {d.has("name")} {d.has("nope")} {d.text("name") ?? "?"} {d.int("age") ?? 0} {d.number("age") ?? 0.0}")
+    print("{d.text("age")} {d.is_null("address")} {d.path("address.city")} {d.path("tags.1")} {d.path("tags.9")} {d.path("address.zip")}")
+    print(d.object_id("_id")?.hex())
+    print(d.remove("tags"))
+    print(d.remove("tags"))
+    const built = bson.document().with("a", bson.int(1)).with("b", bson.double(2.5)).with("a", bson.boolean(true))
+    print(built)
+    for f in built.fields() {
+        print("{f.name} is {f.value.type_name()} ({f.value.type_code()})")
+    }
+    print(bson.int(5000000000).type_name())
+    print(bson.int(-5).type_name())
+    print(bson.regex("^a", "xmi"))
+    print(bson.datetime(-1000))
+    print(bson.datetime(1356351330501).as_date())
+    print(bson.decimal("12.50")?)
+    print(bson.decimal("-1E+3")?.to_ext_json(canonical: true))
+    print(bson.decimal("0.000001234")?)
+    print(bson.decimal("1.000000000000000000000000000000000E+6144")?)
+    print(bson.decimal("12345678901234567890123456789012345"))
+    print(bson.decimal("1E++1"))
+    print(bson.binary([0, 255], 0x80))
+    print(bson.timestamp(1, 2))
+    print([bson.min_key(), bson.max_key(), bson.Value.Undefined])
+    var deep = bson.doc([("n", bson.int(0))])
+    for i in 0..150 {
+        deep = bson.doc([("n", bson.int(i)), ("inner", bson.Value.Doc(deep))])
+    }
+    print(deep.to_bytes())
+    print(bson.doc([("a\u{0}b", bson.int(1))]).to_bytes())
+    print(bson.doc([("re", bson.regex("a\u{0}", ""))]).to_bytes())
+}
+
+fn conversions(): Result<void> {
+    const d = bson.parse_json("""
+        \{"_id": \{"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"\}, "n": 3, "big": 12345678901, "x": 1.5,
+         "when": \{"$date": "2020-02-03T04:05:06.007Z"\}, "bin": \{"$binary": \{"base64": "AQI=", "subType": "05"\}\},
+         "uuid": \{"$uuid": "73ffd264-44b3-4c69-90e8-e7d1dfc035d4"\}, "q": \{"$gt": 1\}, "re": \{"$regex": "^a", "$options": "si"\},
+         "long": \{"$numberLong": "9007199254740993"\}, "nan": \{"$numberDouble": "NaN"\}, "list": [true, null, "s"]\}
+        """)?
+    print(d)
+    print(d.to_ext_json(canonical: true))
+    print(d.to_json().get("long").to_json())
+    print(d.to_json().get("n"))
+    print(d.datetime("when") ?? 0)
+    var v = json.object()
+    v.set("name", json.text("Grace"))
+    v.set("ok", json.boolean(true))
+    print(bson.from_json(v)?)
+    print(bson.from_json(json.array()))
+    for bad in ["\{\"a\": \{\"$oid\": 42\}\}", "\{\"a\": \{\"$numberInt\": \"1\", \"b\": 2\}\}", "\{\"a\": \{\"$date\": 42\}\}", "\{\"a\": \{\"$minKey\": 0\}\}", "\{\"a\": \{\"$binary\": \{\"base64\": \"\"\}\}\}", "\{\"a\": \{\"$uuid\": \"1234\"\}\}", "[1]", "\{\"a\": "] {
+        print(bson.parse_json(bad))
+    }
+}
+
+fn object_ids() {
+    const a = bson.object_id()
+    const b = bson.object_id()
+    print("{a.hex().len} {a != b} {a.bytes[4..9] == b.bytes[4..9]}")
+    const ca = (a.bytes[9] as i64 << 16) | (a.bytes[10] as i64 << 8) | a.bytes[11] as i64
+    const cb = (b.bytes[9] as i64 << 16) | (b.bytes[10] as i64 << 8) | b.bytes[11] as i64
+    print("counter goes up by one: {(cb - ca + 16777216) % 16777216 == 1}")
+    print("made in the last minute: {(bson.now().as_datetime() ?? 0) / 1000 - a.seconds() < 60}")
+    print(bson.parse_object_id("5F2B9A3C1D2E3F4A5B6C7D8E"))
+    print(bson.parse_object_id("5f2b"))
+    print(bson.parse_object_id("zz2b9a3c1d2e3f4a5b6c7d8e"))
+}
+
+// Every way of cutting a document short, and many random changes to its bytes: each read
+// either works or gives an error, and never reads outside the bytes.
+fn malformed(): Result<void> {
+    const d = bson.parse_json("""
+        \{"s": "text", "d": \{"x": 1.5, "a": [1, \{"$numberLong": "2"\}]\}, "b": \{"$binary": \{"base64": "//8=", "subType": "02"\}\},
+         "o": \{"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"\}, "t": true, "dt": \{"$date": \{"$numberLong": "1"\}\}, "n": null,
+         "r": \{"$regularExpression": \{"pattern": "a", "options": "i"\}\}, "c": \{"$code": "f()", "$scope": \{"v": 1\}\},
+         "ts": \{"$timestamp": \{"t": 1, "i": 2\}\}, "m": \{"$numberDecimal": "1.5"\}, "min": \{"$minKey": 1\}\}
+        """)?
+    const bytes = d.to_bytes()?
+    var cut_refused = 0
+    for n in 0..bytes.len {
+        if bson.decode(bytes[0..n]).is_error() {
+            cut_refused += 1
+        }
+    }
+    print("{cut_refused} of {bytes.len} shortened copies refused")
+    var rng = random.seeded(7)
+    var ok = 0
+    var refused = 0
+    for _ in 0..3000 {
+        var b = List<u8>.new()
+        b.extend(bytes)
+        for _ in 0..rng.int(1, 4) {
+            b[rng.int(0, b.len)] = rng.int(0, 256) as u8
+        }
+        match bson.decode(b) {
+            Ok(x) => {
+                ok += 1
+                _ = x.to_bytes()
+            }
+            Err(_) => {
+                refused += 1
+            }
+        }
+    }
+    print("random changes: {ok + refused} read, none out of bounds")
+    var text = List<u8>.new()
+    text.extend(encoding.hex_decode("0e00000002730002000000610000")?)
+    print(bson.decode(text))
+    text[11] = 0xff
+    print(bson.decode(text))
+    print(bson.decode(encoding.hex_decode("0c0000001061000100000000ff")?))
+    print(bson.decode(encoding.hex_decode("0c0000000861000200000000")?))
+    print(bson.decode(encoding.hex_decode("0d000000206100010000000000")?))
+}
+
+fn main(): Result<void> {
+    corpus()?
+    building()?
+    conversions()?
+    object_ids()
+    malformed()?
+}
+
+// From the BSON corpus: description, canonical bytes, canonical and relaxed Extended JSON.
+fn valid_cases(): List<(str, str, str, str)> {
+    return [
+        ("array: Empty", "0d000000046100050000000000", "\{\"a\": []\}", ""),
+        ("array: Single Element Array", "140000000461000c0000001030000a0000000000", "\{\"a\": [\{\"$numberInt\": \"10\"\}]\}", ""),
+        ("binary: subtype 0x00 (Zero-length)", "0d000000057800000000000000", "\{\"x\": \{\"$binary\": \{\"base64\": \"\", \"subType\": \"00\"\}\}\}", ""),
+        ("binary: subtype 0x00 (Zero-length, keys reversed)", "0d000000057800000000000000", "\{\"x\": \{\"$binary\": \{\"base64\": \"\", \"subType\": \"00\"\}\}\}", ""),
+        ("binary: subtype 0x00", "0f0000000578000200000000ffff00", "\{\"x\": \{\"$binary\": \{\"base64\": \"//8=\", \"subType\": \"00\"\}\}\}", ""),
+        ("boolean: True", "090000000862000100", "\{\"b\": true\}", ""),
+        ("boolean: False", "090000000862000000", "\{\"b\": false\}", ""),
+        ("code: Empty string", "0d0000000d6100010000000000", "\{\"a\": \{\"$code\": \"\"\}\}", ""),
+        ("code: Single character", "0e0000000d610002000000620000", "\{\"a\": \{\"$code\": \"b\"\}\}", ""),
+        ("code_w_scope: Empty code string, empty scope", "160000000f61000e0000000100000000050000000000", "\{\"a\": \{\"$code\": \"\", \"$scope\": \{\}\}\}", ""),
+        ("datetime: epoch", "10000000096100000000000000000000", "\{\"a\": \{\"$date\": \{\"$numberLong\": \"0\"\}\}\}", "\{\"a\": \{\"$date\": \"1970-01-01T00:00:00Z\"\}\}"),
+        ("datetime: positive ms", "10000000096100c5d8d6cc3b01000000", "\{\"a\": \{\"$date\": \{\"$numberLong\": \"1356351330501\"\}\}\}", "\{\"a\": \{\"$date\": \"2012-12-24T12:15:30.501Z\"\}\}"),
+        ("datetime: negative", "10000000096100c33ce7b9bdffffff00", "\{\"a\": \{\"$date\": \{\"$numberLong\": \"-284643869501\"\}\}\}", "\{\"a\": \{\"$date\": \{\"$numberLong\": \"-284643869501\"\}\}\}"),
+        ("dbpointer: DBpointer", "1a0000000c610002000000620056e1fc72e0c917e9c471416100", "\{\"a\": \{\"$dbPointer\": \{\"$ref\": \"b\", \"$id\": \{\"$oid\": \"56e1fc72e0c917e9c4714161\"\}\}\}\}", ""),
+        ("decimal128-1: Special - Canonical NaN", "180000001364000000000000000000000000000000007c00", "\{\"d\": \{\"$numberDecimal\": \"NaN\"\}\}", ""),
+        ("decimal128-1: Special - Canonical Positive Infinity", "180000001364000000000000000000000000000000007800", "\{\"d\": \{\"$numberDecimal\": \"Infinity\"\}\}", ""),
+        ("decimal128-1: Special - Canonical Negative Infinity", "18000000136400000000000000000000000000000000f800", "\{\"d\": \{\"$numberDecimal\": \"-Infinity\"\}\}", ""),
+        ("decimal128-1: Regular - Adjusted Exponent Limit", "18000000136400f2af967ed05c82de3297ff6fde3cf22f00", "\{\"d\": \{\"$numberDecimal\": \"0.000001234567890123456789012345678901234\"\}\}", ""),
+        ("decimal128-1: Regular - Smallest", "18000000136400d204000000000000000000000000343000", "\{\"d\": \{\"$numberDecimal\": \"0.001234\"\}\}", ""),
+        ("decimal128-1: Regular - Smallest with Trailing Zeros", "1800000013640040ef5a07000000000000000000002a3000", "\{\"d\": \{\"$numberDecimal\": \"0.00123400000\"\}\}", ""),
+        ("decimal128-1: Regular - 0.1", "1800000013640001000000000000000000000000003e3000", "\{\"d\": \{\"$numberDecimal\": \"0.1\"\}\}", ""),
+        ("decimal128-1: Regular - 0.1234567890123456789012345678901234", "18000000136400f2af967ed05c82de3297ff6fde3cfc2f00", "\{\"d\": \{\"$numberDecimal\": \"0.1234567890123456789012345678901234\"\}\}", ""),
+        ("document: Empty subdoc", "0d000000037800050000000000", "\{\"x\": \{\}\}", ""),
+        ("document: Empty-string key subdoc", "150000000378000d00000002000200000062000000", "\{\"x\": \{\"\": \"b\"\}\}", ""),
+        ("double: +1.0", "10000000016400000000000000f03f00", "\{\"d\": \{\"$numberDouble\": \"1.0\"\}\}", "\{\"d\": 1.0\}"),
+        ("double: -1.0", "10000000016400000000000000f0bf00", "\{\"d\": \{\"$numberDouble\": \"-1.0\"\}\}", "\{\"d\": -1.0\}"),
+        ("double: +1.0001220703125", "10000000016400000000008000f03f00", "\{\"d\": \{\"$numberDouble\": \"1.0001220703125\"\}\}", "\{\"d\": 1.0001220703125\}"),
+        ("double: -1.0001220703125", "10000000016400000000008000f0bf00", "\{\"d\": \{\"$numberDouble\": \"-1.0001220703125\"\}\}", "\{\"d\": -1.0001220703125\}"),
+        ("int32: MinValue", "0c0000001069000000008000", "\{\"i\": \{\"$numberInt\": \"-2147483648\"\}\}", "\{\"i\": -2147483648\}"),
+        ("int32: MaxValue", "0c000000106900ffffff7f00", "\{\"i\": \{\"$numberInt\": \"2147483647\"\}\}", "\{\"i\": 2147483647\}"),
+        ("int32: -1", "0c000000106900ffffffff00", "\{\"i\": \{\"$numberInt\": \"-1\"\}\}", "\{\"i\": -1\}"),
+        ("int64: MinValue", "10000000126100000000000000008000", "\{\"a\": \{\"$numberLong\": \"-9223372036854775808\"\}\}", "\{\"a\": -9223372036854775808\}"),
+        ("int64: MaxValue", "10000000126100ffffffffffffff7f00", "\{\"a\": \{\"$numberLong\": \"9223372036854775807\"\}\}", "\{\"a\": 9223372036854775807\}"),
+        ("int64: -1", "10000000126100ffffffffffffffff00", "\{\"a\": \{\"$numberLong\": \"-1\"\}\}", "\{\"a\": -1\}"),
+        ("maxkey: Maxkey", "080000007f610000", "\{\"a\": \{\"$maxKey\": 1\}\}", ""),
+        ("minkey: Minkey", "08000000ff610000", "\{\"a\": \{\"$minKey\": 1\}\}", ""),
+        ("multi-type: All BSON types", "f4010000075f69640057e193d7a9cc81b4027498b502537472696e670007000000737472696e670010496e743332002a00000012496e743634002a0000000000000001446f75626c6500000000000000f0bf0542696e617279001000000003a34c38f7c3abedc8a37814a992ab8db60542696e61727955736572446566696e656400050000008001020304050d436f6465000e00000066756e6374696f6e2829207b7d000f436f64655769746853636f7065001b0000000e00000066756e6374696f6e2829207b7d00050000000003537562646f63756d656e74001200000002666f6f0004000000626172000004417272617900280000001030000100000010310002000000103200030000001033000400000010340005000000001154696d657374616d7000010000002a0000000b5265676578007061747465726e0000094461746574696d6545706f6368000000000000000000094461746574696d65506f73697469766500ffffff7f00000000094461746574696d654e656761746976650000000080ffffffff085472756500010846616c73650000034442526566003d0000000224726566000b000000636f6c6c656374696f6e00072469640057fd71e96e32ab4225b723fb02246462000900000064617461626173650000ff4d696e6b6579007f4d61786b6579000a4e756c6c0000", "\{\"_id\": \{\"$oid\": \"57e193d7a9cc81b4027498b5\"\}, \"String\": \"string\", \"Int32\": \{\"$numberInt\": \"42\"\}, \"Int64\": \{\"$numberLong\": \"42\"\}, \"Double\": \{\"$numberDouble\": \"-1.0\"\}, \"Binary\": \{\"$binary\": \{\"base64\": \"o0w498Or7cijeBSpkquNtg==\", \"subType\": \"03\"\}\}, \"BinaryUserDefined\": \{\"$binary\": \{\"base64\": \"AQIDBAU=\", \"subType\": \"80\"\}\}, \"Code\": \{\"$code\": \"function() \{\}\"\}, \"CodeWithScope\": \{\"$code\": \"function() \{\}\", \"$scope\": \{\}\}, \"Subdocument\": \{\"foo\": \"bar\"\}, \"Array\": [\{\"$numberInt\": \"1\"\}, \{\"$numberInt\": \"2\"\}, \{\"$numberInt\": \"3\"\}, \{\"$numberInt\": \"4\"\}, \{\"$numberInt\": \"5\"\}], \"Timestamp\": \{\"$timestamp\": \{\"t\": 42, \"i\": 1\}\}, \"Regex\": \{\"$regularExpression\": \{\"pattern\": \"pattern\", \"options\": \"\"\}\}, \"DatetimeEpoch\": \{\"$date\": \{\"$numberLong\": \"0\"\}\}, \"DatetimePositive\": \{\"$date\": \{\"$numberLong\": \"2147483647\"\}\}, \"DatetimeNegative\": \{\"$date\": \{\"$numberLong\": \"-2147483648\"\}\}, \"True\": true, \"False\": false, \"DBRef\": \{\"$ref\": \"collection\", \"$id\": \{\"$oid\": \"57fd71e96e32ab4225b723fb\"\}, \"$db\": \"database\"\}, \"Minkey\": \{\"$minKey\": 1\}, \"Maxkey\": \{\"$maxKey\": 1\}, \"Null\": null\}", ""),
+        ("null: Null", "080000000a610000", "\{\"a\": null\}", ""),
+        ("oid: All zeroes", "1400000007610000000000000000000000000000", "\{\"a\": \{\"$oid\": \"000000000000000000000000\"\}\}", ""),
+        ("oid: All ones", "14000000076100ffffffffffffffffffffffff00", "\{\"a\": \{\"$oid\": \"ffffffffffffffffffffffff\"\}\}", ""),
+        ("regex: empty regex with no options", "0a0000000b6100000000", "\{\"a\": \{\"$regularExpression\": \{\"pattern\": \"\", \"options\": \"\"\}\}\}", ""),
+        ("regex: regex without options", "0d0000000b6100616263000000", "\{\"a\": \{\"$regularExpression\": \{\"pattern\": \"abc\", \"options\": \"\"\}\}\}", ""),
+        ("string: Empty string", "0d000000026100010000000000", "\{\"a\": \"\"\}", ""),
+        ("string: Single character", "0e00000002610002000000620000", "\{\"a\": \"b\"\}", ""),
+        ("string: Multi-character", "190000000261000d0000006162616261626162616261620000", "\{\"a\": \"abababababab\"\}", ""),
+        ("symbol: Empty string", "0d0000000e6100010000000000", "\{\"a\": \{\"$symbol\": \"\"\}\}", ""),
+        ("timestamp: Timestamp: (123456789, 42)", "100000001161002a00000015cd5b0700", "\{\"a\": \{\"$timestamp\": \{\"t\": 123456789, \"i\": 42\}\}\}", ""),
+        ("timestamp: Timestamp: (123456789, 42) (keys reversed)", "100000001161002a00000015cd5b0700", "\{\"a\": \{\"$timestamp\": \{\"t\": 123456789, \"i\": 42\}\}\}", ""),
+        ("undefined: Undefined", "0800000006610000", "\{\"a\": \{\"$undefined\": true\}\}", ""),
+    ]
+}
+
+// From the BSON corpus: bytes that must not decode.
+fn invalid_cases(): List<(str, str)> {
+    return [
+        ("array: Array length too long: eats outer terminator", "140000000461000d0000001030000a0000000000"),
+        ("binary: Length longer than document", "1d000000057800ff0000000573ffd26444b34c6990e8e7d1dfc035d400"),
+        ("binary: Negative length", "0d000000057800ffffffff0000"),
+        ("boolean: Invalid boolean value of 2", "090000000862000200"),
+        ("code_w_scope: field length zero", "280000000f6100000000000500000061626364001300000010780001000000107900010000000000"),
+        ("code_w_scope: field length negative", "280000000f6100ffffffff0500000061626364001300000010780001000000107900010000000000"),
+        ("document: Subdocument length too long: eats outer terminator", "1800000003666f6f000f0000001062617200ffffff7f0000"),
+        ("document: Subdocument length too short: leaks terminator", "1500000003666f6f000a0000000862617200010000"),
+        ("double: double truncated", "0b0000000164000000f03f00"),
+        ("int32: Bad int32 field length", "090000001061000500"),
+        ("oid: OID truncated", "1200000007610056e1fc72e0c917e9c471"),
+        ("regex: Null byte in pattern string", "0f0000000b610061006300696d0000"),
+        ("string: bad string length: 0 (but no 0x00 either)", "0c0000000261000000000000"),
+        ("string: bad string length: -1", "0c000000026100ffffffff00"),
+        ("string: bad string length: eats terminator", "10000000026100050000006200620000"),
+        ("timestamp: Truncated timestamp field", "0f0000001161002a00000015cd5b00"),
+        ("top: An object size that's too small to even include the object size, but is a well-formed, empty object", "0100000000"),
+        ("top: An object size that's only enough for the object size, but is a well-formed, empty object", "0400000000"),
+        ("top: One object, with length shorter than size (missing EOO)", "05000000"),
+        ("top: One object, sized correctly, with a spot for an EOO, but the EOO is 0x01", "0500000001"),
+        ("top: One object, sized correctly, with a spot for an EOO, but the EOO is 0xff", "05000000ff"),
+        ("top: One object, sized correctly, with a spot for an EOO, but the EOO is 0x70", "0500000070"),
+    ]
+}

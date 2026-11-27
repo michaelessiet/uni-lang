@@ -50,6 +50,7 @@ The rules that hold across the library:
 | [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS |
 | [`sql`](sql.md) | What SQL databases share: values, rows, transactions, and the `Database` interface drivers implement |
 | [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
+| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them |
 | [`regex`](regex.md) | Regular expressions |
 | [`args`](args.md) | Parsing command-line options |
 | [`log`](log.md) | Logging with levels |
@@ -65,6 +66,6 @@ only they may import it.
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
-  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres` and `redis` are Uni files in
+  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `redis` and `bson` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.

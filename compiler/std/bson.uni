@@ -1,0 +1,1717 @@
+// BSON (bsonspec.org), the binary documents MongoDB keeps and sends. A `Document` keeps its
+// fields in order. `encode` and `decode` turn documents into bytes and back; decoding checks
+// every length, terminator and string, so bytes from anywhere can be read safely. Documents
+// convert to and from `json.Value` and Extended JSON text (relaxed by default).
+import sys
+import json
+import encoding
+import date
+import math
+
+// How deeply documents and arrays may be nested, in decoding and encoding.
+const MAX_DEPTH = 100
+
+// A 12-byte identifier: 4 bytes of seconds since 1970, 5 random bytes chosen once per
+// process, and a 3-byte counter. `bson.object_id()` makes a new one.
+pub struct ObjectId implements Display {
+    pub bytes: [u8; 12]
+
+    // The 24 hexadecimal digits.
+    pub fn hex(self): String {
+        return encoding.hex(self.bytes)
+    }
+
+    // When it was made, in seconds since 1970.
+    pub fn seconds(self): i64 {
+        return (self.bytes[0] as i64 << 24) | (self.bytes[1] as i64 << 16) | (self.bytes[2] as i64 << 8) | self.bytes[3] as i64
+    }
+
+    pub fn display(self): String {
+        return self.hex()
+    }
+}
+
+// A new ObjectId, unique to this process and this second.
+pub fn object_id(): ObjectId {
+    const t = sys.unix_ms() / 1000
+    const r = sys.process_random()
+    const c = sys.process_counter()
+    var b: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..4 {
+        b[i] = ((t >> ((3 - i) * 8)) & 255) as u8
+    }
+    for i in 0..5 {
+        b[4 + i] = ((r >> ((4 - i) as u64 * 8)) & 255) as u8
+    }
+    for i in 0..3 {
+        b[9 + i] = ((c >> ((2 - i) as u64 * 8)) & 255) as u8
+    }
+    return ObjectId { bytes: b }
+}
+
+// An ObjectId from its 24 hexadecimal digits.
+pub fn parse_object_id(text: str): Result<ObjectId> {
+    if text.len != 24 {
+        return error("invalid ObjectId \"{text}\": it needs 24 hexadecimal digits")
+    }
+    const raw = encoding.hex_decode(text.to_lower())
+    if raw.is_error() {
+        return error("invalid ObjectId \"{text}\": it needs 24 hexadecimal digits")
+    }
+    const bytes = raw?
+    var b: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..12 {
+        b[i] = bytes[i]
+    }
+    return ObjectId { bytes: b }
+}
+
+// A value in a document. The variants are the BSON types; `Undefined`, `DbPointer`,
+// `JavaScript`, `Symbol` and `JavaScriptWithScope` are deprecated but still read and written.
+pub enum Value implements Display {
+    Double(value: f64)
+    Text(value: String)
+    Doc(value: Document)
+    Array(items: List<Value>)
+    Binary(subtype: u8, data: List<u8>)
+    Undefined
+    Id(value: ObjectId)
+    Bool(value: bool)
+    // Milliseconds since 1970-01-01T00:00:00Z.
+    DateTime(ms: i64)
+    Null
+    Regex(pattern: String, options: String)
+    DbPointer(ns: String, id: ObjectId)
+    JavaScript(code: String)
+    Symbol(value: String)
+    JavaScriptWithScope(code: String, scope: Document)
+    Int32(value: i32)
+    // `t` is seconds since 1970 and `i` an increment, as in MongoDB's oplog.
+    Timestamp(t: u32, i: u32)
+    Int64(value: i64)
+    // The 16 bytes of an IEEE 754-2008 decimal, in BSON's order (least significant first).
+    Decimal128(bytes: [u8; 16])
+    MinKey
+    MaxKey
+
+    // The type's name as MongoDB's `$type` gives it: "double", "string", "object", "array",
+    // "binData", "objectId", "bool", "date", "null", "regex", "int", "timestamp", "long",
+    // "decimal", "minKey", "maxKey", and the deprecated ones.
+    pub fn type_name(self): str {
+        return match self {
+            Double(_) => "double",
+            Text(_) => "string",
+            Doc(_) => "object",
+            Array(_) => "array",
+            Binary(_, _) => "binData",
+            Undefined => "undefined",
+            Id(_) => "objectId",
+            Bool(_) => "bool",
+            DateTime(_) => "date",
+            Null => "null",
+            Regex(_, _) => "regex",
+            DbPointer(_, _) => "dbPointer",
+            JavaScript(_) => "javascript",
+            Symbol(_) => "symbol",
+            JavaScriptWithScope(_, _) => "javascriptWithScope",
+            Int32(_) => "int",
+            Timestamp(_, _) => "timestamp",
+            Int64(_) => "long",
+            Decimal128(_) => "decimal",
+            MinKey => "minKey",
+            MaxKey => "maxKey",
+        }
+    }
+
+    // The type's number in BSON, as in an element's first byte.
+    pub fn type_code(self): u8 {
+        return match self {
+            Double(_) => 0x01,
+            Text(_) => 0x02,
+            Doc(_) => 0x03,
+            Array(_) => 0x04,
+            Binary(_, _) => 0x05,
+            Undefined => 0x06,
+            Id(_) => 0x07,
+            Bool(_) => 0x08,
+            DateTime(_) => 0x09,
+            Null => 0x0A,
+            Regex(_, _) => 0x0B,
+            DbPointer(_, _) => 0x0C,
+            JavaScript(_) => 0x0D,
+            Symbol(_) => 0x0E,
+            JavaScriptWithScope(_, _) => 0x0F,
+            Int32(_) => 0x10,
+            Timestamp(_, _) => 0x11,
+            Int64(_) => 0x12,
+            Decimal128(_) => 0x13,
+            MinKey => 0xFF,
+            MaxKey => 0x7F,
+        }
+    }
+
+    pub fn is_null(self): bool {
+        return match self {
+            Null => true,
+            _ => false,
+        }
+    }
+
+    pub fn as_text(self): String? {
+        return match self {
+            Text(s) => Some(s.copy()),
+            _ => None,
+        }
+    }
+
+    // An `Int32` or `Int64`, or a `Double` with no fraction that fits.
+    pub fn as_int(self): i64? {
+        return match self {
+            Int32(n) => Some(n as i64),
+            Int64(n) => Some(n),
+            Double(x) => if x == math.floor(x) && x >= -9223372036854775808.0 && x < 9223372036854775808.0 { Some(x as i64) } else { None },
+            _ => None,
+        }
+    }
+
+    // A `Double`, or an integer as a float.
+    pub fn as_f64(self): f64? {
+        return match self {
+            Double(x) => Some(x),
+            Int32(n) => Some(n as f64),
+            Int64(n) => Some(n as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(self): bool? {
+        return match self {
+            Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn as_doc(self): Document? {
+        return match self {
+            Doc(d) => Some(d.copy()),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(self): List<Value>? {
+        return match self {
+            Array(items) => Some(items.copy()),
+            _ => None,
+        }
+    }
+
+    pub fn as_object_id(self): ObjectId? {
+        return match self {
+            Id(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    // A `DateTime` in milliseconds since 1970.
+    pub fn as_datetime(self): i64? {
+        return match self {
+            DateTime(ms) => Some(ms),
+            _ => None,
+        }
+    }
+
+    // A `DateTime` as a `date.DateTime` in UTC.
+    pub fn as_date(self): date.DateTime? {
+        return match self {
+            DateTime(ms) => Some(date.from_unix_ms(ms)),
+            _ => None,
+        }
+    }
+
+    // The bytes of a `Binary`, whatever its subtype.
+    pub fn as_binary(self): List<u8>? {
+        return match self {
+            Binary(_, data) => Some(data.copy()),
+            _ => None,
+        }
+    }
+
+    // A copy of a document's field; `None` for a missing field or a value that is no document.
+    pub fn get(self, key: str): Value? {
+        return match self {
+            Doc(d) => d.get(key),
+            _ => None,
+        }
+    }
+
+    // A copy of an array's element.
+    pub fn at(self, index: i64): Value? {
+        return match self {
+            Array(items) => if index >= 0 && index < items.len { Some(items[index].copy()) } else { None },
+            _ => None,
+        }
+    }
+
+    // The value as relaxed Extended JSON.
+    pub fn to_json(self): json.Value {
+        return to_json_value(self)
+    }
+
+    // Extended JSON text: relaxed, or canonical, which keeps every type exactly.
+    pub fn to_ext_json(self, canonical: bool = false): String {
+        var out = String.new()
+        write_json(self, mut out, canonical)
+        return out
+    }
+
+    // Relaxed Extended JSON.
+    pub fn display(self): String {
+        return self.to_ext_json()
+    }
+}
+
+// A named value in a document.
+pub struct Field {
+    pub name: String
+    pub value: Value
+}
+
+// A BSON document: fields in the order they were added. Lookups by name go through the fields
+// in order and find the first with that name.
+pub struct Document implements Display {
+    list: List<Field> = List<Field>.new()
+
+    // The number of fields.
+    pub fn len(self): i64 {
+        return self.list.len
+    }
+
+    pub fn is_empty(self): bool {
+        return self.list.len == 0
+    }
+
+    // The fields, in order, as a view: `for f in d.fields() { print(f.name) }`.
+    pub fn fields(self): [Field] {
+        return self.list
+    }
+
+    // The field names, in order.
+    pub fn keys(self): List<String> {
+        var out = List<String>.with_capacity(self.list.len)
+        for f in self.list {
+            out.push(f.name.copy())
+        }
+        return out
+    }
+
+    // Where the first field called `key` is.
+    pub fn index(self, key: str): i64? {
+        for i, f in self.list {
+            if f.name == key {
+                return i
+            }
+        }
+        return None
+    }
+
+    pub fn has(self, key: str): bool {
+        return self.index(key) != None
+    }
+
+    // A copy of the value of the field called `key`.
+    pub fn get(self, key: str): Value? {
+        const i = self.index(key)?
+        return self.list[i].value.copy()
+    }
+
+    // A copy of a value found by a dotted path: `d.path("address.city")`, where a part that is a
+    // number picks an array's element: `d.path("tags.0")`.
+    pub fn path(self, dotted: str): Value? {
+        const parts = dotted.split(".").to_list()
+        const i = self.index(parts[0])?
+        return lookup(self.list[i].value, parts, 1)
+    }
+
+    // Typed getters: `None` when the field is missing or holds another type. `int` takes an
+    // `Int32`, an `Int64`, or a `Double` with no fraction; `number` takes any of the three.
+    pub fn text(self, key: str): String? {
+        const i = self.index(key)?
+        return self.list[i].value.as_text()
+    }
+
+    pub fn int(self, key: str): i64? {
+        const i = self.index(key)?
+        return self.list[i].value.as_int()
+    }
+
+    pub fn number(self, key: str): f64? {
+        const i = self.index(key)?
+        return self.list[i].value.as_f64()
+    }
+
+    pub fn bool(self, key: str): bool? {
+        const i = self.index(key)?
+        return self.list[i].value.as_bool()
+    }
+
+    pub fn doc(self, key: str): Document? {
+        const i = self.index(key)?
+        return self.list[i].value.as_doc()
+    }
+
+    pub fn array(self, key: str): List<Value>? {
+        const i = self.index(key)?
+        return self.list[i].value.as_array()
+    }
+
+    pub fn object_id(self, key: str): ObjectId? {
+        const i = self.index(key)?
+        return self.list[i].value.as_object_id()
+    }
+
+    pub fn datetime(self, key: str): i64? {
+        const i = self.index(key)?
+        return self.list[i].value.as_datetime()
+    }
+
+    pub fn binary(self, key: str): List<u8>? {
+        const i = self.index(key)?
+        return self.list[i].value.as_binary()
+    }
+
+    // Whether the field is there and holds `Null`.
+    pub fn is_null(self, key: str): bool {
+        if const i = self.index(key) {
+            return self.list[i].value.is_null()
+        }
+        return false
+    }
+
+    // Sets the field called `key`, replacing its value if it is there and adding it at the
+    // end if not.
+    pub fn set(mut self, key: str, own value: Value) {
+        if const i = self.index(key) {
+            self.list[i].value = value
+            return
+        }
+        self.list.push(Field { name: key.copy(), value: value })
+    }
+
+    // Adds a field at the end, without looking for one of the same name.
+    pub fn append(mut self, key: str, own value: Value) {
+        self.list.push(Field { name: key.copy(), value: value })
+    }
+
+    // Adds a field at the start.
+    pub fn prepend(mut self, key: str, own value: Value) {
+        self.list.insert(0, Field { name: key.copy(), value: value })
+    }
+
+    // The document with `key` set, for building in one expression:
+    // `bson.document().with("a", bson.int(1)).with("b", bson.text("x"))`.
+    pub fn with(own self, key: str, own value: Value): Document {
+        var d = self
+        d.set(key, value)
+        return d
+    }
+
+    // Takes the first field called `key` out, giving its value.
+    pub fn remove(mut self, key: str): Value? {
+        const i = self.index(key)?
+        const f = self.list.remove(i)
+        return f.value
+    }
+
+    // The BSON bytes. An error when a field name or a regular expression holds a zero byte,
+    // which BSON cannot store, or when it is nested more than 100 deep.
+    pub fn to_bytes(self): Result<List<u8>> {
+        return encode(self)
+    }
+
+    // The document as relaxed Extended JSON.
+    pub fn to_json(self): json.Value {
+        return doc_to_json(self)
+    }
+
+    // Extended JSON text: relaxed, or canonical, which keeps every type exactly.
+    pub fn to_ext_json(self, canonical: bool = false): String {
+        var out = String.new()
+        write_doc_json(self, mut out, canonical)
+        return out
+    }
+
+    // Relaxed Extended JSON: `{"name": "Ada", "_id": {"$oid": "..."}}`.
+    pub fn display(self): String {
+        return self.to_ext_json()
+    }
+}
+
+fn lookup(v: Value, parts: [str], at: i64): Value? {
+    if at == parts.len {
+        return v.copy()
+    }
+    return match v {
+        Doc(d) => {
+            const i = d.index(parts[at])?
+            return lookup(d.list[i].value, parts, at + 1)
+        }
+        Array(items) => {
+            const n = i64.parse(parts[at]).ok()?
+            if n < 0 || n >= items.len {
+                return None
+            }
+            return lookup(items[n], parts, at + 1)
+        }
+        _ => None,
+    }
+}
+
+// ---------- building ----------
+
+// An empty document.
+pub fn document(): Document {
+    return Document {}
+}
+
+// A document from names and values, in order:
+// `bson.doc([("name", bson.text("Ada")), ("age", bson.int(36))])`.
+pub fn doc(own fields: List<(String, Value)>): Document {
+    var d = Document { list: List<Field>.with_capacity(fields.len) }
+    fields.reverse()
+    while const f = fields.pop() {
+        d.list.push(Field { name: f.0, value: f.1 })
+    }
+    return d
+}
+
+// A document as a value, to nest inside another: `bson.object([("$gt", bson.int(30))])`.
+pub fn object(own fields: List<(String, Value)>): Value {
+    return Value.Doc(doc(fields))
+}
+
+pub fn array(own items: List<Value>): Value {
+    return Value.Array(items)
+}
+
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+pub fn double(x: f64): Value {
+    return Value.Double(x)
+}
+
+// An `Int32` when the number fits in 32 bits, an `Int64` otherwise.
+pub fn int(n: i64): Value {
+    if n >= -2147483648 && n <= 2147483647 {
+        return Value.Int32(n as i32)
+    }
+    return Value.Int64(n)
+}
+
+pub fn int32(n: i32): Value {
+    return Value.Int32(n)
+}
+
+pub fn int64(n: i64): Value {
+    return Value.Int64(n)
+}
+
+pub fn boolean(b: bool): Value {
+    return Value.Bool(b)
+}
+
+pub fn id(oid: ObjectId): Value {
+    return Value.Id(oid)
+}
+
+// Bytes with a subtype: 0 for generic data, 4 for a UUID, 0x80 and up for your own.
+pub fn binary(data: [u8], subtype: u8 = 0): Value {
+    var b = List<u8>.with_capacity(data.len)
+    b.extend(data)
+    return Value.Binary(subtype, b)
+}
+
+// A moment, in milliseconds since 1970.
+pub fn datetime(ms: i64): Value {
+    return Value.DateTime(ms)
+}
+
+// A `date.DateTime` as a BSON date, which keeps milliseconds in UTC.
+pub fn date(d: date.DateTime): Value {
+    return Value.DateTime(d.unix_ms())
+}
+
+// The current moment.
+pub fn now(): Value {
+    return Value.DateTime(sys.unix_ms())
+}
+
+pub fn regex(pattern: str, options: str = ""): Value {
+    return Value.Regex(pattern.copy(), sorted(options))
+}
+
+pub fn timestamp(t: u32, i: u32): Value {
+    return Value.Timestamp(t, i)
+}
+
+// A decimal from text such as "12.50", "-1E+3", "Infinity" or "NaN". An error when it has more
+// than 34 significant digits or an exponent out of range, since it would not be kept exactly.
+pub fn decimal(text: str): Result<Value> {
+    const b = parse_decimal(text)?
+    return Value.Decimal128(b)
+}
+
+pub fn min_key(): Value {
+    return Value.MinKey
+}
+
+pub fn max_key(): Value {
+    return Value.MaxKey
+}
+
+// ---------- bytes ----------
+
+fn put_i32(mut out: List<u8>, v: i64) {
+    out.push((v & 255) as u8)
+    out.push(((v >> 8) & 255) as u8)
+    out.push(((v >> 16) & 255) as u8)
+    out.push(((v >> 24) & 255) as u8)
+}
+
+fn put_i64(mut out: List<u8>, v: i64) {
+    for i in 0..8 {
+        out.push(((v >> (i * 8)) & 255) as u8)
+    }
+}
+
+fn put_u64(mut out: List<u8>, v: u64) {
+    for i in 0..8 {
+        out.push(((v >> (i as u64 * 8)) & 255) as u8)
+    }
+}
+
+fn patch_i32(mut out: List<u8>, at: i64, v: i64) {
+    out[at] = (v & 255) as u8
+    out[at + 1] = ((v >> 8) & 255) as u8
+    out[at + 2] = ((v >> 16) & 255) as u8
+    out[at + 3] = ((v >> 24) & 255) as u8
+}
+
+fn get_u32(b: [u8], at: i64): u32 {
+    return b[at] as u32 | (b[at + 1] as u32 << 8) | (b[at + 2] as u32 << 16) | (b[at + 3] as u32 << 24)
+}
+
+fn get_i32(b: [u8], at: i64): i64 {
+    const u = get_u32(b, at) as i64
+    return if u >= 2147483648 { u - 4294967296 } else { u }
+}
+
+fn get_u64(b: [u8], at: i64): u64 {
+    var v: u64 = 0
+    for i in 0..8 {
+        v = v | (b[at + i] as u64 << (i as u64 * 8))
+    }
+    return v
+}
+
+fn get_i64(b: [u8], at: i64): i64 {
+    const u = get_u64(b, at)
+    return if u > 0x7fffffffffffffff { -((~u) as i64) - 1 } else { u as i64 }
+}
+
+// ---------- encoding ----------
+
+// The BSON bytes of a document. An error when a field name or a regular expression holds a zero
+// byte, which BSON cannot store, or when it is nested more than 100 deep.
+pub fn encode(d: Document): Result<List<u8>> {
+    var out = List<u8>.new()
+    write_doc(d, mut out, 0)?
+    return out
+}
+
+fn write_doc(d: Document, mut out: List<u8>, depth: i64): Result<void> {
+    if depth > MAX_DEPTH {
+        return error("cannot encode BSON: documents are nested more than {MAX_DEPTH} deep")
+    }
+    const start = out.len
+    put_i32(mut out, 0)
+    for f in d.list {
+        write_element(f.name, f.value, mut out, depth)?
+    }
+    out.push(0)
+    return finish_length(mut out, start)
+}
+
+fn write_array(items: [Value], mut out: List<u8>, depth: i64): Result<void> {
+    if depth > MAX_DEPTH {
+        return error("cannot encode BSON: documents are nested more than {MAX_DEPTH} deep")
+    }
+    const start = out.len
+    put_i32(mut out, 0)
+    for i, v in items {
+        write_element("{i}", v, mut out, depth)?
+    }
+    out.push(0)
+    return finish_length(mut out, start)
+}
+
+fn finish_length(mut out: List<u8>, start: i64): Result<void> {
+    const n = out.len - start
+    if n > 2147483647 {
+        return error("cannot encode BSON: a document is larger than 2 GB")
+    }
+    patch_i32(mut out, start, n)
+}
+
+fn write_cstring(s: str, what: str, mut out: List<u8>): Result<void> {
+    for c in s.bytes() {
+        if c == 0 {
+            return error("cannot encode BSON: {what} holds a zero byte")
+        }
+        out.push(c)
+    }
+    out.push(0)
+}
+
+fn write_string(s: str, mut out: List<u8>) {
+    put_i32(mut out, s.len + 1)
+    for c in s.bytes() {
+        out.push(c)
+    }
+    out.push(0)
+}
+
+fn write_element(name: str, v: Value, mut out: List<u8>, depth: i64): Result<void> {
+    out.push(v.type_code())
+    write_cstring(name, "the field name", mut out)?
+    match v {
+        Double(x) => put_u64(mut out, sys.f64_bits(x)),
+        Text(s) => write_string(s, mut out),
+        Doc(d) => write_doc(d, mut out, depth + 1)?,
+        Array(items) => write_array(items, mut out, depth + 1)?,
+        Binary(subtype, data) => {
+            if subtype == 2 {
+                put_i32(mut out, data.len + 4)
+                out.push(subtype)
+                put_i32(mut out, data.len)
+            } else {
+                put_i32(mut out, data.len)
+                out.push(subtype)
+            }
+            out.extend(data)
+        }
+        Id(id) => out.extend(id.bytes),
+        Bool(b) => out.push(if b { 1 } else { 0 }),
+        DateTime(ms) => put_i64(mut out, ms),
+        Regex(pattern, options) => {
+            write_cstring(pattern, "the regular expression", mut out)?
+            write_cstring(options, "the regular expression's options", mut out)?
+        }
+        DbPointer(ns, id) => {
+            write_string(ns, mut out)
+            out.extend(id.bytes)
+        }
+        JavaScript(code) => write_string(code, mut out),
+        Symbol(s) => write_string(s, mut out),
+        JavaScriptWithScope(code, scope) => {
+            const start = out.len
+            put_i32(mut out, 0)
+            write_string(code, mut out)
+            write_doc(scope, mut out, depth + 1)?
+            finish_length(mut out, start)?
+        }
+        Int32(n) => put_i32(mut out, n as i64),
+        Timestamp(t, i) => {
+            put_i32(mut out, i as i64)
+            put_i32(mut out, t as i64)
+        }
+        Int64(n) => put_i64(mut out, n),
+        Decimal128(b) => out.extend(b),
+        _ => {}
+    }
+}
+
+// ---------- decoding ----------
+
+// Reads a document from BSON bytes, which must hold exactly one. Every length, terminator,
+// type and string is checked; an error names the byte offset where reading stopped.
+pub fn decode(data: [u8]): Result<Document> {
+    var pos = 0
+    const d = read_doc(data, mut pos, data.len, 0)?
+    if pos != data.len {
+        return error("invalid BSON: the document ends at byte {pos}, before the end of the data")
+    }
+    return d
+}
+
+// Reads one document from the start of `data`, giving it and how many bytes it took, for
+// documents that follow one another.
+pub fn decode_prefix(data: [u8]): Result<(Document, i64)> {
+    var pos = 0
+    const d = read_doc(data, mut pos, data.len, 0)?
+    return (d, pos)
+}
+
+fn read_doc(b: [u8], mut pos: i64, limit: i64, depth: i64): Result<Document> {
+    if depth > MAX_DEPTH {
+        return error("invalid BSON at byte {pos}: documents are nested more than {MAX_DEPTH} deep")
+    }
+    if limit - pos < 5 {
+        return error("invalid BSON at byte {pos}: a document needs at least 5 bytes")
+    }
+    const len = get_i32(b, pos)
+    if len < 5 || len > limit - pos {
+        return error("invalid BSON at byte {pos}: a document's length, {len}, does not fit the {limit - pos} bytes there")
+    }
+    const end = pos + len
+    if b[end - 1] != 0 {
+        return error("invalid BSON at byte {end - 1}: a document does not end with a zero byte")
+    }
+    var d = Document {}
+    var at = pos + 4
+    while at < end - 1 {
+        const t = b[at]
+        at += 1
+        const key = read_cstring(b, mut at, end - 1)?
+        const v = read_value(b, t, mut at, end - 1, depth)?
+        d.list.push(Field { name: key, value: v })
+    }
+    pos = end
+    return d
+}
+
+fn read_cstring(b: [u8], mut at: i64, limit: i64): Result<String> {
+    var z = at
+    while z < limit && b[z] != 0 {
+        z += 1
+    }
+    if z >= limit {
+        return error("invalid BSON at byte {at}: a name or C string has no zero byte to end it")
+    }
+    const s = String.from_utf8(b[at..z])
+    if s.is_error() {
+        return error("invalid BSON at byte {at}: a name or C string is not valid UTF-8")
+    }
+    at = z + 1
+    return s
+}
+
+fn read_string(b: [u8], mut at: i64, limit: i64): Result<String> {
+    if limit - at < 4 {
+        return error("invalid BSON at byte {at}: a string's length is cut off")
+    }
+    const len = get_i32(b, at)
+    if len < 1 || len > limit - at - 4 {
+        return error("invalid BSON at byte {at}: a string's length, {len}, does not fit")
+    }
+    const z = at + 4 + len - 1
+    if b[z] != 0 {
+        return error("invalid BSON at byte {z}: a string does not end with a zero byte")
+    }
+    const s = String.from_utf8(b[at + 4..z])
+    if s.is_error() {
+        return error("invalid BSON at byte {at + 4}: a string is not valid UTF-8")
+    }
+    at = z + 1
+    return s
+}
+
+fn need(at: i64, n: i64, limit: i64, what: str): Result<void> {
+    if limit - at < n {
+        return error("invalid BSON at byte {at}: {what} needs {n} bytes")
+    }
+}
+
+fn read_id(b: [u8], at: i64): ObjectId {
+    var id: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..12 {
+        id[i] = b[at + i]
+    }
+    return ObjectId { bytes: id }
+}
+
+fn read_value(b: [u8], t: u8, mut at: i64, limit: i64, depth: i64): Result<Value> {
+    if t == 0x01 {
+        need(at, 8, limit, "a double")?
+        const x = sys.f64_from_bits(get_u64(b, at))
+        at += 8
+        return Value.Double(x)
+    }
+    if t == 0x02 {
+        const s = read_string(b, mut at, limit)?
+        return Value.Text(s)
+    }
+    if t == 0x03 {
+        const d = read_doc(b, mut at, limit, depth + 1)?
+        return Value.Doc(d)
+    }
+    if t == 0x04 {
+        var d = read_doc(b, mut at, limit, depth + 1)?
+        var items = List<Value>.with_capacity(d.list.len)
+        d.list.reverse()
+        while const f = d.list.pop() {
+            items.push(f.value)
+        }
+        return Value.Array(items)
+    }
+    if t == 0x05 {
+        need(at, 5, limit, "binary data")?
+        const len = get_i32(b, at)
+        if len < 0 || len > limit - at - 5 {
+            return error("invalid BSON at byte {at}: binary data's length, {len}, does not fit")
+        }
+        const subtype = b[at + 4]
+        var start = at + 5
+        if subtype == 2 {
+            if len < 4 || get_i32(b, start) != len - 4 {
+                return error("invalid BSON at byte {start}: old binary data (subtype 2) has a wrong inner length")
+            }
+            start += 4
+        }
+        var data = List<u8>.new()
+        data.extend(b[start..at + 5 + len])
+        at += 5 + len
+        return Value.Binary(subtype, data)
+    }
+    if t == 0x06 {
+        return Value.Undefined
+    }
+    if t == 0x07 {
+        need(at, 12, limit, "an ObjectId")?
+        const id = read_id(b, at)
+        at += 12
+        return Value.Id(id)
+    }
+    if t == 0x08 {
+        need(at, 1, limit, "a boolean")?
+        const v = b[at]
+        if v > 1 {
+            return error("invalid BSON at byte {at}: a boolean is {v}, not 0 or 1")
+        }
+        at += 1
+        return Value.Bool(v == 1)
+    }
+    if t == 0x09 {
+        need(at, 8, limit, "a date")?
+        const ms = get_i64(b, at)
+        at += 8
+        return Value.DateTime(ms)
+    }
+    if t == 0x0A {
+        return Value.Null
+    }
+    if t == 0x0B {
+        const pattern = read_cstring(b, mut at, limit)?
+        const options = read_cstring(b, mut at, limit)?
+        return Value.Regex(pattern, sorted(options))
+    }
+    if t == 0x0C {
+        const ns = read_string(b, mut at, limit)?
+        need(at, 12, limit, "a DBPointer's ObjectId")?
+        const id = read_id(b, at)
+        at += 12
+        return Value.DbPointer(ns, id)
+    }
+    if t == 0x0D {
+        const code = read_string(b, mut at, limit)?
+        return Value.JavaScript(code)
+    }
+    if t == 0x0E {
+        const s = read_string(b, mut at, limit)?
+        return Value.Symbol(s)
+    }
+    if t == 0x0F {
+        need(at, 4, limit, "code with scope")?
+        const total = get_i32(b, at)
+        if total < 14 || total > limit - at {
+            return error("invalid BSON at byte {at}: code with scope has a length, {total}, that does not fit")
+        }
+        const end = at + total
+        var inner = at + 4
+        const code = read_string(b, mut inner, end)?
+        const scope = read_doc(b, mut inner, end, depth + 1)?
+        if inner != end {
+            return error("invalid BSON at byte {at}: code with scope's length does not match its parts")
+        }
+        at = end
+        return Value.JavaScriptWithScope(code, scope)
+    }
+    if t == 0x10 {
+        need(at, 4, limit, "an int32")?
+        const n = get_i32(b, at)
+        at += 4
+        return Value.Int32(n as i32)
+    }
+    if t == 0x11 {
+        need(at, 8, limit, "a timestamp")?
+        const i = get_u32(b, at)
+        const ts = get_u32(b, at + 4)
+        at += 8
+        return Value.Timestamp(ts, i)
+    }
+    if t == 0x12 {
+        need(at, 8, limit, "an int64")?
+        const n = get_i64(b, at)
+        at += 8
+        return Value.Int64(n)
+    }
+    if t == 0x13 {
+        need(at, 16, limit, "a decimal128")?
+        var d: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for i in 0..16 {
+            d[i] = b[at + i]
+        }
+        at += 16
+        return Value.Decimal128(d)
+    }
+    if t == 0xFF {
+        return Value.MinKey
+    }
+    if t == 0x7F {
+        return Value.MaxKey
+    }
+    return error("invalid BSON at byte {at - 1}: unknown element type 0x{hex_byte(t)}")
+}
+
+fn hex_byte(b: u8): String {
+    const digits = "0123456789abcdef"
+    const hi = (b >> 4) as i64
+    const lo = (b & 15) as i64
+    return "{digits[hi..hi + 1]}{digits[lo..lo + 1]}"
+}
+
+// ---------- Extended JSON ----------
+
+fn write_json_text(s: str, mut out: String) {
+    out.push("\"")
+    var run = 0
+    for i in 0..s.len {
+        const c = s[i]
+        if c == 34 || c == 92 || c < 32 {
+            out.push(s[run..i])
+            if c == 34 {
+                out.push("\\\"")
+            } else if c == 92 {
+                out.push("\\\\")
+            } else if c == 10 {
+                out.push("\\n")
+            } else if c == 13 {
+                out.push("\\r")
+            } else if c == 9 {
+                out.push("\\t")
+            } else {
+                out.push("\\u00{hex_byte(c)}")
+            }
+            run = i + 1
+        }
+    }
+    out.push(s[run..s.len])
+    out.push("\"")
+}
+
+fn double_text(x: f64): String {
+    if x != x {
+        return "NaN".copy()
+    }
+    if x == math.INF {
+        return "Infinity".copy()
+    }
+    if x == -math.INF {
+        return "-Infinity".copy()
+    }
+    return "{x}"
+}
+
+// Whether a date is between years 1970 and 9999, which relaxed Extended JSON writes as text.
+fn iso_range(ms: i64): bool {
+    return ms >= 0 && ms <= 253402300799999
+}
+
+fn write_doc_json(d: Document, mut out: String, canonical: bool) {
+    out.push("\{")
+    for i, f in d.list {
+        if i > 0 {
+            out.push(", ")
+        }
+        write_json_text(f.name, mut out)
+        out.push(": ")
+        write_json(f.value, mut out, canonical)
+    }
+    out.push("\}")
+}
+
+fn write_json(v: Value, mut out: String, canonical: bool) {
+    match v {
+        Double(x) => {
+            if canonical || x != x || x == math.INF || x == -math.INF {
+                out.push("\{\"$numberDouble\": \"{double_text(x)}\"\}")
+            } else {
+                out.push("{x}")
+            }
+        }
+        Text(s) => write_json_text(s, mut out),
+        Doc(d) => write_doc_json(d, mut out, canonical),
+        Array(items) => {
+            out.push("[")
+            for i, item in items {
+                if i > 0 {
+                    out.push(", ")
+                }
+                write_json(item, mut out, canonical)
+            }
+            out.push("]")
+        }
+        Binary(subtype, data) => out.push("\{\"$binary\": \{\"base64\": \"{encoding.base64(data)}\", \"subType\": \"{hex_byte(subtype)}\"\}\}"),
+        Undefined => out.push("\{\"$undefined\": true\}"),
+        Id(id) => out.push("\{\"$oid\": \"{id.hex()}\"\}"),
+        Bool(b) => out.push(if b { "true" } else { "false" }),
+        DateTime(ms) => {
+            if !canonical && iso_range(ms) {
+                out.push("\{\"$date\": \"{date.from_unix_ms(ms).to_iso()}\"\}")
+            } else {
+                out.push("\{\"$date\": \{\"$numberLong\": \"{ms}\"\}\}")
+            }
+        }
+        Null => out.push("null"),
+        Regex(pattern, options) => {
+            out.push("\{\"$regularExpression\": \{\"pattern\": ")
+            write_json_text(pattern, mut out)
+            out.push(", \"options\": ")
+            write_json_text(options, mut out)
+            out.push("\}\}")
+        }
+        DbPointer(ns, id) => {
+            out.push("\{\"$dbPointer\": \{\"$ref\": ")
+            write_json_text(ns, mut out)
+            out.push(", \"$id\": \{\"$oid\": \"{id.hex()}\"\}\}\}")
+        }
+        JavaScript(code) => {
+            out.push("\{\"$code\": ")
+            write_json_text(code, mut out)
+            out.push("\}")
+        }
+        Symbol(s) => {
+            out.push("\{\"$symbol\": ")
+            write_json_text(s, mut out)
+            out.push("\}")
+        }
+        JavaScriptWithScope(code, scope) => {
+            out.push("\{\"$code\": ")
+            write_json_text(code, mut out)
+            out.push(", \"$scope\": ")
+            write_doc_json(scope, mut out, canonical)
+            out.push("\}")
+        }
+        Int32(n) => {
+            if canonical {
+                out.push("\{\"$numberInt\": \"{n}\"\}")
+            } else {
+                out.push("{n}")
+            }
+        }
+        Timestamp(t, i) => out.push("\{\"$timestamp\": \{\"t\": {t}, \"i\": {i}\}\}"),
+        Int64(n) => {
+            if canonical {
+                out.push("\{\"$numberLong\": \"{n}\"\}")
+            } else {
+                out.push("{n}")
+            }
+        }
+        Decimal128(b) => out.push("\{\"$numberDecimal\": \"{decimal_text(b)}\"\}"),
+        MinKey => out.push("\{\"$minKey\": 1\}"),
+        MaxKey => out.push("\{\"$maxKey\": 1\}"),
+    }
+}
+
+fn one(key: str, own value: json.Value): json.Value {
+    var o = json.object()
+    o.set(key, value)
+    return o
+}
+
+fn doc_to_json(d: Document): json.Value {
+    var o = json.object()
+    for f in d.list {
+        o.set(f.name, to_json_value(f.value))
+    }
+    return o
+}
+
+fn to_json_value(v: Value): json.Value {
+    return match v {
+        Double(x) => if x != x || x == math.INF || x == -math.INF { one("$numberDouble", json.text(double_text(x))) } else { json.number(x) },
+        Text(s) => json.text(s),
+        Doc(d) => doc_to_json(d),
+        Array(items) => {
+            var a = json.array()
+            for item in items {
+                a.push(to_json_value(item))
+            }
+            return a
+        }
+        Binary(subtype, data) => {
+            var inner = json.object()
+            inner.set("base64", json.text(encoding.base64(data)))
+            inner.set("subType", json.text(hex_byte(subtype)))
+            return one("$binary", inner)
+        }
+        Undefined => one("$undefined", json.boolean(true)),
+        Id(id) => one("$oid", json.text(id.hex())),
+        Bool(b) => json.boolean(b),
+        DateTime(ms) => if iso_range(ms) { one("$date", json.text(date.from_unix_ms(ms).to_iso())) } else { one("$date", one("$numberLong", json.text("{ms}"))) },
+        Null => json.Value.Null,
+        Regex(pattern, options) => {
+            var inner = json.object()
+            inner.set("pattern", json.text(pattern))
+            inner.set("options", json.text(options))
+            return one("$regularExpression", inner)
+        }
+        DbPointer(ns, id) => {
+            var inner = json.object()
+            inner.set("$ref", json.text(ns))
+            inner.set("$id", one("$oid", json.text(id.hex())))
+            return one("$dbPointer", inner)
+        }
+        JavaScript(code) => one("$code", json.text(code)),
+        Symbol(s) => one("$symbol", json.text(s)),
+        JavaScriptWithScope(code, scope) => {
+            var o = one("$code", json.text(code))
+            o.set("$scope", doc_to_json(scope))
+            return o
+        }
+        Int32(n) => json.int(n as i64),
+        Timestamp(t, i) => {
+            var inner = json.object()
+            inner.set("t", json.int(t as i64))
+            inner.set("i", json.int(i as i64))
+            return one("$timestamp", inner)
+        }
+        // Beyond 2^53 a JSON number would lose digits, so those stay `$numberLong`.
+        Int64(n) => if n >= -9007199254740992 && n <= 9007199254740992 { json.int(n) } else { one("$numberLong", json.text("{n}")) },
+        Decimal128(b) => one("$numberDecimal", json.text(decimal_text(b))),
+        MinKey => one("$minKey", json.int(1)),
+        MaxKey => one("$maxKey", json.int(1)),
+    }
+}
+
+// A document from a JSON object, reading Extended JSON (canonical or relaxed, and the older
+// `$binary`/`$type` and `$regex`/`$options` forms). A JSON number with no fraction becomes an
+// `Int32` or `Int64`, any other a `Double`.
+pub fn from_json(v: json.Value): Result<Document> {
+    return match v {
+        Object(fields) => json_doc(fields, 0),
+        _ => error("cannot read Extended JSON: a document must be a JSON object"),
+    }
+}
+
+// A document from Extended JSON text.
+pub fn parse_json(text: str): Result<Document> {
+    const v = json.parse(text)?
+    return from_json(v)
+}
+
+// A value from Extended JSON.
+pub fn value_from_json(v: json.Value): Result<Value> {
+    return json_value(v, 0)
+}
+
+fn json_doc(fields: Map<String, json.Value>, depth: i64): Result<Document> {
+    if depth > MAX_DEPTH {
+        return error("cannot read Extended JSON: documents are nested more than {MAX_DEPTH} deep")
+    }
+    var d = Document { list: List<Field>.with_capacity(fields.len) }
+    for key, item in fields {
+        if has_zero(key) {
+            return error("cannot read Extended JSON: the key \"{key.replace("\u{0}", "\\u0000")}\" holds a zero byte")
+        }
+        const v = json_value(item, depth + 1)?
+        d.list.push(Field { name: key.copy(), value: v })
+    }
+    return d
+}
+
+fn ext_error(what: str): Result<Value?> {
+    return error("cannot read Extended JSON: {what}")
+}
+
+fn field_text(v: json.Value, key: str): String? {
+    return v.get(key).as_text()
+}
+
+fn json_value(v: json.Value, depth: i64): Result<Value> {
+    return match v {
+        Null => Value.Null,
+        Bool(b) => Value.Bool(b),
+        Number(n) => {
+            if n == math.floor(n) && n >= -2147483648.0 && n <= 2147483647.0 {
+                return Value.Int32(n as i32)
+            }
+            if n == math.floor(n) && n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+                return Value.Int64(n as i64)
+            }
+            return Value.Double(n)
+        }
+        Text(s) => Value.Text(s.copy()),
+        Array(items) => {
+            var out = List<Value>.with_capacity(items.len)
+            for item in items {
+                out.push(json_value(item, depth + 1)?)
+            }
+            return Value.Array(out)
+        }
+        Object(fields) => {
+            if const special = json_special(v, fields, depth)? {
+                return special
+            }
+            const d = json_doc(fields, depth)?
+            return Value.Doc(d)
+        }
+    }
+}
+
+// The keys that make an object a type wrapper in Extended JSON.
+fn is_wrapper_key(key: str): bool {
+    return key == "$oid" || key == "$symbol" || key == "$numberInt" || key == "$numberLong" || key == "$numberDouble" || key == "$numberDecimal" || key == "$binary" || key == "$uuid" || key == "$code" || key == "$scope" || key == "$timestamp" || key == "$regularExpression" || key == "$dbPointer" || key == "$date" || key == "$minKey" || key == "$maxKey" || key == "$undefined"
+}
+
+// Whether an object has exactly the keys given.
+fn keys_are(fields: Map<String, json.Value>, a: str, b: str = ""): bool {
+    const n = if b.len > 0 { 2 } else { 1 }
+    return fields.len == n && fields.contains(a) && (b.len == 0 || fields.contains(b))
+}
+
+fn object_keys_are(v: json.Value, a: str, b: str): bool {
+    return match v {
+        Object(fields) => keys_are(fields, a, b),
+        _ => false,
+    }
+}
+
+fn has_zero(s: str): bool {
+    for c in s.bytes() {
+        if c == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+// The value of a type wrapper such as `{"$oid": "..."}`, or `None` for an ordinary document,
+// as a query such as `{"$gt": 1}` is. A wrapper with a wrong shape is an error.
+fn json_special(v: json.Value, fields: Map<String, json.Value>, depth: i64): Result<Value?> {
+    // The older `{"$regex": ..., "$options": ...}`, which is a query operator in other shapes.
+    if keys_are(fields, "$regex", "$options") {
+        if const pattern = field_text(v, "$regex") {
+            if const options = field_text(v, "$options") {
+                if has_zero(pattern) || has_zero(options) {
+                    return ext_error("a regular expression holds a zero byte")
+                }
+                return Some(Value.Regex(pattern, sorted(options)))
+            }
+        }
+        return None
+    }
+    var wrapper = ""
+    for key, _ in fields {
+        if is_wrapper_key(key) {
+            wrapper = key
+            break
+        }
+    }
+    if wrapper.len == 0 {
+        return None
+    }
+    if wrapper == "$code" || wrapper == "$scope" {
+        const code = field_text(v, "$code")
+        if code == None {
+            return ext_error("$code must be text")
+        }
+        if keys_are(fields, "$code") {
+            return Some(Value.JavaScript(code!))
+        }
+        if keys_are(fields, "$code", "$scope") {
+            return match v.get("$scope") {
+                Object(f) => Some(Value.JavaScriptWithScope(code!, json_doc(f, depth + 1)?)),
+                _ => ext_error("$scope must be an object"),
+            }
+        }
+        return ext_error("$code takes only $scope beside it")
+    }
+    if wrapper == "$binary" && keys_are(fields, "$binary", "$type") {
+        const data = field_text(v, "$binary")
+        const t = field_text(v, "$type")
+        if data == None || t == None {
+            return ext_error("the older $binary form needs text for $binary and $type")
+        }
+        return Some(binary_value(data!, t!)?)
+    }
+    if !keys_are(fields, wrapper) {
+        return ext_error("{wrapper} cannot have other fields beside it")
+    }
+    const inner = v.get(wrapper)
+    if wrapper == "$oid" {
+        const s = inner.as_text()
+        if s == None {
+            return ext_error("$oid must be text")
+        }
+        return Some(Value.Id(parse_object_id(s!)?))
+    }
+    if wrapper == "$symbol" {
+        const s = inner.as_text()
+        if s == None {
+            return ext_error("$symbol must be text")
+        }
+        return Some(Value.Symbol(s!))
+    }
+    if wrapper == "$numberInt" {
+        const s = inner.as_text() ?? "?".copy()
+        const x = i64.parse(s)
+        if x.is_error() || (x ?? 0) < -2147483648 || (x ?? 0) > 2147483647 {
+            return ext_error("$numberInt \"{s}\" is not a 32-bit integer in text")
+        }
+        return Some(Value.Int32((x ?? 0) as i32))
+    }
+    if wrapper == "$numberLong" {
+        const s = inner.as_text() ?? "?".copy()
+        const x = i64.parse(s)
+        if x.is_error() {
+            return ext_error("$numberLong \"{s}\" is not a 64-bit integer in text")
+        }
+        return Some(Value.Int64(x ?? 0))
+    }
+    if wrapper == "$numberDouble" {
+        const s = inner.as_text() ?? "?".copy()
+        if s == "Infinity" {
+            return Some(Value.Double(math.INF))
+        }
+        if s == "-Infinity" {
+            return Some(Value.Double(-math.INF))
+        }
+        if s == "NaN" {
+            return Some(Value.Double(math.INF - math.INF))
+        }
+        const x = f64.parse(s)
+        if x.is_error() {
+            return ext_error("$numberDouble \"{s}\" is not a number in text")
+        }
+        return Some(Value.Double(x ?? 0.0))
+    }
+    if wrapper == "$numberDecimal" {
+        const s = inner.as_text()
+        if s == None {
+            return ext_error("$numberDecimal must be text")
+        }
+        return Some(decimal(s!)?)
+    }
+    if wrapper == "$binary" {
+        if !object_keys_are(inner, "base64", "subType") {
+            return ext_error("$binary needs exactly base64 and subType")
+        }
+        const data = field_text(inner, "base64")
+        const t = field_text(inner, "subType")
+        if data == None || t == None {
+            return ext_error("$binary's base64 and subType must be text")
+        }
+        return Some(binary_value(data!, t!)?)
+    }
+    if wrapper == "$uuid" {
+        const s = inner.as_text() ?? "".copy()
+        const parts = s.split("-").to_list()
+        if parts.len != 5 || parts[0].len != 8 || parts[1].len != 4 || parts[2].len != 4 || parts[3].len != 4 || parts[4].len != 12 {
+            return ext_error("$uuid \"{s}\" is not a UUID such as 73ffd264-44b3-4c69-90e8-e7d1dfc035d4")
+        }
+        const bytes = encoding.hex_decode(s.replace("-", "").to_lower())
+        if bytes.is_error() {
+            return ext_error("$uuid \"{s}\" is not hexadecimal")
+        }
+        return Some(Value.Binary(4, bytes?))
+    }
+    if wrapper == "$timestamp" {
+        if !object_keys_are(inner, "t", "i") {
+            return ext_error("$timestamp needs exactly t and i")
+        }
+        const t = inner.get("t").as_int() ?? -1
+        const i = inner.get("i").as_int() ?? -1
+        if t < 0 || t > 4294967295 || i < 0 || i > 4294967295 {
+            return ext_error("$timestamp needs t and i from 0 to 4294967295")
+        }
+        return Some(Value.Timestamp(t as u32, i as u32))
+    }
+    if wrapper == "$regularExpression" {
+        if !object_keys_are(inner, "pattern", "options") {
+            return ext_error("$regularExpression needs exactly pattern and options")
+        }
+        const pattern = field_text(inner, "pattern")
+        const options = field_text(inner, "options")
+        if pattern == None || options == None {
+            return ext_error("$regularExpression's pattern and options must be text")
+        }
+        if has_zero(pattern!) || has_zero(options!) {
+            return ext_error("a regular expression holds a zero byte")
+        }
+        return Some(Value.Regex(pattern!, sorted(options!)))
+    }
+    if wrapper == "$dbPointer" {
+        if !object_keys_are(inner, "$ref", "$id") {
+            return ext_error("$dbPointer needs exactly $ref and $id")
+        }
+        const ns = field_text(inner, "$ref")
+        const oid = field_text(inner.get("$id"), "$oid")
+        if ns == None || oid == None || !object_keys_are(inner.get("$id"), "$oid", "") {
+            return ext_error("$dbPointer needs text for $ref and an $oid for $id")
+        }
+        return Some(Value.DbPointer(ns!, parse_object_id(oid!)?))
+    }
+    if wrapper == "$date" {
+        if const s = inner.as_text() {
+            const d = date.parse(s)
+            if d.is_error() {
+                return ext_error("$date \"{s}\" is not an ISO 8601 date")
+            }
+            return Some(Value.DateTime(d?.unix_ms()))
+        }
+        if object_keys_are(inner, "$numberLong", "") {
+            const s = field_text(inner, "$numberLong") ?? "?".copy()
+            const x = i64.parse(s)
+            if x.is_error() {
+                return ext_error("$date's $numberLong \"{s}\" is not a 64-bit integer in text")
+            }
+            return Some(Value.DateTime(x ?? 0))
+        }
+        return ext_error("$date needs ISO 8601 text or a $numberLong")
+    }
+    if wrapper == "$minKey" || wrapper == "$maxKey" {
+        if inner.as_number() != Some(1.0) {
+            return ext_error("{wrapper} must be 1")
+        }
+        return Some(if wrapper == "$minKey" { Value.MinKey } else { Value.MaxKey })
+    }
+    if inner.as_bool() != Some(true) {
+        return ext_error("$undefined must be true")
+    }
+    return Some(Value.Undefined)
+}
+
+fn binary_value(data: str, subtype: str): Result<Value> {
+    const bytes = encoding.base64_decode(data)
+    const sub = encoding.hex_decode(if subtype.len == 1 { "0{subtype}" } else { subtype.to_lower() })
+    if bytes.is_error() {
+        return error("cannot read Extended JSON: $binary is not base64")
+    }
+    if sub.is_error() || (sub.ok() ?? List<u8>.new()).len != 1 {
+        return error("cannot read Extended JSON: a binary subtype must be one byte in hexadecimal")
+    }
+    return Value.Binary((sub?)[0], bytes?)
+}
+
+// Regular expression options in alphabetical order, as BSON keeps them.
+fn sorted(options: str): String {
+    var cs = options.chars().to_list()
+    cs.sort()
+    var out = String.new()
+    for c in cs {
+        out.push_char(c)
+    }
+    return out
+}
+
+// ---------- Decimal128 ----------
+
+// 10^34 - 1, the largest coefficient, as its bits above 64 and below.
+const MAX_COEFF_HIGH: u64 = 0x1ed09bead87c0
+const MAX_COEFF_LOW: u64 = 0x378d8e63ffffffff
+
+// Divides a 128-bit number held as four 32-bit limbs (most significant first) by 10.
+fn div10(mut limbs: [u64; 4]): u64 {
+    var rem: u64 = 0
+    for i in 0..4 {
+        const cur = (rem << 32) | limbs[i]
+        limbs[i] = cur / 10
+        rem = cur % 10
+    }
+    return rem
+}
+
+fn is_zero(limbs: [u64; 4]): bool {
+    return limbs[0] == 0 && limbs[1] == 0 && limbs[2] == 0 && limbs[3] == 0
+}
+
+// The text of a decimal128, as the BSON specification gives it: `1.23`, `-0`, `1.0E+3`,
+// `Infinity`, `NaN`.
+fn decimal_text(b: [u8; 16]): String {
+    const low = get_u64(b, 0)
+    const high = get_u64(b, 8)
+    const negative = (high >> 63) == 1
+    const combination = (high >> 58) & 31
+    var biased: u64 = 0
+    var coeff_high: u64 = 0
+    var coeff_low = low
+    if (combination >> 3) == 3 {
+        if combination == 30 {
+            return if negative { "-Infinity".copy() } else { "Infinity".copy() }
+        }
+        if combination == 31 {
+            return "NaN".copy()
+        }
+        // A coefficient this large is not canonical and reads as zero.
+        biased = (high >> 47) & 0x3fff
+        coeff_low = 0
+    } else {
+        biased = (high >> 49) & 0x3fff
+        coeff_high = high & 0x1ffffffffffff
+        if coeff_high > MAX_COEFF_HIGH || (coeff_high == MAX_COEFF_HIGH && coeff_low > MAX_COEFF_LOW) {
+            coeff_high = 0
+            coeff_low = 0
+        }
+    }
+    const exponent = biased as i64 - 6176
+    var limbs: [u64; 4] = [coeff_high >> 32, coeff_high & 0xffffffff, coeff_low >> 32, coeff_low & 0xffffffff]
+    var rev = List<u8>.new()
+    while !is_zero(limbs) {
+        rev.push(48 + div10(mut limbs) as u8)
+    }
+    if rev.len == 0 {
+        rev.push(48)
+    }
+    rev.reverse()
+    const digits = String.from_utf8_lossy(rev)
+    const n = digits.len
+    const adjusted = exponent + n - 1
+    var out = String.new()
+    if negative {
+        out.push("-")
+    }
+    if exponent <= 0 && adjusted >= -6 {
+        if exponent == 0 {
+            out.push(digits)
+        } else {
+            const point = n + exponent
+            if point > 0 {
+                out.push(digits[0..point])
+                out.push(".")
+                out.push(digits[point..n])
+            } else {
+                out.push("0.")
+                out.push("0".repeat(-point))
+                out.push(digits)
+            }
+        }
+    } else {
+        out.push(digits[0..1])
+        if n > 1 {
+            out.push(".")
+            out.push(digits[1..n])
+        }
+        out.push(if adjusted >= 0 { "E+" } else { "E-" })
+        out.push("{if adjusted >= 0 { adjusted } else { -adjusted }}")
+    }
+    return out
+}
+
+fn decimal_bytes(negative: bool, combination_high: u64, low: u64): [u8; 16] {
+    const high = if negative { combination_high | 0x8000000000000000 } else { combination_high }
+    var b: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..8 {
+        b[i] = ((low >> (i as u64 * 8)) & 255) as u8
+        b[8 + i] = ((high >> (i as u64 * 8)) & 255) as u8
+    }
+    return b
+}
+
+fn parse_decimal(text: str): Result<[u8; 16]> {
+    var s = text
+    var negative = false
+    if s.starts_with("-") || s.starts_with("+") {
+        negative = s.starts_with("-")
+        s = s[1..s.len]
+    }
+    const lower = s.to_lower()
+    if lower == "infinity" || lower == "inf" {
+        return decimal_bytes(negative, 0x7800000000000000, 0)
+    }
+    if lower == "nan" {
+        return decimal_bytes(false, 0x7c00000000000000, 0)
+    }
+    var digits = String.new()
+    var fraction = 0
+    var seen_point = false
+    var i = 0
+    while i < s.len && ((s[i] >= 48 && s[i] <= 57) || (s[i] == 46 && !seen_point)) {
+        if s[i] == 46 {
+            seen_point = true
+        } else {
+            digits.push(s[i..i + 1])
+            if seen_point {
+                fraction += 1
+            }
+        }
+        i += 1
+    }
+    if digits.len == 0 {
+        return error("invalid decimal \"{text}\": it has no digits")
+    }
+    var exponent = 0
+    if i < s.len && (s[i] == 101 || s[i] == 69) {
+        const e = s[i + 1..s.len]
+        const unsigned = if e.starts_with("+") || e.starts_with("-") { e[1..e.len] } else { e }
+        var digits_only = unsigned.len > 0 && unsigned.len <= 12
+        for c in unsigned.bytes() {
+            if c < 48 || c > 57 {
+                digits_only = false
+            }
+        }
+        if !digits_only {
+            return error("invalid decimal \"{text}\": a bad exponent")
+        }
+        exponent = (i64.parse(unsigned) ?? 0) * (if e.starts_with("-") { -1 } else { 1 })
+        i = s.len
+    }
+    if i != s.len {
+        return error("invalid decimal \"{text}\": unexpected \"{s[i..s.len]}\"")
+    }
+    exponent -= fraction
+    // Leading zeros carry nothing.
+    var start = 0
+    while start < digits.len - 1 && digits[start] == 48 {
+        start += 1
+    }
+    var d = digits[start..digits.len].copy()
+    // Trailing zeros beyond 34 digits move into the exponent.
+    while d.len > 34 && d[d.len - 1] == 48 {
+        d = d[0..d.len - 1].copy()
+        exponent += 1
+    }
+    if d.len > 34 {
+        return error("invalid decimal \"{text}\": more than 34 significant digits cannot be kept exactly")
+    }
+    const is_zero_value = d == "0"
+    while exponent > 6111 && d.len < 34 && !is_zero_value {
+        d.push("0")
+        exponent -= 1
+    }
+    while exponent < -6176 && d.len > 1 && d[d.len - 1] == 48 {
+        d = d[0..d.len - 1].copy()
+        exponent += 1
+    }
+    if is_zero_value {
+        exponent = if exponent > 6111 { 6111 } else if exponent < -6176 { -6176 } else { exponent }
+    }
+    if exponent > 6111 || exponent < -6176 {
+        return error("invalid decimal \"{text}\": the exponent is out of range")
+    }
+    var limbs: [u64; 4] = [0, 0, 0, 0]
+    for c in d.bytes() {
+        var carry = (c - 48) as u64
+        var k = 3
+        while k >= 0 {
+            const cur = limbs[k] * 10 + carry
+            limbs[k] = cur & 0xffffffff
+            carry = cur >> 32
+            k -= 1
+        }
+    }
+    const high = ((exponent + 6176) as u64 << 49) | (limbs[0] << 32) | limbs[1]
+    const low = (limbs[2] << 32) | limbs[3]
+    return decimal_bytes(negative, high, low)
+}

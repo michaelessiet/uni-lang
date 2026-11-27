@@ -416,6 +416,39 @@ static uni_String uni_sys_secure_random(int64_t n) {
     return b;
 }
 
+/* A random value chosen once for the whole process, and a counter of the whole process that
+ * starts at a random value: what makes a BSON ObjectId unique. */
+UNI_GLOBAL pthread_once_t uni_unique_once UNI_INIT(PTHREAD_ONCE_INIT);
+UNI_GLOBAL uint64_t uni_unique_value;
+UNI_GLOBAL uint64_t uni_unique_counter;
+static void uni_unique_init(void) {
+    uni_String r = uni_sys_secure_random(16);
+    memcpy(&uni_unique_value, r.ptr, 8);
+    memcpy(&uni_unique_counter, r.ptr + 8, 8);
+    free(r.ptr);
+}
+
+static uint64_t uni_sys_process_random(void) {
+    pthread_once(&uni_unique_once, uni_unique_init);
+    return uni_unique_value;
+}
+
+static uint64_t uni_sys_process_counter(void) {
+    pthread_once(&uni_unique_once, uni_unique_init);
+    return __atomic_fetch_add(&uni_unique_counter, 1, __ATOMIC_RELAXED);
+}
+
+/* The name of the operating system, as the kernel gives it. */
+static uni_str uni_sys_os_type(void) {
+#if defined(__APPLE__)
+    return (uni_str){ (const uint8_t *)"Darwin", 6 };
+#elif defined(__linux__)
+    return (uni_str){ (const uint8_t *)"Linux", 5 };
+#else
+    return (uni_str){ (const uint8_t *)"Unix", 4 };
+#endif
+}
+
 static int64_t uni_sys_unix_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);

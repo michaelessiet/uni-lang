@@ -506,6 +506,11 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "secure_random") => (F::SysSecureRandom, vec![I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
         ("sys", "random_u64") => (F::SysRandomU64, vec![], Ty::Int(IntKind::U64), false),
         ("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false),
+        ("sys", "process_random") => (F::SysProcessRandom, vec![], Ty::Int(IntKind::U64), false),
+        ("sys", "process_counter") => (F::SysProcessCounter, vec![], Ty::Int(IntKind::U64), false),
+        ("sys", "os_type") => (F::SysOsType, vec![], Ty::Str, false),
+        ("sys", "f64_bits") => (F::SysF64Bits, vec![Ty::F64], Ty::Int(IntKind::U64), false),
+        ("sys", "f64_from_bits") => (F::SysF64FromBits, vec![Ty::Int(IntKind::U64)], Ty::F64, false),
         ("sys", "utc_offset_min") => (F::SysUtcOffset, vec![I64], I64, false),
         // The last `i64` of a network operation is its timeout in milliseconds; 0 for none.
         ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64, I64], res(I64), true),

@@ -1,0 +1,57 @@
+corpus: 49 of 49 valid documents
+corpus: 22 of 22 invalid documents refused
+{"_id": {"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"}, "name": "Ada", "age": 37, "tags": ["math", "engines"], "address": {"city": "London", "zip": null}}
+["_id", "name", "age", "tags", "address"]
+5 true false Ada 37 37.0
+None false Some("London") Some("engines") None Some(null)
+Some("5f2b9a3c1d2e3f4a5b6c7d8e")
+Some(["math", "engines"])
+None
+{"a": true, "b": 2.5}
+a is bool (8)
+b is double (1)
+long
+int
+{"$regularExpression": {"pattern": "^a", "options": "imx"}}
+{"$date": {"$numberLong": "-1000"}}
+Some(2012-12-24T12:15:30.501Z)
+{"$numberDecimal": "12.50"}
+{"$numberDecimal": "-1E+3"}
+{"$numberDecimal": "0.000001234"}
+{"$numberDecimal": "1.000000000000000000000000000000000E+6144"}
+Err(Error { message: "invalid decimal \"12345678901234567890123456789012345\": more than 34 significant digits cannot be kept exactly" })
+Err(Error { message: "invalid decimal \"1E++1\": a bad exponent" })
+{"$binary": {"base64": "AP8=", "subType": "80"}}
+{"$timestamp": {"t": 1, "i": 2}}
+[{"$minKey": 1}, {"$maxKey": 1}, {"$undefined": true}]
+Err(Error { message: "cannot encode BSON: documents are nested more than 100 deep" })
+Err(Error { message: "cannot encode BSON: the field name holds a zero byte" })
+Err(Error { message: "cannot encode BSON: the regular expression holds a zero byte" })
+{"_id": {"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"}, "n": 3, "big": 12345678901, "x": 1.5, "when": {"$date": "2020-02-03T04:05:06.007Z"}, "bin": {"$binary": {"base64": "AQI=", "subType": "05"}}, "uuid": {"$binary": {"base64": "c//SZESzTGmQ6OfR38A11A==", "subType": "04"}}, "q": {"$gt": 1}, "re": {"$regularExpression": {"pattern": "^a", "options": "is"}}, "long": 9007199254740993, "nan": {"$numberDouble": "NaN"}, "list": [true, null, "s"]}
+{"_id": {"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"}, "n": {"$numberInt": "3"}, "big": {"$numberLong": "12345678901"}, "x": {"$numberDouble": "1.5"}, "when": {"$date": {"$numberLong": "1580702706007"}}, "bin": {"$binary": {"base64": "AQI=", "subType": "05"}}, "uuid": {"$binary": {"base64": "c//SZESzTGmQ6OfR38A11A==", "subType": "04"}}, "q": {"$gt": {"$numberInt": "1"}}, "re": {"$regularExpression": {"pattern": "^a", "options": "is"}}, "long": {"$numberLong": "9007199254740993"}, "nan": {"$numberDouble": "NaN"}, "list": [true, null, "s"]}
+{"$numberLong":"9007199254740993"}
+3
+1580702706007
+{"name": "Grace", "ok": true}
+Err(Error { message: "cannot read Extended JSON: a document must be a JSON object" })
+Err(Error { message: "cannot read Extended JSON: $oid must be text" })
+Err(Error { message: "cannot read Extended JSON: $numberInt cannot have other fields beside it" })
+Err(Error { message: "cannot read Extended JSON: $date needs ISO 8601 text or a $numberLong" })
+Err(Error { message: "cannot read Extended JSON: $minKey must be 1" })
+Err(Error { message: "cannot read Extended JSON: $binary needs exactly base64 and subType" })
+Err(Error { message: "cannot read Extended JSON: $uuid \"1234\" is not a UUID such as 73ffd264-44b3-4c69-90e8-e7d1dfc035d4" })
+Err(Error { message: "cannot read Extended JSON: a document must be a JSON object" })
+Err(Error { message: "invalid JSON at byte 6: expected a value" })
+24 true true
+counter goes up by one: true
+made in the last minute: true
+Ok(5f2b9a3c1d2e3f4a5b6c7d8e)
+Err(Error { message: "invalid ObjectId \"5f2b\": it needs 24 hexadecimal digits" })
+Err(Error { message: "invalid ObjectId \"zz2b9a3c1d2e3f4a5b6c7d8e\": it needs 24 hexadecimal digits" })
+180 of 180 shortened copies refused
+random changes: 3000 read, none out of bounds
+Ok({"s": "a"})
+Err(Error { message: "invalid BSON at byte 11: a string is not valid UTF-8" })
+Err(Error { message: "invalid BSON: the document ends at byte 12, before the end of the data" })
+Err(Error { message: "invalid BSON at byte 7: a boolean is 2, not 0 or 1" })
+Err(Error { message: "invalid BSON at byte 6: unknown element type 0x20" })
