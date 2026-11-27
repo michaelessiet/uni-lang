@@ -212,7 +212,11 @@ const (q, r) = divmod(17, 5)
 - `var` allows reassignment and modification.
 - `let` does not exist.
 - Top-level bindings must be `const` with a value known at compile time.
-  There are no mutable globals.
+  There are no mutable globals. A constant is a number, `bool`, `char` or
+  text, or a tuple or fixed array of these:
+  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array made only of
+  literals, a constant's or one written in a function, is static data, so a
+  slice of it may be returned: `fn names(): [str] { return NAMES }`.
 
 ## 6. Expressions and operators [core]
 
@@ -642,9 +646,10 @@ among its type arguments or elements, such as `List<str>`, `(str, i64)` or
 The rules:
 
 1. **Views are short-lived.** A view-bound value can be a local, a parameter
-   or a return value. It cannot be a field of a struct or enum you declare, a
-   top-level constant, the contents of a `shared` value, or captured by an
-   owned closure. To keep the data, call `.copy()` to get an owner.
+   or a return value. It cannot be a field of a struct or enum you declare,
+   the contents of a `shared` value, or captured by an owned closure. To keep
+   the data, call `.copy()` to get an owner. (A top-level constant may hold
+   views of literals, such as a `[str; 3]`, which point at static data.)
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below.

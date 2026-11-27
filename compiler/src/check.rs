@@ -2569,8 +2569,6 @@ impl<'a> Checker<'a> {
                 decl.value.span,
                 "this value is computed when the program runs",
             ));
-        } else if is_view_type(&value.ty) && value.ty != Ty::Str {
-            self.err(unsupported("top-level constants of this type", decl.value.span));
         }
         self.consts[i].value = Some(value);
         self.consts[i].state = 2;
@@ -3826,6 +3824,16 @@ impl<'a> Checker<'a> {
                 }
             }
             K::StrLit(_) => out.push(ViewSource::Static),
+            // A slice of an array that is not in a variable: static data when it holds only
+            // literals, otherwise a temporary.
+            K::Coerce(Coerce::ArraySlice, b) if matches!(b.kind, K::Array(_)) => {
+                if is_static_data(b) {
+                    out.push(ViewSource::Static);
+                } else {
+                    out.push(ViewSource::Temp);
+                    self.collect_sources(b, out);
+                }
+            }
             K::Field(b, _)
             | K::TupleField(b, _)
             | K::ErrorMessage(b)
@@ -9074,6 +9082,17 @@ fn through_view(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Index(b, _) => matches!(b.ty, Ty::Slice(_) | Ty::Str) || through_view(b),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => through_view(b),
+        _ => false,
+    }
+}
+
+/// A value made only of literals, which the generated C keeps as static data: a slice of an
+/// array like this (a constant's, or a literal's) points at data that is never freed.
+pub fn is_static_data(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) => true,
+        K::Unary(UnOp::Neg, x) => matches!(x.kind, K::Int(_) | K::Float(_)),
+        K::Tuple(items) | K::Array(items) => items.iter().all(is_static_data),
         _ => false,
     }
 }

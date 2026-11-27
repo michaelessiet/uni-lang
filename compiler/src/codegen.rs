@@ -5393,6 +5393,15 @@ impl<'a> Gen<'a> {
             Coerce::ArraySlice => {
                 let ct = self.c_type(to);
                 let Ty::Array(elem, n) = &x.ty else { unreachable!() };
+                // An array of literals (a constant's, as `NAMES`) is static data, so the slice
+                // may outlive the statement and the function.
+                if matches!(x.kind, K::Array(_)) && crate::check::is_static_data(x) {
+                    let at = self.c_type(&x.ty);
+                    let et = self.c_type(elem);
+                    let init = self.static_init(x);
+                    let k = self.fresh_name("k");
+                    return format!("({{ static const {} {} = {}; ({}){{ ({} *){}.a, {} }}; }})", at, k, init, ct, et, k, n);
+                }
                 // A literal of owned elements is a temporary like any other, dropped after the
                 // statement; plain values can stay in a compound literal.
                 if let (K::Array(items), false) = (&x.kind, self.owned(elem)) {
@@ -5433,6 +5442,23 @@ impl<'a> Gen<'a> {
                 let v = self.expr(x);
                 format!("(({}){{ .data = (void *)({}), .vt = &{} }})", bt, v, vt)
             }
+        }
+    }
+
+    /// The C initializer of a value for which `is_static_data` holds.
+    fn static_init(&mut self, e: &ir::Expr) -> String {
+        match &e.kind {
+            K::StrLit(s) => format!("{{ (const uint8_t *){}, {} }}", c_string(s.as_bytes()), s.len()),
+            K::Unary(UnOp::Neg, x) => format!("(-{})", self.expr(x)),
+            K::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(|i| self.static_init(i)).collect();
+                format!("{{ {} }}", parts.join(", "))
+            }
+            K::Array(items) => {
+                let parts: Vec<String> = items.iter().map(|i| self.static_init(i)).collect();
+                format!("{{ {{ {} }} }}", parts.join(", "))
+            }
+            _ => self.expr(e),
         }
     }
 
