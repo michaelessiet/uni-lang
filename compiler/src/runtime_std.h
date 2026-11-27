@@ -460,6 +460,7 @@ UNI_GLOBAL struct uni_ssl_api {
     void *(*SSL_CTX_new)(const void *);
     void (*SSL_CTX_free)(void *);
     int (*SSL_CTX_set_default_verify_paths)(void *);
+    int (*SSL_CTX_load_verify_locations)(void *, const char *, const char *);
     void (*SSL_CTX_set_verify)(void *, int, void *);
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
     int (*SSL_CTX_use_certificate_chain_file)(void *, const char *);
@@ -539,6 +540,8 @@ static void uni_ssl_load_once(void) {
     UNI_SSL_SYM(c, ERR_clear_error);
     /* Optional: OpenSSL 3 calls an end of stream without `close_notify` an error unless told. */
     *(void **)&uni_ssl.SSL_CTX_set_options = dlsym(h, "SSL_CTX_set_options");
+    /* Only for connections given their own trusted certificates. */
+    *(void **)&uni_ssl.SSL_CTX_load_verify_locations = dlsym(h, "SSL_CTX_load_verify_locations");
 #undef UNI_SSL_SYM
     if (!ok) {
         uni_ssl.problem = "the OpenSSL library found lacks functions TLS needs (OpenSSL 1.1 or newer is required)";
@@ -642,6 +645,7 @@ struct uni_netop {
     uni_String err;
     void (*finish)(uni_netop *);   /* async: makes the task's `Result` */
     bool pipe;         /* a pipe to a child process, not a socket */
+    bool unchecked;    /* TLS that takes any certificate, so its check result means nothing */
     int64_t pid;       /* the child process waited for */
 };
 
@@ -763,7 +767,7 @@ static int uni_netop_attempt(uni_io *io) {
             return uni_netop_done(op, true);
         }
         if (uni_ssl_wants(op, r)) return 0;
-        const char *why = uni_ssl_reason(op->ssl, buf, sizeof buf);
+        const char *why = uni_ssl_reason(op->unchecked ? NULL : op->ssl, buf, sizeof buf);
         uni_String host = {0};
         if (op->host) uni_string_push(&host, (uni_str){(const uint8_t *)op->host, (int64_t)strlen(op->host)});
         op->err = uni_net_error(op->kind == UNI_OP_TLS_CONNECT ? "start TLS with" : "start TLS", op->host ? uni_as_str(host) : (uni_str){0}, -1, why);
@@ -849,6 +853,53 @@ static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64
     return true;
 }
 
+/* The TLS client side with a chosen check of the server, as databases offer: `check` 0 takes
+ * any certificate, 1 needs one signed by a trusted certificate, 2 also needs it to be for
+ * `host`. `ca` names a PEM file of trusted certificates; empty, the system's are used. */
+static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
+    if (check >= 2 && ca.len == 0) return uni_netop_tls_connect(op, fd, host, timeout_ms);
+    uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
+    op->host = uni_cpath(host);
+    if (!uni_ssl_ready(&op->err)) return false;
+    void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_client_method());
+    if (!ctx) {
+        op->err = uni_net_error("start TLS with", host, -1, "OpenSSL could not make a context");
+        return false;
+    }
+    if (uni_ssl.SSL_CTX_set_options) uni_ssl.SSL_CTX_set_options(ctx, 1u << 7 /* SSL_OP_IGNORE_UNEXPECTED_EOF */);
+    if (check > 0) {
+        char buf[256];
+        bool loaded;
+        uni_ssl.ERR_clear_error();
+        if (ca.len) {
+            char *path = uni_cpath(ca);
+            loaded = uni_ssl.SSL_CTX_load_verify_locations && uni_ssl.SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
+            free(path);
+        } else {
+            loaded = uni_ssl.SSL_CTX_set_default_verify_paths(ctx) == 1;
+        }
+        if (!loaded) {
+            const char *what = ca.len ? "load the trusted certificates in" : "load the system's trusted certificates";
+            op->err = uni_net_error(what, ca.len ? ca : (uni_str){0}, -1, uni_ssl_reason(NULL, buf, sizeof buf));
+            uni_ssl.SSL_CTX_free(ctx);
+            return false;
+        }
+    }
+    uni_ssl.SSL_CTX_set_verify(ctx, check > 0 ? 1 /* SSL_VERIFY_PEER */ : 0 /* SSL_VERIFY_NONE */, NULL);
+    op->ssl = uni_ssl.SSL_new(ctx);
+    uni_ssl.SSL_CTX_free(ctx); /* the session holds its own reference */
+    uni_ssl.SSL_set_fd(op->ssl, (int)fd);
+    op->unchecked = check == 0;
+    unsigned char addr[16];
+    bool ip = inet_pton(AF_INET, op->host, addr) == 1 || inet_pton(AF_INET6, op->host, addr) == 1;
+    if (!ip) uni_ssl.SSL_ctrl(op->ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, op->host);
+    if (check >= 2) {
+        if (ip) uni_ssl.X509_VERIFY_PARAM_set1_ip_asc(uni_ssl.SSL_get0_param(op->ssl), op->host);
+        else uni_ssl.SSL_set1_host(op->ssl, op->host);
+    }
+    return true;
+}
+
 static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0, timeout_ms);
     if (!uni_ssl_ready(&op->err)) return false;
@@ -890,6 +941,16 @@ static bool uni_sys_tcp_accept(int64_t fd, int64_t timeout_ms, int64_t *out, uni
 static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t timeout_ms, int64_t *out, uni_String *err) {
     uni_netop op = {0};
     if (!uni_netop_tls_connect(&op, fd, host, timeout_ms)) {
+        free(op.host);
+        *err = op.err;
+        return false;
+    }
+    return uni_netop_run(&op, out, NULL, err);
+}
+
+static bool uni_sys_tls_connect_checked(int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, int64_t *out, uni_String *err) {
+    uni_netop op = {0};
+    if (!uni_netop_tls_connect_checked(&op, fd, host, timeout_ms, check, ca)) {
         free(op.host);
         *err = op.err;
         return false;

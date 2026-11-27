@@ -1,0 +1,47 @@
+// `net.start_tls` with each check of the server's certificate. The tests trust the certificate
+// of compiler/tests/tls through SSL_CERT_FILE; it is for localhost and 127.0.0.1.
+import net
+
+@blocking
+fn serve(l: net.Listener, count: i64) {
+    for _ in 0..count {
+        match l.accept_blocking(10000) {
+            Ok(conn) => {
+                const w = conn.write_blocking("hi")
+                conn.close()
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+async fn attempt(port: i64, host: str, verify: net.Verify, ca_file: str): Result<String> {
+    const plain = (await net.connect("127.0.0.1", port, 5000)?).with_timeout(5000)
+    match await net.start_tls(plain, host, verify, ca_file) {
+        Ok(conn) => {
+            const text = await conn.read_text()?
+            conn.close()
+            return "ok: {text}"
+        }
+        Err(e) => {
+            if e.message.starts_with("cannot load the trusted certificates in") {
+                return "cannot load the trusted certificates".copy()
+            }
+            return "refused".copy()
+        }
+    }
+}
+
+async fn main(): Result<void> {
+    const l = net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const port = l.port
+    const server = spawn(() => serve(l, 6))
+    print(await attempt(port, "127.0.0.1", net.Verify.Host, "")?)
+    print(await attempt(port, "example.com", net.Verify.Host, "")?)
+    print(await attempt(port, "example.com", net.Verify.Chain, "")?)
+    print(await attempt(port, "example.com", net.Verify.Chain, "compiler/tests/tls/cert.pem")?)
+    print(await attempt(port, "localhost", net.Verify.Host, "compiler/tests/tls/no-such-file.pem")?)
+    print(await attempt(port, "example.com", net.Verify.Off, "compiler/tests/tls/no-such-file.pem")?)
+    await server
+    l.close()
+}

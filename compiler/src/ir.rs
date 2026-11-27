@@ -330,6 +330,8 @@ pub enum StdFn {
     SysWriteBytesAsync,
     SysTlsConnectAsync,
     SysTlsAcceptAsync,
+    SysTlsConnectChecked,
+    SysTlsConnectCheckedAsync,
     SysSqliteOpen,
     SysSqliteClose,
     SysSqlitePrepare,

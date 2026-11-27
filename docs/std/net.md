@@ -68,7 +68,7 @@ fn fetch(port: i64): Result<String> {
 |---|---|---|
 | `net.connect(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a worker thread |
 | `net.connect_tls(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host` |
-| `net.start_tls(conn, host): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` |
+| `net.start_tls(conn, host, verify = Verify.Host, ca_file = ""): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's request for TLS. `verify` and `ca_file` are below |
 | `net.listen(host, port): Result<Listener>` | | Listens on `port` of `host`: `""` for every address, `"127.0.0.1"` for this computer only. Port 0 picks a free one |
 | `net.listen_tls(host, port, cert_file, key_file): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files |
 | `net.is_timeout(e: Error): bool` | | Whether an error is an operation that ran out of time |
@@ -105,6 +105,12 @@ system's trusted ones, or the file named by `SSL_CERT_FILE`. On macOS, OpenSSL i
 where Homebrew or MacPorts install it; `UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
 files otherwise. Without it, a TLS call fails with
 `TLS needs OpenSSL (libssl 1.1 or 3), which was not found; ...`.
+
+`net.start_tls` checks as much of the server's certificate as `verify` says:
+`Verify.Host`, the default, as `connect_tls` does; `Verify.Chain`, that a trusted certificate
+signed it, for any host name; `Verify.Off`, nothing, for database servers that make their own
+certificates, where the connection is private but a machine in between could pretend to be the
+server. `ca_file` names a PEM file of the certificates to trust instead of the system's.
 
 ## Errors
 

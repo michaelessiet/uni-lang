@@ -1161,7 +1161,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
-| `net.start_tls(conn, host)` | TLS on a connection that is already open |
+| `net.start_tls(conn, host, verify, ca_file)` | TLS on a connection that is already open; `verify` is `Verify.Host` (the default), `Chain` (any host name) or `Off`, and `ca_file` a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
