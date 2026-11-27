@@ -572,6 +572,20 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
 }
 
 /// An expression whose evaluation has no side effects, so its order relative to others does not matter.
+/// Whether evaluating `e` may leave the statement early, through a `?`, a `return` or `break`
+/// in a block or `match` used as a value, or an `await` that the task's cancellation ends.
+/// Owned operands made before such an expression are held in statement temporaries.
+fn may_leave(e: &ir::Expr) -> bool {
+    let mut copy = e.clone();
+    let mut found = false;
+    ir::walk_expr_mut(&mut copy, &mut |x| {
+        if matches!(x.kind, K::Try(..) | K::Block(..) | K::Match(..) | K::Await(..)) {
+            found = true;
+        }
+    });
+    found
+}
+
 fn is_simple(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::StringLit(_) | K::Local(_) | K::TryErr | K::MathConst(_) | K::NoneLit => true,
@@ -4576,7 +4590,7 @@ impl<'a> Gen<'a> {
             // A new owned value waiting for the operands after it is held in a statement
             // temporary, so that a `?` or `return` in a later operand drops it. Using it
             // takes it out of the temporary.
-            if hoist && *p == Pass::Value && k + 1 < items.len() && self.fresh(e) && !self.temps.is_empty() {
+            if hoist && *p == Pass::Value && items[k + 1..].iter().any(|(e, _)| may_leave(e)) && self.fresh(e) && !self.temps.is_empty() {
                 let t = self.add_temp(&e.ty, true);
                 let ct = self.c_type(&e.ty);
                 let v = self.expr(e);
@@ -4941,7 +4955,7 @@ impl<'a> Gen<'a> {
                 let et = self.c_type(elem);
                 // While the elements are made, the list is a statement temporary that counts
                 // them, so that a `?` or `return` in a later element frees the earlier ones.
-                let held = !self.temps.is_empty() && items.iter().any(|it| !is_simple(it));
+                let held = !self.temps.is_empty() && items.iter().skip(1).any(may_leave);
                 let l = if held { self.add_temp(&e.ty, true) } else { self.fresh_name("l") };
                 let mut code = if held { format!("{} = ({}){{0}}; ", l, ct) } else { format!("{} {} = {{0}}; ", ct, l) };
                 if !items.is_empty() {
