@@ -165,7 +165,9 @@ and `bench/uni/bench.uni`:
   One event loop on the main thread runs them (`runtime_async.h`, included
   only in programs that use async); `spawn` runs closures on a pthread pool
   with one worker per core. `shared` counts are atomic only for types whose
-  handles a spawned closure captures or returns.
+  handles a spawned closure captures or returns. Cancelling a waiting task
+  runs its cleanup at once, inner tasks first; detached tasks still running
+  when `main` ends are cancelled too.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
 interfaces, the `Iterator` interface, `&mut T` returns,

@@ -53,6 +53,8 @@ builds with every check on. The suites:
 - `compiler_error_regressions`: `compiler/tests/errors/*.uni` against their `.expected`
   text; their fixes must compile too.
 - `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
+- `sanitized_programs`: a few of those programs, about cancelled tasks and generic copies,
+  again under AddressSanitizer and its leak checker, where gcc can build with them.
 - `module_errors`, `module_fixes_compile`: programs of several files that must not
   compile, in `compiler/tests/modules/`.
 - `debug_traps`: each check of a debug build stops with its message and position.

@@ -1899,10 +1899,20 @@ waiting then are cancelled. If every task is waiting and nothing can wake them,
 the program stops with a panic.
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
-waiting (or before it starts) and frees everything it holds, cancelling the
-task it was waiting for. Code after that `await` does not run. A spawned
-closure cannot be interrupted; its result is thrown away when it arrives. A
-timer simply stops counting.
+waiting (or before it starts). The task it was waiting for is cancelled
+first; then its `defer`s run and its values are dropped, newest first, as on
+a `return`. Code after that `await` does not run. A task that is waiting
+stops at once, before `cancel()` (or the drop that cancels it) returns; one
+that was about to run stops when its turn comes. If the task it waited for
+had already finished, it takes that value first and stops at its next
+`await`, so a value handed from one task to another is never lost on the way.
+In the same way, a value that reached `ch.receive()` but was never awaited,
+because the receiving task was cancelled or the task dropped, goes back to
+the channel ahead of the others. A spawned closure cannot be interrupted; its
+result is thrown away when it arrives. A timer simply stops counting.
+Cleanup that must happen when a task is cancelled, such as giving a
+connection back to a pool or rolling a transaction back, goes in a
+`defer`.
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
@@ -1947,6 +1957,7 @@ view.
 
 **Detached tasks.** `task.detach()` lets a task run to its end with nobody
 waiting for it (dropping a task cancels it instead); its result is dropped.
+A detached task still running when `main` ends is cancelled.
 A handler that streams server-sent events detaches the task that produces
 them.
 
