@@ -1,0 +1,16 @@
+interface Store {
+    fn load(self): i64
+}
+
+struct Disk implements Store {
+    n: i64
+
+    @blocking
+    fn load(self): i64 {
+        return self.n
+    }
+}
+
+fn main() {
+    print(Disk { n: 1 }.n)
+}

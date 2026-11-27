@@ -1,0 +1,5 @@
+error[E0705]: an async method cannot take `mut items: List<i64>`
+  --> compiler/tests/errors/interface_async_mut.uni:2:25
+   |
+ 2 |     async fn save(self, mut items: List<i64>)
+   |                         ^^^^^^^^^ the task keeps its arguments until it finishes, so they must own their data

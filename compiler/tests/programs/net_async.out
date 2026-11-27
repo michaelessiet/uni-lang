@@ -1,3 +1,6 @@
 echo hi
 echo secret
+echo unchecked
+Err(Error { message: "cannot start TLS with elsewhere.test: hostname mismatch" })
+the server saw a failed handshake: true
 Err(Error { message: "cannot connect to 127.0.0.1:1: Connection refused" })

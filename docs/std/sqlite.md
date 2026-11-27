@@ -7,6 +7,10 @@ opened, so a program that imports `sqlite` builds without it.
 Values reach SQL only through `?` placeholders, never by pasting text into a statement, so
 SQL injection cannot happen through values.
 
+`Value`, `Row`, `Changes` and `Tx` are the types of [`sql`](sql.md) under the names used
+here, and `Database` implements `sql.Database` and `sql.Executor`, so code written against
+`sql` runs on SQLite and on [`postgres`](postgres.md) alike.
+
 ```uni
 import sqlite
 
@@ -89,7 +93,8 @@ the ones it has.
 
 | | |
 |---|---|
-| `row.int(name): i64`, `row.real(name): f64`, `row.text(name): String`, `row.blob(name): List<u8>` | A column's value |
+| `row.int(name): i64`, `row.real(name): f64`, `row.text(name): String`, `row.blob(name): List<u8>`, `row.bool(name): bool` | A column's value |
+| `row.int_at(i)`, `row.text_at(i)`, ... | The same by position; see [`sql.Row`](sql.md#row) for the others (`datetime`, `json`) |
 | `row.is_null(name): bool` | Whether it is NULL |
 | `row.get(name): Value`, `row.at(index): Value` | A copy of the value, by name or by position from 0 |
 | `row.len()`, `row.columns()`, `row.index(name)` | The number of columns, their names, and where one is |
@@ -97,13 +102,14 @@ the ones it has.
 
 ## `Value`
 
-`enum Value { Null, Int(i64), Real(f64), Text(String), Blob(List<u8>) }`: a value in a column
-or one bound to a placeholder.
+`sqlite.Value` is `sql.Value`: `enum Value { Null, Bool(bool), Int(i64), Real(f64),
+Text(String), Blob(List<u8>) }`, a value in a column or one bound to a placeholder. SQLite
+has no booleans: a `Bool` is stored as 1 or 0, and reading gives `Int`.
 
 | | |
 |---|---|
 | `v.is_null()` | |
-| `v.as_int(): i64?`, `v.as_real(): f64?`, `v.as_text(): String?`, `v.as_blob(): List<u8>?` | The value when it is of that type; `as_real` also takes an integer |
+| `v.as_bool(): bool?`, `v.as_int(): i64?`, `v.as_real(): f64?`, `v.as_text(): String?`, `v.as_blob(): List<u8>?` | The value when it is of that type; `as_bool` and `as_real` also take an integer |
 | `print(v)` | `NULL`, the number, the text, or a blob as `x'0a1b'` |
 
 ## Errors

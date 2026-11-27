@@ -1,0 +1,107 @@
+import date
+import json
+import sql
+import sqlite
+
+// Code written once for any database.
+async fn count_people(db: Box<any sql.Database>): Result<i64> {
+    const rows = await db.query("select count(*) as n from people")?
+    return rows[0].int("n")
+}
+
+async fn add_two(db: Box<any sql.Database>, a: str, b: str): Result<void> {
+    await db.transaction(async (tx) => {
+        await tx.exec("insert into people (name) values (?)", [sql.text(a)])?
+        await tx.exec("insert into people (name) values (?)", [sql.text(b)])?
+    })?
+}
+
+// Through a type parameter: one copy for each database type.
+async fn names<T: sql.Database>(own db: T): Result<List<String>> {
+    var out: List<String> = []
+    for row in await db.query("select name from people order by id")? {
+        out.push(row.text("name"))
+    }
+    return out
+}
+
+// A database or a transaction.
+async fn add(e: Box<any sql.Executor>, name: str): Result<i64> {
+    const c = await e.exec("insert into people (name) values (?)", [sql.text(name)])?
+    return c.last_insert_id()
+}
+
+@blocking
+fn blocking_side(db: Box<any sql.Database>): Result<void> {
+    db.exec_blocking("insert into people (name) values (?)", [sql.text("Blo")])?
+    const undone = db.transaction_blocking((tx) => {
+        tx.exec_blocking("delete from people")?
+        return error("no")
+    })
+    print("blocking rollback: {undone}")
+    print("blocking: {db.query_blocking("select count(*) as n from people")?[0].int("n")}")
+}
+
+fn values() {
+    const all = [sql.Value.Null, sql.boolean(true), sql.int(-3), sql.real(2.5), sql.text("it's"), sql.blob([0, 255])]
+    print(all)
+    for v in all {
+        print("{v}: null {v.is_null()}, bool {v.as_bool()}, int {v.as_int()}, real {v.as_real()}, text {v.as_text()}, blob {v.as_blob()}")
+    }
+    print(sql.optional(None))
+    print(sql.optional(Some(sql.int(1))))
+    print(sql.datetime(date.from_unix_ms(1000)))
+    var j = json.object()
+    j.set("a", json.int(1))
+    print(sql.json(j))
+}
+
+fn rows(): Result<void> {
+    const names = shared ["flag", "n", "x", "word", "data", "at", "doc", "nothing"].iter().map((s) => s.copy()).to_list()
+    const r = sql.Row.new(names, [sql.boolean(true), sql.int(42), sql.real(-1.75), sql.text(" 12 "), sql.blob([104, 105]), sql.text("2024-03-09 14:05:00.123456+00"), sql.text("\{\"k\": [1, 2]\}"), sql.Value.Null])
+    print(r)
+    print("{r.len()} columns: {r.columns()}, has n {r.has("n")}, has z {r.has("z")}, word at {r.index("word")}")
+    print("bool: {r.bool("flag")} {r.bool("n")} {r.bool("nothing")} {r.bool_at(3)}")
+    print("int: {r.int("flag")} {r.int("n")} {r.int("x")} {r.int("word")} {r.int("nothing")} {r.int_at(1)}")
+    print("real: {r.real("n")} {r.real("x")} {r.real("word")} {r.real_at(2)}")
+    print("text: {r.text("flag")} {r.text("x")} [{r.text("nothing")}] {r.text("data")} {r.text_at(3)}")
+    print("blob: {r.blob("data")} {r.blob("n")} {r.blob_at(7)}")
+    print("null: {r.is_null("nothing")} {r.is_null_at(0)}")
+    print("get: {r.get("x")}, at: {r.at(4)}")
+    print("datetime: {r.datetime("at")?} {r.datetime_at(5)?.unix_ms()}")
+    print(r.datetime("word"))
+    print(r.datetime("nothing"))
+    print("json: {r.json("doc")?.get("k").at(1)} {r.json("nothing")?} {r.json_at(6)?}")
+    print(r.json("word"))
+    print(r.json("data"))
+}
+
+fn placeholders() {
+    print(sql.numbered("select ? + ?"))
+    print(sql.numbered("select '?', \"a?\", ? -- what?\n, ? /* ? */, 'it''s ?', ?"))
+    print(sql.numbered("no placeholders"))
+}
+
+async fn main(): Result<void> {
+    values()
+    rows()?
+    placeholders()
+    print(sql.Changes {})
+    print(sql.Changes { rows: 2, rowid: 5 }.count())
+
+    const lite = await sqlite.open(":memory:")?
+    await lite.exec("create table people (id integer primary key, name text unique)")?
+    const db: Box<any sql.Database> = Box.new(lite.copy())
+    await add_two(db.copy(), "Ada", "Bo")?
+    print("after a commit: {await count_people(db.copy())?}")
+    print("rolled back: {await add_two(db.copy(), "Cy", "Ada")}")
+    print("people: {await count_people(db.copy())?}")
+    print("id {await add(Box.new(lite.copy()), "Cy")?}")
+    await lite.transaction(async (tx) => {
+        print("in a transaction: id {await add(Box.new(tx), "Di")?}")
+    })?
+    print(await names(lite.copy())?)
+    print(await spawn(() => blocking_side(Box.new(lite.copy()))))
+    await db.close()
+    print(await db.query("select 1"))
+}

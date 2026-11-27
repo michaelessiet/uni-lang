@@ -149,9 +149,11 @@ pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn
     return Conn { fd: fd, tls: s? }
 }
 
-// Starts TLS on a connection that is already open, as after a proxy's `CONNECT`.
-pub async fn start_tls(conn: Conn, host: str): Result<Conn> {
-    const s = await sys.tls_connect_async(conn.fd, host, conn.timeout_ms)
+// Starts TLS on a connection that is already open, as after a proxy's `CONNECT`. With `verify`
+// false the server's certificate is not checked: the connection is encrypted, but the server
+// is not proved to be `host`.
+pub async fn start_tls(conn: Conn, host: str, verify: bool = true): Result<Conn> {
+    const s = if verify { await sys.tls_connect_async(conn.fd, host, conn.timeout_ms) } else { await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms) }
     if s.is_error() {
         conn.close()
     }
@@ -159,8 +161,8 @@ pub async fn start_tls(conn: Conn, host: str): Result<Conn> {
 }
 
 @blocking
-pub fn start_tls_blocking(conn: Conn, host: str): Result<Conn> {
-    const s = sys.tls_connect(conn.fd, host, conn.timeout_ms)
+pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true): Result<Conn> {
+    const s = if verify { sys.tls_connect(conn.fd, host, conn.timeout_ms) } else { sys.tls_connect_unverified(conn.fd, host, conn.timeout_ms) }
     if s.is_error() {
         conn.close()
     }

@@ -1,0 +1,12 @@
+first: 3
+defaults: 0
+by name: 1
+error: Err(Error { message: "mem: an empty key" })
+mem holds 3
+mem MEM changed
+generic: 2
+gen holds 1
+app: 1
+blocking: 0
+Ok()
+["a=[1, 2, 3]", "b=[]", "c=[4]", "g=[7]", "h"]

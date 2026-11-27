@@ -40,7 +40,7 @@ builds with every check on. The suites:
 | `tests/examples.rs` | The acceptance tests, below |
 | `tests/lsp.rs` | `uni lsp` driven as an editor would: hover, definition, references, rename, completion, signature help, errors as you type, fixes, formatting, symbols |
 | `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
-| `tests/databases.rs` | The database modules against real servers, each when its variable names one, as `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379` |
+| `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, ...; `compiler/tests/databases/postgres_setup.sh` makes a PostgreSQL server); skipped otherwise |
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
 
 `tests/examples.rs` holds most of the tests:

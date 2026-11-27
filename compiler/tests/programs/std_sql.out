@@ -1,0 +1,42 @@
+[NULL, true, -3, 2.5, it's, x'00ff']
+NULL: null true, bool None, int None, real None, text None, blob None
+true: null false, bool Some(true), int None, real None, text None, blob None
+-3: null false, bool Some(true), int Some(-3), real Some(-3.0), text None, blob None
+2.5: null false, bool None, int None, real Some(2.5), text None, blob None
+it's: null false, bool None, int None, real None, text Some("it's"), blob None
+x'00ff': null false, bool None, int None, real None, text None, blob Some([0, 255])
+NULL
+1
+1970-01-01T00:00:01Z
+{"a":1}
+flag: true, n: 42, x: -1.75, word:  12 , data: x'6869', at: 2024-03-09 14:05:00.123456+00, doc: {"k": [1, 2]}, nothing: NULL
+8 columns: ["flag", "n", "x", "word", "data", "at", "doc", "nothing"], has n true, has z false, word at 3
+bool: true true false true
+int: 1 42 -1 12 0 42
+real: 42.0 -1.75 12.0 -1.75
+text: true -1.75 [] hi  12 
+blob: [104, 105] [52, 50] []
+null: true false
+get: -1.75, at: x'6869'
+datetime: 2024-03-09T14:05:00.123Z 1709993100123
+Err(Error { message: "column \"word\" is not a date and time: \" 12 \"" })
+Err(Error { message: "column \"nothing\" is NULL, not a date and time" })
+json: 2 null {"k":[1,2]}
+Ok(12)
+Err(Error { message: "column \"data\" is not JSON: invalid JSON at byte 0: expected a value" })
+select $1 + $2
+select '?', "a?", $1 -- what?
+, $2 /* ? */, 'it''s ?', $3
+no placeholders
+Changes { rows: 0, rowid: 0 }
+2
+after a commit: 2
+rolled back: Err(Error { message: "cannot run \"insert into people (name) values (?)\": UNIQUE constraint failed: people.name" })
+people: 2
+id 3
+in a transaction: id 4
+["Ada", "Bo", "Cy", "Di"]
+blocking rollback: Err(Error { message: "no" })
+blocking: 5
+Ok()
+Err(Error { message: "the database is closed" })

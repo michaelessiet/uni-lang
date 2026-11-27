@@ -1,0 +1,7 @@
+error[E0132]: `load` in `Memory` does not match `Store`
+  --> compiler/tests/errors/interface_async_mismatch.uni:8:8
+   |
+ 2 |     async fn load(self): i64
+   |              ---- declared here
+ 8 |     fn load(self): i64 {
+   |        ^^^^ expected `async fn load(self): i64`

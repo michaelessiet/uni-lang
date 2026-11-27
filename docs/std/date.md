@@ -50,7 +50,7 @@ there is no date 2023-02-29
 | `date.from_unix_ms(ms: i64): DateTime` | That moment in UTC |
 | `date.at_offset(ms: i64, offset_min: i64): DateTime` | That moment at `offset_min` minutes east of UTC |
 | `date.ymd(year, month, day): Result<DateTime>` | Midnight UTC on that day; an error if there is no such day |
-| `date.parse(text: str): Result<DateTime>` | ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional `.250` milliseconds and `Z` or `+01:00`. A time without a zone is UTC |
+| `date.parse(text: str): Result<DateTime>` | ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional `.250` milliseconds (more digits are dropped) and `Z`, `+01:00`, `+0100` or `+01`. A space may stand for the `T`, as databases write it. A time without a zone is UTC |
 | `date.is_leap_year(year): bool` | |
 | `date.days_in_month(year, month): i64` | |
 

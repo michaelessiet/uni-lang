@@ -768,7 +768,23 @@ struct Stack<T> {
 - A type lists the interfaces it implements after `implements` and defines
   their methods in its body.
 - `any Interface` is the only form of dynamic dispatch and is always written
-  out.
+  out. `b.copy()` on a `Box<any I>` copies the value inside through its method
+  table.
+- An interface method may be `async fn`, implemented by an `async fn`: called
+  through the interface it gives a `Task`, and its read-only arguments are
+  copied for the task as for any async function (section 21). A method marked
+  `@blocking` in the interface may be implemented by one that blocks; a
+  `@blocking` implementation of a method the interface does not mark is E0132,
+  since a call through the interface must know it may wait. Parameters may
+  have defaults and be passed by name, as for functions.
+
+```uni
+interface Store {
+    async fn load(self, key: str): Result<String>
+    @blocking
+    fn load_blocking(self, key: str): Result<String>
+}
+```
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
 
@@ -1070,8 +1086,8 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-`sqlite` and `redis` are ordinary Uni source, built into the compiler and imported
-like the others. `docs/std/` describes each in full.
+`sqlite`, `sql`, `postgres` and `redis` are ordinary Uni source, built into the compiler and
+imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
 
@@ -1165,7 +1181,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
-| `net.start_tls(conn, host)` | TLS on a connection that is already open |
+| `net.start_tls(conn, host, verify)` | TLS on a connection that is already open; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`) |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
@@ -1273,9 +1289,40 @@ async fn main(): Result<void> {
 | `db.transaction(body)` | `body: fn(Tx): Task<Result<void>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; other statements wait for it |
 | `db.close()` | After the statements asked for before it; then every use is an error |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
-| `enum Value { Null, Int, Real, Text, Blob }`; `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
+| `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
 | `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
 | `row.get(name)`, `row.at(i)`, `row.len()`, `row.columns()`, `row.index(name)` | `Value` copies by name or position |
+
+**SQL in common.** `import sql` holds what database modules share, so code
+can be written once for any of them: `Value`, `Row`, `Changes`, `Tx`, and the
+interfaces `Database` and `Executor`, with async `exec`, `query`,
+`transaction` and `close` and their `_blocking` versions. `sqlite.Value`,
+`Row`, `Changes` and `Tx` are these types, and `sqlite.Database` implements
+the interfaces. Placeholders stay each database's own (`?`, `$1`);
+`sql.numbered(text)` turns `?` into `$1`, `$2`. See
+[docs/std/sql.md](docs/std/sql.md).
+
+| `sql` | |
+|---|---|
+| `enum Value { Null, Bool, Int, Real, Text, Blob }`; `sql.int(n)`, `real`, `text`, `blob`, `boolean`, `datetime(d)`, `json(v)`, `optional(v)` | `v.as_bool()`, `as_int()`, ...; dates, decimals and JSON are text |
+| `row.bool(name)`, `int`, `real`, `text`, `blob`, `is_null`, `datetime`, `json`; the same ending in `_at(i)` | `datetime` and `json` give a `Result` |
+| `Changes { rows, rowid }`, `c.count()`, `c.last_insert_id()` | `rowid` is 0 where the database does not tell it |
+| `interface Database`, `interface Executor`, `Tx` | `Box<any sql.Database>` or `T: sql.Database`; a `Tx` and every `Database` are `Executor`s |
+
+**PostgreSQL.** `import postgres` speaks PostgreSQL's protocol (version 3) over
+`net`, with no libpq: SCRAM-SHA-256, MD5 and cleartext logins, TLS by
+`sslmode`, values bound to `$1`, `$2` and sent apart from the statement.
+A `Database` is a pool that opens connections as needed, up to
+`max_connections`, and implements `sql.Database`. See
+[docs/std/postgres.md](docs/std/postgres.md).
+
+| `postgres` | |
+|---|---|
+| `postgres.connect(url)`, `postgres.open(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
+| `Config { host, port, user, password, database, sslmode, application_name, connect_timeout_ms, timeout_ms, max_connections, settings }` | `postgres.config(text)` reads one |
+| `db.exec`, `db.query`, `db.transaction`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
+| `db.listen(channel)`, `db.notify(channel, payload)`; `l.receive()`, `l.close()` | `LISTEN` and `NOTIFY` |
+| `postgres.sqlstate(e)` | The SQLSTATE of an error from the server; messages also give its position, detail and hint |
 
 **Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
 over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so
