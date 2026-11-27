@@ -4325,6 +4325,8 @@ impl<'a> Checker<'a> {
             "None" => {
                 return match exp {
                     Some(t @ Ty::Option(_)) => self.mk(K::NoneLit, t.clone(), span),
+                    // `return None` from a function returning `Result<T?>`.
+                    Some(Ty::Result(v, _)) if matches!(**v, Ty::Option(_)) => self.mk(K::NoneLit, (**v).clone(), span),
                     Some(Ty::Poison) => ir::Expr::poison(span),
                     _ => {
                         self.err(Diagnostic::new("E0107", "cannot tell which type of optional `None` is", span, "add a type annotation, as in `const x: i64? = None`"));
@@ -6081,7 +6083,7 @@ impl<'a> Checker<'a> {
 
     fn list_literal(&mut self, items: &[ast::Expr], span: Span, exp: Option<&Ty>) -> ir::Expr {
         let target = exp.map(|t| match t {
-            Ty::Option(inner) => (**inner).clone(),
+            Ty::Option(inner) | Ty::Result(inner, _) => (**inner).clone(),
             other => other.clone(),
         });
         let (elem_exp, kind) = match &target {

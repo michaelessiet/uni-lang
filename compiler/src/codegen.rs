@@ -4429,7 +4429,19 @@ impl<'a> Gen<'a> {
         let hoist = items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
-        for (e, p) in items {
+        for (k, (e, p)) in items.iter().enumerate() {
+            // A new owned value waiting for the operands after it is held in a statement
+            // temporary, so that a `?` or `return` in a later operand drops it. Using it
+            // takes it out of the temporary.
+            if hoist && *p == Pass::Value && k + 1 < items.len() && self.fresh(e) && !self.temps.is_empty() {
+                let t = self.add_temp(&e.ty, true);
+                let ct = self.c_type(&e.ty);
+                let v = self.expr(e);
+                prelude.push_str(&format!("{} = {}; ", t, v));
+                let m = self.fresh_name("m");
+                out.push(format!("({{ {} {} = {}; {} = ({}){{0}}; {}; }})", ct, m, t, t, ct, m));
+                continue;
+            }
             let v = match p {
                 Pass::Value => self.expr(e),
                 Pass::Borrow => self.borrow(e),
@@ -4784,14 +4796,24 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(&e.ty);
                 let Ty::List(elem) = &e.ty else { unreachable!() };
                 let et = self.c_type(elem);
-                let l = self.fresh_name("l");
-                let mut code = format!("{} {} = {{0}}; ", ct, l);
+                // While the elements are made, the list is a statement temporary that counts
+                // them, so that a `?` or `return` in a later element frees the earlier ones.
+                let held = !self.temps.is_empty() && items.iter().any(|it| !is_simple(it));
+                let l = if held { self.add_temp(&e.ty, true) } else { self.fresh_name("l") };
+                let mut code = if held { format!("{} = ({}){{0}}; ", l, ct) } else { format!("{} {} = {{0}}; ", ct, l) };
                 if !items.is_empty() {
                     code.push_str(&format!("{}.ptr = ({} *)uni_alloc(sizeof({}) * {}); {}.cap = {}; ", l, et, et, items.len(), l, items.len()));
                 }
                 for (i, it) in items.iter().enumerate() {
                     let v = self.expr(it);
                     code.push_str(&format!("{}.ptr[{}] = {}; ", l, i, v));
+                    if held {
+                        code.push_str(&format!("{}.len = {}; ", l, i + 1));
+                    }
+                }
+                if held {
+                    let m = self.fresh_name("m");
+                    return format!("({{ {}{} {} = {}; {} = ({}){{0}}; {}; }})", code, ct, m, l, l, ct, m);
                 }
                 code.push_str(&format!("{}.len = {}; ", l, items.len()));
                 format!("({{ {}{}; }})", code, l)

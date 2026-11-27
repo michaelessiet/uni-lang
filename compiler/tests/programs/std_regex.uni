@@ -1,0 +1,196 @@
+import regex
+
+// Text with line breaks and tabs made visible.
+fn visible(text: str): String {
+    return text.replace("\n", "\\n").replace("\t", "\\t")
+}
+
+// Every match of `pattern` in `text`, with its groups.
+fn show(pattern: str, text: str) {
+    match regex.compile(pattern) {
+        Ok(re) => {
+            var parts = List<String>.new()
+            for m in re.find_all(text) {
+                var groups = List<String>.new()
+                for g in 1..m.len() {
+                    groups.push(m.group(g) ?? "-".copy())
+                }
+                if groups.len == 0 {
+                    parts.push("{m.start()}..{m.end()} \"{visible(m.text())}\"")
+                } else {
+                    parts.push("{m.start()}..{m.end()} \"{visible(m.text())}\" [{groups.join(", ")}]")
+                }
+            }
+            print("{pattern:<22} {visible(text):<26} => {parts.join("; ")}")
+        }
+        Err(e) => print("{pattern:<22} => {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    print("-- literals, dot, classes")
+    show("cat", "concatenate cat")
+    show("a.c", "abc a-c a\nc")
+    show("(?s)a.c", "a\nc")
+    show("[a-c]+", "xxabcbaxx")
+    show("[^a-c ]+", "ab xyz cd")
+    show("[]a]+", "]a]b")
+    show("[a-]+", "a-a-b")
+    show("[\\d.]+", "pi is 3.14!")
+    show("[\\w-]+", "kebab-case_name ok")
+    show("\\$\\d+\\.\\d\\d", "cost $12.50 now")
+    show("\\(\\)", "f() g()")
+    show("[.*+?]", "a.b*c")
+
+    print("-- escapes")
+    show("\\d+", "a1b22c333")
+    show("\\D+", "ab12cd")
+    show("\\w+", "hi, there_1!")
+    show("\\W+", "a, b!")
+    show("\\s+", "a \t b\nc")
+    show("\\S+", " ab  cd ")
+    show("\\bfoo\\b", "foo foobar barfoo foo")
+    show("\\Bo\\B", "foo boo o")
+    show("\\x41\\u\{e9\}", "Aé")
+    show("\\t", "a\tb")
+
+    print("-- anchors and flags")
+    show("^abc", "abc abc")
+    show("abc$", "abc abc")
+    show("(?m)^\\w+", "one\ntwo\nthree")
+    show("(?m)\\w+$", "one\ntwo\nthree")
+    show("\\Aab|cd\\z", "ab ab cd cd")
+    show("(?i)hello", "HeLLo hello HELLO")
+    show("(?i)[a-z]+", "ABC def")
+    show("(?i)straße", "STRAßE")
+    show("(?i)élan", "ÉLAN Élan")
+    show("(?i)[^a]", "aAb")
+    show("a(?i:b)c", "abc aBc ABC abC")
+    show("(?i)a(?-i)b", "Ab AB")
+    show("^$", "")
+
+    print("-- groups and alternation")
+    show("(\\w+)@(\\w+)\\.com", "me@site.com, you@x.com")
+    show("(a)|(b)", "ab")
+    show("(?:ab)+", "ababab")
+    show("(\\d+)(?:px|em)", "10px 2em 3pt")
+    show("(foo|foobar)", "foobar")
+    show("(foobar|foo)", "foobar")
+    show("a|ab", "ab")
+    show("(a)(b)?", "a ab")
+    show("((a)|b)+", "ab")
+    show("x|y|z", "zyx")
+    show("(?<year>\\d\{4\})-(?<month>\\d\\d)", "on 2024-03 and 1999-12")
+
+    print("-- quantifiers")
+    show("a*", "aaa")
+    show("a*?", "aaa")
+    show("a+?", "aaa")
+    show("x*", "axxb")
+    show("\\d\{2\}", "12345")
+    show("\\d\{2,3\}", "1 12 123 1234 12345")
+    show("\\d\{2,\}", "1 12 123")
+    show("\\d\{2,\}?", "1 12 123")
+    show("a\{0\}", "aa")
+    show("(a+)(a+)", "aaaa")
+    show("(a+?)(a+)", "aaaa")
+    show("<.+>", "<a><b>")
+    show("<.+?>", "<a><b>")
+    show("x\{y", "x\{y")
+    show("", "abc")
+
+    print("-- UTF-8")
+    show(".", "aé😀")
+    show("[à-ü]+", "café über")
+    show("[^a]", "😀a")
+    show("é+", "éé e")
+    show("\\w+", "naïve")
+
+    print("-- the API")
+    const date = regex.compile("(?<y>\\d\{4\})-(?<m>\\d\{2\})-(?<d>\\d\{2\})")?
+    print(date)
+    print(date.pattern())
+    print(date.group_count())
+    print(date.group_index("m"))
+    print(date.group_index("nope"))
+    print(date.is_match("due 2024-03-09"))
+    print(date.is_match("due soon"))
+    const m = date.find("due 2024-03-09, paid 2024-04-01")!
+    print(m)
+    print("{m.start()} {m.end()} {m.text()} {m.len()}")
+    print(m.group(0))
+    print(m.group(1))
+    print(m.group(7))
+    print(m.named("d"))
+    print(m.named("zzz"))
+    print(m.span(2))
+    print(date.find_at("due 2024-03-09, paid 2024-04-01", 5))
+    print(date.find_at("due 2024-03-09", 99))
+    print(date.find("nothing"))
+    print(date.find_all("2024-03-09 2024-04-01 2024-05-02").len)
+    print(date.count("2024-03-09 2024-04-01"))
+    const opt = regex.compile("(a)|(b)")?
+    const mb = opt.find("b")!
+    print(mb.group(1))
+    print(mb.span(1))
+    print(mb.span(2))
+
+    print("-- replace")
+    print(date.replace("from 2024-03-09 to 2024-04-01", "$3/$2/$1"))
+    print(date.replace("from 2024-03-09 to 2024-04-01", "$\{d\}.$\{m\}.$\{y\}"))
+    print(date.replace_first("from 2024-03-09 to 2024-04-01", "[$0]"))
+    print(date.replace("2024-03-09", "$$1 is $1, $9 is nothing, $x and $\{y"))
+    const word = regex.compile("\\w+")?
+    print(word.replace("hello big world", "<$0>"))
+    print(word.replace_with("hello big world", (w) => w.text().to_upper()))
+    print(word.replace_with("a bb ccc", (w) => "{w.text().len}"))
+    const empty = regex.compile("x*")?
+    print(empty.replace("abc", "-"))
+    print(regex.compile("(a)|b")?.replace("ab", "[$1]"))
+
+    print("-- split")
+    const comma = regex.compile("\\s*,\\s*")?
+    print(comma.split("a , b,c ,d"))
+    print(comma.split("a,,b"))
+    print(comma.split(""))
+    print(comma.split("no commas"))
+    print(regex.compile("\\s+")?.split(" lead and trail "))
+    print(regex.compile("")?.split("abc"))
+
+    print("-- options and escaping")
+    const ci = regex.compile("hello", ignore_case: true)?
+    print(ci.find_all("Hello HELLO hello").len)
+    print(regex.escape("1.5*(x+y)?"))
+    const lit = regex.compile(regex.escape("1.5*(x+y)?"))?
+    print(lit.find("so 1.5*(x+y)? it is"))
+    print(lit.is_match("1.5x(x+y)"))
+
+    print("-- no slow cases")
+    const a = "a".repeat(5000)
+    print(regex.compile("(a*)*b")?.is_match(a))
+    print(regex.compile("(x+x+)+y")?.is_match("x".repeat(2000)))
+    print(regex.compile("(a|aa)+$")?.find(a)?.end())
+    print(regex.compile("(?:a?)\{30\}a\{30\}")?.is_match("a".repeat(30)))
+
+    print("-- errors")
+    show("a(b", "")
+    show("a)b", "")
+    show("[abc", "")
+    show("[z-a]", "")
+    show("*a", "")
+    show("a**", "")
+    show("a\{3,2\}", "")
+    show("a\{5000\}", "")
+    show("a\{2", "")
+    show("\\q", "")
+    show("abc\\", "")
+    show("(?<1x>a)", "")
+    show("(?<n>a)(?<n>b)", "")
+    show("(?=a)", "")
+    show("(?<=a)b", "")
+    show("(?x)a", "")
+    show("^*", "")
+    show("\\xZZ", "")
+    show("\\u00e9", "")
+    show("(?:a\{1000\})\{1000\}", "")
+}

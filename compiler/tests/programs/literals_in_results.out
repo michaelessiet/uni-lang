@@ -1,0 +1,6 @@
+Ok(None)
+Ok(Some(42))
+Err(Error { message: "invalid integer: \"x\"" })
+7
+Ok(["ab", "AB"])
+Err(Error { message: "empty" })

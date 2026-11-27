@@ -30,6 +30,10 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("sqlite", include_str!("../std/sqlite.uni")),
     ("process", include_str!("../std/process.uni")),
     ("compress", include_str!("../std/compress.uni")),
+    ("regex", include_str!("../std/regex.uni")),
+    ("args", include_str!("../std/args.uni")),
+    ("log", include_str!("../std/log.uni")),
+    ("template", include_str!("../std/template.uni")),
 ];
 
 pub fn std_source(name: &str) -> Option<&'static str> {

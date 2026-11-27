@@ -1,0 +1,144 @@
+-- literals, dot, classes
+cat                    concatenate cat            => 3..6 "cat"; 12..15 "cat"
+a.c                    abc a-c a\nc               => 0..3 "abc"; 4..7 "a-c"
+(?s)a.c                a\nc                       => 0..3 "a\nc"
+[a-c]+                 xxabcbaxx                  => 2..7 "abcba"
+[^a-c ]+               ab xyz cd                  => 3..6 "xyz"; 8..9 "d"
+[]a]+                  ]a]b                       => 0..3 "]a]"
+[a-]+                  a-a-b                      => 0..4 "a-a-"
+[\d.]+                 pi is 3.14!                => 6..10 "3.14"
+[\w-]+                 kebab-case_name ok         => 0..15 "kebab-case_name"; 16..18 "ok"
+\$\d+\.\d\d            cost $12.50 now            => 5..11 "$12.50"
+\(\)                   f() g()                    => 1..3 "()"; 5..7 "()"
+[.*+?]                 a.b*c                      => 1..2 "."; 3..4 "*"
+-- escapes
+\d+                    a1b22c333                  => 1..2 "1"; 3..5 "22"; 6..9 "333"
+\D+                    ab12cd                     => 0..2 "ab"; 4..6 "cd"
+\w+                    hi, there_1!               => 0..2 "hi"; 4..11 "there_1"
+\W+                    a, b!                      => 1..3 ", "; 4..5 "!"
+\s+                    a \t b\nc                  => 1..4 " \t "; 5..6 "\n"
+\S+                     ab  cd                    => 1..3 "ab"; 5..7 "cd"
+\bfoo\b                foo foobar barfoo foo      => 0..3 "foo"; 18..21 "foo"
+\Bo\B                  foo boo o                  => 1..2 "o"; 5..6 "o"
+\x41\u{e9}             Aé                         => 0..3 "Aé"
+\t                     a\tb                       => 1..2 "\t"
+-- anchors and flags
+^abc                   abc abc                    => 0..3 "abc"
+abc$                   abc abc                    => 4..7 "abc"
+(?m)^\w+               one\ntwo\nthree            => 0..3 "one"; 4..7 "two"; 8..13 "three"
+(?m)\w+$               one\ntwo\nthree            => 0..3 "one"; 4..7 "two"; 8..13 "three"
+\Aab|cd\z              ab ab cd cd                => 0..2 "ab"; 9..11 "cd"
+(?i)hello              HeLLo hello HELLO          => 0..5 "HeLLo"; 6..11 "hello"; 12..17 "HELLO"
+(?i)[a-z]+             ABC def                    => 0..3 "ABC"; 4..7 "def"
+(?i)straße             STRAßE                     => 0..7 "STRAßE"
+(?i)élan               ÉLAN Élan                  => 0..5 "ÉLAN"; 6..11 "Élan"
+(?i)[^a]               aAb                        => 2..3 "b"
+a(?i:b)c               abc aBc ABC abC            => 0..3 "abc"; 4..7 "aBc"
+(?i)a(?-i)b            Ab AB                      => 0..2 "Ab"
+^$                                                => 0..0 ""
+-- groups and alternation
+(\w+)@(\w+)\.com       me@site.com, you@x.com     => 0..11 "me@site.com" [me, site]; 13..22 "you@x.com" [you, x]
+(a)|(b)                ab                         => 0..1 "a" [a, -]; 1..2 "b" [-, b]
+(?:ab)+                ababab                     => 0..6 "ababab"
+(\d+)(?:px|em)         10px 2em 3pt               => 0..4 "10px" [10]; 5..8 "2em" [2]
+(foo|foobar)           foobar                     => 0..3 "foo" [foo]
+(foobar|foo)           foobar                     => 0..6 "foobar" [foobar]
+a|ab                   ab                         => 0..1 "a"
+(a)(b)?                a ab                       => 0..1 "a" [a, -]; 2..4 "ab" [a, b]
+((a)|b)+               ab                         => 0..2 "ab" [b, a]
+x|y|z                  zyx                        => 0..1 "z"; 1..2 "y"; 2..3 "x"
+(?<year>\d{4})-(?<month>\d\d) on 2024-03 and 1999-12     => 3..10 "2024-03" [2024, 03]; 15..22 "1999-12" [1999, 12]
+-- quantifiers
+a*                     aaa                        => 0..3 "aaa"
+a*?                    aaa                        => 0..0 ""; 1..1 ""; 2..2 ""; 3..3 ""
+a+?                    aaa                        => 0..1 "a"; 1..2 "a"; 2..3 "a"
+x*                     axxb                       => 0..0 ""; 1..3 "xx"; 4..4 ""
+\d{2}                  12345                      => 0..2 "12"; 2..4 "34"
+\d{2,3}                1 12 123 1234 12345        => 2..4 "12"; 5..8 "123"; 9..12 "123"; 14..17 "123"; 17..19 "45"
+\d{2,}                 1 12 123                   => 2..4 "12"; 5..8 "123"
+\d{2,}?                1 12 123                   => 2..4 "12"; 5..7 "12"
+a{0}                   aa                         => 0..0 ""; 1..1 ""; 2..2 ""
+(a+)(a+)               aaaa                       => 0..4 "aaaa" [aaa, a]
+(a+?)(a+)              aaaa                       => 0..4 "aaaa" [a, aaa]
+<.+>                   <a><b>                     => 0..6 "<a><b>"
+<.+?>                  <a><b>                     => 0..3 "<a>"; 3..6 "<b>"
+x{y                    x{y                        => 0..3 "x{y"
+                       abc                        => 0..0 ""; 1..1 ""; 2..2 ""; 3..3 ""
+-- UTF-8
+.                      aé😀                        => 0..1 "a"; 1..3 "é"; 3..7 "😀"
+[à-ü]+                 café über                  => 3..5 "é"; 6..8 "ü"
+[^a]                   😀a                         => 0..4 "😀"
+é+                     éé e                       => 0..4 "éé"
+\w+                    naïve                      => 0..2 "na"; 4..6 "ve"
+-- the API
+(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})
+(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})
+3
+Some(2)
+None
+true
+false
+Match(4..14, "2024-03-09")
+4 14 2024-03-09 4
+Some("2024-03-09")
+Some("2024")
+None
+Some("09")
+None
+Some((9, 11))
+Some(Match(21..31, "2024-04-01"))
+None
+None
+3
+2
+None
+None
+Some((0, 1))
+-- replace
+from 09/03/2024 to 01/04/2024
+from 09.03.2024 to 01.04.2024
+from [2024-03-09] to 2024-04-01
+$1 is 2024,  is nothing, $x and ${y
+<hello> <big> <world>
+HELLO BIG WORLD
+1 2 3
+-a-b-c-
+[a][]
+-- split
+["a", "b", "c", "d"]
+["a", "", "b"]
+[""]
+["no commas"]
+["", "lead", "and", "trail", ""]
+["", "a", "b", "c", ""]
+-- options and escaping
+3
+1\.5\*\(x\+y\)\?
+Some(Match(3..13, "1.5*(x+y)?"))
+false
+-- no slow cases
+false
+false
+Some(5000)
+true
+-- errors
+a(b                    => invalid regex at byte 1: `(` is never closed
+a)b                    => invalid regex at byte 1: `)` without an opening `(`
+[abc                   => invalid regex at byte 0: `[` is never closed
+[z-a]                  => invalid regex at byte 1: the range `z-a` is backwards
+*a                     => invalid regex at byte 0: `*` has nothing before it to repeat
+a**                    => invalid regex at byte 2: two quantifiers in a row; put the first in a group
+a{3,2}                 => invalid regex at byte 1: the repetition's minimum is larger than its maximum
+a{5000}                => invalid regex at byte 1: a repetition may be at most 1000
+a{2                    => invalid regex at byte 1: a repetition such as `{2,5}` must end with `}`
+\q                     => invalid regex at byte 0: unknown escape `\q`
+abc\                   => invalid regex at byte 3: `\` at the end of the pattern
+(?<1x>a)               => invalid regex at byte 3: a group name is letters, digits and `_`, and does not start with a digit
+(?<n>a)(?<n>b)         => invalid regex at byte 10: two groups are named `n`
+(?=a)                  => invalid regex at byte 0: look-ahead is not supported
+(?<=a)b                => invalid regex at byte 0: look-behind is not supported
+(?x)a                  => invalid regex at byte 2: unknown flag `x`; the flags are `i`, `m` and `s`
+^*                     => invalid regex at byte 1: an anchor such as `^` cannot be repeated
+\xZZ                   => invalid regex at byte 0: `\x` takes two hex digits, or more in braces
+\u00e9                 => invalid regex at byte 0: write `\u{...}` with the code point in hex
+(?:a{1000}){1000}      => invalid regex: the pattern is too large once its repetitions are written out

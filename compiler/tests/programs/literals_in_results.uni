@@ -1,0 +1,23 @@
+// `None` and list literals where a `Result` of an optional or a list is expected.
+fn maybe(text: str): Result<i64?> {
+    if text.is_empty() {
+        return None
+    }
+    return Some(i64.parse(text)?)
+}
+
+fn pair(a: str): Result<List<String>> {
+    if a.is_empty() {
+        return error("empty")
+    }
+    return [a.copy(), a.to_upper()]
+}
+
+fn main(): Result<void> {
+    print(maybe(""))
+    print(maybe("42"))
+    print(maybe("x"))
+    print(maybe("")? ?? 7)
+    print(pair("ab"))
+    print(pair(""))
+}

@@ -512,7 +512,7 @@ static inline uni_out uni_out_string(uni_String *s) {
 }
 
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
-    /* An empty `String` has no buffer, which C does not allow passing even for 0 bytes. */
+    /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
     if (o->file) {
         if (n > 0) fwrite(p, 1, (size_t)n, o->file);
     } else {

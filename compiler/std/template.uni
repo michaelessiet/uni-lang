@@ -1,0 +1,516 @@
+// Text and HTML templates over `json` values.
+//
+// `{{name}}` puts in a value, found by a dotted path such as `user.name` or `items.0`, and
+// escaped for HTML unless the template was compiled with `html: false`. `{{{name}}}` and
+// `{{& name}}` put it in as it is. `{{#if path}} {{else}} {{/if}}`, `{{#unless path}}` and
+// `{{#each path}} {{else}} {{/each}}` are the blocks, and `{{! ... }}` is a comment. A block
+// tag or comment alone on its line takes the whole line with it.
+//
+// A template is compiled once and rendered many times. Errors name the line.
+import json
+
+// A piece of a compiled template.
+enum Node {
+    Text(text: String)
+    Value(path: List<String>, raw: bool, line: i64)
+    // `{{#if}}`, or `{{#unless}}` with `negate`.
+    If(path: List<String>, negate: bool, then: List<Node>, otherwise: List<Node>)
+    Each(path: List<String>, body: List<Node>, otherwise: List<Node>, line: i64)
+}
+
+// What the template text is read into before blocks are matched up.
+struct Token {
+    // "text", "value", "raw", "open", "close", "else" or "comment".
+    kind: String
+    // The text, the path, or for "open" the block's name.
+    text: String
+    // For "open", the path after the block's name.
+    arg: String = "".copy()
+    line: i64 = 0
+}
+
+// The element a `{{#each}}` is on, for looking names up.
+struct Frame {
+    value: json.Value
+    index: i64
+    count: i64
+    key: String? = None
+}
+
+pub struct Template {
+    nodes: List<Node>
+    html: bool
+
+    // Renders the template with `data`, usually a `json` object. An error names the line
+    // of a value that is not in the data, or that cannot be shown.
+    pub fn render(self, data: json.Value): Result<String> {
+        var out = String.new()
+        var frames = List<Frame>.new()
+        render_nodes(self.nodes, data, mut frames, self.html, mut out)?
+        return out
+    }
+}
+
+// Compiles a template. With `html` (the default), values are escaped for HTML.
+pub fn compile(text: str, html: bool = true): Result<Template> {
+    var tokens = tokenize(text)?
+    standalone(mut tokens)
+    var i = 0
+    const nodes = parse_nodes(tokens, mut i, "", 0)?
+    return Template { nodes: nodes, html: html }
+}
+
+// Compiles and renders in one step.
+pub fn render(text: str, data: json.Value, html: bool = true): Result<String> {
+    return compile(text, html: html)?.render(data)
+}
+
+// Text with `&`, `<`, `>`, `"` and `'` replaced, so that it shows as itself in HTML.
+pub fn escape_html(text: str): String {
+    var out = String.new()
+    push_escaped(mut out, text)
+    return out
+}
+
+// ---------- reading ----------
+
+fn tokenize(t: str): Result<List<Token>> {
+    var tokens = List<Token>.new()
+    var text = String.new()
+    var line = 1
+    var i = 0
+    while i < t.len {
+        const c = t[i]
+        // `\{{` is a literal `{{`.
+        if c == '\\' && i + 2 < t.len && t[i + 1] == '{' && t[i + 2] == '{' {
+            text.push("\{\{")
+            i += 3
+            continue
+        }
+        if c != '{' || i + 1 >= t.len || t[i + 1] != '{' {
+            if c == '\n' {
+                line += 1
+            }
+            text.push(t[i..i + 1])
+            i += 1
+            continue
+        }
+        if !text.is_empty() {
+            tokens.push(Token { kind: "text".copy(), text: text, line: line })
+            text = String.new()
+        }
+        const start_line = line
+        // `{{{raw}}}`
+        if i + 2 < t.len && t[i + 2] == '{' {
+            const close = t[i + 3..t.len].find("\}\}\}") ?? -1
+            if close < 0 {
+                return error("line {start_line}: `\{\{\{` is never closed with `\}\}\}`")
+            }
+            const inner = t[i + 3..i + 3 + close]
+            line += count_lines(inner)
+            tokens.push(Token { kind: "raw".copy(), text: check_path(inner.trim(), start_line)?, line: start_line })
+            i = i + 6 + close
+            continue
+        }
+        // `{{!-- comment, which may hold }} --}}`
+        if t[i + 2..t.len].starts_with("!--") {
+            const close = t[i + 5..t.len].find("--\}\}") ?? -1
+            if close < 0 {
+                return error("line {start_line}: the comment is never closed with `--\}\}`")
+            }
+            line += count_lines(t[i + 5..i + 5 + close])
+            tokens.push(Token { kind: "comment".copy(), text: "".copy(), line: start_line })
+            i = i + 9 + close
+            continue
+        }
+        const close = t[i + 2..t.len].find("\}\}") ?? -1
+        if close < 0 {
+            return error("line {start_line}: `\{\{` is never closed with `\}\}`")
+        }
+        const inner = t[i + 2..i + 2 + close]
+        line += count_lines(inner)
+        i = i + 4 + close
+        tokens.push(tag(inner, start_line)?)
+    }
+    if !text.is_empty() {
+        tokens.push(Token { kind: "text".copy(), text: text, line: line })
+    }
+    return tokens
+}
+
+// What is between `{{` and `}}`.
+fn tag(inner: str, line: i64): Result<Token> {
+    const s = inner.trim()
+    if s.starts_with("!") {
+        return Token { kind: "comment".copy(), text: "".copy(), line: line }
+    }
+    if s.starts_with("&") {
+        return Token { kind: "raw".copy(), text: check_path(s[1..s.len].trim(), line)?, line: line }
+    }
+    if s.starts_with("#") {
+        const body = s[1..s.len].trim()
+        const space = body.find(" ") ?? body.len
+        const name = body[0..space]
+        const arg = body[space..body.len].trim()
+        if name != "if" && name != "unless" && name != "each" {
+            return error("line {line}: unknown block `\{\{#{name}\}\}`; the blocks are `#if`, `#unless` and `#each`")
+        }
+        if arg.is_empty() {
+            return error("line {line}: `\{\{#{name}\}\}` needs a value, as in `\{\{#{name} items\}\}`")
+        }
+        return Token { kind: "open".copy(), text: name.copy(), arg: check_path(arg, line)?, line: line }
+    }
+    if s.starts_with("/") {
+        return Token { kind: "close".copy(), text: s[1..s.len].trim().copy(), line: line }
+    }
+    if s == "else" {
+        return Token { kind: "else".copy(), text: "".copy(), line: line }
+    }
+    if s.is_empty() {
+        return error("line {line}: `\{\{\}\}` is empty; put a name in it, as in `\{\{name\}\}`")
+    }
+    return Token { kind: "value".copy(), text: check_path(s, line)?, line: line }
+}
+
+// A path is names joined by dots, `this`, `.`, or `@index`, `@first`, `@last` and `@key`.
+fn check_path(s: str, line: i64): Result<String> {
+    if s.is_empty() {
+        return error("line {line}: a tag needs a name, as in `\{\{name\}\}`")
+    }
+    if s == "." || s == "this" || s == "@index" || s == "@first" || s == "@last" || s == "@key" {
+        return s.copy()
+    }
+    for part in s.split(".") {
+        if part.is_empty() {
+            return error("line {line}: `{s}` is not a path; write names joined by dots, as in `user.name`")
+        }
+        for b in part.bytes() {
+            const ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b >= 128
+            if !ok {
+                return error("line {line}: `{s}` is not a path; write names joined by dots, as in `user.name`")
+            }
+        }
+    }
+    return s.copy()
+}
+
+fn count_lines(s: str): i64 {
+    var n = 0
+    for b in s.bytes() {
+        if b == '\n' {
+            n += 1
+        }
+    }
+    return n
+}
+
+// Removes the line of a block tag or comment that stands alone on it: the spaces before it
+// and the line break after it. Which tags stand alone is decided on the text as written, then
+// each text keeps the part between what the tags on either side of it remove.
+fn standalone(mut tokens: List<Token>) {
+    var keep_from = List<i64>.new()
+    var keep_to = List<i64>.new()
+    for t in tokens {
+        keep_from.push(0)
+        keep_to.push(t.text.len)
+    }
+    for i in 0..tokens.len {
+        const kind = tokens[i].kind
+        if kind != "open" && kind != "close" && kind != "else" && kind != "comment" {
+            continue
+        }
+        // Before: the start of the template, or text that ends with a line break and spaces.
+        var cut_before = -1
+        if i > 0 {
+            if tokens[i - 1].kind != "text" {
+                continue
+            }
+            const t = tokens[i - 1].text
+            var j = t.len
+            while j > 0 && (t[j - 1] == ' ' || t[j - 1] == '\t') {
+                j -= 1
+            }
+            if j > 0 && t[j - 1] != '\n' {
+                continue
+            }
+            if j == 0 && i > 1 {
+                continue
+            }
+            cut_before = j
+        }
+        // After: the end of the template, or text that starts with spaces and a line break.
+        var cut_after = -1
+        if i + 1 < tokens.len {
+            if tokens[i + 1].kind != "text" {
+                continue
+            }
+            const t = tokens[i + 1].text
+            var j = 0
+            while j < t.len && (t[j] == ' ' || t[j] == '\t') {
+                j += 1
+            }
+            if j < t.len && t[j] == '\r' {
+                j += 1
+            }
+            if j < t.len && t[j] == '\n' {
+                cut_after = j + 1
+            } else if j == t.len && i + 2 == tokens.len {
+                cut_after = j
+            } else {
+                continue
+            }
+        }
+        if cut_before >= 0 {
+            keep_to[i - 1] = cut_before
+        }
+        if cut_after >= 0 {
+            keep_from[i + 1] = cut_after
+        }
+    }
+    for i in 0..tokens.len {
+        if tokens[i].kind == "text" && (keep_from[i] > 0 || keep_to[i] < tokens[i].text.len) {
+            const from = keep_from[i]
+            const to = if keep_to[i] > from { keep_to[i] } else { from }
+            const kept = tokens[i].text[from..to].copy()
+            tokens[i].text = kept
+        }
+    }
+}
+
+// The nodes up to the `{{/name}}` or `{{else}}` that ends the block opened by `name` on
+// `line`; at the top level, `name` is "" and they go to the end.
+fn parse_nodes(tokens: [Token], mut i: i64, name: str, line: i64): Result<List<Node>> {
+    var nodes = List<Node>.new()
+    while i < tokens.len {
+        const t = tokens[i]
+        if t.kind == "close" || t.kind == "else" {
+            if name.is_empty() {
+                if t.kind == "else" {
+                    return error("line {t.line}: `\{\{else\}\}` outside `\{\{#if\}\}`, `\{\{#unless\}\}` or `\{\{#each\}\}`")
+                }
+                return error("line {t.line}: `\{\{/{t.text}\}\}` closes nothing")
+            }
+            if t.kind == "close" && t.text != name {
+                return error("line {t.line}: `\{\{/{t.text}\}\}` does not close `\{\{#{name}\}\}` from line {line}")
+            }
+            return nodes
+        }
+        i += 1
+        if t.kind == "text" {
+            nodes.push(Node.Text(t.text.copy()))
+        } else if t.kind == "value" || t.kind == "raw" {
+            nodes.push(Node.Value(split_path(t.text), t.kind == "raw", t.line))
+        } else if t.kind == "open" {
+            const body = parse_nodes(tokens, mut i, t.text, t.line)?
+            var otherwise = List<Node>.new()
+            if i >= tokens.len {
+                return error("line {t.line}: `\{\{#{t.text}\}\}` is never closed with `\{\{/{t.text}\}\}`")
+            }
+            if tokens[i].kind == "else" {
+                i += 1
+                otherwise = parse_nodes(tokens, mut i, t.text, t.line)?
+                if i >= tokens.len {
+                    return error("line {t.line}: `\{\{#{t.text}\}\}` is never closed with `\{\{/{t.text}\}\}`")
+                }
+                if tokens[i].kind == "else" {
+                    return error("line {tokens[i].line}: a second `\{\{else\}\}` in `\{\{#{t.text}\}\}` from line {t.line}")
+                }
+            }
+            // The `{{/name}}`.
+            i += 1
+            if t.text == "each" {
+                nodes.push(Node.Each(split_path(t.arg), body, otherwise, t.line))
+            } else {
+                nodes.push(Node.If(split_path(t.arg), t.text == "unless", body, otherwise))
+            }
+        }
+    }
+    if !name.is_empty() {
+        return error("line {line}: `\{\{#{name}\}\}` is never closed with `\{\{/{name}\}\}`")
+    }
+    return nodes
+}
+
+fn split_path(s: str): List<String> {
+    var parts = List<String>.new()
+    if s == "." || s == "this" {
+        return parts
+    }
+    for part in s.split(".") {
+        if part != "this" || parts.len > 0 {
+            parts.push(part.copy())
+        }
+    }
+    return parts
+}
+
+// ---------- rendering ----------
+
+fn render_nodes(nodes: [Node], root: json.Value, mut frames: List<Frame>, html: bool, mut out: String): Result<void> {
+    for node in nodes {
+        match node {
+            Text(t) => out.push(t),
+            Value(path, raw, line) => {
+                const found = find(root, frames, path)
+                if found == None {
+                    return missing(path, line)
+                }
+                const v = found!
+                match v {
+                    Null => {}
+                    Bool(b) => out.push(if b { "true" } else { "false" }),
+                    Number(_) => out.push(v.to_json()),
+                    Text(s) => {
+                        if html && !raw {
+                            push_escaped(mut out, s)
+                        } else {
+                            out.push(s)
+                        }
+                    }
+                    Array(_) => {
+                        return error("line {line}: `{show_path(path)}` is a list; go through it with `\{\{#each {show_path(path)}\}\}`")
+                    }
+                    Object(_) => {
+                        return error("line {line}: `{show_path(path)}` is an object; put in one of its fields, as in `\{\{{show_path(path)}.name\}\}`")
+                    }
+                }
+            }
+            If(path, negate, then, otherwise) => {
+                // A missing value is false, so that `{{#if}}` can test for it.
+                const v = find(root, frames, path) ?? json.Value.Null
+                if truthy(v) != negate {
+                    render_nodes(then, root, mut frames, html, mut out)?
+                } else {
+                    render_nodes(otherwise, root, mut frames, html, mut out)?
+                }
+            }
+            Each(path, body, otherwise, line) => {
+                const found = find(root, frames, path)
+                if found == None {
+                    return missing(path, line)
+                }
+                const v = found!
+                var count = 0
+                match v {
+                    Array(items) => {
+                        count = items.len
+                        for k, item in items {
+                            frames.push(Frame { value: item.copy(), index: k, count: items.len })
+                            const r = render_nodes(body, root, mut frames, html, mut out)
+                            _ = frames.pop()
+                            r?
+                        }
+                    }
+                    Object(fields) => {
+                        count = fields.len
+                        var k = 0
+                        for key, item in fields {
+                            frames.push(Frame { value: item.copy(), index: k, count: fields.len, key: Some(key.copy()) })
+                            const r = render_nodes(body, root, mut frames, html, mut out)
+                            _ = frames.pop()
+                            r?
+                            k += 1
+                        }
+                    }
+                    Null => {}
+                    _ => {
+                        return error("line {line}: `\{\{#each {show_path(path)}\}\}` needs a list or an object")
+                    }
+                }
+                if count == 0 {
+                    render_nodes(otherwise, root, mut frames, html, mut out)?
+                }
+            }
+        }
+    }
+}
+
+fn missing(path: [String], line: i64): Result<void> {
+    return error("line {line}: `{show_path(path)}` is not in the data")
+}
+
+fn show_path(path: [String]): String {
+    if path.len == 0 {
+        return "this".copy()
+    }
+    return path.join(".")
+}
+
+// The value at `path`: its first name is looked up in the innermost `{{#each}}` element
+// that has it, and then in the data.
+fn find(root: json.Value, frames: [Frame], path: [String]): json.Value? {
+    const top = frames.len - 1
+    if path.len == 0 {
+        return if top >= 0 { frames[top].value.copy() } else { root.copy() }
+    }
+    const first = path[0]
+    if first.starts_with("@") {
+        if top < 0 {
+            return None
+        }
+        const f = frames[top]
+        if first == "@index" {
+            return json.int(f.index)
+        }
+        if first == "@first" {
+            return json.boolean(f.index == 0)
+        }
+        if first == "@last" {
+            return json.boolean(f.index == f.count - 1)
+        }
+        return match f.key {
+            Some(k) => json.text(k),
+            None => None,
+        }
+    }
+    var i = top
+    while i >= 0 {
+        if const v = lookup(frames[i].value, path, 0) {
+            return v
+        }
+        i -= 1
+    }
+    return lookup(root, path, 0)
+}
+
+fn lookup(v: json.Value, path: [String], i: i64): json.Value? {
+    if i == path.len {
+        return v.copy()
+    }
+    return match v {
+        Object(fields) => match fields.get(path[i]) {
+            Some(f) => lookup(f, path, i + 1),
+            None => None,
+        },
+        Array(items) => match i64.parse(path[i]) {
+            Ok(n) => if n >= 0 && n < items.len { lookup(items[n], path, i + 1) } else { None },
+            Err(_) => None,
+        },
+        _ => None,
+    }
+}
+
+// `null`, `false`, `0`, `""` and empty lists and objects are false.
+fn truthy(v: json.Value): bool {
+    return match v {
+        Null => false,
+        Bool(b) => b,
+        Number(n) => n != 0.0,
+        Text(s) => !s.is_empty(),
+        Array(items) => items.len > 0,
+        Object(fields) => fields.len > 0,
+    }
+}
+
+fn push_escaped(mut out: String, s: str) {
+    var run = 0
+    for i in 0..s.len {
+        const c = s[i]
+        if c == '&' || c == '<' || c == '>' || c == '"' || c == '\'' {
+            out.push(s[run..i])
+            out.push(if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c == '"' { "&quot;" } else { "&#39;" })
+            run = i + 1
+        }
+    }
+    out.push(s[run..s.len])
+}

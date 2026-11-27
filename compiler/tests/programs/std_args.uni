@@ -1,0 +1,156 @@
+import args
+
+fn tool(): args.Parser {
+    var p = args.parser("tool", about: "Copies files, slowly.")
+    p.flag("verbose", short: "v", help: "Say more; give it twice to say even more")
+    p.flag("dry-run", help: "Show what would happen")
+    p.option("out", short: "o", help: "Where to write", default: "a.out", value_name: "file")
+    p.option("level", short: "l", help: "How hard to try", required: true)
+    p.option("tag", short: "t", help: "A label to add", many: true)
+    p.option("color", help: "When to use color", default: "auto", choices: ["auto", "always", "never"])
+    p.positional("input", help: "The file to read")
+    p.positional("rest", help: "More files", required: false, many: true)
+    return p
+}
+
+// Parses `argv` and prints what came out, or the error.
+fn show(p: args.Parser, argv: [str]) {
+    const line = argv[1..argv.len].join(" ")
+    match p.parse(argv) {
+        Ok(a) => {
+            if const h = a.help() {
+                print("{line} => help, {h.lines().count()} lines")
+                return
+            }
+            print("{line} => verbose={a.count("verbose")} dry-run={a.flag("dry-run")} out={a.get("out")} level={a.get("level")} tags={a.all("tag")} color={a.get("color")} input={a.get("input")} rest={a.all("rest")}")
+        }
+        Err(e) => print("{line} => error: {e.message}"),
+    }
+}
+
+fn git(): args.Parser {
+    var p = args.parser("git", about: "A content tracker.")
+    p.flag("quiet", short: "q", help: "Say less")
+    var commit = args.parser("commit", about: "Record changes")
+    commit.option("message", short: "m", help: "The message", required: true)
+    commit.flag("all", short: "a", help: "Include every change")
+    p.command(commit)
+    var remote = args.parser("remote", about: "Manage remotes")
+    var add = args.parser("add", about: "Add a remote")
+    add.positional("name")
+    add.positional("url")
+    remote.command(add)
+    var rm = args.parser("remove", about: "Remove a remote")
+    rm.positional("name")
+    remote.command(rm)
+    p.command(remote)
+    var log = args.parser("log", about: "Show history")
+    log.option("max-count", short: "n", help: "How many commits")
+    p.command(log)
+    return p
+}
+
+fn show_git(argv: [str]) {
+    const line = argv[1..argv.len].join(" ")
+    match git().parse(argv) {
+        Ok(a) => {
+            if const h = a.help() {
+                print("{line} => help:")
+                print(h)
+                return
+            }
+            const command = a.command() ?? "".copy()
+            match command {
+                "commit" => print("{line} => commit -m {a.get("message")} all={a.flag("all")} quiet={a.flag("quiet")}"),
+                "remote add" => print("{line} => remote add {a.get("name")} {a.get("url")} quiet={a.flag("quiet")}"),
+                "remote remove" => print("{line} => remote remove {a.get("name")}"),
+                "log" => print("{line} => log, at most {a.int("max-count")}"),
+                _ => print("{line} => {command}?"),
+            }
+        }
+        Err(e) => print("{line} => error: {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    const p = tool()
+    print(p.help())
+    print("-- flags, options and positionals")
+    show(p, ["tool", "-l", "3", "in.txt"])
+    show(p, ["tool", "--level=3", "in.txt", "b.txt", "c.txt"])
+    show(p, ["tool", "--verbose", "-v", "--level", "high", "in.txt"])
+    show(p, ["tool", "-vv", "-l3", "-oout.bin", "in.txt"])
+    show(p, ["tool", "-vo", "x.bin", "-l", "1", "in.txt"])
+    show(p, ["tool", "-l", "1", "--out", "first", "--out", "second", "in.txt"])
+    show(p, ["tool", "-l", "1", "-t", "a", "--tag", "b", "--tag=c", "in.txt"])
+    show(p, ["tool", "--dry-run", "in.txt", "--level", "2", "more.txt"])
+    show(p, ["tool", "-l", "1", "--color", "never", "in.txt"])
+    show(p, ["tool", "-l", "1", "--", "-not-an-option", "--nor-this"])
+    show(p, ["tool", "-l", "-5", "-3"])
+    show(p, ["tool", "-l", "1", "-", "x"])
+    show(p, ["tool", "--out=", "-l", "1", "x"])
+    show(p, ["tool", "--help"])
+    show(p, ["tool", "--bogus", "-h"])
+    show(p, ["tool", "-vh"])
+
+    print("-- mistakes")
+    show(p, ["tool", "in.txt"])
+    show(p, ["tool", "-l", "1"])
+    show(p, ["tool", "--verbos", "-l", "1", "in.txt"])
+    show(p, ["tool", "--lvel", "1", "in.txt"])
+    show(p, ["tool", "--zzz", "in.txt"])
+    show(p, ["tool", "-x", "in.txt"])
+    show(p, ["tool", "-l"])
+    show(p, ["tool", "in.txt", "--level"])
+    show(p, ["tool", "--level", "--verbose", "in.txt"])
+    show(p, ["tool", "--verbose=yes", "-l", "1", "in.txt"])
+    show(p, ["tool", "-l", "1", "--color", "pink", "in.txt"])
+
+    print("-- no positional rest")
+    var small = args.parser("", about: "Takes one name.")
+    small.positional("name")
+    small.positional("greeting", required: false, default: "hello")
+    show_small(small, ["./bin/greet", "ada"])
+    show_small(small, ["./bin/greet", "ada", "hi"])
+    show_small(small, ["./bin/greet", "ada", "hi", "extra"])
+    show_small(small, ["./bin/greet"])
+    print(small.parse(["./bin/greet", "-h"])?.help())
+
+    print("-- numbers")
+    var num = args.parser("num")
+    num.option("jobs", short: "j", default: "4")
+    num.option("limit")
+    const n1 = num.parse(["num", "-j", "8"])?
+    print("{n1.int("jobs")} {n1.int("limit")}")
+    const n2 = num.parse(["num", "--jobs", "many", "--limit", "10"])?
+    print(n2.int("jobs"))
+    print(n2.int("limit"))
+    print(n2.int("limit")? ?? 0)
+    print(n2.command())
+
+    print("-- commands")
+    show_git(["git", "commit", "-m", "first", "-a"])
+    show_git(["git", "-q", "commit", "--message=second"])
+    show_git(["git", "commit", "-m", "third", "--quiet"])
+    show_git(["git", "remote", "add", "origin", "https://example.com/x.git"])
+    show_git(["git", "remote", "remove", "origin"])
+    show_git(["git", "log", "-n", "5"])
+    show_git(["git", "log"])
+    show_git(["git"])
+    show_git(["git", "comit", "-m", "x"])
+    show_git(["git", "remote"])
+    show_git(["git", "remote", "add", "origin"])
+    show_git(["git", "commit"])
+    show_git(["git", "log", "--all"])
+    show_git(["git", "--help"])
+    show_git(["git", "remote", "--help"])
+    show_git(["git", "remote", "add", "-h"])
+}
+
+fn show_small(p: args.Parser, argv: [str]) {
+    const line = argv[1..argv.len].join(" ")
+    match p.parse(argv) {
+        Ok(a) => print("{line} => {a.get("name")} {a.get("greeting")}"),
+        Err(e) => print("{line} => error: {e.message}"),
+    }
+}
