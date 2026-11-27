@@ -671,8 +671,14 @@ print(first)                        // E0308 if this line is added
 - **A call does not change what its other arguments point into** (E0208):
   `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
   is a closure that uses the value its call changes, as in
-  `items.sort_by((a, b) => a + items.len < b)`. Arguments that are copied
-  (numbers, plain structs) are free: `items.push(items.len)`.
+  `items.sort_by((a, b) => a + items.len < b)`. A borrowed closure that
+  changes a value counts as a `mut` argument, so no later argument may point
+  into it: `apply(() => names.clear(), names[0])` is refused. Arguments that
+  are copied (numbers, plain structs) are free: `items.push(items.len)`. A
+  function value is given its arguments as a function is.
+- **Operands are worked out in order, like arguments** (E0208): a later operand
+  of an operator, or a later part of a tuple or list, may not change what an
+  earlier one points into, as in `names[0] == take(mut names)`.
 - **A `for` loop freezes what it goes through** (E0309): the list, map, set or
   text cannot grow, shrink or be replaced inside the loop. Changing an element
   in place is allowed (`items[i].count += 1`, `for mut item in items`), and so

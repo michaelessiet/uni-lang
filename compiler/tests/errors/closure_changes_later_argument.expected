@@ -1,0 +1,6 @@
+error[E0208]: `names` is changed by a closure passed to this call while another argument points into it
+  --> compiler/tests/errors/closure_changes_later_argument.uni:9:11
+   |
+ 9 |     apply((s) => names.clear(), names[0])
+   |           ^^^^^^^^^^^^^^^^^^^^ this closure changes `names`
+   |                                 -------- this points into `names`; pass a copy with `.copy()`, or work it out before the call

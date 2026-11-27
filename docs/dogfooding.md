@@ -118,15 +118,19 @@ fixed, each with a regression test, and the example no longer works around them.
     something that may run meanwhile could change what it depends on, a call's hold only if
     the call could change what it holds, and a counter only if a check that is kept reads it.
     On a benchmark of `shared mut` counters, objects in a list, views passed to calls and a
-    graph (all kept checks unneeded), the release build is within 1% of one without checks
-    and its objects are as small; keeping every check cost 0%, 30%, 0% and 17% on its four
-    parts. Programs without `shared mut`, such as the CSV benchmark and the C-parity
+    graph (all kept checks unneeded), the release build is within the noise of one without
+    checks and its objects are as small; keeping every check cost 0%, 30%, 0% and 17% on its
+    four parts. Programs without `shared mut`, such as the CSV benchmark and the C-parity
     kernels, are unchanged.
 12. **What a call is given is held however it is called.** A view passed to a function
     value or an interface method was not held, so a change made meanwhile through another
     handle freed what the call was reading; it is held now, as in a direct call, and so is a
     view a borrowed closure argument uses, what a function returning `&T` is given, and what
-    an operand of a comparison or a part of a tuple points into while later ones run.
+    an operand of a comparison or a part of a tuple points into while later ones run. The
+    same holes through one handle are E0208 now: a borrowed closure that changes a value,
+    passed before a view of it (`apply(() => names.clear(), names[0])`), overlapping
+    arguments to a function value, and an operand, or a part of a tuple or list, that
+    changes what an earlier one points into (`names[0] == wipe(mut names)`).
     Writing the tests found three more ways a change went unseen: through a handle kept in
     another `shared mut` object, through a handle worked out by a call or an index
     (`bags[0].items.clear()`), and a view made through one; each is checked now.

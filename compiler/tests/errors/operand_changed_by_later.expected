@@ -1,0 +1,6 @@
+error[E0208]: `names` is changed while an earlier part of the expression points into it
+  --> compiler/tests/errors/operand_changed_by_later.uni:9:23
+   |
+ 9 |     print(names[0] == wipe(mut names))
+   |                       ^^^^^^^^^^^^^^^ changed here
+   |           -------- this was worked out first and points into `names`; pass a copy with `.copy()`

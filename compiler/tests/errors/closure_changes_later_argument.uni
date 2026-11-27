@@ -1,0 +1,12 @@
+fn apply(f: fn(str), s: str) {
+    f(s)
+    print(s)
+}
+
+fn main() {
+    var names: List<String> = ["x {1}"]
+    // The closure may run while `apply` uses `names[0]`, and it clears the list.
+    apply((s) => names.clear(), names[0])
+    // A closure that only reads is fine.
+    apply((s) => print("{s} {names.len}"), names[0])
+}

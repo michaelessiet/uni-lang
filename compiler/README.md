@@ -242,7 +242,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0205 | Assigning to or passing as `mut` something that is not a place |
 | E0206 | Modifying through a view |
 | E0207 | `for mut` over a range |
-| E0208 | A `mut` argument that overlaps another argument |
+| E0208 | A `mut` argument, or a closure argument that changes a value, overlapping another argument; an operand changing what an earlier one points into |
 | E0209 | Modifying a variable an owned closure captured |
 | E0210 | Modifying data inside a `shared` (not `shared mut`) value |
 | E0301 | Use of a moved value |

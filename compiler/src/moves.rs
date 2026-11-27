@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::ParamMode;
+use crate::ast::{BinOp, ParamMode};
 use crate::check::is_view_type;
 use crate::diag::{edit, Diagnostic};
 use crate::ir::{self, Builtin, Coerce, ExprKind as K, Function, FnId, LocalId, LocalKind, Program};
@@ -124,8 +124,9 @@ struct Mc<'a> {
     seqs: Vec<(Vec<Borrow>, Span)>,
     in_defer: bool,
     /// For each call whose arguments are being worked out, innermost last: what the
-    /// arguments so far point into.
-    arg_views: Vec<Vec<(Vec<Borrow>, Span)>>,
+    /// arguments so far point into. The same for the operands of an operator and the parts
+    /// of a tuple or list, which are marked.
+    arg_views: Vec<Vec<(Vec<Borrow>, Span, bool)>>,
     changed_captures: Vec<usize>,
     diags: Vec<Diagnostic>,
 }
@@ -602,14 +603,18 @@ impl<'a> Mc<'a> {
         let through = self.f.locals[p.root].kind == LocalKind::View;
         let (targets, mut skip) = if through { (st.borrows[p.root].clone(), st.via[p.root].clone()) } else { (vec![p.clone()], vec![]) };
         skip.push(p.root);
-        let earlier = self.arg_views.iter().flatten().find(|(bs, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp)| *sp);
-        if let Some(arg) = earlier {
+        let earlier = self.arg_views.iter().flatten().find(|(bs, _, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp, part)| (*sp, *part));
+        if let Some((arg, part)) = earlier {
             let name = self.name(targets.iter().map(|t| t.root).next().unwrap_or(p.root));
             let what = if moved { "moved" } else { "changed" };
-            self.diags.push(
+            let d = if part {
+                Diagnostic::new("E0208", format!("`{}` is {} while an earlier part of the expression points into it", name, what), at, format!("{} here", what))
+                    .related(arg, format!("this was worked out first and points into `{}`; pass a copy with `.copy()`", name))
+            } else {
                 Diagnostic::new("E0208", format!("`{}` is {} while an earlier argument of the call points into it", name, what), at, format!("{} here, before the call starts", what))
-                    .related(arg, format!("this argument was worked out first and points into `{}`; pass a copy with `.copy()`", name)),
-            );
+                    .related(arg, format!("this argument was worked out first and points into `{}`; pass a copy with `.copy()`", name))
+            };
+            self.diags.push(d);
         }
         for v in 0..st.borrows.len() {
             if st.stale[v].is_some() || st.borrows[v].is_empty() || (through && skip.contains(&v)) {
@@ -644,7 +649,23 @@ impl<'a> Mc<'a> {
             if a.mode == ParamMode::Read && !st.dead {
                 let r = self.refs_of(&[&a.expr], st, false);
                 if !r.borrows.is_empty() {
-                    self.arg_views.last_mut().unwrap().push((r.borrows, a.expr.span));
+                    self.arg_views.last_mut().unwrap().push((r.borrows, a.expr.span, false));
+                }
+            }
+        }
+        self.arg_views.pop();
+    }
+
+    /// Works out the operands of an operator, or the parts of a tuple or list, in order, as
+    /// arguments are: a later one may not change what an earlier one points into.
+    fn in_order(&mut self, parts: &[&ir::Expr], st: &mut State) {
+        self.arg_views.push(vec![]);
+        for e in parts {
+            self.consumed(e, st, None, None);
+            if !st.dead {
+                let r = self.refs_of(&[e], st, false);
+                if !r.borrows.is_empty() {
+                    self.arg_views.last_mut().unwrap().push((r.borrows, e.span, true));
                 }
             }
         }
@@ -654,7 +675,11 @@ impl<'a> Mc<'a> {
     /// The arguments of a call have been evaluated: those passed as `mut` are changed by it,
     /// and no other argument may point into them.
     fn call_changes(&mut self, builtin: Option<Builtin>, args: &[ir::Arg], span: Span, st: &mut State) {
-        if st.dead || !args.iter().any(|a| a.mode == ParamMode::Mut) {
+        if st.dead {
+            return;
+        }
+        self.closure_changes(args, st);
+        if !args.iter().any(|a| a.mode == ParamMode::Mut) {
             return;
         }
         for (i, a) in args.iter().enumerate() {
@@ -702,6 +727,41 @@ impl<'a> Mc<'a> {
         for a in args {
             if a.mode == ParamMode::Mut {
                 self.changed(&a.expr, span, false, st);
+            }
+        }
+    }
+
+    /// A borrowed closure given to a call may run while the call goes on, so what it changes
+    /// is changed by the call: no later argument may point into it. (An earlier one is
+    /// stopped where the closure is made, as the change is noted there.)
+    fn closure_changes(&mut self, args: &[ir::Arg], st: &State) {
+        for (i, a) in args.iter().enumerate() {
+            let K::Closure(c) = &a.expr.kind else { continue };
+            if c.owned {
+                continue;
+            }
+            let Some(changed) = self.shared.changes.get(&c.fid).cloned() else { continue };
+            for k in changed {
+                let Some(p) = c.captures.get(k).and_then(place_of) else { continue };
+                let targets = if self.f.locals[p.root].kind == LocalKind::View { st.borrows[p.root].clone() } else { vec![p.clone()] };
+                // A `mut` argument is checked against the closure with the other `mut` arguments.
+                let later = args.iter().skip(i + 1).filter(|b| b.mode != ParamMode::Mut);
+                let hit = later.map(|b| (b, self.refs_of(&[&b.expr], st, false))).find_map(|(b, r)| {
+                    targets.iter().find(|t| r.borrows.iter().any(|x| x.root == t.root && overlaps(&x.path, &t.path))).map(|t| (b.expr.span, matches!(b.expr.kind, K::Closure(_)), t.root))
+                });
+                if let Some((at, closure, root)) = hit {
+                    let name = self.name(root);
+                    let note = if closure {
+                        format!("this closure uses `{}`, which the other one changes", name)
+                    } else {
+                        format!("this points into `{}`; pass a copy with `.copy()`, or work it out before the call", name)
+                    };
+                    self.diags.push(
+                        Diagnostic::new("E0208", format!("`{}` is changed by a closure passed to this call while another argument points into it", name), a.expr.span, format!("this closure changes `{}`", name))
+                            .related(at, note),
+                    );
+                    return;
+                }
             }
         }
     }
@@ -1036,15 +1096,12 @@ impl<'a> Mc<'a> {
             | K::HandleCopy(b, _) => {
                 self.expr(b, st)
             }
-            K::Index(a, b) | K::Binary(_, a, b) | K::Range(a, b) => {
+            K::Binary(BinOp::And | BinOp::Or, a, b) | K::Range(a, b) => {
                 self.expr(a, st);
                 self.expr(b, st);
             }
-            K::SliceRange(a, b, c, _) => {
-                self.expr(a, st);
-                self.expr(b, st);
-                self.expr(c, st);
-            }
+            K::Index(a, b) | K::Binary(_, a, b) => self.in_order(&[a, b], st),
+            K::SliceRange(a, b, c, _) => self.in_order(&[a, b, c], st),
             K::SharedNew(b) | K::Await(b) => self.consumed(b, st, None, None),
             K::Closure(c) => {
                 for x in &c.captures {
@@ -1056,9 +1113,10 @@ impl<'a> Mc<'a> {
             }
             K::CallValue(f, args) => {
                 self.expr(f, st);
-                for a in args {
-                    self.expr(a, st);
-                }
+                // A function value is given its arguments to read, as a function is.
+                let args: Vec<ir::Arg> = args.iter().map(|a| ir::Arg { expr: a.clone(), mode: ParamMode::Read }).collect();
+                self.arguments(&args, None, st);
+                self.call_changes(None, &args, e.span, st);
             }
             K::Iter(l) => {
                 if let ir::IterSource::Split(sep) = &l.source {
@@ -1121,9 +1179,8 @@ impl<'a> Mc<'a> {
                 }
             }
             K::StructLit(_, items) | K::Variant(_, _, items) | K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
-                for i in items {
-                    self.consumed(i, st, None, None);
-                }
+                let parts: Vec<&ir::Expr> = items.iter().collect();
+                self.in_order(&parts, st);
             }
             _ => {}
         }
