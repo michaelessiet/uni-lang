@@ -1,0 +1,11 @@
+fn sign(n: i64?): str {
+    return match n {
+        Some(x) if x > 0 => "positive"
+        Some(x) if x <= 0 => "not positive"
+        None => "nothing"
+    }
+}
+
+fn main() {
+    print(sign(Some(3)))
+}

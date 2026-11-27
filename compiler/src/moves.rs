@@ -976,12 +976,18 @@ impl<'a> Mc<'a> {
     fn match_(&mut self, m: &ir::Match, st: &mut State) {
         self.expr(&m.scrut, st);
         let mut out: Option<State> = None;
+        // What the guards before an arm did, which the arm sees.
+        let mut before = st.clone();
         for arm in &m.arms {
-            let mut s = st.clone();
+            let mut s = before.clone();
             let mut binds = vec![];
             arm.pats.iter().for_each(|p| pat_binds(p, &mut vec![], &mut binds));
             for (b, path) in binds {
                 self.bind_part(b, &[&m.scrut], &path, false, &mut s);
+            }
+            if let Some(g) = &arm.guard {
+                self.expr(g, &mut s);
+                before = merge(&before, &s);
             }
             match &arm.body {
                 ir::ArmBody::Block(b) => self.block(b, &mut s),

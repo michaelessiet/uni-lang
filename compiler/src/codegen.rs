@@ -3812,6 +3812,16 @@ impl<'a> Gen<'a> {
             self.line(&format!("{{ {}", d));
         }
         let n = m.arms.len();
+        // With guards, an arm that matched may still not run, so each arm is tested in turn
+        // until one runs, instead of as an `else if` chain.
+        let done = if m.arms.iter().any(|a| a.guard.is_some()) {
+            let d = self.fresh_name("done");
+            let line = self.decl("bool", &d, "0");
+            self.line(&line);
+            Some(self.lname(&d))
+        } else {
+            None
+        };
         for (i, arm) in m.arms.iter().enumerate() {
             let last = i + 1 == n;
             let conds: Vec<Option<String>> = arm.pats.iter().map(|p| self.pat_cond(p, &s, &m.scrut.ty)).collect();
@@ -3820,6 +3830,10 @@ impl<'a> Gen<'a> {
             } else {
                 Some(conds.into_iter().map(|c| c.unwrap()).collect::<Vec<_>>().join(" || "))
             };
+            if let Some(done) = &done {
+                self.guarded_arm(arm, cond, done, &s, &m.scrut, target);
+                continue;
+            }
             let head = match (&cond, i == 0, last) {
                 (_, true, true) => "{".to_string(),
                 (Some(c), true, false) => format!("if ({}) {{", c),
@@ -3852,10 +3866,88 @@ impl<'a> Gen<'a> {
             self.scopes.pop();
             self.ind -= 1;
         }
-        if n > 0 {
+        if n > 0 && done.is_none() {
             self.line("}");
         }
         self.line("}");
+    }
+
+    /// One arm of a `match` with guards: it runs if no arm before it ran, its patterns match
+    /// and its guard holds.
+    fn guarded_arm(&mut self, arm: &ir::Arm, cond: Option<String>, done: &str, s: &str, scrut: &ir::Expr, target: Option<&str>) {
+        match cond {
+            Some(c) => self.line(&format!("if (!{} && {}) {{", done, c)),
+            None => self.line(&format!("if (!{}) {{", done)),
+        }
+        self.ind += 1;
+        self.scopes.push(Scope { drops: vec![], loop_body: false, temp_depth: self.temps.len() });
+        let mut binds = vec![];
+        if arm.pats.len() == 1 {
+            self.pat_binds(&arm.pats[0], s, &scrut.ty, &mut binds);
+        }
+        for b in binds {
+            self.line(&b);
+        }
+        if self.debug() && arm.pats.len() == 1 {
+            let mut bound = vec![];
+            pat_paths(&arm.pats[0], &mut vec![], &mut bound);
+            for (id, path) in bound {
+                self.guard_local(id, scrut, &path, false);
+            }
+        }
+        if let Some(g) = &arm.guard {
+            let v = self.guard_value(g);
+            self.line(&format!("if ({}) {{", v));
+            self.ind += 1;
+        }
+        self.line(&format!("{} = 1;", done));
+        match &arm.body {
+            ir::ArmBody::Block(b) => self.block(b, false),
+            ir::ArmBody::Expr(e) => self.assign_branch(target, e),
+        }
+        if arm.guard.is_some() {
+            self.ind -= 1;
+            self.line("}");
+        }
+        self.scopes.pop();
+        self.ind -= 1;
+        self.line("}");
+    }
+
+    /// A guard's value, worked out with its own temporaries, which are dropped before the arm
+    /// runs. A guard that waits arrives as statements that store the value in a variable.
+    fn guard_value(&mut self, g: &ir::Expr) -> String {
+        if let K::Block(b, Some(tail)) = &g.kind {
+            self.line("{");
+            self.ind += 1;
+            self.block(b, false);
+            self.ind -= 1;
+            self.line("}");
+            return self.expr(tail);
+        }
+        self.temps.push(vec![]);
+        let saved = std::mem::take(&mut self.out);
+        let c = self.expr(g);
+        let c = self.lock_scope(g, c);
+        let pre = std::mem::replace(&mut self.out, saved);
+        let temps = self.temps.pop().unwrap();
+        for (n, t, _) in &temps {
+            let d = self.temp_decl(n, t);
+            self.line(&d);
+        }
+        self.out.push_str(&pre);
+        let name = self.fresh_name("g");
+        let d = self.decl("bool", &name, &c);
+        self.line(&d);
+        for (n, t, drop) in temps.iter().rev() {
+            if *drop {
+                let d = self.drop_stmt(t, &format!("&{}", n));
+                if !d.is_empty() {
+                    self.line(&d);
+                }
+            }
+        }
+        self.lname(&name)
     }
 
     /// Writes code that stores `e` into `target`, or just evaluates it when there is no target.

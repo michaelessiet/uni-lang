@@ -65,7 +65,7 @@ and `bench/uni/bench.uni`:
   tuples, recursion.
 - Structs with defaults and methods (`self`, `mut self`, `own self`, static);
   enums with and without payloads; exhaustive `match` with literal, variant,
-  tuple, `_` and `|` patterns.
+  tuple, `_` and `|` patterns, and `if` guards.
 - `T?`, `??`, `if const`, `?`, `!`; `Result<T>`, `Result<T, E>`, `error(...)`,
   `Ok`/`Err`, `is_ok`/`is_error`, and a failing `main`.
 - Ownership: moves, `.copy()`, drops at scope end and on every early exit,
@@ -211,6 +211,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
 | E0138 | Copying a value that holds a closure |
+| E0140 | A `match` guard that moves a value |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |

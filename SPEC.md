@@ -262,6 +262,8 @@ while const task = tasks.pop() {    // repeats until the optional is `None`
 defer file.close()              // runs when the enclosing block exits
 ```
 
+- `match` (section 9.2) is a statement or a value; an arm may carry a guard,
+  `Some(n) if n > 10 => ...`.
 - `break` and `continue` apply to the innermost loop.
 - `return` is always explicit. A function with no return type returns `void`.
   A function returning `void` or `Result<void>` may end without a `return`.
@@ -411,6 +413,14 @@ match s {
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
+- An arm may add a guard, `if condition`, after its patterns:
+  `Some(n) if n > 10 => "big"`. The arm runs only when its patterns match and
+  the guard is true; otherwise the next arms are tried. The guard sees the
+  pattern's bindings and must be a `bool`. It may read them and change
+  variables around the `match`, but it cannot move anything (E0140), because
+  the next arms still match the same value. A guarded arm covers nothing for
+  exhaustiveness, so `Some(n) if n > 0` still needs an arm for the other
+  `Some` values.
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
   `match self { Group(mut items) => items.push(x), _ => {} }`.
@@ -1593,8 +1603,8 @@ timer simply stops counting.
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
-including a branch of an `if` or `match` used as a value and the right side of
-`&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
+including a branch of an `if` or `match` used as a value, a `match` guard and
+the right side of `&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
 `defer`, nor inside the place that is assigned to or passed as `mut`, as in
 `items[await index()] = 1` (E0707). An `async fn` can only be called from
 another `async fn` (E0704), or from a closure, which gives the task back to its
@@ -1805,7 +1815,7 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | "defer" expr | "assert" expr | "unsafe" block
              | expr
 condition    = expr | "const" binding "=" expr
-arm          = pattern { "|" pattern } "=>" ( expr | block )
+arm          = pattern { "|" pattern } [ "if" expr ] "=>" ( expr | block )
 pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"
@@ -1827,7 +1837,6 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 - Field and method privacy inside a module's public types.
 - Automatic conversion between error types for `?`.
-- Guards in `match` arms.
 - Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.

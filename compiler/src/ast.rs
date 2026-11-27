@@ -255,6 +255,8 @@ pub struct MatchExpr {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub pats: Vec<Pattern>,
+    /// `if cond` after the patterns: the arm runs only when it holds.
+    pub guard: Option<Expr>,
     pub body: ArmBody,
     pub span: Span,
 }

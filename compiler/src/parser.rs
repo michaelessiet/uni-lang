@@ -998,9 +998,10 @@ impl<'a> Parser<'a> {
             while self.eat(&Tok::Pipe) {
                 pats.push(self.pattern()?);
             }
+            let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
             self.expect(Tok::FatArrow)?;
             let body = if self.at(&Tok::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
-            arms.push(Arm { pats, body, span: alo.to(self.prev_span()) });
+            arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
             }
