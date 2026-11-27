@@ -5742,10 +5742,7 @@ impl<'a> Checker<'a> {
     fn if_value(&mut self, ifx: &ast::IfExpr, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let cond = match &ifx.cond {
             ast::Cond::Expr(e) => self.expr_as(e, &Ty::Bool),
-            ast::Cond::Let { kw, .. } => {
-                self.err(unsupported("`if const` used as a value", *kw));
-                return ir::Expr::poison(span);
-            }
+            ast::Cond::Let { binding, value, kw } => return self.if_const_value(ifx, binding, value, *kw, span, exp),
         };
         let then = self.block_value(&ifx.then, exp);
         let els = match &ifx.else_ {
@@ -5766,6 +5763,52 @@ impl<'a> Checker<'a> {
         let els = vals.pop().unwrap();
         let then = vals.pop().unwrap();
         self.mk(K::If(Box::new(cond), Box::new(then), Box::new(els)), ty, span)
+    }
+
+    /// `if const x = opt { a } else { b }` as a value is `match opt { Some(x) => a, _ => b }`.
+    fn if_const_value(&mut self, ifx: &ast::IfExpr, binding: &ast::Binding, value: &ast::Expr, kw: Span, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        let Some(els) = &ifx.else_ else {
+            self.err(Diagnostic::new("E0122", "an `if` used as a value needs an `else`", span, "add `else { ... }` with a value"));
+            return ir::Expr::poison(span);
+        };
+        let opt = self.expr(value, None);
+        match &opt.ty {
+            Ty::Option(_) => {}
+            Ty::Poison => return ir::Expr::poison(span),
+            other => {
+                let shown = self.show(other);
+                self.err(Diagnostic::new("E0101", format!("`if const` needs an optional value, found `{}`", shown), value.span, "this always has a value"));
+                return ir::Expr::poison(span);
+            }
+        }
+        fn pattern(b: &ast::Binding) -> ast::Pattern {
+            match b {
+                ast::Binding::Name(n) => ast::Pattern::Bind(n.clone()),
+                ast::Binding::Discard(s) => ast::Pattern::Wild(*s),
+                ast::Binding::Tuple(items, s) => ast::Pattern::Tuple(items.iter().map(pattern).collect(), *s),
+            }
+        }
+        let some = ast::Pattern::Variant { name: ast::Ident { name: "Some".into(), span: kw }, args: Some(vec![pattern(binding)]), span: kw.to(binding.span()) };
+        let other = match els {
+            ast::Else::Block(b) => ast::ArmBody::Block(b.clone()),
+            ast::Else::If(inner) => ast::ArmBody::Expr(ast::Expr { kind: ast::ExprKind::If(inner.clone()), span: inner.span }),
+        };
+        let m = ast::MatchExpr {
+            scrutinee: ast::Expr { kind: ast::ExprKind::Placeholder, span: value.span },
+            arms: vec![
+                ast::Arm { pats: vec![some], guard: None, body: ast::ArmBody::Block(ifx.then.clone()), span: kw.to(ifx.then.span) },
+                ast::Arm { pats: vec![ast::Pattern::Wild(kw)], guard: None, body: other, span },
+            ],
+            head: kw.to(value.span),
+        };
+        self.placeholder = Some(opt);
+        let (m, keep) = self.check_match(&m, Some(exp), span);
+        let ty = m.ty.clone();
+        let value = self.mk(K::Match(Box::new(m)), ty.clone(), span);
+        match keep {
+            Some(keep) => self.mk(K::Block(Box::new(ir::Block { stmts: vec![keep] }), Some(Box::new(value))), ty, span),
+            None => value,
+        }
     }
 
     /// `mode` is None for a `match` statement, or Some(expected type) for a `match` value.
@@ -8810,7 +8853,7 @@ fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
 }
 
 fn unsupported(what: &str, span: Span) -> Diagnostic {
-    Diagnostic::new("E0900", format!("{} are not supported by this compiler yet", what), span, "not supported yet")
+    Diagnostic::new("E0900", format!("this compiler does not support {} yet", what), span, "not supported yet")
 }
 
 fn join_and(items: &[String]) -> String {

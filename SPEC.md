@@ -244,7 +244,9 @@ Precedence, highest first:
   `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
 - `if` and `match` can be used as expressions. Each branch is then a single
-  expression: `const sign = if n < 0 { -1 } else { 1 }`.
+  expression: `const sign = if n < 0 { -1 } else { 1 }`. So can `if const`,
+  with the name bound in its first branch:
+  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`.
 - Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
   statement, not an expression. There is no `++`.
 
@@ -2108,7 +2110,8 @@ expr         = binary expression over the operators in section 6
 primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
              | type "{" [ field_init { "," field_init } ] "}"
-             | "if" expr "{" expr "}" "else" "{" expr "}"
+             | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
+               "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
