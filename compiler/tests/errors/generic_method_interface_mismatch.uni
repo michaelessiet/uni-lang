@@ -1,0 +1,15 @@
+// No choice of `T` makes `run` the interface's method: `T` is `i64`, and then the result is
+// `List<i64>`, not `i64`.
+interface Runner {
+    fn run(self, f: fn(i64): i64): i64
+}
+
+struct Once implements Runner {
+    fn run<T>(self, f: fn(i64): T): List<T> {
+        return [f(1)]
+    }
+}
+
+fn main() {
+    print(Once {}.run((n) => n))
+}

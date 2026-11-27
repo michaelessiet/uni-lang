@@ -1,0 +1,5 @@
+error[E0107]: cannot tell the type `T` of `get`
+   --> compiler/tests/errors/method_type_unknown.uni:10:15
+    |
+ 10 |     const v = s.get("name")
+    |               ^^^^^^^^^^^^^ write it out, as in `s.get<i64>(...)`

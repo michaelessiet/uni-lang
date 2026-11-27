@@ -368,6 +368,15 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
   value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
   returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
+- A closure passed to a generic function or method is checked after the other arguments,
+  with the parameter types they have told. A type parameter that appears only in the
+  closure's result is told by what the closure returns: with
+  `fn transaction<T>(own body: fn(Tx): Task<Result<T>>): Result<T>`,
+  `db.transaction(async (tx) => { ...; return id })` makes `T` the type of `id`. An expected
+  `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
+  returned is its success value, and a body that returns only errors or nothing makes it
+  `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
+  write the type arguments out (E0107).
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
   there are no other arguments. `return` is not allowed inside a trailing block.
@@ -384,6 +393,11 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 `alloc<f32>(n)` and `List<i64>.new()` pass type arguments explicitly. `name<`
 is read as a type-argument list when its contents are types and it is followed
 by `(` or `.`.
+
+A method's own type arguments are written the same way, after its name:
+`items.iter().map<f64>(half)`, `db.transaction<i64>(body)`,
+`Holder<i64>.pair<String>(a, b)`. The type's own come from the value, or are
+written after the type. A method without type parameters takes none (E0103).
 
 Type arguments may be left out when the arguments determine them:
 `largest(scores)`, or `Box.new(value)`, which moves `value` into a new
@@ -785,6 +799,13 @@ interface Store {
     fn load_blocking(self, key: str): Result<String>
 }
 ```
+- Interface methods have no type parameters of their own: a call through a
+  method table cannot be compiled once for each type argument. A generic method
+  implements one when its type parameters can be chosen to match it:
+  `fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>`
+  implements `fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>`
+  with `T` as `void`. Calls through the interface use that copy; direct calls
+  may use any `T`.
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
 
@@ -2113,7 +2134,7 @@ primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
-call         = primary "(" [ argument { "," argument } ] ")" [ block ]
+call         = primary [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ]
 argument     = [ NAME ":" ] [ "mut" ] expr
 
 STRING       = '"' { char | escape | interpolation } '"'

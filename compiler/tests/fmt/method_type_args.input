@@ -1,0 +1,12 @@
+// Type arguments written out on method calls stay next to the name.
+async fn main(): Result<void> {
+    const h = Holder<i64>{value:1}
+    print(h.map< String >((v)=>"{v}").value)
+    print( h.fold<f64 >(0.5, (acc, v) => acc + v as f64) )
+    const id = await db.transaction<i64>  (async (tx) => {
+        return 1
+    })?
+    const pairs = h.zip<Map< String,List<i64> > >(other)
+    const xs = [1, 2].iter().map<f64>((x)=>x as f64).to_list()
+    const small = a < b && c > d
+}
