@@ -29,11 +29,11 @@ struct Token {
     line: i64 = 0
 }
 
-// One level of the data, for looking names up: the root, or an element inside `{{#each}}`.
+// The element a `{{#each}}` is on, for looking names up.
 struct Frame {
     value: json.Value
-    index: i64 = -1
-    count: i64 = 0
+    index: i64
+    count: i64
     key: String? = None
 }
 
@@ -46,8 +46,7 @@ pub struct Template {
     pub fn render(self, data: json.Value): Result<String> {
         var out = String.new()
         var frames = List<Frame>.new()
-        frames.push(Frame { value: data.copy() })
-        render_nodes(self.nodes, mut frames, self.html, mut out)?
+        render_nodes(self.nodes, data, mut frames, self.html, mut out)?
         return out
     }
 }
@@ -347,12 +346,12 @@ fn split_path(s: str): List<String> {
 
 // ---------- rendering ----------
 
-fn render_nodes(nodes: [Node], mut frames: List<Frame>, html: bool, mut out: String): Result<void> {
+fn render_nodes(nodes: [Node], root: json.Value, mut frames: List<Frame>, html: bool, mut out: String): Result<void> {
     for node in nodes {
         match node {
             Text(t) => out.push(t),
             Value(path, raw, line) => {
-                const found = find(frames, path)
+                const found = find(root, frames, path)
                 if found == None {
                     return missing(path, line)
                 }
@@ -378,15 +377,15 @@ fn render_nodes(nodes: [Node], mut frames: List<Frame>, html: bool, mut out: Str
             }
             If(path, negate, then, otherwise) => {
                 // A missing value is false, so that `{{#if}}` can test for it.
-                const v = find(frames, path) ?? json.Value.Null
+                const v = find(root, frames, path) ?? json.Value.Null
                 if truthy(v) != negate {
-                    render_nodes(then, mut frames, html, mut out)?
+                    render_nodes(then, root, mut frames, html, mut out)?
                 } else {
-                    render_nodes(otherwise, mut frames, html, mut out)?
+                    render_nodes(otherwise, root, mut frames, html, mut out)?
                 }
             }
             Each(path, body, otherwise, line) => {
-                const found = find(frames, path)
+                const found = find(root, frames, path)
                 if found == None {
                     return missing(path, line)
                 }
@@ -397,7 +396,7 @@ fn render_nodes(nodes: [Node], mut frames: List<Frame>, html: bool, mut out: Str
                         count = items.len
                         for k, item in items {
                             frames.push(Frame { value: item.copy(), index: k, count: items.len })
-                            const r = render_nodes(body, mut frames, html, mut out)
+                            const r = render_nodes(body, root, mut frames, html, mut out)
                             _ = frames.pop()
                             r?
                         }
@@ -407,7 +406,7 @@ fn render_nodes(nodes: [Node], mut frames: List<Frame>, html: bool, mut out: Str
                         var k = 0
                         for key, item in fields {
                             frames.push(Frame { value: item.copy(), index: k, count: fields.len, key: Some(key.copy()) })
-                            const r = render_nodes(body, mut frames, html, mut out)
+                            const r = render_nodes(body, root, mut frames, html, mut out)
                             _ = frames.pop()
                             r?
                             k += 1
@@ -419,7 +418,7 @@ fn render_nodes(nodes: [Node], mut frames: List<Frame>, html: bool, mut out: Str
                     }
                 }
                 if count == 0 {
-                    render_nodes(otherwise, mut frames, html, mut out)?
+                    render_nodes(otherwise, root, mut frames, html, mut out)?
                 }
             }
         }
@@ -437,18 +436,19 @@ fn show_path(path: [String]): String {
     return path.join(".")
 }
 
-// The value at `path`: its first name is looked up in the innermost frame that has it.
-fn find(frames: [Frame], path: [String]): json.Value? {
+// The value at `path`: its first name is looked up in the innermost `{{#each}}` element
+// that has it, and then in the data.
+fn find(root: json.Value, frames: [Frame], path: [String]): json.Value? {
     const top = frames.len - 1
     if path.len == 0 {
-        return frames[top].value.copy()
+        return if top >= 0 { frames[top].value.copy() } else { root.copy() }
     }
     const first = path[0]
     if first.starts_with("@") {
-        const f = frames[top]
-        if f.index < 0 {
+        if top < 0 {
             return None
         }
+        const f = frames[top]
         if first == "@index" {
             return json.int(f.index)
         }
@@ -470,7 +470,7 @@ fn find(frames: [Frame], path: [String]): json.Value? {
         }
         i -= 1
     }
-    return None
+    return lookup(root, path, 0)
 }
 
 fn lookup(v: json.Value, path: [String], i: i64): json.Value? {
