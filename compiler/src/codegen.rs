@@ -4186,11 +4186,18 @@ impl<'a> Gen<'a> {
                     self.stmt(s);
                 }
                 if let Some(t) = tail {
+                    // A value that is not owned may be a view into the tail's temporaries, as
+                    // a slice of a literal array in a `match` arm is: they then belong to the
+                    // enclosing statement, like a branch's.
+                    let view = !self.owned(&t.ty);
                     self.temps.push(vec![]);
                     let inner_saved = std::mem::take(&mut self.out);
                     let v = self.expr(t);
                     let code = std::mem::replace(&mut self.out, inner_saved);
-                    let temps = self.temps.pop().unwrap();
+                    let mut temps = self.temps.pop().unwrap();
+                    if view {
+                        self.temps.last_mut().unwrap().extend(std::mem::take(&mut temps));
+                    }
                     self.scopes.last_mut().unwrap().drops.extend(temps.iter().filter(|x| x.2).map(|x| (x.0.clone(), x.1.clone())));
                     for (n, t, _) in &temps {
                         let d = self.temp_decl(n, t);
