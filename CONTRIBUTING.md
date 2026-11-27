@@ -1,0 +1,274 @@
+# Contributing to Uni
+
+Thank you for helping. Uni is experimental, so the most useful help right now is writing
+real programs in it and reporting, or fixing, what gets in the way. This file says how the
+repository is laid out, how to build and test it, and how to send a change.
+
+## Building
+
+The compiler is Rust with no dependencies, in `compiler/`. It needs Rust 1.82 or later and
+a C compiler (clang, cc or gcc).
+
+```
+cd compiler
+cargo build --release          # compiler/target/release/uni
+```
+
+From the repository root:
+
+```
+compiler/target/release/uni run examples/01_hello.uni
+```
+
+The standard library (`compiler/std/*.uni`) and the C runtime (`compiler/src/runtime*.h`)
+are built into the executable with `include_str!`, so a rebuilt `uni` always carries the
+current versions. Nothing else needs installing.
+
+## Running the tests
+
+```
+cd compiler
+cargo test --release
+```
+
+Release mode makes the compiler fast; the programs it builds in the tests are still debug
+builds with every check on. The suites:
+
+| Suite | What it covers |
+|---|---|
+| `src/sha256.rs` | Known answers for the hash in `uni.lock` |
+| `tests/examples.rs` | The acceptance tests, below |
+| `tests/lsp.rs` | `uni lsp` driven as an editor would: hover, definition, references, rename, completion, signature help, errors as you type, fixes, formatting, symbols |
+| `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
+| `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
+
+`tests/examples.rs` holds most of the tests:
+
+- `runnable_examples`: every program in `RUNNABLE` against its `.out`, `.err` and
+  `.test.out` (see [examples/README.md](examples/README.md)).
+- `error_examples_text`, `error_examples_json`, `error_fixes_compile`: every
+  `examples/errors/*.uni` against its `.expected` text and `.json`, and every fix it offers
+  applied to the file, which must then compile.
+- `compiler_error_regressions`: `compiler/tests/errors/*.uni` against their `.expected`
+  text; their fixes must compile too.
+- `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
+- `module_errors`, `module_fixes_compile`: programs of several files that must not
+  compile, in `compiler/tests/modules/`.
+- `debug_traps`: each check of a debug build stops with its message and position.
+- `explain_examples`: every `uni explain` entry's wrong program fails with exactly its code
+  and its right one compiles.
+- `formatting_is_canonical`, `formatting_messy_input`, `std_sources_formatted`: every
+  `.uni` file in `examples/`, `compiler/tests/`, `bench/` and `compiler/std/` is in the
+  `uni fmt` layout, and `compiler/tests/fmt/` checks the formatter itself.
+- `fix_applies_safe_fixes`, `folders`, `packages`, `build_cache`, `terminal_output`,
+  `standard_input`, `csv_benchmark`, `bench_program_checks`: `uni fix`, folders,
+  the package manager (with git repositories made on the spot), the build cache, colour
+  and plain output, piped input, the CSV benchmark in debug and release builds.
+
+One test by name: `cargo test --release --test examples -- regression_programs`.
+
+The tests keep their own build cache in `compiler/target/uni-test-cache`. Some tests need
+`git`, OpenSSL (for TLS) and `lldb` or `gdb`; CI installs them (see
+[.github/workflows/ci.yml](.github/workflows/ci.yml)), which runs on Linux and macOS.
+
+### Sanitizers
+
+The generated C is checked with the C compiler's sanitizers through `UNI_CC` and
+`UNI_CFLAGS`. After a change to code generation or the runtime, run the examples it
+touches this way:
+
+```
+UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" compiler/target/release/uni run examples/11_ownership.uni
+UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" compiler/target/release/uni run examples/21_async.uni
+UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" compiler/target/release/uni run examples/24_notes_service
+```
+
+The notes service runs clean under all three; keep it that way.
+
+### Benchmarks
+
+A change to code generation or the runtime must keep the C-parity gate:
+`python3 bench/run.py` (or `--instructions` on a noisy machine). See
+[bench/README.md](bench/README.md).
+
+### Editor tooling
+
+Each folder in `editors/` has its own tests, run in CI with the tools installed:
+
+```
+cd editors/tree-sitter-uni && npm ci && npm test
+cd editors/textmate && npm ci && npm test
+cd editors/vscode && npm ci && npm test
+cd editors/pygments && pip install . && python -m unittest discover -s tests
+cd editors/vim && sh test/run.sh
+```
+
+The others (Shiki, CodeMirror, Monaco, Ace, highlight.js, Prism, Rouge, Sublime, Kate,
+Emacs) are in `ci.yml`. A test whose tool is missing is skipped. When the language gains
+syntax, change `editors/tree-sitter-uni/grammar.js` and `editors/textmate/uni.tmLanguage.json`
+first; most of the others follow one of them.
+
+## Adding tests
+
+Every fix comes with a test that failed before it.
+
+**A program that must run.** Put `NAME.uni` and `NAME.out` (its exact standard output) in
+`compiler/tests/programs/`. A folder with a `main.uni` is a program of several files.
+`regression_programs` finds it on its own. Paths in the program are relative to the
+repository root, where the tests run.
+
+**An example.** Examples are the tour of the language as well as tests, so add one only
+for something a reader should see. Write `examples/NN_name.uni` (or a folder
+`examples/NN_name/` with `main.uni` and `uni.toml`), then its companions:
+
+```
+uni run examples/NN_name.uni > examples/NN_name.out
+uni run examples/NN_name.uni 2> examples/NN_name.err     # only if it fails on purpose
+uni test examples/NN_name.uni > examples/NN_name.test.out  # only if it has test blocks
+```
+
+Read each file: it is what the test will hold the program to. Add the name to `RUNNABLE`
+in `compiler/tests/examples.rs`, and a row to the table in `examples/README.md`. Output
+must be the same on every run and on Linux and macOS: no times, addresses or random
+numbers unless seeded.
+
+**An error the compiler must report.** Put a program with exactly one mistake in
+`compiler/tests/errors/NAME.uni` and its message in `NAME.expected`:
+
+```
+uni check compiler/tests/errors/NAME.uni 2> compiler/tests/errors/NAME.expected
+```
+
+Error examples meant for readers go in `examples/errors/` and also need the JSON,
+pretty-printed:
+
+```
+uni check examples/errors/NAME.uni 2> examples/errors/NAME.expected
+uni check --json examples/errors/NAME.uni | python3 -m json.tool --indent 2 > examples/errors/NAME.json
+```
+
+Every fix the error offers is applied by the tests, and the result must compile. Paths in
+the output are as given on the command line, so run these from the repository root.
+
+**A new error code.** Codes follow the ranges in SPEC.md section 18 and never change
+meaning once used. For a new one:
+
+1. Report it with `Diagnostic::new("E0NNN", message, span, label)` where the checker finds
+   the problem, with a `related` place when the cause is elsewhere and a fix when there is
+   an exact edit (`safe` only if it can never change what correct code does).
+2. Add an entry to `ENTRIES` in `compiler/src/explain.rs`: a title, a short text, a wrong
+   program that fails with exactly this code, and the right one, which must compile and be
+   in the `uni fmt` layout. `explain_examples` tests both.
+3. Add a row to the table of codes in `compiler/README.md`.
+4. Add a test in `compiler/tests/errors/` as above.
+
+## How the compiler is laid out
+
+A program goes through these stages, all in `compiler/src/`:
+
+```
+lexer.rs → parser.rs → check.rs (with exhaust.rs, then moves.rs) → mono.rs → codegen.rs → C compiler
+```
+
+| File | What it does |
+|---|---|
+| `main.rs` | The `uni` command: each subcommand, the build options, and the call to the C compiler |
+| `source.rs` | Source files held as one text, byte spans, and line and column numbers |
+| `lexer.rs` | Source text to tokens, with the newline rules of SPEC.md section 3 and string interpolation; keeps comments for `fmt.rs` |
+| `parser.rs` | Tokens to the syntax tree of `ast.rs`, following SPEC.md section 23, carrying on after an error |
+| `ast.rs` | The syntax tree |
+| `modules.rs` | Finds and parses every file of a program from its imports, and holds the standard library modules written in Uni |
+| `pkg.rs` | The package manager: git dependencies, minimal version selection, `uni.lock`; with `toml.rs` and `sha256.rs` |
+| `check.rs` | Name resolution, type checking, literal typing and naming rules; lowers the program to the typed IR |
+| `types.rs` | The types of the checked program |
+| `exhaust.rs` | Whether a `match` covers every case, and a value it misses |
+| `moves.rs` | The move and view checker: use after move (E0301), a view used after its owner changed (E0308), a loop's sequence changed (E0309), overlapping arguments (E0208) |
+| `ir.rs` | The checked, typed program, where every implicit conversion and move is an explicit node |
+| `mono.rs` | Copies every generic function and struct once per set of type arguments |
+| `codegen.rs` | The C for the whole program, in one file, following SPEC.md section 17 |
+| `runtime.h` | The runtime included in every program: panics and debug traps, arenas, text, printing, number parsing |
+| `runtime_async.h` | The event loop and worker threads, for programs that use `async`, `spawn` or `time` |
+| `runtime_sync.h` | `Mutex<T>` and `Channel<T>` |
+| `runtime_map.h` | Insertion-ordered hash maps and sets |
+| `runtime_std.h` | The operating system: `io`, `fs`, `os`, `process`, sockets, TLS through OpenSSL loaded with `dlopen` |
+| `runtime_dev.h` | The function table and library loading for `uni dev` |
+| `cimport.rs` | `import c "header.h"`: reads the declarations a program uses from `clang -ast-dump` |
+| `diag.rs` | The error format of SPEC.md section 18, as text and as JSON |
+| `explain.rs` | The `uni explain` entries, one per error code |
+| `fmt.rs` | `uni fmt`: the canonical layout, worked out from tokens so comments and line breaks are kept |
+| `lsp.rs` | `uni lsp`, the language server, with `index.rs` (what the checker knows about each position) and `json.rs` |
+| `dev.rs` | `uni run --watch` and `uni dev` |
+| `cache.rs` | The build cache, keyed by a hash of everything that went into an executable |
+| `ui.rs` | Colours, symbols, a spinner and status lines on a terminal; plain text through a pipe |
+
+`compiler/std/*.uni` are the standard library modules written in Uni, and
+`compiler/debug/` holds the lldb and gdb scripts `uni debugger` writes out.
+[compiler/README.md](compiler/README.md) says what the compiler supports, what it does not
+yet, and the rules the generated C follows.
+
+### How a standard library module reaches the operating system
+
+The modules written in Uni (`random`, `date`, `json`, `encoding`, `crypto`, `net`, `http`)
+call the internal `sys` module, which only they may import. Adding an operation takes four
+steps, with `sys.unix_ms` as the pattern to follow:
+
+1. **`check.rs`, `std_fn`**: the name, its parameter types, its result, and whether it
+   blocks. `("sys", "unix_ms") => (F::SysUnixMs, vec![], I64, false)`.
+2. **`ir.rs`, `StdFn`**: a variant for it, `SysUnixMs`.
+3. **`codegen.rs`**: the C call it becomes, `F::SysUnixMs => "uni_sys_unix_ms()"`. A
+   function that can fail returns `bool` and writes its value and error message through
+   pointers; the `result(...)` helper next to the others wraps that in a `Result`.
+4. **`runtime_std.h`**: the C function itself, `static int64_t uni_sys_unix_ms(void)`.
+
+The Uni module then wraps it in an ordinary `pub fn` with a comment
+(`compiler/std/date.uni` has `pub fn unix_ms(): i64 { return sys.unix_ms() }`). The
+built-in modules (`io`, `fs`, `os`, `process`) take the same path without the Uni wrapper;
+add the name to `std_names` and `std_module_members` in `check.rs` as well, so errors and
+completion list it.
+
+A new module written in Uni goes in `compiler/std/NAME.uni`, in `STD_SOURCES` in
+`modules.rs` and in `STD_MODULES` in `lsp.rs`, with a page in `docs/std/`. Its source must
+be in the `uni fmt` layout.
+
+## Writing style
+
+Documents, comments, error messages and commit messages are written the same way: short,
+plain sentences that say what is true, without marketing words. Name things exactly
+(`uni build --release --checked`, not "the checked mode"). Say what something does before
+how. An error message names one problem in plain words and never shows compiler
+internals (SPEC.md section 18).
+
+SPEC.md is the single reference for the language. A change to what the language does
+changes SPEC.md in the same commit, and `compiler/README.md` or `docs/` where they
+describe it.
+
+## Commits and pull requests
+
+A commit's subject is one plain sentence about what changed, with no prefix:
+
+```
+uni dev: notice a file that changed while it was being read
+Keep a macOS `-g` build's debug information with its executable
+A reload compiles only the functions that changed
+```
+
+The body, wrapped at about 72 columns, says what was wrong or missing and what the change
+does, with numbers where they matter. Keep one change per commit, with its tests and
+documents. Run `cargo test --release` and `uni fmt --check` on the files you touched before
+opening a pull request.
+
+## Where to start
+
+- **Open questions** in [SPEC.md section 24](SPEC.md#24-open-questions): language decisions
+  that are still to be made.
+- **[docs/dogfooding.md](docs/dogfooding.md)**: the "Still open" and "Still to do" lists,
+  from writing real programs: per-module C files for faster rebuilds, shared cleanup code,
+  a benchmark of the notes service, `epoll` and `kqueue`.
+- **"Not yet" and "Known gaps in checking"** in [compiler/README.md](compiler/README.md):
+  features reported as `E0900`, and checks that are not complete.
+- **"Not done"** in [docs/editor-tools.md](docs/editor-tools.md).
+- **Windows**: the runtime has no Windows code yet.
+- **Write a program** in Uni, of any size, and open an issue for each thing that was hard.
+  Every round of this so far has found compiler bugs.
+
+Open an issue before starting on something large, so the design can be agreed first.
