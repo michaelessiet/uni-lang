@@ -1079,9 +1079,10 @@ static int64_t uni_proc_status(int status) {
 
 /* Children already waited for, with how they ended: waiting again gives the same answer, and
  * no signal goes to a process that may have been given the same number since. */
-static pthread_mutex_t uni_reaped_mu = PTHREAD_MUTEX_INITIALIZER;
-static int64_t *uni_reaped;
-static int64_t uni_reaped_len, uni_reaped_cap;
+UNI_GLOBAL pthread_mutex_t uni_reaped_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+UNI_GLOBAL int64_t *uni_reaped;
+UNI_GLOBAL int64_t uni_reaped_len;
+UNI_GLOBAL int64_t uni_reaped_cap;
 
 static bool uni_reaped_find(int64_t pid, int64_t *status) {
     bool found = false;
@@ -1532,7 +1533,7 @@ typedef struct uni_z_stream {
     unsigned long adler, reserved;
 } uni_z_stream;
 
-static struct {
+UNI_GLOBAL struct uni_z_api {
     bool loaded;
     const char *problem;
     const char *(*zlibVersion)(void);
@@ -1545,7 +1546,7 @@ static struct {
     int (*inflateReset)(uni_z_stream *);
 } uni_z;
 
-static pthread_once_t uni_z_once = PTHREAD_ONCE_INIT;
+UNI_GLOBAL pthread_once_t uni_z_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_z_load_once(void) {
     /* Linux, then macOS, whose own zlib may be loaded. */
@@ -1585,10 +1586,12 @@ typedef struct uni_zstream {
 
 /* Streams are reached through numbers that are never given out twice, so a stream used after
  * it was finished is an error rather than freed memory: the slot, and its use count above. */
-static pthread_mutex_t uni_z_mu = PTHREAD_MUTEX_INITIALIZER;
-static uni_zstream **uni_z_slots;
-static uint32_t *uni_z_uses;
-static int64_t uni_z_count, uni_z_cap, uni_z_cap2;
+UNI_GLOBAL pthread_mutex_t uni_z_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+UNI_GLOBAL uni_zstream **uni_z_slots;
+UNI_GLOBAL uint32_t *uni_z_uses;
+UNI_GLOBAL int64_t uni_z_count;
+UNI_GLOBAL int64_t uni_z_cap;
+UNI_GLOBAL int64_t uni_z_cap2;
 
 static int64_t uni_z_register(uni_zstream *s) {
     pthread_mutex_lock(&uni_z_mu);
@@ -1712,7 +1715,7 @@ static void uni_sys_zlib_end(int64_t h) {
 
 /* ---------- SQLite, through libsqlite3 loaded when first needed ---------- */
 
-static struct {
+UNI_GLOBAL struct uni_sqlite_api {
     bool loaded;
     const char *problem;
     int (*open_v2)(const char *, void **, int, const char *);
@@ -1745,7 +1748,7 @@ static struct {
     int64_t (*last_insert_rowid)(void *);
 } uni_sqlite;
 
-static pthread_once_t uni_sqlite_once = PTHREAD_ONCE_INIT;
+UNI_GLOBAL pthread_once_t uni_sqlite_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_sqlite_load_once(void) {
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
