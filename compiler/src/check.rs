@@ -515,6 +515,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
+        ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
         ("sys", "tls_server_free") => (F::SysTlsServerFree, vec![I64], Ty::Void, false),
         ("sys", "tls_accept") => (F::SysTlsAccept, vec![I64, I64, I64], res(I64), true),
@@ -525,6 +526,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_async") => (F::SysWriteAsync, vec![I64, I64, Ty::Str, I64], task(res(Ty::Void)), false),
         ("sys", "write_bytes_async") => (F::SysWriteBytesAsync, vec![I64, I64, bytes.clone(), I64], task(res(Ty::Void)), false),
         ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
+        ("sys", "tls_connect_unverified_async") => (F::SysTlsConnectUnverifiedAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64, I64], task(res(I64)), false),
         // SQLite: a connection, and the statements prepared on it.
         ("sys", "sqlite_open") => (F::SysSqliteOpen, vec![Ty::Str], res(I64), true),
