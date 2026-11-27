@@ -357,6 +357,13 @@ impl Mono {
                     }
                 }
                 K::Match(m) => m.ty = self.subst(&m.ty, map),
+                // `Wrap<T>.Failed(...)` in generic code names the enum's abstract instance; its
+                // type, substituted above, is the concrete one.
+                K::Variant(eid, _, _) => {
+                    if let Ty::Enum(id) = e.ty {
+                        *eid = id;
+                    }
+                }
                 _ => {}
             }
         };
