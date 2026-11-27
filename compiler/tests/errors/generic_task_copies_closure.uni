@@ -1,0 +1,23 @@
+import time
+
+// Each task the async closure starts gets its own copy of `v`, and a closure cannot be copied.
+fn tasks<T>(own v: T): fn(): Task<i64> {
+    return async () => {
+        look(v)
+        await time.sleep(1)
+        return 2
+    }
+}
+
+fn look<T>(x: T) {
+}
+
+fn make(): fn(): i64 {
+    const s = "captured".to_upper()
+    return () => s.len
+}
+
+async fn main() {
+    const f = tasks(make())
+    print(await f())
+}

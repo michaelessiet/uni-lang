@@ -1,0 +1,23 @@
+40
+n is 20
+4
+Ok(42)
+Err(Error { message: "invalid integer: \"x\"" })
+Err(Error { message: "no y" })
+Some("big")
+[21]
+40
+1
+2
+task 1
+Ok(10)
+Err(Error { message: "1 is odd" })
+v4
+true
+44
+Ok([2, 2])
+4!
+None
+4.5
+[0.5, 1.0, 1.5]
+(1, "one")

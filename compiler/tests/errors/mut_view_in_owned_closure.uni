@@ -1,0 +1,9 @@
+fn later(own f: fn(): i64): i64 {
+    return f()
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    print(later(() => first.len))
+}

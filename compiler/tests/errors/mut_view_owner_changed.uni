@@ -1,0 +1,6 @@
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    lists.clear()
+    first.push(3)
+}

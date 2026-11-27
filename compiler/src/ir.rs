@@ -656,6 +656,9 @@ pub struct Program {
     /// For each concrete type boxed as `any I`: the functions implementing `I`'s methods, in order.
     /// Filled in by monomorphization.
     pub vtables: Vec<(Ty, usize, Vec<FnId>)>,
+    /// A generic method that implements an interface's method: its own type arguments that
+    /// make it match, after those of its type.
+    pub method_targs: std::collections::HashMap<FnId, Vec<Ty>>,
     /// Uses `async`, `spawn` or `time`, so the async runtime is linked in.
     pub uses_async: bool,
     /// `import c` headers, included by the generated C, and libraries to link.

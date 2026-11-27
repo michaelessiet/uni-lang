@@ -1,0 +1,125 @@
+// A closure passed to a generic function or method takes its parameter types from the parts
+// of the expected `fn` type that are known, and a type parameter that appears only in the
+// closure's result is told by what the closure returns. These used to be E0107.
+fn apply<T>(f: fn(i64): T): T {
+    return f(20)
+}
+
+// `T` is told by the argument after the closure.
+fn pipe<T, U>(f: fn(T): U, x: T): U {
+    return f(x)
+}
+
+fn attempt<T>(text: str, f: fn(str): Result<T>): Result<T> {
+    return f(text)
+}
+
+fn find<T>(f: fn(i64): T?): T? {
+    return f(3)
+}
+
+fn wrap<T>(own x: T): List<T> {
+    return [x]
+}
+
+async fn later<T>(own f: fn(i64): Task<T>): T {
+    return await f(1)
+}
+
+async fn retry<T>(times: i64, own f: fn(i64): Task<Result<T>>): Result<T> {
+    var n = 1
+    while n < times {
+        if const v = (await f(n)).ok() {
+            return v
+        }
+        n += 1
+    }
+    return await f(n)
+}
+
+async fn half(n: i64): Result<i64> {
+    if n % 2 != 0 {
+        return error("{n} is odd")
+    }
+    return n / 2
+}
+
+struct Holder<T> {
+    value: T
+
+    fn map<U>(self, f: fn(T): U): Holder<U> {
+        return Holder { value: f(self.value) }
+    }
+
+    fn fold<A>(self, start: A, f: fn(A, T): A): A {
+        return f(start, self.value)
+    }
+
+    async fn then<U>(self, own f: fn(T): Task<Result<U>>): Result<U> {
+        return await f(self.value)
+    }
+
+    fn pair<U>(own a: T, own b: U): (T, U) {
+        return (a, b)
+    }
+}
+
+async fn main(): Result<void> {
+    // The result type alone.
+    print(apply((n) => n * 2))
+    print(apply((n) => "n is {n}"))
+    print(pipe((s) => s.len, "four"))
+
+    // `?` inside: the closure returns a `Result`, and a plain value is its success value.
+    print(attempt("41", (t) => {
+        const n = i64.parse(t)?
+        return n + 1
+    }))
+    print(attempt("x", (t) => {
+        const n = i64.parse(t)?
+        return n + 1
+    }))
+    // An error returned before anything else: the success value is `void`.
+    print(attempt("y", (t) => {
+        return error("no {t}")
+    }))
+    print(find((n) => {
+        if n > 2 {
+            return Some("big")
+        }
+        return None
+    }))
+
+    // Nested generic calls.
+    print(apply((n) => wrap(n + 1)))
+    print(apply((n) => apply((m) => m + n)))
+    print(pipe((xs) => xs.len, wrap("a")))
+
+    // Async closures.
+    print(await later(async (n) => n + 1))
+    print(await later(async (n) => "task {n}"))
+    print(await retry(4, async (n) => {
+        const h = await half(n)?
+        return h * 10
+    }))
+    print(await retry(1, async (n) => await half(n)))
+
+    // Generic methods of a generic struct.
+    const h = Holder<i64> { value: 4 }
+    const s = h.map((v) => "v{v}")
+    print(s.value)
+    print(h.map((v) => v as f64 * 1.5).map((x) => x > 5.0).value)
+    print(h.fold(String.new(), (acc, v) => "{acc}{v}{v}"))
+    print(await h.then(async (v) => {
+        const x = await half(v)?
+        return [x, x]
+    }))
+
+    // Type arguments written out on a method call.
+    print(h.map<String>((v) => "{v}!").value)
+    print(h.map<i64?>((v) => None).value)
+    print(h.fold<f64>(0.5, (acc, v) => acc + v as f64))
+    print([1, 2, 3].iter().map<f64>((x) => x as f64 / 2.0).to_list())
+    print(Holder<i64>.pair<String>(1, "one"))
+    return
+}

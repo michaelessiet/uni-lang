@@ -588,6 +588,51 @@ fn add() {} // trailing
   (comment))
 
 ================================================================================
+Mutable views
+================================================================================
+
+fn main() {
+    mut first = lists[0]
+    mut g: Group = groups.get_or_insert(key, Group {})
+    first.push(1)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (index_expression
+          (identifier)
+          (integer_literal)))
+      (variable_declaration
+        (identifier)
+        (type_identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (identifier))
+            (argument
+              (struct_expression
+                (identifier)
+                (initializer_list))))))
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (integer_literal))))))))
+
+================================================================================
 Match arms that assign or leave
 ================================================================================
 

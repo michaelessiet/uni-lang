@@ -1,0 +1,10 @@
+fn keep(own lists: List<List<i64>>) {
+    print(lists)
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    keep(lists)
+    first.push(3)
+}

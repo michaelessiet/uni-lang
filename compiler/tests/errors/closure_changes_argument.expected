@@ -1,0 +1,6 @@
+error[E0208]: a closure passed to this call changes `lists` while another argument points into it
+   --> compiler/tests/errors/closure_changes_argument.uni:10:15
+    |
+ 10 |     each_with(() => lists[0].push(1), lists)
+    |               ^^^^^^^^^^^^^^^^^^^^^^ this closure changes `lists`
+    |                                       ----- this points into `lists`, which may change while the call uses it; pass a copy with `.copy()`

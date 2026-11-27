@@ -1,0 +1,8 @@
+fn main() {
+    var counts = Map<String, i64>.new()
+    mut a = counts.get_or_insert("a", 0)
+    mut b = counts.get_or_insert("b", 0)
+    a += 1
+    b += 1
+    print(counts)
+}

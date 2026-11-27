@@ -1,0 +1,8 @@
+error[E0212]: `items` is used while `x`, a mutable view of it, is still in use
+  --> compiler/tests/errors/for_mut_owner_used.uni:4:14
+   |
+ 3 |     for mut x in items {
+   |             - `x` is a mutable view of `items`: until its last use, reach `items` only through it
+ 4 |         x += items[0]
+   |              ^^^^^ used here
+   |         - `x` is still used here

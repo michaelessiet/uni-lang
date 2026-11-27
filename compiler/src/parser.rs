@@ -888,6 +888,14 @@ impl<'a> Parser<'a> {
                 let value = self.expr()?;
                 Ok(Stmt::Let { kw, is_var, binding, ty, value })
             }
+            Tok::Mut => {
+                let kw = self.advance().span;
+                let name = self.ident()?;
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                self.expect(Tok::Eq)?;
+                let value = self.expr()?;
+                Ok(Stmt::MutLet { kw, name, ty, value })
+            }
             Tok::While => {
                 self.advance();
                 // `while const x = next() { ... }` is `while true { if const x = next() { ... } else { break } }`.

@@ -1,0 +1,14 @@
+import time
+
+struct State {
+    items: List<List<i64>>
+}
+
+async fn main() {
+    const state = shared mut State { items: [[1]] }
+    mut first = state.items[0]
+    first.push(2)
+    await time.sleep(1)
+    first.push(3)
+    print(state.items)
+}

@@ -1,0 +1,9 @@
+error[E0212]: `lists` is used while `first`, a mutable view of it, is still in use
+   --> compiler/tests/errors/mut_view_owner_in_closure.uni:9:23
+    |
+  8 |     mut first = lists[0]
+    |         ----- `first` is a mutable view of `lists`: until its last use, reach `lists` only through it
+  9 |     twice(() => print(lists.len))
+    |                       ^^^^^ used here
+ 10 |     first.push(4)
+    |     ----- `first` is still used here

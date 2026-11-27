@@ -55,6 +55,8 @@ builds with every check on. The suites:
 - `warnings`: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`;
   they must still build, and `uni fix` must leave no warning.
 - `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
+- `sanitized_programs`: a few of those programs, about cancelled tasks and generic copies,
+  again under AddressSanitizer and its leak checker, where gcc can build with them.
 - `module_errors`, `module_fixes_compile`: programs of several files that must not
   compile, in `compiler/tests/modules/`.
 - `debug_traps`: each check of a debug build stops with its message and position.
@@ -170,7 +172,7 @@ meaning once used. For a new one:
 A program goes through these stages, all in `compiler/src/`:
 
 ```
-lexer.rs → parser.rs → check.rs (with exhaust.rs, then moves.rs) → mono.rs → codegen.rs → C compiler
+lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves.rs) → mono.rs → codegen.rs → C compiler
 ```
 
 | File | What it does |
@@ -185,6 +187,7 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then moves.rs) → mono.rs
 | `check.rs` | Name resolution, type checking, literal typing and naming rules; lowers the program to the typed IR |
 | `types.rs` | The types of the checked program |
 | `exhaust.rs` | Whether a `match` covers every case, and a value it misses |
+| `typeargs.rs` | Type arguments against what generic code does with them: a view where values are kept (E0315), a closure or task where they are copied (E0316) |
 | `moves.rs` | The move and view checker: use after move (E0301), a view used after its owner changed (E0308), a loop's sequence changed (E0309), overlapping arguments (E0208) |
 | `ir.rs` | The checked, typed program, where every implicit conversion and move is an explicit node |
 | `mono.rs` | Copies every generic function and struct once per set of type arguments |

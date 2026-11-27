@@ -1,0 +1,10 @@
+fn first_of(mut lists: List<List<i64>>): List<i64> {
+    mut first = lists[0]
+    first.push(1)
+    return first
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    print(first_of(mut lists))
+}

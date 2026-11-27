@@ -1,0 +1,11 @@
+// `T` appears only in the result, and nothing says what it is.
+struct Store {
+    fn get<T>(self, key: str): T? {
+        return None
+    }
+}
+
+fn main() {
+    const s = Store {}
+    const v = s.get("name")
+}

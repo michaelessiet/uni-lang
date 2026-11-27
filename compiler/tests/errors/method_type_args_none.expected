@@ -1,0 +1,6 @@
+error[E0103]: `Counter.get` does not take type arguments
+   --> compiler/tests/errors/method_type_args_none.uni:12:16
+    |
+ 12 |     print(c.get<i64>())
+    |                ^^^^^ it has no type parameters
+fix: remove `<i64>`

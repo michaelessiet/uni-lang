@@ -22,7 +22,7 @@ uni test examples/24_notes_service
 |---|---|
 | `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved database |
 | `notes/note.uni` | Structs with defaults, an enum implementing `Display`, `Result<T, E>` with a custom error, JSON in and out, `test` blocks |
-| `notes/store.uni` | The notes in SQLite: a table of notes and one of tags, statements on a worker thread, transactions, `?` placeholders, a value out of a transaction through a `Mutex` |
+| `notes/store.uni` | The notes in SQLite: a table of notes and one of tags, statements on a worker thread, transactions, `?` placeholders, a new note's id given back by its transaction |
 | `web/session.uni` | Sessions in cookies signed with HMAC-SHA256, constant-time comparison, base64url |
 | `web/live.uni` | A WebSocket hub: every client hears each change; clients that are gone are dropped |
 | `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204; a draft taken out of a `Result` by `match`, and `await` inside an `if` value |
@@ -63,10 +63,11 @@ The `sqlite` module found two more, both by running its test under the sanitizer
   for 0 bytes.
 
 The CSV benchmark hit a silent trap, `var g = map.get_or_insert(key, Group {})`, where
-`g.count += 1` changed a copy and the map never saw it. That is now E0211. Looking at what
-else a `var` bound to a place could do found that the rule "the owner is frozen while a view
-is in use" (SPEC.md 10.3) was written down but never checked, so safe code could read freed
-memory:
+`g.count += 1` changed a copy and the map never saw it. That is now E0211, and
+`mut g = map.get_or_insert(key, Group {})` names the entry's place instead (SPEC.md 10.3).
+Looking at what else a `var` bound to a place could do found that the rule "the owner is
+frozen while a view is in use" (SPEC.md 10.3) was written down but never checked, so safe
+code could read freed memory:
 
 - A list changed through a view of it (`var first = lists[0]`, then `first.push(1)`) left
   the real list pointing at a freed buffer. Nothing is changed through a view now (E0206).
@@ -81,6 +82,16 @@ memory:
 
 The check runs with the move checker, following the function's control flow, with fields
 tracked separately; the standard library and every example compiled unchanged under it.
+
+A transaction could not give back a value: with
+`fn transaction<T>(own body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` was
+E0107, since a closure's parameter types were not inferred while `T` was unknown, and a
+method's type arguments could not be written out. So `notes/store.uni` took a new note's id
+out of its transaction through a `Mutex`. Now a closure passed to a generic call is checked
+with the parameter types already told and its result tells the rest, `db.transaction<i64>(...)`
+may be written, and the store's transactions return the id and whether the note was found.
+The same work found that an async method of a generic struct copied its receiver into the
+task as the generic struct, which did not compile.
 
 ### The rough edges, fixed
 
@@ -112,6 +123,27 @@ fixed, each with a regression test, and the example no longer works around them.
     Places are told apart exactly as the compiler tells them apart, so code it accepts is
     never stopped. The same work found that a later argument could change what an earlier
     one pointed into (`show(items[0], grow(mut items))`); that is E0208 now.
+11. **Type arguments are checked against what generic code does with them.** A type parameter
+    could stand for a view in an async function or an async closure, as in `later<str>(text)`,
+    and the task kept the view after the text changed; it could stand for a closure, and
+    `fn dup<T>(x: T): T { return x.copy() }` freed the closure twice. Now the compiler works out
+    which type parameters each generic function keeps (in a task, an owned closure or a
+    `shared` value) or copies, following its calls, and refuses a view for the first (E0315)
+    and a closure or task for the second (E0316) at the call that gives the type. Boxing a
+    value that holds a closure as `any I`, which `.copy()` would copy, is E0138.
+12. **A task cancelled in the middle of a `db.transaction`** left the SQLite transaction open
+    and the database's other statements waiting for good. `defer`s and drops did run on
+    cancellation, but the gate was given back by plain code after the body. And a value could
+    be lost between two tasks: a receive cancelled after its value arrived dropped it, so a
+    pool's permit or a database's gate was gone. Now a cancelled transaction is rolled back
+    by a job that waits for the statement running then, the value of an unawaited receive goes
+    back to the channel, a cancelled task takes the value of a task that had already finished
+    and stops at its next `await`, and a waiting task is cleaned up at once, the task it waits
+    for first. Detached tasks still running when
+    `main` ends are cancelled too. `compiler/tests/programs/cancel_cleanup.uni` and
+    `sqlite_cancelled_transaction.uni` run under AddressSanitizer in the tests; PostgreSQL and
+    MySQL (tested on MariaDB too) roll back by closing the connection, and a PostgreSQL task
+    cancelled while it waits for a connection gives its place back.
 
 ### Still open
 
@@ -121,21 +153,6 @@ fixed, each with a regression test, and the example no longer works around them.
   way, or keep the state in a `Mutex`.
 - **A view passed through an interface or a `fn` value** is not held during the call, so a
   change made meanwhile is caught only if the view is used afterwards.
-- **A type parameter can stand for a view** in an async function or an async closure inside a
-  generic function, as in `later<str>(text)`. The task then keeps the view, and nothing checks
-  that the data lives as long as the task does. Likewise a type parameter can stand for a
-  closure, which cannot be copied: `fn dup<T>(x: T): T { return x.copy() }` given a closure
-  frees it twice.
-- **An async closure cannot change what it captures**: every call gets copies. State that
-  handlers share goes behind `shared mut` or a `Mutex`, as the example does.
-- **A closure's parameter types are not inferred for a generic parameter** whose type
-  parameter appears only in the closure's result: with
-  `fn transaction<T>(body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` is
-  E0107, and a method's type arguments cannot be written out. So `db.transaction` takes a
-  body that returns `Result<void>`, and `notes/store.uni` takes a new note's id out of its
-  transaction through a `Mutex`.
-- **A task cancelled in the middle of a `db.transaction`** leaves the transaction open and
-  the database's other statements waiting, since nothing runs when a task is dropped.
 
 ## The next step
 

@@ -1,0 +1,47 @@
+// A generic method implements an interface's method when its type parameter can be chosen
+// to match it. Through the interface that copy runs; called directly, any type argument.
+interface Runner {
+    fn run(self, f: fn(i64): Result<void>): Result<void>
+    async fn later(self, own f: fn(i64): Task<Result<void>>): Result<void>
+}
+
+struct Twice implements Runner {
+    n: i64
+
+    fn run<T>(self, f: fn(i64): Result<T>): Result<T> {
+        f(self.n)?
+        return f(self.n * 2)
+    }
+
+    async fn later<T>(self, own f: fn(i64): Task<Result<T>>): Result<T> {
+        return await f(self.n)
+    }
+}
+
+fn through<R: Runner>(r: R): Result<void> {
+    return r.run((n) => {
+        print("bound: {n}")
+    })
+}
+
+async fn main(): Result<void> {
+    const t = Twice { n: 5 }
+    print(t.run((n) => n + 1))
+    print(t.run<String>((n) => "n is {n}"))
+    print(await t.later(async (n) => n * 10))
+    through(t)?
+    const r: Box<any Runner> = Box.new(t)
+    r.run((n) => {
+        print("boxed: {n}")
+    })?
+    await r.later(async (n) => {
+        print("boxed, later: {n}")
+    })?
+    print(r.run((n) => {
+        if n > 5 {
+            return error("{n} is too big")
+        }
+        return
+    }))
+    return
+}
