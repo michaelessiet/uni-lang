@@ -1,0 +1,51 @@
+// `?` in a closure whose return type is not written makes it return a `Result` (or an
+// optional), with the value type its body or first `return` gives. It used to vanish, and
+// the closure gave a zero value or did not compile.
+async fn count(items: List<u8>): Result<i64> {
+    if items.len == 0 {
+        return error("nothing to count")
+    }
+    return items.len
+}
+
+fn describe(n: i64): Result<String> {
+    return "{n} items"
+}
+
+// A task started from code that is not async, by a closure it makes.
+fn start(own items: List<u8>): Task<Result<String>> {
+    const run = async () => describe(await count(items)?)
+    return run()
+}
+
+fn first_word(text: str): String? {
+    const find = (t: str) => {
+        const at = t.find(" ")?
+        return Some(t[0..at].copy())
+    }
+    return find(text)
+}
+
+async fn main(): Result<void> {
+    print(await start([1, 2, 3])?)
+    print(await start([]))
+    const twice = async (items: List<u8>) => {
+        const n = await count(items)?
+        return describe(n * 2)
+    }
+    print(await twice([1, 2])?)
+    print(await twice([]))
+    const check = async (items: List<u8>) => {
+        await count(items)?
+    }
+    print(await check([1]))
+    print(await check([]))
+    const parse = (t: str) => {
+        const n = i64.parse(t)?
+        return n + 1
+    }
+    print(parse("41"))
+    print(parse("x"))
+    print(first_word("hello world"))
+    print(first_word("hello"))
+}

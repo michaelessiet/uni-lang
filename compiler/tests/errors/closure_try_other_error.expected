@@ -1,0 +1,7 @@
+error[E0404]: `?` passes on `Error` errors, but the closure returns `Result<i64, Problem>`
+   --> compiler/tests/errors/closure_try_other_error.uni:14:19
+    |
+ 14 |         const n = i64.parse(t)?
+    |                   ^^^^^^^^^^^^^ this `?`
+ 15 |         return check(t)
+    |                -------- the closure's value

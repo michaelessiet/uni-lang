@@ -1,0 +1,18 @@
+enum Problem {
+    Empty
+}
+
+fn check(t: str): Result<i64, Problem> {
+    if t.len == 0 {
+        return Err(Problem.Empty)
+    }
+    return t.len
+}
+
+fn main() {
+    const f = (t: str) => {
+        const n = i64.parse(t)?
+        return check(t)
+    }
+    print(f("1"))
+}

@@ -363,7 +363,11 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 ```
 
 - `(params) => expression` or `(params) => { statements }`. Parameter types are
-  inferred from the expected function type, or written `(x: i64) => ...`.
+  inferred from the expected function type, or written `(x: i64) => ...`. Without an
+  expected type, the closure returns the type of its body or of its first `return`. A `?`
+  in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
+  value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
+  returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
   there are no other arguments. `return` is not allowed inside a trailing block.
