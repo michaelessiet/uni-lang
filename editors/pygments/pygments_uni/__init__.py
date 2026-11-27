@@ -43,6 +43,7 @@ class UniLexer(RegexLexer):
             (r"[ \t\r]+", Whitespace),
             (r"//[^\n]*", Comment.Single),
             (r'c"', String.Double, "cstring"),
+            (r'"""', String.Heredoc, "multiline"),
             (r'"', String.Double, "string"),
             (r"'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F]*\}|.))'", String.Char),
             (r"0[xX][0-9a-fA-F_]+", Number.Hex),
@@ -107,6 +108,14 @@ class UniLexer(RegexLexer):
             # A string never runs past its line.
             (r"\n", Whitespace, "#pop"),
             (r"\\", String.Double),
+        ],
+        # A multi-line string runs to the next three quotes; `"` and `""` are text.
+        "multiline": [
+            (r'"""', String.Heredoc, "#pop"),
+            (ESCAPE, String.Escape),
+            (r"\{", String.Interpol, "interpolation"),
+            (r'[^"\\{}]+', String.Heredoc),
+            (r'["}\\]', String.Heredoc),
         ],
         "cstring": [
             (r'"', String.Double, "#pop"),

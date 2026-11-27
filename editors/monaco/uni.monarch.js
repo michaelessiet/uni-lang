@@ -77,6 +77,7 @@ export const language = {
       [/\/\/\/.*$/, "comment.doc"],
       [/\/\/.*$/, "comment"],
       [/c"/, "string.quote", "@cstring"],
+      [/"""/, "string.quote", "@multiline"],
       [/"/, "string.quote", "@string"],
       [/'(?:[^'\\]|@escapes)'/, "string.char"],
       [/0[xX][0-9a-fA-F_]+/, "number.hex"],
@@ -116,6 +117,15 @@ export const language = {
       [/[^"\\{]+/, "string"],
       [/\\$/, "string", "@pop"],
       [/\\/, "string"]
+    ],
+
+    // A multi-line string runs to the next `"""`; `"` and `""` inside it are text.
+    multiline: [
+      [/"""/, "string.quote", "@pop"],
+      [/@escapes/, "string.escape.multiline"],
+      [/\{/, "delimiter.interpolation", "@interpolation"],
+      [/[^"\\{]+/, "string.multiline"],
+      [/["\\]/, "string.multiline"]
     ],
 
     cstring: [

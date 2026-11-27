@@ -49,6 +49,13 @@ function uni(hljs) {
     end: /"|$/,
     contains: [ESCAPE, INTERPOLATION]
   }
+  // A multi-line string runs to the next three quotes; `"` and `""` are text.
+  const MULTILINE_STRING = {
+    scope: "string",
+    begin: /"""/,
+    end: /"""/,
+    contains: [ESCAPE, INTERPOLATION]
+  }
   const C_STRING = {
     scope: "string",
     begin: /\bc"/,
@@ -111,7 +118,7 @@ function uni(hljs) {
   }
 
   const CODE = [
-    COMMENT, C_STRING, STRING, CHAR, NUMBER, ATTRIBUTE, RANGE, MEMBER, FIELD_NAMED_AS_KEYWORD,
+    COMMENT, C_STRING, MULTILINE_STRING, STRING, CHAR, NUMBER, ATTRIBUTE, RANGE, MEMBER, FIELD_NAMED_AS_KEYWORD,
     FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, CALL, CONSTANT, TYPE_NAME, OPERATOR
   ]
   BRACES.contains = [BRACES, ...CODE]

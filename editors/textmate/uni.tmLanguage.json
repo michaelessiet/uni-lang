@@ -92,6 +92,14 @@
           "patterns": [{ "include": "#escapes" }]
         },
         {
+          "name": "string.quoted.triple.uni",
+          "begin": "\"\"\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.uni" } },
+          "end": "\"\"\"",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.uni" } },
+          "patterns": [{ "include": "#escapes" }, { "include": "#interpolation" }]
+        },
+        {
           "name": "string.quoted.double.uni",
           "begin": "\"",
           "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.uni" } },

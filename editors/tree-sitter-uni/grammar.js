@@ -616,6 +616,7 @@ export default grammar({
       seq(
         field('pattern', $._pattern),
         repeat(seq('|', field('pattern', $._pattern))),
+        optional(seq('if', field('guard', $._expression))),
         '=>',
         field('body', choice($.block, $._expression)),
       ),
@@ -636,9 +637,20 @@ export default grammar({
     char_literal: _ => token(seq("'", choice(/[^'\\\n]/, /\\u\{[0-9a-fA-F]*\}/, /\\[^\n]/), "'")),
 
     string_literal: $ =>
-      seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
+      choice(
+        seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
+        // `"""` at the end of a line to `"""` on a line of its own; the text may hold `"` and `""`.
+        seq(
+          '"""',
+          repeat(choice(alias($._multiline_content, $.string_content), $.escape_sequence, $.interpolation)),
+          token.immediate(prec(2, '"""')),
+        ),
+      ),
 
     string_content: _ => token.immediate(prec(1, /[^"\\{}\n]+/)),
+
+    // Text up to a backslash, a brace or three quotes.
+    _multiline_content: _ => token.immediate(prec(1, choice(/([^"\\{}]|"[^"\\{}]|""[^"\\{}])+/, /""?/))),
 
     escape_sequence: _ => token.immediate(choice(/\\u\{[0-9a-fA-F]*\}/, /\\[^\n]/)),
 

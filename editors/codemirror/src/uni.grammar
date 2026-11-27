@@ -277,7 +277,7 @@ MatchExpression { kw<"match"> expression MatchBody }
 
 MatchBody { braceL members<MatchArm> braceR }
 
-MatchArm { pattern ("|" pattern)* "=>" (expression | Block) }
+MatchArm { pattern ("|" pattern)* (kw<"if"> expression)? "=>" (expression | Block) }
 
 pattern {
   VariableDefinition |
@@ -302,17 +302,30 @@ VariableDefinition { identifier }
 // Strings
 
 @skip {} {
-  String { stringStart (stringContent | Escape | Interpolation)* stringEnd }
+  String {
+    stringStart (stringContent | Escape | Interpolation)* stringEnd |
+    tripleStart (tripleContent | tripleEscape | TripleInterpolation)* tripleEnd
+  }
   CString { cStringStart (cStringContent | cEscape)* cStringEnd }
 }
 
 Interpolation { InterpolationStart expression FormatSpec? braceR }
+
+TripleInterpolation[@name=Interpolation] { tripleInterpolationStart expression FormatSpec? braceR }
 
 @local tokens {
   stringEnd { '"' }
   Escape { "\\" (![u\n] | "u" | "u{" ![}\n"]* braceR) }
   InterpolationStart[@name="{"] { "{" }
   @else stringContent
+}
+
+// A multi-line string: `"` and `""` inside it are text.
+@local tokens {
+  tripleEnd { '"""' }
+  tripleEscape[@name=Escape] { "\\" (![u\n] | "u" | "u{" ![}\n"]* "}") }
+  tripleInterpolationStart[@name="{"] { "{" }
+  @else tripleContent
 }
 
 @local tokens {
@@ -359,6 +372,7 @@ AssignOp { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" |
   Char { "'" (!['\\\n] | "\\" (![u\n] | "u" | "u{" ![}\n']* "}")) "'" }
 
   stringStart { '"' }
+  tripleStart { '"""' }
   cStringStart { 'c"' }
 
   braceL[@name="{"] { "{" }
@@ -373,6 +387,7 @@ AssignOp { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" |
 
   @precedence { DocComment, LineComment, "/" }
   @precedence { cStringStart, identifier }
+  @precedence { tripleStart, stringStart }
   @precedence { Float, Integer }
   @precedence { "..=", "..", "." }
 }

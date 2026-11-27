@@ -26,6 +26,12 @@
         "escape": escape
       }
     },
+    // A multi-line string runs to the next three quotes; its `inside` is the string's, below.
+    "multiline-string": {
+      pattern: /"""(?:\\[\s\S]|[^\\])*?"""/,
+      greedy: true,
+      alias: "string"
+    },
     "string": {
       pattern: RegExp(/"(?:\\.|[^"\\\r\n{}]|<braces>)*"/.source.replace(/<braces>/g, function () { return braces })),
       greedy: true,
@@ -100,4 +106,5 @@
   }
 
   Prism.languages.uni.string.inside.interpolation.inside.expression.inside = Prism.languages.uni
+  Prism.languages.uni["multiline-string"].inside = Prism.languages.uni.string.inside
 }(Prism))

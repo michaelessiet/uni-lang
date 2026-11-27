@@ -424,6 +424,52 @@ fn main() {
                 (string_content)))))))))
 
 ================================================================================
+Match guards
+================================================================================
+
+fn main() {
+    match n {
+        Some(x) if x > 10 => print(x)
+        Some(_) | None if ready => {}
+        _ => {}
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (binary_expression
+                (identifier)
+                (integer_literal))
+              (call_expression
+                (identifier)
+                (arguments
+                  (argument
+                    (identifier)))))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (identifier)
+              (identifier)
+              (block))
+            (match_arm
+              (identifier)
+              (block))))))))
+
+================================================================================
 Newlines
 ================================================================================
 

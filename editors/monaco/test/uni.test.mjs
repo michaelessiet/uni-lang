@@ -52,7 +52,7 @@ test("the language is registered with its configuration", () => {
   model.dispose()
 })
 
-test("every real .uni file tokenizes, and no line ends inside a string", () => {
+test("every real .uni file tokenizes, and no line ends inside a string but a multi-line one", () => {
   const files = uniFiles()
   let lines = 0
   for (const file of files) {
@@ -62,7 +62,7 @@ test("every real .uni file tokenizes, and no line ends inside a string", () => {
     result.forEach((line, n) => {
       lines++
       const last = line[line.length - 1]
-      if (last && /^string(?!\.quote|\.char)/.test(last.type)) {
+      if (last && /^string(?!\.quote|\.char)/.test(last.type) && !/\.multiline(\.uni)?$/.test(last.type)) {
         assert.fail(`${file.name}:${n + 1} ends inside a string: ${source[n]}`)
       }
     })
@@ -115,6 +115,22 @@ test("strings, interpolation, escapes", () => {
   assert.equal(typeOf("'\\n'", "letter = '\\n'"), "string.char")
   assert.equal(typeOf("'\"'", "quote = '\"'"), "string.char")
   assert.equal(typeOf("const", "const double"), "keyword")
+})
+
+test("a multi-line string runs to its closing quotes", () => {
+  const text = 'const s = """\n    say "hi" to {name}\n    """\nconst after = 1\n'
+  const ts = tokenize(text)
+  const at = (token, nth = 0) => {
+    let from = -1
+    for (let i = 0; i <= nth; i++) from = text.indexOf(token, from + 1)
+    return ts.find(t => t.from <= from && t.to > from).type
+  }
+  assert.equal(at('"""'), "string.quote")
+  assert.equal(at("say"), "string.multiline")
+  assert.equal(at('"hi"'), "string.multiline")
+  assert.equal(at("name"), "identifier")
+  assert.equal(at('"""', 1), "string.quote")
+  assert.equal(at("const", 1), "keyword")
 })
 
 test("comments, numbers, attributes", () => {

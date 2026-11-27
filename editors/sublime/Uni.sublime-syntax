@@ -167,6 +167,9 @@ contexts:
     - match: 'c"'
       scope: punctuation.definition.string.begin.uni
       push: c-string
+    - match: '"""'
+      scope: punctuation.definition.string.begin.uni
+      push: multiline-string
     - match: '"'
       scope: punctuation.definition.string.begin.uni
       push: string
@@ -186,6 +189,18 @@ contexts:
     # A string never runs past its line.
     - match: $
       pop: true
+
+  # A multi-line string runs to the next three quotes; `"` and `""` are text.
+  multiline-string:
+    - meta_scope: string.quoted.triple.uni
+    - match: '"""'
+      scope: punctuation.definition.string.end.uni
+      pop: true
+    - match: '{{escape}}'
+      scope: constant.character.escape.uni
+    - match: '\{'
+      scope: punctuation.section.interpolation.begin.uni
+      push: interpolation
 
   c-string:
     - meta_scope: string.quoted.double.c.uni

@@ -89,6 +89,15 @@ test("strings and interpolation", () => {
   assert.equal(styleOf("const", "const path"), "keyword")
 })
 
+test("a multi-line string runs to its closing quotes", () => {
+  const ts = tokens('const s = """\n    say "hi" to {name}\n    """\nconst after = 1\n')
+  const style = text => ts.find(t => t.text.includes(text)).style
+  assert.equal(style("say"), "string")
+  assert.equal(style("hi"), "string")
+  assert.equal(style("name"), "variable")
+  assert.deepEqual(ts.filter(t => t.text == "const").map(t => t.style), ["keyword", "keyword"])
+})
+
 test("indentation follows the braces", () => {
   const mode = CodeMirror.getMode({indentUnit: 4}, "uni")
   const state = CodeMirror.startState(mode)

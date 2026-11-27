@@ -241,3 +241,41 @@ fn main() {
         (c_string_literal
           (string_content)
           (escape_sequence))))))
+
+================================================================================
+Multi-line strings
+================================================================================
+
+fn main() {
+    a = """
+        line "one" and ""two""
+        {name:>8} \{ \"""
+        """
+    print(a)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (identifier))))))))
