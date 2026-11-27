@@ -686,6 +686,12 @@ impl Gen {
         }
     }
 
+    /// Whether a statement may move the variable, whatever the expression being made allows.
+    fn can_move_now(&self, at: (usize, usize)) -> bool {
+        let v = self.var(at);
+        !v.moved && !v.excluded && v.frozen == 0 && matches!(v.kind, VK::Var | VK::Const) && v.loop_depth == self.f.loops && self.barrier_for(at.0).is_none()
+    }
+
     fn can_move(&self, at: (usize, usize)) -> bool {
         let v = self.var(at);
         self.f.may_move > 0
@@ -1420,6 +1426,16 @@ impl Gen {
             18 if k == IntK::I64 => self.method_int(d).unwrap_or_else(|| self.lit(&t)),
             19 if k == IntK::I64 && self.feat.closures => self.closure_int(d),
             20 if k == IntK::I64 && self.feat.collections => self.iter_int(d),
+            15 if !self.f.no_methods && self.rng.pct(30) => {
+                let n = self.bx(&i64t(), d);
+                let acc = self.bx(&i64t(), d);
+                let r = format!("rec(({}) & 7, {})", n, acc);
+                if k == IntK::I64 {
+                    r
+                } else {
+                    format!("(({}) & {}) as {}", r, k.max().min(i64::MAX as i128), k.name())
+                }
+            }
             21 if self.feat.generics => {
                 if self.rng.pct(50) {
                     self.need("bigger");
@@ -1592,7 +1608,8 @@ impl Gen {
         self.f.no_hoist -= 1;
         self.f.barriers.pop();
         self.pop_scope();
-        if self.rng.pct(50) {
+        // Nothing gives an owned closure bound to a name its parameter's type.
+        if self.rng.pct(50) && !owned {
             format!("({}) => {}", p, body)
         } else {
             format!("({}: i64) => {}", p, body)
@@ -2417,7 +2434,7 @@ impl Gen {
     }
 
     fn s_for_range(&mut self, d: u32) {
-        let i = self.fresh("i");
+        let i = self.fresh("ix");
         let lo = self.rng.range(-3, 3);
         let n = self.rng.range(0, 6);
         let hdr = match self.rng.below(5) {
@@ -2561,7 +2578,28 @@ impl Gen {
                 let ei = self.rng.below(self.enums.len() as u64) as usize;
                 let e = self.enums[ei].clone();
                 // Matching a variable lets arms bind its parts as views; `mut` bindings change it.
-                let scrut = self.bx(&Ty::Enum(ei), 2);
+                // Sometimes a variable, whose number fields the arms change through `mut` bindings.
+                let mut vars = self.changeable(&|t| *t == Ty::Enum(ei));
+                let with_ints = e.variants.iter().any(|v| v.1.iter().any(|f| matches!(f.1, Ty::Int(_))));
+                if vars.is_empty() && with_ints && self.rng.pct(40) {
+                    let name = self.fresh("v");
+                    let lit = self.enum_lit(ei, 1);
+                    self.flush_pending();
+                    self.line(&format!("var {}: {} = {}", name, e.name, lit));
+                    self.declare(&name, Ty::Enum(ei), VK::Var);
+                    vars = vec![self.find_var(&name).unwrap()];
+                }
+                let by_mut = !vars.is_empty() && self.rng.pct(60);
+                // While `mut` bindings are in use, the variable is reached only through them.
+                let mut hidden = None;
+                let scrut = if by_mut {
+                    let at = *self.rng.pick(&vars);
+                    self.var_mut(at).excluded = true;
+                    hidden = Some(at);
+                    self.var(at).name.clone()
+                } else {
+                    self.bx(&Ty::Enum(ei), 2)
+                };
                 self.flush_pending();
                 self.line(&format!("match {} {{", scrut));
                 self.ind += 1;
@@ -2578,14 +2616,15 @@ impl Gen {
                             pats.push("_".to_string());
                         } else {
                             let b = self.fresh("b");
-                            binds.push((b.clone(), ft.clone()));
-                            pats.push(b);
+                            let m = by_mut && matches!(ft, Ty::Int(_)) && self.rng.pct(70);
+                            binds.push((b.clone(), ft.clone(), m));
+                            pats.push(if m { format!("mut {}", b) } else { b });
                         }
                     }
                     let pat = if fields.is_empty() { vn.clone() } else { format!("{}({})", vn, pats.join(", ")) };
                     self.push_scope();
-                    for (b, t) in &binds {
-                        self.declare(b, t.clone(), VK::View);
+                    for (b, t, m) in &binds {
+                        self.declare(b, t.clone(), if *m { VK::MutParam } else { VK::View });
                     }
                     let guard = if self.rng.pct(20) {
                         self.f.no_hoist += 1;
@@ -2614,6 +2653,9 @@ impl Gen {
                 }
                 self.ind -= 1;
                 self.line("}");
+                if let Some(at) = hidden {
+                    self.var_mut(at).excluded = false;
+                }
             }
             1 => {
                 // Over an optional.
@@ -3120,11 +3162,29 @@ impl Gen {
                 self.line("}");
             }
             1 => {
-                // An owned closure in a local, called later.
+                // An owned closure in a local, called later. Sometimes it takes a text or a
+                // list with it: the variable moves into the closure.
                 let name = self.fresh("cl");
+                let movable: Vec<(usize, usize)> = self
+                    .readable()
+                    .into_iter()
+                    .filter(|&at| self.can_move_now(at) && matches!(self.var(at).ty, Ty::String | Ty::List(_)))
+                    .collect();
+                if !movable.is_empty() && self.rng.pct(40) {
+                    let at = *self.rng.pick(&movable);
+                    let v = self.var(at).clone();
+                    let p = self.fresh("c");
+                    let body = match &v.ty {
+                        Ty::String => format!("{} +% {}.len", p, v.name),
+                        Ty::List(e) if **e == i64t() => format!("if {}.contains({}) {{ 1 }} else {{ {} +% {}.len }}", v.name, p, p, v.name),
+                        _ => format!("{} -% {}.len", p, v.name),
+                    };
+                    self.var_mut(at).moved = true;
+                    self.line(&format!("const {} = ({}: i64) => {}", name, p, body));
+                    self.declare(&name, Ty::Func(Box::new(i64t()), Box::new(i64t())), VK::Const);
+                    return;
+                }
                 let c = self.closure_lit(2, true);
-                // Nothing gives a closure bound to a name its parameter's type.
-                let c = if c.contains(": i64)") { c } else { c.replacen(")", ": i64)", 1) };
                 self.line(&format!("const {} = {}", name, c));
                 self.declare(&name, Ty::Func(Box::new(i64t()), Box::new(i64t())), VK::Const);
             }
@@ -3133,7 +3193,6 @@ impl Gen {
                 self.need("mkadd");
                 let name = self.fresh("fs");
                 let a = self.closure_lit(1, true);
-                let a = if a.contains(": i64)") { a } else { a.replacen(")", ": i64)", 1) };
                 let k = self.rng.range(-3, 3);
                 let mut items = vec![format!("mkadd({})", k), a];
                 if !self.pures.is_empty() {
@@ -3465,10 +3524,13 @@ impl Gen {
             }
             2 if matches!(self.f.ret, Some(Ty::Opt(_))) && self.f.no_hoist == 0 => {
                 let et = self.scalar_ty();
-                let o = self.rx(&Ty::Opt(Box::new(et.clone())), 1);
+                // `?` takes the value out: an owned copy, given its type.
+                let ot = Ty::Opt(Box::new(et.clone()));
+                let o = self.ex(&ot, 1);
+                self.need("typed");
                 let v = self.fresh("v");
                 self.flush_pending();
-                self.line(&format!("const {} = {}?", v, o));
+                self.line(&format!("const {} = typed<{}>({})?", v, self.ty_s(&ot), o));
                 self.declare(&v, et, VK::Const);
             }
             3 if self.feat.strings => {
@@ -3602,11 +3664,12 @@ impl Gen {
         };
         let n = self.rng.range(1, 3);
         let mut tasks = vec![];
+        // One operator for all the threads, so the result does not depend on their order.
+        let op = *self.rng.pick(&["^=", "|=", "&="]);
         for _ in 0..n {
             let tk = self.fresh("tk");
             let k = self.rng.range(-5, 5);
-            // Operators whose result does not depend on the order the threads run in.
-            let op = *self.rng.pick(&["^=", "|=", "&="]);
+
             let body = match (&other, self.rng.below(2)) {
                 // Two different mutexes in one statement.
                 (Some(o), 0) => format!("{}.lock() {} {}.lock()", m, op, o),
@@ -3685,10 +3748,13 @@ impl Gen {
                 let ty = if self.rng.pct(70) {
                     self.scalar_ty()
                 } else {
-                    match self.rng.below(4) {
+                    match self.rng.below(7) {
                         0 if self.feat.collections => Ty::List(Box::new(i64t())),
                         1 if i > 0 && self.rng.pct(50) => Ty::Struct(self.rng.below(i as u64) as usize),
                         2 => Ty::Opt(Box::new(i64t())),
+                        3 if self.feat.collections && self.feat.strings => Ty::List(Box::new(Ty::String)),
+                        4 if self.feat.strings => Ty::Opt(Box::new(Ty::String)),
+                        5 if self.feat.maps && self.feat.strings => Ty::Map(Box::new(Ty::String), Box::new(i64t())),
                         _ => Ty::Int(self.int_kind()),
                     }
                 };
@@ -3820,6 +3886,14 @@ impl Gen {
             self.out.push_str(&format!("fn {}(x: i64): i64 {{\n    return {}\n}}\n\n", name, e));
             self.pures.push(name);
         }
+        self.f = Fctx { scopes: vec![vec![]], mult: 1, no_hoist: 1, no_return: 1, no_methods: true, ..Default::default() };
+        self.declare("n", i64t(), VK::Const);
+        self.declare("acc", i64t(), VK::Const);
+        let e = self.bx(&i64t(), 2);
+        self.out.push_str(&format!(
+            "fn rec(n: i64, acc: i64): i64 {{\n    if n <= 0 {{\n        return acc\n    }}\n    return rec(n - 1, (acc *% 31) ^ {})\n}}\n\n",
+            e
+        ));
     }
 
     fn ret_ty(&mut self) -> Option<Ty> {
