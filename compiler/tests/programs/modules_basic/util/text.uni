@@ -9,13 +9,13 @@ pub fn shout(text: str): String {
 
 pub struct Stack<T> {
     items: List<T>
-    fn new(): Stack<T> {
+    pub fn new(): Stack<T> {
         return Stack<T> { items: List<T>.new() }
     }
-    fn push(mut self, own v: T) {
+    pub fn push(mut self, own v: T) {
         self.items.push(v)
     }
-    fn size(self): i64 {
+    pub fn size(self): i64 {
         return self.items.len
     }
 }

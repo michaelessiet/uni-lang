@@ -3,8 +3,8 @@ import util.text
 pub const UNIT = 1.0
 
 pub struct Circle {
-    radius: f64
-    fn describe(self): String {
+    pub radius: f64
+    pub fn describe(self): String {
         return text.shout("circle of radius {self.radius}")
     }
 }

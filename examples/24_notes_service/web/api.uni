@@ -7,9 +7,9 @@ import web.live.{Hub}
 import web.session
 
 pub struct App {
-    store: Store
-    hub: Hub
-    secret: List<u8>
+    pub store: Store
+    pub hub: Hub
+    pub secret: List<u8>
 }
 
 fn error_json(status: i64, message: str): http.Response {

@@ -215,7 +215,8 @@ fn completion_and_signatures() {
     let create = items.items().iter().find(|i| i.get("label").str() == Some("create")).expect("`create` is offered");
     assert_eq!(create.get("insertText").str(), Some("create(${1:author}, ${2:draft})"));
     assert_eq!(create.get("detail").str(), Some("async fn Store.create(self, author: str, draft: Draft): Result<Note>"));
-    assert!(labels(&items).contains(&"db".to_string()));
+    // `Store` is from another module: its fields without `pub` are not offered.
+    assert!(labels(&items).contains(&"get".to_string()) && !labels(&items).contains(&"db".to_string()), "{:?}", labels(&items));
     // A module's public items, and a built-in type's methods.
     let t = typed("http.");
     c.change(&doc, &t);

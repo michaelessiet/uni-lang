@@ -1,0 +1,22 @@
+enum ParseError {
+    Empty
+    NotANumber
+}
+
+fn number(text: str): Result<i64, ParseError> {
+    if text.len == 0 {
+        return Err(ParseError.Empty)
+    }
+    if text == "x" {
+        return Err(ParseError.NotANumber)
+    }
+    return text.len
+}
+
+fn double(text: str): Result<i64> {
+    return number(text)? * 2
+}
+
+fn main() {
+    print(double("4") ?? 0)
+}

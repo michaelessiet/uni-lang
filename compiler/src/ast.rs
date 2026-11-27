@@ -123,6 +123,8 @@ pub struct FnDecl {
     pub is_async: bool,
     /// `extern fn`: a C function declared by hand, with no body.
     pub is_extern: bool,
+    /// A method or static function marked `pub`, which other modules may use.
+    pub public: bool,
     pub span: Span,
 }
 
@@ -131,6 +133,8 @@ pub struct Field {
     pub name: Ident,
     pub ty: TypeExpr,
     pub default: Option<Expr>,
+    /// A struct field marked `pub`, which other modules may use.
+    pub public: bool,
 }
 
 #[derive(Clone, Debug)]

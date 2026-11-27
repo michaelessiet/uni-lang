@@ -151,6 +151,13 @@ impl<'a> Parser<'a> {
     fn at_member_colon(&self) -> bool {
         (matches!(self.peek(), Tok::Ident(_)) || self.at_keyword_name()) && matches!(self.peek_at(1), Tok::Colon)
     }
+    /// Whether `pub` is followed by a field: a name, or a keyword used as one, then `:`.
+    fn at_pub_field(&mut self) -> bool {
+        self.pos += 1;
+        let field = self.at_member_colon();
+        self.pos -= 1;
+        field
+    }
     fn skip_newlines(&mut self) {
         while self.at(&Tok::Newline) {
             self.advance();
@@ -499,7 +506,7 @@ impl<'a> Parser<'a> {
             ret = Some(self.ty()?);
         }
         let body = if with_body { self.block()? } else { Block { stmts: vec![], span: self.prev_span() } };
-        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, span: lo.to(self.prev_span()) })
+        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, public: false, span: lo.to(self.prev_span()) })
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -546,7 +553,7 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
         let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
-        Ok(Field { name, ty, default })
+        Ok(Field { name, ty, default, public: false })
     }
 
     fn struct_decl(&mut self) -> PResult<StructDecl> {
@@ -564,16 +571,23 @@ impl<'a> Parser<'a> {
             }
             let start = self.pos;
             let member = (|| -> PResult<()> {
-                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
+                // `pub name: T` is a public field; `pub: T` a field named `pub`.
+                let public_field = self.at(&Tok::Pub) && !self.at_member_colon() && self.at_pub_field();
+                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() && !public_field {
                     let attrs = self.attrs()?;
-                    self.eat(&Tok::Pub);
+                    let public = self.eat(&Tok::Pub);
                     self.member_fn = true;
-                    methods.push(self.fn_decl(attrs)?);
+                    let mut f = self.fn_decl(attrs)?;
+                    f.public = public;
+                    methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
                 } else {
-                    fields.push(self.field()?);
+                    let public = self.eat(&Tok::Pub);
+                    let mut f = self.field()?;
+                    f.public = public;
+                    fields.push(f);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
@@ -611,9 +625,11 @@ impl<'a> Parser<'a> {
             let member = (|| -> PResult<()> {
                 if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
                     let attrs = self.attrs()?;
-                    self.eat(&Tok::Pub);
+                    let public = self.eat(&Tok::Pub);
                     self.member_fn = true;
-                    methods.push(self.fn_decl(attrs)?);
+                    let mut f = self.fn_decl(attrs)?;
+                    f.public = public;
+                    methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }

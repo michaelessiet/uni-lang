@@ -1,8 +1,8 @@
 // Reading CSV text into rows of cells, and writing rows back out.
 
 pub struct Table {
-    headers: List<String>
-    rows: List<List<String>>
+    pub headers: List<String>
+    pub rows: List<List<String>>
 }
 
 // The separator the first line uses most, outside quotes: `,`, tab, `;` or `|`.

@@ -1,0 +1,61 @@
+// Members without `pub` are for this file only; `pub` ones go wherever the type goes.
+pub interface Priced {
+    fn cents(self): i64
+}
+
+pub enum Size implements Display {
+    Small
+    Large(extra_cents: i64)
+
+    fn display(self): String {
+        return match self {
+            Small => "small",
+            Large(c) => "large (+{c})",
+        }
+    }
+}
+
+pub struct Line implements Priced, Display {
+    pub name: String
+    pub size: Size = Size.Small
+    pub count: i64 = 1
+    // Kept by the module: callers cannot see it, and a literal elsewhere leaves it as is.
+    base_cents: i64 = 250
+
+    fn cents(self): i64 {
+        return self.count * (self.base_cents + self.extra())
+    }
+
+    fn display(self): String {
+        return "{self.count} x {self.name} ({self.size})"
+    }
+
+    fn extra(self): i64 {
+        return match self.size {
+            Small => 0,
+            Large(c) => c,
+        }
+    }
+
+    pub fn priced_at(own self, cents: i64): Line {
+        var line = self
+        line.base_cents = cents
+        return line
+    }
+}
+
+pub struct Cart<T> {
+    items: List<T>
+
+    pub fn new(): Cart<T> {
+        return Cart<T> { items: List<T>.new() }
+    }
+
+    pub fn add(mut self, own item: T) {
+        self.items.push(item)
+    }
+
+    pub fn count(self): i64 {
+        return self.items.len
+    }
+}

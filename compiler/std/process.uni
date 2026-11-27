@@ -242,9 +242,9 @@ async fn feed(pipe: Pipe, data: [u8]) {
 // How a program ended. `print(s)` shows `exit status 3` or `killed by signal 9`.
 pub struct Status implements Display {
     // The exit status; 128 plus the signal number if a signal stopped the program.
-    code: i64
+    pub code: i64
     // The signal that stopped it, or 0 if it exited.
-    signal: i64 = 0
+    pub signal: i64 = 0
 
     // Whether it exited with status 0.
     pub fn success(self): bool {
@@ -268,9 +268,9 @@ fn status_of(raw: i64): Status {
 
 // What a program that ran to the end wrote.
 pub struct Output {
-    status: Status
-    stdout: List<u8>
-    stderr: List<u8>
+    pub status: Status
+    pub stdout: List<u8>
+    pub stderr: List<u8>
 
     // Standard output as text, with U+FFFD where it is not UTF-8.
     pub fn text(self): String {
@@ -287,10 +287,10 @@ pub struct Output {
 // for them. Wait for it once it is done with, or it stays in the system's process table.
 pub struct Child {
     // The operating system's number for the process.
-    pid: i64
-    stdin: Pipe
-    stdout: Pipe
-    stderr: Pipe
+    pub pid: i64
+    pub stdin: Pipe
+    pub stdout: Pipe
+    pub stderr: Pipe
 
     // Waits for the program to end. Close `stdin` first if it reads its input to the end.
     pub async fn wait(self): Result<Status> {
@@ -355,7 +355,7 @@ pub struct Pipe {
     // 0, 1 or 2: which of the child's streams, for messages.
     which: i64 = 0
     // How long each read or write may wait, in milliseconds; 0 for no limit.
-    timeout_ms: i64 = 0
+    pub timeout_ms: i64 = 0
 
     // Whether the pipe is there and not closed here.
     pub fn is_open(self): bool {

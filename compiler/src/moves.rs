@@ -447,7 +447,7 @@ impl<'a> Mc<'a> {
                 }
                 None => self.refs(b, st, false, out),
             },
-            K::Coerce(_, b) | K::Try(b) | K::Unwrap(b) | K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => {
+            K::Coerce(_, b) | K::Try(b, _) | K::Unwrap(b) | K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => {
                 self.refs(b, st, false, out)
             }
             K::Coalesce(a, b, _) | K::If(_, a, b) => {
@@ -1021,7 +1021,7 @@ impl<'a> Mc<'a> {
             | K::Unary(_, b)
             | K::Cast(b)
             | K::Coerce(_, b)
-            | K::Try(b)
+            | K::Try(b, _)
             | K::Unwrap(b)
             | K::ErrorNew(b)
             | K::WeakNew(b)

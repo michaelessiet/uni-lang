@@ -382,7 +382,8 @@ struct Rect {
 ```
 
 Fields and methods are declared together in the body. A literal must name
-every field that has no default. Structs are laid out exactly like the
+every field that has no default. Fields and methods marked `pub` can be used
+from other files (section 12). Structs are laid out exactly like the
 equivalent C struct.
 
 ### 9.2 Enums and match
@@ -471,8 +472,8 @@ fn parse_port(text: str): Result<u16> {
   `message: String` field; `error("...")` creates one.
 - `Result<T, E>` uses your own error type, typically a plain enum, and then
   costs no more than a C error code.
-- `value?` unwraps `Ok` or returns the error from the enclosing function. The
-  error types must match.
+- `value?` unwraps `Ok` or returns the error from the enclosing function,
+  converting it when the function's error type is different (below).
 - `match`, `??`, `.is_ok()` and `.is_error()` also work on results. The
   patterns are `Ok(value)` and `Err(e)`; with an enum error type,
   `Err(MissingKey)` matches one variant.
@@ -481,6 +482,50 @@ fn parse_port(text: str): Result<u16> {
 - A `Result` cannot be silently dropped. Write `_ = f()` to discard one.
 - `main` may return `Result<void>`. If it returns an error, the program prints
   `error: <message>` to standard error and exits with status 1.
+
+**Converting errors with `?`.** When the error of `value?` has another type
+than the function's, `?` converts it, and only then:
+
+- To the built-in `Error`, when the error's type implements `Display`. The
+  message is its `display()`. So a function returning `Result<T>` can use `?`
+  on a `Result<T, ParseError>`, and so can `main` and `test` blocks.
+- To any other type `E`, through a static function of `E` named `from` that
+  takes the error's type and returns `E`. It may take the error with `own`.
+
+```uni
+enum AppError implements Display {
+    Parse(error: ParseError)
+    Io(message: String)
+
+    fn from(own e: ParseError): AppError { return AppError.Parse(e) }
+    fn from(own e: Error): AppError { return AppError.Io(e.message) }
+
+    fn display(self): String {
+        return match self {
+            Parse(e) => "bad config: {e}",
+            Io(m) => m.copy(),
+        }
+    }
+}
+
+fn load(path: str): Result<Config, AppError> {
+    const text = fs.read_text(path)?        // an `Error`, through the second `from`
+    return parse_config(text)?              // a `ParseError`, through the first
+}
+```
+
+- A type may have several `from` functions, each taking one value of a
+  different type; `from` is the only name a type may declare more than once.
+  `AppError.from(e)` calls the one that takes `e`'s type; when none does, or
+  a value such as a literal fits several, it is E0145. Two `from` functions
+  that take the same type are E0112.
+- There is one step at most: an error is not converted to `Error` and then on
+  to another type. A `from` declared in another file must be `pub`
+  (section 12). Errors whose type is a type parameter are not converted.
+- With no way to convert, `?` is E0121, and the message names what to add:
+  `implements Display` with a `display` method, or a `from` function.
+- The conversion runs only when there is an error, in async functions too;
+  it costs one call.
 
 ## 10. Memory [core]
 
@@ -702,7 +747,10 @@ import util.text.{slugify, Style}   // names brought in directly: slugify(title)
 import c "sqlite3.h"                // a C header (section 14)
 
 // shapes/circle.uni
-pub struct Circle { radius: f64 }   // `pub`: other files may use it
+pub struct Circle {                 // `pub`: other files may use it
+    pub radius: f64                 // other files may read and set it
+    label: String = "circle"        // private to this file
+}
 pub fn area(c: Circle): f64 { return PI_ISH * c.radius * c.radius }
 const PI_ISH = 3.14                 // private to this file
 ```
@@ -729,8 +777,26 @@ const PI_ISH = 3.14                 // private to this file
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
-  E0505. The fields and methods of a `pub` type are public; whether they can
-  be private is an open question (section 24).
+  E0505.
+- The fields, methods and static functions of a struct or enum are private to
+  its file in the same way, unless marked `pub`: `pub radius: f64`,
+  `pub fn area(self): f64`. A `pub` member can be used wherever its type can.
+  Using a private one from another file is E0508. The fix that adds `pub`,
+  here and for E0506, is offered only for the project's own files, never for
+  the standard library or a dependency.
+- Enum variants and their values are always public with the enum, so other
+  files can make them and match on them.
+- A method that implements an interface or `Display` is public whether or not
+  it says `pub`: any code can call it through the interface anyway.
+- A struct literal in another file may give only `pub` fields, and the private
+  ones take their defaults. So a module can keep its own state beside the
+  fields its users set (`http.Client { timeout_ms: 5000 }` leaves the
+  connection pool alone). A type with a private field that has no default can
+  only be made in its own file, usually by a `pub` function. Requiring every
+  field to be public instead would forbid that pattern, and requiring none
+  would let other files skip invariants the module keeps.
+- Privacy is about names only: printing a value, `==`, ordering and hashing
+  use every field, private ones too.
 - `export` is another spelling of `pub`, for those who know it from
   JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
   file may use both, and `uni fmt` leaves each as written.
@@ -1827,8 +1893,9 @@ program      = { import } { item }
 import       = "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
-item         = [ "pub" | "export" ] ( const | function | struct | enum | interface | alias )
+item         = [ visibility ] ( const | function | struct | enum | interface | alias )
              | test | extern
+visibility   = "pub" | "export"
 
 const        = "const" NAME [ ":" type ] "=" expr
 function     = { attribute } [ "unsafe" ] [ "async" ] "fn" NAME [ generics ]
@@ -1837,8 +1904,10 @@ param        = [ "mut" | "own" ] ( "self" | NAME ":" type [ "=" expr ] )
 return_type  = [ "&" [ "mut" ] ] type
 generics     = "<" generic { "," generic } ">"
 generic      = TYPE_NAME [ ":" path { "+" path } ]
-struct       = "struct" TYPE_NAME [ generics ] [ implements ] "{" { field | function } "}"
-enum         = "enum" TYPE_NAME [ generics ] [ implements ] "{" { variant | function } "}"
+struct       = "struct" TYPE_NAME [ generics ] [ implements ]
+               "{" { [ visibility ] ( field | function ) } "}"
+enum         = "enum" TYPE_NAME [ generics ] [ implements ]
+               "{" { variant | [ visibility ] function } "}"
 implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
@@ -1887,8 +1956,6 @@ argument     = [ NAME ":" ] [ "mut" ] expr
 
 ## 24. Open questions
 
-- Field and method privacy inside a module's public types.
-- Automatic conversion between error types for `?`.
 - Guards in `match` arms.
 - Multi-line string literals.
 - Local mutable views.

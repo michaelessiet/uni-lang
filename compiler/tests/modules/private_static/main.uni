@@ -1,0 +1,5 @@
+import shapes.circle
+
+fn main() {
+    print(circle.Circle.unit().radius)
+}

@@ -1,0 +1,8 @@
+pub struct Circle {
+    pub radius: f64
+
+    @inline
+    fn unit(): Circle {
+        return Circle { radius: 1.0 }
+    }
+}

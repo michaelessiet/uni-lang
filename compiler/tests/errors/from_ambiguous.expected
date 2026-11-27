@@ -1,0 +1,7 @@
+error[E0145]: `Code.from` could take this value as `i16` or `i32`
+   --> compiler/tests/errors/from_ambiguous.uni:15:25
+    |
+  5 |     fn from(n: i16): Code {
+    |        ---- `from` declared here
+ 15 |     const c = Code.from(7)
+    |                         ^ say which with `as`, as in `7 as i16`

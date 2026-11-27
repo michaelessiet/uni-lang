@@ -1,0 +1,11 @@
+pub struct Circle {
+    pub radius: f64
+
+    pub fn area(self): f64 {
+        return 3.14 * self.squared()
+    }
+
+    fn squared(self): f64 {
+        return self.radius * self.radius
+    }
+}

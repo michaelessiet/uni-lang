@@ -1,0 +1,9 @@
+import app.errors.{AppError}
+
+fn port(text: str): Result<i64, AppError> {
+    return i64.parse(text)?
+}
+
+fn main() {
+    print(port("80").is_ok())
+}

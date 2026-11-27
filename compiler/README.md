@@ -67,7 +67,10 @@ and `bench/uni/bench.uni`:
   enums with and without payloads; exhaustive `match` with literal, variant,
   tuple, `_` and `|` patterns.
 - `T?`, `??`, `if const`, `?`, `!`; `Result<T>`, `Result<T, E>`, `error(...)`,
-  `Ok`/`Err`, `is_ok`/`is_error`, and a failing `main`.
+  `Ok`/`Err`, `is_ok`/`is_error`, and a failing `main`. `?` converts an error
+  to `Error` through `Display`, or to another type through its `from`
+  functions; the conversion is a second part of the `Try` node, generated on
+  the error path only.
 - Ownership: moves, `.copy()`, drops at scope end and on every early exit,
   `Box<T>`, `Box<T>?` as a nullable pointer.
 - `String`, `str` (slicing, indexing, `len`, `find`, `trim`, `starts_with`,
@@ -92,7 +95,7 @@ and `bench/uni/bench.uni`:
   name bound to the symbol with an assembler label, so it never conflicts
   with a header's declaration of the same function.
 - Programs of several files (`import shapes.circle`, `import a.b as x`,
-  `import a.b.{p, q as r}`, `pub`), found from the project root (the folder
+  `import a.b.{p, q as r}`, `pub` items, fields and methods), found from the project root (the folder
   with `uni.toml`, or the entry file's folder) by `modules.rs`. All files are
   held as one `Source`, so a span from any file is a plain offset; each file's
   items live in their own scope in the checker and get a prefix in C
@@ -211,7 +214,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0118 | A `Result` used where its value is expected |
 | E0119 | A type that contains itself |
 | E0120 | A top-level constant not known at compile time |
-| E0121 | `?` with a different error type |
+| E0121 | `?` with an error type it cannot convert (no `Display` for `Error`, no `from` for a custom type) |
 | E0122 | `if` used as a value without `else` |
 | E0125 | An optional used where its value is expected |
 | E0126 | A format spec on the wrong type |
@@ -223,6 +226,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
 | E0138 | Copying a value that holds a closure |
+| E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |
@@ -251,8 +255,9 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0503 | `main` with the wrong signature |
 | E0504 | A module used without `import` (safe fix) |
 | E0505 | Unknown item in a module (suggestion: the closest name) |
-| E0506 | A private item used from another file (safe fix: add `pub`) |
+| E0506 | A private item used from another file (safe fix: add `pub`, for files of the project) |
 | E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
+| E0508 | A private field, method or static function of a type used from another file (safe fix: add `pub`), or a struct literal there that cannot give a private field |
 | E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
 | E0603 | A C name the headers do not declare, or whose type Uni cannot express |

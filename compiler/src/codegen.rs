@@ -322,6 +322,8 @@ struct Gen<'a> {
     shared_cleanup_code: String,
     /// A value the next block owns from its start: an `if const` binding of a new value.
     pending_drop: Option<(String, Ty)>,
+    /// While the conversion of a `?` is generated: the error it passes on, as a C lvalue.
+    try_err: Option<String>,
 }
 
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
@@ -380,6 +382,7 @@ pub fn generate_dev(p: &Program, src: &Source, opts: &Options, only: Option<&Has
         shared_cleanups: vec![],
         shared_cleanup_code: String::new(),
         pending_drop: None,
+        try_err: None,
     };
     g.weak_types = weak_types(p);
     g.atomic_types = atomic_types(p);
@@ -496,6 +499,7 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock, _) => false,
         K::Call(f, _, _) if p.fns[*f].ret_ref => false,
         K::Local(_)
+        | K::TryErr
         | K::Field(..)
         | K::TupleField(..)
         | K::ErrorMessage(_)
@@ -512,7 +516,7 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
 /// An expression whose evaluation has no side effects, so its order relative to others does not matter.
 fn is_simple(e: &ir::Expr) -> bool {
     match &e.kind {
-        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::StringLit(_) | K::Local(_) | K::MathConst(_) | K::NoneLit => true,
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::StringLit(_) | K::Local(_) | K::TryErr | K::MathConst(_) | K::NoneLit => true,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Len(b) | K::Unary(_, b) | K::Move(b) => is_simple(b),
         K::Coerce(_, b) => is_simple(b),
         K::Cast(b) => is_simple(b),
@@ -586,7 +590,7 @@ struct SourceLoop {
 
 fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
-        K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) => true,
+        K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) | K::TryErr => true,
         K::Builtin(Builtin::MapSlot | Builtin::MutexLock, _) => true,
         K::Call(f, _, _) => p.fns[*f].ret_ref,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
@@ -4595,7 +4599,8 @@ impl<'a> Gen<'a> {
                 let m = self.fresh_name("mv");
                 format!("({{ {} {} = {}; {} = ({}){{0}}; {}; }})", ct, m, pl, pl, ct, m)
             }
-            K::Try(inner) => {
+            K::TryErr => self.try_err.clone().unwrap_or_default(),
+            K::Try(inner, conv) => {
                 let it = self.c_type(&inner.ty);
                 let v = self.expr(inner);
                 let r = self.fresh_name("r");
@@ -4609,7 +4614,30 @@ impl<'a> Gen<'a> {
                         format!("({{ {} {} = {}; if (!{}) {{ {} }} {}; }})", it, r, v, has, ex, val)
                     }
                     _ => {
-                        let ex = self.early_return(Some(format!("({}){{ .is_err = true, .err = {}.err }}", rt, r)));
+                        // A conversion makes the function's error from this one, which is
+                        // dropped after it unless the conversion took it.
+                        let (pre, err) = match conv {
+                            Some(c) => {
+                                let et = match &ret {
+                                    Ty::Result(_, e) => (**e).clone(),
+                                    _ => Ty::Poison,
+                                };
+                                let ect = self.c_type(&et);
+                                let saved = self.try_err.replace(format!("{}.err", r));
+                                let cv = self.expr(c);
+                                self.try_err = saved;
+                                let ce = self.fresh_name("e");
+                                let from = match &inner.ty {
+                                    Ty::Result(_, e) => (**e).clone(),
+                                    _ => Ty::Poison,
+                                };
+                                let drop = self.drop_stmt(&from, &format!("&{}.err", r));
+                                (format!("{} {} = {}; {} ", ect, ce, cv, drop), ce)
+                            }
+                            None => (String::new(), format!("{}.err", r)),
+                        };
+                        let ex = self.early_return(Some(format!("({}){{ .is_err = true, .err = {} }}", rt, err)));
+                        let ex = format!("{}{}", pre, ex);
                         let val = if e.ty == Ty::Void { "(void)0".to_string() } else { format!("{}.ok", r) };
                         // The error path is marked unlikely: without that, each `?` halves how
                         // often the C compiler thinks the code after it runs, and after a few

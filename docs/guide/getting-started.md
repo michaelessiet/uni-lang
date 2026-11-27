@@ -106,12 +106,13 @@ version = "0.1.0"
 ```
 
 `uni.toml` marks the project's root. `import util.money` loads `util/money.uni` from there,
-whichever file the import is in. Items are private to their file unless marked `pub`:
+whichever file the import is in. Items, and the fields and methods of types, are private to
+their file unless marked `pub`:
 
 ```uni
 // util/money.uni
 pub struct Money {
-    cents: i64
+    pub cents: i64
 }
 
 pub fn format(m: Money): String {
