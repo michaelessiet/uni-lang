@@ -115,8 +115,8 @@ and `bench/uni/bench.uni`:
   message through pointers, and the generated code wraps them in a `Result`.
 - The modules written in Uni, in `std/` and listed in `STD_SOURCES` in
   `modules.rs`: `random`, `date`, `json`, `encoding`, `crypto`, `regex`,
-  `args`, `log`, `template`, `compress`, `process`, `net`, `http` and
-  `sqlite`. They are compiled with the program like its own files; only they
+  `args`, `log`, `template`, `compress`, `process`, `net`, `http`, `sqlite`
+  and `sql`. They are compiled with the program like its own files; only they
   may use the internal `sys` module, whose functions are in `runtime_std.h`.
   `docs/std/` describes them. `process` runs `process.run` and
   `process.output` with `posix_spawnp`, and `process.command` with `fork` and

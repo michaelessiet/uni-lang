@@ -1081,8 +1081,8 @@ whose message names the operation, the path and the reason:
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
-`regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http` and
-`sqlite` are ordinary Uni source, built into the compiler and imported like the
+`regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
+`sqlite` and `sql` are ordinary Uni source, built into the compiler and imported like the
 others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
@@ -1285,9 +1285,25 @@ async fn main(): Result<void> {
 | `db.transaction(body)` | `body: fn(Tx): Task<Result<void>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; other statements wait for it |
 | `db.close()` | After the statements asked for before it; then every use is an error |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
-| `enum Value { Null, Int, Real, Text, Blob }`; `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
+| `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
 | `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
 | `row.get(name)`, `row.at(i)`, `row.len()`, `row.columns()`, `row.index(name)` | `Value` copies by name or position |
+
+**SQL in common.** `import sql` holds what database modules share, so code
+can be written once for any of them: `Value`, `Row`, `Changes`, `Tx`, and the
+interfaces `Database` and `Executor`, with async `exec`, `query`,
+`transaction` and `close` and their `_blocking` versions. `sqlite.Value`,
+`Row`, `Changes` and `Tx` are these types, and `sqlite.Database` implements
+the interfaces. Placeholders stay each database's own (`?`, `$1`);
+`sql.numbered(text)` turns `?` into `$1`, `$2`. See
+[docs/std/sql.md](docs/std/sql.md).
+
+| `sql` | |
+|---|---|
+| `enum Value { Null, Bool, Int, Real, Text, Blob }`; `sql.int(n)`, `real`, `text`, `blob`, `boolean`, `datetime(d)`, `json(v)`, `optional(v)` | `v.as_bool()`, `as_int()`, ...; dates, decimals and JSON are text |
+| `row.bool(name)`, `int`, `real`, `text`, `blob`, `is_null`, `datetime`, `json`; the same ending in `_at(i)` | `datetime` and `json` give a `Result` |
+| `Changes { rows, rowid }`, `c.count()`, `c.last_insert_id()` | `rowid` is 0 where the database does not tell it |
+| `interface Database`, `interface Executor`, `Tx` | `Box<any sql.Database>` or `T: sql.Database`; a `Tx` and every `Database` are `Executor`s |
 
 ## 14. Unsafe code and C interop [core]
 
