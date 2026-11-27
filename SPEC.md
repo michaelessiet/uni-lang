@@ -185,7 +185,10 @@ the only implicit conversions:
 
 - an owner to its borrowed form when passed to a function (`String` to `str`,
   `List<T>` or `[T; N]` to `[T]`, `Box<T>`, `shared T` or `shared mut T` to
-  `T`);
+  `T`), and a list, array or slice of `String` to `[str]` (or of `List<T>` to
+  `[[T]]`). A `String` and a `str` are laid out differently, so for the last
+  the call gets an array of the elements' views, made when the argument is
+  worked out and freed when the statement ends;
 - a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`;
 - `Box<T>` to `Box<any I>` when `T` implements `I`.
 
@@ -1534,6 +1537,7 @@ costs what the equivalent C costs.
 | String interpolation | None when passed to `print`; otherwise one allocation | The resulting text |
 | `error("...")` | One allocation for the message, on the failure path only | The message |
 | Owned closure with captures | One allocation | The captured values |
+| A `List<String>` passed as `[str]` | One allocation, and a pointer and length copied per element | A view per element, until the statement ends |
 | `shared` | Counter update when a handle is copied or dropped | One counter per object; a second only for types used with `weak` |
 | `any Interface` | One indirect call per method call | One method-table pointer |
 | `.copy()` | A deep copy | A second copy |

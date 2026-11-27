@@ -256,7 +256,7 @@ fn place_of(e: &ir::Expr) -> Option<Borrow> {
             return Some(p);
         }
         // The same data, seen as a view.
-        K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, b) => return place_of(b),
+        K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return place_of(b),
         K::Builtin(Builtin::StrTrim, args) => return place_of(&args[0].expr),
         _ => return None,
     };

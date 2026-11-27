@@ -571,7 +571,7 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::ErrorMessage(_)
         | K::Index(..)
         | K::SliceRange(..)
-        | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _)
+        | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _)
         | K::Coalesce(_, _, true)
         | K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, _) => false,
         K::Unwrap(b) => produces_new(p, b),
@@ -4380,7 +4380,7 @@ impl<'a> Gen<'a> {
                 o.deep = true;
                 return Some(o);
             }
-            K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, b) => return self.shared_origin(b),
+            K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return self.shared_origin(b),
             K::Builtin(Builtin::StrTrim, args) => return self.shared_origin(&args[0].expr),
             // A returned view points into what the function was given.
             K::Call(f, _, args) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
@@ -5402,6 +5402,21 @@ impl<'a> Gen<'a> {
                 }
                 let lv = self.lvalue(x);
                 format!("(({}){{ {}.a, {} }})", ct, lv, n)
+            }
+            Coerce::Views => {
+                // `x` is a slice of owners; the views go in a statement temporary, which is
+                // freed when the statement ends.
+                let ct = self.c_type(to);
+                let Ty::Slice(view) = to else { unreachable!() };
+                let vt = self.c_type(view);
+                let st = self.c_type(&x.ty);
+                let sv = self.expr(x);
+                let buf = self.add_temp(&Ty::List(view.clone()), true);
+                let s = self.fresh_name("s");
+                let i = self.fresh_name("i");
+                format!(
+                    "({{ {st} {s} = {sv}; {buf}.ptr = {s}.len ? ({vt} *)uni_alloc((size_t){s}.len * sizeof({vt})) : NULL; {buf}.len = {buf}.cap = {s}.len; for (int64_t {i} = 0; {i} < {s}.len; {i}++) {buf}.ptr[{i}] = ({vt}){{ {s}.ptr[{i}].ptr, {s}.ptr[{i}].len }}; ({ct}){{ {buf}.ptr, {s}.len }}; }})"
+                )
             }
             Coerce::BoxDeref => {
                 let v = self.borrow(x);

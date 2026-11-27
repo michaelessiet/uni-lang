@@ -3715,7 +3715,7 @@ impl<'a> Checker<'a> {
                 Cat::Place { root, .. } => Cat::Place { root, bare: false, indexed: true },
                 _ => Cat::View,
             },
-            K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, _) | K::SliceRange(..) => Cat::View,
+            K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _) | K::SliceRange(..) => Cat::View,
             K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
             K::Coerce(Coerce::SharedDeref, _) | K::Deref(_) | K::Builtin(Builtin::MutexLock, _) => Cat::View,
             // The slot of a value inside a map.
@@ -3984,6 +3984,29 @@ impl<'a> Checker<'a> {
             (f, Ty::Result(v, e)) => self.can_coerce(f, v) || f == &**e,
             _ => false,
         }
+    }
+
+    /// An argument for a read-only `[str]` (or `[[T]]`) parameter given a `List<String>`,
+    /// `[String]` or `[String; N]` (or lists of `List<T>`): a `String` and a `str` are laid out
+    /// differently, so the call gets a temporary array of views of the elements. The list is
+    /// viewed, and so frozen, while the call runs.
+    fn element_views(&mut self, e: ir::Expr, target: &Ty) -> ir::Expr {
+        let Ty::Slice(want) = target else { return e };
+        let elem = match &e.ty {
+            Ty::List(x) | Ty::Slice(x) | Ty::Array(x, _) => (**x).clone(),
+            _ => return e,
+        };
+        let fits = match (&elem, &**want) {
+            (Ty::String, Ty::Str) => true,
+            (Ty::List(a), Ty::Slice(b)) => a == b,
+            _ => false,
+        };
+        if !fits {
+            return e;
+        }
+        let span = e.span;
+        let slice = self.coerce(e, &Ty::Slice(Box::new(elem)));
+        self.mk(K::Coerce(Coerce::Views, Box::new(slice)), target.clone(), span)
     }
 
     fn coerce(&mut self, e: ir::Expr, target: &Ty) -> ir::Expr {
@@ -6622,7 +6645,9 @@ impl<'a> Checker<'a> {
             if matches!(a.value.kind, ast::ExprKind::Closure { .. }) && matches!(pt, Ty::Fn(..)) {
                 self.borrow_closure = true;
             }
-            out.push(self.expr_as(&a.value, pt));
+            let v = self.expr(&a.value, Some(pt));
+            let v = self.element_views(v, pt);
+            out.push(self.coerce(v, pt));
         }
         self.mk(K::CallValue(Box::new(f), out), ret, span)
     }
@@ -7832,9 +7857,11 @@ impl<'a> Checker<'a> {
                     self.borrow_closure = true;
                 }
                 let v = match pre {
-                    Some(v) => self.coerce(v, pty),
-                    None => self.expr_as(&a.value, pty),
+                    Some(v) => v,
+                    None => self.expr(&a.value, Some(pty)),
                 };
+                let v = if mode == ParamMode::Read { self.element_views(v, pty) } else { v };
+                let v = self.coerce(v, pty);
                 self.borrow_closure = false;
                 let v = if mode == ParamMode::Own { self.consume(v) } else { v };
                 ir::Arg { expr: v, mode }
@@ -7946,7 +7973,9 @@ impl<'a> Checker<'a> {
             let mut out = vec![];
             for (a, t) in args.iter().zip(&params) {
                 self.no_named(a);
-                let x = self.expr_as(&a.value, t);
+                let x = self.expr(&a.value, Some(t));
+                let x = self.element_views(x, t);
+                let x = self.coerce(x, t);
                 out.push(ir::Arg { expr: x, mode: ParamMode::Read });
             }
             return self.mk(K::Builtin(Builtin::Std(f), out), rt, span);

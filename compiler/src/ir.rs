@@ -152,6 +152,9 @@ pub enum Coerce {
     ListSlice,
     /// `[T; N]` to `[T]`
     ArraySlice,
+    /// `[String]` to `[str]`, or `[List<T>]` to `[[T]]`, for a call: a temporary array of
+    /// views of the elements, freed when the statement ends.
+    Views,
     /// `Box<T>` to `T`
     BoxDeref,
     /// `Box<T>` to `Box<any I>`
