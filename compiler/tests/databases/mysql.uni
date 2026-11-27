@@ -130,6 +130,17 @@ async fn main(): Result<void> {
     for row in await db.query("select title from uni_notes order by id")? {
         print(row)
     }
+    // A transaction whose task is cancelled is rolled back: its connection is closed, and the
+    // pool goes on.
+    const waiting = db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("cancelled")])?
+        _ = await tx.query("select sleep(10) as s")?
+        return
+    })
+    await time.sleep(300)
+    waiting.cancel()
+    const left = await db.query("select count(*) as n from uni_notes where title = 'cancelled'")?
+    print("after a cancelled transaction: {left[0].int("n")}")
 
     print("-- the pool")
     var cfg = mysql.parse_url(url)?

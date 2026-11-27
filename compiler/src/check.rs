@@ -843,10 +843,22 @@ impl<'a> Checker<'a> {
                     .collect(),
             })
             .collect();
-        let param_names = self.tparams.iter().map(|t| t.name.clone()).collect();
+        let param_names: Vec<String> = self.tparams.iter().map(|t| t.name.clone()).collect();
+        let copied: Vec<Vec<bool>> = self.fns.iter().map(|f| f.params.iter().map(|p| p.copied.is_some()).collect()).collect();
+        let names = crate::typeargs::Names {
+            structs: self.structs.iter().map(|s| s.name.clone()).collect(),
+            enums: self.enums.iter().map(|e| e.name.clone()).collect(),
+            params: param_names.clone(),
+            ifaces: self.ifaces.iter().map(|i| i.name.clone()).collect(),
+        };
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
         let program = ir::Program { structs, enums, fns, tests, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
+        let mut targs = crate::typeargs::check(&program, &copied, &names);
+        if !targs.is_empty() {
+            crate::diag::normalize(&mut targs);
+            return (None, targs);
+        }
         let mut moves = crate::moves::check(&program, self.src);
         if !moves.is_empty() {
             crate::diag::normalize(&mut moves);
@@ -4032,6 +4044,17 @@ impl<'a> Checker<'a> {
             if let Ty::Any(i) = **b {
                 if !matches!(**a, Ty::Any(_)) {
                     if self.satisfies(a, Bound::Iface(i)) {
+                        // A `Box<any I>` can be copied, which copies what it holds.
+                        if self.contains_fn(a) {
+                            let (tn, iname) = (self.show(a), self.ifaces[i].name.clone());
+                            self.err(Diagnostic::new(
+                                "E0138",
+                                format!("`{}` cannot be boxed as `any {}` because it holds a closure or a task", tn, iname),
+                                span,
+                                format!("a `Box<any {}>` can be copied, and what it holds cannot", iname),
+                            ));
+                            return ir::Expr::poison(span);
+                        }
                         let x = self.consume(e);
                         return self.mk(K::Coerce(Coerce::ToAny(i), Box::new(x)), target.clone(), span);
                     }

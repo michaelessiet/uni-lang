@@ -122,6 +122,27 @@ fixed, each with a regression test, and the example no longer works around them.
     Places are told apart exactly as the compiler tells them apart, so code it accepts is
     never stopped. The same work found that a later argument could change what an earlier
     one pointed into (`show(items[0], grow(mut items))`); that is E0208 now.
+11. **Type arguments are checked against what generic code does with them.** A type parameter
+    could stand for a view in an async function or an async closure, as in `later<str>(text)`,
+    and the task kept the view after the text changed; it could stand for a closure, and
+    `fn dup<T>(x: T): T { return x.copy() }` freed the closure twice. Now the compiler works out
+    which type parameters each generic function keeps (in a task, an owned closure or a
+    `shared` value) or copies, following its calls, and refuses a view for the first (E0315)
+    and a closure or task for the second (E0316) at the call that gives the type. Boxing a
+    value that holds a closure as `any I`, which `.copy()` would copy, is E0138.
+12. **A task cancelled in the middle of a `db.transaction`** left the SQLite transaction open
+    and the database's other statements waiting for good. `defer`s and drops did run on
+    cancellation, but the gate was given back by plain code after the body. And a value could
+    be lost between two tasks: a receive cancelled after its value arrived dropped it, so a
+    pool's permit or a database's gate was gone. Now a cancelled transaction is rolled back
+    by a job that waits for the statement running then, the value of an unawaited receive goes
+    back to the channel, a cancelled task takes the value of a task that had already finished
+    and stops at its next `await`, and a waiting task is cleaned up at once, the task it waits
+    for first. Detached tasks still running when
+    `main` ends are cancelled too. `compiler/tests/programs/cancel_cleanup.uni` and
+    `sqlite_cancelled_transaction.uni` run under AddressSanitizer in the tests; PostgreSQL and
+    MySQL (tested on MariaDB too) roll back by closing the connection, and a PostgreSQL task
+    cancelled while it waits for a connection gives its place back.
 
 ### Still open
 
@@ -131,15 +152,8 @@ fixed, each with a regression test, and the example no longer works around them.
   way, or keep the state in a `Mutex`.
 - **A view passed through an interface or a `fn` value** is not held during the call, so a
   change made meanwhile is caught only if the view is used afterwards.
-- **A type parameter can stand for a view** in an async function or an async closure inside a
-  generic function, as in `later<str>(text)`. The task then keeps the view, and nothing checks
-  that the data lives as long as the task does. Likewise a type parameter can stand for a
-  closure, which cannot be copied: `fn dup<T>(x: T): T { return x.copy() }` given a closure
-  frees it twice.
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.
-- **A task cancelled in the middle of a `db.transaction`** leaves the transaction open and
-  the database's other statements waiting, since nothing runs when a task is dropped.
 
 ## The next step
 

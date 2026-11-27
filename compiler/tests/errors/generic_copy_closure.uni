@@ -1,0 +1,15 @@
+// Copying a closure would free what it captured twice.
+fn dup<T>(x: T): T {
+    return x.copy()
+}
+
+fn make(): fn(): i64 {
+    const s = "captured".to_upper()
+    return () => s.len
+}
+
+fn main() {
+    const f = make()
+    const g = dup(f)
+    print(g())
+}

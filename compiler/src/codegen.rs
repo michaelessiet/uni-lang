@@ -1761,13 +1761,25 @@ impl<'a> Gen<'a> {
         self.helper(&deliver, format!("static void {}(uni_task *t, void *e)", deliver), move |_| {
             format!("    struct {} *r = (struct {} *)t;\n    r->result = e ? {} : {};\n", tk, tk, some, none)
         });
+        // A value nobody awaited, because the receive was dropped or the task waiting for it
+        // cancelled, goes back to the channel instead of being dropped.
         let rdrop = self.result_drop(&opt);
+        let back = format!("uni_recvdrop_{}", m);
+        let tk = task.clone();
+        let (has, value) = if opt.is_nullable_ptr_option() { ("r->result != NULL", "&r->result") } else { ("r->result.has", "&r->result.value") };
+        let otherwise = if rdrop == "NULL" { String::new() } else { format!("\n    else {}(res);", rdrop) };
+        self.helper(&back, format!("static void {}(void *res)", back), move |_| {
+            format!(
+                "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->hdr.awaited && r->hdr.aux && {}) uni_chan_unrecv((uni_chan *)r->hdr.aux, {});{}\n",
+                tk, tk, tk, has, value, otherwise
+            )
+        });
         let recv = format!("uni_recv_{}", m);
         let tk = task.clone();
         self.helper(&recv, format!("static uni_task *{}(uni_chan *c)", recv), move |_| {
             format!(
-                "    struct {} *r = (struct {} *)uni_task_new(sizeof *r, NULL);\n    r->hdr.result = &r->result;\n    r->hdr.drop_result = {};\n    {} tmp;\n    return uni_chan_recv(c, &r->hdr, &tmp);\n",
-                tk, tk, rdrop, it
+                "    struct {} *r = (struct {} *)uni_task_new(sizeof *r, NULL);\n    r->hdr.result = &r->result;\n    r->hdr.drop_result = {};\n    r->hdr.on_release = uni_chan_recv_release;\n    {} tmp;\n    return uni_chan_recv(c, &r->hdr, &tmp);\n",
+                tk, tk, back, it
             )
         });
         (deliver, recv)
@@ -1863,9 +1875,11 @@ impl<'a> Gen<'a> {
         self.resume_points += 1;
         let k = self.resume_points;
         self.line(&format!("t->state = {}; case {}:;", k, k));
-        // Cancelled while waiting: give up the awaited task and everything held here.
+        // Cancelled while waiting: give up the awaited task and everything held here. When the
+        // awaited task has already finished, its value is taken first, and the task stops at
+        // its next `await`.
         let cleanup = self.cleanup(Exit::Return).join(" ");
-        self.line(&format!("if (t->cancelled) {{ uni_task_drop(&F->{}); {} return 1; }}", aw, cleanup));
+        self.line(&format!("if (t->cancelled && uni_task_stops(t, F->{})) {{ uni_task_drop(&F->{}); {} t->result_taken = true; return 1; }}", aw, aw, cleanup));
         self.line(&format!("if (!uni_task_await(F->{}, t)) return 0;", aw));
         if let Some(d) = dest {
             let l = self.local(d);
@@ -3151,7 +3165,7 @@ impl<'a> Gen<'a> {
         self.line("case 0:;");
         // Cancelled before it started: only the arguments need freeing.
         let start = self.cleanup(Exit::Return).join(" ");
-        self.line(&format!("if (t->cancelled) {{ {} return 1; }}", start));
+        self.line(&format!("if (t->cancelled) {{ {} t->result_taken = true; return 1; }}", start));
         self.block(&f.body, false);
         if !always_returns(&f.body) {
             let c = self.cleanup(Exit::Return);

@@ -1,0 +1,25 @@
+cancel:
+  loop defer 0
+  inner defer A
+  loop defer 1
+  worker defer A
+dropped at the end of a block:
+  loop defer 0
+  inner defer D
+  loop defer 1
+  worker defer D
+cancelled while a worker thread runs its job:
+  spawned defer
+receives:
+  receiver defer first
+  receiver defer second
+second got ONE
+TWO
+cancelled with a value to take:
+  victim defer THREE
+taken
+  loop defer 0
+main ends
+  inner defer E
+  loop defer 1
+  worker defer E

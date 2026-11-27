@@ -144,6 +144,7 @@ needed.
 
 - A database opened by a path is waited for up to five seconds when another process holds it
   locked.
-- A task cancelled in the middle of a transaction leaves it open, and the database's other
-  statements waiting; let transactions run to the end.
+- A transaction whose task is cancelled is rolled back, after the statement running then (on
+  a worker thread, where it cannot be stopped) has finished, and the database's other
+  statements go on. A statement of the body that had not started by then is not run.
 - Text that is not valid UTF-8 is read with U+FFFD in place of what is not.

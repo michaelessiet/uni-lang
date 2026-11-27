@@ -24,6 +24,7 @@ mod pkg;
 mod sha256;
 mod source;
 mod toml;
+mod typeargs;
 mod types;
 mod ui;
 mod units;

@@ -110,17 +110,28 @@ static void uni_chan_drop(uni_chan **p) {
     }
 }
 
+static void uni_chan_grow(uni_chan *c) {
+    if (c->len < c->cap) return;
+    int64_t cap = c->cap ? c->cap * 2 : 8;
+    unsigned char *buf = (unsigned char *)uni_alloc((size_t)cap * c->esize);
+    for (int64_t i = 0; i < c->len; i++) memcpy(buf + (size_t)i * c->esize, c->buf + (size_t)((c->head + i) % c->cap) * c->esize, c->esize);
+    free(c->buf);
+    c->buf = buf;
+    c->cap = cap;
+    c->head = 0;
+}
+
 static void uni_chan_push(uni_chan *c, void *e) {
-    if (c->len == c->cap) {
-        int64_t cap = c->cap ? c->cap * 2 : 8;
-        unsigned char *buf = (unsigned char *)uni_alloc((size_t)cap * c->esize);
-        for (int64_t i = 0; i < c->len; i++) memcpy(buf + (size_t)i * c->esize, c->buf + (size_t)((c->head + i) % c->cap) * c->esize, c->esize);
-        free(c->buf);
-        c->buf = buf;
-        c->cap = cap;
-        c->head = 0;
-    }
+    uni_chan_grow(c);
     memcpy(c->buf + (size_t)((c->head + c->len) % c->cap) * c->esize, e, c->esize);
+    c->len++;
+}
+
+/* Puts a value back in front of the others. */
+static void uni_chan_push_front(uni_chan *c, void *e) {
+    uni_chan_grow(c);
+    c->head = (c->head + c->cap - 1) % c->cap;
+    memcpy(c->buf + (size_t)c->head * c->esize, e, c->esize);
     c->len++;
 }
 
@@ -226,16 +237,34 @@ static void uni_chan_cancel_recv(uni_task *t) {
     }
 }
 
-static void uni_chan_recv_done(uni_task *t) {
+/* A value an async receive got and nobody took, because the task waiting for it was cancelled
+ * or the receive dropped, goes back to the channel, ahead of the others. */
+static void uni_chan_unrecv(uni_chan *c, void *e) {
+    pthread_mutex_lock(&c->mu);
+    uni_task *w = uni_chan_take_waiter(c);
+    if (w) {
+        c->deliver(w, e);
+        pthread_mutex_unlock(&c->mu);
+        uni_chan_wake(w);
+        return;
+    }
+    uni_chan_push_front(c, e);
+    pthread_cond_signal(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+}
+
+static void uni_chan_recv_release(uni_task *t) {
     uni_chan *c = (uni_chan *)t->aux;
     t->aux = NULL;
-    uni_chan_drop(&c);
+    if (c) uni_chan_drop(&c);
 }
 
 /* `ch.receive()`: a task that finishes with the next value, or none once the channel is closed
  * and empty. `t` is a new task with room for the result; `tmp` has room for one value. */
 static uni_task *uni_chan_recv(uni_chan *c, uni_task *t, void *tmp) {
     pthread_mutex_lock(&c->mu);
+    /* The task keeps the channel until its value is taken or given back. */
+    t->aux = uni_chan_inc(c);
     if (c->len > 0 || c->closed) {
         bool got = c->len > 0;
         if (got) uni_chan_pop(c, tmp);
@@ -244,9 +273,7 @@ static uni_task *uni_chan_recv(uni_chan *c, uni_task *t, void *tmp) {
         uni_task_finish(t);
         return t;
     }
-    t->aux = uni_chan_inc(c);
     t->on_cancel = uni_chan_cancel_recv;
-    t->drop_job = uni_chan_recv_done;
     t->wake = true;
     if (c->waiters_tail) c->waiters_tail->next = t;
     else c->waiters_head = t;

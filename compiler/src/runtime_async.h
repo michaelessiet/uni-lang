@@ -22,12 +22,17 @@ struct uni_task {
     int64_t seq;                   /* timers: first in, first out among equal deadlines */
     void *aux;                     /* channel receives: the channel */
     void (*on_cancel)(uni_task *); /* tasks that wait outside the event loop */
+    void (*on_release)(uni_task *);/* runs when the last reference goes, before the task is freed */
+    int64_t detached_at;           /* detached tasks: index in `uni_detached` */
     int state;                     /* async functions: where to resume */
     int refs;                      /* the handle and the scheduler */
     bool done, cancelled, result_taken, queued;
     bool wake;                     /* finished by another task or thread, not a worker job */
     bool job_done;                 /* worker jobs: the closure has returned (under `uni_mu`) */
     bool detached;                 /* runs on with no handle; its result is dropped */
+    bool running;                  /* async functions: its poll function is on the stack */
+    bool awaited;                  /* an `await` of it went on after it finished */
+    bool cancel_seen;              /* cancelled, and went on past an `await` that had finished */
 };
 
 UNI_GLOBAL uni_task *uni_ready_head, *uni_ready_tail;
@@ -35,6 +40,9 @@ UNI_GLOBAL uni_task **uni_timers;
 UNI_GLOBAL int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
 UNI_GLOBAL int64_t uni_jobs_pending;
 UNI_GLOBAL int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
+/* Detached tasks that have not finished, so that they are cancelled when `main` ends. */
+UNI_GLOBAL uni_task **uni_detached;
+UNI_GLOBAL int64_t uni_detached_count, uni_detached_cap;
 
 UNI_GLOBAL pthread_mutex_t uni_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
 UNI_GLOBAL pthread_cond_t uni_work_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
@@ -97,13 +105,41 @@ static uni_task *uni_pop_ready(void) {
 
 /* Atomic, because `wait()` on a worker thread may drop a handle while the loop drops its own. */
 static void uni_task_release(uni_task *t) {
-    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t);
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (t->on_release) t->on_release(t);
+        free(t);
+    }
 }
 
-/* Marks a task finished, wakes whoever awaits it, and drops the scheduler's reference. */
+static void uni_detached_remove(uni_task *t) {
+    uni_task *last = uni_detached[--uni_detached_count];
+    uni_detached[t->detached_at] = last;
+    last->detached_at = t->detached_at;
+}
+
+/* Takes a task out of the ready queue. */
+static void uni_unready(uni_task *t) {
+    uni_task *prev = NULL;
+    for (uni_task *x = uni_ready_head; x; prev = x, x = x->next) {
+        if (x == t) {
+            if (prev) prev->next = t->next;
+            else uni_ready_head = t->next;
+            if (uni_ready_tail == t) uni_ready_tail = prev;
+            break;
+        }
+    }
+    t->queued = false;
+}
+
+/* Marks a task finished, wakes whoever awaits it, and drops the scheduler's reference. A task
+ * cancelled while it ran can finish while it is in the ready queue, and leaves it. */
 static void uni_task_finish(uni_task *t) {
+    if (t->queued) uni_unready(t);
     t->done = true;
-    if (t->detached && !t->cancelled && !t->result_taken && t->drop_result) {
+    bool listed = t->detached && t->poll;
+    if (listed) uni_detached_remove(t);
+    /* Nobody takes the result of a detached task, or of a cancelled one that returned. */
+    if (((t->detached && !t->cancelled) || (t->poll && t->cancelled)) && !t->result_taken && t->drop_result) {
         t->result_taken = true;
         t->drop_result(t->result);
     }
@@ -111,6 +147,7 @@ static void uni_task_finish(uni_task *t) {
     t->waiter = NULL;
     if (w) uni_ready(w);
     uni_task_release(t);
+    if (listed) uni_task_release(t);
 }
 
 /* A new task. An async function's frame starts in the ready queue. */
@@ -124,9 +161,22 @@ static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
 
 /* `await`: 1 if `t` has finished; otherwise `me` is woken when it does. */
 static int uni_task_await(uni_task *t, uni_task *me) {
-    if (t->done) return 1;
+    if (t->done) {
+        t->awaited = true;
+        return 1;
+    }
     t->waiter = me;
     return 0;
+}
+
+/* A cancelled task at an `await`: whether it stops there. It goes on once, to take the value of
+ * a task that had already finished, so that value is never lost; it stops at the next one. */
+static bool uni_task_stops(uni_task *t, uni_task *aw) {
+    if (aw->done && !t->cancel_seen) {
+        t->cancel_seen = true;
+        return false;
+    }
+    return true;
 }
 
 static void *uni_task_take(uni_task *t) {
@@ -134,15 +184,29 @@ static void *uni_task_take(uni_task *t) {
     return t->result;
 }
 
+/* An async function's poll, from the loop or from a cancellation. */
+static void uni_task_step(uni_task *t) {
+    t->running = true;
+    int finished = t->poll(t);
+    t->running = false;
+    if (finished) uni_task_finish(t);
+}
+
 /* Cancellation: an async function runs once more, stopping at the `await` where it waits and
- * freeing what it holds; a timer stops counting when it fires; a worker job cannot be
- * interrupted, so its result is thrown away when it arrives. */
+ * freeing what it holds, at once when it is waiting, so the task it waits for is cleaned up
+ * before the task that waits for it; a timer stops counting when it fires; a worker job
+ * cannot be interrupted, so its result is thrown away when it arrives. */
 static void uni_task_cancel(uni_task *t) {
     if (t->done || t->cancelled) return;
     t->cancelled = true;
     t->waiter = NULL;
-    if (t->poll) uni_ready(t);
-    else if (t->on_cancel) t->on_cancel(t);
+    if (t->poll) {
+        /* A task that is running, or about to, stops at its next `await` instead. */
+        if (t->running || t->queued) uni_ready(t);
+        else uni_task_step(t);
+    } else if (t->on_cancel) {
+        t->on_cancel(t);
+    }
 }
 
 /* Dropping a handle cancels a task that has not finished. */
@@ -270,16 +334,49 @@ static void uni_take_completions(void) {
 
 /* `task.detach()`: the task runs to the end with nobody waiting for it. */
 static void uni_task_detach(uni_task *t) {
+    t->waiter = NULL;
     if (t->done) {
         if (!t->result_taken && t->drop_result) {
             t->result_taken = true;
             t->drop_result(t->result);
         }
-    } else {
-        t->detached = true;
+        uni_task_release(t);
+        return;
     }
-    t->waiter = NULL;
-    uni_task_release(t);
+    t->detached = true;
+    if (!t->poll) {
+        uni_task_release(t);
+        return;
+    }
+    /* An async function's task is listed, keeping the reference the handle had, so that it can
+     * be cancelled when `main` ends. */
+    if (uni_detached_count == uni_detached_cap) uni_grow((void **)&uni_detached, &uni_detached_cap, uni_detached_count + 1, sizeof *uni_detached);
+    t->detached_at = uni_detached_count;
+    uni_detached[uni_detached_count++] = t;
+}
+
+/* When `main` has finished: cancels the detached tasks still running. */
+static bool uni_cancel_detached(void) {
+    int64_t n = 0;
+    for (int64_t i = 0; i < uni_detached_count; i++) {
+        if (!uni_detached[i]->cancelled) n++;
+    }
+    if (n == 0) return false;
+    uni_task **snap = (uni_task **)uni_alloc(sizeof *snap * (size_t)n);
+    int64_t k = 0;
+    for (int64_t i = 0; i < uni_detached_count; i++) {
+        uni_task *t = uni_detached[i];
+        if (!t->cancelled) {
+            __atomic_add_fetch(&t->refs, 1, __ATOMIC_RELAXED);
+            snap[k++] = t;
+        }
+    }
+    for (int64_t i = 0; i < k; i++) {
+        uni_task_cancel(snap[i]);
+        uni_task_release(snap[i]);
+    }
+    free(snap);
+    return true;
 }
 
 /* `task.wait()`, outside async code: blocks until a spawned job has returned. Its result is
@@ -465,11 +562,15 @@ static void uni_run(uni_task *main_task) {
     for (;;) {
         uni_task *t = uni_pop_ready();
         if (t) {
-            if (!t->done && t->poll && t->poll(t)) uni_task_finish(t);
+            if (!t->done && t->poll) uni_task_step(t);
             continue;
         }
-        /* Once `main` is done only cancelled tasks still run, to free what they hold. */
-        if (main_task->done) break;
+        /* Once `main` is done the detached tasks are cancelled, and only cancelled tasks still
+         * run, to free what they hold. */
+        if (main_task->done) {
+            if (uni_cancel_detached()) continue;
+            break;
+        }
         if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
         int64_t now = uni_now_ms();
         while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());

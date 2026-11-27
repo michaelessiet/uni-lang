@@ -1,0 +1,60 @@
+import sqlite
+import time
+
+// A transaction whose task is cancelled is rolled back, and the database goes on.
+async fn count(db: sqlite.Database): Result<i64> {
+    const rows = await db.query("select count(*) as n from notes")?
+    return rows[0].int("n")
+}
+
+async fn main(): Result<void> {
+    const db = await sqlite.open(":memory:")?
+    await db.exec("create table notes (id integer primary key, title text not null)")?
+    await db.exec("insert into notes (title) values ('kept')")?
+
+    // Cancelled while its body waits: the insert inside is rolled back.
+    const waiting = db.transaction(async (tx) => {
+        const held = "held by the body".to_upper()
+        defer print("body cleaned up, holding {held.len} bytes")
+        await tx.exec("insert into notes (title) values ('lost')")?
+        await time.sleep(10000)
+        await tx.exec("insert into notes (title) values ('never')")?
+    })
+    await time.sleep(20)
+    waiting.cancel()
+    print("after a cancelled wait: {await count(db)?} note")
+
+    // Cancelled while one of its statements runs: the statement finishes first.
+    const busy = db.transaction(async (tx) => {
+        await tx.exec("insert into notes (title) values ('lost too')")?
+        await tx.exec("with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) insert into notes (title) select 'x' from n where i = 1000000")?
+    })
+    await time.sleep(20)
+    busy.cancel()
+    print("after a cancelled statement: {await count(db)?} note")
+
+    // Dropped before it began, while another transaction held the database.
+    const first = db.transaction(async (tx) => {
+        await tx.exec("insert into notes (title) values ('first')")?
+        await time.sleep(20)
+    })
+    if true {
+        const second = db.transaction(async (tx) => {
+            await tx.exec("insert into notes (title) values ('second')")?
+        })
+        await time.sleep(5)
+    }
+    print("first: {await first}")
+    print("after a dropped transaction: {await count(db)?} notes")
+
+    // Later transactions commit as usual.
+    const later = await db.transaction(async (tx) => {
+        await tx.exec("insert into notes (title) values ('later')")?
+    })
+    print("commit: {later}")
+    const titles = await db.query("select title from notes order by id")?
+    for row in titles {
+        print(row.text("title"))
+    }
+    await db.close()
+}

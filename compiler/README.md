@@ -167,7 +167,9 @@ and `bench/uni/bench.uni`:
   One event loop on the main thread runs them (`runtime_async.h`, included
   only in programs that use async); `spawn` runs closures on a pthread pool
   with one worker per core. `shared` counts are atomic only for types whose
-  handles a spawned closure captures or returns.
+  handles a spawned closure captures or returns. Cancelling a waiting task
+  runs its cleanup at once, inner tasks first; detached tasks still running
+  when `main` ends are cancelled too.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
 interfaces, the `Iterator` interface, `&mut T` returns,
@@ -233,7 +235,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0134 | An interface method without `self` |
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
-| E0138 | Copying a value that holds a closure |
+| E0138 | Copying a value that holds a closure, or boxing one as `any I` |
 | E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
@@ -253,6 +255,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0305 | A view variable given an owned value, or assigned a temporary |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
+| E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
+| E0316 | A type that cannot be copied given to generic code that copies values of it |
 | E0401 | `match` does not cover a case |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |

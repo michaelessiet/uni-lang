@@ -243,6 +243,40 @@ fn regression_programs() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Programs about freeing and copying, under AddressSanitizer and its leak checker: cancelled
+/// tasks free what they hold, and generic code is never given what it cannot keep or copy.
+/// Skipped where gcc cannot build with `-fsanitize=address`.
+#[test]
+fn sanitized_programs() {
+    let probe = root().join("compiler/target/uni-asan-probe");
+    let _ = std::fs::create_dir_all(&probe);
+    std::fs::write(probe.join("p.c"), "int main(void) { return 0; }\n").unwrap();
+    let ok = Command::new("gcc").args(["-fsanitize=address,undefined", "p.c", "-o", "p"]).current_dir(&probe).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skipped: gcc cannot build with -fsanitize=address");
+        return;
+    }
+    let mut failures = vec![];
+    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy"] {
+        let rel = format!("compiler/tests/programs/{}.uni", name);
+        let out = Command::new(env!("CARGO_BIN_EXE_uni"))
+            .args(["run", &rel])
+            .current_dir(root())
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .env("UNI_CC", "gcc")
+            .env("UNI_CFLAGS", "-fsanitize=address,undefined")
+            .output()
+            .expect("run uni");
+        let got = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/programs/{}.out", name));
+        if got != want || !out.status.success() || stderr.contains("Sanitizer") || stderr.contains("runtime error") {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, stderr));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// The standard library's own Uni sources follow `uni fmt`.
 #[test]
 fn std_sources_formatted() {

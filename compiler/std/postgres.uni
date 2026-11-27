@@ -562,13 +562,31 @@ pub struct Database implements common.Database, common.Executor {
         return conns
     }
 
-    // A connection to use, and whether it was kept from before.
+    // A connection to use, and whether it was kept from before. The permit goes back when no
+    // connection is handed out, a cancelled task's too.
     async fn acquire(self): Result<(Conn, bool)> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
         _ = await self.pool.permits.receive()
-        return await self.take()
+        var handed = false
+        defer self.give_back(handed)
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        if const c = self.pool.idle.lock().pop() {
+            handed = true
+            return (c, true)
+        }
+        const opened = await open_conn(self.cfg)
+        handed = opened.is_ok()
+        return (opened?, false)
+    }
+
+    fn give_back(self, handed: bool) {
+        if !handed {
+            self.pool.permits.send(true)
+        }
     }
 
     @blocking
@@ -585,22 +603,6 @@ pub struct Database implements common.Database, common.Executor {
             return (c, true)
         }
         const opened = open_conn_blocking(self.cfg)
-        if const e = opened.err() {
-            self.pool.permits.send(true)
-            return Err(e.copy())
-        }
-        return (opened.ok()!, false)
-    }
-
-    async fn take(self): Result<(Conn, bool)> {
-        if self.pool.closed.lock() {
-            self.pool.permits.send(true)
-            return error("the database is closed")
-        }
-        if const c = self.pool.idle.lock().pop() {
-            return (c, true)
-        }
-        const opened = await open_conn(self.cfg)
         if const e = opened.err() {
             self.pool.permits.send(true)
             return Err(e.copy())
@@ -1401,19 +1403,23 @@ fn tls_wanted(c: Config): (bool, bool, bool) {
 
 async fn open_conn(c: Config): Result<Conn> {
     var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
+    // The connection is closed on every way out but success, a cancelled task's too; a failed
+    // TLS handshake has closed it already.
+    var keep = false
+    defer close_unless(n, keep)
     const (ask, must, verify) = tls_wanted(c)
     if ask {
         const sent = await n.write_bytes(ssl_request())
         const answer = if sent.is_ok() { await n.read(1) } else { Err(sent.err()!) }
         const yes = answer.is_ok() && (answer.ok()!).len == 1 && (answer.ok()!)[0] == 'S'
         if answer.is_error() {
-            n.close()
             return Err(answer.err()!)
         }
         if yes {
-            n = await net.start_tls(n, c.host, verify)?
+            const secured = await net.start_tls(n, c.host, verify)
+            keep = secured.is_error()
+            n = secured?
         } else if must {
-            n.close()
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
         }
     }
@@ -1421,30 +1427,33 @@ async fn open_conn(c: Config): Result<Conn> {
     var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
     const first = await n.write_bytes(startup(c))
     if const e = first.err() {
-        n.close()
         return Err(e.copy())
     }
     while !login.done {
         const m = await conn.next()
         if const e = m.err() {
-            n.close()
             return Err(login.failed(e.message))
         }
         const reply = login.step(m.ok()!, conn)
         if const e = reply.err() {
-            n.close()
             return Err(e.copy())
         }
         const bytes = reply.ok()!
         if bytes.len > 0 {
             const sent = await n.write_bytes(bytes)
             if const e = sent.err() {
-                n.close()
                 return Err(login.failed(e.message))
             }
         }
     }
+    keep = true
     return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
+}
+
+fn close_unless(n: net.Conn, keep: bool) {
+    if !keep {
+        n.close()
+    }
 }
 
 @blocking

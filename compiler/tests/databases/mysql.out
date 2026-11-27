@@ -38,6 +38,7 @@ title: third
 title: fourth
 title: in a transaction
 title: fifth
+after a cancelled transaction: 0
 -- the pool
 6 answers on 2 connections
 n: 3

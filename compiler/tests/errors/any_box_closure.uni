@@ -1,0 +1,24 @@
+interface Runner {
+    fn run(self): i64
+}
+
+struct Holder implements Runner {
+    f: fn(): i64
+
+    fn run(self): i64 {
+        const f = self.f
+        return f()
+    }
+}
+
+fn make(): fn(): i64 {
+    const s = "captured".to_upper()
+    return () => s.len
+}
+
+// `b.copy()` would copy the closure inside.
+fn main() {
+    const b: Box<any Runner> = Box.new(Holder { f: make() })
+    const c = b.copy()
+    print(c.run())
+}

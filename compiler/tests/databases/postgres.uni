@@ -5,6 +5,7 @@ import net
 import os
 import postgres
 import sql
+import time
 
 fn show(rows: [sql.Row]) {
     for row in rows {
@@ -127,6 +128,15 @@ async fn main(): Result<void> {
     print("added in a transaction: {name}")
     await db.exec("delete from uni_test_people where id = $1", [sql.int(id)])?
     print("people: {await total(Box.new(db.copy()))?}")
+    // A transaction whose task is cancelled is rolled back: its connection is closed, and the
+    // pool goes on.
+    const waiting = db.transaction(async (tx) => {
+        await tx.exec("insert into uni_test_people (name) values ($1)", [sql.text("Cancelled")])?
+        await tx.query("select pg_sleep(10)")?
+    })
+    await time.sleep(300)
+    waiting.cancel()
+    print("after a cancelled transaction: {await total(Box.new(db.copy()))?} people")
 
     // Several tasks at once share the pool's three connections.
     var tasks: List<Task<Result<i64>>> = []

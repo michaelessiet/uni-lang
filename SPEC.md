@@ -808,6 +808,32 @@ interface Store {
   may use any `T`.
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
+- A `Box<any I>` can be copied, which copies the value inside, so a value that
+  holds a closure or a task cannot be boxed as `any I` (E0138).
+
+**What generic code does with a type argument.** A type parameter may stand for
+any type, but the type argument must suit what the generic code does with
+values of it. The compiler works this out from the body of each generic
+function, following its calls to other generic functions, and checks every
+call, function value and closure that gives type arguments:
+
+- Code that **keeps** values of `T` after the call that made them cannot be
+  given a view-bound type for `T` (E0315): `str`, `[T]`, `List<str>`, or a
+  struct holding one. A value is kept when it is an argument or the result of
+  an async function, what an async closure uses (each task keeps a copy),
+  what an owned closure captures, or the contents of a `shared` value. So
+  `later<str>(text)` is refused when `later` is async; `later<String>` is not.
+- Code that **copies** values of `T` cannot be given a type that cannot be
+  copied (E0316): a closure, a task, or a type holding one, and a `shared`
+  handle to one, since `x.copy()` on a handle copies the object. Values are
+  copied by `.copy()`, by the copies a task keeps (an async function's
+  read-only slice arguments, what an async closure uses), by `List.filled`
+  and `extend`, and by boxing as `any I`. `fn dup<T>(x: T): T { return x.copy() }`
+  cannot be given a closure; a list of `shared` handles to closures can be
+  copied, and the copies share the closures.
+
+The error points at the call that gives the type argument, and at the place in
+the generic code that keeps or copies the value.
 
 ## 12. Modules [core]
 
@@ -1894,10 +1920,20 @@ waiting then are cancelled. If every task is waiting and nothing can wake them,
 the program stops with a panic.
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
-waiting (or before it starts) and frees everything it holds, cancelling the
-task it was waiting for. Code after that `await` does not run. A spawned
-closure cannot be interrupted; its result is thrown away when it arrives. A
-timer simply stops counting.
+waiting (or before it starts). The task it was waiting for is cancelled
+first; then its `defer`s run and its values are dropped, newest first, as on
+a `return`. Code after that `await` does not run. A task that is waiting
+stops at once, before `cancel()` (or the drop that cancels it) returns; one
+that was about to run stops when its turn comes. If the task it waited for
+had already finished, it takes that value first and stops at its next
+`await`, so a value handed from one task to another is never lost on the way.
+In the same way, a value that reached `ch.receive()` but was never awaited,
+because the receiving task was cancelled or the task dropped, goes back to
+the channel ahead of the others. A spawned closure cannot be interrupted; its
+result is thrown away when it arrives. A timer simply stops counting.
+Cleanup that must happen when a task is cancelled, such as giving a
+connection back to a pool or rolling a transaction back, goes in a
+`defer`.
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
@@ -1927,7 +1963,9 @@ change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
 shared state behind `shared mut` or a `Mutex`. An async closure may be written
 inside a generic function; a value of a type parameter is copied with
-`.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+`.copy()` like any other, so the type argument must own its data and be one
+that can be copied (E0315, E0316; section 11), as for the type parameters of a
+generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -1940,6 +1978,7 @@ view.
 
 **Detached tasks.** `task.detach()` lets a task run to its end with nobody
 waiting for it (dropping a task cancels it instead); its result is dropped.
+A detached task still running when `main` ends is cancelled.
 A handler that streams server-sent events detaches the task that produces
 them.
 

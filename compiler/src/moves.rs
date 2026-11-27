@@ -25,7 +25,7 @@ struct Moved {
     copyable: bool,
 }
 
-fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
     match t {
         Ty::Fn(..) | Ty::Task(_) => true,
         Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => uncopyable(p, e, seen),

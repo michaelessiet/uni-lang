@@ -120,7 +120,7 @@ A connection that waited in the pool for more than ten seconds is checked with a
 is used, since the server (or something in between) may have closed it; one that fails is
 replaced by a new one. A connection whose statement failed in the network, ran out of time or was
 cancelled is closed, not put back; the server then ends what it was doing and rolls back its
-transaction.
+transaction. So a transaction whose task is cancelled is rolled back, and the pool goes on.
 
 ## `Tx`
 

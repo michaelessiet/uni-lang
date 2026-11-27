@@ -140,7 +140,7 @@ pub interface Database {
 |---|---|
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to its placeholders. Several statements separated by `;` may run in one `exec` (SQLite always; PostgreSQL without `params`) |
 | `db.query(sql, params = [])` | The rows of one statement |
-| `db.transaction(body)` | Runs `body` with a `Tx`: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` then gives back. Through the interface the body gives back no value; the drivers' own `transaction<T>` gives back what the body returns |
+| `db.transaction(body)` | Runs `body` with a `Tx`: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` then gives back. A transaction whose task is cancelled is rolled back too, and the database's other statements go on. Through the interface the body gives back no value; the drivers' own `transaction<T>` gives back what the body returns |
 | `db.close()` | Closes the database; using it afterwards is an error |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
 
@@ -184,3 +184,9 @@ pub type Tx = sql.Tx
 `transaction<T>` makes a private type that implements `sql.Executor` on the connection holding
 the transaction, and gives the body `sql.Tx.new(Box.new(that))`. `compiler/std/sqlite.uni`
 and `compiler/std/postgres.uni` are the examples.
+
+A task can be cancelled at any `await`, and then only its `defer`s and drops run (SPEC.md
+section 21), so whatever a transaction holds, a connection or a place in the pool, is given
+back in a `defer`. A driver whose connection stays usable rolls the transaction back there
+(SQLite does, in a job on a worker thread); one on a network closes the connection, and the
+server rolls back.
