@@ -259,8 +259,12 @@ pub struct Lexer<'a> {
 /// takes the text of each token from its span.
 pub fn lex_for_format(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut lx = Lexer { src, pos: 0, end: src.len(), brackets: vec![], tokens: vec![], comments: true, soft: vec![] };
-    // A badly laid out multi-line string is still one token, kept as written.
+    // A badly laid out multi-line string is still one token, kept as written. One that never
+    // ends takes the rest of the file, which formatting would change each time.
     lx.run()?;
+    if let Some(d) = lx.soft.iter().find(|d| d.message.starts_with("unterminated")) {
+        return Err(d.clone());
+    }
     Ok(lx.tokens.into_iter().filter(|t| t.tok != Tok::Newline).collect())
 }
 

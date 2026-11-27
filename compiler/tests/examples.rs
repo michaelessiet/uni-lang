@@ -505,6 +505,22 @@ fn formatting_messy_input() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A multi-line string that never ends is left alone: formatting it again would add a line each
+/// time (found by uni-fuzz).
+#[test]
+fn formatting_refuses_unterminated_string() {
+    let dir = std::env::temp_dir().join(format!("uni-fmt-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("open.uni");
+    let text = "fn main() {\n    const s: String = \"\"\"\n        abc\n        last ";
+    std::fs::write(&file, text).unwrap();
+    let out = uni(&["fmt", file.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unterminated multi-line string"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `uni explain`: every wrong example fails with exactly its code; every right one compiles.
 #[test]
 fn explain_examples() {
