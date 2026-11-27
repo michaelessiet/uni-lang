@@ -709,8 +709,8 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
   count does not change.
 - `shared T` is immutable for its whole life.
 - `shared mut T` may be modified through any handle: `counter.hits += 1`.
-  Modifying an object while a view into it is active elsewhere is a bug
-  (section 15).
+  Modifying an object while a view into it is active elsewhere is a bug, which
+  stops the program in every build (section 15).
 - `weak handle` creates a handle that does not keep the object alive.
   `w.get()` returns an optional strong handle. Use `weak` for back-references
   such as a child pointing at its parent; a cycle of strong handles is never
@@ -1461,8 +1461,9 @@ fn open_db(path: str): Result<*c.sqlite3> {
 ## 15. Debug and release builds [core]
 
 Uni treats the following as bugs. A debug build stops with a message naming
-the file, line and values involved. A release build does not check, and the
-behaviour is undefined, exactly as in C.
+the file, line and values involved. A release build does not check the first
+five, and their behaviour is undefined, exactly as in C. It does check the
+last, which would otherwise let safe code read freed memory.
 
 | Bug | Debug build | Release build |
 |---|---|---|
@@ -1471,15 +1472,15 @@ behaviour is undefined, exactly as in C.
 | `as` to a type that cannot hold the value | Trap | Unchecked |
 | `opt!` on `None` | Trap | Unchecked |
 | `assert` failing | Trap | Removed |
-| Modifying a `shared mut` object while it is viewed elsewhere | Trap | Unchecked |
+| Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds.
 
 **`shared mut` and views.** The compiler follows one handle at a time, so it
 cannot see an object changed through one handle while something made through
-another still uses it. A debug build can. The object keeps two kinds of
-counters for the places inside it:
+another still uses it. The program checks it as it runs, in every build. The
+object keeps two kinds of counters for the places inside it:
 
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
@@ -1487,18 +1488,35 @@ counters for the places inside it:
   where the view is next used and before each element. The program stops with
   "a `shared mut` value was changed while a view of it was still in use".
 - **Calls.** While a call runs, what it was given of the object, to read or as
-  `mut`, is counted as held; so is a list during `sort_by` and `retain`. A
-  change to something held stops the program where the change is made, with
-  "a `shared mut` value was changed while a call was using it".
+  `mut`, is counted as held: by a function, a method, a function value or an
+  interface method alike, and so is a view a borrowed closure argument uses,
+  and a list during `sort_by` and `retain`. While an operand of a comparison,
+  or a part of a tuple or list, is worked out, what the earlier ones point into
+  is held the same way. A change to something held stops the program where the
+  change is made, with "a `shared mut` value was changed while a call was
+  using it".
+- **Handles inside objects.** A view made through a handle kept in another
+  `shared mut` object, as in `outer.inner.items[0]`, depends on the place that
+  holds the handle too, since replacing it may free the object. A handle
+  worked out by a call or an index, as in `bags[i].items`, is checked the
+  same way as one in a variable.
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
-through one handle is never stopped through two. A view passed through an
-interface or a `fn` value is not held.
+through one handle is never stopped through two.
+
+A release build keeps these checks and leaves out each one that cannot fail.
+The compiler works out what each function may change, through any handle,
+following its calls. A view's check is left out when nothing that may run
+while the view is in use (its function, or the innermost loop it is made in)
+can change what it points into; a call's hold, when nothing the call may run
+can change what is held. A function value, an interface method, C and an
+`await` may run anything, and a `var` view's checks are always kept. A counter that no remaining check reads is left out,
+with its updates, so an object whose views never need checking is as small as
+it would be in C, and a change to it costs nothing. Leaving out a check that
+cannot fail changes nothing a program does.
 
 `uni build --release --checked` (and `uni run --release --checked`) makes an
-optimised program that keeps every check in the table above. Use it for a
-service whose handlers share `shared mut` state: a bug that would corrupt
-memory stops the program with a file and line instead.
+optimised program that keeps every check in the table above.
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
 the optimised program.
@@ -1521,9 +1539,10 @@ costs what the equivalent C costs.
 | `error("...")` | One allocation for the message, on the failure path only | The message |
 | Owned closure with captures | One allocation | The captured values |
 | `shared` | Counter update when a handle is copied or dropped | One counter per object; a second only for types used with `weak` |
+| `shared mut` checks (section 15) | Where a view could be left behind: a counter update per change, a compare where the view is used, and a count around a call given part of the object | One 32-bit counter per kind of place that needs one; none otherwise |
 | `any Interface` | One indirect call per method call | One method-table pointer |
 | `.copy()` | A deep copy | A second copy |
-| Debug checks | None in release | None in release |
+| Other debug checks | None in release | None in release |
 
 ## 17. How Uni becomes C [core]
 

@@ -95,17 +95,15 @@ The [guide](docs/guide/getting-started.md) goes on from there.
 
 ## Safety in release builds
 
-A debug build (`uni run`, `uni test`) checks bounds, overflow, `opt!` and changes to
-`shared mut` data while a view of it is in use, and stops with a file and line. A plain
-`uni build --release` leaves these checks out, as C would (SPEC.md section 15). Most such
-bugs show up in debug builds and tests. The `shared mut` one is different: the compiler
-follows one handle at a time, so a change made through one handle while a view made
-through another is in use can only be caught at run time, and in a plain release build it
-is not caught at all.
+A debug build (`uni run`, `uni test`) checks bounds, overflow and `opt!`, and stops with a
+file and line. A plain `uni build --release` leaves these checks out, as C would (SPEC.md
+section 15); `uni build --release --checked` keeps them.
 
-A server whose handlers share `shared mut` state should ship with
-`uni build --release --checked`, which keeps every check in the optimised program (the CSV
-benchmark ran about 13% slower with them), or keep that state in a `Mutex`.
+One check stays in every build: changing `shared mut` data while a view of it is in use.
+The compiler follows one handle at a time, so a change made through one handle while a view
+made through another is in use can only be caught at run time, and missing it would let safe
+code read freed memory. A release build leaves out each such check the compiler can show
+cannot fail, which is usually all of them, so it costs nothing where nothing is shared.
 
 ## Helping
 

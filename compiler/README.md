@@ -179,8 +179,9 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
-- The debug check for modifying a `shared mut` object while a view into it is
-  in use (section 15) is not emitted yet.
+- A `var` view made through a handle kept in another `shared mut` object is
+  checked against the object it points into, not against the place holding the
+  handle (section 15).
 - An owned closure cannot modify what it captured (an open question in
   SPEC.md section 24; for now it is an error, E0209), and closures cannot be
   copied (E0138).
@@ -377,7 +378,12 @@ Generated code follows the rules that make C parity possible:
   leaves that order unspecified, so the generator sequences them.
 - `@reorder` enables reassociation and contraction for one function
   (`#pragma clang fp`, or `optimize` attributes under GCC).
-- Debug checks are emitted only in debug builds; release builds contain none.
+- Debug checks are emitted only in debug builds, except the `shared mut` checks
+  of section 15, which every build keeps. They are written between markers and
+  decided once the whole program is generated (`decide_sites` in `codegen.rs`):
+  a release build keeps a check only if something that may run while it is in
+  force can change what it depends on, from a summary of what each function,
+  loop and call may change, and a counter only if a kept check reads it.
 - Generic code is checked once, with each type parameter limited to what its
   bounds allow, so errors point at the definition. Code is then generated per
   instance (`Stack<String>` becomes the C struct `Stack_String`), with no
