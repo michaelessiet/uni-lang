@@ -21,7 +21,7 @@ The rules that hold across the library:
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
   [the guide](../guide/getting-started.md#11-async-and-threads).
-- In `net`, `http`, `process` and `sqlite`, a function without a suffix is for async code
+- In `net`, `http`, `process`, `sqlite` and `redis`, a function without a suffix is for async code
   and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
 - Anything that can fail returns a `Result`. The error's `message` names the operation, the
   path and the reason: `cannot read "notes.txt": No such file or directory`.
@@ -47,6 +47,7 @@ The rules that hold across the library:
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
+| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
 | [`regex`](regex.md) | Regular expressions |
 | [`args`](args.md) | Parsing command-line options |
 | [`log`](log.md) | Logging with levels |
@@ -62,6 +63,6 @@ only they may import it.
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
-  `compress`, `process`, `net`, `http` and `sqlite` are Uni files in
+  `compress`, `process`, `net`, `http`, `sqlite` and `redis` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.

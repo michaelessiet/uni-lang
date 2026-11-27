@@ -129,7 +129,7 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`
    and `os` modules, and programs of several files with `import` and `pub`.
    The `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`,
-   `template`, `compress`, `process`, `net`, `http` and `sqlite` modules are
+   `template`, `compress`, `process`, `net`, `http`, `sqlite` and `redis` modules are
    written in Uni and built into the compiler ([docs/std/](docs/std/)).
    Network I/O and pipes to other programs run on the async event loop with
    time limits, TLS for clients and servers, and blocking versions for code
@@ -138,7 +138,8 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    server-sent events, WebSockets, and a client that reuses connections and
    follows redirects. `sqlite` runs statements on a worker thread, with values
    bound to placeholders and transactions; the library is loaded when a
-   database is first opened.)
+   database is first opened. `redis` is a Redis client over `net`, with a
+   pool, pipelines, transactions and publish and subscribe.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
    `uni fix`, `uni explain` for every error code, and `check` and `test` on
    folders with `--filter`.)

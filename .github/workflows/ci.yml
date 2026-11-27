@@ -17,6 +17,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    # Database servers for compiler/tests/databases.rs, on Linux only: an empty image starts none.
+    services:
+      redis:
+        image: ${{ matrix.os == 'ubuntu-latest' && 'redis:7' || '' }}
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -26,6 +32,8 @@ jobs:
       - name: Tests
         working-directory: compiler
         run: cargo test --release
+        env:
+          UNI_TEST_REDIS_URL: ${{ runner.os == 'Linux' && 'redis://127.0.0.1:6379' || '' }}
 
   editors:
     name: Editors and highlighters

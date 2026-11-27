@@ -1,0 +1,282 @@
+// The redis module without a server: the protocol both ways, replies that arrive in pieces,
+// URLs, and a client talking to a small fake server.
+import net
+import redis
+import time
+
+fn bytes(text: str): List<u8> {
+    return text.bytes().to_list()
+}
+
+fn show(data: [u8]): String {
+    return String.from_utf8_lossy(data).replace("\r\n", "|")
+}
+
+// Every reply in `text`, fed one byte at a time.
+fn drip(text: str): String {
+    return replies_of(text).join(" | ")
+}
+
+fn replies_of(text: str): List<String> {
+    var d = redis.Decoder {}
+    var out: List<String> = []
+    for b in text.bytes() {
+        d.feed([b])
+        while true {
+            match d.next() {
+                Ok(Some(r)) => out.push(r.display()),
+                Ok(None) => {
+                    break
+                }
+                Err(e) => {
+                    out.push("error: {e.message}")
+                    return out
+                }
+            }
+        }
+    }
+    if d.pending() > 0 {
+        out.push("{d.pending()} bytes left")
+    }
+    return out
+}
+
+fn decoded(text: str): String {
+    return match redis.decode(bytes(text)) {
+        Ok(r) => r.display(),
+        Err(e) => "error: {e.message}",
+    }
+}
+
+fn encoding() {
+    print("-- encoding")
+    print(show(redis.encode(["SET", "key", "a value"])))
+    print(show(redis.encode(["PING"])))
+    print(show(redis.encode(["ECHO", ""])))
+    print(show(redis.encode(["ECHO", "é"])))
+    const blob: List<u8> = [0, 13, 10, 255]
+    print(redis.command(["SET", "k"]).arg_bytes(blob).arg_int(-5).arg_float(2.5).encode())
+    var p = redis.Pipeline {}
+    p.cmd(["INCR", "n"])
+    p.add(redis.command(["GET"]).arg("n"))
+    print("{p.len()} {show(redis.encode(["INCR", "n"]))}")
+    p.clear()
+    print(p.len())
+}
+
+fn decoding() {
+    print("-- decoding")
+    print(decoded("+OK\r\n"))
+    print(decoded("-ERR unknown command\r\n"))
+    print(decoded(":-42\r\n"))
+    print(decoded("$5\r\nhello\r\n"))
+    print(decoded("$0\r\n\r\n"))
+    print(decoded("$-1\r\n"))
+    print(decoded("*-1\r\n"))
+    print(decoded("*0\r\n"))
+    print(decoded("*3\r\n:1\r\n$-1\r\n*2\r\n+a\r\n*1\r\n$1\r\nb\r\n"))
+    print(decoded("$4\r\na\r\nb\r\n"))
+    // RESP3.
+    print(decoded("_\r\n"))
+    print(decoded("#t\r\n"))
+    print(decoded(",3.25\r\n"))
+    print(decoded(",-inf\r\n"))
+    print(decoded("(12345678901234567890123\r\n"))
+    print(decoded("%2\r\n+a\r\n:1\r\n$1\r\nb\r\n*1\r\n#f\r\n"))
+    print(decoded("~2\r\n:1\r\n:2\r\n"))
+    print(decoded(">3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n"))
+    print(decoded("=8\r\ntxt:abcd\r\n"))
+    print(decoded("!9\r\nERR inner\r\n"))
+    print(decoded("|1\r\n+ttl\r\n:3600\r\n$5\r\nvalue\r\n"))
+    // Bad and incomplete replies.
+    print(decoded("$5\r\nhel"))
+    print(decoded("*2\r\n:1\r\n"))
+    print(decoded("?x\r\n"))
+    print(decoded(":12a\r\n"))
+    print(decoded("$3\r\nabcd\r\n"))
+    print(decoded("#x\r\n"))
+    print(decoded(":99999999999999999999\r\n"))
+    print(decoded("{"*1\r\n".repeat(100)}:1\r\n"))
+}
+
+fn pieces() {
+    print("-- pieces")
+    print(drip("+OK\r\n:1\r\n$3\r\nabc\r\n*2\r\n$1\r\nx\r\n$-1\r\n_\r\n"))
+    print(drip("*2\r\n*2\r\n:1\r\n:2\r\n%1\r\n+k\r\n~1\r\n,1.5\r\n+next"))
+    print(drip("$2\r\nabc\r\n"))
+    // A large bulk string in pieces of 1000 bytes.
+    var big = "${1 << 20}\r\n"
+    big.push("z".repeat(1 << 20))
+    big.push("\r\n:7\r\n")
+    const all = bytes(big)
+    var d = redis.Decoder {}
+    var got: List<redis.Reply> = []
+    var at = 0
+    while at < all.len {
+        const end = if at + 1000 < all.len { at + 1000 } else { all.len }
+        d.feed(all[at..end])
+        while const r = d.next() ?? None {
+            got.push(r)
+        }
+        at = end
+    }
+    print("{got.len} {got[0].as_bytes()?.len ?? 0} {got[1]}")
+    // A large array: built once it has all arrived.
+    var arr = "*10000\r\n".copy()
+    for i in 0..10000 {
+        arr.push(":{i}\r\n")
+    }
+    var d2 = redis.Decoder {}
+    const ab = bytes(arr)
+    var n = 0
+    at = 0
+    while at < ab.len {
+        const end = if at + 777 < ab.len { at + 777 } else { ab.len }
+        d2.feed(ab[at..end])
+        if const r = d2.next() ?? None {
+            n = r.len()
+            print("last {r.at(9999)}")
+        }
+        at = end
+    }
+    print(n)
+}
+
+fn replies() {
+    print("-- replies")
+    const r = redis.decode(bytes("*4\r\n$2\r\n42\r\n:7\r\n$-1\r\n,2.5\r\n")) ?? redis.Reply.Nil
+    print(r.len())
+    print(r.at(0).as_text())
+    print(r.at(0).as_int())
+    print(r.at(0).as_float())
+    print(r.at(1).as_int())
+    print(r.at(1).as_bool())
+    print(r.at(2).is_nil())
+    print(r.at(3).as_float())
+    print(r.at(9))
+    print(r.items().len)
+    const m = redis.decode(bytes("%2\r\n+name\r\n$3\r\nAda\r\n+year\r\n:1815\r\n")) ?? redis.Reply.Nil
+    print(m.get("year"))
+    print(m.get("none"))
+    print(m.items())
+    const flat = redis.decode(bytes("*4\r\n$4\r\nname\r\n$3\r\nAda\r\n$4\r\nyear\r\n$4\r\n1815\r\n")) ?? redis.Reply.Nil
+    print(flat.get("year").as_int())
+    const e = redis.Reply.Error("WRONGTYPE no")
+    print("{e.is_error()} {e}")
+    const odd: List<u8> = [34, 92, 10, 1, 104]
+    print(redis.Reply.Bulk(odd))
+    // Every kind back to the protocol and in again.
+    var entries: List<(redis.Reply, redis.Reply)> = []
+    entries.push((redis.Reply.Simple("k"), redis.Reply.Bool(true)))
+    const nested: List<redis.Reply> = [redis.Reply.Int(-3), redis.Reply.Nil, redis.Reply.Double(0.5), redis.Reply.Big("99999999999999999999"), redis.Reply.Map(entries), redis.Reply.Set([redis.Reply.Bulk(bytes("s"))]), redis.Reply.Push([redis.Reply.Error("E x")])]
+    const all = redis.Reply.Array(nested)
+    print(all)
+    const again = redis.decode(all.to_resp()) ?? redis.Reply.Nil
+    print(again == all)
+    print(show(redis.Reply.Bulk(bytes("hi")).to_resp()))
+}
+
+fn urls() {
+    print("-- urls")
+    const cases = [
+        "redis://localhost",
+        "redis://localhost:6380/2",
+        "rediss://user:p%40ss%3Aword@cache.example.com:6390/15",
+        "redis://:secret@127.0.0.1",
+        "redis://alice@[::1]:7000",
+        "redis://h/3?protocol=3&name=worker&timeout_ms=500&max_connections=2",
+        "redis://",
+        "redis://h/?db=4",
+        "http://localhost",
+        "redis://h:port",
+        "redis://h:70000",
+        "redis://h/x",
+        "redis://h?protocol=4",
+        "redis://h?colour=red",
+        "redis://[::1",
+        "redis://a:%zz@h",
+    ]
+    for c in cases {
+        match redis.parse_url(c) {
+            Ok(cfg) => print("{cfg.host} {cfg.port} tls={cfg.tls} user={cfg.username} pass={cfg.password} db={cfg.db} name={cfg.name} protocol={cfg.protocol} timeout={cfg.timeout_ms} max={cfg.max_connections}"),
+            Err(e) => print("error: {e.message}"),
+        }
+    }
+}
+
+// A fake server: for each connection, reads until it has seen `want` commands' worth of
+// bytes ending in `\r\n`, then writes `answer` in pieces of `step` bytes.
+async fn fake(l: net.Listener, answers: [String], step: i64): Result<void> {
+    for answer in answers {
+        const conn = await l.accept(5000)?
+        var seen = List<u8>.new()
+        while seen.len == 0 || seen[seen.len - 1] != '\n' {
+            const part = await conn.read()?
+            if part.len == 0 {
+                break
+            }
+            seen.extend(part)
+        }
+        const out = bytes(answer)
+        var at = 0
+        while at < out.len {
+            const end = if at + step < out.len { at + step } else { out.len }
+            await conn.write_bytes(out[at..end])?
+            await time.sleep(1)
+            at = end
+        }
+        if answer.len == 0 {
+            // Says nothing: the client runs out of time.
+            await time.sleep(200)
+        }
+        conn.close()
+    }
+}
+
+async fn client(): Result<void> {
+    print("-- client")
+    const l = net.listen("127.0.0.1", 0)?
+    const answers: List<String> = [
+        "$11\r\nhello world\r\n".copy(),
+        "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".copy(),
+        "+OK\r\n:2\r\n$-1\r\n-ERR no\r\n".copy(),
+        "".copy(),
+        "+PONG\r\n".copy(),
+    ]
+    const server = fake(l, answers, 3)
+    var cfg = redis.parse_url("redis://127.0.0.1:{l.port}")?
+    cfg.timeout_ms = 100
+    cfg.max_connections = 1
+    const r = await redis.open(cfg)?
+    // Each answer goes on a new connection, as the fake server closes each one: a command on
+    // a kept connection that the server closed goes on a new one.
+    print(await r.get("greeting")?)
+    const wrong = await r.incr("greeting")
+    print(wrong.err()?.message)
+    var p = redis.Pipeline {}
+    p.cmd(["SET", "a", "1"])
+    p.cmd(["INCR", "b"])
+    p.cmd(["GET", "c"])
+    p.cmd(["NOPE"])
+    print(await r.pipeline(p)?)
+    const slow = await r.ping()
+    const e = slow.err()!
+    print("{redis.is_timeout(e)} {e.message.replace("{l.port}", "PORT")}")
+    await time.sleep(250)
+    print(await r.ping())
+    r.close()
+    print(await r.ping())
+    await server?
+    l.close()
+    const refused = await redis.connect("redis://127.0.0.1:1")
+    print(refused.err()?.message)
+}
+
+async fn main(): Result<void> {
+    encoding()
+    decoding()
+    pieces()
+    replies()
+    urls()
+    await client()?
+}
