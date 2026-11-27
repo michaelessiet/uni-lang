@@ -1,0 +1,47 @@
+fn words(text: str): List<str> {
+    var out: List<str> = []
+    var rest = text
+    while rest.len > 0 {
+        const head = rest[0..1]
+        rest = rest[1..rest.len]
+        out.push(head)
+    }
+    return out
+}
+
+fn bytes(n: i64): List<u8>? {
+    if n == 0 {
+        return None
+    }
+    return Some([1, 2, 3])
+}
+
+fn more(n: i64): Result<List<u8>?> {
+    if n == 0 {
+        return Some([])
+    }
+    return Some([4, 5])
+}
+
+fn take(b: List<u8>?) {
+    print(b)
+}
+
+fn main(): Result<void> {
+    print(bytes(1))
+    print(more(1)?)
+    print(more(0)?)
+    const x: List<u8>? = Some([7])
+    var y: List<u8>? = None
+    y = Some([8, 9])
+    take(Some([1]))
+    print(x)
+    print(y)
+    var text: String = "hello"
+    var rest: str = text
+    const first = rest[0..1]
+    rest = rest[1..rest.len]
+    print(first)
+    print(rest)
+    print(words("abc"))
+}

@@ -1,0 +1,36 @@
+{
+  "code": "W0001",
+  "severity": "warning",
+  "message": "`{4}` puts the number 4 in the text, not the braces",
+  "file": "compiler/tests/warnings/number_interpolation.uni",
+  "span": {
+    "line": 4,
+    "col": 37,
+    "end_col": 40
+  },
+  "label": "an interpolation of a number",
+  "source_line": "    const year = regex.compile(\"^\\\\d{4}$\")?",
+  "related": [],
+  "fixes": [
+    {
+      "description": "write the braces: change `{4}` to `\\{4\\}`",
+      "confidence": "safe",
+      "edits": [
+        {
+          "file": "compiler/tests/warnings/number_interpolation.uni",
+          "line": 4,
+          "col": 37,
+          "end_col": 38,
+          "replace": "\\{"
+        },
+        {
+          "file": "compiler/tests/warnings/number_interpolation.uni",
+          "line": 4,
+          "col": 39,
+          "end_col": 40,
+          "replace": "\\}"
+        }
+      ]
+    }
+  ]
+}

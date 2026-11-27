@@ -1,0 +1,7 @@
+error[E0316]: `tasks` copies values of `T`, so `T` cannot be `fn(): i64`
+   --> compiler/tests/errors/generic_task_copies_closure.uni:21:15
+    |
+  6 |         look(v)
+    |              - each task the closure starts gets its own copy of `v`
+ 21 |     const f = tasks(make())
+    |               ^^^^^^^^^^^^^ `T` is `fn(): i64` here, which holds a closure or a task and cannot be copied

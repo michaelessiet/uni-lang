@@ -1,0 +1,11 @@
+fn each_with(f: fn(), lists: List<List<i64>>) {
+    for l in lists {
+        f()
+        print(l)
+    }
+}
+
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    each_with(() => lists[0].push(1), lists)
+}

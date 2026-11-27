@@ -23,11 +23,16 @@ pub struct Diagnostic {
     pub label: String,
     pub related: Vec<(Span, String)>,
     pub fixes: Vec<Fix>,
+    /// A warning (a `W` code): shown like an error, but the program still builds.
+    pub warning: bool,
 }
 
 impl Diagnostic {
     pub fn new(code: &'static str, message: impl Into<String>, span: Span, label: impl Into<String>) -> Diagnostic {
-        Diagnostic { code, message: message.into(), span, label: label.into(), related: vec![], fixes: vec![] }
+        Diagnostic { code, message: message.into(), span, label: label.into(), related: vec![], fixes: vec![], warning: false }
+    }
+    pub fn warning(code: &'static str, message: impl Into<String>, span: Span, label: impl Into<String>) -> Diagnostic {
+        Diagnostic { warning: true, ..Diagnostic::new(code, message, span, label) }
     }
     pub fn related(mut self, span: Span, note: impl Into<String>) -> Diagnostic {
         self.related.push((span, note.into()));
@@ -62,7 +67,8 @@ fn line_cols(src: &Source, span: Span) -> (usize, usize, usize) {
 /// The message as text, with colors when `p` has them: the error in red, the frame in blue.
 pub fn render(src: &Source, d: &Diagnostic, p: &crate::ui::Paint) -> String {
     let mut out = String::new();
-    out.push_str(&format!("{}{}\n", p.bold_red(&format!("error[{}]", d.code)), p.bold(&format!(": {}", d.message))));
+    let head = if d.warning { p.bold_yellow(&format!("warning[{}]", d.code)) } else { p.bold_red(&format!("error[{}]", d.code)) };
+    out.push_str(&format!("{}{}\n", head, p.bold(&format!(": {}", d.message))));
     // Every span to show, by file and then in line order; the primary span's file first.
     // (global line, file, local line, col, end, marker, label)
     let mut marks: Vec<(usize, usize, usize, usize, usize, char, &str)> = vec![];
@@ -111,7 +117,11 @@ pub fn render(src: &Source, d: &Diagnostic, p: &crate::ui::Paint) -> String {
                     mark.push(' ');
                     mark.push_str(label);
                 }
-                let mark = if *ch == '^' { p.bold_red(&mark) } else { p.blue(&mark) };
+                let mark = match (*ch == '^', d.warning) {
+                    (true, false) => p.bold_red(&mark),
+                    (true, true) => p.bold_yellow(&mark),
+                    _ => p.blue(&mark),
+                };
                 out.push_str(&format!(" {} {}{}\n", p.blue(&format!("{:>width$} |", "", width = width)), prefix, mark));
             }
         }
@@ -198,8 +208,9 @@ pub fn render_json(src: &Source, d: &Diagnostic) -> String {
         })
         .collect();
     format!(
-        "{{\"code\":{},\"severity\":\"error\",\"message\":{},\"file\":{},\"span\":{{\"line\":{},\"col\":{},\"end_col\":{}}},\"label\":{},\"source_line\":{},\"related\":[{}],\"fixes\":[{}]}}",
+        "{{\"code\":{},\"severity\":{},\"message\":{},\"file\":{},\"span\":{{\"line\":{},\"col\":{},\"end_col\":{}}},\"label\":{},\"source_line\":{},\"related\":[{}],\"fixes\":[{}]}}",
         json_string(d.code),
+        if d.warning { "\"warning\"" } else { "\"error\"" },
         json_string(&d.message),
         file,
         line,

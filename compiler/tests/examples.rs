@@ -176,6 +176,39 @@ fn compiler_error_regressions() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Warnings: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`. They
+/// do not fail the check, and `uni fix` applies their safe fixes, after which none is left.
+#[test]
+fn warnings() {
+    let dir = std::env::temp_dir().join(format!("uni-warnings-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = vec![];
+    for name in error_files("compiler/tests/warnings") {
+        let file = format!("compiler/tests/warnings/{}.uni", name);
+        let out = uni(&["check", &file]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/warnings/{}.expected", name));
+        if got != want || out.status.code() != Some(0) {
+            failures.push(format!("{}: exit status {:?}\n--- got\n{}--- want\n{}", name, out.status.code(), got, want));
+        }
+        let out = uni(&["check", "--json", &file]);
+        let got: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| parse_json(l)).collect();
+        let want = parse_json(&read(&format!("compiler/tests/warnings/{}.json", name)));
+        if got.first() != Some(&want) || got.iter().any(|d| d.str("severity") != "warning") {
+            failures.push(format!("{}:\n got {:?}\nwant {:?}", name, got, want));
+        }
+        let copy = dir.join(format!("{}.uni", name));
+        std::fs::copy(root().join(&file), &copy).unwrap();
+        let fixed = uni(&["fix", copy.to_str().unwrap()]);
+        let after = uni(&["check", copy.to_str().unwrap()]);
+        if !fixed.status.success() || !after.status.success() || String::from_utf8_lossy(&after.stderr).contains("warning[") {
+            failures.push(format!("{}: `uni fix` left:\n{}", name, String::from_utf8_lossy(&after.stderr)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// "Applying a fix's edits to the file must make it compile."
 #[test]
 fn error_fixes_compile() {
@@ -243,6 +276,40 @@ fn regression_programs() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Programs about freeing and copying, under AddressSanitizer and its leak checker: cancelled
+/// tasks free what they hold, and generic code is never given what it cannot keep or copy.
+/// Skipped where gcc cannot build with `-fsanitize=address`.
+#[test]
+fn sanitized_programs() {
+    let probe = root().join("compiler/target/uni-asan-probe");
+    let _ = std::fs::create_dir_all(&probe);
+    std::fs::write(probe.join("p.c"), "int main(void) { return 0; }\n").unwrap();
+    let ok = Command::new("gcc").args(["-fsanitize=address,undefined", "p.c", "-o", "p"]).current_dir(&probe).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skipped: gcc cannot build with -fsanitize=address");
+        return;
+    }
+    let mut failures = vec![];
+    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy"] {
+        let rel = format!("compiler/tests/programs/{}.uni", name);
+        let out = Command::new(env!("CARGO_BIN_EXE_uni"))
+            .args(["run", &rel])
+            .current_dir(root())
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .env("UNI_CC", "gcc")
+            .env("UNI_CFLAGS", "-fsanitize=address,undefined")
+            .output()
+            .expect("run uni");
+        let got = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/programs/{}.out", name));
+        if got != want || !out.status.success() || stderr.contains("Sanitizer") || stderr.contains("runtime error") {
+            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, stderr));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// The standard library's own Uni sources follow `uni fmt`.
 #[test]
 fn std_sources_formatted() {
@@ -267,7 +334,7 @@ fn debug_traps() {
         ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
         ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
-        ("fn main() {\n    const m = Mutex.new(1)\n    m.lock() += m.lock()\n}\n", "this thread already holds this mutex", ":3:17"),
+        ("fn main() {\n    const m = Mutex.new(1)\n    const again = m\n    m.lock() += again.lock()\n}\n", "this thread already holds this mutex", ":4:17"),
         ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
         // A `shared mut` object changed through one handle while a view made through another is used.
         (
@@ -332,6 +399,18 @@ fn debug_traps() {
             "struct Bag {\n    items: List<String>\n}\n\nfn wipe(bag: shared mut Bag): String {\n    bag.items.clear()\n    return \"y {2}\"\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    print(a.items[0] == wipe(b))\n}\n",
             "a `shared mut` value was changed while a call was using it",
             ":6:5",
+        ),
+        // A mutable view, left behind by a change made through another handle. Its own
+        // changes do not stop it.
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    mut first = a.items[0]\n    first.push(2)\n    b.items.clear()\n    first.push(3)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:5",
+        ),
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    for mut x in a.items {\n        x.push(2)\n        b.items.clear()\n        x.push(3)\n    }\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:9",
         ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
@@ -494,11 +573,15 @@ fn explain_examples() {
         let (code, kind) = name.split_once('_').unwrap();
         let r = uni(&["check", path.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&r.stderr).to_string();
-        if kind == "right" && !r.status.success() {
-            failures.push(format!("{} right example does not compile:\n{}", code, stderr));
+        if kind == "right" && (!r.status.success() || stderr.contains("warning[")) {
+            failures.push(format!("{} right example does not compile, or warns:\n{}", code, stderr));
         }
         if kind == "wrong" {
-            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[")).map(|l| &l[..5]).collect();
+            // An error's wrong example fails with its code; a warning's builds and warns.
+            if code.starts_with('W') && !r.status.success() {
+                failures.push(format!("{} wrong example does not compile:\n{}", code, stderr));
+            }
+            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[").or_else(|| l.strip_prefix("warning["))).map(|l| &l[..5]).collect();
             if codes.len() != 1 || !codes.contains(code) {
                 failures.push(format!("{} wrong example reports {:?}", code, codes));
             }

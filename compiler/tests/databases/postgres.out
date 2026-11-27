@@ -47,13 +47,15 @@ rollback: Err(Error { message: "cannot run \"insert into uni_test_people (name) 
 rollback: Err(Error { message: "not today" })
   after a failed statement: Err(Error { message: "cannot run \"select 1\": current transaction is aborted, commands ignored until end of transaction block (SQLSTATE 25P02)" })
 swallowed: Err(Error { message: "the transaction was rolled back, because a statement in it failed" })
+added in a transaction: Hal
 people: 5
+after a cancelled transaction: 5 people
 9 queries on 3 connections
 Err(Error { message: "cannot run \"selct * from uni_test_people\": syntax error at or near \"selct\" (SQLSTATE 42601, at character 1)" })
 Err(Error { message: "cannot run \"select * from nobody\": relation \"nobody\" does not exist (SQLSTATE 42P01, at character 15)" })
 Err(Error { message: "cannot run \"insert into uni_test_people (name) values ($1)\": duplicate key value violates unique constraint \"uni_test_people_name_key\" (SQLSTATE 23505). Detail: Key (name)=(Ada) already exists." })
 sqlstate: Some("23505") None
-Err(Error { message: "cannot run \"insert into uni_test_people (name) values (null)\": null value in column \"name\" of relation \"uni_test_people\" violates not-null constraint (SQLSTATE 23502). Detail: Failing row contains (10, null, null, null, null)." })
+Err(Error { message: "cannot run \"insert into uni_test_people (name) values (null)\": null value in column \"name\" of relation \"uni_test_people\" violates not-null constraint (SQLSTATE 23502). Detail: Failing row contains (12, null, null, null, null)." })
 Err(Error { message: "cannot run \"select nme from uni_test_people\": column \"nme\" does not exist (SQLSTATE 42703, at character 8). Hint: Perhaps you meant to reference the column \"uni_test_people.name\"." })
 Err(Error { message: "cannot run \"insert into uni_test_people (name, age) values ($1, $2)\": bind message supplies 1 parameters, but prepared statement \"\" requires 2 (SQLSTATE 08P01)" })
 Err(Error { message: "cannot run \"select 1 / $1::int\": division by zero (SQLSTATE 22012)" })
@@ -72,6 +74,7 @@ blocking: name: Blo, age: 50
 blocking rollback: Err(Error { message: "no" })
 blocking, inside: 51
 blocking commit: Ok()
+blocking, given back: Ok(51)
 blocking connect: one: 1
 blocking, closed: Err(Error { message: "the database is closed" })
 Ok()

@@ -13,22 +13,20 @@ import process
 import lens.csv
 import lens.view.{Key, View}
 
-fn usage(): List<str> {
-    return [
-        "usage: lens [file] [-d sep] [-t] [--no-headers] [--colorful] [-i]",
-        "            [--find text] [--filter text] [--columns text]",
-        "",
-        "  -d sep          separator: a character, \\t, or auto (the default)",
-        "  -t              tab-separated, the same as -d \\t",
-        "  --no-headers    the first row is data; columns are numbered",
-        "  --colorful      each column in its own colour",
-        "  -i              searches ignore case even with capitals in them",
-        "  --find, --filter, --columns",
-        "                  start with this search, row filter or column filter",
-        "",
-        "Press ? inside for the keys.",
-    ]
-}
+const USAGE = """
+    usage: lens [file] [-d sep] [-t] [--no-headers] [--colorful] [-i]
+                [--find text] [--filter text] [--columns text]
+
+      -d sep          separator: a character, \\t, or auto (the default)
+      -t              tab-separated, the same as -d \\t
+      --no-headers    the first row is data; columns are numbered
+      --colorful      each column in its own colour
+      -i              searches ignore case even with capitals in them
+      --find, --filter, --columns
+                      start with this search, row filter or column filter
+
+    Press ? inside for the keys.
+    """
 
 struct Options {
     file: String? = None
@@ -273,24 +271,22 @@ fn interactive(mut v: View): Result<void> {
 
 // ── The tour ──
 
-fn planets(): List<str> {
-    return [
-        "name,type,moons,diameter_km,distance_au,day_hours,discovered,notes",
-        "Mercury,terrestrial,0,4879,0.39,1407.6,prehistoric,\"Smallest planet, closest to the Sun\"",
-        "Venus,terrestrial,0,12104,0.72,5832.5,prehistoric,\"Hottest surface; spins backwards\"",
-        "Earth,terrestrial,1,12756,1.00,23.9,prehistoric,Home",
-        "Mars,terrestrial,2,6792,1.52,24.6,prehistoric,\"Olympus Mons, the tallest volcano\"",
-        "Jupiter,gas giant,97,142984,5.20,9.9,prehistoric,\"The Great Red Spot, a storm wider than Earth\"",
-        "Saturn,gas giant,274,120536,9.58,10.7,prehistoric,Rings of ice and rock",
-        "Uranus,ice giant,29,51118,19.19,17.2,1781,Rolls around the Sun on its side",
-        "Neptune,ice giant,16,49528,30.07,16.1,1846,\"Found by \"\"pen and paper\"\" before a telescope\"",
-        "Ceres,dwarf,0,939,2.77,9.1,1801,The largest body in the asteroid belt",
-        "Pluto,dwarf,5,2377,39.48,153.3,1930,A planet until 2006",
-        "Haumea,dwarf,2,1632,43.13,3.9,2004,Shaped like a rugby ball",
-        "Makemake,dwarf,1,1430,45.79,22.8,2005,",
-        "Eris,dwarf,1,2326,67.86,378.9,2005,The reason Pluto was reclassified",
-    ]
-}
+const PLANETS = """
+    name,type,moons,diameter_km,distance_au,day_hours,discovered,notes
+    Mercury,terrestrial,0,4879,0.39,1407.6,prehistoric,"Smallest planet, closest to the Sun"
+    Venus,terrestrial,0,12104,0.72,5832.5,prehistoric,"Hottest surface; spins backwards"
+    Earth,terrestrial,1,12756,1.00,23.9,prehistoric,Home
+    Mars,terrestrial,2,6792,1.52,24.6,prehistoric,"Olympus Mons, the tallest volcano"
+    Jupiter,gas giant,97,142984,5.20,9.9,prehistoric,"The Great Red Spot, a storm wider than Earth"
+    Saturn,gas giant,274,120536,9.58,10.7,prehistoric,Rings of ice and rock
+    Uranus,ice giant,29,51118,19.19,17.2,1781,Rolls around the Sun on its side
+    Neptune,ice giant,16,49528,30.07,16.1,1846,"Found by ""pen and paper"" before a telescope"
+    Ceres,dwarf,0,939,2.77,9.1,1801,The largest body in the asteroid belt
+    Pluto,dwarf,5,2377,39.48,153.3,1930,A planet until 2006
+    Haumea,dwarf,2,1632,43.13,3.9,2004,Shaped like a rugby ball
+    Makemake,dwarf,1,1430,45.79,22.8,2005,
+    Eris,dwarf,1,2326,67.86,378.9,2005,The reason Pluto was reclassified
+    """
 
 // Keys as they are written in the tour: ⇥ for Tab, ⏎ for Enter, ^E for Ctrl-e.
 fn shown(keys: str): String {
@@ -315,7 +311,7 @@ fn demo() {
     print("lens · a CSV viewer for the terminal, written in Uni")
     print("Run `lens file.csv` to open a file, or pipe one in. A tour, as keys and screens:")
     var v = View {
-        table: csv.parse(planets().join("\n"), ',', true),
+        table: csv.parse(PLANETS, ',', true),
         name: "planets.csv".copy(),
         width: 78,
         height: 12,
@@ -382,7 +378,7 @@ fn print_all(mut v: View) {
 fn run(args: [String]): Result<void> {
     const o = parse_options(args)?
     if o.help {
-        print(usage().join("\n"))
+        print(USAGE)
         return
     }
     var text = String.new()

@@ -1,0 +1,6 @@
+fn main() {
+    const lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    first.push(1)
+    print(lists)
+}

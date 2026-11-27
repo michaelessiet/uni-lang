@@ -1,0 +1,7 @@
+error[E0132]: `run` in `Once` does not match `Runner`
+  --> compiler/tests/errors/generic_method_interface_mismatch.uni:8:8
+   |
+ 4 |     fn run(self, f: fn(i64): i64): i64
+   |        --- declared here
+ 8 |     fn run<T>(self, f: fn(i64): T): List<T> {
+   |        ^^^ expected `fn run(self, fn(i64): i64): i64`

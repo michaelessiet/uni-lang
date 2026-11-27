@@ -1,0 +1,9 @@
+error[E0212]: `lists` is moved while `first`, a mutable view of it, is still in use
+  --> compiler/tests/errors/mut_view_owner_moved.uni:8:10
+   |
+ 7 |     mut first = lists[0]
+   |         ----- `first` is a mutable view of `lists`: until its last use, reach `lists` only through it
+ 8 |     keep(lists)
+   |          ^^^^^ moved here
+ 9 |     first.push(3)
+   |     ----- `first` is still used here

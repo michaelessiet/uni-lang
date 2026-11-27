@@ -1,0 +1,19 @@
+import time
+
+// `start` passes its type parameter on to an async closure, which keeps the value.
+fn delayed<T>(own value: T): fn(): Task<T> {
+    return async () => {
+        await time.sleep(1)
+        return value.copy()
+    }
+}
+
+fn start<U>(own value: U): fn(): Task<U> {
+    return delayed(value)
+}
+
+async fn main() {
+    const words: List<str> = ["a", "b"]
+    const f = start(words)
+    print(await f())
+}

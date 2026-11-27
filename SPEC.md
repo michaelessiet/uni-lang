@@ -121,7 +121,10 @@ Literals:
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
 An interpolated expression may be any expression, braces included:
-`"{if ok { "yes" } else { "no" }}"`. Format specs: `.N` fixed
+`"{if ok { "yes" } else { "no" }}"`. An interpolation of a number alone,
+as in `"\\d{4}"`, is warning W0001 (section 18): it writes `4` and drops
+the braces, which a regular expression or template meant to keep; write
+`\{4\}` for the braces. Format specs: `.N` fixed
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
 zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
 `printf` does.
@@ -185,7 +188,10 @@ the only implicit conversions:
 
 - an owner to its borrowed form when passed to a function (`String` to `str`,
   `List<T>` or `[T; N]` to `[T]`, `Box<T>`, `shared T` or `shared mut T` to
-  `T`);
+  `T`), and a list, array or slice of `String` to `[str]` (or of `List<T>` to
+  `[[T]]`). A `String` and a `str` are laid out differently, so for the last
+  the call gets an array of the elements' views, made when the argument is
+  worked out and freed when the statement ends;
 - a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`;
 - `Box<T>` to `Box<any I>` when `T` implements `I`.
 
@@ -200,6 +206,7 @@ const name = "Ada"          // immutable
 var score = 40              // mutable
 var small: u8 = 200         // explicit type
 const (q, r) = divmod(17, 5)
+mut first = lists[0]        // a name for a place, changed in place (section 10.3)
 ```
 
 - `const` is **deep**: nothing reachable through a `const` binding can be
@@ -207,9 +214,16 @@ const (q, r) = divmod(17, 5)
   struct. The only exceptions are `shared mut` handles and raw pointers, whose
   mutability is part of their type.
 - `var` allows reassignment and modification.
+- `mut` names a place that already exists (a variable, a field, an element or a
+  map entry) so that it can be changed where it is: `first.push(x)` changes
+  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3).
 - `let` does not exist.
 - Top-level bindings must be `const` with a value known at compile time.
-  There are no mutable globals.
+  There are no mutable globals. A constant is a number, `bool`, `char` or
+  text, or a tuple or fixed array of these:
+  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array made only of
+  literals, a constant's or one written in a function, is static data, so a
+  slice of it may be returned: `fn names(): [str] { return NAMES }`.
 
 ## 6. Expressions and operators [core]
 
@@ -244,7 +258,9 @@ Precedence, highest first:
   `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
 - `if` and `match` can be used as expressions. Each branch is then a single
-  expression: `const sign = if n < 0 { -1 } else { 1 }`.
+  expression: `const sign = if n < 0 { -1 } else { 1 }`. So can `if const`,
+  with the name bound in its first branch:
+  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`.
 - Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
   statement, not an expression. There is no `++`.
 
@@ -368,14 +384,44 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
   value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
   returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
+- A closure passed to a generic function or method is checked after the other arguments,
+  with the parameter types they have told. A type parameter that appears only in the
+  closure's result is told by what the closure returns: with
+  `fn transaction<T>(own body: fn(Tx): Task<Result<T>>): Result<T>`,
+  `db.transaction(async (tx) => { ...; return id })` makes `T` the type of `id`. An expected
+  `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
+  returned is its success value, and a body that returns only errors or nothing makes it
+  `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
+  write the type arguments out (E0107).
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
   there are no other arguments. `return` is not allowed inside a trailing block.
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
   modify the variables around it, cannot be stored, and costs nothing.
-- A closure that is returned, stored in a field, or passed to an `own`
-  parameter is **owned**: every variable it uses is moved (or copied, if plain)
-  into it. It cannot capture views. If it captures anything, it allocates once.
+- A closure that is returned, stored in a field or a variable, or passed to an
+  `own` parameter is **owned**: every variable it uses is moved (or copied, if
+  plain) into it when it is made. It cannot capture views. If it captures
+  anything, it allocates once.
+- An owned closure never changes what it captured (E0209). A change would go
+  to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
+  change `n`. And since calling a `fn` value changes nothing, any `fn` value
+  may be called through a `const`, a read-only parameter or a `shared` handle,
+  by any number of tasks; there is one `fn` type, not a second one for
+  closures that change. (A `fn` value never moves to another thread, E0706:
+  what it captured is hidden by its type.) State that lasts between calls is kept where its type
+  says it can change: a `shared mut` value or a `Mutex` whose handle the
+  closure captures, or a struct with a `mut self` method in place of the
+  closure:
+
+  ```uni
+  fn counter(): fn(): i64 {
+      const count = shared mut Count {}
+      return () => {
+          count.n += 1
+          return count.n
+      }
+  }
+  ```
 - `async (params) => body` is a closure whose body may `await`; calling it
   starts a task (section 21).
 
@@ -384,6 +430,11 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 `alloc<f32>(n)` and `List<i64>.new()` pass type arguments explicitly. `name<`
 is read as a type-argument list when its contents are types and it is followed
 by `(` or `.`.
+
+A method's own type arguments are written the same way, after its name:
+`items.iter().map<f64>(half)`, `db.transaction<i64>(body)`,
+`Holder<i64>.pair<String>(a, b)`. The type's own come from the value, or are
+written after the type. A method without type parameters takes none (E0103).
 
 Type arguments may be left out when the arguments determine them:
 `largest(scores)`, or `Box.new(value)`, which moves `value` into a new
@@ -409,8 +460,10 @@ struct Rect {
 }
 ```
 
-Fields and methods are declared together in the body. A literal must name
-every field that has no default. Fields and methods marked `pub` can be used
+Fields and methods are declared together in the body. A field and a method
+may have the same name: `c.count` reads the field and `c.count()` calls the
+method, so a field that holds a function is then called as `(c.step)(x)`. A
+literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
 equivalent C struct.
 
@@ -437,6 +490,10 @@ match s {
 
 - In expressions a variant is written `Type.Variant`. Inside `match`, where the
   type is known, patterns use the bare variant name.
+- An arm's body is an expression, a block, or one assignment, `return`,
+  `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
+  `match` used as a value, an arm that leaves this way gives no value, so the
+  other arms decide the type.
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
@@ -480,6 +537,14 @@ const empty = Tree<str>.Leaf
 | `opt!` | Assert there is a value (checked in debug builds only) |
 | `opt == None`, `opt != None` | Whether it is empty; works for any optional |
 | `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
+
+The right side of `??` may also leave instead of giving a value: `return`,
+`break`, `continue`, or an expression that never finishes, such as `panic(...)`.
+
+```uni
+const first = items.first() ?? return 0
+const n = i64.parse(text).ok() ?? continue
+```
 
 **Optional chaining.** In `user?.address?.city.to_upper()`, the first `?`
 whose value is `None` makes the whole chain `None`; otherwise the chain goes
@@ -623,9 +688,10 @@ among its type arguments or elements, such as `List<str>`, `(str, i64)` or
 The rules:
 
 1. **Views are short-lived.** A view-bound value can be a local, a parameter
-   or a return value. It cannot be a field of a struct or enum you declare, a
-   top-level constant, the contents of a `shared` value, or captured by an
-   owned closure. To keep the data, call `.copy()` to get an owner.
+   or a return value. It cannot be a field of a struct or enum you declare,
+   the contents of a `shared` value, or captured by an owned closure. To keep
+   the data, call `.copy()` to get an owner. (A top-level constant may hold
+   views of literals, such as a `[str; 3]`, which point at static data.)
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below.
@@ -633,12 +699,14 @@ The rules:
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view.
-4. **Mutable views are not stored.** A function may return `&mut T`; the
-   result must be used immediately, as an assignment target or a `mut`
-   argument, as in `counts.get_or_insert(word, 0) += 1`. Nothing is changed
-   through a view held in a variable (E0206). `var n = counts.get_or_insert(word, 0)`
-   would copy a plain value out of the map, so that changes to `n` were lost;
-   it is E0211.
+4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
+   place, and changes made through `first` go to it. While it is in use, its
+   owner is reached only through it (below). A view declared with `const` or
+   `var` changes nothing (E0206), and `var n = counts.get_or_insert(word, 0)`
+   would copy a plain value out of the map, so that changes to `n` were lost
+   (E0211); both errors suggest `mut`. A mutable view cannot be returned,
+   stored or captured by an owned closure: those need an owner, made with
+   `.copy()`.
 
 `&` appears only in return types. Parameters are already views, and locals
 infer it.
@@ -665,17 +733,20 @@ print(first)                        // E0308 if this line is added
 - **A change** is an assignment, a call that takes the value as `mut` (a
   `mut self` method such as `push` included), a move, or a borrowed closure
   that does one of these.
+- **Pointing a view variable elsewhere is not a change.** A `str` or slice
+  variable is itself a view, so after `rest = rest[1..rest.len]` the views
+  taken from `rest` before still point into the data it pointed into.
 - **Fields are separate.** A view of `user.name` is not disturbed by
   `user.visits += 1`. Elements of a list or map are not told apart: a view of
   `items[0]` ends when any part of `items` changes.
 - **A call does not change what its other arguments point into** (E0208):
   `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
   is a closure that uses the value its call changes, as in
-  `items.sort_by((a, b) => a + items.len < b)`. A borrowed closure that
-  changes a value counts as a `mut` argument, so no later argument may point
-  into it: `apply(() => names.clear(), names[0])` is refused. Arguments that
-  are copied (numbers, plain structs) are free: `items.push(items.len)`. A
-  function value is given its arguments as a function is.
+  `items.sort_by((a, b) => a + items.len < b)`, or that changes what another
+  argument points into, as in `each(() => items[0].push(1), items)` and
+  `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
+  plain structs) are free: `items.push(items.len)`. A function value is given
+  its arguments as a function is.
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
   earlier one points into, as in `names[0] == take(mut names)`.
@@ -683,13 +754,61 @@ print(first)                        // E0308 if this line is added
   text cannot grow, shrink or be replaced inside the loop. Changing an element
   in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
   is a change followed by `break` or `return`.
-- **A change through a mutable view** (a `for mut` element, a `mut` pattern
-  binding) ends the other views of the same data, but not the views it was
-  made from.
+- **A change through a mutable view** (a `mut` name, a `for mut` element, a
+  `mut` pattern binding) ends the other views of the same data, but not the
+  views it was made from.
+- **A deferred expression** uses its views when its block exits, so they must
+  still be good then: `const first = names[0]`, `defer print(first)`, then
+  `names.clear()` is E0308.
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used.
 
 To keep data across a change, copy it: `const first = names[0].copy()`.
+
+**Mutable views.** `mut name = place` names a place in data owned elsewhere so
+that it can be changed in place. The place is a variable, a field, an element
+(`items[i]`, `grid[r][c]`), the value of an optional (`maybe!`),
+the value of a map entry (`map.get_or_insert(key, start)`), or any of these
+inside a `shared mut` object; the owner must be one that may change (a `var`,
+a `mut` parameter, `mut self`). A new value, a view such as `str` or a slice
+element, and a locked value cannot be named this way (E0213, E0713).
+
+```uni
+var groups = Map<String, Group>.new()
+for row in rows {
+    mut g = groups.get_or_insert(row.key, Group {})
+    g.count += 1                    // changes the entry in the map
+    g.total += row.value
+}
+
+mut first = lists[0]
+first.push(4)                       // changes lists[0]
+first = [7]                         // replaces lists[0]; the old list is freed
+print(lists)                        // fine: `first` is not used again
+```
+
+- **The owner is reached only through it.** From the declaration to its last
+  use, the data the view points into cannot be read, changed, moved or viewed
+  again except through the view (E0212). `print(lists.len)` between
+  `mut first = lists[0]` and `first.push(4)` is refused, and so is a second
+  `mut b = lists[1]` while `first` is in use. Fields are separate, as for other
+  views: `mut name = user.name` leaves `user.visits` free.
+- A `for mut` element and a `mut` pattern binding are mutable views too, and
+  follow the same rule: `for mut x in items { x += items[0] }` is E0212.
+- **Assigning to it changes the place.** A `mut` name is never pointed
+  somewhere else.
+- **It does not escape.** It is a view: returning it, storing it in a field,
+  moving it into an `own` parameter or capturing it in an owned closure needs
+  `.copy()` (E0303, E0307). A closure passed to a call may change the place
+  through it.
+- **Across `await`.** While a task waits, other tasks run, and they may change
+  a `shared mut` object through their own handles. A mutable view into one
+  cannot be used after an `await` (E0214); name the place again. A view into a
+  local's data may cross an `await`: no other task can reach it.
+- **`shared mut`.** Through one handle the rules above apply. A change made
+  through another handle while the view is in use stops a debug build where
+  the view is next used (section 15).
+- In C it is a pointer to the place, so it costs nothing.
 
 ### 10.4 Why this is enough
 
@@ -791,8 +910,41 @@ interface Store {
     fn load_blocking(self, key: str): Result<String>
 }
 ```
+- Interface methods have no type parameters of their own: a call through a
+  method table cannot be compiled once for each type argument. A generic method
+  implements one when its type parameters can be chosen to match it:
+  `fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>`
+  implements `fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>`
+  with `T` as `void`. Calls through the interface use that copy; direct calls
+  may use any `T`.
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
+- A `Box<any I>` can be copied, which copies the value inside, so a value that
+  holds a closure or a task cannot be boxed as `any I` (E0138).
+
+**What generic code does with a type argument.** A type parameter may stand for
+any type, but the type argument must suit what the generic code does with
+values of it. The compiler works this out from the body of each generic
+function, following its calls to other generic functions, and checks every
+call, function value and closure that gives type arguments:
+
+- Code that **keeps** values of `T` after the call that made them cannot be
+  given a view-bound type for `T` (E0315): `str`, `[T]`, `List<str>`, or a
+  struct holding one. A value is kept when it is an argument or the result of
+  an async function, what an async closure uses (each task keeps a copy),
+  what an owned closure captures, or the contents of a `shared` value. So
+  `later<str>(text)` is refused when `later` is async; `later<String>` is not.
+- Code that **copies** values of `T` cannot be given a type that cannot be
+  copied (E0316): a closure, a task, or a type holding one, and a `shared`
+  handle to one, since `x.copy()` on a handle copies the object. Values are
+  copied by `.copy()`, by the copies a task keeps (an async function's
+  read-only slice arguments, what an async closure uses), by `List.filled`
+  and `extend`, and by boxing as `any I`. `fn dup<T>(x: T): T { return x.copy() }`
+  cannot be given a closure; a list of `shared` handles to closures can be
+  copied, and the copies share the closures.
+
+The error points at the call that gives the type argument, and at the place in
+the generic code that keeps or copies the value.
 
 ## 12. Modules [core]
 
@@ -1292,7 +1444,7 @@ async fn main(): Result<void> {
 | `sqlite.open(path)`, `sqlite.open_blocking(path)` | `Result<Database>`; the file is created when missing, and `":memory:"` is a database in memory |
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
 | `db.query(sql, params)` | `Result<List<Row>>`, from one statement |
-| `db.transaction(body)` | `body: fn(Tx): Task<Result<void>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; other statements wait for it |
+| `db.transaction<T>(body)` | `body: fn(Tx): Task<Result<T>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; gives back what `body` returns; other statements wait for it |
 | `db.close()` | After the statements asked for before it; then every use is an error |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
 | `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
@@ -1491,7 +1643,9 @@ object keeps two kinds of counters for the places inside it:
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
   each remember the counters of the places they depend on, and check them
-  where the view is next used and before each element. The program stops with
+  where the view is next used and before each element. A mutable view (a `mut`
+  name, a `for mut` element, a `mut` binding) takes the counters again after
+  each change made through it. The program stops with
   "a `shared mut` value was changed while a view of it was still in use".
 - **Calls.** While a call runs, what it was given of the object, to read or as
   `mut`, is counted as held: by a function, a method, a function value or an
@@ -1544,6 +1698,7 @@ costs what the equivalent C costs.
 | String interpolation | None when passed to `print`; otherwise one allocation | The resulting text |
 | `error("...")` | One allocation for the message, on the failure path only | The message |
 | Owned closure with captures | One allocation | The captured values |
+| A `List<String>` passed as `[str]` | One allocation, and a pointer and length copied per element | A view per element, until the statement ends |
 | `shared` | Counter update when a handle is copied or dropped | One counter per object; a second only for types used with `weak` |
 | `shared mut` checks (section 15) | Where a view could be left behind: a counter update per change, a compare where the view is used, and a count around a call given part of the object | One 32-bit counter per kind of place that needs one; none otherwise |
 | `any Interface` | One indirect call per method call | One method-table pointer |
@@ -1672,6 +1827,19 @@ Code ranges:
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
 | `E07xx` | Async and UI rules |
+| `W0xxx` | Warnings |
+
+**Warnings.** A warning has a `W` code and the same parts as an error, with
+`warning[CODE]` on its first line and `"severity": "warning"` in JSON. It
+points at code that is legal but almost always a mistake. It never stops a
+program from building: `uni check` exits with status 0 when there are only
+warnings, `uni build`, `run` and `test` show them and go on, `uni fix`
+applies their safe fixes, and the language server shows them as warnings.
+Warnings in the standard library are not shown.
+
+| Code | Problem | Fix offered |
+|---|---|---|
+| `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
 
 The first codes, each with a worked example in `examples/errors/`:
 
@@ -1693,7 +1861,7 @@ The first codes, each with a worked example in `examples/errors/`:
 | `uni run [--release] [--watch] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
-| `uni check [paths] [--json]` | Report errors without building |
+| `uni check [paths] [--json]` | Report errors and warnings without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |
@@ -1898,10 +2066,20 @@ waiting then are cancelled. If every task is waiting and nothing can wake them,
 the program stops with a panic.
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
-waiting (or before it starts) and frees everything it holds, cancelling the
-task it was waiting for. Code after that `await` does not run. A spawned
-closure cannot be interrupted; its result is thrown away when it arrives. A
-timer simply stops counting.
+waiting (or before it starts). The task it was waiting for is cancelled
+first; then its `defer`s run and its values are dropped, newest first, as on
+a `return`. Code after that `await` does not run. A task that is waiting
+stops at once, before `cancel()` (or the drop that cancels it) returns; one
+that was about to run stops when its turn comes. If the task it waited for
+had already finished, it takes that value first and stops at its next
+`await`, so a value handed from one task to another is never lost on the way.
+In the same way, a value that reached `ch.receive()` but was never awaited,
+because the receiving task was cancelled or the task dropped, goes back to
+the channel ahead of the others. A spawned closure cannot be interrupted; its
+result is thrown away when it arrives. A timer simply stops counting.
+Cleanup that must happen when a task is cancelled, such as giving a
+connection back to a pool or rolling a transaction back, goes in a
+`defer`.
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
@@ -1929,9 +2107,11 @@ task may outlive the closure and the function that made it. Handles are
 copied as handles: the tasks share the object. It follows that the body cannot
 change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
-shared state behind `shared mut` or a `Mutex`. An async closure may be written
-inside a generic function; a value of a type parameter is copied with
-`.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+shared state behind `shared mut` or a `Mutex` (section 8.2). An async closure
+may be written inside a generic function; a value of a type parameter is copied with
+`.copy()` like any other, so the type argument must own its data and be one
+that can be copied (E0315, E0316; section 11), as for the type parameters of a
+generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -1944,6 +2124,7 @@ view.
 
 **Detached tasks.** `task.detach()` lets a task run to its end with nobody
 waiting for it (dropping a task cancels it instead); its result is dropped.
+A detached task still running when `main` ends is cancelled.
 A handler that streams server-sent events detaches the task that produces
 them.
 
@@ -1978,8 +2159,14 @@ ends (or, in the head of an `if`, loop or `match`, until that expression has
 its value), including when the statement leaves early through `?`, `return`
 or `break`. So nothing can keep a view into the locked value (E0713): take a
 number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
-(E0712). Locking a mutex the same thread already holds, as in
-`m.lock() += m.lock()`, is a panic instead of a hang.
+(E0712). Locking the same mutex twice in one statement, as in
+`m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
+in a statement of its own. In an iterator chain each element locks and
+releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
+Two different mutexes may be locked in one statement, in the order it reaches
+them; as in C, threads that lock the same two in opposite orders can wait for
+each other forever. Locking a mutex the same thread already holds through
+another handle to it is a panic instead of a hang.
 
 **Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
 threads send to and receive from, in order. Like a mutex it is a handle, and
@@ -2115,6 +2302,7 @@ type_atom    = path [ "<" type { "," type } ">" ]
 
 block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
+             | "mut" NAME [ ":" type ] "=" place
              | place assign_op expr
              | "if" condition block { "else" "if" condition block } [ "else" block ]
              | "while" condition block
@@ -2124,21 +2312,24 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | "defer" expr | "assert" expr | "unsafe" block
              | expr
 condition    = expr | "const" binding "=" expr
-arm          = pattern { "|" pattern } [ "if" expr ] "=>" ( expr | block )
+arm          = pattern { "|" pattern } [ "if" expr ] "=>" arm_body
+arm_body     = expr | block | place assign_op expr | "return" [ expr ] | "break" | "continue"
 pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"
 
 expr         = binary expression over the operators in section 6
+             | expr "??" ( "return" [ expr ] | "break" | "continue" )
 primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
              | type "{" [ field_init { "," field_init } ] "}"
-             | "if" expr "{" expr "}" "else" "{" expr "}"
+             | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
+               "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
-call         = primary "(" [ argument { "," argument } ] ")" [ block ]
+call         = primary [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ]
 argument     = [ NAME ":" ] [ "mut" ] expr
 
 STRING       = '"' { char | escape | interpolation } '"'
@@ -2148,6 +2339,4 @@ interpolation = "{" expr [ ":" format ] "}"
 
 ## 24. Open questions
 
-- Local mutable views.
-- Whether an owned closure may modify the values it captured.
 - Everything marked [draft] above.

@@ -17,8 +17,10 @@ error[E0138]: `fn(i64): i64` cannot be copied because it holds a closure or a ta
 error[E0209]: cannot modify `total` inside this closure
    --> compiler/tests/errors/async_closure_captures.uni:21:9
     |
+ 14 |     var total = 0
+    |         ----- keep state that changes between calls in a `shared mut` value and capture its handle, or in a struct with a `mut self` method
  21 |         total += n
-    |         ^^^^^ a returned or stored closure holds its own copy, which cannot change
+    |         ^^^^^ this closure keeps its own copy of `total`, so the change would not reach the `total` declared here
 
 error[E0101]: an async closure gives a task, but a function returning `i64` is expected
    --> compiler/tests/errors/async_closure_captures.uni:24:17

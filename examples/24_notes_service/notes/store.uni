@@ -10,17 +10,13 @@ pub struct Store {
     // A new note, with its tags, in one transaction.
     pub async fn create(self, author: str, draft: Draft): Result<Note> {
         var n = Note { id: 0, title: draft.title.copy(), body: draft.body.copy(), author: author.copy(), tags: draft.tags.copy() }
-        // The body of a transaction gives back no value, so the new id comes out through a mutex.
-        const id = Mutex.new(0)
-        await self.db.transaction(async (tx) => {
+        n.id = await self.db.transaction(async (tx) => {
             const added = await tx.exec("insert into notes (title, body, author) values (?, ?, ?)", [sqlite.text(draft.title), sqlite.text(draft.body), sqlite.text(author)])?
-            id.lock() = added.last_insert_id()
             for t in draft.tags {
                 await tx.exec("insert into tags (note, tag) values (?, ?)", [sqlite.int(added.last_insert_id()), sqlite.text(t)])?
             }
-            return
+            return added.last_insert_id()
         })?
-        n.id = id.lock()
         return n
     }
 
@@ -36,20 +32,18 @@ pub struct Store {
     // Changes a note its author owns; `None` when there is no such note of theirs.
     pub async fn update(self, id: i64, author: str, draft: Draft): Result<Note?> {
         const n = Note { id: id, title: draft.title.copy(), body: draft.body.copy(), author: author.copy(), tags: draft.tags.copy() }
-        const found = Mutex.new(false)
-        await self.db.transaction(async (tx) => {
+        const found = await self.db.transaction(async (tx) => {
             const changed = await tx.exec("update notes set title = ?, body = ? where id = ? and author = ?", [sqlite.text(draft.title), sqlite.text(draft.body), sqlite.int(id), sqlite.text(author)])?
             if changed.count() == 0 {
-                return
+                return false
             }
-            found.lock() = true
             await tx.exec("delete from tags where note = ?", [sqlite.int(id)])?
             for t in draft.tags {
                 await tx.exec("insert into tags (note, tag) values (?, ?)", [sqlite.int(id), sqlite.text(t)])?
             }
-            return
+            return true
         })?
-        if !found.lock() {
+        if !found {
             return Ok(None)
         }
         return Some(n)

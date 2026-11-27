@@ -1,0 +1,57 @@
+import http
+
+const NAMES: [str; 3] = ["ana", "ben", "cy"]
+const NUMS: [i64; 3] = [1, 2, 3]
+const PAIRS: [(str, i64); 2] = [("one", 1), ("two", 2)]
+const ORIGIN: (str, f64) = ("origin", 0.0)
+const GRID: [[u8; 2]; 2] = [[1, 2], [3, 4]]
+const FLAGS = [true, false]
+const LETTERS = ['a', 'b']
+
+fn pick(i: i64): str {
+    return NAMES[i]
+}
+
+fn all(): [str] {
+    return NAMES
+}
+
+fn pairs(): [(str, i64)] {
+    return PAIRS
+}
+
+fn signs(): [f64] {
+    return [-1.5, 0.0, 2.0]
+}
+
+fn count(xs: [str]): i64 {
+    return xs.len
+}
+
+fn main() {
+    print(NAMES)
+    print(NUMS)
+    print(NAMES[1])
+    print(pick(2))
+    print(all())
+    print(count(NAMES))
+    print(NAMES.join(", "))
+    print(NAMES.contains("ben"))
+    for n in NAMES {
+        print(n)
+    }
+    for (word, n) in PAIRS {
+        print("{word} {n}")
+    }
+    print(ORIGIN.0)
+    print(GRID[1][0])
+    print(FLAGS)
+    print(LETTERS)
+    print(pairs())
+    print(signs())
+    const first = NAMES[0]
+    print(first)
+    // The standard library's own: day and month names.
+    print(http.http_date(784111777000))
+    print(http.http_date(0))
+}

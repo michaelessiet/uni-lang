@@ -1,0 +1,7 @@
+error[E0316]: `dup` copies values of `T`, so `T` cannot be `fn(): i64`
+   --> compiler/tests/errors/generic_copy_closure.uni:13:15
+    |
+  3 |     return x.copy()
+    |            -------- copied here
+ 13 |     const g = dup(f)
+    |               ^^^^^^ `T` is `fn(): i64` here, which holds a closure or a task and cannot be copied

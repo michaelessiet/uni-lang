@@ -379,7 +379,7 @@ impl Server {
         let message = if d.label.is_empty() { d.message.clone() } else { format!("{}\n{}", d.message, d.label) };
         let mut o = vec![
             ("range".to_string(), a.range(d.span)),
-            ("severity".to_string(), 1i64.into()),
+            ("severity".to_string(), (if d.warning { 2i64 } else { 1i64 }).into()),
             ("code".to_string(), d.code.into()),
             ("source".to_string(), "uni".into()),
             ("message".to_string(), message.into()),
@@ -672,14 +672,35 @@ impl Server {
                 _ => {}
             }
         };
-        let mut s = open;
+        // Past type arguments written out, as in `db.transaction<i64>(`.
+        let mut end = open;
+        if end > file.base && text[end - 1] == b'>' {
+            let mut depth = 0i32;
+            let mut j = end;
+            while j > file.base {
+                j -= 1;
+                match text[j] {
+                    b'>' => depth += 1,
+                    b'<' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = j;
+                            break;
+                        }
+                    }
+                    b'(' | b')' | b'{' | b'}' | b'\n' | b';' => break,
+                    _ => {}
+                }
+            }
+        }
+        let mut s = end;
         while s > file.base && is_ident(text[s - 1] as char) {
             s -= 1;
         }
-        if s == open {
+        if s == end {
             return Json::Null;
         }
-        let name = &a.src.text[s..open];
+        let name = &a.src.text[s..end];
         let callable = |k: Kind| matches!(k, Kind::Function | Kind::Method | Kind::Variant);
         let label = match a.index.at(s as u32).filter(|u| callable(u.kind)) {
             Some(u) => u.hover.clone(),

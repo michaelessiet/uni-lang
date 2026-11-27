@@ -586,3 +586,98 @@ fn add() {} // trailing
     (block))
   (comment)
   (comment))
+
+================================================================================
+Mutable views
+================================================================================
+
+fn main() {
+    mut first = lists[0]
+    mut g: Group = groups.get_or_insert(key, Group {})
+    first.push(1)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (index_expression
+          (identifier)
+          (integer_literal)))
+      (variable_declaration
+        (identifier)
+        (type_identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (identifier))
+            (argument
+              (struct_expression
+                (identifier)
+                (initializer_list))))))
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (argument
+              (integer_literal))))))))
+
+================================================================================
+Match arms that assign or leave
+================================================================================
+
+fn main() {
+    match x {
+        Some(v) => total += v
+        Some(0) => continue,
+        Some(1) => break
+        None => return 0
+        _ => return
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (assignment_statement
+                (identifier)
+                (identifier)))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (integer_literal))
+              (continue_statement))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (integer_literal))
+              (break_statement))
+            (match_arm
+              (identifier)
+              (return_statement
+                (integer_literal)))
+            (match_arm
+              (identifier)
+              (return_statement))))))))

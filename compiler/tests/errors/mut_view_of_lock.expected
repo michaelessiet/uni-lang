@@ -1,0 +1,5 @@
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+  --> compiler/tests/errors/mut_view_of_lock.uni:3:13
+   |
+ 3 |     mut v = m.lock()
+   |             ^^^^^^^^ the mutex is released when this statement ends; copy what you need with `.copy()`

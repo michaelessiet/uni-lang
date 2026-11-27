@@ -54,8 +54,7 @@ fn main(): Result<void> {
 ```
 
 Commands that take lists of text, such as `del(keys)`, take `[str]`, so `r.del(["a", name])`
-works with any text. A `List<String>` is not a `[str]`: for a list made at run time, build the
-command with `redis.command` and `arg`, and run it with `r.run(c)`.
+works with any text, and so does a `List<String>` made at run time: `r.del(keys)`.
 
 ## Connecting
 

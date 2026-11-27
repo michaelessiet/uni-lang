@@ -520,6 +520,35 @@ ana
 - A view (`str`, `[T]`, or reading `names[0]`) points into data owned elsewhere. While a
   view is in use, its owner cannot change; the compiler checks this.
 
+To change a part of a value where it is, name the place with `mut`:
+
+```uni
+fn main() {
+    var counts = Map<String, i64>.new()
+    for word in "to be or not to be".split(" ") {
+        mut n = counts.get_or_insert(word, 0)       // the entry's place in the map
+        n += 1
+    }
+    print(counts)
+
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]                            // a name for `lists[0]`
+    first.push(10)
+    print(lists)
+}
+```
+
+```
+{"to": 2, "be": 2, "or": 1, "not": 1}
+[[1, 10], [2]]
+```
+
+- `mut name = place` works for an element, a field or a map entry, and costs nothing: it
+  is a pointer. `var n = counts.get_or_insert(word, 0)` would copy the number out instead,
+  and the compiler says so.
+- Until the last use of `first`, `lists` is reached only through it: reading or changing
+  `lists` in between is an error, because the place could move under `first`.
+
 ### 9. Shared data
 
 When several parts of a program need the same object, `shared` counts references to it.
@@ -652,7 +681,9 @@ circle with area 3.14
 ```
 
 - Closures are `(x) => expr` or `(x) => { ... }`. A closure passed to a function is
-  borrowed and costs nothing; one that is returned or stored owns copies of what it uses.
+  borrowed and costs nothing; one that is returned or stored owns copies of what it uses,
+  and never changes them. State kept between calls goes in a `shared mut` value the
+  closure captures, or in a struct with a `mut self` method.
 - A closure as the last argument can be written as a block after the call:
   `repeat(3) { total += 2 }`.
 - `<T: Ord>` limits a type parameter to types with an interface. `Eq`, `Ord` and `Hash`

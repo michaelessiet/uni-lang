@@ -1,0 +1,9 @@
+error[E0212]: `a` and `b` are mutable views of `counts` in use at the same time
+  --> compiler/tests/errors/mut_view_two_views.uni:4:13
+   |
+ 3 |     mut a = counts.get_or_insert("a", 0)
+   |         - `a` is a mutable view of `counts`: until its last use, reach `counts` only through it
+ 4 |     mut b = counts.get_or_insert("b", 0)
+   |             ^^^^^^ `b` is made from `counts` here
+ 5 |     a += 1
+   |     - `a` is still used here

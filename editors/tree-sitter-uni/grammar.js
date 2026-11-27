@@ -109,6 +109,11 @@ function expressionFamily(header) {
         ...BINARY_OPERATORS.map(([operator, precedence]) =>
           prec.left(precedence, seq(field('left', E($)), field('operator', operator), field('right', E($)))),
         ),
+        // `opt ?? return 0`: the right side may leave instead of giving a value.
+        prec.left(
+          PREC.coalesce,
+          seq(field('left', E($)), field('operator', '??'), field('right', choice(alias(header ? $._h_value_return : $._value_return, $.return_statement), $.break_statement, $.continue_statement))),
+        ),
       ),
 
     [n('unary_expression')]: $ =>
@@ -447,7 +452,7 @@ export default grammar({
 
     variable_declaration: $ =>
       seq(
-        field('kind', choice('const', 'var')),
+        field('kind', choice('const', 'var', 'mut')),
         field('pattern', $._binding),
         optional(seq(':', field('type', $._type))),
         '=',
@@ -479,6 +484,11 @@ export default grammar({
       ),
 
     return_statement: $ => seq('return', optional($._expression)),
+
+    // `return` after `??` takes the whole expression after it.
+    _value_return: $ => prec.right(seq('return', optional($._expression))),
+
+    _h_value_return: $ => prec.right(seq('return', optional($._header_expression))),
 
     break_statement: _ => 'break',
 
@@ -620,7 +630,18 @@ export default grammar({
         repeat(seq('|', field('pattern', $._pattern))),
         optional(seq('if', field('guard', $._expression))),
         '=>',
-        field('body', choice($.block, $._expression)),
+        field(
+          'body',
+          choice(
+            $.block,
+            $._expression,
+            // `Some(x) => total += x`, `None => return 0`
+            $.assignment_statement,
+            alias($._value_return, $.return_statement),
+            $.break_statement,
+            $.continue_statement,
+          ),
+        ),
       ),
 
     // ---------- literals ----------

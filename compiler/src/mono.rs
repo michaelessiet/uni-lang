@@ -296,18 +296,20 @@ impl Mono {
         match t {
             Ty::Struct(id) => {
                 let f = *self.p.structs[*id].methods.get(name)?;
-                let targs = match &self.p.structs[*id].template {
+                let mut targs = match &self.p.structs[*id].template {
                     Some((_, args)) => args.clone(),
                     None => vec![],
                 };
+                targs.extend(self.p.method_targs.get(&f).cloned().unwrap_or_default());
                 Some(self.fn_instance(f, targs))
             }
             Ty::Enum(id) => {
                 let f = *self.p.enums[*id].methods.get(name)?;
-                let targs = match &self.p.enums[*id].template {
+                let mut targs = match &self.p.enums[*id].template {
                     Some((t, args)) if *t != *id => args.clone(),
                     _ => vec![],
                 };
+                targs.extend(self.p.method_targs.get(&f).cloned().unwrap_or_default());
                 Some(self.fn_instance(f, targs))
             }
             _ => None,
@@ -357,6 +359,13 @@ impl Mono {
                     }
                 }
                 K::Match(m) => m.ty = self.subst(&m.ty, map),
+                // `Wrap<T>.Failed(...)` in generic code names the enum's abstract instance; its
+                // type, substituted above, is the concrete one.
+                K::Variant(eid, _, _) => {
+                    if let Ty::Enum(id) = e.ty {
+                        *eid = id;
+                    }
+                }
                 _ => {}
             }
         };

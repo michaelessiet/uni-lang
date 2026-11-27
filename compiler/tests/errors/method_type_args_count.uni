@@ -1,0 +1,13 @@
+// `map` has one type parameter of its own; `T` is the struct's.
+struct Holder<T> {
+    value: T
+
+    fn map<U>(self, f: fn(T): U): Holder<U> {
+        return Holder { value: f(self.value) }
+    }
+}
+
+fn main() {
+    const h = Holder<i64> { value: 1 }
+    print(h.map<i64, String>((v) => v).value)
+}

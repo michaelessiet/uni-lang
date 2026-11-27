@@ -58,8 +58,9 @@ UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" uni run examples/21_async.uni
 Every runnable example except the ones listed below, all of `examples/errors/`,
 and `bench/uni/bench.uni`:
 
-- Bindings, top-level constants, every operator of section 6, `as`, literal
-  typing from context, wrapping operators.
+- Bindings, `mut` names for places (mutable views), top-level constants,
+  every operator of section 6, `as`, literal typing from context, wrapping
+  operators.
 - `if`/`match` as statements and values, `while`, `for` over ranges (with
   `.step`), arrays, lists and slices, `for i, x`, `for mut x`, `break`,
   `continue`, `assert`, `panic`.
@@ -136,12 +137,14 @@ and `bench/uni/bench.uni`:
   `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
   `import os` (`os.args()`).
 - `@reorder`, `@inline`, `@noinline`; `test` blocks.
-- Generic functions and structs with bounds (`<T: Shape + Ord>`), type
-  arguments inferred from the arguments or written out (`largest<i64>(xs)`),
-  one compiled copy per set of type arguments.
+- Generic functions, structs and methods with bounds (`<T: Shape + Ord>`), type
+  arguments inferred from the arguments, closure results included, or written
+  out (`largest<i64>(xs)`, `db.transaction<i64>(body)`), one compiled copy per
+  set of type arguments.
 - Interfaces, `implements`, and `Box<any I>` with one method table per
   concrete type. Interface methods may be `async fn` or `@blocking` and have
-  defaults. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
+  defaults; a generic method implements one with the type arguments that make
+  it match. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
   have them, so `<`, `sort` and `T: Ord` work on structs, tuples and enums.
 - Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
   pointer into the caller's data.
@@ -165,7 +168,9 @@ and `bench/uni/bench.uni`:
   One event loop on the main thread runs them (`runtime_async.h`, included
   only in programs that use async); `spawn` runs closures on a pthread pool
   with one worker per core. `shared` counts are atomic only for types whose
-  handles a spawned closure captures or returns.
+  handles a spawned closure captures or returns. Cancelling a waiting task
+  runs its cleanup at once, inner tasks first; detached tasks still running
+  when `main` ends are cancelled too.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
 interfaces, the `Iterator` interface, `&mut T` returns,
@@ -182,9 +187,7 @@ Known gaps in checking:
 - A `var` view made through a handle kept in another `shared mut` object is
   checked against the object it points into, not against the place holding the
   handle (section 15).
-- An owned closure cannot modify what it captured (an open question in
-  SPEC.md section 24; for now it is an error, E0209), and closures cannot be
-  copied (E0138).
+- Closures cannot be copied (E0138).
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
@@ -232,9 +235,10 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0134 | An interface method without `self` |
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
-| E0138 | Copying a value that holds a closure |
+| E0138 | Copying a value that holds a closure, or boxing one as `any I` |
 | E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
+| E0158 | One mutex locked twice in one statement |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
 | E0203 | `mut` at a call whose parameter is not `mut` (safe fix) |
@@ -245,6 +249,10 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0208 | A `mut` argument, or a closure argument that changes a value, overlapping another argument; an operand changing what an earlier one points into |
 | E0209 | Modifying a variable an owned closure captured |
 | E0210 | Modifying data inside a `shared` (not `shared mut`) value |
+| E0211 | A `var` that copies a value out of `map.get_or_insert` |
+| E0212 | An owner used while a mutable view of it is in use |
+| E0213 | `mut name = ...` on something that is not a place |
+| E0214 | A mutable view into `shared mut` data used after `await` |
 | E0301 | Use of a moved value |
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
@@ -252,6 +260,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0305 | A view variable given an owned value, or assigned a temporary |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
+| E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
+| E0316 | A type that cannot be copied given to generic code that copies values of it |
 | E0401 | `match` does not cover a case |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
@@ -281,6 +291,10 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0707 | `await` in a part of an expression that may not run |
 | E0708 | `await` on something that is not a task |
 | E0900 | A feature this compiler does not support yet |
+| W0001 | Warning: a number interpolated on its own, as in `"\\d{4}"` (safe fix: `\{4\}`) |
+
+Warnings (`W` codes) are shown as `warning[W0001]` and never stop a build;
+`uni fix` applies their safe fixes.
 
 A debug-build check that fails prints `panic: <what happened>` and the
 `--> file:line:col` of the operation to standard error, and exits with status

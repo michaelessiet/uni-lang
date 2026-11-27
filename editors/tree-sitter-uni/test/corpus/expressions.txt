@@ -755,3 +755,118 @@ fn main() {
           (string_literal
             (string_content))
           (float_literal))))))
+
+================================================================================
+Type arguments on method calls
+================================================================================
+
+async fn main() {
+    const id = await db.transaction<i64>(async (tx) => {
+        return 1
+    })?
+    const s = h.map<String>((v) => "x").value
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (try_expression
+          (await_expression
+            (call_expression
+              (generic_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (type_arguments
+                  (type_identifier)))
+              (arguments
+                (argument
+                  (closure_expression
+                    (closure_parameters
+                      (closure_parameter
+                        (identifier)))
+                    (block
+                      (return_statement
+                        (integer_literal))))))))))
+      (variable_declaration
+        (identifier)
+        (field_expression
+          (call_expression
+            (generic_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type_identifier)))
+            (arguments
+              (argument
+                (closure_expression
+                  (closure_parameters
+                    (closure_parameter
+                      (identifier)))
+                  (string_literal
+                    (string_content))))))
+          (identifier))))))
+
+================================================================================
+Leaving from the right of ??
+================================================================================
+
+fn main() {
+    const a = first(xs) ?? return -1
+    const b = parse(x) ?? continue
+    t += parse(y) ?? break
+    const c = get(m) ?? return
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (return_statement
+            (unary_expression
+              (integer_literal)))))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (continue_statement)))
+      (assignment_statement
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (break_statement)))
+      (variable_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))
+          (return_statement))))))

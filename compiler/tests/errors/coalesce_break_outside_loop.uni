@@ -1,0 +1,5 @@
+fn main() {
+    const xs = [1, 2]
+    const first = xs.first() ?? break
+    print(first)
+}

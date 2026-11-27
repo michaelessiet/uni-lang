@@ -2479,10 +2479,7 @@ pub struct Subscriber {
             return Err(bad_reply(self.config, e))
         }
         const got = next ?? None
-        if got == None {
-            return false
-        }
-        const r = got ?? Reply.Nil
+        const r = got ?? return false
         if const m = error_text(r) {
             self.state.lock().failure = Some(m.copy())
             return true

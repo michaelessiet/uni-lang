@@ -1,0 +1,9 @@
+error[E0308]: `r` is used after `keys` was changed
+  --> compiler/tests/errors/element_views_frozen.uni:9:11
+   |
+ 7 |     const r = rest(keys)
+   |           - `r` is a view of `keys`, not a copy
+ 8 |     keys.push("d")
+   |     -------------- `keys` is changed here
+ 9 |     print(r)
+   |           ^ `r` points into `keys` as it was before

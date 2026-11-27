@@ -1,0 +1,7 @@
+error[E0315]: `start` keeps values of `U`, so `U` cannot be the view type `List<str>`
+   --> compiler/tests/errors/generic_view_through_calls.uni:17:15
+    |
+  7 |         return value.copy()
+    |                ----- this closure keeps `value`
+ 17 |     const f = start(words)
+    |               ^^^^^^^^^^^^ `U` is `List<str>` here, which refers to data owned elsewhere
