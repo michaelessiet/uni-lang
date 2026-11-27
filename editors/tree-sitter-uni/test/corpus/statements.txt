@@ -586,3 +586,53 @@ fn add() {} // trailing
     (block))
   (comment)
   (comment))
+
+================================================================================
+Match arms that assign or leave
+================================================================================
+
+fn main() {
+    match x {
+        Some(v) => total += v
+        Some(0) => continue,
+        Some(1) => break
+        None => return 0
+        _ => return
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (assignment_statement
+                (identifier)
+                (identifier)))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (integer_literal))
+              (continue_statement))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (integer_literal))
+              (break_statement))
+            (match_arm
+              (identifier)
+              (return_statement
+                (integer_literal)))
+            (match_arm
+              (identifier)
+              (return_statement))))))))

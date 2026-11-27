@@ -439,6 +439,10 @@ match s {
 
 - In expressions a variant is written `Type.Variant`. Inside `match`, where the
   type is known, patterns use the bare variant name.
+- An arm's body is an expression, a block, or one assignment, `return`,
+  `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
+  `match` used as a value, an arm that leaves this way gives no value, so the
+  other arms decide the type.
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
@@ -2109,7 +2113,8 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | "defer" expr | "assert" expr | "unsafe" block
              | expr
 condition    = expr | "const" binding "=" expr
-arm          = pattern { "|" pattern } [ "if" expr ] "=>" ( expr | block )
+arm          = pattern { "|" pattern } [ "if" expr ] "=>" arm_body
+arm_body     = expr | block | place assign_op expr | "return" [ expr ] | "break" | "continue"
 pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"

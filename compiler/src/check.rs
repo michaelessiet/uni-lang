@@ -5714,7 +5714,7 @@ impl<'a> Checker<'a> {
                 let poisoned = matches!(block.stmts.last(), Some(ir::Stmt::Expr(e)) if e.ty.is_poison());
                 let ty = if poisoned {
                     Ty::Poison
-                } else if always_returns(&block) {
+                } else if always_returns(&block) || matches!(block.stmts.last(), Some(ir::Stmt::Break | ir::Stmt::Continue)) {
                     Ty::Never
                 } else {
                     Ty::Void
@@ -5735,7 +5735,7 @@ impl<'a> Checker<'a> {
                 let a = self.show(&ty);
                 let b = self.show(&v.ty);
                 self.err(
-                    Diagnostic::new("E0101", format!("the branches have different types: `{}` and `{}`", a, b), v.span, format!("this is {} `{}`", article(&b), b))
+                    Diagnostic::new("E0101", format!("the branches have different types: `{}` and `{}`", a, b), v.span, if v.ty == Ty::Void { "this gives no value".to_string() } else { format!("this is {} `{}`", article(&b), b) })
                         .related(span, "every branch must give the same type"),
                 );
                 out.push(v);

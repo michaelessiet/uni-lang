@@ -630,7 +630,18 @@ export default grammar({
         repeat(seq('|', field('pattern', $._pattern))),
         optional(seq('if', field('guard', $._expression))),
         '=>',
-        field('body', choice($.block, $._expression)),
+        field(
+          'body',
+          choice(
+            $.block,
+            $._expression,
+            // `Some(x) => total += x`, `None => return 0`
+            $.assignment_statement,
+            alias($._value_return, $.return_statement),
+            $.break_statement,
+            $.continue_statement,
+          ),
+        ),
       ),
 
     // ---------- literals ----------

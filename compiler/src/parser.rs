@@ -935,34 +935,39 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let target = self.expr()?;
-                let op = match self.peek() {
-                    Tok::Eq => Some(None),
-                    Tok::PlusEq => Some(Some(BinOp::Add)),
-                    Tok::MinusEq => Some(Some(BinOp::Sub)),
-                    Tok::StarEq => Some(Some(BinOp::Mul)),
-                    Tok::SlashEq => Some(Some(BinOp::Div)),
-                    Tok::PercentEq => Some(Some(BinOp::Rem)),
-                    Tok::AmpEq => Some(Some(BinOp::BitAnd)),
-                    Tok::PipeEq => Some(Some(BinOp::BitOr)),
-                    Tok::CaretEq => Some(Some(BinOp::BitXor)),
-                    Tok::ShlEq => Some(Some(BinOp::Shl)),
-                    _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    let op_lo = self.span();
-                    if op == Some(BinOp::Shr) {
-                        self.advance();
-                        self.advance();
-                    }
-                    self.advance();
-                    let op_span = op_lo.to(self.prev_span());
-                    let value = self.expr()?;
-                    return Ok(Stmt::Assign { target, op, op_span, value });
-                }
-                Ok(Stmt::Expr(target))
+                self.assignment(target)
             }
         }
+    }
+
+    /// An expression statement, or an assignment when an assignment operator follows `target`.
+    fn assignment(&mut self, target: Expr) -> PResult<Stmt> {
+        let op = match self.peek() {
+            Tok::Eq => Some(None),
+            Tok::PlusEq => Some(Some(BinOp::Add)),
+            Tok::MinusEq => Some(Some(BinOp::Sub)),
+            Tok::StarEq => Some(Some(BinOp::Mul)),
+            Tok::SlashEq => Some(Some(BinOp::Div)),
+            Tok::PercentEq => Some(Some(BinOp::Rem)),
+            Tok::AmpEq => Some(Some(BinOp::BitAnd)),
+            Tok::PipeEq => Some(Some(BinOp::BitOr)),
+            Tok::CaretEq => Some(Some(BinOp::BitXor)),
+            Tok::ShlEq => Some(Some(BinOp::Shl)),
+            _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let op_lo = self.span();
+            if op == Some(BinOp::Shr) {
+                self.advance();
+                self.advance();
+            }
+            self.advance();
+            let op_span = op_lo.to(self.prev_span());
+            let value = self.expr()?;
+            return Ok(Stmt::Assign { target, op, op_span, value });
+        }
+        Ok(Stmt::Expr(target))
     }
 
     /// `return [value]`, `break` or `continue`: a statement, the right side of `??`, or the
@@ -1028,7 +1033,22 @@ impl<'a> Parser<'a> {
             }
             let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
             self.expect(Tok::FatArrow)?;
-            let body = if self.at(&Tok::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
+            let body = if self.at(&Tok::LBrace) {
+                ArmBody::Block(self.block()?)
+            } else {
+                // `None => return 0` and `Some(x) => total += x` are statements in a block of their own.
+                let lo = self.span();
+                let s = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+                    self.jump()?
+                } else {
+                    let e = self.expr()?;
+                    self.assignment(e)?
+                };
+                match s {
+                    Stmt::Expr(e) => ArmBody::Expr(e),
+                    s => ArmBody::Block(Block { stmts: vec![s], span: lo.to(self.prev_span()) }),
+                }
+            };
             arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;

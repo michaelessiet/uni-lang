@@ -164,18 +164,10 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
             }
             c.host = value.copy()
         }
-        "port" => {
-            c.port = port_of(value)?
-        }
-        "user" => {
-            c.user = value.copy()
-        }
-        "password" => {
-            c.password = value.copy()
-        }
-        "dbname" => {
-            c.database = value.copy()
-        }
+        "port" => c.port = port_of(value)?
+        "user" => c.user = value.copy()
+        "password" => c.password = value.copy()
+        "dbname" => c.database = value.copy()
         "sslmode" => {
             const modes = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
             if !modes.contains(value) {
@@ -183,18 +175,10 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
             }
             c.sslmode = value.copy()
         }
-        "application_name" => {
-            c.application_name = value.copy()
-        }
-        "connect_timeout" => {
-            c.connect_timeout_ms = number(key, value)? * 1000
-        }
-        "connect_timeout_ms" => {
-            c.connect_timeout_ms = number(key, value)?
-        }
-        "timeout_ms" => {
-            c.timeout_ms = number(key, value)?
-        }
+        "application_name" => c.application_name = value.copy()
+        "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
+        "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
+        "timeout_ms" => c.timeout_ms = number(key, value)?
         "max_connections" => {
             c.max_connections = number(key, value)?
             if c.max_connections < 1 {
@@ -213,9 +197,7 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
         "sslrootcert" | "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
             return error("the option {key} is not supported; for a certificate authority of your own, name its file in SSL_CERT_FILE")
         }
-        _ => {
-            c.settings[key] = value.copy()
-        }
+        _ => c.settings[key] = value.copy()
     }
 }
 
