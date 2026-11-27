@@ -426,12 +426,65 @@ fn parse_int_literal(text: &str) -> Option<u128> {
 fn is_untyped_literal(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Int(_) | ast::ExprKind::Float(_) | ast::ExprKind::Null => true,
-        ast::ExprKind::Unary(UnOp::Neg, x) | ast::ExprKind::Paren(x) => is_untyped_literal(x),
+        ast::ExprKind::Unary(UnOp::Neg | UnOp::BitNot, x) | ast::ExprKind::Paren(x) => is_untyped_literal(x),
         ast::ExprKind::Binary(op, l, r) => {
-            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) && is_untyped_literal(l) && is_untyped_literal(r)
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::AddWrap
+                    | BinOp::SubWrap
+                    | BinOp::MulWrap
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) && is_untyped_literal(l)
+                && is_untyped_literal(r)
+        }
+        // `if c { 1 } else { 2 }` and a `match` of numbers, which take their type from around them.
+        ast::ExprKind::If(ifx) => untyped_if(ifx),
+        ast::ExprKind::Match(m) => {
+            !m.arms.is_empty()
+                && m.arms.iter().all(|a| match &a.body {
+                    ast::ArmBody::Expr(e) => is_untyped_literal(e),
+                    ast::ArmBody::Block(b) => untyped_block(b),
+                })
         }
         _ => false,
     }
+}
+
+fn untyped_if(ifx: &ast::IfExpr) -> bool {
+    untyped_block(&ifx.then)
+        && match &ifx.else_ {
+            Some(ast::Else::Block(b)) => untyped_block(b),
+            Some(ast::Else::If(i)) => untyped_if(i),
+            None => false,
+        }
+}
+
+fn untyped_block(b: &ast::Block) -> bool {
+    matches!(b.stmts.as_slice(), [ast::Stmt::Expr(e)] if is_untyped_literal(e))
+}
+
+/// A number literal, which becomes one node of the typed program.
+fn is_bare_number(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
+        ast::ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ast::ExprKind::Int(_) | ast::ExprKind::Float(_)),
+        ast::ExprKind::Paren(x) => is_bare_number(x),
+        _ => false,
+    }
+}
+
+/// A block whose value is a bare number: `{ 0 }`.
+fn block_is_literal(b: &ast::Block) -> bool {
+    matches!(b.stmts.as_slice(), [ast::Stmt::Expr(e)] if is_bare_number(e))
 }
 
 /// The value type inside `T?` and `Result<T>`, for typing literals.
@@ -4272,7 +4325,7 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::List(items) => self.list_literal(items, span, exp),
             ast::ExprKind::Tuple(items) => {
-                let exp_elems = match exp {
+                let exp_elems = match exp.map(literal_target) {
                     Some(Ty::Tuple(ts)) if ts.len() == items.len() => Some(ts.clone()),
                     _ => None,
                 };
@@ -4983,6 +5036,8 @@ impl<'a> Checker<'a> {
     }
 
     fn unary(&mut self, op: UnOp, x: &ast::Expr, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        // The operand has the value's type: an `i64?` expected of `-x` is an `i64` made into one.
+        let exp = exp.map(literal_target);
         match op {
             UnOp::Neg => {
                 if let ast::ExprKind::Int(text) = &x.kind {
@@ -5076,7 +5131,9 @@ impl<'a> Checker<'a> {
                 self.mk(K::Coalesce(Box::new(a), Box::new(b), borrow), inner, span)
             }
             _ => {
-                let (mut a, mut b) = if op.is_comparison() { self.unify_pair(l, r, None) } else { self.unify_pair(l, r, exp) };
+                // The operands have the value's type: a `Result<i64>` or `i64?` expected of `a * b`
+                // is an `i64` made into one afterwards.
+                let (mut a, mut b) = if op.is_comparison() { self.unify_pair(l, r, None) } else { self.unify_pair(l, r, exp.map(literal_target)) };
                 if a.ty.is_poison() || b.ty.is_poison() {
                     return ir::Expr::poison(span);
                 }
@@ -5715,13 +5772,26 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn unify_branches(&mut self, values: Vec<ir::Expr>, exp: Option<&Ty>, span: Span) -> (Vec<ir::Expr>, Ty) {
+    /// The type of an `if` or `match` value. `lits` tells which branches are a bare number:
+    /// with nothing expected, they take the type of the other branches, as in
+    /// `if c { 0 } else { small }`.
+    fn unify_branches(&mut self, values: Vec<ir::Expr>, lits: &[bool], exp: Option<&Ty>, span: Span) -> (Vec<ir::Expr>, Ty) {
         let ty = match exp {
             Some(t) if !t.is_poison() => t.clone(),
-            _ => values.iter().map(|v| v.ty.clone()).find(|t| *t != Ty::Never).unwrap_or(Ty::Never),
+            _ => {
+                let typed = values.iter().zip(lits).find(|(v, lit)| v.ty != Ty::Never && !**lit).map(|(v, _)| v.ty.clone());
+                typed.or_else(|| values.iter().map(|v| v.ty.clone()).find(|t| *t != Ty::Never)).unwrap_or(Ty::Never)
+            }
         };
         let mut out = vec![];
-        for v in values {
+        for (i, mut v) in values.into_iter().enumerate() {
+            if exp.is_none() && lits.get(i) == Some(&true) && v.ty != ty {
+                match (&v.kind, &ty) {
+                    (K::Int(n), Ty::Int(k)) if *n >= k.min() && *n <= k.max() => v.ty = ty.clone(),
+                    (K::Float(_), Ty::F32 | Ty::F64) => v.ty = ty.clone(),
+                    _ => {}
+                }
+            }
             if exp.is_none() && v.ty != ty && v.ty != Ty::Never && !v.ty.is_poison() && !ty.is_poison() && !self.can_coerce(&v.ty, &ty) {
                 let a = self.show(&ty);
                 let b = self.show(&v.ty);
@@ -5748,13 +5818,16 @@ impl<'a> Checker<'a> {
             }
         };
         let then = self.block_value(&ifx.then, exp);
+        let then_lit = block_is_literal(&ifx.then);
+        let mut lits = vec![then_lit, false];
         let els = match &ifx.else_ {
             Some(ast::Else::Block(b)) => {
-                let e2 = if exp.is_none() && then.ty != Ty::Never { Some(then.ty.clone()) } else { exp.cloned() };
+                lits[1] = block_is_literal(b);
+                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit { Some(then.ty.clone()) } else { exp.cloned() };
                 self.block_value(b, e2.as_ref())
             }
             Some(ast::Else::If(inner)) => {
-                let e2 = if exp.is_none() && then.ty != Ty::Never { Some(then.ty.clone()) } else { exp.cloned() };
+                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit { Some(then.ty.clone()) } else { exp.cloned() };
                 self.if_value(inner, inner.span, e2.as_ref())
             }
             None => {
@@ -5762,7 +5835,7 @@ impl<'a> Checker<'a> {
                 return ir::Expr::poison(span);
             }
         };
-        let (mut vals, ty) = self.unify_branches(vec![then, els], exp, span);
+        let (mut vals, ty) = self.unify_branches(vec![then, els], &lits, exp, span);
         let els = vals.pop().unwrap();
         let then = vals.pop().unwrap();
         self.mk(K::If(Box::new(cond), Box::new(then), Box::new(els)), ty, span)
@@ -5796,6 +5869,7 @@ impl<'a> Checker<'a> {
         let was_taking = std::mem::replace(&mut self.cur.taking, takes);
         let mut arms = vec![];
         let mut values = vec![];
+        let mut lits = vec![];
         let mut first_ty: Option<Ty> = None;
         for arm in &m.arms {
             self.push_scope();
@@ -5823,14 +5897,16 @@ impl<'a> Checker<'a> {
                         (None, Some(t)) => Some(t.clone()),
                         _ => None,
                     };
-                    let v = match &arm.body {
-                        ast::ArmBody::Expr(e) => self.expr(e, e2.as_ref()),
-                        ast::ArmBody::Block(b) => self.block_value(b, e2.as_ref()),
+                    let (v, lit) = match &arm.body {
+                        ast::ArmBody::Expr(e) => (self.expr(e, e2.as_ref()), is_bare_number(e)),
+                        ast::ArmBody::Block(b) => (self.block_value(b, e2.as_ref()), block_is_literal(b)),
                     };
-                    if first_ty.is_none() && v.ty != Ty::Never {
+                    // A bare number gives no type to the arms after it.
+                    if first_ty.is_none() && v.ty != Ty::Never && !lit {
                         first_ty = Some(v.ty.clone());
                     }
                     values.push(v);
+                    lits.push(lit);
                     ir::ArmBody::Expr(ir::Expr::poison(arm.span))
                 }
             };
@@ -5841,7 +5917,7 @@ impl<'a> Checker<'a> {
         self.cur.taking = was_taking;
         let mut ty = Ty::Void;
         if let Some(exp) = mode {
-            let (vals, t) = self.unify_branches(values, exp, span);
+            let (vals, t) = self.unify_branches(values, &lits, exp, span);
             for (arm, v) in arms.iter_mut().zip(vals) {
                 arm.body = ir::ArmBody::Expr(v);
             }
@@ -6339,7 +6415,12 @@ impl<'a> Checker<'a> {
                     }
                     "Some" => {
                         let Some(a) = self.single_arg(args, &n.name, span) else { return ir::Expr::poison(span) };
-                        let inner = match exp {
+                        // `Some(x)` where a `Result<T?>` is expected is its success value.
+                        let target = match exp {
+                            Some(Ty::Result(v, _)) => Some(&**v),
+                            e => e,
+                        };
+                        let inner = match target {
                             Some(Ty::Option(t)) => Some((**t).clone()),
                             _ => None,
                         };

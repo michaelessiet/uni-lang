@@ -1,0 +1,41 @@
+// Number literals take their type from the values around them: from the other branches of an
+// `if` or `match`, from the other operand, and through an expected `Result` or optional.
+fn scaled(neg: bool, x: i64): Result<i64> {
+    return (if neg { -1 } else { 1 }) * x
+}
+
+fn masked(c: bool, x: i64): i64? {
+    return ~(if c { 1 } else { 0 }) & x
+}
+
+fn pair(): (i64, f32)? {
+    return (1, 2.5)
+}
+
+fn maybe(c: bool): Result<u16?> {
+    if c {
+        return Some(65535)
+    }
+    return None
+}
+
+fn main() {
+    const small: i8 = 3
+    const f: f32 = 1.5
+    const c = true
+    const a = if c { 0 } else { small }
+    const b = match small {
+        0 => 5,
+        1 => (-1),
+        _ => small,
+    }
+    const g = if c { 2.5 } else { f }
+    print("{a} {b} {g}")
+    print((if c { 1 } else { 2 }) >= small)
+    const byte: u8 = 7
+    print(((1 *% 166) | 16) - (byte & 15))
+    print(scaled(true, 4))
+    print(masked(false, 6))
+    print(pair())
+    print(maybe(true))
+}
