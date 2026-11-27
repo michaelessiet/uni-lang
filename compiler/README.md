@@ -140,7 +140,8 @@ and `bench/uni/bench.uni`:
   arguments inferred from the arguments or written out (`largest<i64>(xs)`),
   one compiled copy per set of type arguments.
 - Interfaces, `implements`, and `Box<any I>` with one method table per
-  concrete type. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
+  concrete type. Interface methods may be `async fn` or `@blocking` and have
+  defaults. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
   have them, so `<`, `sort` and `T: Ord` work on structs, tuples and enums.
 - Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
   pointer into the caller's data.

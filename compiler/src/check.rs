@@ -135,19 +135,26 @@ struct TParam<'a> {
     decl: &'a [ast::TypeExpr],
 }
 
-struct IfaceMethodInfo {
+struct IfaceMethodInfo<'a> {
     name: String,
     span: Span,
     self_mode: ParamMode,
     params: Vec<(String, ParamMode, Ty)>,
+    /// Each parameter's default value, written in the interface.
+    defaults: Vec<Option<&'a ast::Expr>>,
+    /// For an `async fn`, the copy of each read-only parameter that the task keeps, as for
+    /// an async function.
+    copied: Vec<Option<Ty>>,
     ret: Ty,
+    is_async: bool,
+    blocking: bool,
 }
 
 struct IfaceInfo<'a> {
     name: String,
     span: Span,
     decl: &'a ast::InterfaceDecl,
-    methods: Vec<IfaceMethodInfo>,
+    methods: Vec<IfaceMethodInfo<'a>>,
 }
 
 struct ConstInfo<'a> {
@@ -805,7 +812,15 @@ impl<'a> Checker<'a> {
                 methods: i
                     .methods
                     .iter()
-                    .map(|m| ir::IfaceMethod { name: m.name.clone(), params: m.params.iter().map(|p| (p.1, p.2.clone())).collect(), ret: m.ret.clone() })
+                    .map(|m| ir::IfaceMethod {
+                        name: m.name.clone(),
+                        // An async method's table entry takes the copies its task keeps, and gives the task.
+                        params: m.params.iter().zip(&m.copied).map(|(p, c)| match c {
+                            Some(t) => (ParamMode::Own, t.clone()),
+                            None => (p.1, p.2.clone()),
+                        }).collect(),
+                        ret: if m.is_async { Ty::Task(Box::new(m.ret.clone())) } else { m.ret.clone() },
+                    })
                     .collect(),
             })
             .collect();
@@ -1127,19 +1142,57 @@ impl<'a> Checker<'a> {
                         ParamMode::Read
                     }
                 };
+                let blocking = m.attrs.iter().any(|a| a.name == "blocking");
+                for a in &m.attrs {
+                    if a.name != "blocking" {
+                        self.err(Diagnostic::new("E0006", format!("unknown attribute `@{}` on an interface method", a.name), a.span, "an interface method may only be `@blocking`"));
+                    }
+                }
+                if m.is_async && blocking {
+                    self.err(Diagnostic::new("E0703", "an async function cannot be `@blocking`", m.name.span, "waiting would stop every other task"));
+                }
+                if m.is_async && self_mode == ParamMode::Mut {
+                    self.err(Diagnostic::new("E0705", "an async method cannot take `mut self`", m.name.span, "the task keeps its arguments until it finishes, after its caller has moved on"));
+                }
                 let mut ps = vec![];
+                let mut defaults = vec![];
+                let mut copied = vec![];
                 for p in params {
                     let ty = match &p.ty {
                         Some(t) => self.resolve_type(t),
                         None => Ty::Poison,
                     };
+                    let copy = if m.is_async && p.mode == ParamMode::Read { self.task_copy(&ty) } else { None };
+                    // The rules of an async function's parameters.
+                    if m.is_async && !ty.is_poison() {
+                        let seen = if copy.is_some() { copy.clone().unwrap() } else { ty.clone() };
+                        let bad = p.mode == ParamMode::Mut
+                            || (p.mode == ParamMode::Read && copy.is_none() && self.is_owned(&ty))
+                            || is_view_type(&seen)
+                            || matches!(seen, Ty::Iter(_))
+                            || (p.mode == ParamMode::Read && matches!(seen, Ty::Fn(..)));
+                        if bad {
+                            let shown = self.show(&ty);
+                            self.err(Diagnostic::new(
+                                "E0705",
+                                format!("an async method cannot take `{}{}: {}`", if p.mode == ParamMode::Mut { "mut " } else { "" }, p.name.name, shown),
+                                p.span,
+                                "the task keeps its arguments until it finishes, so they must own their data",
+                            ));
+                        }
+                    }
                     ps.push((p.name.name.clone(), p.mode, ty));
+                    defaults.push(p.default.as_ref());
+                    copied.push(copy);
                 }
                 let ret = match &m.ret {
                     Some(t) => self.resolve_type(t),
                     None => Ty::Void,
                 };
-                methods.push(IfaceMethodInfo { name: m.name.name.clone(), span: m.name.span, self_mode, params: ps, ret });
+                if m.is_async {
+                    self.uses_async = true;
+                }
+                methods.push(IfaceMethodInfo { name: m.name.name.clone(), span: m.name.span, self_mode, params: ps, defaults, copied, ret, is_async: m.is_async, blocking });
             }
             self.ifaces[i].methods = methods;
         }
@@ -1437,6 +1490,8 @@ impl<'a> Checker<'a> {
                     let iname = self.ifaces[*i].name.clone();
                     let (mname, mspan) = (m.name.clone(), m.span);
                     let want = self.describe_sig(&mname, m.self_mode, &m.params.iter().map(|p| (p.1, p.2.clone())).collect::<Vec<_>>(), &m.ret);
+                    let want = format!("{}{}{}", if m.blocking { "@blocking " } else { "" }, if m.is_async { "async " } else { "" }, want);
+                    let (want_async, want_blocking) = (m.is_async, m.blocking);
                     let Some(&fid) = methods.get(&mname) else {
                         self.err(
                             Diagnostic::new("E0131", format!("`{}` does not define `{}`, which `{}` requires", tname, mname, iname), *ispan, format!("`{}` needs `{}`", iname, want))
@@ -1452,12 +1507,19 @@ impl<'a> Checker<'a> {
                     let got_params: Vec<(ParamMode, Ty)> = f.params.iter().skip(1).map(|p| (p.mode, p.ty.clone())).collect();
                     let m = &self.ifaces[*i].methods[mi];
                     let want_params: Vec<(ParamMode, Ty)> = m.params.iter().map(|p| (p.1, p.2.clone())).collect();
-                    let ok = self_mode == Some(m.self_mode) && got_params == want_params && f.ret == m.ret && !f.ret_ref;
+                    let ok = self_mode == Some(m.self_mode) && got_params == want_params && f.ret == m.ret && !f.ret_ref && f.is_async == want_async;
                     if !ok {
                         let fspan = f.span;
                         self.err(
                             Diagnostic::new("E0132", format!("`{}` in `{}` does not match `{}`", mname, tname, iname), fspan, format!("expected `{}`", want))
                                 .related(mspan, "declared here"),
+                        );
+                    } else if f.blocking && !want_blocking {
+                        // A call through the interface must know that it may wait.
+                        let fspan = f.span;
+                        self.err(
+                            Diagnostic::new("E0132", format!("`{}` in `{}` is `@blocking`, but `{}` does not say so", mname, tname, iname), fspan, "it may wait, and a call through the interface would not know")
+                                .related(mspan, "mark this `@blocking` too"),
                         );
                     }
                 }
@@ -7359,12 +7421,17 @@ impl<'a> Checker<'a> {
             }
             return ir::Expr::poison(span);
         };
-        let (out, ret) = self.iface_args(i, mi, recv, base, args, span);
+        let (out, ret) = self.iface_args(i, mi, recv, base, args, span, false);
         let mname = name.name.clone();
         self.mk(K::IfaceCall(mname, out), ret, span)
     }
 
     fn dyn_method_call(&mut self, i: usize, recv: ir::Expr, base: &ast::Expr, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        // Every value has `copy`; the method table knows how.
+        if name.name == "copy" && args.is_empty() && !self.ifaces[i].methods.iter().any(|m| m.name == "copy") {
+            let t = Ty::Boxed(Box::new(Ty::Any(i)));
+            return self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, span);
+        }
         let Some(mi) = self.ifaces[i].methods.iter().position(|m| m.name == name.name) else {
             let iname = self.ifaces[i].name.clone();
             let ispan = self.ifaces[i].span;
@@ -7374,16 +7441,23 @@ impl<'a> Checker<'a> {
             }
             return ir::Expr::poison(span);
         };
-        let (out, ret) = self.iface_args(i, mi, recv, base, args, span);
+        let (out, ret) = self.iface_args(i, mi, recv, base, args, span, true);
         self.mk(K::DynCall(i, mi, out), ret, span)
     }
 
-    fn iface_args(&mut self, i: usize, mi: usize, recv: ir::Expr, base: &ast::Expr, args: &[ast::Arg], span: Span) -> (Vec<ir::Arg>, Ty) {
+    fn iface_args(&mut self, i: usize, mi: usize, recv: ir::Expr, base: &ast::Expr, args: &[ast::Arg], span: Span, dynamic: bool) -> (Vec<ir::Arg>, Ty) {
         let mname = self.ifaces[i].methods[mi].name.clone();
         let self_mode = self.ifaces[i].methods[mi].self_mode;
         let params = self.ifaces[i].methods[mi].params.clone();
+        let defaults = self.ifaces[i].methods[mi].defaults.clone();
+        let copied = self.ifaces[i].methods[mi].copied.clone();
         let ret = self.ifaces[i].methods[mi].ret.clone();
         let mspan = self.ifaces[i].methods[mi].span;
+        let is_async = self.ifaces[i].methods[mi].is_async;
+        if self.ifaces[i].methods[mi].blocking {
+            self.blocking_call(&mname, span);
+        }
+        let ret = if is_async { Ty::Task(Box::new(ret)) } else { ret };
         if self_mode == ParamMode::Mut {
             if !is_place(&recv) {
                 self.err(Diagnostic::new("E0205", format!("`{}` modifies its receiver, which must be a variable", mname), base.span, "this is a temporary value"));
@@ -7391,13 +7465,73 @@ impl<'a> Checker<'a> {
                 self.check_mutable(&recv, base.span, Some(&format!("`{}` modifies it here", mname)));
             }
         }
-        let mut out = vec![ir::Arg { expr: recv, mode: self_mode }];
-        if args.len() != params.len() {
-            self.arity_error(&format!("`{}`", mname), params.len(), args.len(), span);
-            return (out, ret);
+        if is_async && !self.cur.is_async && self.cur.fn_name != "closure" && !self.bad_await {
+            self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", mname), span, "make the calling function `async fn` and `await` the result"));
         }
-        for (a, (pname, mode, ty)) in args.iter().zip(params) {
-            let arg = self.check_arg(&mname, &pname, mode, &ty, mspan, a, None);
+        // The task of an async method keeps a copy of its receiver. Through `any I` the method
+        // table makes that copy, as only it knows the type.
+        let recv = if is_async && !dynamic && !recv.ty.is_poison() {
+            let t = recv.ty.clone();
+            let rspan = recv.span;
+            ir::Arg { expr: self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, rspan), mode: ParamMode::Own }
+        } else {
+            ir::Arg { expr: recv, mode: self_mode }
+        };
+        let mut out = vec![recv];
+        // Arguments in order, then by name; defaults fill the rest.
+        let mut slots: Vec<Option<&ast::Arg>> = vec![None; params.len()];
+        let mut pos = 0;
+        for a in args {
+            match &a.name {
+                None => {
+                    if pos >= params.len() {
+                        self.arity_error(&format!("`{}`", mname), params.len(), args.len(), span);
+                        return (out, ret);
+                    }
+                    slots[pos] = Some(a);
+                    pos += 1;
+                }
+                Some(n) => match params.iter().position(|p| p.0 == n.name) {
+                    Some(k) if slots[k].is_none() => slots[k] = Some(a),
+                    Some(_) => self.err(Diagnostic::new("E0102", format!("`{}` is given twice", n.name), n.span, "given again here")),
+                    None => self.err(Diagnostic::new("E0103", format!("`{}` has no parameter named `{}`", mname, n.name), n.span, "unknown parameter").related(mspan, "declared here")),
+                },
+            }
+        }
+        for (k, (pname, mode, ty)) in params.into_iter().enumerate() {
+            let arg = match slots[k] {
+                Some(a) => self.check_arg(&mname, &pname, mode, &ty, mspan, a, None),
+                None => match defaults[k] {
+                    Some(def) => {
+                        // A default is written where the interface is, and checked there.
+                        let saved = std::mem::replace(&mut self.cur, Ctx::global());
+                        let home = self.module_at(def.span);
+                        let prev = self.enter(home);
+                        let mut v = self.expr_as(def, &ty);
+                        self.enter(prev);
+                        self.cur = saved;
+                        v.span = span;
+                        ir::Arg { expr: v, mode: if mode == ParamMode::Mut { ParamMode::Read } else { mode } }
+                    }
+                    None => {
+                        self.err(Diagnostic::new("E0102", format!("missing argument `{}` for `{}`", pname, mname), span, format!("`{}` is needed", pname)).related(mspan, "declared here"));
+                        ir::Arg { expr: ir::Expr::poison(span), mode }
+                    }
+                },
+            };
+            let arg = match &copied[k] {
+                Some(t) if !arg.expr.ty.is_poison() => {
+                    let aspan = arg.expr.span;
+                    if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_)) {
+                        ir::Arg { expr: self.consume(arg.expr), mode: ParamMode::Own }
+                    } else if self.category(&arg.expr) == Cat::Owned && arg.expr.ty == *t {
+                        ir::Arg { expr: arg.expr, mode: ParamMode::Own }
+                    } else {
+                        ir::Arg { expr: self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: arg.expr, mode: ParamMode::Read }]), t.clone(), aspan), mode: ParamMode::Own }
+                    }
+                }
+                _ => arg,
+            };
             out.push(arg);
         }
         (out, ret)

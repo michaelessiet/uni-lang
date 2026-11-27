@@ -1,0 +1,7 @@
+error[E0132]: `load` in `Disk` is `@blocking`, but `Store` does not say so
+  --> compiler/tests/errors/interface_blocking_unmarked.uni:9:8
+   |
+ 2 |     fn load(self): i64
+   |        ---- mark this `@blocking` too
+ 9 |     fn load(self): i64 {
+   |        ^^^^ it may wait, and a call through the interface would not know

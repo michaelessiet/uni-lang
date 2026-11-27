@@ -764,7 +764,23 @@ struct Stack<T> {
 - A type lists the interfaces it implements after `implements` and defines
   their methods in its body.
 - `any Interface` is the only form of dynamic dispatch and is always written
-  out.
+  out. `b.copy()` on a `Box<any I>` copies the value inside through its method
+  table.
+- An interface method may be `async fn`, implemented by an `async fn`: called
+  through the interface it gives a `Task`, and its read-only arguments are
+  copied for the task as for any async function (section 21). A method marked
+  `@blocking` in the interface may be implemented by one that blocks; a
+  `@blocking` implementation of a method the interface does not mark is E0132,
+  since a call through the interface must know it may wait. Parameters may
+  have defaults and be passed by name, as for functions.
+
+```uni
+interface Store {
+    async fn load(self, key: str): Result<String>
+    @blocking
+    fn load_blocking(self, key: str): Result<String>
+}
+```
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
 
