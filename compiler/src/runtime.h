@@ -292,12 +292,12 @@ static inline int64_t uni_check_step(int64_t step, int line, int col) {
     }                                                                                                             \
     static inline T uni_div_##NAME(T a, T b, int line, int col) {                                                \
         if (b == 0) uni_trap(line, col, "division by zero: " FMT " / 0", (CAST)a);                                \
-        if ((T)-1 < 0 && b == (T)-1 && a == (T)((CAST)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " / -1 does not fit in `" #NAME "`", (CAST)a); \
+        if ((T)-1 < 0 && b == (T)-1 && a == (T)((unsigned long long)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " / -1 does not fit in `" #NAME "`", (CAST)a); \
         return (T)(a / b);                                                                                        \
     }                                                                                                             \
     static inline T uni_rem_##NAME(T a, T b, int line, int col) {                                                \
         if (b == 0) uni_trap(line, col, "division by zero: " FMT " %% 0", (CAST)a);                               \
-        if ((T)-1 < 0 && b == (T)-1 && a == (T)((CAST)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " %% -1 does not fit in `" #NAME "`", (CAST)a); \
+        if ((T)-1 < 0 && b == (T)-1 && a == (T)((unsigned long long)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " %% -1 does not fit in `" #NAME "`", (CAST)a); \
         if ((T)-1 < 0 && b == (T)-1) return 0;                                                                    \
         return (T)(a % b);                                                                                        \
     }                                                                                                             \
