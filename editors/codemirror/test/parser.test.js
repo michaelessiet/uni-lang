@@ -153,6 +153,14 @@ test("strings, interpolation and escapes", () => {
   assert.equal(classOf("label", "const label"), "variable-definition")
 })
 
+test("multi-line strings and match guards", () => {
+  const text = 'fn main() {\n    const s = """\n        say "hi" to {name}\n        """\n    match n {\n        Some(x) if x > 1 => print(s)\n        _ => {}\n    }\n}\n'
+  assert.deepEqual(errorNodes(text), [])
+  const strings = []
+  parser.parse(text).iterate({enter(node) { if (node.name == "String") strings.push(text.slice(node.from, node.to)) }})
+  assert.equal(strings[0], '"""\n        say "hi" to {name}\n        """')
+})
+
 test("comments, numbers, attributes, constants", () => {
   assert.equal(classOf("// Tricky lines"), "comment")
   assert.equal(classOf("/// A documentation comment."), "doc-comment")

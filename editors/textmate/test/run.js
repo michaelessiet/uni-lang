@@ -164,6 +164,28 @@ const cases = [
         ],
     },
     {
+        name: 'a multi-line string, with quotes and interpolation inside',
+        src: ['    const usage = """', '        say "hi" to {name}\\t \\"""', '        """', 'fn next() {}'],
+        checks: [
+            ['"""', ['string.quoted.triple', 'punctuation.definition.string.begin']],
+            ['say "hi" to ', ['string.quoted.triple'], ['meta.interpolation']],
+            ['name', ['meta.embedded', 'string.quoted.triple']],
+            ['\\t', ['constant.character.escape']],
+            ['\\"', ['constant.character.escape']],
+            ['"""#2', ['punctuation.definition.string.end']],
+            ['fn', ['storage.type.function'], ['string']],
+        ],
+    },
+    {
+        name: 'a match guard',
+        src: ['        Some(n) if n > 10 => "big"'],
+        checks: [
+            ['if', ['keyword.control']],
+            ['>', ['keyword.operator']],
+            ['big', ['string.quoted.double']],
+        ],
+    },
+    {
         name: 'an unterminated string stops at the end of its line',
         src: ['    const s = "open {name', 'fn next() {}'],
         checks: [

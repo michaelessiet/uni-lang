@@ -1,0 +1,118 @@
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+enum Order {
+    Item(name: String, count: i64)
+}
+
+fn size(n: i64?): str {
+    return match n {
+        Some(x) if x > 100 => "huge"
+        Some(x) if x > 10 => "big"
+        Some(0) => "zero"
+        Some(x) if x < 0 => "negative"
+        Some(_) => "small"
+        None => "nothing"
+    }
+}
+
+fn describe(s: Shape): String {
+    return match s {
+        Circle(r) if r == 0.0 => "a point"
+        Circle(r) => "a circle of radius {r}"
+        Rect(w, h) if w == h => "a square of side {w}"
+        Rect(w, h) => "a {w} by {h} rectangle"
+    }
+}
+
+fn label(o: Order): String {
+    // The guard reads owned bindings and makes temporaries of its own.
+    return match o {
+        Item(name, count) if count > 1 && name.to_upper().starts_with("AP") => "{count} apples"
+        Item(name, count) if count == 1 => "one {name}"
+        Item(name, count) => "{count} of {name}"
+    }
+}
+
+fn first_long(words: List<String>): String {
+    for w in words {
+        match w.len {
+            n if n > 4 => {
+                return "{w} ({n})"
+            }
+            _ => {
+                continue
+            }
+        }
+    }
+    return "none"
+}
+
+fn parse(text: str): Result<i64> {
+    return i64.parse(text)
+}
+
+fn bump(mut n: i64): bool {
+    n += 1
+    return n > 2
+}
+
+fn classify(t: str, limit: i64): Result<String> {
+    var tries = 0
+    // A guard may change variables around the `match`, use `?`, and run an iterator chain.
+    const r = match t.len {
+        _ if bump(mut tries) => "never"
+        _ if i64.parse(t)? > limit => "over"
+        n if [1, 2, 3].iter().any((x) => x == n) => "short"
+        _ => "long"
+    }
+    return "{r} after {tries}"
+}
+
+fn main() {
+    var bag: List<i64>? = Some([1, 2, 3])
+    match bag {
+        Some(mut items) if items.len < 5 => items.push(4)
+        Some(mut items) => items.clear()
+        None => {}
+    }
+    print(bag)
+    for t in ["7", "1", "1234", "x"] {
+        print(classify(t, 3) ?? "not a number")
+    }
+    for n in [Some(500), Some(42), Some(0), Some(-3), Some(7), None] {
+        print(size(n))
+    }
+    print(describe(Shape.Circle(0.0)))
+    print(describe(Shape.Circle(2.5)))
+    print(describe(Shape.Rect(3.0, 3.0)))
+    print(describe(Shape.Rect(2.0, 5.0)))
+    print(label(Order.Item("apple", 3)))
+    print(label(Order.Item("pear", 1)))
+    print(label(Order.Item("plum", 4)))
+    print(first_long(["a", "tree", "forest", "sea"]))
+    // As a statement, on a temporary whose parts an arm takes.
+    var total = 0
+    for t in ["12", "x", "-4", "30"] {
+        match parse(t) {
+            Ok(v) if v < 0 => print("{t}: below zero")
+            Ok(v) => {
+                total += v
+            }
+            Err(e) if t == "x" => print("{t}: {e.message}")
+            Err(e) => print("other error: {e.message}")
+        }
+    }
+    print(total)
+    // Tuples and alternatives with a guard.
+    for pair in [(1, 2), (3, 3), (0, 9)] {
+        const what = match pair {
+            (a, b) if a == b => "same"
+            (0, _) | (_, 0) => "has a zero"
+            _ => "different"
+        }
+        print(what)
+    }
+}

@@ -1,0 +1,6 @@
+error[E0140]: a `match` guard cannot move `name`
+  --> compiler/tests/errors/guard_moves.uni:8:19
+   |
+ 8 |         3 if keep(name) => print("kept")
+   |                   ^^^^ moved here; when the guard is false, the next arms still need it
+suggestion: make a copy: change `name` to `name.copy()` on line 8

@@ -1,0 +1,15 @@
+fn main() {
+const   text=   """
+      keep   these   spaces
+        and this indentation
+      """.trim()
+      print( text )
+    const json = """
+  \{
+    "a": 1
+  \}
+  """
+
+
+    print(json)
+}

@@ -1,0 +1,37 @@
+import time
+
+async fn allowed(name: String): bool {
+    await time.sleep(1)
+    return name.len > 3
+}
+
+async fn limit(): i64 {
+    await time.sleep(1)
+    return 10
+}
+
+async fn check(own name: String, n: i64?): String {
+    // `await` in a guard of a `match` value.
+    const size = match n {
+        Some(x) if x > await limit() => "{x} is over the limit"
+        Some(x) => "{x}"
+        None => "no number".to_upper()
+    }
+    // And of a `match` statement, after the patterns have bound.
+    match n {
+        Some(x) if await allowed("{name}{x}") => print("{name}: allowed with {x}")
+        Some(x) if x == 1 => print("{name}: only one")
+        Some(_) => print("{name}: refused")
+        None if await allowed(name.copy()) => print("{name}: allowed without a number")
+        None => print("{name}: nothing")
+    }
+    return size
+}
+
+async fn main() {
+    print(await check("ana", Some(5)))
+    print(await check("bo", Some(1)))
+    print(await check("cy", Some(50)))
+    print(await check("dora", None))
+    print(await check("ed", None))
+}

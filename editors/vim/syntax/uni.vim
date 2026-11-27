@@ -56,6 +56,8 @@ syn match uniFloat "\<\d[0-9_]*[eE][+-]\=\d\+\>"
 syn match uniEscape contained "\\\%(u{\x*}\|.\)"
 syn region uniString start=+"+ end=+"+ end=+$+ contains=uniEscape,uniInterpolation,@Spell
 syn region uniCString start=+\<c"+ end=+"+ end=+$+ contains=uniEscape
+" A multi-line string runs to the next three quotes.
+syn region uniMultiString start=+"""+ end=+"""+ contains=uniEscape,uniInterpolation,@Spell
 syn region uniInterpolation matchgroup=uniInterpolationDelimiter start="{" end="}" end="$" contained contains=@uniCode,uniFormatSpec
 syn match uniFormatSpec contained ":\%([<>.x0-9]\)\@=\%([<>]\d\+\|\d*\)\%(\.\d\+\)\=x\=}\@="
 syn match uniCharacter "'\%([^'\\]\|\\\%(u{\x*}\|.\)\)'" contains=uniEscape
@@ -98,6 +100,7 @@ hi def link uniNumber Number
 hi def link uniFloat Float
 hi def link uniString String
 hi def link uniCString String
+hi def link uniMultiString String
 hi def link uniCharacter Character
 hi def link uniEscape SpecialChar
 hi def link uniInterpolationDelimiter Special

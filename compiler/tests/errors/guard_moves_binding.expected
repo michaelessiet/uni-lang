@@ -1,0 +1,6 @@
+error[E0140]: a `match` guard cannot move `text`
+   --> compiler/tests/errors/guard_moves_binding.uni:11:26
+    |
+ 11 |         Ok(text) if keep(text) => print("long")
+    |                          ^^^^ moved here; when the guard is false, the next arms still need it
+suggestion: make a copy: change `text` to `text.copy()` on line 11

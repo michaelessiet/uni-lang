@@ -65,7 +65,7 @@ and `bench/uni/bench.uni`:
   tuples, recursion.
 - Structs with defaults and methods (`self`, `mut self`, `own self`, static);
   enums with and without payloads; exhaustive `match` with literal, variant,
-  tuple, `_` and `|` patterns.
+  tuple, `_` and `|` patterns, and `if` guards.
 - `T?`, `??`, `if const`, `?`, `!`; `Result<T>`, `Result<T, E>`, `error(...)`,
   `Ok`/`Err`, `is_ok`/`is_error`, and a failing `main`. `?` converts an error
   to `Error` through `Display`, or to another type through its `from`
@@ -128,7 +128,8 @@ and `bench/uni/bench.uni`:
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).
-- Printing and interpolation of every supported type, with the format specs.
+- Printing and interpolation of every supported type, with the format specs,
+  in one-line strings and in multi-line ones (`"""`).
 - `import math` (`sqrt`, `abs`, `floor`, `ceil`, `round`, `pow`, `sin`, `cos`,
   `tan`, `exp`, `ln`, `min`, `max`, `PI`, `E`, `TAU`, `INF`) and
   `import os` (`os.args()`).
@@ -153,8 +154,9 @@ and `bench/uni/bench.uni`:
   `w.get()`, `ref_count` and `same`. Taking a handle copies it (one count
   update) unless the variable is never used again, in which case it moves.
   `shared mut` data changes through any handle; `shared` data never does.
-- `async fn`, `await`, `Task<T>` (`cancel`, `is_done`), `spawn`, `@blocking`
-  and `import time` (`sleep`, `sleep_blocking`, `now_ms`). Each async function
+- `async fn`, async closures (in generic functions too), `await`, `Task<T>`
+  (`cancel`, `is_done`), `spawn`, `@blocking` and `import time` (`sleep`,
+  `sleep_blocking`, `now_ms`). Each async function
   becomes a frame struct holding its locals, a constructor that starts the
   task, and a poll function that resumes at a `switch` on the last `await`.
   One event loop on the main thread runs them (`runtime_async.h`, included
@@ -163,7 +165,7 @@ and `bench/uni/bench.uni`:
   handles a spawned closure captures or returns.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
-interfaces, the `Iterator` interface, `&mut T` returns, `async` closures,
+interfaces, the `Iterator` interface, `&mut T` returns,
 nested tuple bindings, `@export`, fields of C structs, function pointers to
 and from C, and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
@@ -227,6 +229,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
 | E0138 | Copying a value that holds a closure |
+| E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
@@ -283,7 +286,7 @@ A debug-build check that fails prints `panic: <what happened>` and the
 
 | File | Stage |
 |---|---|
-| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation; comments too, for `fmt.rs` |
+| `lexer.rs` | Tokens, the newline rules of section 3, string interpolation, the indentation of multi-line strings; comments too, for `fmt.rs` |
 | `parser.rs` | The grammar of section 23 into `ast.rs` |
 | `check.rs` | Names, types, literal typing, implicit conversions and naming rules; lowers to the typed IR in `ir.rs`, where every move, view and conversion is explicit |
 | `exhaust.rs` | `match` exhaustiveness |

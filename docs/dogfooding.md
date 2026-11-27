@@ -98,7 +98,8 @@ fixed, each with a regression test, and the example no longer works around them.
 5. **Keywords can be method and field names**, since those are written after a dot or before a
    colon. The router's `all` is `any` now.
 6. **Async closures**: `async (req) => { ... }` with `await` inside. Each call starts a task
-   with its own copies of what the body uses, so the task may outlive the closure.
+   with its own copies of what the body uses, so the task may outlive the closure. They work
+   inside generic functions too, where a value of a type parameter is copied like any other.
 7. **A function may share the name of an imported module**, which is only written before a
    dot. `http.json_response` is `http.json` now.
 8. **Fixed arrays have `sort`, `sort_by`, `reverse` and `swap`**, in place.
@@ -120,7 +121,11 @@ fixed, each with a regression test, and the example no longer works around them.
   way, or keep the state in a `Mutex`.
 - **A view passed through an interface or a `fn` value** is not held during the call, so a
   change made meanwhile is caught only if the view is used afterwards.
-- **An async closure inside a generic function** is not supported yet (E0900).
+- **A type parameter can stand for a view** in an async function or an async closure inside a
+  generic function, as in `later<str>(text)`. The task then keeps the view, and nothing checks
+  that the data lives as long as the task does. Likewise a type parameter can stand for a
+  closure, which cannot be copied: `fn dup<T>(x: T): T { return x.copy() }` given a closure
+  frees it twice.
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.
 - **A closure's parameter types are not inferred for a generic parameter** whose type

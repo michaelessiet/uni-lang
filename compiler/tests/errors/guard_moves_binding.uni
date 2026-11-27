@@ -1,0 +1,15 @@
+fn keep(own text: String): bool {
+    return text.len > 3
+}
+
+fn read(path: str): Result<String> {
+    return "{path}: hello"
+}
+
+fn main() {
+    match read("a.txt") {
+        Ok(text) if keep(text) => print("long")
+        Ok(text) => print(text)
+        Err(e) => print(e.message)
+    }
+}

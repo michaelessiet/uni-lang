@@ -55,12 +55,23 @@ class RealFiles(unittest.TestCase):
         print(f"lexed {len(files)} files with no Error tokens")
 
     def test_strings_end_on_their_line(self):
-        # After every line the lexer is back in code: no string runs on.
+        # After every line the lexer is back in code: no string runs on, except a multi-line one.
         for path in uni_files():
             text = path.read_text(encoding="utf-8")
             for index, kind, value in tokens_of(text):
-                if kind in String and kind is not String.Char:
+                if kind in String and kind is not String.Char and kind is not String.Heredoc:
                     self.assertNotIn("\n", value, str(path))
+
+
+class MultiLine(unittest.TestCase):
+    def test_runs_to_its_closing_quotes(self):
+        text = 'const s = """\n    say "hi" to {name}\n    """\nconst after = 1\n'
+        tokens = tokens_of(text)
+        kinds = {value: kind for _, kind, value in tokens}
+        self.assertIs(kinds["name"], Name)
+        self.assertEqual([k for _, k, v in tokens if v == "const"], [Keyword.Declaration] * 2)
+        heredoc = "".join(v for _, k, v in tokens if k is String.Heredoc)
+        self.assertIn('say "hi" to ', heredoc)
 
 
 class Fixture(unittest.TestCase):

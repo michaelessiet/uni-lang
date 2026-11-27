@@ -795,6 +795,14 @@ impl Server {
                         }
                     }
                 }
+                // A multi-line string folds up to its closing quotes.
+                crate::lexer::Tok::Str(_) => {
+                    let (_, l1, _) = a.position(t.span.lo);
+                    let (_, l2, _) = a.position(t.span.hi);
+                    if l2 > l1 + 1 {
+                        out.push(obj([("startLine", l1.into()), ("endLine", (l2 - 1).into())]));
+                    }
+                }
                 _ => {}
             }
         }

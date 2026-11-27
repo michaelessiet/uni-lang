@@ -67,14 +67,29 @@ test("an edit session uses the mode", () => {
   assert.equal(doc.getLine(2), "}")
 })
 
-test("every real .uni file tokenizes, and every line ends in code", () => {
+test("every real .uni file tokenizes, and every line ends in code or in a multi-line string", () => {
   const files = uniFiles()
   for (const file of files) {
     const {states} = tokenize(file.text)
-    const bad = states.findIndex(s => s != "start")
+    const bad = states.findIndex(s => !/^(start|multiline)$/.test(Array.isArray(s) ? s[0] : s))
     assert.equal(bad, -1, `${file.name}:${bad + 1} ends in state ${JSON.stringify(states[bad])}`)
   }
   console.log(`tokenized ${files.length} files`)
+})
+
+test("a multi-line string runs to its closing quotes", () => {
+  const text = 'const s = """\n    say "hi" to {name}\n    """\nconst after = 1'
+  const {tokens: ts, states} = tokenize(text)
+  const at = (token, nth = 0) => {
+    let from = -1
+    for (let i = 0; i <= nth; i++) from = text.indexOf(token, from + 1)
+    return ts.find(t => t.from <= from && t.to > from).type
+  }
+  assert.equal(at("say"), "string.quoted.triple")
+  assert.equal(at('"hi"'), "string.quoted.triple")
+  assert.equal(at("name"), "identifier")
+  assert.equal(at("const", 1), "keyword")
+  assert.equal(states[states.length - 1], "start")
 })
 
 test("keywords, types, functions", () => {

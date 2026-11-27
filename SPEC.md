@@ -117,6 +117,7 @@ Literals:
 | Bool | `true`, `false` | |
 | Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` |
 | String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
+| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation |
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
 An interpolated expression may be any expression, braces included:
@@ -124,6 +125,27 @@ An interpolated expression may be any expression, braces included:
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
 zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
 `printf` does.
+
+A multi-line string starts with `"""` at the end of a line and ends with
+`"""` on a line of its own. Its text is the lines in between. The indentation
+of the closing line is removed from every line, so the text can be indented
+with the code around it, and the last line break is not part of it:
+
+```uni
+fn usage(name: str): String {
+    return """
+        usage: {name} [options] FILE
+
+          -q    say nothing
+        """
+}
+```
+
+Here the text starts with `usage` and ends with `nothing`. Every line must
+start with the closing line's indentation, except lines of only spaces, which
+become empty lines. Inside, `"` and `""` need no escape, and `\"""` writes
+three quotes. Escapes and interpolation work as in other strings; an
+interpolation stays on one line. C strings are written on one line.
 
 ## 4. Types [core]
 
@@ -262,6 +284,8 @@ while const task = tasks.pop() {    // repeats until the optional is `None`
 defer file.close()              // runs when the enclosing block exits
 ```
 
+- `match` (section 9.2) is a statement or a value; an arm may carry a guard,
+  `Some(n) if n > 10 => ...`.
 - `break` and `continue` apply to the innermost loop.
 - `return` is always explicit. A function with no return type returns `void`.
   A function returning `void` or `Result<void>` may end without a `return`.
@@ -412,6 +436,14 @@ match s {
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
   joined by `|`.
+- An arm may add a guard, `if condition`, after its patterns:
+  `Some(n) if n > 10 => "big"`. The arm runs only when its patterns match and
+  the guard is true; otherwise the next arms are tried. The guard sees the
+  pattern's bindings and must be a `bool`. It may read them and change
+  variables around the `match`, but it cannot move anything (E0140), because
+  the next arms still match the same value. A guarded arm covers nothing for
+  exhaustiveness, so `Some(n) if n > 0` still needs an arm for the other
+  `Some` values.
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
   `match self { Group(mut items) => items.push(x), _ => {} }`.
@@ -1594,6 +1626,8 @@ the program was written with, and decides everything else:
   it, so aligned comments stay aligned.
 - At most one blank line in a row, none just inside a block, and one after
   every top-level declaration that ends with a block.
+- The lines of a multi-line string are kept exactly as written, closing
+  quotes included, since their indentation is part of the text.
 
 The output is checked to hold exactly the input's tokens, so formatting never
 changes what a program does; a file it cannot keep the meaning of is left
@@ -1744,8 +1778,8 @@ timer simply stops counting.
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
-including a branch of an `if` or `match` used as a value and the right side of
-`&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
+including a branch of an `if` or `match` used as a value, a `match` guard and
+the right side of `&&`, `||` and `??`, where it waits only if that part runs. It cannot appear in
 `defer`, nor inside the place that is assigned to or passed as `mut`, as in
 `items[await index()] = 1` (E0707). An `async fn` can only be called from
 another `async fn` (E0704), or from a closure, which gives the task back to its
@@ -1768,7 +1802,9 @@ task may outlive the closure and the function that made it. Handles are
 copied as handles: the tasks share the object. It follows that the body cannot
 change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
-shared state behind `shared mut` or a `Mutex`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+shared state behind `shared mut` or a `Mutex`. An async closure may be written
+inside a generic function; a value of a type parameter is copied with
+`.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -1961,7 +1997,7 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | "defer" expr | "assert" expr | "unsafe" block
              | expr
 condition    = expr | "const" binding "=" expr
-arm          = pattern { "|" pattern } "=>" ( expr | block )
+arm          = pattern { "|" pattern } [ "if" expr ] "=>" ( expr | block )
 pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"
@@ -1977,12 +2013,14 @@ primary      = literal | NAME | path | "(" expr { "," expr } ")"
              | "await" expr
 call         = primary "(" [ argument { "," argument } ] ")" [ block ]
 argument     = [ NAME ":" ] [ "mut" ] expr
+
+STRING       = '"' { char | escape | interpolation } '"'
+             | '"""' newline { line } indent '"""'
+interpolation = "{" expr [ ":" format ] "}"
 ```
 
 ## 24. Open questions
 
-- Guards in `match` arms.
-- Multi-line string literals.
 - Local mutable views.
 - Whether an owned closure may modify the values it captured.
 - Everything marked [draft] above.

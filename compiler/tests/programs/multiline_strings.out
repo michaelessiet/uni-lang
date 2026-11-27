@@ -1,0 +1,17 @@
+usage: wrap [options] FILE
+
+  -w N    wrap at N columns (now  80)
+  -q      say nothing
+roses are red,
+  "violets" are blue,
+braces { and } and three quotes: """
+3
+18
+one	tab
+two
+three
+
+true
+0
+{"lines": 3}
+matched a pattern

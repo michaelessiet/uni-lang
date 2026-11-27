@@ -101,6 +101,8 @@ pub struct Match {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub pats: Vec<Pat>,
+    /// Tested after the patterns match and bind; the arm runs only when it is true.
+    pub guard: Option<Expr>,
     pub body: ArmBody,
 }
 
@@ -725,6 +727,9 @@ pub fn walk_stmt_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
 fn walk_match_mut(m: &mut Match, f: &mut dyn FnMut(&mut Expr)) {
     walk_expr_mut(&mut m.scrut, f);
     for arm in &mut m.arms {
+        if let Some(g) = &mut arm.guard {
+            walk_expr_mut(g, f);
+        }
         match &mut arm.body {
             ArmBody::Expr(e) => walk_expr_mut(e, f),
             ArmBody::Block(b) => walk_block_mut(b, f),
