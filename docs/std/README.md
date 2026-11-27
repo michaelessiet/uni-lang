@@ -21,8 +21,8 @@ The rules that hold across the library:
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
   [the guide](../guide/getting-started.md#11-async-and-threads).
-- In `net` and `http`, a function without a suffix is for async code and returns a task to
-  `await`; the same name with `_blocking` waits on the current thread instead.
+- In `net`, `http`, `process` and `sqlite`, a function without a suffix is for async code
+  and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
 - Anything that can fail returns a `Result`. The error's `message` names the operation, the
   path and the reason: `cannot read "notes.txt": No such file or directory`.
 - Times are in milliseconds. A time limit of 0 means none.
@@ -35,7 +35,7 @@ The rules that hold across the library:
 | [`io`](io.md) | Standard input and output |
 | [`fs`](fs.md) | Files and directories |
 | [`os`](os.md) | Command-line arguments, environment variables, the current directory, exiting |
-| [`process`](process.md) | Running other programs **(new page)** |
+| [`process`](process.md) | Running other programs, with pipes, environment and working folder |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
@@ -45,12 +45,12 @@ The rules that hold across the library:
 | [`json`](json.md) | Reading and writing JSON |
 | [`net`](net.md) | TCP connections and servers, with TLS |
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
-| [`compress`](compress.md) | Compressing and decompressing data **(new)** |
-| [`sqlite`](sqlite.md) | SQLite databases **(new)** |
-| [`regex`](regex.md) | Regular expressions **(new)** |
-| [`args`](args.md) | Parsing command-line options **(new)** |
-| [`log`](log.md) | Logging with levels **(new)** |
-| [`template`](template.md) | Text templates **(new)** |
+| [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
+| [`sqlite`](sqlite.md) | SQLite databases |
+| [`regex`](regex.md) | Regular expressions |
+| [`args`](args.md) | Parsing command-line options |
+| [`log`](log.md) | Logging with levels |
+| [`template`](template.md) | Text and HTML templates over JSON values |
 | `dev` | Hooks for live reload: `dev.keep(value)` and `dev.checkpoint()`; see [live reload](../live-reload.md) and SPEC.md section 19 |
 
 `sys` is internal: it is how the modules written in Uni reach the operating system, and
@@ -58,9 +58,10 @@ only they may import it.
 
 ## Where each module comes from
 
-- `math`, `os`, `time`, `io`, `fs`, `process` and `dev` are built into the checker
+- `math`, `os`, `time`, `io`, `fs` and `dev` are built into the checker
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
-- `random`, `date`, `json`, `encoding`, `crypto`, `net` and `http` are Uni files in
+- `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
+  `compress`, `process`, `net`, `http` and `sqlite` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.
