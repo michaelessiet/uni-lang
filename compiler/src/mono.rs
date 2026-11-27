@@ -357,6 +357,12 @@ impl Mono {
                     }
                 }
                 K::Match(m) => m.ty = self.subst(&m.ty, map),
+                // `Wrap<T>.Val(x)` in generic code builds the instance's variant.
+                K::Variant(eid, _, _) => {
+                    if let Ty::Enum(id) = self.subst(&Ty::Enum(*eid), map) {
+                        *eid = id;
+                    }
+                }
                 _ => {}
             }
         };

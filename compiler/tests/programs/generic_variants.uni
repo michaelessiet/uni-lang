@@ -1,0 +1,30 @@
+// A generic enum's variants built inside generic code are the instance's variants.
+enum Wrap<T> {
+    Val(v: T)
+    Nothing
+}
+
+fn wrap_or_not<T>(own x: T, c: bool): Wrap<T> {
+    if c {
+        return Wrap<T>.Nothing
+    }
+    return Wrap<T>.Val(x)
+}
+
+fn wrap<T>(own x: T): Wrap<T> {
+    return Wrap.Val(x)
+}
+
+fn has<T>(w: Wrap<T>): bool {
+    return match w {
+        Val(_) => true,
+        Nothing => false,
+    }
+}
+
+fn main() {
+    print(wrap_or_not(5, false))
+    print(wrap_or_not("a", true))
+    print(has(wrap(5)))
+    print(has(Wrap<str>.Nothing))
+}
