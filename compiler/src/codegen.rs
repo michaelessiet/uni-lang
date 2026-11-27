@@ -1613,7 +1613,16 @@ impl<'a> Gen<'a> {
             F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysTlsServerFree => format!("uni_sys_tls_server_free({})", a[0]),
             F::SysTlsAccept => result(Some("int64_t"), false, format!("uni_sys_tls_accept({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
-            F::SysConnectAsync | F::SysAcceptAsync | F::SysReadAsync | F::SysWriteAsync | F::SysWriteBytesAsync | F::SysTlsConnectAsync | F::SysTlsConnectUnverifiedAsync | F::SysTlsAcceptAsync => {
+            F::SysTlsConnectChecked => result(Some("int64_t"), false, format!("uni_sys_tls_connect_checked({}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], vr, er)),
+            F::SysConnectAsync
+            | F::SysAcceptAsync
+            | F::SysReadAsync
+            | F::SysWriteAsync
+            | F::SysWriteBytesAsync
+            | F::SysTlsConnectAsync
+            | F::SysTlsConnectUnverifiedAsync
+            | F::SysTlsAcceptAsync
+            | F::SysTlsConnectCheckedAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 let op = "&_t->op";
                 let start = match f {
@@ -1626,6 +1635,9 @@ impl<'a> Gen<'a> {
                         a[2], a[2], op, a[0], a[1], a[3], op
                     ),
                     F::SysTlsConnectAsync => format!("uni_netop_start({}, uni_netop_tls_connect({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
+                    F::SysTlsConnectCheckedAsync => {
+                        format!("uni_netop_start({}, uni_netop_tls_connect_checked({}, {}, {}, {}, {}, {}))", op, op, a[0], a[1], a[2], a[3], a[4])
+                    }
                     F::SysTlsConnectUnverifiedAsync => format!("uni_netop_start({}, uni_netop_tls_connect_unverified({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                     _ => format!("uni_netop_start({}, uni_netop_tls_accept({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                 };

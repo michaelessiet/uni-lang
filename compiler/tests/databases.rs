@@ -74,3 +74,15 @@ fn mongodb() {
         None => println!("skipped: set UNI_TEST_MONGODB_URL to test `mongodb` against a server"),
     }
 }
+
+/// UNI_TEST_MYSQL_URL names a MySQL or MariaDB database where tables called `uni_*` may be made,
+/// as `mysql://uni:pw@127.0.0.1:3306/unitest`. UNI_TEST_MYSQL_MORE_URLS may add other logins
+/// (users, authentication plugins, TLS modes), separated by spaces, each checked for TLS as its
+/// `ssl-mode` says.
+#[test]
+fn mysql() {
+    match env("UNI_TEST_MYSQL_URL") {
+        Some(_) => check("mysql", &[]),
+        None => println!("skipped: set UNI_TEST_MYSQL_URL to test `mysql` against a server"),
+    }
+}

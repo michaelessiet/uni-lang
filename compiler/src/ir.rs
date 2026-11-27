@@ -337,6 +337,8 @@ pub enum StdFn {
     SysTlsConnectAsync,
     SysTlsConnectUnverifiedAsync,
     SysTlsAcceptAsync,
+    SysTlsConnectChecked,
+    SysTlsConnectCheckedAsync,
     SysSqliteOpen,
     SysSqliteClose,
     SysSqlitePrepare,

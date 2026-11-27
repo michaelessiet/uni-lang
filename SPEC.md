@@ -1086,7 +1086,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-`sqlite`, `sql`, `postgres`, `redis`, `bson` and `mongodb` are ordinary Uni source, built into the compiler and
+`sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson` and `mongodb` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
@@ -1181,7 +1181,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
-| `net.start_tls(conn, host, verify)` | TLS on a connection that is already open; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`) |
+| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
@@ -1323,6 +1323,20 @@ A `Database` is a pool that opens connections as needed, up to
 | `db.exec`, `db.query`, `db.transaction`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
 | `db.listen(channel)`, `db.notify(channel, payload)`; `l.receive()`, `l.close()` | `LISTEN` and `NOTIFY` |
 | `postgres.sqlstate(e)` | The SQLSTATE of an error from the server; messages also give its position, detail and hint |
+
+**MySQL.** `import mysql` speaks the MySQL client protocol (4.1) over `net`, with no
+client library, to MySQL 5.7 and later and MariaDB: `mysql_native_password`,
+`caching_sha2_password` (the password over TLS, or encrypted with the server's RSA key
+without it), `sha256_password` and auth switches; TLS by `ssl-mode`. Values bound to `?`
+go in the binary protocol, apart from the statement. A `Database` is a pool, up to
+`max_connections`, and implements `sql.Database`. See [docs/std/mysql.md](docs/std/mysql.md).
+
+| `mysql` | |
+|---|---|
+| `mysql.open(url)`, `mysql.connect(config)` and their `_blocking` versions | `Result<Database>`; `mysql://user:pw@host:3306/db?ssl-mode=verify-identity&ssl-ca=ca.pem&timeout=5000` |
+| `Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms, max_connections }`, `mysql.parse_url(url)` | `SslMode { Disabled, Preferred, Required, VerifyCa, VerifyIdentity }` |
+| `db.exec`, `db.query`, `db.transaction`, `db.ping`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
+| `mysql.error_code(e)`, `mysql.sqlstate(e)` | The server's error number and SQLSTATE of an error |
 
 **Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
 over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so

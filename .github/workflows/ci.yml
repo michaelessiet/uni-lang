@@ -38,6 +38,13 @@ jobs:
           sudo apt-get install -y redis-server
           redis-server --port 6390 --save "" --appendonly no --daemonize yes
           echo "UNI_TEST_REDIS_URL=redis://127.0.0.1:6390" >> "$GITHUB_ENV"
+      # A throwaway MySQL 8.0 server, with users for caching_sha2_password with and without TLS
+      # and for mysql_native_password.
+      - name: MySQL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mysql-server-core-8.0 mysql-client-core-8.0
+          sudo sh compiler/tests/databases/mysql_setup.sh | tee -a "$GITHUB_ENV"
       # MongoDB 7 in Docker, with a root user so that logging in is tested too.
       - name: MongoDB (Linux)
         if: runner.os == 'Linux'

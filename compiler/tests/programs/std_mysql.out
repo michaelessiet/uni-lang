@@ -1,0 +1,110 @@
+mysql://root@localhost:3306/?ssl-mode=preferred user=root password= timeouts=10000/0 pool=10
+mysql://ana@db.example.com:3307/shop?ssl-mode=verify-identity&ssl-ca=%2Fetc%2Fca.pem user=ana password=s@cr:t timeouts=10000/0 pool=10
+mysql://ana@[::1]:3306/x?ssl-mode=required user=ana password=p@ss timeouts=500/2000 pool=3
+mysql://u@h:3306/db%20name?ssl-mode=disabled user=u password=p timeouts=10000/0 pool=10
+cannot read the MySQL URL: it must start with mysql://
+cannot read the MySQL URL: the port must be a number from 1 to 65535, not `99999`
+cannot read the MySQL URL: ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `strict`
+cannot read the MySQL URL: unknown parameter `pool`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout and max-connections
+cannot read the MySQL URL: it names no host
+cannot read the MySQL URL: `%` must be followed by two hexadecimal digits
+Some(1062) Some("23000")
+Some(1094) None
+None None
+[-3, 0.5, t, x'0aff', true, NULL]
+Some(0.5) Some(-3.0) Some("t") Some([10, 255]) true None
+-- 1: mysql_native_password, EOF packets
+10.11.99-MariaDB-fake
+300 [0, 1, 254, 255] 18446744073709551615 -0.0025 258 false true true
+0 [] NULL 0.0 0 true NULL false
+70000 [] -9223372036854775808 1e300 0 false false false
+8589934592 300
+7 99
+v: 7
+cannot run "bad": You have an error in your SQL syntax (error 1064, SQLSTATE 42000) | Some(1064) Some("42000")
+cannot run "every type": 9 values were given for 3 placeholders
+tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00, flag: true
+cannot run "two": 1 value was given for 2 placeholders
+Err(Error { message: "the database is closed" })
+-- 2: caching_sha2_password, fast; OK packets end the rows
+300 x'0001feff' 18446744073709551615 -0.0025 258 true
+0 NULL NULL NULL NULL NULL
+70000 x'' -9223372036854775808 1e300 0 false
+tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00, flag: true
+-- 3, 4: the password encrypted with RSA
+-- 5: another plugin and challenge
+8589934592
+-- 6, 7: refused
+cannot log in to MySQL at 127.0.0.1:PORT as "ana": Access denied for user 'ana'@'localhost' (using password: YES) (error 1045, SQLSTATE 28000)
+cannot log in to MySQL at 127.0.0.1:PORT as "ana": the server asks for the authentication plugin client_ed25519, which is not supported; mysql_native_password, caching_sha2_password, sha256_password and mysql_clear_password are
+-- 8: 16 MB
+1
+16777315
+-- 9, 10: a connection lost, then a new one
+Err(Error { message: "cannot run \"cut\": the server closed the connection" })
+Ok(Changes { rows: 8589934592, rowid: 300 })
+server: connection 1
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
+server:   native scramble: matches
+server:   query select text
+server:   query insert
+server:   query multi
+server:   query multi
+server:   query bad
+server:   prepare every type
+server:   close statement 7
+server:   prepare every type
+server:   execute 7: 0001000000 params 020108000600fe00feffffffffffffff0368c3a9
+server:   close statement 7
+server:   prepare two
+server:   close statement 7
+server:   ping
+server:   quit
+server: connection 2
+server:   login: user ana, database shop, plugin caching_sha2_password, charset 45, deprecate EOF true
+server:   sha2 scramble: matches
+server:   query select text
+server:   prepare every type
+server:   execute 7: 0001000000 params 000101000100080001000300000000000000
+server:   close statement 7
+server:   quit
+server: connection 3
+server:   login: user ana, database shop, plugin caching_sha2_password, charset 45, deprecate EOF true
+server:   sha2 scramble: matches
+server:   asked for the key with 02
+server:   decrypted 256 bytes: 73656372657400
+server:   ping
+server:   quit
+server: connection 4
+server:   login: user ana, database shop, plugin sha256_password, charset 45, deprecate EOF true
+server:   asked for the key with 01
+server:   decrypted 256 bytes: 73656372657400
+server:   ping
+server:   quit
+server: connection 5
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF true
+server:   native scramble: matches
+server:   sha2 scramble after the switch: matches
+server:   query insert
+server:   quit
+server: connection 6
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF true
+server: connection 7
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF true
+server:   the client went
+server: connection 8
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF true
+server:   prepare big
+server:   execute 7: 16777243 bytes, the parameter as several packets
+server:   close statement 7
+server:   query huge
+server:   quit
+server: connection 9
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
+server:   query cut
+server:   closing in the middle of the rows
+server:   stopped: closed
+server: connection 10
+server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
+server:   query insert
+server:   quit

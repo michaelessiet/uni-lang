@@ -30,6 +30,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("net", include_str!("../std/net.uni")),
     ("http", include_str!("../std/http.uni")),
     ("sqlite", include_str!("../std/sqlite.uni")),
+    ("mysql", include_str!("../std/mysql.uni")),
     ("sql", include_str!("../std/sql.uni")),
     ("postgres", include_str!("../std/postgres.uni")),
     ("process", include_str!("../std/process.uni")),

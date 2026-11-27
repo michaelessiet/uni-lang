@@ -149,11 +149,19 @@ pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn
     return Conn { fd: fd, tls: s? }
 }
 
-// Starts TLS on a connection that is already open, as after a proxy's `CONNECT`. With `verify`
-// false the server's certificate is not checked: the connection is encrypted, but the server
-// is not proved to be `host`.
-pub async fn start_tls(conn: Conn, host: str, verify: bool = true): Result<Conn> {
-    const s = if verify { await sys.tls_connect_async(conn.fd, host, conn.timeout_ms) } else { await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms) }
+// Starts TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's
+// request for TLS. With `verify` false the server's certificate is not checked: the connection
+// is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must
+// be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
+// certificates to trust instead of the system's.
+pub async fn start_tls(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const s = if !verify {
+        await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms)
+    } else if any_host || ca_file.len > 0 {
+        await sys.tls_connect_checked_async(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+    } else {
+        await sys.tls_connect_async(conn.fd, host, conn.timeout_ms)
+    }
     if s.is_error() {
         conn.close()
     }
@@ -161,8 +169,14 @@ pub async fn start_tls(conn: Conn, host: str, verify: bool = true): Result<Conn>
 }
 
 @blocking
-pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true): Result<Conn> {
-    const s = if verify { sys.tls_connect(conn.fd, host, conn.timeout_ms) } else { sys.tls_connect_unverified(conn.fd, host, conn.timeout_ms) }
+pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const s = if !verify {
+        sys.tls_connect_unverified(conn.fd, host, conn.timeout_ms)
+    } else if any_host || ca_file.len > 0 {
+        sys.tls_connect_checked(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+    } else {
+        sys.tls_connect(conn.fd, host, conn.timeout_ms)
+    }
     if s.is_error() {
         conn.close()
     }

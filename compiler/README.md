@@ -116,7 +116,7 @@ and `bench/uni/bench.uni`:
 - The modules written in Uni, in `std/` and listed in `STD_SOURCES` in
   `modules.rs`: `random`, `date`, `json`, `encoding`, `crypto`, `regex`,
   `args`, `log`, `template`, `compress`, `process`, `net`, `http`, `sqlite`,
-  `sql`, `postgres`, `redis`, `bson` and `mongodb`. They are compiled with the program like its own files; only they
+  `sql`, `postgres`, `mysql`, `redis`, `bson` and `mongodb`. They are compiled with the program like its own files; only they
   may use the internal `sys` module, whose functions are in `runtime_std.h`.
   `docs/std/` describes them. `process` runs `process.run` and
   `process.output` with `posix_spawnp`, and `process.command` with `fork` and

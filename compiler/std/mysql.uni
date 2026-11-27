@@ -1,0 +1,2391 @@
+// MySQL and MariaDB databases. The client protocol is written here, over `net`, so no client
+// library is needed. Values reach SQL only through `?` placeholders, sent apart from the
+// statement in the binary protocol.
+//
+// A `Database` is a pool of connections. In async code its operations return tasks that wait
+// on the event loop: `await db.query(...)`. Each has a `_blocking` version for code that is not
+// async, such as a plain `main` or a worker thread.
+//
+// The values, rows and transactions are those of `sql`, and `Database` implements
+// `sql.Database`, so code written for `sql` runs on MySQL. (`sql` is imported as `common`
+// because statements are called `sql` here.)
+import crypto
+import encoding
+import net
+import sql as common
+import time
+
+// A value in a column, or one bound to a `?` placeholder. `Bool` is sent as 1 or 0, and a
+// `TINYINT(1)` column (`BOOL`) reads as `Bool`.
+pub type Value = common.Value
+
+// A row of a query's result; see `sql.Row`.
+pub type Row = common.Row
+
+// What a statement changed: `c.count()` and `c.last_insert_id()`.
+pub type Changes = common.Changes
+
+// A transaction in progress, given to the body of `db.transaction`.
+pub type Tx = common.Tx
+
+pub fn int(n: i64): Value {
+    return Value.Int(n)
+}
+
+pub fn real(x: f64): Value {
+    return Value.Real(x)
+}
+
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+pub fn blob(bytes: [u8]): Value {
+    return Value.Blob(bytes_of(bytes))
+}
+
+// Sent as 1 or 0: MySQL's `BOOL` is a `TINYINT(1)`.
+pub fn boolean(b: bool): Value {
+    return Value.Bool(b)
+}
+
+// ---------- configuration ----------
+
+// How a connection uses TLS.
+pub enum SslMode implements Display {
+    // Never.
+    Disabled
+    // When the server offers it, without checking its certificate. The default, as in MySQL's
+    // own client.
+    Preferred
+    // Always, without checking the certificate: protects against listening, not against a
+    // server that pretends.
+    Required
+    // Always, with a certificate signed by a trusted one: `ssl_ca`, or the system's.
+    VerifyCa
+    // As `VerifyCa`, and the certificate must be for the host connected to.
+    VerifyIdentity
+
+    // The name used in URLs: `verify-identity`.
+    pub fn display(self): String {
+        return match self {
+            Disabled => "disabled".copy(),
+            Preferred => "preferred".copy(),
+            Required => "required".copy(),
+            VerifyCa => "verify-ca".copy(),
+            VerifyIdentity => "verify-identity".copy(),
+        }
+    }
+}
+
+// Where the server is and how to reach it. `mysql.parse_url` makes one from a URL.
+pub struct Config implements Display {
+    pub host: String = "localhost"
+    pub port: i64 = 3306
+    pub user: String = "root"
+    pub password: String = ""
+    // The database to use; empty for none.
+    pub database: String = ""
+    pub ssl_mode: SslMode = SslMode.Preferred
+    // A PEM file of the certificates to trust for `VerifyCa` and `VerifyIdentity`; empty for the
+    // system's (or `SSL_CERT_FILE`).
+    pub ssl_ca: String = ""
+    // How long connecting, TLS and logging in may take, together.
+    pub connect_timeout_ms: i64 = 10000
+    // How long each read and write of a statement may wait; 0 for no limit.
+    pub timeout_ms: i64 = 0
+    // The most connections the pool opens at once. Statements beyond them wait for one.
+    pub max_connections: i64 = 10
+
+    // The URL, without the password: `mysql://ana@db.example.com:3306/shop?ssl-mode=required`.
+    pub fn display(self): String {
+        const host = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
+        var out = "mysql://{escape(self.user)}@{host}:{self.port}/{escape(self.database)}?ssl-mode={self.ssl_mode}"
+        if self.ssl_ca.len > 0 {
+            out.push("&ssl-ca={escape(self.ssl_ca)}")
+        }
+        return out
+    }
+}
+
+// Reads a URL such as `mysql://user:password@host:3306/database?ssl-mode=required`. `mariadb://`
+// is the same. Parts written with `%XX` are decoded. The parameters are `ssl-mode` (`disabled`,
+// `preferred`, `required`, `verify-ca` or `verify-identity`), `ssl-ca` (a file),
+// `connect-timeout` and `timeout` (milliseconds), and `max-connections`.
+pub fn parse_url(url: str): Result<Config> {
+    const scheme = if url.starts_with("mysql://") { 8 } else if url.starts_with("mariadb://") { 10 } else { 0 }
+    if scheme == 0 {
+        return error("cannot read the MySQL URL: it must start with mysql://")
+    }
+    const q = url.find("?") ?? url.len
+    const rest = url[scheme..q]
+    const query = if q < url.len { url[q + 1..url.len] } else { "" }
+    var c = Config {}
+    var hostpart = rest
+    if const at = last_index(rest, 64) {
+        const userinfo = rest[0..at]
+        hostpart = rest[at + 1..rest.len]
+        if const colon = userinfo.find(":") {
+            c.user = unescape(userinfo[0..colon])?
+            c.password = unescape(userinfo[colon + 1..userinfo.len])?
+        } else {
+            c.user = unescape(userinfo)?
+        }
+    }
+    if const slash = hostpart.find("/") {
+        c.database = unescape(hostpart[slash + 1..hostpart.len])?
+        hostpart = hostpart[0..slash]
+    }
+    var port_text = ""
+    if hostpart.starts_with("[") {
+        const close = hostpart.find("]") ?? 0
+        if close == 0 {
+            return error("cannot read the MySQL URL: a `[` before the host has no `]`")
+        }
+        c.host = hostpart[1..close].copy()
+        const after = hostpart[close + 1..hostpart.len]
+        if after.len > 0 {
+            if !after.starts_with(":") {
+                return error("cannot read the MySQL URL: `{after}` after the host")
+            }
+            port_text = after[1..after.len]
+        }
+    } else if const colon = hostpart.find(":") {
+        c.host = unescape(hostpart[0..colon])?
+        port_text = hostpart[colon + 1..hostpart.len]
+    } else {
+        c.host = unescape(hostpart)?
+    }
+    if c.host.len == 0 {
+        return error("cannot read the MySQL URL: it names no host")
+    }
+    if port_text.len > 0 {
+        c.port = i64.parse(port_text) ?? 0
+        if c.port < 1 || c.port > 65535 {
+            return error("cannot read the MySQL URL: the port must be a number from 1 to 65535, not `{port_text}`")
+        }
+    }
+    if query.len > 0 {
+        for pair in query.split("&") {
+            if pair.len == 0 {
+                continue
+            }
+            const eq = pair.find("=") ?? pair.len
+            const key = pair[0..eq].to_lower().replace("_", "-")
+            const value = unescape(if eq < pair.len { pair[eq + 1..pair.len] } else { "" })?
+            if key == "ssl-mode" || key == "sslmode" {
+                c.ssl_mode = ssl_mode_named(value)?
+            } else if key == "ssl-ca" || key == "sslca" {
+                c.ssl_ca = value.copy()
+            } else if key == "connect-timeout" {
+                c.connect_timeout_ms = number_param(key, value)?
+            } else if key == "timeout" {
+                c.timeout_ms = number_param(key, value)?
+            } else if key == "max-connections" {
+                c.max_connections = number_param(key, value)?
+                if c.max_connections < 1 {
+                    return error("cannot read the MySQL URL: max-connections must be at least 1")
+                }
+            } else {
+                return error("cannot read the MySQL URL: unknown parameter `{key}`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout and max-connections")
+            }
+        }
+    }
+    return c
+}
+
+fn ssl_mode_named(name: str): Result<SslMode> {
+    const n = name.to_lower().replace("_", "-")
+    if n == "disabled" {
+        return SslMode.Disabled
+    }
+    if n == "preferred" {
+        return SslMode.Preferred
+    }
+    if n == "required" {
+        return SslMode.Required
+    }
+    if n == "verify-ca" {
+        return SslMode.VerifyCa
+    }
+    if n == "verify-identity" {
+        return SslMode.VerifyIdentity
+    }
+    return error("cannot read the MySQL URL: ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `{name}`")
+}
+
+fn number_param(key: str, value: str): Result<i64> {
+    const n = i64.parse(value) ?? -1
+    if n < 0 {
+        return error("cannot read the MySQL URL: {key} must be a whole number, not `{value}`")
+    }
+    return n
+}
+
+fn last_index(text: str, byte: u8): i64? {
+    var i = text.len - 1
+    while i >= 0 {
+        if text[i] == byte {
+            return i
+        }
+        i -= 1
+    }
+    return None
+}
+
+// `%XX` back to the byte it stands for.
+fn unescape(text: str): Result<String> {
+    var out = List<u8>.new()
+    var i = 0
+    while i < text.len {
+        if text[i] == 37 {
+            const hi = if i + 2 < text.len + 0 { hex_digit(text[i + 1]) } else { -1 }
+            const lo = if i + 2 < text.len + 0 { hex_digit(text[i + 2]) } else { -1 }
+            if i + 2 >= text.len || hi < 0 || lo < 0 {
+                return error("cannot read the MySQL URL: `%` must be followed by two hexadecimal digits")
+            }
+            out.push((hi * 16 + lo) as u8)
+            i += 3
+        } else {
+            out.push(text[i])
+            i += 1
+        }
+    }
+    return String.from_utf8(out)
+}
+
+fn hex_digit(c: u8): i64 {
+    if c >= 48 && c <= 57 {
+        return (c - 48) as i64
+    }
+    if c >= 97 && c <= 102 {
+        return (c - 87) as i64
+    }
+    if c >= 65 && c <= 70 {
+        return (c - 55) as i64
+    }
+    return -1
+}
+
+// Text safe in a URL: everything but letters, digits and `-_.~` as `%XX`.
+fn escape(text: str): String {
+    const digits = "0123456789ABCDEF"
+    var out = String.new()
+    for c in text.bytes() {
+        const plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46 || c == 126
+        if plain {
+            out.push_char(c as char)
+        } else {
+            const hi = (c / 16) as i64
+            const lo = (c % 16) as i64
+            out.push("%{digits[hi..hi + 1]}{digits[lo..lo + 1]}")
+        }
+    }
+    return out
+}
+
+// ---------- the database: a pool of connections ----------
+
+// Connects to the server at `url` (see `parse_url`) and gives a pool of connections to it, with
+// one open already, so that a wrong password or an unreachable server shows here.
+pub async fn open(url: str): Result<Database> {
+    return await connect(parse_url(url)?)
+}
+
+@blocking
+pub fn open_blocking(url: str): Result<Database> {
+    return connect_blocking(parse_url(url)?)
+}
+
+// As `open`, from a `Config`.
+pub async fn connect(config: Config): Result<Database> {
+    check_config(config)?
+    return database(config, await open_session(config)?)
+}
+
+@blocking
+pub fn connect_blocking(config: Config): Result<Database> {
+    check_config(config)?
+    return database(config, open_session_blocking(config)?)
+}
+
+fn check_config(c: Config): Result<void> {
+    if c.max_connections < 1 {
+        return error("cannot connect to MySQL: max_connections must be at least 1")
+    }
+}
+
+// The pool, with its first connection.
+fn database(config: Config, first: Session): Database {
+    const slots = Channel<bool>.new()
+    for _ in 0..config.max_connections {
+        slots.send(true)
+    }
+    first.finish()
+    var idle = Idle {}
+    _ = idle.keep(first)
+    return Database { config: config.copy(), idle: Mutex.new(idle), slots: slots, version: first.version.copy() }
+}
+
+// The connections not in use, and whether the pool is closed.
+struct Idle {
+    sessions: List<Session> = []
+    closed: bool = false
+
+    // Keeps a connection for later, unless the pool is closed.
+    fn keep(mut self, s: Session): bool {
+        if self.closed {
+            return false
+        }
+        self.sessions.push(s.copy())
+        return true
+    }
+
+    // Closes the pool, giving the connections it kept.
+    fn shut(mut self): List<Session> {
+        self.closed = true
+        var all: List<Session> = []
+        while const s = self.sessions.pop() {
+            all.push(s)
+        }
+        return all
+    }
+}
+
+// How long a connection may wait in the pool before it is checked with a ping when taken out:
+// the server, or something between, may have closed it meanwhile.
+const IDLE_CHECK_MS = 10000
+
+// A pool of connections to one server. Copies share the pool. Close it when done.
+pub struct Database implements common.Database, common.Executor {
+    config: Config
+    idle: Mutex<Idle>
+    // Holds one value for each connection that may still be opened or taken.
+    slots: Channel<bool>
+    version: String
+
+    // The server's version, as `8.0.36` or `10.11.6-MariaDB`.
+    pub fn server_version(self): String {
+        return self.version.copy()
+    }
+
+    // Runs `sql` with `params` bound to its `?` placeholders, in order. Without parameters,
+    // `sql` may hold several statements separated by `;`, as a schema script does.
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        const s = await self.acquire()?
+        defer self.release(s)
+        const r = await run_exec(s, sql, params)
+        s.finish()
+        return r
+    }
+
+    // The rows of a statement. With several statements, those of the first that gives rows.
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        const s = await self.acquire()?
+        defer self.release(s)
+        const r = await run_query(s, sql, params)
+        s.finish()
+        return r
+    }
+
+    // Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
+    // back when it returns an error, which `transaction` then gives back.
+    pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
+        const s = await self.acquire()?
+        defer self.release(s)
+        _ = await run_exec(s, "start transaction", [])?
+        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const ended = await run_exec(s, if result.is_ok() { "commit" } else { "rollback" }, [])
+        if const e = ended.err() {
+            return Err(e.copy())
+        }
+        s.finish()
+        return result
+    }
+
+    // Checks that the server answers.
+    pub async fn ping(self): Result<void> {
+        const s = await self.acquire()?
+        defer self.release(s)
+        await ping_session(s)?
+        s.finish()
+    }
+
+    // Closes the connections. Those in use close when their statement ends; from then on every
+    // operation is an error. Closing twice is harmless.
+    pub async fn close(self) {
+        const all = self.idle.lock().shut()
+        for s in all {
+            _ = await s.conn.write_bytes(QUIT)
+            s.discard()
+        }
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        const s = self.acquire_blocking()?
+        defer self.release(s)
+        const r = run_exec_blocking(s, sql, params)
+        s.finish()
+        return r
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        const s = self.acquire_blocking()?
+        defer self.release(s)
+        const r = run_query_blocking(s, sql, params)
+        s.finish()
+        return r
+    }
+
+    @blocking
+    pub fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void> {
+        const s = self.acquire_blocking()?
+        defer self.release(s)
+        _ = run_exec_blocking(s, "start transaction", [])?
+        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const ended = run_exec_blocking(s, if result.is_ok() { "commit" } else { "rollback" }, [])
+        if const e = ended.err() {
+            return Err(e.copy())
+        }
+        s.finish()
+        return result
+    }
+
+    @blocking
+    pub fn ping_blocking(self): Result<void> {
+        const s = self.acquire_blocking()?
+        defer self.release(s)
+        ping_session_blocking(s)?
+        s.finish()
+    }
+
+    @blocking
+    pub fn close_blocking(self) {
+        const all = self.idle.lock().shut()
+        for s in all {
+            _ = s.conn.write_bytes_blocking(QUIT)
+            s.discard()
+        }
+    }
+
+    // A connection to use: one kept, or a new one. It waits while `max_connections` are in use.
+    // The slot taken goes back unless a connection leaves with it, also when the task is
+    // cancelled.
+    async fn acquire(self): Result<Session> {
+        _ = await self.slots.receive()
+        var handed = false
+        defer self.give_back(handed)
+        while true {
+            if self.idle.lock().closed {
+                return Err(closed_error())
+            }
+            const kept = self.idle.lock().sessions.pop()
+            if const s = kept {
+                if time.now_ms() - s.used_ms < IDLE_CHECK_MS || await still_open(s) {
+                    s.state.lock() = BUSY
+                    handed = true
+                    return s.copy()
+                }
+            } else {
+                break
+            }
+        }
+        const made = await open_session(self.config)
+        handed = made.is_ok()
+        return made
+    }
+
+    @blocking
+    fn acquire_blocking(self): Result<Session> {
+        _ = self.slots.receive_blocking()
+        var handed = false
+        defer self.give_back(handed)
+        while true {
+            if self.idle.lock().closed {
+                return Err(closed_error())
+            }
+            const kept = self.idle.lock().sessions.pop()
+            if const s = kept {
+                if time.now_ms() - s.used_ms < IDLE_CHECK_MS || still_open_blocking(s) {
+                    s.state.lock() = BUSY
+                    handed = true
+                    return s.copy()
+                }
+            } else {
+                break
+            }
+        }
+        const made = open_session_blocking(self.config)
+        handed = made.is_ok()
+        return made
+    }
+
+    fn give_back(self, handed: bool) {
+        if !handed {
+            self.slots.send(true)
+        }
+    }
+
+    // Puts a connection back when its work finished cleanly; closes it otherwise, as when a task
+    // was cancelled in the middle of a statement or a transaction.
+    fn release(self, s: Session) {
+        const clean = s.state.lock() == DONE
+        const back = Session { conn: s.conn, caps: s.caps, state: s.state, version: s.version.copy(), used_ms: time.now_ms() }
+        if !clean || !self.idle.lock().keep(back) {
+            s.discard()
+        }
+        self.slots.send(true)
+    }
+}
+
+// Whether a connection that waited in the pool still answers. It is closed when it does not,
+// and when the task is cancelled meanwhile.
+async fn still_open(s: Session): bool {
+    var answered = false
+    defer discard_unless(s, answered)
+    answered = (await ping_session(s)).is_ok()
+    return answered
+}
+
+@blocking
+fn still_open_blocking(s: Session): bool {
+    const answered = ping_session_blocking(s).is_ok()
+    discard_unless(s, answered)
+    return answered
+}
+
+fn discard_unless(s: Session, keep: bool) {
+    if !keep {
+        s.discard()
+    }
+}
+
+fn closed_error(): Error {
+    return error("the database is closed")
+}
+
+fn gate(): Channel<bool> {
+    const g = Channel<bool>.new()
+    g.send(true)
+    return g
+}
+
+// The connection a transaction runs its statements on, one at a time.
+struct TxConn implements common.Executor {
+    session: Session
+    gate: Channel<bool>
+
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        _ = await self.gate.receive()
+        defer self.gate.send(true)
+        return await run_exec(self.session, sql, params)
+    }
+
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        _ = await self.gate.receive()
+        defer self.gate.send(true)
+        return await run_query(self.session, sql, params)
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        _ = self.gate.receive_blocking()
+        defer self.gate.send(true)
+        return run_exec_blocking(self.session, sql, params)
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        _ = self.gate.receive_blocking()
+        defer self.gate.send(true)
+        return run_query_blocking(self.session, sql, params)
+    }
+}
+
+// Whether an error came from the server: its MySQL error number, as 1062 for a duplicate key.
+pub fn error_code(e: Error): i64? {
+    const m = e.message
+    if !m.ends_with(")") {
+        return None
+    }
+    const at = rfind(m, " (error ")?
+    var end = at + 8
+    while end < m.len && m[end] >= 48 && m[end] <= 57 {
+        end += 1
+    }
+    return i64.parse(m[at + 8..end]).ok()
+}
+
+// The SQLSTATE of an error from the server, as `23000`.
+pub fn sqlstate(e: Error): String? {
+    const m = e.message
+    if !m.ends_with(")") || error_code(e) == None {
+        return None
+    }
+    const at = rfind(m, ", SQLSTATE ")?
+    return m[at + 11..m.len - 1].copy()
+}
+
+fn rfind(text: str, part: str): i64? {
+    var i = text.len - part.len
+    while i >= 0 {
+        if text[i..i + part.len] == part {
+            return i
+        }
+        i -= 1
+    }
+    return None
+}
+
+// ---------- one connection ----------
+
+const BUSY = 0
+const DONE = 1
+const BROKEN = 2
+
+// One connection to the server, logged in. Copies refer to the same connection.
+struct Session {
+    conn: net.Conn
+    // The capabilities both sides agreed on.
+    caps: i64
+    // BUSY while in use, DONE once the work given it finished cleanly, BROKEN when the
+    // connection failed and cannot be used again.
+    state: Mutex<i64>
+    version: String
+    // When it was last put back in the pool, by `time.now_ms()`.
+    used_ms: i64 = 0
+
+    fn finish(self) {
+        if self.state.lock() == BUSY {
+            self.state.lock() = DONE
+        }
+    }
+
+    fn broken(self): bool {
+        return self.state.lock() == BROKEN
+    }
+
+    // Closes the connection after a failure; it cannot be used again.
+    fn lose(self) {
+        self.discard()
+    }
+
+    // Closes the connection, once: a second close could close a socket that has been given
+    // the same number since.
+    fn discard(self) {
+        if self.state.lock() != BROKEN {
+            self.state.lock() = BROKEN
+            self.conn.close()
+        }
+    }
+}
+
+// The packets the server sends in answer to one command, given one at a time. `feed` gives
+// back a packet to send in reply, or `None`.
+interface Exchange {
+    fn feed(mut self, packet: [u8]): Result<List<u8>?>
+    fn finished(self): bool
+}
+
+// Sends `first` as packet `seq`, then gives each packet the server sends to `talk`, sending
+// back what it asks, until it has finished. An error means the connection cannot go on.
+async fn exchange<T: Exchange>(conn: net.Conn, own talk: T, first: List<u8>?, seq: i64): Result<T> {
+    var t = talk
+    var w = Wire { seq: seq }
+    if const f = first {
+        await conn.write_bytes(w.frame(f))?
+    }
+    while !t.finished() {
+        if const p = w.take()? {
+            if const reply = t.feed(p)? {
+                await conn.write_bytes(w.frame(reply))?
+            }
+        } else {
+            const part = await conn.read()?
+            if part.len == 0 {
+                return error("the server closed the connection")
+            }
+            w.add(part)
+        }
+    }
+    return t
+}
+
+@blocking
+fn exchange_blocking<T: Exchange>(conn: net.Conn, mut t: T, first: List<u8>?, seq: i64): Result<void> {
+    var w = Wire { seq: seq }
+    if const f = first {
+        conn.write_bytes_blocking(w.frame(f))?
+    }
+    while !t.finished() {
+        if const p = w.take()? {
+            if const reply = t.feed(p)? {
+                conn.write_bytes_blocking(w.frame(reply))?
+            }
+        } else {
+            const part = conn.read_blocking()?
+            if part.len == 0 {
+                return error("the server closed the connection")
+            }
+            w.add(part)
+        }
+    }
+}
+
+// A command on a connection that is logged in; a failure closes the connection.
+async fn converse<T: Exchange>(s: Session, own talk: T, command: List<u8>): Result<T> {
+    if s.broken() {
+        return error("the connection to the server was lost")
+    }
+    const r = await exchange(s.conn, talk, Some(command), 0)
+    if r.is_error() {
+        s.lose()
+    }
+    return r
+}
+
+@blocking
+fn converse_blocking<T: Exchange>(s: Session, mut talk: T, own command: List<u8>): Result<void> {
+    if s.broken() {
+        return error("the connection to the server was lost")
+    }
+    const r = exchange_blocking(s.conn, mut talk, Some(command), 0)
+    if r.is_error() {
+        s.lose()
+    }
+    return r
+}
+
+// Sends a packet that has no answer.
+async fn tell(s: Session, command: List<u8>): Result<void> {
+    var w = Wire {}
+    const sent = await s.conn.write_bytes(w.frame(command))
+    if sent.is_error() {
+        s.lose()
+    }
+    return sent
+}
+
+@blocking
+fn tell_blocking(s: Session, command: List<u8>): Result<void> {
+    var w = Wire {}
+    const sent = s.conn.write_bytes_blocking(w.frame(command))
+    if sent.is_error() {
+        s.lose()
+    }
+    return sent
+}
+
+// The error of a statement, with the statement's start in front.
+fn with_sql<T>(sql: str, own r: Result<T>): Result<T> {
+    if const e = r.err() {
+        return Err(failed(sql, e))
+    }
+    return r
+}
+
+async fn run_exec(s: Session, sql: str, params: [Value]): Result<Changes> {
+    if params.len == 0 {
+        const r = with_sql(sql, await converse(s, Results { caps: s.caps }, query_command(sql)))?
+        return r.changes(sql)
+    }
+    const st = await prepare(s, sql, params.len)?
+    const r = await converse(s, Results { caps: s.caps, binary: true }, execute_command(st.id, params))
+    _ = await tell(s, close_command(st.id))
+    return with_sql(sql, r)?.changes(sql)
+}
+
+async fn run_query(s: Session, sql: str, params: [Value]): Result<List<Row>> {
+    if params.len == 0 {
+        const r = with_sql(sql, await converse(s, Results { caps: s.caps }, query_command(sql)))?
+        return r.rows_of(sql)
+    }
+    const st = await prepare(s, sql, params.len)?
+    const r = await converse(s, Results { caps: s.caps, binary: true }, execute_command(st.id, params))
+    _ = await tell(s, close_command(st.id))
+    return with_sql(sql, r)?.rows_of(sql)
+}
+
+// Prepares `sql`, checking that it has `given` placeholders.
+async fn prepare(s: Session, sql: str, given: i64): Result<Prepared> {
+    const st = with_sql(sql, await converse(s, Prepared { caps: s.caps }, prepare_command(sql)))?
+    if const e = st.failure {
+        return Err(failed(sql, e))
+    }
+    if st.params != given {
+        _ = await tell(s, close_command(st.id))
+        return Err(miscounted(sql, given, st.params))
+    }
+    return st
+}
+
+async fn ping_session(s: Session): Result<void> {
+    const r = await converse(s, Results { caps: s.caps }, bytes_of([14 as u8]))?
+    if const e = r.failure {
+        return Err(e.copy())
+    }
+}
+
+@blocking
+fn run_exec_blocking(s: Session, sql: str, params: [Value]): Result<Changes> {
+    var r = Results { caps: s.caps, binary: params.len > 0 }
+    if params.len == 0 {
+        with_sql(sql, converse_blocking(s, mut r, query_command(sql)))?
+        return r.changes(sql)
+    }
+    const st = prepare_blocking(s, sql, params.len)?
+    const ran = converse_blocking(s, mut r, execute_command(st.id, params))
+    _ = tell_blocking(s, close_command(st.id))
+    with_sql(sql, ran)?
+    return r.changes(sql)
+}
+
+@blocking
+fn run_query_blocking(s: Session, sql: str, params: [Value]): Result<List<Row>> {
+    var r = Results { caps: s.caps, binary: params.len > 0 }
+    if params.len == 0 {
+        with_sql(sql, converse_blocking(s, mut r, query_command(sql)))?
+        return r.rows_of(sql)
+    }
+    const st = prepare_blocking(s, sql, params.len)?
+    const ran = converse_blocking(s, mut r, execute_command(st.id, params))
+    _ = tell_blocking(s, close_command(st.id))
+    with_sql(sql, ran)?
+    return r.rows_of(sql)
+}
+
+@blocking
+fn prepare_blocking(s: Session, sql: str, given: i64): Result<Prepared> {
+    var st = Prepared { caps: s.caps }
+    with_sql(sql, converse_blocking(s, mut st, prepare_command(sql)))?
+    if const e = st.failure {
+        return Err(failed(sql, e))
+    }
+    if st.params != given {
+        _ = tell_blocking(s, close_command(st.id))
+        return Err(miscounted(sql, given, st.params))
+    }
+    return st
+}
+
+@blocking
+fn ping_session_blocking(s: Session): Result<void> {
+    var r = Results { caps: s.caps }
+    converse_blocking(s, mut r, bytes_of([14 as u8]))?
+    if const e = r.failure {
+        return Err(e.copy())
+    }
+}
+
+// The start of a statement, for messages.
+fn shown(sql: str): String {
+    const s = sql.trim()
+    if s.len <= 60 {
+        return s.copy()
+    }
+    var end = 57
+    while end > 0 && (s[end] & 192) == 128 {
+        end -= 1
+    }
+    return "{s[0..end]}..."
+}
+
+fn failed(sql: str, e: Error): Error {
+    return error("cannot run \"{shown(sql)}\": {e.message}")
+}
+
+// `cannot run "select ?": 2 values were given for 1 placeholder`
+fn miscounted(sql: str, values: i64, placeholders: i64): Error {
+    const v = if values == 1 { "1 value was" } else { "{values} values were" }
+    const p = if placeholders == 1 { "1 placeholder" } else { "{placeholders} placeholders" }
+    return error("cannot run \"{shown(sql)}\": {v} given for {p}")
+}
+
+// ---------- logging in ----------
+
+// Connects, starts TLS as the configuration asks, and logs in, all within `connect_timeout_ms`.
+async fn open_session(c: Config): Result<Session> {
+    const deadline = time.now_ms() + c.connect_timeout_ms
+    const plain = await net.connect(c.host, c.port, c.connect_timeout_ms)?
+    return with_where(c, await log_in(plain, c, deadline))
+}
+
+// The connection is closed on every way out but success, a cancelled task's too; a failed
+// TLS handshake has closed it already.
+async fn log_in(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
+    var conn = plain
+    var keep = false
+    defer close_unless(conn, keep)
+    const greeting = await exchange(conn.with_timeout(left(deadline)), Greeting {}, None, 0)?
+    const hello = greeting.hello()?
+    const flags = client_caps(hello.caps, c)?
+    var seq = 1
+    if (flags & CLIENT_SSL) != 0 {
+        var w = Wire { seq: 1 }
+        await conn.write_bytes(w.frame(ssl_request(flags)))?
+        const (verify, any_host) = verify_of(c.ssl_mode)
+        const secured = await net.start_tls(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
+        keep = secured.is_error()
+        conn = secured?
+        seq = 2
+    }
+    var auth = Auth.new(hello, c, (flags & CLIENT_SSL) != 0)
+    const answer = auth.first()?
+    const response = handshake_response(flags, c, auth.plugin, answer)
+    const done = await exchange(conn.with_timeout(left(deadline)), auth, Some(response), seq)?
+    if const e = done.failure {
+        return Err(e.copy())
+    }
+    keep = true
+    return session(conn, c, flags, hello)
+}
+
+@blocking
+fn open_session_blocking(c: Config): Result<Session> {
+    const deadline = time.now_ms() + c.connect_timeout_ms
+    const plain = net.connect_blocking(c.host, c.port, c.connect_timeout_ms)?
+    return with_where(c, log_in_blocking(plain, c, deadline))
+}
+
+@blocking
+fn log_in_blocking(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
+    var conn = plain
+    var keep = false
+    defer close_unless(conn, keep)
+    var greeting = Greeting {}
+    exchange_blocking(conn.with_timeout(left(deadline)), mut greeting, None, 0)?
+    const hello = greeting.hello()?
+    const flags = client_caps(hello.caps, c)?
+    var seq = 1
+    if (flags & CLIENT_SSL) != 0 {
+        var w = Wire { seq: 1 }
+        conn.write_bytes_blocking(w.frame(ssl_request(flags)))?
+        const (verify, any_host) = verify_of(c.ssl_mode)
+        const secured = net.start_tls_blocking(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
+        keep = secured.is_error()
+        conn = secured?
+        seq = 2
+    }
+    var auth = Auth.new(hello, c, (flags & CLIENT_SSL) != 0)
+    const answer = auth.first()?
+    const response = handshake_response(flags, c, auth.plugin, answer)
+    exchange_blocking(conn.with_timeout(left(deadline)), mut auth, Some(response), seq)?
+    if const e = auth.failure {
+        return Err(e.copy())
+    }
+    keep = true
+    return session(conn, c, flags, hello)
+}
+
+fn session(conn: net.Conn, c: Config, caps: i64, hello: Hello): Session {
+    return Session { conn: conn.with_timeout(c.timeout_ms), caps: caps, state: Mutex.new(BUSY), version: hello.version.copy(), used_ms: time.now_ms() }
+}
+
+fn close_unless(conn: net.Conn, keep: bool) {
+    if !keep {
+        conn.close()
+    }
+}
+
+// What is left until `deadline`, at least 1 ms so that it stays a limit.
+fn left(deadline: i64): i64 {
+    const ms = deadline - time.now_ms()
+    return if ms < 1 { 1 } else { ms }
+}
+
+fn with_where(c: Config, own r: Result<Session>): Result<Session> {
+    if const e = r.err() {
+        if !e.message.starts_with("cannot connect to ") {
+            return error("cannot log in to MySQL at {c.host}:{c.port} as \"{c.user}\": {e.message}")
+        }
+    }
+    return r
+}
+
+// Whether the certificate is checked at all, and whether only its signature.
+fn verify_of(mode: SslMode): (bool, bool) {
+    return match mode {
+        VerifyCa => (true, true),
+        VerifyIdentity => (true, false),
+        _ => (false, false),
+    }
+}
+
+// Capability flags.
+const CLIENT_LONG_PASSWORD = 1
+const CLIENT_LONG_FLAG = 4
+const CLIENT_CONNECT_WITH_DB = 8
+const CLIENT_PROTOCOL_41 = 512
+const CLIENT_SSL = 2048
+const CLIENT_TRANSACTIONS = 8192
+const CLIENT_SECURE_CONNECTION = 32768
+const CLIENT_MULTI_STATEMENTS = 65536
+const CLIENT_MULTI_RESULTS = 131072
+const CLIENT_PS_MULTI_RESULTS = 262144
+const CLIENT_PLUGIN_AUTH = 524288
+const CLIENT_PLUGIN_AUTH_LENENC = 2097152
+const CLIENT_DEPRECATE_EOF = 16777216
+
+// The server status flag that says another result follows.
+const MORE_RESULTS = 8
+// utf8mb4_general_ci, which MySQL and MariaDB both know.
+const UTF8MB4 = 45
+// The largest payload of one packet; a longer one goes on in the next.
+const MAX_PAYLOAD = 16777215
+
+// The server's first packet.
+struct Hello {
+    version: String
+    caps: i64
+    nonce: List<u8>
+    plugin: String
+}
+
+fn parse_greeting(p: [u8]): Result<Hello> {
+    if p.len > 0 && p[0] == 255 {
+        return Err(server_error(p))
+    }
+    if p.len == 0 || p[0] != 10 {
+        const v = if p.len > 0 { p[0] as i64 } else { 0 }
+        return error("the server speaks protocol {v}; only protocol 10 (MySQL 4.1 and later) is supported")
+    }
+    var c = Cursor { at: 1 }
+    var version = c.cstr(p)
+    const id = c.int4(p)
+    var nonce = bytes_of(c.take(p, 8))
+    c.skip(p, 1)
+    var caps = c.int2(p)
+    var plugin = String.new()
+    if c.at < p.len {
+        c.skip(p, 3)
+        caps = caps | (c.int2(p) << 16)
+        const data_len = c.byte(p)
+        c.skip(p, 10)
+        if (caps & CLIENT_SECURE_CONNECTION) != 0 {
+            const n = if data_len - 8 > 13 { data_len - 8 } else { 13 }
+            nonce.extend(c.take(p, n))
+        }
+        if (caps & CLIENT_PLUGIN_AUTH) != 0 {
+            plugin = c.cstr(p)
+        }
+    }
+    if c.bad {
+        return Err(malformed())
+    }
+    while nonce.len > 20 || (nonce.len > 0 && nonce[nonce.len - 1] == 0) {
+        _ = nonce.pop()
+    }
+    // MariaDB puts `5.5.5-` before its version for old clients.
+    if version.starts_with("5.5.5-") {
+        version = version[6..version.len].copy()
+    }
+    return Hello { version: version, caps: caps, nonce: nonce, plugin: plugin }
+}
+
+fn client_caps(server: i64, c: Config): Result<i64> {
+    if (server & CLIENT_PROTOCOL_41) == 0 || (server & CLIENT_SECURE_CONNECTION) == 0 {
+        return error("the server is older than MySQL 4.1, which is not supported")
+    }
+    var caps = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION
+    caps = caps | CLIENT_MULTI_STATEMENTS | CLIENT_MULTI_RESULTS | CLIENT_PS_MULTI_RESULTS | CLIENT_PLUGIN_AUTH
+    caps = caps | CLIENT_PLUGIN_AUTH_LENENC | CLIENT_DEPRECATE_EOF
+    if c.database.len > 0 {
+        caps = caps | CLIENT_CONNECT_WITH_DB
+    }
+    caps = caps & server
+    const offered = (server & CLIENT_SSL) != 0
+    match c.ssl_mode {
+        Disabled => {}
+        Preferred => {
+            if offered {
+                caps = caps | CLIENT_SSL
+            }
+        }
+        _ => {
+            if !offered {
+                return error("the server does not offer TLS, and ssl-mode={c.ssl_mode} needs it")
+            }
+            caps = caps | CLIENT_SSL
+        }
+    }
+    if c.database.len > 0 && (caps & CLIENT_CONNECT_WITH_DB) == 0 {
+        return error("the server cannot choose a database when logging in")
+    }
+    return caps
+}
+
+// The start of the login packet, which asks for TLS.
+fn ssl_request(caps: i64): List<u8> {
+    var p = List<u8>.new()
+    put4(mut p, caps)
+    put4(mut p, MAX_PAYLOAD + 1)
+    p.push(UTF8MB4 as u8)
+    for _ in 0..23 {
+        p.push(0)
+    }
+    return p
+}
+
+fn handshake_response(caps: i64, c: Config, plugin: str, auth: [u8]): List<u8> {
+    var p = ssl_request(caps)
+    p.extend(c.user.bytes().to_list())
+    p.push(0)
+    if (caps & CLIENT_PLUGIN_AUTH_LENENC) != 0 {
+        put_lenint(mut p, auth.len)
+    } else {
+        p.push(auth.len as u8)
+    }
+    p.extend(auth)
+    if (caps & CLIENT_CONNECT_WITH_DB) != 0 {
+        p.extend(c.database.bytes().to_list())
+        p.push(0)
+    }
+    if (caps & CLIENT_PLUGIN_AUTH) != 0 {
+        p.extend(plugin.bytes().to_list())
+        p.push(0)
+    }
+    return p
+}
+
+// The server's first packet, taken as it is.
+struct Greeting implements Exchange {
+    packet: List<u8> = []
+    got: bool = false
+
+    fn feed(mut self, packet: [u8]): Result<List<u8>?> {
+        self.packet = bytes_of(packet)
+        self.got = true
+        return None
+    }
+
+    fn finished(self): bool {
+        return self.got
+    }
+
+    fn hello(self): Result<Hello> {
+        return parse_greeting(self.packet)
+    }
+}
+
+const NATIVE = "mysql_native_password"
+const SHA2 = "caching_sha2_password"
+const SHA256 = "sha256_password"
+const CLEAR = "mysql_clear_password"
+
+// Logging in: the answers to the server's challenges, by authentication plugin.
+struct Auth implements Exchange {
+    plugin: String
+    nonce: List<u8>
+    password: String
+    tls: bool
+    // Waiting for the server's RSA public key.
+    asked_key: bool = false
+    done: bool = false
+    failure: Error? = None
+
+    fn new(hello: Hello, c: Config, tls: bool): Auth {
+        const known = hello.plugin == NATIVE || hello.plugin == SHA2 || hello.plugin == SHA256 || hello.plugin == CLEAR
+        // With a plugin it does not know, the client answers as for mysql_native_password, and
+        // the server asks again with the one the user has.
+        const plugin = if known { hello.plugin.copy() } else { NATIVE.copy() }
+        return Auth { plugin: plugin, nonce: hello.nonce.copy(), password: c.password.copy(), tls: tls }
+    }
+
+    // The answer to the challenge, for the current plugin.
+    fn first(mut self): Result<List<u8>> {
+        const pw = self.password.bytes().to_list()
+        if self.plugin == NATIVE {
+            return native_scramble(pw, self.nonce)
+        }
+        if self.plugin == SHA2 {
+            return sha2_scramble(pw, self.nonce)
+        }
+        if self.plugin == SHA256 {
+            if self.tls {
+                return with_nul(pw)
+            }
+            if pw.len == 0 {
+                return bytes_of([0 as u8])
+            }
+            self.asked_key = true
+            return bytes_of([1 as u8])
+        }
+        if self.plugin == CLEAR {
+            if !self.tls {
+                return error("the server asks for the password in clear text (mysql_clear_password), which is only sent over TLS; set ssl-mode to required or stricter")
+            }
+            return with_nul(pw)
+        }
+        return error("the server asks for the authentication plugin {self.plugin}, which is not supported; mysql_native_password, caching_sha2_password, sha256_password and mysql_clear_password are")
+    }
+
+    fn feed(mut self, packet: [u8]): Result<List<u8>?> {
+        if packet.len == 0 {
+            return Err(malformed())
+        }
+        const kind = packet[0]
+        if kind == 0 {
+            self.done = true
+            return None
+        }
+        if kind == 255 {
+            self.failure = Some(server_error(packet))
+            self.done = true
+            return None
+        }
+        if kind == 254 {
+            // Another plugin, with a new challenge.
+            if packet.len == 1 {
+                return error("the server asks for the old password hash of MySQL 4.0 (mysql_old_password), which is not supported")
+            }
+            var c = Cursor { at: 1 }
+            self.plugin = c.cstr(packet)
+            var data = bytes_of(c.rest(packet))
+            while data.len > 20 || (data.len > 0 && data[data.len - 1] == 0) {
+                _ = data.pop()
+            }
+            self.nonce = data
+            self.asked_key = false
+            const answer = self.first()
+            if const e = answer.err() {
+                self.failure = Some(e.copy())
+                self.done = true
+                return None
+            }
+            return answer?
+        }
+        if kind == 1 {
+            const more = packet[1..packet.len]
+            if self.plugin == SHA2 && !self.asked_key && more.len == 1 {
+                if more[0] == 3 {
+                    // Fast authentication worked; an OK packet follows.
+                    return None
+                }
+                if more[0] == 4 {
+                    // The server needs the password itself.
+                    if self.tls {
+                        return with_nul(self.password.bytes().to_list())
+                    }
+                    self.asked_key = true
+                    return bytes_of([2 as u8])
+                }
+            }
+            if self.asked_key && (self.plugin == SHA2 || self.plugin == SHA256) {
+                self.asked_key = false
+                var plain = with_nul(self.password.bytes().to_list())
+                for i in 0..plain.len {
+                    plain[i] = plain[i] ^ self.nonce[i % self.nonce.len]
+                }
+                const pem = String.from_utf8_lossy(more)
+                return rsa_encrypt(pem, plain)?
+            }
+            return Err(malformed())
+        }
+        return Err(malformed())
+    }
+
+    fn finished(self): bool {
+        return self.done
+    }
+}
+
+fn with_nul(b: [u8]): List<u8> {
+    var out = bytes_of(b)
+    out.push(0)
+    return out
+}
+
+// mysql_native_password: SHA1(password) XOR SHA1(nonce + SHA1(SHA1(password))).
+fn native_scramble(password: [u8], nonce: [u8]): List<u8> {
+    if password.len == 0 {
+        return List<u8>.new()
+    }
+    const h1 = crypto.sha1(password)
+    var mix = bytes_of(nonce)
+    mix.extend(crypto.sha1(h1))
+    return xor(h1, crypto.sha1(mix))
+}
+
+// caching_sha2_password: SHA256(password) XOR SHA256(SHA256(SHA256(password)) + nonce).
+fn sha2_scramble(password: [u8], nonce: [u8]): List<u8> {
+    if password.len == 0 {
+        return List<u8>.new()
+    }
+    const d1 = crypto.sha256(password)
+    var mix = crypto.sha256(d1)
+    mix.extend(nonce)
+    return xor(d1, crypto.sha256(mix))
+}
+
+fn xor(a: [u8], b: [u8]): List<u8> {
+    var out = List<u8>.with_capacity(a.len)
+    for i in 0..a.len {
+        out.push(a[i] ^ b[i])
+    }
+    return out
+}
+
+// ---------- commands and their answers ----------
+
+const QUIT: [u8; 5] = [1, 0, 0, 0, 1]
+
+fn query_command(sql: str): List<u8> {
+    var p = List<u8>.with_capacity(sql.len + 1)
+    p.push(3)
+    p.extend(sql.bytes().to_list())
+    return p
+}
+
+fn prepare_command(sql: str): List<u8> {
+    var p = List<u8>.with_capacity(sql.len + 1)
+    p.push(22)
+    p.extend(sql.bytes().to_list())
+    return p
+}
+
+fn close_command(id: i64): List<u8> {
+    var p = List<u8>.new()
+    p.push(25)
+    put4(mut p, id)
+    return p
+}
+
+// Field types.
+const T_DECIMAL = 0
+const T_TINY = 1
+const T_SHORT = 2
+const T_LONG = 3
+const T_FLOAT = 4
+const T_DOUBLE = 5
+const T_NULL = 6
+const T_TIMESTAMP = 7
+const T_LONGLONG = 8
+const T_INT24 = 9
+const T_DATE = 10
+const T_TIME = 11
+const T_DATETIME = 12
+const T_YEAR = 13
+const T_NEWDATE = 14
+const T_BIT = 16
+const T_JSON = 245
+const T_NEWDECIMAL = 246
+const T_BLOB = 252
+const T_STRING = 254
+const T_GEOMETRY = 255
+// The character set of bytes that are not text.
+const BINARY = 63
+const UNSIGNED_FLAG = 32
+
+// COM_STMT_EXECUTE: the statement, then each value with its type.
+fn execute_command(id: i64, params: [Value]): List<u8> {
+    var p = List<u8>.new()
+    p.push(23)
+    put4(mut p, id)
+    p.push(0)
+    put4(mut p, 1)
+    if params.len == 0 {
+        return p
+    }
+    const bitmap = p.len
+    for _ in 0..(params.len + 7) / 8 {
+        p.push(0)
+    }
+    for i in 0..params.len {
+        if params[i].is_null() {
+            p[bitmap + i / 8] = p[bitmap + i / 8] | ((1 << (i % 8)) as u8)
+        }
+    }
+    p.push(1)
+    for v in params {
+        const t = match v {
+            Null => T_NULL,
+            Bool(_) => T_TINY,
+            Int(_) => T_LONGLONG,
+            Real(_) => T_DOUBLE,
+            Text(_) => T_STRING,
+            Blob(_) => T_BLOB,
+        }
+        p.push(t as u8)
+        p.push(0)
+    }
+    for v in params {
+        match v {
+            Null => {}
+            Bool(b) => p.push(if b { 1 } else { 0 }),
+            Int(n) => put8(mut p, n),
+            Real(x) => put8(mut p, f64_bits(x)),
+            Text(s) => {
+                put_lenint(mut p, s.len)
+                p.extend(s.bytes().to_list())
+            }
+            Blob(b) => {
+                put_lenint(mut p, b.len)
+                p.extend(b)
+            }
+        }
+    }
+    return p
+}
+
+struct Column {
+    name: String
+    kind: i64
+    flags: i64
+    charset: i64
+    decimals: i64
+    // The display width: 1 for a `TINYINT(1)`, which is MySQL's `BOOL`.
+    length: i64
+}
+
+fn parse_column(p: [u8]): Result<Column> {
+    var c = Cursor {}
+    for _ in 0..4 {
+        c.skip_lenstr(p)
+    }
+    const name = String.from_utf8_lossy(c.lenstr(p))
+    c.skip_lenstr(p)
+    _ = c.lenint(p)
+    const charset = c.int2(p)
+    const length = c.int4(p)
+    const kind = c.byte(p)
+    const flags = c.int2(p)
+    const decimals = c.byte(p)
+    if c.bad {
+        return Err(malformed())
+    }
+    return Column { name: name, kind: kind, flags: flags, charset: charset, decimals: decimals, length: length }
+}
+
+const START = 0
+const COLUMNS = 1
+const COLUMNS_END = 2
+const ROWS = 3
+
+// The answer to COM_QUERY or COM_STMT_EXECUTE: OK packets, errors and result sets, one after
+// another while the server says more follow. The rows of the first result set are kept.
+struct Results implements Exchange {
+    caps: i64
+    // Rows in the binary protocol, as COM_STMT_EXECUTE gives them.
+    binary: bool = false
+    stage: i64 = START
+    left: i64 = 0
+    columns: List<Column> = []
+    names: shared List<String> = shared List<String>.new()
+    keep: bool = true
+    rows: List<Row> = []
+    affected: i64 = 0
+    last_id: i64 = 0
+    failure: Error? = None
+    done: bool = false
+
+    fn feed(mut self, p: [u8]): Result<List<u8>?> {
+        if p.len == 0 {
+            return Err(malformed())
+        }
+        const deprecate = (self.caps & CLIENT_DEPRECATE_EOF) != 0
+        if self.stage == START {
+            if p[0] == 0 {
+                self.ok(p, 1)?
+                return None
+            }
+            if p[0] == 255 {
+                self.failure = Some(server_error(p))
+                self.done = true
+                return None
+            }
+            if p[0] == 251 {
+                return error("the server asked for a local file (LOAD DATA LOCAL INFILE), which is not supported")
+            }
+            var c = Cursor {}
+            self.left = c.lenint(p)
+            if c.bad || self.left < 1 {
+                return Err(malformed())
+            }
+            self.columns.clear()
+            self.stage = COLUMNS
+            return None
+        }
+        if self.stage == COLUMNS {
+            self.columns.push(parse_column(p)?)
+            self.left -= 1
+            if self.left == 0 {
+                var names: List<String> = []
+                for col in self.columns {
+                    names.push(col.name.copy())
+                }
+                self.names = shared names
+                self.stage = if deprecate { ROWS } else { COLUMNS_END }
+            }
+            return None
+        }
+        if self.stage == COLUMNS_END {
+            if p[0] != 254 {
+                return Err(malformed())
+            }
+            self.stage = ROWS
+            return None
+        }
+        // Rows, until an EOF packet (or with CLIENT_DEPRECATE_EOF an OK packet marked 254).
+        if p[0] == 254 && p.len < (if deprecate { MAX_PAYLOAD } else { 9 }) {
+            self.keep = false
+            if deprecate {
+                self.ok(p, 1)?
+            } else {
+                var c = Cursor { at: 3 }
+                const status = c.int2(p)
+                if c.bad {
+                    return Err(malformed())
+                }
+                self.next(status)
+            }
+            return None
+        }
+        if p[0] == 255 {
+            self.failure = Some(server_error(p))
+            self.done = true
+            return None
+        }
+        if self.keep {
+            const values = if self.binary { binary_row(self.columns, p)? } else { text_row(self.columns, p)? }
+            self.rows.push(common.Row.new(self.names, values))
+        }
+        return None
+    }
+
+    fn finished(self): bool {
+        return self.done
+    }
+
+    // An OK packet: what a statement changed, and whether more follows.
+    fn ok(mut self, p: [u8], at: i64): Result<void> {
+        var c = Cursor { at: at }
+        const rows = c.lenint(p)
+        const id = c.lenint(p)
+        const status = c.int2(p)
+        if c.bad {
+            return Err(malformed())
+        }
+        self.affected += rows
+        if id != 0 {
+            self.last_id = id
+        }
+        self.next(status)
+    }
+
+    fn next(mut self, status: i64) {
+        if (status & MORE_RESULTS) != 0 {
+            self.stage = START
+        } else {
+            self.done = true
+        }
+    }
+
+    fn changes(self, sql: str): Result<Changes> {
+        if const e = self.failure {
+            return Err(failed(sql, e))
+        }
+        return common.Changes { rows: self.affected, rowid: self.last_id }
+    }
+
+    fn rows_of(own self, sql: str): Result<List<Row>> {
+        if const e = self.failure {
+            return Err(failed(sql, e))
+        }
+        return self.rows
+    }
+}
+
+// The answer to COM_STMT_PREPARE: the statement's id and how many placeholders it has, then a
+// definition of each placeholder and column, which are not needed.
+struct Prepared implements Exchange {
+    caps: i64
+    id: i64 = 0
+    params: i64 = 0
+    columns: i64 = 0
+    // Definitions still to come, then whether an EOF packet ends them.
+    left: i64 = 0
+    eof: bool = false
+    second: bool = false
+    started: bool = false
+    done: bool = false
+    failure: Error? = None
+
+    fn feed(mut self, p: [u8]): Result<List<u8>?> {
+        if p.len == 0 {
+            return Err(malformed())
+        }
+        if !self.started {
+            self.started = true
+            if p[0] == 255 {
+                self.failure = Some(server_error(p))
+                self.done = true
+                return None
+            }
+            var c = Cursor { at: 1 }
+            self.id = c.int4(p)
+            self.columns = c.int2(p)
+            self.params = c.int2(p)
+            if p[0] != 0 || c.bad {
+                return Err(malformed())
+            }
+            self.begin(self.params)
+            if self.left == 0 {
+                self.second = true
+                self.begin(self.columns)
+                self.done = self.left == 0
+            }
+            return None
+        }
+        if self.left > 0 {
+            self.left -= 1
+            if self.left == 0 && (self.caps & CLIENT_DEPRECATE_EOF) == 0 {
+                self.eof = true
+                return None
+            }
+        } else if self.eof {
+            self.eof = false
+        }
+        if self.left == 0 && !self.eof {
+            if self.second {
+                self.done = true
+            } else {
+                self.second = true
+                self.begin(self.columns)
+                self.done = self.left == 0
+            }
+        }
+        return None
+    }
+
+    fn begin(mut self, n: i64) {
+        self.left = n
+        self.eof = false
+    }
+
+    fn finished(self): bool {
+        return self.done
+    }
+}
+
+// ---------- decoding values ----------
+
+fn text_row(columns: [Column], p: [u8]): Result<List<Value>> {
+    var c = Cursor {}
+    var values = List<Value>.with_capacity(columns.len)
+    for col in columns {
+        if c.at < p.len && p[c.at] == 251 {
+            c.at += 1
+            values.push(Value.Null)
+        } else {
+            values.push(text_value(col, c.lenstr(p)))
+        }
+    }
+    if c.bad {
+        return Err(malformed())
+    }
+    return values
+}
+
+// A value of the text protocol, by its column's type.
+fn text_value(col: Column, b: [u8]): Value {
+    const k = col.kind
+    if k == T_TINY || k == T_SHORT || k == T_LONG || k == T_LONGLONG || k == T_INT24 || k == T_YEAR {
+        const t = String.from_utf8_lossy(b)
+        if const n = i64.parse(t).ok() {
+            return if is_bool(col) { Value.Bool(n != 0) } else { Value.Int(n) }
+        }
+        // A BIGINT UNSIGNED above the largest i64.
+        return Value.Text(t)
+    }
+    if k == T_FLOAT || k == T_DOUBLE {
+        return Value.Real(f64.parse(String.from_utf8_lossy(b)) ?? 0.0)
+    }
+    if k == T_BIT {
+        var n: u64 = 0
+        for x in b {
+            n = (n << 8) | x as u64
+        }
+        return Value.Int(wrap_i64(n))
+    }
+    if k == T_NULL {
+        return Value.Null
+    }
+    if k == T_GEOMETRY {
+        return Value.Blob(bytes_of(b))
+    }
+    const textual = k == T_DECIMAL || k == T_NEWDECIMAL || k == T_JSON || k == T_TIMESTAMP || k == T_DATE || k == T_TIME || k == T_DATETIME || k == T_NEWDATE
+    if !textual && col.charset == BINARY {
+        return Value.Blob(bytes_of(b))
+    }
+    return Value.Text(String.from_utf8_lossy(b))
+}
+
+fn binary_row(columns: [Column], p: [u8]): Result<List<Value>> {
+    const bitmap = (columns.len + 9) / 8
+    if p.len < 1 + bitmap || p[0] != 0 {
+        return Err(malformed())
+    }
+    var c = Cursor { at: 1 + bitmap }
+    var values = List<Value>.with_capacity(columns.len)
+    for i in 0..columns.len {
+        const bit = i + 2
+        if (p[1 + bit / 8] & ((1 << (bit % 8)) as u8)) != 0 {
+            values.push(Value.Null)
+        } else {
+            values.push(binary_value(columns[i], p, mut c))
+        }
+    }
+    if c.bad {
+        return Err(malformed())
+    }
+    return values
+}
+
+// A value of the binary protocol, by its column's type, as the text protocol would give it.
+fn binary_value(col: Column, p: [u8], mut c: Cursor): Value {
+    const k = col.kind
+    const unsigned = (col.flags & UNSIGNED_FLAG) != 0
+    if k == T_TINY {
+        const v = c.byte(p)
+        if is_bool(col) {
+            return Value.Bool(v != 0)
+        }
+        return Value.Int(if unsigned || v < 128 { v } else { v - 256 })
+    }
+    if k == T_SHORT || k == T_YEAR {
+        const v = c.int2(p)
+        return Value.Int(if unsigned || v < 32768 { v } else { v - 65536 })
+    }
+    if k == T_LONG || k == T_INT24 {
+        const v = c.int4(p)
+        return Value.Int(if unsigned || v < 2147483648 { v } else { v - 4294967296 })
+    }
+    if k == T_LONGLONG {
+        const v = c.int8(p)
+        if unsigned && v > 9223372036854775807 {
+            return Value.Text("{v}")
+        }
+        return Value.Int(wrap_i64(v))
+    }
+    if k == T_FLOAT {
+        // Through the shortest text of the f32, as the text protocol gives it: 0.1, not
+        // 0.10000000149011612.
+        const x = f32_from_bits(c.int4(p) as u32)
+        return Value.Real(f64.parse("{x}") ?? 0.0)
+    }
+    if k == T_DOUBLE {
+        return Value.Real(f64_from_bits(c.int8(p)))
+    }
+    if k == T_DATE || k == T_DATETIME || k == T_TIMESTAMP || k == T_NEWDATE {
+        const n = c.byte(p)
+        var y = 0
+        var mo = 0
+        var d = 0
+        var h = 0
+        var mi = 0
+        var s = 0
+        var us = 0
+        if n >= 4 {
+            y = c.int2(p)
+            mo = c.byte(p)
+            d = c.byte(p)
+        }
+        if n >= 7 {
+            h = c.byte(p)
+            mi = c.byte(p)
+            s = c.byte(p)
+        }
+        if n >= 11 {
+            us = c.int4(p)
+        }
+        if k == T_DATE || k == T_NEWDATE {
+            return Value.Text("{y:04}-{mo:02}-{d:02}")
+        }
+        return Value.Text("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}{fraction(us, col.decimals)}")
+    }
+    if k == T_TIME {
+        const n = c.byte(p)
+        var negative = false
+        var hours = 0
+        var mi = 0
+        var s = 0
+        var us = 0
+        if n >= 8 {
+            negative = c.byte(p) == 1
+            hours = c.int4(p) * 24
+            hours += c.byte(p)
+            mi = c.byte(p)
+            s = c.byte(p)
+        }
+        if n >= 12 {
+            us = c.int4(p)
+        }
+        const sign = if negative { "-" } else { "" }
+        return Value.Text("{sign}{hours:02}:{mi:02}:{s:02}{fraction(us, col.decimals)}")
+    }
+    if k == T_NULL {
+        return Value.Null
+    }
+    return text_value(col, c.lenstr(p))
+}
+
+// A `TINYINT(1)`, as `BOOL` and `BOOLEAN` columns are.
+fn is_bool(col: Column): bool {
+    return col.kind == T_TINY && col.length == 1
+}
+
+// `.123` for 123000 microseconds shown with 3 digits.
+fn fraction(us: i64, digits: i64): String {
+    if digits < 1 || (digits > 6 && us == 0) {
+        return String.new()
+    }
+    const all = "{us:06}"
+    const n = if digits > 6 { 6 } else { digits }
+    return ".{all[0..n]}"
+}
+
+// ---------- packets and their parts ----------
+
+// Packets on the connection: a 3-byte length and a sequence number before each payload.
+struct Wire {
+    buf: List<u8> = List<u8>.new()
+    at: i64 = 0
+    seq: i64 = 0
+
+    fn add(mut self, part: [u8]) {
+        if self.at > 0 {
+            var rest = List<u8>.with_capacity(self.buf.len - self.at + part.len)
+            rest.extend(self.buf[self.at..self.buf.len])
+            self.buf = rest
+            self.at = 0
+        }
+        self.buf.extend(part)
+    }
+
+    // The next payload, once all of it has arrived. One of 0xffffff bytes goes on in the
+    // next packet.
+    fn take(mut self): Result<List<u8>?> {
+        var at = self.at
+        var total = 0
+        var seq = self.seq
+        while true {
+            if self.buf.len - at < 4 {
+                return None
+            }
+            const n = self.buf[at] as i64 | (self.buf[at + 1] as i64 << 8) | (self.buf[at + 2] as i64 << 16)
+            if self.buf.len - at - 4 < n {
+                return None
+            }
+            if self.buf[at + 3] as i64 != (seq & 255) {
+                return error("the server sent packet {self.buf[at + 3]} where {seq & 255} was due")
+            }
+            seq += 1
+            total += n
+            at += 4 + n
+            if n < MAX_PAYLOAD {
+                break
+            }
+        }
+        var out = List<u8>.with_capacity(total)
+        while true {
+            const n = self.buf[self.at] as i64 | (self.buf[self.at + 1] as i64 << 8) | (self.buf[self.at + 2] as i64 << 16)
+            out.extend(self.buf[self.at + 4..self.at + 4 + n])
+            self.at += 4 + n
+            if n < MAX_PAYLOAD {
+                break
+            }
+        }
+        self.seq = seq
+        return Some(out)
+    }
+
+    // `payload` as packets, numbered from `seq` on.
+    fn frame(mut self, payload: [u8]): List<u8> {
+        var out = List<u8>.with_capacity(payload.len + 4)
+        var at = 0
+        while true {
+            const n = if payload.len - at < MAX_PAYLOAD { payload.len - at } else { MAX_PAYLOAD }
+            out.push((n & 255) as u8)
+            out.push(((n >> 8) & 255) as u8)
+            out.push(((n >> 16) & 255) as u8)
+            out.push((self.seq & 255) as u8)
+            self.seq += 1
+            out.extend(payload[at..at + n])
+            at += n
+            if n < MAX_PAYLOAD {
+                break
+            }
+        }
+        return out
+    }
+}
+
+// Reads the parts of a payload in turn. Reading past its end gives zeros and sets `bad`, which
+// the caller checks once at the end.
+struct Cursor {
+    at: i64 = 0
+    bad: bool = false
+
+    fn has(mut self, p: [u8], n: i64): bool {
+        if n < 0 || self.at + n > p.len {
+            self.bad = true
+            self.at = p.len
+            return false
+        }
+        return true
+    }
+
+    fn byte(mut self, p: [u8]): i64 {
+        if !self.has(p, 1) {
+            return 0
+        }
+        self.at += 1
+        return p[self.at - 1] as i64
+    }
+
+    fn int2(mut self, p: [u8]): i64 {
+        if !self.has(p, 2) {
+            return 0
+        }
+        self.at += 2
+        return p[self.at - 2] as i64 | (p[self.at - 1] as i64 << 8)
+    }
+
+    fn int3(mut self, p: [u8]): i64 {
+        if !self.has(p, 3) {
+            return 0
+        }
+        self.at += 3
+        return p[self.at - 3] as i64 | (p[self.at - 2] as i64 << 8) | (p[self.at - 1] as i64 << 16)
+    }
+
+    fn int4(mut self, p: [u8]): i64 {
+        if !self.has(p, 4) {
+            return 0
+        }
+        self.at += 4
+        const a = self.at - 4
+        return p[a] as i64 | (p[a + 1] as i64 << 8) | (p[a + 2] as i64 << 16) | (p[a + 3] as i64 << 24)
+    }
+
+    fn int8(mut self, p: [u8]): u64 {
+        if !self.has(p, 8) {
+            return 0
+        }
+        var v: u64 = 0
+        for i in 0..8 {
+            v = v | (p[self.at + i] as u64 << (8 * i) as u64)
+        }
+        self.at += 8
+        return v
+    }
+
+    // A length-encoded integer: one byte below 251, or 252, 253 or 254 and then 2, 3 or 8 bytes.
+    fn lenint(mut self, p: [u8]): i64 {
+        const first = self.byte(p)
+        if first < 251 {
+            return first
+        }
+        if first == 252 {
+            return self.int2(p)
+        }
+        if first == 253 {
+            return self.int3(p)
+        }
+        if first == 254 {
+            const v = self.int8(p)
+            if v > 9223372036854775807 {
+                self.bad = true
+                return 0
+            }
+            return v as i64
+        }
+        self.bad = true
+        return 0
+    }
+
+    // `n` bytes.
+    fn take(mut self, p: [u8], n: i64): [u8] {
+        if !self.has(p, n) {
+            return p[0..0]
+        }
+        self.at += n
+        return p[self.at - n..self.at]
+    }
+
+    fn skip(mut self, p: [u8], n: i64) {
+        if self.has(p, n) {
+            self.at += n
+        }
+    }
+
+    // A length-encoded string.
+    fn lenstr(mut self, p: [u8]): [u8] {
+        const n = self.lenint(p)
+        return self.take(p, n)
+    }
+
+    fn skip_lenstr(mut self, p: [u8]) {
+        const n = self.lenint(p)
+        self.skip(p, n)
+    }
+
+    // Text up to a 0 byte, or to the end.
+    fn cstr(mut self, p: [u8]): String {
+        var end = self.at
+        while end < p.len && p[end] != 0 {
+            end += 1
+        }
+        const s = String.from_utf8_lossy(p[self.at..end])
+        self.at = if end < p.len { end + 1 } else { end }
+        return s
+    }
+
+    fn rest(mut self, p: [u8]): [u8] {
+        const from = if self.at < p.len { self.at } else { p.len }
+        self.at = p.len
+        return p[from..p.len]
+    }
+}
+
+fn malformed(): Error {
+    return error("the server sent a packet that does not follow the protocol")
+}
+
+// An ERR packet: `Unknown column 'x' in 'field list' (error 1054, SQLSTATE 42S22)`.
+fn server_error(p: [u8]): Error {
+    var c = Cursor { at: 1 }
+    const code = c.int2(p)
+    var state = String.new()
+    if c.at < p.len && p[c.at] == 35 {
+        c.at += 1
+        state = String.from_utf8_lossy(c.take(p, 5))
+    }
+    const message = String.from_utf8_lossy(c.rest(p))
+    if state.len > 0 {
+        return error("{message} (error {code}, SQLSTATE {state})")
+    }
+    return error("{message} (error {code})")
+}
+
+fn put2(mut p: List<u8>, v: i64) {
+    p.push((v & 255) as u8)
+    p.push(((v >> 8) & 255) as u8)
+}
+
+fn put4(mut p: List<u8>, v: i64) {
+    for i in 0..4 {
+        p.push(((v >> (8 * i)) & 255) as u8)
+    }
+}
+
+fn put8(mut p: List<u8>, v: i64) {
+    for i in 0..8 {
+        p.push(((v >> (8 * i)) & 255) as u8)
+    }
+}
+
+fn put_lenint(mut p: List<u8>, n: i64) {
+    if n < 251 {
+        p.push(n as u8)
+    } else if n < 65536 {
+        p.push(252)
+        put2(mut p, n)
+    } else if n < 16777216 {
+        p.push(253)
+        put2(mut p, n)
+        p.push(((n >> 16) & 255) as u8)
+    } else {
+        p.push(254)
+        put8(mut p, n)
+    }
+}
+
+fn bytes_of(b: [u8]): List<u8> {
+    var out = List<u8>.with_capacity(b.len)
+    out.extend(b)
+    return out
+}
+
+// The i64 with the same 64 bits.
+fn wrap_i64(v: u64): i64 {
+    if v > 9223372036854775807 {
+        return (v - 9223372036854775808) as i64 - 9223372036854775807 - 1
+    }
+    return v as i64
+}
+
+fn f64_bits(x: f64): i64 {
+    var v = x
+    unsafe {
+        const p = &v as *i64
+        return p.*
+    }
+}
+
+fn f64_from_bits(bits: u64): f64 {
+    var v = bits
+    unsafe {
+        const p = &v as *f64
+        return p.*
+    }
+}
+
+fn f32_from_bits(bits: u32): f32 {
+    var v = bits
+    unsafe {
+        const p = &v as *f32
+        return p.*
+    }
+}
+
+// ---------- RSA, for sending a password without TLS ----------
+//
+// caching_sha2_password and sha256_password send the password, XORed with the challenge, encrypted
+// with the server's RSA public key and OAEP padding (with SHA-1), when the connection has no TLS.
+
+// Encrypts `data` with the public key in `pem` (a PEM `PUBLIC KEY` or `RSA PUBLIC KEY`).
+fn rsa_encrypt(pem: str, data: [u8]): Result<List<u8>> {
+    const key = public_key(pem)?
+    const k = key.size
+    const em = oaep(data, k, crypto.random_bytes(20))?
+    const m = from_be(em, key.n.len)
+    const c = mod_pow(m, key.e, key.n)
+    return to_be(c, k)
+}
+
+struct PublicKey {
+    // The modulus, in 32-bit limbs from the lowest.
+    n: List<u32>
+    e: List<u8>
+    // The modulus's length in bytes.
+    size: i64
+}
+
+fn public_key(pem: str): Result<PublicKey> {
+    var body = String.new()
+    var inside = false
+    for line in pem.lines() {
+        const l = line.trim()
+        if l.starts_with("-----BEGIN") {
+            inside = true
+        } else if l.starts_with("-----END") {
+            inside = false
+        } else if inside {
+            body.push(l)
+        }
+    }
+    const der = encoding.base64_decode(body)
+    if der.is_error() {
+        return error("the server's RSA public key is not valid PEM")
+    }
+    const d = der?
+    // A SubjectPublicKeyInfo holds the RSAPublicKey in a bit string; a PKCS #1 key is it alone.
+    var c = Cursor {}
+    var outer = der_element(d, mut c, 48)
+    var key_at = Cursor { at: outer.0 }
+    var probe = Cursor { at: outer.0 }
+    if probe.byte(d) == 48 {
+        _ = der_element(d, mut key_at, 48)
+        const bits = der_element(d, mut key_at, 3)
+        var inner = Cursor { at: bits.0 + 1 }
+        outer = der_element(d, mut inner, 48)
+        key_at = Cursor { at: outer.0 }
+    }
+    const n = der_element(d, mut key_at, 2)
+    const e = der_element(d, mut key_at, 2)
+    if c.bad || key_at.bad || n.1 <= n.0 || e.1 <= e.0 {
+        return error("the server's RSA public key could not be read")
+    }
+    var start = n.0
+    while start < n.1 - 1 && d[start] == 0 {
+        start += 1
+    }
+    const modulus = d[start..n.1]
+    if (modulus[modulus.len - 1] & 1) == 0 || modulus.len < 64 {
+        return error("the server's RSA public key could not be read")
+    }
+    return PublicKey { n: from_be(modulus, (modulus.len + 3) / 4), e: bytes_of(d[e.0..e.1]), size: modulus.len }
+}
+
+// The start and end of the contents of the DER element at the cursor, which must have `tag`.
+fn der_element(d: [u8], mut c: Cursor, tag: i64): (i64, i64) {
+    if c.byte(d) != tag {
+        c.bad = true
+        return (0, 0)
+    }
+    var n = c.byte(d)
+    if n >= 128 {
+        const count = n - 128
+        if count < 1 || count > 4 {
+            c.bad = true
+            return (0, 0)
+        }
+        n = 0
+        for _ in 0..count {
+            n = (n << 8) | c.byte(d)
+        }
+    }
+    const start = c.at
+    if !c.has(d, n) {
+        return (0, 0)
+    }
+    c.at += n
+    return (start, start + n)
+}
+
+// EME-OAEP encoding (RFC 8017) with SHA-1 and an empty label, for a key of `k` bytes.
+fn oaep(data: [u8], k: i64, seed: [u8]): Result<List<u8>> {
+    if data.len > k - 42 {
+        return error("the password is too long for the server's RSA key")
+    }
+    var db = crypto.sha1(List<u8>.new())
+    for _ in 0..k - data.len - 42 {
+        db.push(0)
+    }
+    db.push(1)
+    db.extend(data)
+    const masked_db = xor(db, mgf1(seed, k - 21))
+    const masked_seed = xor(seed, mgf1(masked_db, 20))
+    var em = List<u8>.with_capacity(k)
+    em.push(0)
+    em.extend(masked_seed)
+    em.extend(masked_db)
+    return em
+}
+
+fn mgf1(seed: [u8], length: i64): List<u8> {
+    var out = List<u8>.with_capacity(length + 20)
+    var counter = 0
+    while out.len < length {
+        var block = bytes_of(seed)
+        block.push(((counter >> 24) & 255) as u8)
+        block.push(((counter >> 16) & 255) as u8)
+        block.push(((counter >> 8) & 255) as u8)
+        block.push((counter & 255) as u8)
+        out.extend(crypto.sha1(block))
+        counter += 1
+    }
+    while out.len > length {
+        _ = out.pop()
+    }
+    return out
+}
+
+// Big-endian bytes as `limbs` 32-bit limbs, lowest first.
+fn from_be(b: [u8], limbs: i64): List<u32> {
+    var out = List<u32>.filled(0, limbs)
+    for i in 0..b.len {
+        const at = b.len - 1 - i
+        out[i / 4] = out[i / 4] | (b[at] as u32 << (8 * (i % 4)) as u32)
+    }
+    return out
+}
+
+fn to_be(x: [u32], k: i64): List<u8> {
+    var out = List<u8>.filled(0, k)
+    for i in 0..k {
+        if i / 4 < x.len {
+            out[k - 1 - i] = ((x[i / 4] >> (8 * (i % 4)) as u32) & 255) as u8
+        }
+    }
+    return out
+}
+
+// `m` to the power `e` (big-endian bytes) modulo the odd `n`, by Montgomery multiplication.
+fn mod_pow(m: [u32], e: [u8], n: [u32]): List<u32> {
+    const s = n.len
+    // -1/n mod 2^32, by Newton's iteration.
+    var inv: u32 = n[0]
+    for _ in 0..5 {
+        inv = inv *% (2 -% n[0] *% inv)
+    }
+    const ninv = 0 -% inv
+    // R² mod n, with R = 2^(32s), by doubling 1.
+    var r2 = List<u32>.filled(0, s)
+    r2[0] = 1
+    for _ in 0..64 * s {
+        var carry: u32 = 0
+        for i in 0..s {
+            const top = r2[i] >> 31
+            r2[i] = (r2[i] << 1) | carry
+            carry = top
+        }
+        if carry == 1 || !less(r2, n) {
+            subtract(mut r2, n)
+        }
+    }
+    var one = List<u32>.filled(0, s)
+    one[0] = 1
+    const base = mont_mul(m, r2, n, ninv)
+    var x = mont_mul(one, r2, n, ninv)
+    for byte in e {
+        for bit in 0..8 {
+            x = mont_mul(x, x, n, ninv)
+            if ((byte >> (7 - bit) as u8) & 1) == 1 {
+                x = mont_mul(x, base, n, ninv)
+            }
+        }
+    }
+    return mont_mul(x, one, n, ninv)
+}
+
+// a·b/R mod n (CIOS); `a` and `b` below `n`.
+fn mont_mul(a: [u32], b: [u32], n: [u32], ninv: u32): List<u32> {
+    const s = n.len
+    var t = List<u64>.filled(0, s + 2)
+    for i in 0..s {
+        var carry: u64 = 0
+        const bi = b[i] as u64
+        for j in 0..s {
+            const x = t[j] + a[j] as u64 * bi + carry
+            t[j] = x & 0xffffffff
+            carry = x >> 32
+        }
+        var x = t[s] + carry
+        t[s] = x & 0xffffffff
+        t[s + 1] = x >> 32
+        const m = (t[0] * ninv as u64) & 0xffffffff
+        x = t[0] + m * n[0] as u64
+        carry = x >> 32
+        for j in 1..s {
+            x = t[j] + m * n[j] as u64 + carry
+            t[j - 1] = x & 0xffffffff
+            carry = x >> 32
+        }
+        x = t[s] + carry
+        t[s - 1] = x & 0xffffffff
+        t[s] = t[s + 1] + (x >> 32)
+    }
+    var out = List<u32>.with_capacity(s)
+    for j in 0..s {
+        out.push(t[j] as u32)
+    }
+    if t[s] != 0 || !less(out, n) {
+        subtract(mut out, n)
+    }
+    return out
+}
+
+fn less(a: [u32], b: [u32]): bool {
+    var i = a.len - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i -= 1
+    }
+    return false
+}
+
+// a - b, modulo 2^(32·len).
+fn subtract(mut a: List<u32>, b: [u32]) {
+    var borrow: u64 = 0
+    for i in 0..a.len {
+        const x = (a[i] as u64) -% (b[i] as u64) -% borrow
+        a[i] = (x & 0xffffffff) as u32
+        borrow = (x >> 63) & 1
+    }
+}

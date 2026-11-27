@@ -1,0 +1,54 @@
+version known: true
+-- a schema script, as several statements
+-- every type, in both protocols
+1
+1
+1
+id: 1, t: -5, tu: 200, s: -300, m: -70000, i: -2000000000, iu: 4000000000, b: -9000000000, bu: 9000000000, f: 0.1, d: 0.25, num: 12345.67, vc: héllo 😀, tx: a text, bl: x'00ff0a', vb: x'0102', ch: ab, dt: 2024-02-29, dtm: 2024-03-09 14:05:00.250, ts: 2024-03-09 14:05:00.123456, tm: 12:34:56, yr: 2024, js: {"a": [1, 2]}, bt: 641, en: b, st: x,y, n: 7, bo: true
+id: 2, t: -128, tu: 255, s: 32767, m: 8388607, i: 2147483647, iu: 0, b: -9223372036854775808, bu: 18446744073709551615, f: -1.5, d: 1e300, num: -0.01, vc: , tx: , bl: x'', vb: x'', ch: xyz, dt: 1000-01-01, dtm: 9999-12-31 23:59:59.999, ts: 1970-01-02 00:00:00.000000, tm: -838:59:59, yr: 1901, js: [], bt: 0, en: a, st: , n: 0, bo: false
+id: 3, t: NULL, tu: NULL, s: NULL, m: NULL, i: NULL, iu: NULL, b: NULL, bu: NULL, f: NULL, d: NULL, num: NULL, vc: NULL, tx: NULL, bl: NULL, vb: NULL, ch: NULL, dt: NULL, dtm: NULL, ts: NULL, tm: NULL, yr: NULL, js: NULL, bt: NULL, en: NULL, st: NULL, n: NULL, bo: NULL
+the protocols agree: true
+-5 0.1 héllo 😀 [0, 255, 10] 641 12345.67 false true
+18446744073709551615 255 28 22 true false
+-- changes and errors
+1 1 2
+2 4
+2
+0
+0
+a: 1
+error 1062, SQLSTATE 23000
+error 1048, SQLSTATE 23000
+error 1064, SQLSTATE 42000
+error 1146, SQLSTATE 42S02
+cannot run "select ? + ?": 1 value was given for 2 placeholders
+cannot run "select ?": 2 values were given for 1 placeholder
+error 1064, SQLSTATE 42000
+two: 2
+-- large values
+true true 70000
+-- transactions
+inside: 5
+Err(Error { message: "changed my mind" })
+Some(1062)
+title: first
+title: second
+title: third
+title: fourth
+title: in a transaction
+-- the pool
+6 answers on 2 connections
+n: 3
+-- time limits
+true true
+n: 4
+-- blocking
+2 rows: n: 1, n: 2
+-- logging in
+Some(1045) Some("28000")
+the other URLs: ok
+-- through the `sql` interfaces
+5
+[n: 3]
+5
+the database is closed
