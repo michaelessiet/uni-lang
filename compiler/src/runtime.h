@@ -1,4 +1,23 @@
-/* The Uni runtime: included at the top of every generated C file. */
+/* The Uni runtime: included at the top of every generated C file.
+ *
+ * RULE FOR RUNTIME AUTHORS: mutable state that outlives a call (a counter, a cache, a
+ * `pthread_once_t`, a thread-local, a table of loaded symbols) is declared at file scope with
+ * `UNI_GLOBAL`, and its initial value, if any, is given with `UNI_INIT(...)`:
+ *
+ *     UNI_GLOBAL int uni_thing_count;
+ *     UNI_GLOBAL pthread_once_t uni_thing_once UNI_INIT(PTHREAD_ONCE_INIT);
+ *     UNI_GLOBAL _Thread_local uint64_t uni_thing_seed;
+ *
+ * Never as a `static` variable, at file scope or inside a function. A debug build compiles a
+ * program as several C files, each including this runtime, and a `static` variable would be a
+ * separate copy in each of them; a reloadable build (`uni dev`) loads libraries that must use
+ * the host's state. `UNI_GLOBAL` makes the variable live in exactly one place: the runtime's
+ * own object file, or the host program. Constant data (`static const`) may stay `static`.
+ *
+ * Functions are written as they are here: `static` (or `UNI_UNUSED static`) at the start of
+ * the line, the body indented, braces balanced within each `#if` branch. A debug build takes
+ * the `static` off each such function, defines it once in the runtime's object file and only
+ * declares it in the C files of the program (`units.rs`, `externalize_runtime`). */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -22,11 +41,13 @@
 #define UNI_UNUSED __attribute__((unused))
 
 /* The runtime's own state. In a reloadable build (`uni dev`) it lives in the host program,
- * and the libraries loaded into it use the host's; otherwise it is private to the program. */
-#if defined(UNI_DEV_LIB)
+ * and the libraries loaded into it use the host's. In a program compiled as several C files
+ * (`UNI_SPLIT`) it lives in the runtime's object file (`UNI_RUNTIME_TU`), and the others
+ * refer to it. In a program that is one C file it is private to that file. */
+#if defined(UNI_DEV_LIB) || (defined(UNI_SPLIT) && !defined(UNI_RUNTIME_TU))
 #define UNI_GLOBAL extern
 #define UNI_INIT(...)
-#elif defined(UNI_DEV_HOST)
+#elif defined(UNI_DEV_HOST) || defined(UNI_RUNTIME_TU)
 #define UNI_GLOBAL
 #define UNI_INIT(...) = __VA_ARGS__
 #else
@@ -88,13 +109,13 @@ UNI_GLOBAL int uni_test_active;
 /* ---------- failure ---------- */
 
 /* Messages for people are colored when standard error is a terminal (and `NO_COLOR` is not set). */
+UNI_GLOBAL int uni_color_known UNI_INIT(-1);
 static bool uni_color_err(void) {
-    static int known = -1;
-    if (known < 0) {
+    if (uni_color_known < 0) {
         const char *no = getenv("NO_COLOR"), *force = getenv("FORCE_COLOR");
-        known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
+        uni_color_known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
     }
-    return known;
+    return uni_color_known;
 }
 
 /* `error: ` before the message of a `main` or a test that returned an error. */

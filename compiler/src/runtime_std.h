@@ -362,12 +362,13 @@ static void uni_sock_setup(int fd) {
 }
 
 /* Randomness from the operating system, mixed into a per-thread generator. */
+UNI_GLOBAL _Thread_local uint64_t uni_rng_state[2];
+UNI_GLOBAL _Thread_local bool uni_rng_seeded;
 static uint64_t uni_sys_random_u64(void) {
-    static _Thread_local uint64_t s[2];
-    static _Thread_local bool seeded;
-    if (!seeded) {
+    uint64_t *s = uni_rng_state;
+    if (!uni_rng_seeded) {
         int fd = open("/dev/urandom", O_RDONLY);
-        bool ok = fd >= 0 && read(fd, s, sizeof s) == (ssize_t)sizeof s;
+        bool ok = fd >= 0 && read(fd, s, sizeof uni_rng_state) == (ssize_t)sizeof uni_rng_state;
         if (fd >= 0) close(fd);
         if (!ok) {
             struct timespec ts;
@@ -376,7 +377,7 @@ static uint64_t uni_sys_random_u64(void) {
             s[1] = (uint64_t)(uintptr_t)&ts ^ 0xD1B54A32D192ED03ull;
         }
         if (!s[0] && !s[1]) s[1] = 1;
-        seeded = true;
+        uni_rng_seeded = true;
     }
     /* xorshift128+ */
     uint64_t a = s[0], b = s[1];
@@ -451,7 +452,7 @@ static UNI_COLD uni_String uni_net_error(const char *what, uni_str host, int64_t
 #include <arpa/inet.h>
 #include <dlfcn.h>
 
-static struct {
+UNI_GLOBAL struct uni_ssl_api {
     bool loaded;
     const char *problem;
     const void *(*TLS_client_method)(void);
@@ -485,7 +486,7 @@ static struct {
     void *client_ctx;
 } uni_ssl;
 
-static pthread_once_t uni_ssl_once = PTHREAD_ONCE_INIT;
+UNI_GLOBAL pthread_once_t uni_ssl_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_ssl_load_once(void) {
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The

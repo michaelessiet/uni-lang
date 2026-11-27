@@ -191,13 +191,42 @@ Done so far:
   0.02s), only reachable functions are written to C (a small program importing `http` went
   from 800 KB of C to 66 KB), async functions share their cleanup code, and debug builds
   leave out `-g`. A first build of the notes service takes 0.6s.
+- **Editing one file compiles only that file's C.** A debug build is a C file per Uni file,
+  with the standard library's functions and the helpers shared out among units of their
+  own, each compiled in parallel and kept in the build cache by a hash of its C
+  ([how a program is built](../compiler/README.md#how-a-program-is-built)). A unit holds
+  only the declarations it uses, so an unchanged file's C stays the same text and its object
+  file is reused. The runtime is compiled once per C compiler and flags, its functions and
+  its state (`UNI_GLOBAL`, which replaced its last `static` variables) in one object file,
+  its header precompiled with clang. Release builds stay one C file: the C-parity gate gives
+  the same results as before, since their C is unchanged. The notes service, on a 4-core
+  Linux machine with clang 18, `uni build` timed by `UNI_CACHE_DIR` state:
+
+  | Build | One C file (before) | In parts |
+  |---|---|---|
+  | First, empty cache (the runtime compiled too) | 0.46s | 0.38s |
+  | New program, runtime cached | 0.45s | 0.25s |
+  | Nothing changed | 0.011s | 0.011s |
+  | A comment line added to `web/api.uni` | 0.45s | 0.12s |
+  | A string changed in `web/api.uni` | 0.43s | 0.14s |
+  | The same edit with `-g` | 0.68s | 0.16s |
+  | The same edit with `UNI_CC=gcc` | 1.11s | 0.18s |
+
+  Of an edit's 0.12s, about 0.04s is the front end, 0.045s compiling `api.uni`'s 41 KB of
+  C and 0.04s linking. The parts cost more processor time in all (0.7s instead of 0.45s for
+  a new program: each C file starts the C compiler again, about 20 ms here), which is why
+  the standard library is shared out among units of up to 64 KB rather than one per file.
+  `uni dev` libraries are built against the precompiled runtime too, which took a reload
+  of a small loop from about 100 ms to 80 ms and of a small HTTP server from 160 ms to
+  120 ms on the same machine.
 
 Still to do:
 
-- **Editing one file rebuilds the whole program** (0.6s for the notes service, most of it
-  the standard library's C). The fix is one C file per module, compiled in parallel and
-  cached separately, so a change costs only its own module. The runtime's global state has
-  to move out of `static` variables first. Live reload (step 8) depends on this.
+- **A new program's first build still compiles everything** (0.25s for the notes service,
+  0.7s of processor time). The standard library's units depend only on which of its
+  functions a program reaches, so programs that use it alike share them through the cache;
+  a precompiled standard library would save the rest. Linking (0.04s) is now a third of an
+  edit's cost.
 - **Exits in ordinary functions repeat their cleanup**, as async functions did: code size
   grows with exits × variables. Shared cleanup labels would shrink the C further.
 - A benchmark of the notes service in release builds (requests per second, memory per

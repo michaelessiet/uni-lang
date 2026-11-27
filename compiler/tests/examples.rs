@@ -517,7 +517,8 @@ fn build_cache() {
         }
         String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
     };
-    let entries = || std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    // Executables: the files at the top. Object files and the runtime are in folders below.
+    let entries = || std::fs::read_dir(&cache).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count()).unwrap_or(0);
     std::fs::write(&file, "fn main() {\n    print(1)\n}\n").unwrap();
     assert_eq!(run(true), "1\n");
     assert_eq!(entries(), 0, "UNI_NO_CACHE=1 stores nothing");

@@ -326,14 +326,72 @@ struct Gen<'a> {
     try_err: Option<String>,
 }
 
+/// The C of a program in the parts it is made of. `single` joins them into one C file; a
+/// debug build puts them in several (`units.rs`), compiled and cached one by one.
+pub struct Parts {
+    /// The runtime headers the program needs, as one text.
+    pub runtime: String,
+    /// `#include`s of the C headers the program imports, and the macros `extern fn` uses.
+    pub prelude: String,
+    /// Forward declarations of types, then their definitions, in an order C accepts.
+    pub fwd: String,
+    pub defs: String,
+    /// One declaration per line: helpers, functions, method tables.
+    pub protos: String,
+    /// The helpers' definitions: drop, copy, print, hash and the like for each type.
+    pub helpers: String,
+    /// Each function's definition, by function index, in that order.
+    pub fns: Vec<(usize, String)>,
+    /// Definitions written after the functions (the debug checks' counters).
+    pub tail: String,
+    /// The C `main`.
+    pub main: String,
+}
+
+impl Parts {
+    /// The whole program as one C file.
+    pub fn single(&self) -> String {
+        format!("{}{}", self.runtime, self.program())
+    }
+
+    /// The whole program as one C file without the runtime, for a C compiler that has the
+    /// runtime precompiled.
+    pub fn program(&self) -> String {
+        let mut out = String::with_capacity(self.defs.len() + self.helpers.len() + self.fns.iter().map(|f| f.1.len()).sum::<usize>() + 4096);
+        out.push_str(&self.prelude);
+        out.push_str("\n/* ---------- types ---------- */\n");
+        out.push_str(&self.fwd);
+        out.push_str(&self.defs);
+        out.push_str("\n/* ---------- declarations ---------- */\n");
+        out.push_str(&self.protos);
+        out.push_str("\n/* ---------- helpers ---------- */\n");
+        out.push_str(&self.helpers);
+        out.push_str("/* ---------- program ---------- */\n");
+        for (_, text) in &self.fns {
+            out.push_str(text);
+        }
+        out.push_str(&self.tail);
+        out.push_str(&self.main);
+        out
+    }
+}
+
+/// Binds an `extern fn`'s own C name to its symbol (`__asm__(UNI_SYM("name"))`).
+pub const UNI_SYM_MACROS: &str = "#define UNI_SYM_STR2(x) #x\n#define UNI_SYM_STR(x) UNI_SYM_STR2(x)\n#define UNI_SYM(name) UNI_SYM_STR(__USER_LABEL_PREFIX__) name\n";
+
 pub fn generate(p: &Program, src: &Source, opts: &Options) -> String {
-    generate_dev(p, src, opts, None).0
+    generate_parts(p, src, opts).single()
+}
+
+/// The program's C in parts, for a build that compiles it as several C files.
+pub fn generate_parts(p: &Program, src: &Source, opts: &Options) -> Parts {
+    generate_dev_parts(p, src, opts, None).0
 }
 
 /// With `only`, a reloadable build that defines just the functions named (by C name): the
 /// others are declared, and calls to them go through the function table to the code that is
 /// already loaded.
-pub fn generate_dev(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>) -> (String, DevInfo) {
+pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>) -> (Parts, DevInfo) {
     let mut g = Gen {
         only,
         p,
@@ -2512,7 +2570,7 @@ impl<'a> Gen<'a> {
 
     // ---------- program ----------
 
-    fn run(mut self, info: &mut DevInfo) -> String {
+    fn run(mut self, info: &mut DevInfo) -> Parts {
         // Forward declarations of every user type; plain enums in full.
         for s in self.p.structs.iter().filter(|s| !s.is_abstract() && s.tparams.is_empty()) {
             self.fwd.push_str(&format!("typedef struct {} {};\n", s.c_name, s.c_name));
@@ -2557,11 +2615,11 @@ impl<'a> Gen<'a> {
         let mut main = self.main_fn();
         self.generate_needed();
         self.fn_texts.sort_by_key(|(i, _)| *i);
-        for (i, text) in std::mem::take(&mut self.fn_texts) {
-            self.funcs.push_str(&text);
-            if self.opts.dev {
-                self.fn_texts_all.push((i, text));
-            }
+        // The functions are kept apart from what is written after them (`tail`), so that a
+        // build can put them in C files of their own (`units.rs`).
+        let fn_texts = std::mem::take(&mut self.fn_texts);
+        if self.opts.dev {
+            self.fn_texts_all = fn_texts.clone();
         }
         let mut fn_protos = String::new();
         let selected: Vec<usize> = (0..self.p.fns.len()).filter(|&i| self.needed[i]).collect();
@@ -2624,44 +2682,37 @@ impl<'a> Gen<'a> {
             }
             self.defs.push_str(&format!("struct {} {{ int64_t strong; {}{} value;{} }};\n", name, weak, it, ver));
         }
-        let mut out = String::new();
-        out.push_str(RUNTIME);
-        if self.p.uses_async || self.uses_sync || self.uses_std {
-            out.push_str(RUNTIME_ASYNC);
+        // A reloadable build has every part of the runtime: the host defines the runtime's
+        // state, and a later version may use a part the first one did not.
+        let all = self.opts.dev;
+        let mut runtime = String::from(RUNTIME);
+        if all || self.p.uses_async || self.uses_sync || self.uses_std {
+            runtime.push_str(RUNTIME_ASYNC);
         }
-        if self.uses_sync {
-            out.push_str(RUNTIME_SYNC);
+        if all || self.uses_sync {
+            runtime.push_str(RUNTIME_SYNC);
         }
-        if self.uses_map {
-            out.push_str(RUNTIME_MAP);
+        if all || self.uses_map {
+            runtime.push_str(RUNTIME_MAP);
         }
-        if self.uses_std {
-            out.push_str(RUNTIME_STD);
+        if all || self.uses_std {
+            runtime.push_str(RUNTIME_STD);
         }
         if self.opts.dev {
-            out.push_str(RUNTIME_DEV);
+            runtime.push_str(RUNTIME_DEV);
         }
+        let mut prelude = String::new();
         if !self.p.c_headers.is_empty() {
-            out.push_str("\n/* ---------- imported C headers ---------- */\n");
+            prelude.push_str("\n/* ---------- imported C headers ---------- */\n");
             for h in &self.p.c_headers {
-                out.push_str(&format!("#include \"{}\"\n", h));
+                prelude.push_str(&format!("#include \"{}\"\n", h));
             }
         }
         if self.p.fns.iter().any(|f| f.is_extern) {
-            out.push_str("#define UNI_SYM_STR2(x) #x\n#define UNI_SYM_STR(x) UNI_SYM_STR2(x)\n#define UNI_SYM(name) UNI_SYM_STR(__USER_LABEL_PREFIX__) name\n");
+            prelude.push_str(UNI_SYM_MACROS);
         }
-        out.push_str("\n/* ---------- types ---------- */\n");
-        out.push_str(&self.fwd);
-        out.push_str(&self.defs);
-        out.push_str("\n/* ---------- declarations ---------- */\n");
-        out.push_str(&self.protos);
-        out.push_str(&fn_protos);
-        out.push_str("\n/* ---------- helpers ---------- */\n");
-        out.push_str(&self.helpers_out);
-        out.push_str("/* ---------- program ---------- */\n");
-        out.push_str(&self.funcs);
-        out.push_str(&main);
-        out
+        let tail = std::mem::take(&mut self.funcs);
+        Parts { runtime, prelude, fwd: self.fwd, defs: self.defs, protos: self.protos + &fn_protos, helpers: self.helpers_out, fns: fn_texts, tail, main }
     }
 
     fn need(&mut self, f: usize) {
