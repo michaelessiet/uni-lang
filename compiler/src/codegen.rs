@@ -3562,7 +3562,9 @@ impl<'a> Gen<'a> {
                     self.guard_local(*local, init, &[], false);
                     return;
                 }
-                let v = if l.kind == LocalKind::View { self.borrow(init) } else { self.expr(init) };
+                // A tuple of views, such as an `enumerate` step's `(i, element)`, is built in
+                // place: it owns nothing, so it is not a temporary to drop.
+                let v = if l.kind == LocalKind::View && !matches!(init.kind, K::Tuple(_)) { self.borrow(init) } else { self.expr(init) };
                 let d = self.decl(&ct, &l.c_name, &v);
                 self.line(&d);
                 if l.kind == LocalKind::Owning && self.owned(&l.ty) {
