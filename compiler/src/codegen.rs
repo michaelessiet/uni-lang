@@ -575,6 +575,9 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::Coalesce(_, _, true)
         | K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, _) => false,
         K::Unwrap(b) => produces_new(p, b),
+        // A read-only argument evaluated ahead of the call is a copy of a value that is
+        // dropped where it was made.
+        K::Hoisted(_, _, owned) => *owned,
         _ => true,
     }
 }
@@ -4100,7 +4103,9 @@ impl<'a> Gen<'a> {
     /// A guard's value, worked out with its own temporaries, which are dropped before the arm
     /// runs. A guard that waits arrives as statements that store the value in a variable.
     fn guard_value(&mut self, g: &ir::Expr) -> String {
-        if let K::Block(b, Some(tail)) = &g.kind {
+        // A guard that waits stores its value in a variable declared before the `match`. Other
+        // blocks, such as a `match` on a temporary, are values like any other.
+        if let (K::Block(b, Some(tail)), true) = (&g.kind, matches!(&g.kind, K::Block(_, Some(t)) if matches!(t.kind, K::Local(_)))) {
             self.line("{");
             self.ind += 1;
             self.block(b, false);
@@ -5106,7 +5111,7 @@ impl<'a> Gen<'a> {
             }
             K::Iter(l) => self.iter_loop(l, &e.ty),
             K::IfaceCall(..) => unreachable!("interface calls are resolved by monomorphization"),
-            K::Hoisted(v, is_ptr) => if *is_ptr { format!("(*{})", v) } else { v.clone() },
+            K::Hoisted(v, is_ptr, _) => if *is_ptr { format!("(*{})", v) } else { v.clone() },
             K::Range(..) | K::Poison => "0".into(),
         }
     }
@@ -5385,11 +5390,18 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(to);
                 let Ty::Array(elem, n) = &x.ty else { unreachable!() };
                 // A literal of owned elements is a temporary like any other, dropped after the
-                // statement; plain values can stay in a compound literal.
+                // statement. Plain values are a temporary of the statement too: a compound
+                // literal would end with the C block it is in, which is a branch's in
+                // `f(if c { [1, 2] } else { [3] })`.
                 if let (K::Array(items), false) = (&x.kind, self.owned(elem)) {
-                    let et = self.c_type(elem);
-                    let vals: Vec<String> = items.iter().map(|i| self.expr(i)).collect();
-                    return format!("(({}){{ ({}[]){{ {} }}, {} }})", ct, et, vals.join(", "), n);
+                    if self.temps.is_empty() {
+                        let et = self.c_type(elem);
+                        let vals: Vec<String> = items.iter().map(|i| self.expr(i)).collect();
+                        return format!("(({}){{ ({}[]){{ {} }}, {} }})", ct, et, vals.join(", "), n);
+                    }
+                    let t = self.add_temp(&x.ty, false);
+                    let v = self.expr(x);
+                    return format!("(({}){{ ({{ {} = {}; {}.a; }}), {} }})", ct, t, v, t, n);
                 }
                 let lv = self.lvalue(x);
                 format!("(({}){{ {}.a, {} }})", ct, lv, n)
@@ -5561,7 +5573,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .zip(args)
                 .map(|(v, a)| {
-                    ir::Arg { expr: ir::Expr { kind: K::Hoisted(v.clone(), a.mode == ParamMode::Mut), ty: a.expr.ty.clone(), span: a.expr.span }, mode: a.mode }
+                    ir::Arg { expr: ir::Expr { kind: K::Hoisted(v.clone(), a.mode == ParamMode::Mut, a.mode == ParamMode::Own), ty: a.expr.ty.clone(), span: a.expr.span }, mode: a.mode }
                 })
                 .collect();
             let inner = self.builtin_inner(b, &pre_args, ty, span);
@@ -5587,7 +5599,7 @@ impl<'a> Gen<'a> {
     fn builtin_inner(&mut self, b: Builtin, args: &[ir::Arg], ty: &Ty, span: Span) -> String {
         let arg = |g: &mut Self, i: usize| -> String {
             let a = &args[i];
-            if let K::Hoisted(v, _) = &a.expr.kind {
+            if let K::Hoisted(v, _, _) = &a.expr.kind {
                 return v.clone();
             }
             match a.mode {

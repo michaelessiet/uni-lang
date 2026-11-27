@@ -530,8 +530,10 @@ pub enum ExprKind {
     CallValue(Box<Expr>, Vec<Expr>),
     /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
     Iter(Box<IterLoop>),
-    /// Code generation only: a value already evaluated into a C temporary (a pointer when the bool is set).
-    Hoisted(String, bool),
+    /// Code generation only: a value already evaluated into a C temporary (a pointer when the
+    /// first bool is set). The second is set when it is a new value its use takes; otherwise it
+    /// is a read-only copy of something that is dropped elsewhere.
+    Hoisted(String, bool, bool),
     Poison,
 }
 
