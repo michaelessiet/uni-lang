@@ -5831,8 +5831,8 @@ impl<'a> Gen<'a> {
                     Builtin::MathExp => "exp",
                     Builtin::MathLn => "log",
                     Builtin::MathPow => "pow",
-                    Builtin::MathMin => "fmin",
-                    _ => "fmax",
+                    Builtin::MathMin => "uni_min",
+                    _ => "uni_max",
                 };
                 let suffix = if *ty == Ty::F32 { "f" } else { "" };
                 let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();

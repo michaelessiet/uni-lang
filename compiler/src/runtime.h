@@ -324,6 +324,25 @@ UNI_CHECKED(u16, uint16_t, "%llu", unsigned long long)
 UNI_CHECKED(u32, uint32_t, "%llu", unsigned long long)
 UNI_CHECKED(u64, uint64_t, "%llu", unsigned long long)
 
+/* `math.min` and `math.max`. C's `fmin` may give either zero for -0.0 and 0.0, and compilers
+   fold it differently at different optimisation levels; here -0.0 is the smaller. A NaN gives
+   the other value, as `fmin` does. */
+#define UNI_MINMAX(T, SUF)                                                                         \
+    static inline T uni_min##SUF(T a, T b) {                                                       \
+        if (a != a) return b;                                                                      \
+        if (b != b) return a;                                                                      \
+        if (a == b) return signbit(a) ? a : b;                                                     \
+        return a < b ? a : b;                                                                      \
+    }                                                                                              \
+    static inline T uni_max##SUF(T a, T b) {                                                       \
+        if (a != a) return b;                                                                      \
+        if (b != b) return a;                                                                      \
+        if (a == b) return signbit(a) ? b : a;                                                     \
+        return a > b ? a : b;                                                                      \
+    }
+UNI_MINMAX(double, )
+UNI_MINMAX(float, f)
+
 /* ---------- text ---------- */
 
 static inline uni_str uni_as_str(uni_String s) {

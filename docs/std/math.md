@@ -39,7 +39,7 @@ converted for you: write `math.sqrt(n as f64)`.
 | `math.pow(x, y)` | `x` to the power `y` |
 | `math.exp(x)`, `math.ln(x)` | e to the power `x`; the natural logarithm |
 | `math.sin(x)`, `math.cos(x)`, `math.tan(x)` | In radians |
-| `math.min(a, b)`, `math.max(a, b)` | The smaller or larger of two floats |
+| `math.min(a, b)`, `math.max(a, b)` | The smaller or larger of two floats; -0.0 is smaller than 0.0, and a NaN gives the other value |
 
 | Constant | Value |
 |---|---|
