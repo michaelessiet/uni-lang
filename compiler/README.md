@@ -1,7 +1,9 @@
 # The Uni compiler
 
-`uni` turns one `.uni` file into one C file and hands it to the system C
-compiler. It is written in Rust with no dependencies.
+`uni` turns a program's `.uni` files into C and hands it to the system C
+compiler: a release build as one C file, a debug build as one C file per Uni
+file, each compiled only when it changed ([how a program is built](#how-a-program-is-built)).
+It is written in Rust with no dependencies.
 
 ```
 cargo build --release          # builds compiler/target/release/uni
@@ -38,7 +40,7 @@ comments and line breaks; it refuses to write a file whose tokens would change.
 Every `uni explain` example is a test: the wrong program must fail with exactly
 its code, and the right one must compile and be canonically formatted.
 
-Debug builds use `-O0 -g` and contain the checks of SPEC.md section 15. Release
+Debug builds use `-O0` (and `-g` with `uni build -g`) and contain the checks of SPEC.md section 15. Release
 builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
 reference; `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
 
@@ -272,7 +274,69 @@ A debug-build check that fails prints `panic: <what happened>` and the
 | `moves.rs` | Use after move, flow-sensitive and per field, one function at a time |
 | `mono.rs` | Copies every generic function and struct once per set of type arguments, resolves interface calls on type parameters, and records method tables |
 | `codegen.rs` | C following section 17; `runtime.h` is included at the top of every program |
+| `units.rs` | A debug build's C as several C files (below) |
+| `objects.rs`, `cache.rs` | Compiling those in parallel, the object files and executables kept in the build cache, linking |
 | `diag.rs` | The error format: text and JSON |
+
+## How a program is built
+
+The front end checks and generates the whole program every time; it takes tens of
+milliseconds. The C compiler is the slow part, so what reaches it depends on the build.
+
+**Release builds** (`--release`, `--checked`), programs that `import c`, and every build
+with `UNI_NO_CACHE=1` or `UNI_SPLIT=0`, are one C file (`--emit-c` writes it): the runtime,
+the types, the declarations, the helpers and the functions. The C compiler sees the whole
+program, which a release build's speed needs; splitting it would stop it inlining across
+files (`UNI_SPLIT=1` forces a split release build, for measuring only).
+
+**Debug builds** (`uni run`, `uni build`, `uni build -g`, `uni test`, `uni run --watch`)
+are several C files, called units, each compiled to an object file kept in the build cache
+by a hash of its C, the C compiler and its flags (`units.rs`, `objects.rs`):
+
+| Unit | Holds |
+|---|---|
+| one per Uni file of the program | the file's functions, its closures and the copies of its generic functions; a file over 48 KB of C is shared out among 2, 4, ... units |
+| `<std>` | the standard library's functions the program reaches, shared out among units of up to 64 KB |
+| `<helpers>` | drop, copy, print, hash and compare functions for each type, method tables, and the C `main`, shared out in the same way |
+| the runtime | `runtime*.h`'s functions and its state (`uni_rt.o`), compiled once per C compiler and flags |
+
+- Where a file, the standard library or the helpers are shared out among several units, a
+  function goes to the unit its C name hashes to, so a function that changes leaves the
+  other units' C as it was. Their number is a power of two and changes only when the C
+  doubles or halves.
+- Each unit has only the declarations it uses: its text is scanned for identifiers, and the
+  prototypes and types it names (and the types those name) are written before it, in the
+  order the whole program has them. A unit's C therefore changes only when its own code or
+  something it uses changes, and the object file of an unchanged unit is taken from the
+  cache. A changed string, a new local, or a moved line in one file compiles that file's
+  unit and links.
+- Every unit starts with the same header, `uni_rt.h`: the runtime's types and macros, and
+  declarations of its functions, which `uni_rt.o` defines (the `static` of each top-level
+  runtime function is taken off as the two are written). With clang it is precompiled
+  (`uni_rt.pch`), so a unit costs little more than its own code. Functions one
+  unit defines and another calls have external linkage: a unit's top-level `static`
+  declarations lose `static`. C names are already unique across the program.
+- The runtime's mutable state is defined once, in `uni_rt.o`, and declared `extern` in the
+  units: every such variable is written `UNI_GLOBAL` (the rule at the top of `runtime.h`).
+  `uni dev` uses the same macro for the state its libraries share with the host.
+- Units that need compiling are compiled in parallel, largest first, one C compiler per
+  core, and linked with the same flags (so sanitizers bring their runtimes).
+- `@inline` functions called from another unit are not inlined there: debug builds are
+  `-O0`, which does not inline anyway.
+
+The build cache keeps the executable too (`cache.rs`): an unchanged program is not even
+split. `UNI_BUILD_LOG=1` prints what each build compiled and what it reused:
+
+```
+$ UNI_BUILD_LOG=1 uni build examples/24_notes_service
+build: reused the runtime
+build: split the C into 16 files in 4ms
+build: compiled examples/24_notes_service/web/api.uni in 45ms (41 KB)
+build: linked 1 of 16 C files compiled, in 40ms
+```
+
+`uni dev` builds are one C file each (the host, and each library of changed functions), with
+the runtime precompiled when the C compiler is clang.
 
 Generated code follows the rules that make C parity possible:
 
@@ -332,3 +396,8 @@ Generated code follows the rules that make C parity possible:
 - `tests/errors/*.uni` against their `.expected` text, with their fixes applied
   as for `examples/errors/`;
 - each debug-build trap.
+
+`tests/units.rs` checks debug builds in parts: a multi-file program is built, one file is
+edited, and the build log (`UNI_BUILD_LOG=1`) must show that only that file's C was
+compiled again, with the program's output right each time and the same as a build as one C
+file; and the runtime's state (arguments, the test runner) is one across the files.

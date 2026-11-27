@@ -734,8 +734,8 @@ const PI_ISH = 3.14                 // private to this file
 - `export` is another spelling of `pub`, for those who know it from
   JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
   file may use both, and `uni fmt` leaves each as written.
-- Imports may form cycles: the whole program is checked and compiled at once,
-  as one C file, so the order of files never matters.
+- Imports may form cycles: the whole program is checked and generated at once,
+  so the order of files never matters.
 - The program's `main` and `test` blocks are those of the file given to
   `uni run`, `uni build` or `uni test`. Other files may have their own `main`
   and tests, which run when that file is the one given. `uni run folder` runs
@@ -1249,8 +1249,10 @@ costs what the equivalent C costs.
 
 ## 17. How Uni becomes C [core]
 
-The compiler emits one C file for the whole program and hands it to the
-system C compiler.
+The compiler emits C for the whole program and hands it to the system C
+compiler: one C file for a release build, and for a debug build the same C in
+one file per source file, each compiled only when its C changes
+(compiler/README.md, "How a program is built").
 
 | Uni | C |
 |---|---|
@@ -1406,7 +1408,7 @@ once; it does not require a `main`, since libraries and test files have
 none. `uni test` on several files prints each file's name before its results
 and one total at the end. Exit status is 1 when anything failed.
 
-**Build speed.** Three things keep builds short:
+**Build speed.** Four things keep builds short:
 
 - *The build cache.* An executable is kept under a hash of everything that
   went into it: every source file of the program (the standard library's
@@ -1415,6 +1417,11 @@ and one total at the end. Exit status is 1 when anything failed.
   cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
   recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
   are always built, since a header may change without the program changing.
+- *A debug build in parts.* Each source file's C is a file of its own, kept in
+  the cache as an object file by a hash of its C, so an edit compiles only the
+  C that changed, and the parts that did change are compiled in parallel. The
+  runtime is compiled once for each C compiler and its flags. Release builds
+  are one C file, so the C compiler sees the whole program.
 - *Only what is used.* The C given to the compiler holds the functions
   reachable from `main` (or from the tests), so importing a large module
   costs only the parts a program calls.
