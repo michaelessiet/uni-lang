@@ -5155,7 +5155,8 @@ impl<'a> Gen<'a> {
             Coerce::ArraySlice => {
                 let ct = self.c_type(to);
                 let Ty::Array(elem, n) = &x.ty else { unreachable!() };
-                if let K::Array(items) = &x.kind {
+                // Owned elements need the array as a temporary, which drops them.
+                if let (K::Array(items), false) = (&x.kind, self.owned(elem)) {
                     let et = self.c_type(elem);
                     let vals: Vec<String> = items.iter().map(|i| self.expr(i)).collect();
                     return format!("(({}){{ ({}[]){{ {} }}, {} }})", ct, et, vals.join(", "), n);

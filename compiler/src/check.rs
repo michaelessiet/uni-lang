@@ -1891,6 +1891,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What a task started by an async closure keeps of a value: as for an async function,
+    /// and a type parameter's value as a copy of it.
+    fn closure_task_copy(&self, t: &Ty) -> Option<Ty> {
+        match t {
+            Ty::Param(_) => Some(t.clone()),
+            _ => self.task_copy(t),
+        }
+    }
+
     fn owned_version(&self, t: &Ty) -> Ty {
         match t {
             Ty::Str => Ty::String,
@@ -6078,10 +6087,9 @@ impl<'a> Checker<'a> {
             }
             _ => (None, None),
         };
-        if !self.cur.tparams.is_empty() {
-            self.err(unsupported("async closures inside generic functions", span));
-            return ir::Expr::poison(span);
-        }
+        // Inside a generic function the hidden function is generic too, over the same type
+        // parameters, and each copy of the closure calls the matching copy of it.
+        let tparams = self.cur.tparams.clone();
         let mut ptys = vec![];
         for (i, (name, t)) in params.iter().enumerate() {
             let ty = match (t, &exp_params) {
@@ -6106,7 +6114,7 @@ impl<'a> Checker<'a> {
         let hidden = format!("async closure {}", self.closure_count);
         let mut infos = vec![];
         for ((name, _), ty) in params.iter().zip(&ptys) {
-            let copied = self.task_copy(ty);
+            let copied = self.closure_task_copy(ty);
             if copied.is_none() && !is_plain_copy(ty, self) && !ty.is_poison() {
                 let shown = self.show(ty);
                 self.err(Diagnostic::new(
@@ -6129,7 +6137,7 @@ impl<'a> Checker<'a> {
             body: None,
             c_name: c_name.clone(),
             test_name: None,
-            tparams: vec![],
+            tparams: tparams.clone(),
             ret_ref: false,
             is_async: true,
             blocking: false,
@@ -6145,6 +6153,7 @@ impl<'a> Checker<'a> {
             infer_ret: exp_ret.is_none(),
             is_async: true,
             blocking: Blocking::Async,
+            tparams: tparams.clone(),
             unsafe_ok: self.cur.unsafe_ok,
             ..Ctx::global()
         };
@@ -6208,7 +6217,7 @@ impl<'a> Checker<'a> {
             let name = self.cur.locals[parent].name.clone();
             let decl = self.cur.locals[parent].decl;
             let at = ctx.local_refs.get(own).and_then(|r| r.first().copied()).unwrap_or(span);
-            let copied = self.task_copy(&pty);
+            let copied = self.closure_task_copy(&pty);
             if is_view_type(&pty) {
                 refused = true;
                 self.err(
@@ -6244,7 +6253,7 @@ impl<'a> Checker<'a> {
             noinline: false,
             inline: false,
             is_test: None,
-            tparams: vec![],
+            tparams: tparams.clone(),
             ret_ref: false,
             closure: None,
             is_async: true,
@@ -6257,7 +6266,14 @@ impl<'a> Checker<'a> {
         let name_of = |n: &ast::Ident| ast::Arg { name: None, mut_span: None, value: ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span } };
         let mut args: Vec<ast::Arg> = params.iter().map(|(n, _)| name_of(n)).collect();
         args.extend(cap_names.iter().map(name_of));
-        let callee = ast::Expr { kind: ast::ExprKind::Name(ast::Ident { name: hidden.clone(), span }), span };
+        let hidden_name = ast::Ident { name: hidden.clone(), span };
+        let callee = if tparams.is_empty() {
+            ast::Expr { kind: ast::ExprKind::Name(hidden_name), span }
+        } else {
+            // `hidden<T, U>(...)`, with the closure's own type parameters.
+            let args = tparams.iter().map(|&p| ast::TypeExpr::Named { name: ast::Ident { name: self.tparams[p as usize].name.clone(), span }, args: vec![], span }).collect();
+            ast::Expr { kind: ast::ExprKind::TypePath { name: hidden_name, args }, span }
+        };
         let call = ast::ClosureBody::Expr(ast::Expr { kind: ast::ExprKind::Call { callee: Box::new(callee), args }, span });
         let fty = Ty::Fn(ptys, Box::new(Ty::Task(Box::new(ret))));
         self.globals.insert(hidden.clone(), Sym::Fn(fid));

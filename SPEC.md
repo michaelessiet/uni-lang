@@ -1651,7 +1651,9 @@ task may outlive the closure and the function that made it. Handles are
 copied as handles: the tasks share the object. It follows that the body cannot
 change a captured variable (E0209), cannot capture a view (E0307), and cannot
 capture a value that cannot be copied, such as another closure (E0138); put
-shared state behind `shared mut` or a `Mutex`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+shared state behind `shared mut` or a `Mutex`. An async closure may be written
+inside a generic function; a value of a type parameter is copied with
+`.copy()` like any other. `main` may be `async fn main()` or `async fn main(): Result<void>`.
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is

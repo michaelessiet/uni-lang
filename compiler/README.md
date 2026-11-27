@@ -138,8 +138,9 @@ and `bench/uni/bench.uni`:
   `w.get()`, `ref_count` and `same`. Taking a handle copies it (one count
   update) unless the variable is never used again, in which case it moves.
   `shared mut` data changes through any handle; `shared` data never does.
-- `async fn`, `await`, `Task<T>` (`cancel`, `is_done`), `spawn`, `@blocking`
-  and `import time` (`sleep`, `sleep_blocking`, `now_ms`). Each async function
+- `async fn`, async closures (in generic functions too), `await`, `Task<T>`
+  (`cancel`, `is_done`), `spawn`, `@blocking` and `import time` (`sleep`,
+  `sleep_blocking`, `now_ms`). Each async function
   becomes a frame struct holding its locals, a constructor that starts the
   task, and a poll function that resumes at a `switch` on the last `await`.
   One event loop on the main thread runs them (`runtime_async.h`, included
@@ -148,7 +149,7 @@ and `bench/uni/bench.uni`:
   handles a spawned closure captures or returns.
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
-interfaces, the `Iterator` interface, `&mut T` returns, `async` closures,
+interfaces, the `Iterator` interface, `&mut T` returns,
 nested tuple bindings, `@export`, fields of C structs, function pointers to
 and from C, and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
