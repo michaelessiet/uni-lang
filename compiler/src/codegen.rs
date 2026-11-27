@@ -3524,6 +3524,14 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let ct = self.c_type(&l.ty);
+                // `mut name = place`: a pointer to the place.
+                if l.by_ref {
+                    let v = self.lvalue(init);
+                    let d = self.decl(&format!("{} *", ct), &l.c_name, &format!("&{}", v));
+                    self.line(&d);
+                    self.guard_local(*local, init, &[], false);
+                    return;
+                }
                 let v = if l.kind == LocalKind::View { self.borrow(init) } else { self.expr(init) };
                 let d = self.decl(&ct, &l.c_name, &v);
                 self.line(&d);
@@ -4433,7 +4441,16 @@ impl<'a> Gen<'a> {
         }
         let rt = self.rc_type(&o.ty);
         let k = Self::class_index(&mut self.shared_changes, &o.ty, (o.path.clone(), o.deep));
-        let bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        let mut bump = format!("(({} *)({}))->ver[{}]++", rt, o.object, k);
+        // A change made through a mutable view does not end it.
+        if let Some(root) = crate::check::place_root(target) {
+            let l = self.local(root);
+            if l.by_ref && l.mutable && matches!(l.kind, LocalKind::View | LocalKind::Owning) {
+                if let Some(Origin { object, guard: Some((seen, f)), dynamic: false, .. }) = self.origins.get(&root) {
+                    bump = format!("{}, {} = {}({})", bump, seen, f, object);
+                }
+            }
+        }
         if self.own_holds.contains(&(place.span.lo, place.span.hi)) {
             return Some(bump);
         }
@@ -4503,15 +4520,15 @@ impl<'a> Gen<'a> {
         self.line(&d);
         o.object = self.lname(&object);
         o.guard = None;
-        // Changes made through a `for mut` element or a `mut` binding are counted, and the
-        // binding itself stays usable after them.
-        if !through {
-            let f = self.shared_check_fn(&o, false);
-            let seen = self.fresh_name("gs");
-            let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
-            self.line(&d);
-            o.guard = Some((self.lname(&seen), f));
-        }
+        // A mutable view (`mut x = place`, a `for mut` element, a `mut` binding) is checked
+        // too: changes made through it are counted, and it takes the counters again after
+        // each, so only changes made through other handles stop it (`shared_bump`).
+        let _ = through;
+        let f = self.shared_check_fn(&o, false);
+        let seen = self.fresh_name("gs");
+        let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
+        self.line(&d);
+        o.guard = Some((self.lname(&seen), f));
         self.origins.insert(id, o);
     }
 

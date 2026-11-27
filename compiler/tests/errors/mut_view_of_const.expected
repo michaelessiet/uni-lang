@@ -1,0 +1,8 @@
+error[E0201]: cannot modify `lists` because it is declared `const`
+  --> compiler/tests/errors/mut_view_of_const.uni:3:17
+   |
+ 2 |     const lists: List<List<i64>> = [[1], [2]]
+   |     ----- declared immutable here
+ 3 |     mut first = lists[0]
+   |                 ^^^^^^^^ named by `mut`
+fix: change `const` to `var` on line 2

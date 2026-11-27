@@ -1,0 +1,8 @@
+error[E0206]: `slot` is a view and cannot be modified
+  --> compiler/tests/errors/view_modified_slot.uni:5:5
+   |
+ 4 |     var slot = groups.get_or_insert("a", [])
+   |         ---- declared here, as a view
+ 5 |     slot.push(1)
+   |     ^^^^ `push` modifies it here, but `slot` is a view of `groups`; change `groups` itself, or copy with `.copy()` where `slot` is declared
+suggestion: name the place itself: change `var` to `mut` on line 4

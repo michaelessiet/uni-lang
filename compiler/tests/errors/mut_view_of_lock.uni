@@ -1,0 +1,5 @@
+fn main() {
+    const m = Mutex.new(1)
+    mut v = m.lock()
+    v += 1
+}

@@ -214,6 +214,8 @@ impl Binding {
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Let { kw: Span, is_var: bool, binding: Binding, ty: Option<TypeExpr>, value: Expr },
+    /// `mut name = place`: a name for a place, through which it is changed in place.
+    MutLet { kw: Span, name: Ident, ty: Option<TypeExpr>, value: Expr },
     Assign { target: Expr, op: Option<BinOp>, op_span: Span, value: Expr },
     Expr(Expr),
     While { cond: Expr, body: Block },

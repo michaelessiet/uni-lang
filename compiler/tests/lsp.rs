@@ -329,6 +329,28 @@ fn fixes_formatting_and_structure() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `mut` name and a `for mut` element say on hover that they change a place in place.
+#[test]
+fn mutable_views_hover() {
+    let dir = std::env::temp_dir().join(format!("uni-lsp-mut-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("views.uni");
+    let text = "fn main() {\n    var lists: List<List<i64>> = [[1], [2]]\n    mut first = lists[0]\n    first.push(3)\n    for mut x in first {\n        x += 1\n    }\n    print(lists)\n}\n";
+    std::fs::write(&file, text).unwrap();
+    let mut c = Client::start();
+    let (doc, _) = c.open(&file);
+    assert!(c.diagnostics(&file).is_empty());
+    let h = c.at("textDocument/hover", &doc, at(text, "first.push", 0, 1));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nmut first: List<i64>  // a mutable view: changes go to the place it names\n```"));
+    let h = c.at("textDocument/hover", &doc, at(text, "x += 1", 0, 0));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nmut x: i64  // a mutable view: changes go to the place it names\n```"));
+    let hints = c.request("textDocument/inlayHint", obj([("textDocument", doc.clone())]));
+    assert_eq!(hints.items().len(), 1, "{:?}", hints);
+    assert_eq!(hints.items()[0].get("label").str(), Some(": List<i64>"));
+    assert_eq!(hints.items()[0].get("position"), &at(text, "mut first", 0, 9));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn multiline_strings() {
     let dir = std::env::temp_dir().join(format!("uni-lsp-ml-test-{}", std::process::id()));

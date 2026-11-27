@@ -1,0 +1,17 @@
+struct Group {
+    count: i64 = 0
+    total: f64 = 0.0
+}
+
+fn main() {
+    var groups = Map<String, Group>.new()
+    for word in ["a", "b", "a"] {
+        mut g = groups.get_or_insert(word, Group {})
+        g.count += 1
+    }
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first: List<i64> = lists[0]
+    first.push(3)
+    for mut x in first { x *= 2 }
+    print(lists)
+}

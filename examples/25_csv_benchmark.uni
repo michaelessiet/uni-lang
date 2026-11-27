@@ -61,11 +61,6 @@ struct Table {
 struct Group {
     count: i64 = 0
     revenue: f64 = 0.0
-
-    fn add(mut self, quantity: i64, price: f64) {
-        self.count += 1
-        self.revenue += quantity as f64 * price
-    }
 }
 
 fn parse(text: str): Result<Table> {
@@ -102,8 +97,10 @@ fn parse(text: str): Result<Table> {
         }
         t.quantity.push(quantity)
         t.price.push(price)
-        // The group's slot in the map is changed in place; the key is copied only when new.
-        t.by_category.get_or_insert(category, Group {}).add(quantity, price)
+        // The group's place in the map, changed where it is; the key is copied only when new.
+        mut g = t.by_category.get_or_insert(category, Group {})
+        g.count += 1
+        g.revenue += quantity as f64 * price
     }
     return t
 }

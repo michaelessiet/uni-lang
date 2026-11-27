@@ -520,6 +520,35 @@ ana
 - A view (`str`, `[T]`, or reading `names[0]`) points into data owned elsewhere. While a
   view is in use, its owner cannot change; the compiler checks this.
 
+To change a part of a value where it is, name the place with `mut`:
+
+```uni
+fn main() {
+    var counts = Map<String, i64>.new()
+    for word in "to be or not to be".split(" ") {
+        mut n = counts.get_or_insert(word, 0)       // the entry's place in the map
+        n += 1
+    }
+    print(counts)
+
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]                            // a name for `lists[0]`
+    first.push(10)
+    print(lists)
+}
+```
+
+```
+{"to": 2, "be": 2, "or": 1, "not": 1}
+[[1, 10], [2]]
+```
+
+- `mut name = place` works for an element, a field or a map entry, and costs nothing: it
+  is a pointer. `var n = counts.get_or_insert(word, 0)` would copy the number out instead,
+  and the compiler says so.
+- Until the last use of `first`, `lists` is reached only through it: reading or changing
+  `lists` in between is an error, because the place could move under `first`.
+
 ### 9. Shared data
 
 When several parts of a program need the same object, `shared` counts references to it.

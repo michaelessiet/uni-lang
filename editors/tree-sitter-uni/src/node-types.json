@@ -7800,6 +7800,10 @@
             "named": false
           },
           {
+            "type": "mut",
+            "named": false
+          },
+          {
             "type": "var",
             "named": false
           }

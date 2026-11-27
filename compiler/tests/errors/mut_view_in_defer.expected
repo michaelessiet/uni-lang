@@ -1,0 +1,9 @@
+error[E0212]: `lists` is changed while `first`, a mutable view of it, is still in use
+  --> compiler/tests/errors/mut_view_in_defer.uni:5:5
+   |
+ 3 |     mut first = lists[0]
+   |         ----- `first` is a mutable view of `lists`: until its last use, reach `lists` only through it
+ 4 |     defer first.push(1)
+   |           ------------- `first` is still used here, when the block ends
+ 5 |     lists.clear()
+   |     ^^^^^^^^^^^^^ changed here
