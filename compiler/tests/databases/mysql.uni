@@ -5,6 +5,7 @@
 import mysql
 import net
 import os
+import sql
 import time
 
 const TYPES = """
@@ -14,7 +15,7 @@ const TYPES = """
         b bigint, bu bigint unsigned, f float, d double, num decimal(10, 2),
         vc varchar(20), tx text, bl blob, vb varbinary(10), ch char(3),
         dt date, dtm datetime(3), ts timestamp(6) null, tm time, yr year,
-        js json, bt bit(10), en enum('a', 'b'), st set('x', 'y'), n int
+        js json, bt bit(10), en enum('a', 'b'), st set('x', 'y'), n int, bo boolean
     );
     create table uni_notes (id int auto_increment primary key, title varchar(100) not null unique, body text)
     """
@@ -35,21 +36,21 @@ async fn main(): Result<void> {
     _ = await db.exec(TYPES)?
 
     print("-- every type, in both protocols")
-    const insert = "insert into uni_types values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    const insert = "insert into uni_types values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     var first: List<mysql.Value> = [mysql.int(1), mysql.int(-5), mysql.int(200), mysql.int(-300), mysql.int(-70000), mysql.int(-2000000000), mysql.int(4000000000)]
     first.extend([mysql.int(-9000000000), mysql.int(9000000000), mysql.real(0.1), mysql.real(0.25), mysql.text("12345.67")])
     first.extend([mysql.text("héllo 😀"), mysql.text("a text"), mysql.blob([0 as u8, 255, 10]), mysql.blob([1 as u8, 2]), mysql.text("ab")])
     first.extend([mysql.text("2024-02-29"), mysql.text("2024-03-09 14:05:00.250"), mysql.text("2024-03-09 14:05:00.123456"), mysql.text("12:34:56")])
-    first.extend([mysql.int(2024), mysql.text("\{\"a\": [1, 2]\}"), mysql.int(641), mysql.text("b"), mysql.text("x,y"), mysql.int(7)])
+    first.extend([mysql.int(2024), mysql.text("\{\"a\": [1, 2]\}"), mysql.int(641), mysql.text("b"), mysql.text("x,y"), mysql.int(7), mysql.boolean(true)])
     print((await db.exec(insert, first)?).count())
     var second: List<mysql.Value> = [mysql.int(2), mysql.int(-128), mysql.int(255), mysql.int(32767), mysql.int(8388607), mysql.int(2147483647), mysql.int(0)]
     second.extend([mysql.int(-9223372036854775807 - 1), mysql.text("18446744073709551615"), mysql.real(-1.5), mysql.real(1e300), mysql.text("-0.01")])
     second.extend([mysql.text(""), mysql.text(""), mysql.blob([]), mysql.blob([]), mysql.text("xyz")])
     second.extend([mysql.text("1000-01-01"), mysql.text("9999-12-31 23:59:59.999"), mysql.text("1970-01-02 00:00:00"), mysql.text("-838:59:59")])
-    second.extend([mysql.int(1901), mysql.text("[]"), mysql.int(0), mysql.text("a"), mysql.text(""), mysql.int(0)])
+    second.extend([mysql.int(1901), mysql.text("[]"), mysql.int(0), mysql.text("a"), mysql.text(""), mysql.int(0), mysql.boolean(false)])
     print((await db.exec(insert, second)?).count())
     var third: List<mysql.Value> = [mysql.int(3)]
-    for _ in 0..26 {
+    for _ in 0..27 {
         third.push(mysql.Value.Null)
     }
     print((await db.exec(insert, third)?).count())
@@ -66,7 +67,7 @@ async fn main(): Result<void> {
     }
     const r = text_rows[0]
     print("{r.int("t")} {r.real("f")} {r.text("vc")} {r.blob("bl")} {r.int("bt")} {r.text("num")} {r.is_null("n")} {text_rows[2].is_null("n")}")
-    print("{text_rows[1].get("bu")} {text_rows[1].at(2)} {r.columns().len} {r.index("js")}")
+    print("{text_rows[1].get("bu")} {text_rows[1].at(2)} {r.columns().len} {r.index("js")} {r.bool("bo")} {text_rows[1].bool_at(27)}")
 
     print("-- changes and errors")
     const a = await db.exec("insert into uni_notes (title, body) values (?, ?)", [mysql.text("first"), mysql.Value.Null])?
@@ -183,9 +184,25 @@ async fn main(): Result<void> {
     }
     print("the other URLs: ok")
 
+    print("-- through the `sql` interfaces")
+    print(await count_notes(db.copy())?)
+    const boxed: Box<any sql.Database> = Box.new(db.copy())
+    print(await boxed.query("select count(*) as n from uni_notes where title like ?", [sql.text("%i%")])?)
+    _ = await boxed.transaction(async (tx) => {
+        _ = await tx.exec("delete from uni_notes")?
+        return error("kept")
+    })
+    print(await count_notes(db.copy())?)
+
     _ = await db.exec("drop table uni_types; drop table uni_notes")?
     await db.close()
     show_error(await db.query("select 1"))
+}
+
+// Written for any database.
+async fn count_notes<T: sql.Database>(own db: T): Result<i64> {
+    const rows = await db.query("select count(*) as n from uni_notes")?
+    return rows[0].int("n")
 }
 
 fn show_error<T>(r: Result<T>) {

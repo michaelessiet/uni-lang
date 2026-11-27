@@ -178,7 +178,7 @@ fn column(name: str, kind: i64, charset: i64, flags: i64, decimals: i64): List<u
     lenstr(mut b, name.bytes().to_list())
     b.push(12)
     put(mut b, charset, 2)
-    put(mut b, 255, 4)
+    put(mut b, if name == "flag" { 1 } else { 255 }, 4)
     b.push(kind as u8)
     put(mut b, flags, 2)
     b.push(decimals as u8)
@@ -282,7 +282,7 @@ fn serve_commands(mut p: Peer, deprecate: bool): Result<void> {
 fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
     p.notes.push("query {sql}")
     if sql == "select text" {
-        const defs: List<List<u8>> = [column("name", 253, 45, 0, 0), column("data", 252, 63, 128, 0), column("n", 8, 63, 32, 0), column("score", 5, 63, 0, 31), column("bits", 16, 63, 32, 0)]
+        const defs: List<List<u8>> = [column("name", 253, 45, 0, 0), column("data", 252, 63, 128, 0), column("n", 8, 63, 32, 0), column("score", 5, 63, 0, 31), column("bits", 16, 63, 32, 0), column("flag", 1, 63, 0, 0)]
         columns(mut p, defs, deprecate)?
         var row = List<u8>.new()
         lenstr(mut row, "é".repeat(150).bytes().to_list())
@@ -290,9 +290,10 @@ fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
         lenstr(mut row, "18446744073709551615".bytes().to_list())
         lenstr(mut row, "-2.5e-3".bytes().to_list())
         lenstr(mut row, [1 as u8, 2])
+        lenstr(mut row, "1".bytes().to_list())
         send(mut p, row)?
         var nulls = List<u8>.new()
-        for _ in 0..5 {
+        for _ in 0..6 {
             nulls.push(251)
         }
         send(mut p, nulls)?
@@ -302,6 +303,7 @@ fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
         lenstr(mut long, "-9223372036854775808".bytes().to_list())
         lenstr(mut long, "1e300".bytes().to_list())
         lenstr(mut long, List<u8>.new())
+        lenstr(mut long, "0".bytes().to_list())
         send(mut p, long)?
         send(mut p, end(deprecate, 2))?
     } else if sql == "insert" {
@@ -342,7 +344,7 @@ fn answer_prepare(mut p: Peer, sql: str, deprecate: bool): Result<void> {
     first.push(0)
     put(mut first, 7, 4)
     const params = if sql == "two" { 2 } else if sql == "every type" { 3 } else { 1 }
-    const cols = if sql == "every type" { 21 } else { 0 }
+    const cols = if sql == "every type" { 22 } else { 0 }
     put(mut first, cols, 2)
     put(mut first, params, 2)
     first.push(0)
@@ -394,6 +396,7 @@ fn answer_execute(mut p: Peer, c: [u8], deprecate: bool): Result<void> {
         ("data", 252, 128, 0),
         ("none", 3, 0, 0),
         ("zero", 12, 0, 0),
+        ("flag", 1, 0, 0),
     ]
     var defs: List<List<u8>> = []
     for (name, kind, flags, decimals) in types {
@@ -403,7 +406,7 @@ fn answer_execute(mut p: Peer, c: [u8], deprecate: bool): Result<void> {
     columns(mut p, defs, deprecate)?
     var row = List<u8>.new()
     row.push(0)
-    // 21 columns and the 2 bits before them: 3 bytes; "none" (column 19) is NULL.
+    // 22 columns and the 2 bits before them: 3 bytes; "none" (column 19) is NULL.
     put(mut row, 1 << 21, 3)
     row.push(255)
     row.push(255)
@@ -447,6 +450,7 @@ fn answer_execute(mut p: Peer, c: [u8], deprecate: bool): Result<void> {
     lenstr(mut row, "naïve".bytes().to_list())
     lenstr(mut row, [9 as u8, 8, 7])
     row.push(0)
+    row.push(1)
     send(mut p, row)?
     send(mut p, end(deprecate, 2))?
 }
@@ -643,7 +647,7 @@ async fn main(): Result<void> {
     const db = await mysql.open(base)?
     print(db.server_version())
     for row in await db.query("select text")? {
-        print("{row.text("name").len} {row.blob("data")} {row.get("n")} {row.real("score")} {row.int("bits")} {row.is_null("name")}")
+        print("{row.text("name").len} {row.blob("data")} {row.get("n")} {row.real("score")} {row.int("bits")} {row.is_null("name")} {row.get("flag")} {row.bool("flag")}")
     }
     const ins = await db.exec("insert")?
     print("{ins.count()} {ins.last_insert_id()}")
@@ -675,9 +679,9 @@ async fn main(): Result<void> {
     print("-- 2: caching_sha2_password, fast; OK packets end the rows")
     const db2 = await mysql.open(base)?
     for row in await db2.query("select text")? {
-        print("{row.text("name").len} {row.at(1)} {row.get("n")} {row.get("score")} {row.at(4)}")
+        print("{row.text("name").len} {row.at(1)} {row.get("n")} {row.get("score")} {row.at(4)} {row.at(5)}")
     }
-    for row in await db2.query("every type", [mysql.int(1), mysql.int(2), mysql.int(3)])? {
+    for row in await db2.query("every type", [mysql.boolean(true), mysql.boolean(false), mysql.int(3)])? {
         print(row)
     }
     await db2.close()

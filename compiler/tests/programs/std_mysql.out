@@ -11,26 +11,26 @@ cannot read the MySQL URL: `%` must be followed by two hexadecimal digits
 Some(1062) Some("23000")
 Some(1094) None
 None None
-[-3, 0.5, t, x'0aff', 1, NULL]
+[-3, 0.5, t, x'0aff', true, NULL]
 Some(0.5) Some(-3.0) Some("t") Some([10, 255]) true None
 -- 1: mysql_native_password, EOF packets
 10.11.99-MariaDB-fake
-300 [0, 1, 254, 255] 18446744073709551615 -0.0025 258 false
-0 [] NULL 0.0 0 true
-70000 [] -9223372036854775808 1e300 0 false
+300 [0, 1, 254, 255] 18446744073709551615 -0.0025 258 false true true
+0 [] NULL 0.0 0 true NULL false
+70000 [] -9223372036854775808 1e300 0 false false false
 8589934592 300
 7 99
 v: 7
 cannot run "bad": You have an error in your SQL syntax (error 1064, SQLSTATE 42000) | Some(1064) Some("42000")
 cannot run "every type": 9 values were given for 3 placeholders
-tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00
+tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00, flag: true
 cannot run "two": 1 value was given for 2 placeholders
 Err(Error { message: "the database is closed" })
 -- 2: caching_sha2_password, fast; OK packets end the rows
-300 x'0001feff' 18446744073709551615 -0.0025 258
-0 NULL NULL NULL NULL
-70000 x'' -9223372036854775808 1e300 0
-tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00
+300 x'0001feff' 18446744073709551615 -0.0025 258 true
+0 NULL NULL NULL NULL NULL
+70000 x'' -9223372036854775808 1e300 0 false
+tiny: -1, utiny: 255, short: -2, year: 2024, long: -3, int24: 8388607, big: -9223372036854775808, ubig: 18446744073709551615, float: 0.1, double: 3.141592653589793, date: 2024-02-29, datetime: 1999-12-31 23:59:58.123, stamp: 2038-01-19 03:14:07, time: -51:04:05.000006, decimal: 12345.67, bit: 256, json: {"a": [1, 2]}, name: naïve, data: x'090807', none: NULL, zero: 0000-00-00 00:00:00, flag: true
 -- 3, 4: the password encrypted with RSA
 -- 5: another plugin and challenge
 8589934592
@@ -42,7 +42,7 @@ cannot log in to MySQL at 127.0.0.1:PORT as "ana": the server asks for the authe
 16777315
 -- 9, 10: a connection lost, then a new one
 Err(Error { message: "cannot run \"cut\": the server closed the connection" })
-Ok(Changes { rows: 8589934592, id: 300 })
+Ok(Changes { rows: 8589934592, rowid: 300 })
 server: connection 1
 server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
 server:   native scramble: matches
@@ -65,7 +65,7 @@ server:   login: user ana, database shop, plugin caching_sha2_password, charset 
 server:   sha2 scramble: matches
 server:   query select text
 server:   prepare every type
-server:   execute 7: 0001000000 params 0001080008000800010000000000000002000000000000000300000000000000
+server:   execute 7: 0001000000 params 000101000100080001000300000000000000
 server:   close statement 7
 server:   quit
 server: connection 3

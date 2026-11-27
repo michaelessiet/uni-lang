@@ -21,7 +21,7 @@ The rules that hold across the library:
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
   [the guide](../guide/getting-started.md#11-async-and-threads).
-- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres` and `redis`, a function without a suffix is for async code
+- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql` and `redis`, a function without a suffix is for async code
   and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
 - Anything that can fail returns a `Result`. The error's `message` names the operation, the
   path and the reason: `cannot read "notes.txt": No such file or directory`.
@@ -48,6 +48,7 @@ The rules that hold across the library:
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
 | [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS |
+| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS |
 | [`sql`](sql.md) | What SQL databases share: values, rows, transactions, and the `Database` interface drivers implement |
 | [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
 | [`regex`](regex.md) | Regular expressions |
@@ -65,6 +66,6 @@ only they may import it.
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
-  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres` and `redis` are Uni files in
+  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql` and `redis` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.

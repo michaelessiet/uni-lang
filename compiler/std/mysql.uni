@@ -5,71 +5,28 @@
 // A `Database` is a pool of connections. In async code its operations return tasks that wait
 // on the event loop: `await db.query(...)`. Each has a `_blocking` version for code that is not
 // async, such as a plain `main` or a worker thread.
+//
+// The values, rows and transactions are those of `sql`, and `Database` implements
+// `sql.Database`, so code written for `sql` runs on MySQL. (`sql` is imported as `common`
+// because statements are called `sql` here.)
 import crypto
 import encoding
 import net
+import sql as common
 import time
 
-// ---------- values and rows ----------
-//
-// These mirror the `sqlite` module's, so that code moves between the two with few changes.
+// A value in a column, or one bound to a `?` placeholder. `Bool` is sent as 1 or 0, and a
+// `TINYINT(1)` column (`BOOL`) reads as `Bool`.
+pub type Value = common.Value
 
-// A value in a column, or one bound to a `?` placeholder.
-pub enum Value implements Display {
-    Null
-    Int(value: i64)
-    Real(value: f64)
-    Text(value: String)
-    Blob(bytes: List<u8>)
+// A row of a query's result; see `sql.Row`.
+pub type Row = common.Row
 
-    pub fn is_null(self): bool {
-        return match self {
-            Null => true,
-            _ => false,
-        }
-    }
+// What a statement changed: `c.count()` and `c.last_insert_id()`.
+pub type Changes = common.Changes
 
-    pub fn as_int(self): i64? {
-        return match self {
-            Int(n) => Some(n),
-            _ => None,
-        }
-    }
-
-    // A real, or an integer as a real.
-    pub fn as_real(self): f64? {
-        return match self {
-            Real(x) => Some(x),
-            Int(n) => Some(n as f64),
-            _ => None,
-        }
-    }
-
-    pub fn as_text(self): String? {
-        return match self {
-            Text(s) => Some(s.copy()),
-            _ => None,
-        }
-    }
-
-    pub fn as_blob(self): List<u8>? {
-        return match self {
-            Blob(b) => Some(b.copy()),
-            _ => None,
-        }
-    }
-
-    // `NULL`, the number, the text, or a blob as `x'0a1b'`.
-    pub fn display(self): String {
-        return match self {
-            Null => "NULL".copy(),
-            Int(n) => "{n}",
-            Real(x) => "{x}",
-            Text(s) => s.copy(),
-            Blob(b) => "x'{encoding.hex(b)}'",
-        }
-    }
-}
+// A transaction in progress, given to the body of `db.transaction`.
+pub type Tx = common.Tx
 
 pub fn int(n: i64): Value {
     return Value.Int(n)
@@ -87,130 +44,9 @@ pub fn blob(bytes: [u8]): Value {
     return Value.Blob(bytes_of(bytes))
 }
 
-// `true` as 1 and `false` as 0, as MySQL keeps them.
+// Sent as 1 or 0: MySQL's `BOOL` is a `TINYINT(1)`.
 pub fn boolean(b: bool): Value {
-    return Value.Int(if b { 1 } else { 0 })
-}
-
-// A row of a query's result. Its typed getters convert as SQLite's do: NULL is 0 or empty, a
-// real gives its whole part as an integer, and numbers give their text.
-pub struct Row implements Display {
-    names: shared List<String>
-    values: List<Value>
-
-    // The number of columns.
-    pub fn len(self): i64 {
-        return self.values.len
-    }
-
-    // The column names, in order.
-    pub fn columns(self): List<String> {
-        var out: List<String> = []
-        for n in self.names {
-            out.push(n.copy())
-        }
-        return out
-    }
-
-    // Where the column called `name` is. Asking for one the row has not stops the program.
-    pub fn index(self, name: str): i64 {
-        for i in 0..self.names.len {
-            if self.names[i] == name {
-                return i
-            }
-        }
-        panic("the row has no column \"{name}\"; its columns are {self.names.join(", ")}")
-    }
-
-    // A copy of the value of a column.
-    pub fn get(self, name: str): Value {
-        return self.values[self.index(name)].copy()
-    }
-
-    // A copy of the value at `index`, from 0.
-    pub fn at(self, index: i64): Value {
-        return self.values[index].copy()
-    }
-
-    pub fn is_null(self, name: str): bool {
-        return self.values[self.index(name)].is_null()
-    }
-
-    pub fn int(self, name: str): i64 {
-        return to_int(self.values[self.index(name)])
-    }
-
-    pub fn real(self, name: str): f64 {
-        return to_real(self.values[self.index(name)])
-    }
-
-    pub fn text(self, name: str): String {
-        return to_text(self.values[self.index(name)])
-    }
-
-    pub fn blob(self, name: str): List<u8> {
-        return match self.values[self.index(name)] {
-            Blob(b) => b.copy(),
-            Null => List<u8>.new(),
-            other => to_text(other).bytes().to_list(),
-        }
-    }
-
-    // `id: 1, title: Groceries`
-    pub fn display(self): String {
-        var out = String.new()
-        for i in 0..self.values.len {
-            if i > 0 {
-                out.push(", ")
-            }
-            out.push("{self.names[i]}: {self.values[i]}")
-        }
-        return out
-    }
-}
-
-fn to_int(v: Value): i64 {
-    return match v {
-        Int(n) => n,
-        Real(x) => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x as i64 } else { 0 },
-        Text(s) => i64.parse(s.trim()) ?? 0,
-        _ => 0,
-    }
-}
-
-fn to_real(v: Value): f64 {
-    return match v {
-        Real(x) => x,
-        Int(n) => n as f64,
-        Text(s) => f64.parse(s.trim()) ?? 0.0,
-        _ => 0.0,
-    }
-}
-
-fn to_text(v: Value): String {
-    return match v {
-        Text(s) => s.copy(),
-        Null => String.new(),
-        Blob(b) => String.from_utf8_lossy(b),
-        other => "{other}",
-    }
-}
-
-// What a statement changed.
-pub struct Changes {
-    rows: i64
-    id: i64
-
-    // How many rows the statements inserted, changed or deleted. An update that leaves a row as
-    // it was does not count it, as in MySQL.
-    pub fn count(self): i64 {
-        return self.rows
-    }
-
-    // The `auto_increment` id of the first row the last insert added, or 0.
-    pub fn last_insert_id(self): i64 {
-        return self.id
-    }
+    return Value.Bool(b)
 }
 
 // ---------- configuration ----------
@@ -521,7 +357,7 @@ struct Idle {
 const IDLE_CHECK_MS = 10000
 
 // A pool of connections to one server. Copies share the pool. Close it when done.
-pub struct Database {
+pub struct Database implements common.Database, common.Executor {
     config: Config
     idle: Mutex<Idle>
     // Holds one value for each connection that may still be opened or taken.
@@ -558,7 +394,7 @@ pub struct Database {
         const s = await self.acquire()?
         defer self.release(s)
         _ = await run_exec(s, "start transaction", [])?
-        const result = await body(Tx { session: s.copy(), gate: gate() })
+        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
         const ended = await run_exec(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -608,7 +444,7 @@ pub struct Database {
         const s = self.acquire_blocking()?
         defer self.release(s)
         _ = run_exec_blocking(s, "start transaction", [])?
-        const result = body(Tx { session: s.copy(), gate: gate() })
+        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
         const ended = run_exec_blocking(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -736,9 +572,8 @@ fn gate(): Channel<bool> {
     return g
 }
 
-// A transaction in progress, given to the body of `db.transaction`. Its statements run on the
-// transaction's connection, one at a time.
-pub struct Tx {
+// The connection a transaction runs its statements on, one at a time.
+struct TxConn implements common.Executor {
     session: Session
     gate: Channel<bool>
 
@@ -1566,6 +1401,7 @@ fn execute_command(id: i64, params: [Value]): List<u8> {
     for v in params {
         const t = match v {
             Null => T_NULL,
+            Bool(_) => T_TINY,
             Int(_) => T_LONGLONG,
             Real(_) => T_DOUBLE,
             Text(_) => T_STRING,
@@ -1577,6 +1413,7 @@ fn execute_command(id: i64, params: [Value]): List<u8> {
     for v in params {
         match v {
             Null => {}
+            Bool(b) => p.push(if b { 1 } else { 0 }),
             Int(n) => put8(mut p, n),
             Real(x) => put8(mut p, f64_bits(x)),
             Text(s) => {
@@ -1598,6 +1435,8 @@ struct Column {
     flags: i64
     charset: i64
     decimals: i64
+    // The display width: 1 for a `TINYINT(1)`, which is MySQL's `BOOL`.
+    length: i64
 }
 
 fn parse_column(p: [u8]): Result<Column> {
@@ -1609,14 +1448,14 @@ fn parse_column(p: [u8]): Result<Column> {
     c.skip_lenstr(p)
     _ = c.lenint(p)
     const charset = c.int2(p)
-    c.skip(p, 4)
+    const length = c.int4(p)
     const kind = c.byte(p)
     const flags = c.int2(p)
     const decimals = c.byte(p)
     if c.bad {
         return Err(malformed())
     }
-    return Column { name: name, kind: kind, flags: flags, charset: charset, decimals: decimals }
+    return Column { name: name, kind: kind, flags: flags, charset: charset, decimals: decimals, length: length }
 }
 
 const START = 0
@@ -1710,7 +1549,7 @@ struct Results implements Exchange {
         }
         if self.keep {
             const values = if self.binary { binary_row(self.columns, p)? } else { text_row(self.columns, p)? }
-            self.rows.push(Row { names: self.names, values: values })
+            self.rows.push(common.Row.new(self.names, values))
         }
         return None
     }
@@ -1747,7 +1586,7 @@ struct Results implements Exchange {
         if const e = self.failure {
             return Err(failed(sql, e))
         }
-        return Changes { rows: self.affected, id: self.last_id }
+        return common.Changes { rows: self.affected, rowid: self.last_id }
     }
 
     fn rows_of(own self, sql: str): Result<List<Row>> {
@@ -1855,7 +1694,7 @@ fn text_value(col: Column, b: [u8]): Value {
     if k == T_TINY || k == T_SHORT || k == T_LONG || k == T_LONGLONG || k == T_INT24 || k == T_YEAR {
         const t = String.from_utf8_lossy(b)
         if const n = i64.parse(t).ok() {
-            return Value.Int(n)
+            return if is_bool(col) { Value.Bool(n != 0) } else { Value.Int(n) }
         }
         // A BIGINT UNSIGNED above the largest i64.
         return Value.Text(t)
@@ -1910,6 +1749,9 @@ fn binary_value(col: Column, p: [u8], mut c: Cursor): Value {
     const unsigned = (col.flags & UNSIGNED_FLAG) != 0
     if k == T_TINY {
         const v = c.byte(p)
+        if is_bool(col) {
+            return Value.Bool(v != 0)
+        }
         return Value.Int(if unsigned || v < 128 { v } else { v - 256 })
     }
     if k == T_SHORT || k == T_YEAR {
@@ -1987,6 +1829,11 @@ fn binary_value(col: Column, p: [u8], mut c: Cursor): Value {
         return Value.Null
     }
     return text_value(col, c.lenstr(p))
+}
+
+// A `TINYINT(1)`, as `BOOL` and `BOOLEAN` columns are.
+fn is_bool(col: Column): bool {
+    return col.kind == T_TINY && col.length == 1
 }
 
 // `.123` for 123000 microseconds shown with 3 digits.

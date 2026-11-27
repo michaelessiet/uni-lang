@@ -129,7 +129,7 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`
    and `os` modules, and programs of several files with `import` and `pub`.
    The `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`,
-   `template`, `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres` and `redis` modules are
+   `template`, `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql` and `redis` modules are
    written in Uni and built into the compiler ([docs/std/](docs/std/)).
    Network I/O and pipes to other programs run on the async event loop with
    time limits, TLS for clients and servers, and blocking versions for code
@@ -140,7 +140,9 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    bound to placeholders and transactions; the library is loaded when a
    database is first opened. `sql` holds the values, rows and `Database`
    interface that database modules share. `postgres` speaks PostgreSQL's
-   protocol over `net`, with SCRAM, TLS and a pool of connections. `redis` is
+   protocol over `net`, with SCRAM, TLS and a pool of connections, and
+   `mysql` MySQL's and MariaDB's, with caching_sha2_password (RSA when there
+   is no TLS), both of its protocols and a pool. `redis` is
    a Redis client over `net`, with a pool, pipelines, transactions and
    publish and subscribe.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
