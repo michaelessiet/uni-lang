@@ -129,7 +129,7 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`
    and `os` modules, and programs of several files with `import` and `pub`.
    The `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`,
-   `template`, `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres` and `redis` modules are
+   `template`, `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `redis`, `bson` and `mongodb` modules are
    written in Uni and built into the compiler ([docs/std/](docs/std/)).
    Network I/O and pipes to other programs run on the async event loop with
    time limits, TLS for clients and servers, and blocking versions for code
@@ -142,7 +142,9 @@ and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfoo
    interface that database modules share. `postgres` speaks PostgreSQL's
    protocol over `net`, with SCRAM, TLS and a pool of connections. `redis` is
    a Redis client over `net`, with a pool, pipelines, transactions and
-   publish and subscribe.)
+   publish and subscribe. `bson` reads and writes BSON documents and Extended
+   JSON, and `mongodb` is a MongoDB client over `net`, with OP_MSG, SCRAM,
+   TLS, cursors and a pool of connections.)
 5. Tooling: formatter, test runner, `check`, `fix`, `explain`. (Done: `uni fmt`,
    `uni fix`, `uni explain` for every error code, and `check` and `test` on
    folders with `--filter`.)

@@ -1,0 +1,112 @@
+mongodb://localhost:27017/
+  user "", a 0-byte password, auth source "", mechanism "", tls false
+  replica set "", direct false, read preference "", app ""
+  limits 10000 0 100, write concern {}
+mongodb://ada:****@db.example.com:27018/shop
+  user "ada", a 9-byte password, auth source "admin", mechanism "", tls true
+  replica set "", direct false, read preference "", app ""
+  limits 10000 0 100, write concern {}
+mongodb://a:****@h1:27017,h2:27019,[::1]:27020/
+  user "a", a 1-byte password, auth source "", mechanism "", tls false
+  replica set "rs0", direct false, read preference "secondaryPreferred", app "notes"
+  limits 10000 0 100, write concern {}
+mongodb://h:27017/
+  user "", a 0-byte password, auth source "", mechanism "", tls false
+  replica set "", direct false, read preference "", app ""
+  limits 2000 3000 5, write concern {"w": "majority", "j": true, "wtimeout": 500}
+mongodb://h:27017/db
+  user "", a 0-byte password, auth source "", mechanism "SCRAM-SHA-1", tls true
+  replica set "", direct false, read preference "", app ""
+  limits 10000 0 100, write concern {}
+mongodb://us%C3%A9r:****@h:1/
+  user "usér", a 2-byte password, auth source "", mechanism "", tls false
+  replica set "", direct true, read preference "", app ""
+  limits 10000 0 100, write concern {}
+invalid MongoDB URL: it must start with "mongodb://"
+cannot use a "mongodb+srv://" URL: it needs DNS SRV lookups, which this client does not make; list the hosts in a "mongodb://" URL instead
+invalid MongoDB URL: it names no host
+invalid MongoDB URL: a user name needs a password, as in user:password@host
+invalid MongoDB URL: the user name is empty
+invalid MongoDB URL: `:` in the password must be written %3A
+invalid MongoDB URL: `@` in the user name or password must be written %40
+invalid MongoDB URL: the port "0" is not a number from 1 to 65535
+invalid MongoDB URL: the port "99999" is not a number from 1 to 65535
+invalid MongoDB URL: the port "port" is not a number from 1 to 65535
+invalid MongoDB URL: an IPv6 address must be written in brackets, as in [::1]:27017
+invalid MongoDB URL: the host "[::1" has no closing `]`
+invalid MongoDB URL: tls must be true or false, not "maybe"
+invalid MongoDB URL: tls and ssl disagree
+cannot use the authentication mechanism "PLAIN": only SCRAM-SHA-256 and SCRAM-SHA-1 are supported
+cannot use tlsCAFile: TLS takes its trusted certificates from the system or from the file named by SSL_CERT_FILE, and client certificates are not supported
+cannot use tlsInsecure=true: TLS always checks the server's certificate and name
+invalid MongoDB URL: maxPoolSize must be a whole number of 0 or more, not "-1"
+invalid MongoDB URL: unknown readPreference "fastest"
+invalid MongoDB URL: the option "appName" has no value
+invalid MongoDB URL: directConnection=true takes one host
+invalid MongoDB URL: the database name "a b" holds a character databases cannot have
+cannot connect to "%2Ftmp%2Fmongodb-27017.sock": Unix domain sockets are not supported
+invalid MongoDB URL: a `%` must be followed by two hexadecimal digits
+3808858755
+0
+720000000700000000000000dd07000000000000002600000002696e73657274000700000070656f706c650002246462000500000073686f7000000136000000646f63756d656e74730013000000026e616d650004000000416461000015000000026e616d65000600000047726163650000
+7 0 0 {"insert": "people", "$db": "shop"} documents [{"name": "Ada"}, {"name": "Grace"}]
+4 more bytes with a checksum
+{"insert": "people", "$db": "shop"}
+Err(Error { message: "invalid MongoDB message: the checksum does not match" })
+Err(Error { message: "invalid MongoDB message: its header says 114 bytes, but it has 113" })
+Err(Error { message: "invalid MongoDB message: 10 bytes is shorter than a header" })
+Err(Error { message: "invalid MongoDB message: opcode 2004 is not OP_MSG (2013)" })
+Err(Error { message: "invalid MongoDB message: it is compressed, and compression was not asked for" })
+Err(Error { message: "invalid MongoDB message: unknown required flags 4" })
+Err(Error { message: "invalid MongoDB message: unknown section kind 9" })
+1a0000000000000000000000dd07000000000000000500000000
+Err(Error { message: "invalid MongoDB message: an OP_MSG of 20 bytes is too short" })
+Ok(None)
+Ok(Some(21))
+Err(Error { message: "invalid MongoDB message: its header gives a length of 3, which no message has" })
+Err(Error { message: "invalid MongoDB message: its header gives a length of 1073741824, which no message has" })
+whole message after 36 of 36 bytes: {"ping": 1}
+then {"ping": 1}
+then {"hello": 1}
+7 bytes wait for the rest of a message
+Err(Error { message: "invalid MongoDB message: its header gives a length of 1, which no message has" })
+n,,n=user,r=rOprNGfwEbeRWgbNEkqO
+c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=
+Ok()
+Err(Error { message: "SCRAM login failed: the server's signature is wrong" })
+Err(Error { message: "SCRAM login failed: invalid-proof" })
+n,,n=user,r=fyko+d2lbbFgONRv9qkxdawL
+c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=JDntyRhQfJWIGDV27H0LEifJQLE=
+Ok()
+n,,n=a=3Db=2Cc,r=abc
+Err(Error { message: "SCRAM login failed: the server's nonce does not extend the client's" })
+Err(Error { message: "SCRAM login failed: the server's nonce does not extend the client's" })
+Err(Error { message: "SCRAM login failed: the server asked for 1000 iterations, fewer than 4096" })
+Err(Error { message: "SCRAM login failed: the server sent no valid salt" })
+Err(Error { message: "SCRAM login failed: the server asked for an extension this client does not know" })
+Err(Error { message: "SCRAM login failed: the server's signature is wrong" })
+Err(Error { message: "cannot log in with \"PLAIN\": only SCRAM-SHA-256 and SCRAM-SHA-1 are supported" })
+Err(Error { message: "cannot prepare the password: it holds U+0007, which SASLprep does not allow" })
+41
+0: "IX" in 2 bytes
+1: "user" in 4 bytes
+2: "USER" in 4 bytes
+3: "a" in 1 bytes
+4: "IX" in 2 bytes
+5: cannot prepare the password: it holds U+0007, which SASLprep does not allow
+6: cannot prepare the password: it mixes right-to-left text in a way SASLprep does not allow
+7: "pass" in 4 bytes
+8: "café" in 5 bytes
+9: "pa ss" in 5 bytes
+10: "fine" in 4 bytes
+11: "اب" in 4 bytes
+12: "ab" in 2 bytes
+13: cannot prepare the password: it mixes right-to-left text in a way SASLprep does not allow
+14: cannot prepare the password: it holds U+E000, which SASLprep does not allow
+15: cannot prepare the password: it holds U+E0001, which SASLprep does not allow
+16: "plain ascii!" in 12 bytes
+Some(11000)
+Some(59)
+Some(-2)
+None
+true

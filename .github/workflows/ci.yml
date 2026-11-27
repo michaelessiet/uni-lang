@@ -38,6 +38,16 @@ jobs:
           sudo apt-get install -y redis-server
           redis-server --port 6390 --save "" --appendonly no --daemonize yes
           echo "UNI_TEST_REDIS_URL=redis://127.0.0.1:6390" >> "$GITHUB_ENV"
+      # MongoDB 7 in Docker, with a root user so that logging in is tested too.
+      - name: MongoDB (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name uni-mongo -p 27017:27017 -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=example mongo:7
+          for i in $(seq 60); do
+            docker exec uni-mongo mongosh -u root -p example --quiet --eval 'db.runCommand({ ping: 1 }).ok' && break
+            sleep 2
+          done
+          echo "UNI_TEST_MONGODB_URL=mongodb://root:example@127.0.0.1:27017/?authSource=admin" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: compiler
         run: cargo test --release

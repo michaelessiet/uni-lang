@@ -1,0 +1,200 @@
+// The MongoDB client against a real server, named by UNI_TEST_MONGODB_URL, as in
+// mongodb://root:example@localhost:27017/?authSource=admin. It works in the database
+// `uni_test_mongodb`, which it drops first.
+import mongodb
+import bson
+import os
+
+fn names(docs: [bson.Document]): List<String> {
+    var out = List<String>.new()
+    for d in docs {
+        out.push(d.text("name") ?? "?".copy())
+    }
+    return out
+}
+
+fn person(name: str, age: i64, city: str): bson.Document {
+    return bson.doc([("name", bson.text(name)), ("age", bson.int(age)), ("address", bson.object([("city", bson.text(city))]))])
+}
+
+async fn crud(db: mongodb.Database): Result<void> {
+    const people = db.collection("people")
+    const first = await people.insert_one(person("Ada", 36, "London"))?
+    print("insert_one gave an {first.type_name()}")
+    const ids = await people.insert_many([person("Grace", 45, "New York"), person("Linus", 28, "Helsinki"), bson.doc([("_id", bson.int(7)), ("name", bson.text("Barbara")), ("age", bson.int(81))])])?
+    print("insert_many gave {ids.len} ids, the last {ids[2]}")
+    const dup = await people.insert_one(bson.doc([("_id", bson.int(7))]))
+    print("duplicate: code {mongodb.error_code(dup.err()!)}, is duplicate {mongodb.is_duplicate_key(dup.err()!)}")
+
+    const by_age = mongodb.FindOptions { sort: bson.doc([("age", bson.int(1))]), projection: bson.doc([("_id", bson.int(0)), ("name", bson.int(1)), ("age", bson.int(1))]), batch_size: 1 }
+    const cursor = await people.find(bson.document(), by_age)?
+    while const d = await cursor.next()? {
+        print("  {d}")
+    }
+    const older = await (await people.find(bson.doc([("age", bson.object([("$gt", bson.int(30))]))]), mongodb.FindOptions { sort: bson.doc([("name", bson.int(-1))]), skip: 1, limit: 2 })?).to_list()?
+    print("older, skipping one: {names(older)}")
+    const ada = await people.find_one(bson.doc([("name", bson.text("Ada"))]))?
+    print("Ada lives in {ada?.path("address.city")?.as_text()}")
+    print("nobody: {await people.find_one(bson.doc([("name", bson.text("Nobody"))]))?}")
+
+    const u = await people.update_one(bson.doc([("name", bson.text("Ada"))]), bson.doc([("$inc", bson.object([("age", bson.int(1))]))]))?
+    print("update_one: matched {u.matched}, modified {u.modified}, upserted {u.upserted_id}")
+    const many = await people.update_many(bson.doc([("age", bson.object([("$lt", bson.int(50))]))]), bson.doc([("$set", bson.object([("young", bson.boolean(true))]))]))?
+    print("update_many: matched {many.matched}, modified {many.modified}")
+    const up = await people.update_one(bson.doc([("name", bson.text("Alan"))]), bson.doc([("$set", bson.object([("age", bson.int(41))]))]), upsert: true)?
+    print("upsert: matched {up.matched}, inserted an {up.upserted_id?.type_name() ?? "nothing"}")
+    const r = await people.replace_one(bson.doc([("_id", bson.int(7))]), bson.doc([("name", bson.text("Barbara L.")), ("age", bson.int(82))]))?
+    print("replace_one: matched {r.matched}, modified {r.modified}")
+    print("after: {await people.find_one(bson.doc([("_id", bson.int(7))]))?}")
+
+    const before = await people.find_one_and_update(bson.doc([("name", bson.text("Linus"))]), bson.doc([("$set", bson.object([("age", bson.int(29))]))]))?
+    const after = await people.find_one_and_update(bson.doc([("name", bson.text("Linus"))]), bson.doc([("$set", bson.object([("age", bson.int(30))]))]), return_new: true)?
+    print("find_one_and_update: {before?.int("age")} then {after?.int("age")}")
+    const gone = await people.find_one_and_delete(bson.doc([("name", bson.text("Alan"))]))?
+    print("find_one_and_delete: {gone?.text("name")}")
+
+    print("count: {await people.count_documents()?}, young: {await people.count_documents(bson.doc([("young", bson.boolean(true))]))?}, limited: {await people.count_documents(limit: 2)?}")
+    print("estimated: {await people.estimated_document_count()?}")
+    var cities = List<String>.new()
+    for v in await people.distinct("address.city")? {
+        cities.push(v.as_text() ?? "?".copy())
+    }
+    cities.sort()
+    print("distinct cities: {cities}")
+    const totals = await people.aggregate([bson.doc([("$match", bson.object([("young", bson.boolean(true))]))]), bson.doc([("$group", bson.object([("_id", bson.Value.Null), ("ages", bson.object([("$sum", bson.text("$age"))])), ("n", bson.object([("$sum", bson.int(1))]))]))]), bson.doc([("$project", bson.object([("_id", bson.int(0))]))])])?
+    print("aggregate: {await totals.to_list()?}")
+
+    print("delete_one: {await people.delete_one(bson.doc([("_id", bson.int(7))]))?}")
+    print("delete_many: {await people.delete_many(bson.doc([("young", bson.boolean(true))]))?}")
+    print("left: {await people.count_documents()?}")
+}
+
+async fn indexes(db: mongodb.Database): Result<void> {
+    const c = db.collection("indexed")
+    print("created {await c.create_index(bson.doc([("email", bson.int(1))]), mongodb.IndexOptions { unique: true })?}")
+    print("created {await c.create_index(bson.doc([("a", bson.int(1)), ("b", bson.int(-1))]))?}")
+    _ = await c.insert_one(bson.doc([("email", bson.text("a@example.com"))]))?
+    const dup = await c.insert_one(bson.doc([("email", bson.text("a@example.com"))]))
+    print("unique index refuses a copy: {mongodb.is_duplicate_key(dup.err()!)}")
+    var names = List<String>.new()
+    for ix in await c.list_indexes()? {
+        names.push(ix.text("name") ?? "?".copy())
+    }
+    print("indexes: {names}")
+    await c.drop_index("a_1_b_-1")?
+    print("after drop_index: {(await c.list_indexes()?).len}")
+    print("dropping a missing index: {mongodb.error_code((await c.drop_index("nope")).err()!) != None}")
+}
+
+async fn cursors(db: mongodb.Database): Result<void> {
+    const c = db.collection("numbers")
+    var docs = List<bson.Document>.new()
+    for i in 0..250 {
+        docs.push(bson.doc([("_id", bson.int(i)), ("square", bson.int(i * i))]))
+    }
+    print("inserted {(await c.insert_many(docs)?).len}")
+    const all = await (await c.find(bson.document(), mongodb.FindOptions { batch_size: 7 })?).to_list()?
+    var sum = 0
+    for d in all {
+        sum += d.int("square") ?? 0
+    }
+    print("read {all.len} in batches of 7, squares adding up to {sum}")
+    const open = await c.find(bson.document(), mongodb.FindOptions { batch_size: 3 })?
+    _ = await open.next()?
+    await open.close()?
+    print("closed early: more {open.has_more()}")
+    const limited = await (await c.find(bson.doc([("square", bson.object([("$gte", bson.int(100))]))]), mongodb.FindOptions { sort: bson.doc([("_id", bson.int(-1))]), limit: 5, batch_size: 2 })?).to_list()?
+    var ids = List<i64>.new()
+    for d in limited {
+        ids.push(d.int("_id") ?? -1)
+    }
+    print("limit 5 in batches of 2: {ids}")
+    print("timed out query: {(await c.find(bson.doc([("$where", bson.text("sleep(100) || true"))]), mongodb.FindOptions { max_time_ms: 1 })).is_error()}")
+}
+
+async fn types(db: mongodb.Database): Result<void> {
+    const c = db.collection("types")
+    const doc = bson.parse_json("""
+        \{"_id": 1, "d": 1.5, "s": "text é", "o": \{"x": [1, 2, \{"y": null\}]\}, "b": \{"$binary": \{"base64": "AAEC", "subType": "80"\}\},
+         "oid": \{"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"\}, "t": true, "dt": \{"$date": "2024-03-09T14:05:00.250Z"\},
+         "re": \{"$regularExpression": \{"pattern": "^a", "options": "i"\}\}, "i32": \{"$numberInt": "-7"\},
+         "ts": \{"$timestamp": \{"t": 5, "i": 6\}\}, "i64": \{"$numberLong": "9007199254740993"\},
+         "dec": \{"$numberDecimal": "12.50"\}, "min": \{"$minKey": 1\}, "max": \{"$maxKey": 1\}, "u": \{"$uuid": "73ffd264-44b3-4c69-90e8-e7d1dfc035d4"\}\}
+        """)?
+    _ = await c.insert_one(doc)?
+    const back = (await c.find_one(bson.doc([("_id", bson.int(1))]))?)!
+    print("every type comes back the same: {back == doc}")
+    print(back.to_ext_json(canonical: true))
+    const typed = await c.count_documents(bson.doc([("dec", bson.object([("$type", bson.text("decimal"))])), ("i64", bson.object([("$type", bson.text("long"))]))]))?
+    print("the server sees the types: {typed}")
+}
+
+async fn admin(client: mongodb.Client, db: mongodb.Database): Result<void> {
+    await db.create_collection("capped", bson.doc([("capped", bson.boolean(true)), ("size", bson.int(4096))]))?
+    print("collections: {await db.list_collection_names()?}")
+    const capped = await db.list_collections(bson.doc([("name", bson.text("capped"))]))?
+    print("capped: {capped[0].path("options.capped")}")
+    await db.collection("capped").drop()?
+    await db.collection("never-made").drop()?
+    print("after drops: {await db.list_collection_names()?}")
+    print("databases include ours: {(await client.list_database_names()?).contains("uni_test_mongodb".copy())}")
+    print("ping: {await db.run_command(bson.doc([("ping", bson.int(1))]))?}")
+    const bad = await db.run_command(bson.doc([("noSuchCommand", bson.int(1))]))
+    print("unknown command: code {mongodb.error_code(bad.err()!)}")
+}
+
+// Twenty tasks at once on a pool of four connections.
+async fn concurrency(db: mongodb.Database): Result<void> {
+    const c = db.collection("tasks")
+    var tasks: List<Task<Result<bson.Value>>> = []
+    for i in 0..20 {
+        tasks.push(c.insert_one(bson.doc([("_id", bson.int(i))])))
+    }
+    var ok = 0
+    while const t = tasks.pop() {
+        if (await t).is_ok() {
+            ok += 1
+        }
+    }
+    print("{ok} inserts at once; {await c.count_documents()?} stored")
+}
+
+@blocking
+fn blocking(url: str): Result<void> {
+    const client = mongodb.connect_blocking(url)?
+    const c = client.database("uni_test_mongodb").collection("blocking")
+    _ = c.insert_many_blocking([bson.doc([("n", bson.int(1))]), bson.doc([("n", bson.int(2))]), bson.doc([("n", bson.int(3))])])?
+    const u = c.update_many_blocking(bson.document(), bson.doc([("$mul", bson.object([("n", bson.int(10))]))]))?
+    print("blocking: modified {u.modified}")
+    const cursor = c.find_blocking(bson.document(), mongodb.FindOptions { sort: bson.doc([("n", bson.int(1))]), projection: bson.doc([("_id", bson.int(0))]), batch_size: 2 })?
+    while const d = cursor.next_blocking()? {
+        print("  {d}")
+    }
+    print("blocking: count {c.count_documents_blocking()?}, deleted {c.delete_many_blocking(bson.document())?}")
+    client.close()
+}
+
+async fn main(): Result<void> {
+    const url = os.env("UNI_TEST_MONGODB_URL")
+    if url == None {
+        print("UNI_TEST_MONGODB_URL is not set")
+        return
+    }
+    const link = url!
+    const client = await mongodb.connect("{link}{if link.contains("?") { "&" } else { "?" }}maxPoolSize=4&appName=uni-test")?
+    const db = client.database("uni_test_mongodb")
+    await db.drop()?
+    await crud(db)?
+    await indexes(db)?
+    await cursors(db)?
+    await types(db)?
+    await admin(client, db)?
+    await concurrency(db)?
+    const wrong = await mongodb.connect("mongodb://nobody:wrong@{client.server()!}/?authSource=admin&tls={client.options.tls}")
+    print("a wrong password: code {mongodb.error_code(wrong.err()!)}")
+    const again = link.copy()
+    const t = spawn(() => blocking(again))
+    await t?
+    await db.drop()?
+    client.close()
+}

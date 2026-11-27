@@ -64,3 +64,13 @@ fn redis() {
         None => println!("skipped: set UNI_TEST_REDIS_URL to test `redis` against a server"),
     }
 }
+
+/// `UNI_TEST_MONGODB_URL`, as `mongodb://root:example@127.0.0.1:27017/?authSource=admin`: a
+/// server where the database `uni_test_mongodb` may be dropped and made again.
+#[test]
+fn mongodb() {
+    match env("UNI_TEST_MONGODB_URL") {
+        Some(_) => check("mongodb", &[]),
+        None => println!("skipped: set UNI_TEST_MONGODB_URL to test `mongodb` against a server"),
+    }
+}

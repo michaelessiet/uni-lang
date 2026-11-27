@@ -1086,7 +1086,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-`sqlite`, `sql`, `postgres` and `redis` are ordinary Uni source, built into the compiler and
+`sqlite`, `sql`, `postgres`, `redis`, `bson` and `mongodb` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
@@ -1337,6 +1337,22 @@ See [docs/std/redis.md](docs/std/redis.md).
 | `r.hget`, `hset`, `hgetall`, `hdel`, `hincrby`; `lpush`, `rpush`, `lpop`, `rpop`, `lrange`, `llen`, `blpop`, `brpop`; `sadd`, `srem`, `smembers`, `sismember`; `zadd`, `zrange`, `zrange_withscores`, `zrem`, `zscore`, `zincrby`; `publish` | Hashes, lists, sets and sorted sets, typed alike over RESP2 and RESP3 |
 | `r.pipeline(p)`, `r.multi(p)`, `r.transaction(body)` | A `Pipeline` sent in one round trip; the same in `MULTI`/`EXEC`; `WATCH` on one connection, `None` when a watched key changed |
 | `r.subscriber()`, `sub.subscribe(channels)`, `sub.psubscribe(patterns)`, `sub.next(timeout_ms)` | Publish and subscribe on a connection of its own; `next` gives `Message { channel, pattern, data }`, or `None` once closed |
+
+**MongoDB.** `import bson` holds BSON documents, which keep their fields in order, and
+`import mongodb` is a client for MongoDB 3.6 and later over `net`: OP_MSG, SCRAM-SHA-256 and
+SCRAM-SHA-1 logins, TLS, and a pool of connections to a standalone server or a replica set's
+primary. An error the server reports keeps its message and code. See
+[docs/std/bson.md](docs/std/bson.md) and [docs/std/mongodb.md](docs/std/mongodb.md).
+
+| `bson` and `mongodb` | |
+|---|---|
+| `bson.doc([(name, value), ...])`, `bson.document().with(name, value)`, `bson.text(s)`, `bson.int(n)`, `bson.object(fields)`, `bson.array(items)`, ... | Building; `enum Value` has a variant for each BSON type |
+| `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
+| `bson.encode(d)`, `bson.decode(bytes)`, `bson.parse_json(text)`, `d.to_json()`, `d.to_ext_json(canonical)`, `bson.object_id()` | Bytes, Extended JSON, new ObjectIds; decoding checks every length and string |
+| `mongodb.connect(url)`, `connect_blocking` | `Result<Client>`; `mongodb://user:pw@host:27017/db?authSource=admin&tls=true` |
+| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop()` | |
+| `c.insert_one`, `insert_many`, `find(filter, FindOptions { sort, projection, skip, limit, batch_size, max_time_ms })`, `find_one`, `update_one`, `update_many`, `replace_one`, `delete_one`, `delete_many`, `count_documents`, `distinct`, `aggregate`, `create_index`, `drop_index`, `list_indexes`, `drop`, and `_blocking` versions | A `Cursor` fetches more with `getMore`: `while const d = await cur.next()? { }`, or `to_list()` |
+| `mongodb.error_code(e)`, `mongodb.is_duplicate_key(e)` | The server's code from an error |
 
 ## 14. Unsafe code and C interop [core]
 

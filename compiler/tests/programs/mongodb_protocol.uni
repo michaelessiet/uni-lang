@@ -1,0 +1,186 @@
+// The MongoDB client's protocol pieces, without a server: connection URLs, OP_MSG messages and
+// their framing when bytes arrive in pieces, SCRAM logins against known answers, and SASLprep.
+import mongodb
+import bson
+import encoding
+
+fn urls() {
+    const good = [
+        "mongodb://localhost",
+        "mongodb://ada:p%40ss%3Aword@db.example.com:27018/shop?authSource=admin&tls=true",
+        "mongodb://a:b@h1,h2:27019,[::1]:27020/?replicaSet=rs0&readPreference=secondaryPreferred&appName=notes",
+        "mongodb://h/?w=majority&journal=true&wtimeoutMS=500&connectTimeoutMS=2000&socketTimeoutMS=3000&maxPoolSize=5",
+        "mongodb://h/db?ssl=true&authMechanism=SCRAM-SHA-1&retryWrites=true&compressors=zstd",
+        "mongodb://us%C3%A9r:pw@h:1/?directConnection=true",
+    ]
+    for url in good {
+        match mongodb.parse_url(url) {
+            Ok(o) => {
+                print("{o}")
+                print("  user \"{o.username}\", a {o.password.len}-byte password, auth source \"{o.auth_source}\", mechanism \"{o.auth_mechanism}\", tls {o.tls}")
+                print("  replica set \"{o.replica_set}\", direct {o.direct_connection}, read preference \"{o.read_preference}\", app \"{o.app_name}\"")
+                print("  limits {o.connect_timeout_ms} {o.timeout_ms} {o.max_pool_size}, write concern {o.write_concern}")
+            }
+            Err(e) => print("unexpected: {e.message}"),
+        }
+    }
+    const bad = [
+        "postgres://h",
+        "mongodb+srv://cluster.example.com",
+        "mongodb://",
+        "mongodb://user@h",
+        "mongodb://:pw@h",
+        "mongodb://a:b:c@h",
+        "mongodb://a@b:c@h",
+        "mongodb://h:0",
+        "mongodb://h:99999",
+        "mongodb://h:port",
+        "mongodb://::1",
+        "mongodb://[::1",
+        "mongodb://h/?tls=maybe",
+        "mongodb://h/?tls=true&ssl=false",
+        "mongodb://h/?authMechanism=PLAIN",
+        "mongodb://h/?tlsCAFile=/etc/ca.pem",
+        "mongodb://h/?tlsInsecure=true",
+        "mongodb://h/?maxPoolSize=-1",
+        "mongodb://h/?readPreference=fastest",
+        "mongodb://h/?appName",
+        "mongodb://h1,h2/?directConnection=true",
+        "mongodb://h/a b",
+        "mongodb://%2Ftmp%2Fmongodb-27017.sock",
+        "mongodb://a:%zz@h",
+    ]
+    for url in bad {
+        match mongodb.parse_url(url) {
+            Ok(o) => print("unexpectedly read {o}"),
+            Err(e) => print(e.message),
+        }
+    }
+}
+
+fn messages(): Result<void> {
+    print(mongodb.crc32c("123456789".bytes().to_list()))
+    print(mongodb.crc32c([]))
+    var m = mongodb.Message { request_id: 7, body: bson.doc([("insert", bson.text("people")), ("$db", bson.text("shop"))]) }
+    var docs = mongodb.Sequence { name: "documents" }
+    docs.documents.push(bson.doc([("name", bson.text("Ada"))]))
+    docs.documents.push(bson.doc([("name", bson.text("Grace"))]))
+    m.sequences.push(docs)
+    const plain = m.to_bytes()?
+    print(encoding.hex(plain))
+    const back = mongodb.decode_message(plain)?
+    print("{back.request_id} {back.response_to} {back.flags} {back.body} {back.sequences[0].name} {back.sequences[0].documents}")
+    m.flags = mongodb.CHECKSUM_PRESENT
+    var summed = m.to_bytes()?
+    print("{summed.len - plain.len} more bytes with a checksum")
+    print(mongodb.decode_message(summed)?.body)
+    summed[30] = summed[30] ^ 1
+    print(mongodb.decode_message(summed))
+    print(mongodb.decode_message(plain[0..plain.len - 1]))
+    print(mongodb.decode_message(plain[0..10]))
+    var other = List<u8>.new()
+    other.extend(plain)
+    other[12] = 0xd4
+    other[13] = 0x07
+    print(mongodb.decode_message(other))
+    other[12] = 0xdc
+    print(mongodb.decode_message(other))
+    other[12] = 0xdd
+    other[16] = 4
+    print(mongodb.decode_message(other))
+    other[16] = 0
+    other[20] = 9
+    print(mongodb.decode_message(other))
+    const empty = mongodb.Message { body: bson.document() }.to_bytes()?
+    print(encoding.hex(empty))
+    var no_body = List<u8>.new()
+    no_body.extend(empty[0..20])
+    no_body[0] = 20
+    print(mongodb.decode_message(no_body))
+    print(mongodb.message_size([1, 0]))
+    print(mongodb.message_size([21, 0, 0, 0]))
+    print(mongodb.message_size([3, 0, 0, 0]))
+    print(mongodb.message_size([0, 0, 0, 64]))
+}
+
+// Bytes arriving one at a time, and two messages arriving at once.
+fn framing(): Result<void> {
+    const a = mongodb.Message { request_id: 1, body: bson.doc([("ping", bson.int(1))]) }.to_bytes()?
+    const b = mongodb.Message { request_id: 2, body: bson.doc([("hello", bson.int(1))]) }.to_bytes()?
+    var f = mongodb.Framer {}
+    var got = 0
+    for i in 0..a.len {
+        f.push(a[i..i + 1])
+        if const whole = f.next()? {
+            print("whole message after {i + 1} of {a.len} bytes: {mongodb.decode_message(whole)?.body}")
+            got += 1
+        }
+    }
+    var both = List<u8>.new()
+    both.extend(a)
+    both.extend(b)
+    both.extend(a[0..7])
+    f.push(both)
+    while const whole = f.next()? {
+        print("then {mongodb.decode_message(whole)?.body}")
+    }
+    print("{f.pending()} bytes wait for the rest of a message")
+    var g = mongodb.Framer {}
+    g.push([1, 0, 0, 0, 0])
+    print(g.next())
+}
+
+fn scram(): Result<void> {
+    // RFC 7677's example.
+    var s = mongodb.scram("SCRAM-SHA-256", "user", "pencil", "rOprNGfwEbeRWgbNEkqO")?
+    print(s.client_first())
+    print(s.client_final("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")?)
+    print(s.verify("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    print(s.verify("v=AAAATRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    print(s.verify("e=invalid-proof"))
+    // RFC 5802's exchange, with the password as MongoDB keeps it for SCRAM-SHA-1: the hexadecimal
+    // MD5 of "user:mongo:pencil".
+    var s1 = mongodb.scram("SCRAM-SHA-1", "user", "pencil", "fyko+d2lbbFgONRv9qkxdawL")?
+    print(s1.client_first())
+    print(s1.client_final("r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,s=QSXCR+Q6sek8bf92,i=4096")?)
+    print(s1.verify("v=kDkyBj41ObwwX3x4AfqHbtVnO/4="))
+    var s2 = mongodb.scram("SCRAM-SHA-256", "a=b,c", "pw", "abc")?
+    print(s2.client_first())
+    print(s2.client_final("r=xyz,s=AAAA,i=4096"))
+    print(s2.client_final("r=abc,s=AAAA,i=4096"))
+    print(s2.client_final("r=abcd,s=AAAA,i=1000"))
+    print(s2.client_final("r=abcd,s=,i=4096"))
+    print(s2.client_final("m=ext,r=abcd,s=AAAA,i=4096"))
+    print(s2.verify("v=AAAA"))
+    print(mongodb.scram("PLAIN", "u", "p"))
+    print(mongodb.scram("SCRAM-SHA-256", "u", "a\u{7}b"))
+    const random = mongodb.scram("SCRAM-SHA-256", "u", "p")?
+    print(random.client_first().len)
+}
+
+fn saslprep() {
+    const cases = ["I\u{AD}X", "user", "USER", "\u{AA}", "\u{2168}", "\u{7}", "\u{627}\u{31}", "\u{FF50}\u{FF41}\u{FF53}\u{FF53}", "cafe\u{301}", "pa\u{A0}ss", "\u{FB01}ne", "\u{627}\u{628}", "a\u{200B}b", "\u{5D0}a\u{5D0}", "\u{E000}", "\u{E0001}", "plain ascii!"]
+    for i, c in cases {
+        match mongodb.saslprep(c) {
+            Ok(p) => print("{i}: \"{p}\" in {p.len} bytes"),
+            Err(e) => print("{i}: {e.message}"),
+        }
+    }
+}
+
+fn errors() {
+    print(mongodb.error_code(error("insert failed: E11000 duplicate key error (code 11000)")))
+    print(mongodb.error_code(error("bogus failed: no such command: 'bogus' (code 59, CommandNotFound)")))
+    print(mongodb.error_code(error("x failed: a (code 1) b (code -2, Neg)")))
+    print(mongodb.error_code(error("cannot connect to h:1: Connection refused")))
+    print(mongodb.is_duplicate_key(error("insert failed: E11000 duplicate key error (code 11000)")))
+}
+
+fn main(): Result<void> {
+    urls()
+    messages()?
+    framing()?
+    scram()?
+    saslprep()
+    errors()
+}
