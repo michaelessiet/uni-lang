@@ -104,20 +104,23 @@ and `bench/uni/bench.uni`:
   `uni.lock` records every visited version's commit and file hash, so a second
   resolution needs neither the network nor git's tags. `toml.rs` reads the
   subset of TOML these files use and `sha256.rs` hashes package files.
-- The `io`, `fs`, `os` and `process` modules (`runtime_std.h`, included only
-  in programs that use them), on POSIX: files with `stdio`, directories with
-  `dirent`, programs with `posix_spawnp`. Each runtime function reports
-  success and writes its value and error message through pointers, and the
-  generated code wraps them in a `Result`.
+- The `io`, `fs` and `os` modules (`runtime_std.h`, included only in programs
+  that use them), on POSIX: files with `stdio`, directories with `dirent`.
+  Each runtime function reports success and writes its value and error
+  message through pointers, and the generated code wraps them in a `Result`.
 - The modules written in Uni (`std/*.uni`: `random`, `date`, `json`,
-  `encoding`, `crypto`, `net`, `http` and `sqlite`), built into the compiler
-  by `modules.rs`. They alone may import the internal `sys` module, whose
-  functions are in `runtime_std.h`. OpenSSL and libsqlite3 are loaded with
-  `dlopen` the first time they are needed, so programs build and run without
-  them until then (`UNI_LIBSSL`, `UNI_LIBCRYPTO` and `UNI_LIBSQLITE3` name the
-  files). A database's statements run on the `spawn` pool one at a time, in
-  the order they were asked for: a channel holding one value is the
-  connection's lock, and a transaction holds it from `begin` to the end.
+  `encoding`, `crypto`, `compress`, `process`, `net`, `http` and `sqlite`),
+  built into the compiler by `modules.rs`. They alone may import the internal
+  `sys` module, whose functions are in `runtime_std.h`. `process` runs
+  `process.run` and `process.output` with `posix_spawnp`, and
+  `process.command` with `fork` and `execve`, with pipes the event loop reads
+  and writes and, on Linux, a pidfd it waits on. OpenSSL, zlib and libsqlite3
+  are loaded with `dlopen` the first time they are needed, so programs build
+  and run without them until then (`UNI_LIBSSL`, `UNI_LIBCRYPTO`, `UNI_LIBZ`
+  and `UNI_LIBSQLITE3` name the files). A database's statements run on the
+  `spawn` pool one at a time, in the order they were asked for: a channel
+  holding one value is the connection's lock, and a transaction holds it from
+  `begin` to the end.
 - `for` over iterator chains (`for word in text.split(" ")`), maps
   (`for key, value in map`) and sets, and tuple bindings
   (`for (i, x) in items.iter().enumerate()`).

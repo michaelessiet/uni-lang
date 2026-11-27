@@ -1554,6 +1554,37 @@ impl<'a> Gen<'a> {
             F::SysSqliteFinalize => format!("uni_sys_sqlite_finalize({})", a[0]),
             F::SysSqliteChanges => format!("uni_sys_sqlite_changes({})", a[0]),
             F::SysSqliteLastId => format!("uni_sys_sqlite_last_id({})", a[0]),
+            F::SysProcSpawn => result(
+                Some("uni_I64s"),
+                true,
+                format!("uni_sys_proc_spawn({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], vr, er),
+            ),
+            F::SysProcWait => result(Some("int64_t"), false, format!("uni_sys_proc_wait({}, {}, {})", a[0], vr, er)),
+            F::SysProcTryWait => result(Some("int64_t"), false, format!("uni_sys_proc_try_wait({}, {}, {})", a[0], vr, er)),
+            F::SysProcKill => result(None, false, format!("uni_sys_proc_kill({}, {}, {})", a[0], a[1], er)),
+            F::SysProcWaitAsync => {
+                let (st, finish, rdrop) = self.net_task(ty);
+                format!(
+                    "({{ struct {} *_t = (struct {} *)uni_task_new(sizeof *_t, NULL); _t->op.io.hdr.result = &_t->result; _t->op.io.hdr.drop_result = {}; _t->op.finish = {}; uni_netop_proc_wait(&_t->op, {}); }})",
+                    st, st, rdrop, finish, a[0]
+                )
+            }
+            F::SysProcCollect => {
+                let b = self.fresh_name("b");
+                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], vr, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+            }
+            F::SysProcTake => {
+                let lt = self.c_type(ty);
+                format!("({{ uni_String _r = uni_sys_proc_take({}, {}); {} _l; memcpy(&_l, &_r, sizeof _l); _l; }})", a[0], a[1], lt)
+            }
+            F::SysZlibNew => result(Some("int64_t"), false, format!("uni_sys_zlib_new({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysZlibFeed => {
+                let b = self.fresh_name("b");
+                let call = result(Some("uni_String"), true, format!("uni_sys_zlib_feed({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {})", a[0], b, b, a[2], vr, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+            }
+            F::SysZlibEnd => format!("uni_sys_zlib_end({})", a[0]),
             F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
             F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),

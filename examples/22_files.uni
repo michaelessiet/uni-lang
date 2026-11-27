@@ -48,4 +48,6 @@ fn main(): Result<void> {
     const greeting = process.output("echo", ["hello from", "echo"])?
     print(greeting.trim())
     print("exit status {process.run("sh", ["-c", "exit 3"])?}")
+    const counted = process.command("wc", ["-l"]).stdin_text("one\ntwo\n").output_blocking()?
+    print("{counted.text().trim()} lines, {counted.status}")
 }

@@ -349,6 +349,16 @@ pub enum StdFn {
     SysSqliteFinalize,
     SysSqliteChanges,
     SysSqliteLastId,
+    SysProcSpawn,
+    SysProcWait,
+    SysProcTryWait,
+    SysProcKill,
+    SysProcWaitAsync,
+    SysProcCollect,
+    SysProcTake,
+    SysZlibNew,
+    SysZlibFeed,
+    SysZlibEnd,
 }
 
 #[derive(Clone, Debug)]

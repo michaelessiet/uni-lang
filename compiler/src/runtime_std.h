@@ -5,6 +5,7 @@
  * `Result`. Paths and arguments arrive as `str` views and are copied with a NUL byte. */
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -598,6 +599,30 @@ static void uni_sys_tls_server_free(int64_t ctx) {
 
 /* ---------- operations on sockets ---------- */
 
+/* `write` to a pipe whose reader may have gone: an error instead of `SIGPIPE`. macOS marks the
+ * pipe itself (`F_SETNOSIGPIPE`); elsewhere the signal is held back and taken away again. */
+static ssize_t uni_pipe_write(int fd, const void *p, size_t n) {
+#if defined(F_SETNOSIGPIPE) || defined(__APPLE__)
+    return write(fd, p, n);
+#else
+    sigset_t set, old, pending;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    sigpending(&pending);
+    bool was = sigismember(&pending, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &set, &old);
+    ssize_t r = write(fd, p, n);
+    if (r < 0 && errno == EPIPE && !was) {
+        int code = errno;
+        struct timespec zero = {0, 0};
+        while (sigtimedwait(&set, NULL, &zero) < 0 && errno == EINTR) {}
+        errno = code;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return r;
+#endif
+}
+
 enum { UNI_OP_READ, UNI_OP_WRITE, UNI_OP_ACCEPT, UNI_OP_TLS_CONNECT, UNI_OP_TLS_ACCEPT, UNI_OP_CONNECT };
 
 typedef struct uni_netop uni_netop;
@@ -615,6 +640,8 @@ struct uni_netop {
     uni_String val;
     uni_String err;
     void (*finish)(uni_netop *);   /* async: makes the task's `Result` */
+    bool pipe;         /* a pipe to a child process, not a socket */
+    int64_t pid;       /* the child process waited for */
 };
 
 static int uni_netop_done(uni_netop *op, bool ok) {
@@ -665,7 +692,11 @@ static int uni_netop_attempt(uni_io *io) {
             if (e == 6 /* ZERO_RETURN */ || (e == 5 /* SYSCALL */ && errno == 0)) return uni_netop_done(op, true);
             return uni_netop_fail(op, "read from the connection", e == 5 ? strerror(errno) : uni_ssl_reason(NULL, buf, sizeof buf));
         }
-        ssize_t n = recv(op->io.fd, op->val.ptr, (size_t)max, 0);
+        ssize_t n = op->pipe ? read(op->io.fd, op->val.ptr, (size_t)max) : recv(op->io.fd, op->val.ptr, (size_t)max, 0);
+        if (n < 0 && errno == ENOTSOCK) {
+            op->pipe = true;
+            n = read(op->io.fd, op->val.ptr, (size_t)max);
+        }
         if (n >= 0) {
             op->val.len = n;
             return uni_netop_done(op, true);
@@ -674,7 +705,7 @@ static int uni_netop_attempt(uni_io *io) {
             op->io.events = POLLIN;
             return 0;
         }
-        return uni_netop_fail(op, "read from the connection", strerror(errno));
+        return uni_netop_fail(op, op->pipe ? "read from the process" : "read from the connection", strerror(errno));
     }
     case UNI_OP_WRITE:
         while (op->sent < op->data.len) {
@@ -690,7 +721,11 @@ static int uni_netop_attempt(uni_io *io) {
                 if (uni_ssl_wants(op, n)) return 0;
                 return uni_netop_fail(op, "write to the connection", uni_ssl_reason(NULL, buf, sizeof buf));
             }
-            ssize_t n = send(op->io.fd, op->data.ptr + op->sent, (size_t)chunk, MSG_NOSIGNAL);
+            ssize_t n = op->pipe ? uni_pipe_write(op->io.fd, op->data.ptr + op->sent, (size_t)chunk) : send(op->io.fd, op->data.ptr + op->sent, (size_t)chunk, MSG_NOSIGNAL);
+            if (n < 0 && errno == ENOTSOCK) {
+                op->pipe = true;
+                n = uni_pipe_write(op->io.fd, op->data.ptr + op->sent, (size_t)chunk);
+            }
             if (n >= 0) {
                 op->sent += n;
                 continue;
@@ -699,7 +734,7 @@ static int uni_netop_attempt(uni_io *io) {
                 op->io.events = POLLOUT;
                 return 0;
             }
-            return uni_netop_fail(op, "write to the connection", strerror(errno));
+            return uni_netop_fail(op, op->pipe ? "write to the process" : "write to the connection", strerror(errno));
         }
         return uni_netop_done(op, true);
     case UNI_OP_ACCEPT: {
@@ -768,7 +803,7 @@ static void uni_netop_expire(uni_io *io) {
         uni_ssl.SSL_free(op->ssl);
         op->ssl = NULL;
     }
-    uni_netop_fail(op, uni_netop_what(op->kind), "timed out");
+    uni_netop_fail(op, op->pipe ? (op->kind == UNI_OP_READ ? "read from the process" : "write to the process") : uni_netop_what(op->kind), "timed out");
 }
 
 /* `timeout_ms` of 0 or less means no limit. */
@@ -1016,6 +1051,662 @@ static bool uni_string_from_utf8(uni_str b, uni_String *out, uni_String *err) {
     uni_string_push(&s, (uni_str){b.ptr, b.len});
     *out = s;
     return true;
+}
+
+/* ---------- child processes, for the `process` module ---------- */
+#if defined(__linux__)
+#include <sys/syscall.h>
+/* Declared by <unistd.h> only with _GNU_SOURCE. */
+extern int pipe2(int fds[2], int flags);
+extern long syscall(long number, ...);
+#endif
+
+typedef struct uni_I64s {
+    int64_t *ptr;
+    int64_t len;
+    int64_t cap;
+} uni_I64s;
+
+/* How a child ended: its exit status, or minus the signal that stopped it. */
+#define UNI_PROC_RUNNING (-1000)
+
+static int64_t uni_proc_status(int status) {
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return -(int64_t)WTERMSIG(status);
+    return 1;
+}
+
+/* Children already waited for, with how they ended: waiting again gives the same answer, and
+ * no signal goes to a process that may have been given the same number since. */
+static pthread_mutex_t uni_reaped_mu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t *uni_reaped;
+static int64_t uni_reaped_len, uni_reaped_cap;
+
+static bool uni_reaped_find(int64_t pid, int64_t *status) {
+    bool found = false;
+    pthread_mutex_lock(&uni_reaped_mu);
+    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
+        if (uni_reaped[i] == pid) {
+            *status = uni_reaped[i + 1];
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&uni_reaped_mu);
+    return found;
+}
+
+/* Records a child that was waited for (`add`), or forgets the number once a new child has it. */
+static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
+    pthread_mutex_lock(&uni_reaped_mu);
+    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
+        if (uni_reaped[i] == pid) {
+            uni_reaped[i] = uni_reaped[uni_reaped_len - 2];
+            uni_reaped[i + 1] = uni_reaped[uni_reaped_len - 1];
+            uni_reaped_len -= 2;
+            break;
+        }
+    }
+    if (add) {
+        if (uni_reaped_len + 2 > uni_reaped_cap) uni_grow((void **)&uni_reaped, &uni_reaped_cap, uni_reaped_len + 2, sizeof *uni_reaped);
+        uni_reaped[uni_reaped_len++] = pid;
+        uni_reaped[uni_reaped_len++] = status;
+    }
+    pthread_mutex_unlock(&uni_reaped_mu);
+}
+
+/* 1 when the child has ended (`status` set), 0 while it runs (only without `hang`), -1 on error. */
+static int uni_proc_reap(int64_t pid, bool hang, int64_t *status, int *code) {
+    if (pid <= 0) {
+        *code = ESRCH;
+        return -1;
+    }
+    int st = 0;
+    pid_t r;
+    while ((r = waitpid((pid_t)pid, &st, hang ? 0 : WNOHANG)) < 0 && errno == EINTR) {}
+    if (r == 0) return 0;
+    if (r < 0) {
+        *code = errno;
+        return uni_reaped_find(pid, status) ? 1 : -1;
+    }
+    *status = uni_proc_status(st);
+    uni_reaped_note(pid, *status, true);
+    return 1;
+}
+
+static UNI_COLD uni_String uni_proc_error(const char *what, int64_t pid, int code) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "cannot %s process %lld: %s", what, (long long)pid, strerror(code));
+    return uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)strlen(buf)});
+}
+
+/* A descriptor of ours at 3 or above, closed in child processes. */
+static int uni_fd_keep(int fd) {
+    if (fd < 0) return fd;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (fd >= 3) return fd;
+    int n = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    close(fd);
+    return n;
+}
+
+static bool uni_pipe_open(int p[2]) {
+#if defined(__linux__)
+    if (pipe2(p, O_CLOEXEC) != 0) return false;
+#else
+    if (pipe(p) != 0) return false;
+#endif
+    p[0] = uni_fd_keep(p[0]);
+    p[1] = uni_fd_keep(p[1]);
+    return p[0] >= 0 && p[1] >= 0;
+}
+
+/* The file `program` names: itself when it holds a `/`, else the first match on `path`. */
+static char *uni_proc_find(const char *program, const char *path, int *code) {
+    if (strchr(program, '/')) return strdup(program);
+    if (!path) path = "/usr/local/bin:/usr/bin:/bin";
+    *code = ENOENT;
+    size_t plen = strlen(program);
+    for (const char *p = path;;) {
+        const char *end = strchr(p, ':');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        char *file = (char *)uni_alloc(n + plen + 3);
+        if (n) memcpy(file, p, n);
+        else file[n++] = '.';
+        file[n] = '/';
+        memcpy(file + n + 1, program, plen + 1);
+        struct stat st;
+        if (stat(file, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (access(file, X_OK) == 0) return file;
+            *code = EACCES;
+        }
+        free(file);
+        if (!end) return NULL;
+        p = end + 1;
+    }
+}
+
+/* Starts a child. `env` holds `NAME=value` to set and `NAME` to remove, applied in order to our
+ * environment (or to an empty one with `clear_env`). Each stream is -1 to share ours, -2 for a
+ * new pipe, -3 for /dev/null, or a descriptor (a pipe from another child), which then moves to
+ * the child. Gives the child's number and our ends of its pipes, -1 where there is none. */
+static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
+                               int64_t err_mode, uni_I64s *out, uni_String *err) {
+    char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
+    argv[0] = uni_cpath(program);
+    for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
+    argv[args.len + 1] = NULL;
+    /* The environment: ours, changed as asked. Our own entries are not copied. */
+    char **envp = environ, **made = NULL;
+    int64_t n_env = 0, n_made = 0;
+    if (clear_env || env.len) {
+        int64_t have = 0;
+        if (!clear_env)
+            for (char **e = environ; *e; e++) have++;
+        envp = (char **)uni_alloc(sizeof(char *) * (size_t)(have + env.len + 1));
+        made = (char **)uni_alloc(sizeof(char *) * (size_t)(env.len + 1));
+        for (int64_t i = 0; i < have; i++) envp[n_env++] = environ[i];
+        for (int64_t i = 0; i < env.len; i++) {
+            uni_str e = env.ptr[i];
+            int64_t eq = 0;
+            while (eq < e.len && e.ptr[eq] != '=') eq++;
+            for (int64_t k = 0; k < n_env;) {
+                if ((int64_t)strlen(envp[k]) > eq && envp[k][eq] == '=' && memcmp(envp[k], e.ptr, (size_t)eq) == 0) {
+                    memmove(&envp[k], &envp[k + 1], sizeof(char *) * (size_t)(n_env - k - 1));
+                    n_env--;
+                } else {
+                    k++;
+                }
+            }
+            if (eq < e.len) envp[n_env++] = made[n_made++] = uni_cpath(e);
+        }
+        envp[n_env] = NULL;
+    }
+    /* The program is looked up on the child's `PATH`. */
+    const char *path = getenv("PATH");
+    if (envp != environ) {
+        path = NULL;
+        for (int64_t k = 0; k < n_env; k++)
+            if (strncmp(envp[k], "PATH=", 5) == 0) path = envp[k] + 5;
+    }
+    int code = 0;
+    char *file = uni_proc_find(argv[0], path, &code);
+    char *cdir = dir.len ? uni_cpath(dir) : NULL;
+    int64_t modes[3] = {in_mode, out_mode, err_mode};
+    int child_fd[3] = {-1, -1, -1}, ours[3] = {-1, -1, -1};
+    int report[2] = {-1, -1};
+    int stage[2] = {0, 0};
+    pid_t pid = -1;
+    bool ok = file != NULL;
+    for (int i = 0; i < 3; i++) {
+        if (modes[i] >= 0) {
+            /* Moves to the child whatever happens. */
+            child_fd[i] = uni_fd_keep((int)modes[i]);
+        } else if (ok && modes[i] == -2) {
+            int p[2];
+            if (!uni_pipe_open(p)) {
+                code = errno;
+                ok = false;
+                continue;
+            }
+            child_fd[i] = i == 0 ? p[0] : p[1];
+            ours[i] = i == 0 ? p[1] : p[0];
+        } else if (ok && modes[i] == -3) {
+            child_fd[i] = uni_fd_keep(open("/dev/null", O_RDWR | O_CLOEXEC));
+            if (child_fd[i] < 0) {
+                code = errno;
+                ok = false;
+            }
+        }
+    }
+    if (ok && !uni_pipe_open(report)) {
+        code = errno;
+        ok = false;
+    }
+    if (ok) {
+        fflush(stdout);
+        fflush(stderr);
+        pid = fork();
+        if (pid == 0) {
+            /* The child: only calls that are safe after `fork` in a program with threads. */
+            sigset_t none;
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, NULL);
+            int failed[2] = {0, 0};
+            for (int i = 0; i < 3 && !failed[0]; i++) {
+                if (child_fd[i] < 0) continue;
+                int fl = fcntl(child_fd[i], F_GETFL);
+                if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(child_fd[i], F_SETFL, fl & ~O_NONBLOCK);
+                if (dup2(child_fd[i], i) < 0) {
+                    failed[0] = 2;
+                    failed[1] = errno;
+                }
+            }
+            if (!failed[0] && cdir && chdir(cdir) != 0) {
+                failed[0] = 1;
+                failed[1] = errno;
+            }
+            if (!failed[0]) {
+                execve(file, argv, envp);
+                failed[0] = 3;
+                failed[1] = errno;
+            }
+            ssize_t w = write(report[1], failed, sizeof failed);
+            (void)w;
+            _exit(127);
+        }
+        if (pid < 0) {
+            code = errno;
+            ok = false;
+        } else {
+            close(report[1]);
+            report[1] = -1;
+            ssize_t got;
+            while ((got = read(report[0], stage, sizeof stage)) < 0 && errno == EINTR) {}
+            if (got == (ssize_t)sizeof stage) {
+                int st;
+                while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+                code = stage[1];
+                ok = false;
+            }
+        }
+    }
+    for (int i = 0; i < 2; i++)
+        if (report[i] >= 0) close(report[i]);
+    for (int i = 0; i < 3; i++) {
+        if (child_fd[i] >= 0) close(child_fd[i]);
+        if (!ok && ours[i] >= 0) {
+            close(ours[i]);
+            ours[i] = -1;
+        }
+        if (ours[i] >= 0) {
+            fcntl(ours[i], F_SETFL, fcntl(ours[i], F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+            if (i == 0) fcntl(ours[i], F_SETNOSIGPIPE, 1);
+#endif
+        }
+    }
+    if (!ok) {
+        if (stage[0] == 1) {
+            *err = uni_io_error("run", program, 0);
+            uni_string_push(err, (uni_str){(const uint8_t *)" in \"", 5});
+            uni_string_push(err, dir);
+            uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
+            const char *r = strerror(code);
+            uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        } else {
+            *err = uni_io_error("run", program, code ? code : ENOENT);
+        }
+    } else {
+        uni_reaped_note(pid, 0, false);
+        out->ptr = (int64_t *)uni_alloc(sizeof(int64_t) * 4);
+        out->len = out->cap = 4;
+        out->ptr[0] = pid;
+        for (int i = 0; i < 3; i++) out->ptr[i + 1] = ours[i];
+    }
+    for (int64_t i = 0; i < args.len + 1; i++) free(argv[i]);
+    free(argv);
+    for (int64_t i = 0; i < n_made; i++) free(made[i]);
+    free(made);
+    if (envp != environ) free(envp);
+    free(file);
+    free(cdir);
+    return ok;
+}
+
+static bool uni_sys_proc_wait(int64_t pid, int64_t *out, uni_String *err) {
+    int code = 0;
+    if (uni_proc_reap(pid, true, out, &code) < 0) {
+        *err = uni_proc_error("wait for", pid, code);
+        return false;
+    }
+    return true;
+}
+
+/* How the child ended, or `UNI_PROC_RUNNING`. */
+static bool uni_sys_proc_try_wait(int64_t pid, int64_t *out, uni_String *err) {
+    int code = 0;
+    int r = uni_proc_reap(pid, false, out, &code);
+    if (r < 0) {
+        *err = uni_proc_error("wait for", pid, code);
+        return false;
+    }
+    if (r == 0) *out = UNI_PROC_RUNNING;
+    return true;
+}
+
+/* Sends a signal, unless the child has ended and been waited for. */
+static bool uni_sys_proc_kill(int64_t pid, int64_t sig, uni_String *err) {
+    int64_t st;
+    if (pid <= 0) {
+        *err = uni_proc_error("signal", pid, ESRCH);
+        return false;
+    }
+    if (uni_reaped_find(pid, &st)) return true;
+    if (kill((pid_t)pid, (int)sig) != 0 && errno != ESRCH) {
+        *err = uni_proc_error("signal", pid, errno);
+        return false;
+    }
+    return true;
+}
+
+/* Waiting from async code. On Linux the loop's `poll()` watches a pidfd; elsewhere, or on a
+ * kernel without pidfds, a worker thread waits. */
+enum { UNI_OP_WAIT = 100 };
+
+static int uni_procwait_attempt(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    int code = 0;
+    int r = uni_proc_reap(op->pid, false, &op->ival, &code);
+    if (r == 0) {
+        op->io.events = POLLIN;
+        return 0;
+    }
+    close(op->io.fd);
+    op->io.fd = -1;
+    if (r < 0) op->err = uni_proc_error("wait for", op->pid, code);
+    return uni_netop_done(op, r > 0);
+}
+
+static void uni_procwait_cleanup(uni_io *io) {
+    if (io->fd >= 0) close(io->fd);
+    io->fd = -1;
+}
+
+static void uni_procwait_run(uni_task *t) {
+    uni_netop *op = (uni_netop *)t;
+    op->ok = uni_sys_proc_wait(op->pid, &op->ival, &op->err);
+    op->finish(op);
+}
+
+static uni_task *uni_netop_proc_wait(uni_netop *op, int64_t pid) {
+    op->kind = UNI_OP_WAIT;
+    op->pid = pid;
+    int fd = -1;
+#if defined(__linux__)
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+    if (pid > 0) fd = (int)syscall(SYS_pidfd_open, (pid_t)pid, 0);
+#endif
+    if (fd >= 0) {
+        uni_netop_init(op, UNI_OP_WAIT, fd, 0, 0);
+        op->pid = pid;
+        op->io.attempt = uni_procwait_attempt;
+        op->io.cleanup = uni_procwait_cleanup;
+        return uni_io_start(&op->io);
+    }
+    op->io.hdr.run_job = uni_procwait_run;
+    uni_job_submit(&op->io.hdr);
+    return &op->io.hdr;
+}
+
+/* What a child writes to its standard output and error, read together until both end while
+ * its input is written, so that none of the three waits for another. */
+typedef struct uni_collected {
+    uni_String out, err;
+} uni_collected;
+
+static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t *out, uni_String *errp) {
+    uni_collected *c = (uni_collected *)uni_alloc_zeroed(1, sizeof *c);
+    int fds[3] = {(int)in_fd, (int)out_fd, (int)err_fd};
+    int64_t sent = 0;
+    int code = 0;
+    if (fds[0] >= 0 && data.len == 0) {
+        close(fds[0]);
+        fds[0] = -1;
+    }
+    uint8_t buf[65536];
+    while (!code && (fds[0] >= 0 || fds[1] >= 0 || fds[2] >= 0)) {
+        struct pollfd p[3];
+        for (int i = 0; i < 3; i++) p[i] = (struct pollfd){fds[i], (short)(i == 0 ? POLLOUT : POLLIN), 0};
+        if (poll(p, 3, -1) < 0) {
+            if (errno != EINTR) code = errno;
+            continue;
+        }
+        if (fds[0] >= 0 && p[0].revents) {
+            int64_t left = data.len - sent;
+            ssize_t w = uni_pipe_write(fds[0], data.ptr + sent, (size_t)(left > 65536 ? 65536 : left));
+            if (w > 0) sent += w;
+            /* A child that stops reading its input is not an error. */
+            if ((w < 0 && errno != EAGAIN && errno != EINTR) || sent == data.len) {
+                close(fds[0]);
+                fds[0] = -1;
+            }
+        }
+        for (int i = 1; i < 3 && !code; i++) {
+            if (fds[i] < 0 || !p[i].revents) continue;
+            ssize_t r = read(fds[i], buf, sizeof buf);
+            if (r > 0) {
+                uni_string_push_bytes(i == 1 ? &c->out : &c->err, buf, r);
+            } else if (r == 0 || (errno != EAGAIN && errno != EINTR)) {
+                if (r < 0) code = errno;
+                close(fds[i]);
+                fds[i] = -1;
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++)
+        if (fds[i] >= 0) close(fds[i]);
+    if (code) {
+        uni_string_drop(&c->out);
+        uni_string_drop(&c->err);
+        free(c);
+        *errp = uni_io_error("read from the process", (uni_str){0}, code);
+        return false;
+    }
+    *out = (int64_t)(intptr_t)c;
+    return true;
+}
+
+/* Takes the standard output (1), then the error (2), which frees what was collected. */
+static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
+    uni_collected *c = (uni_collected *)(intptr_t)h;
+    if (!c) return (uni_String){0};
+    if (which == 1) {
+        uni_String s = c->out;
+        c->out = (uni_String){0};
+        return s;
+    }
+    uni_String s = c->err;
+    uni_string_drop(&c->out);
+    free(c);
+    return s;
+}
+
+/* ---------- compression, through zlib loaded when first needed ---------- */
+
+/* zlib's `z_stream`, laid out the same on every system Uni builds for. */
+typedef struct uni_z_stream {
+    const uint8_t *next_in;
+    unsigned avail_in;
+    unsigned long total_in;
+    uint8_t *next_out;
+    unsigned avail_out;
+    unsigned long total_out;
+    const char *msg;
+    void *state;
+    void *zalloc, *zfree, *opaque;
+    int data_type;
+    unsigned long adler, reserved;
+} uni_z_stream;
+
+static struct {
+    bool loaded;
+    const char *problem;
+    const char *(*zlibVersion)(void);
+    int (*deflateInit2_)(uni_z_stream *, int, int, int, int, int, const char *, int);
+    int (*deflate)(uni_z_stream *, int);
+    int (*deflateEnd)(uni_z_stream *);
+    int (*inflateInit2_)(uni_z_stream *, int, const char *, int);
+    int (*inflate)(uni_z_stream *, int);
+    int (*inflateEnd)(uni_z_stream *);
+    int (*inflateReset)(uni_z_stream *);
+} uni_z;
+
+static pthread_once_t uni_z_once = PTHREAD_ONCE_INIT;
+
+static void uni_z_load_once(void) {
+    /* Linux, then macOS, whose own zlib may be loaded. */
+    const char *names[] = {getenv("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
+        if (names[i] && names[i][0]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        uni_z.problem = "compression needs zlib (libz.so.1), which was not found; set UNI_LIBZ to its file";
+        return;
+    }
+    bool ok = true;
+#define UNI_Z_SYM(name) ok = ((*(void **)&uni_z.name = dlsym(h, #name)) != NULL) && ok
+    UNI_Z_SYM(zlibVersion);
+    UNI_Z_SYM(deflateInit2_);
+    UNI_Z_SYM(deflate);
+    UNI_Z_SYM(deflateEnd);
+    UNI_Z_SYM(inflateInit2_);
+    UNI_Z_SYM(inflate);
+    UNI_Z_SYM(inflateEnd);
+    UNI_Z_SYM(inflateReset);
+#undef UNI_Z_SYM
+    if (!ok) {
+        uni_z.problem = "the zlib library found lacks functions compression needs";
+        return;
+    }
+    uni_z.loaded = true;
+}
+
+/* One stream of compressing or decompressing. */
+typedef struct uni_zstream {
+    uni_z_stream z;
+    bool compress;
+    int format;   /* 0 raw deflate, 1 zlib, 2 gzip, 3 gzip or zlib (decompressing only) */
+    bool ended;   /* decompressing: the end of the data was reached */
+} uni_zstream;
+
+/* Streams are reached through numbers that are never given out twice, so a stream used after
+ * it was finished is an error rather than freed memory: the slot, and its use count above. */
+static pthread_mutex_t uni_z_mu = PTHREAD_MUTEX_INITIALIZER;
+static uni_zstream **uni_z_slots;
+static uint32_t *uni_z_uses;
+static int64_t uni_z_count, uni_z_cap, uni_z_cap2;
+
+static int64_t uni_z_register(uni_zstream *s) {
+    pthread_mutex_lock(&uni_z_mu);
+    int64_t i = 0;
+    while (i < uni_z_count && uni_z_slots[i]) i++;
+    if (i == uni_z_count) {
+        if (uni_z_count == uni_z_cap) uni_grow((void **)&uni_z_slots, &uni_z_cap, uni_z_count + 1, sizeof *uni_z_slots);
+        if (uni_z_count == uni_z_cap2) uni_grow((void **)&uni_z_uses, &uni_z_cap2, uni_z_count + 1, sizeof *uni_z_uses);
+        uni_z_uses[uni_z_count++] = 0;
+    }
+    uni_z_slots[i] = s;
+    int64_t h = ((int64_t)++uni_z_uses[i] << 32) | i;
+    pthread_mutex_unlock(&uni_z_mu);
+    return h;
+}
+
+/* The stream a number names, or NULL; `take` also gives up the number. */
+static uni_zstream *uni_z_find(int64_t h, bool take) {
+    int64_t i = h & 0xFFFFFFFF;
+    uni_zstream *s = NULL;
+    pthread_mutex_lock(&uni_z_mu);
+    if (h > 0 && i < uni_z_count && uni_z_uses[i] == (uint32_t)(h >> 32)) {
+        s = uni_z_slots[i];
+        if (take) uni_z_slots[i] = NULL;
+    }
+    pthread_mutex_unlock(&uni_z_mu);
+    return s;
+}
+
+static UNI_COLD uni_String uni_z_error(uni_zstream *s, const char *why) {
+    const char *names[] = {"deflate", "zlib", "gzip", "compressed"};
+    const char *name = names[s->format & 3];
+    char buf[192];
+    if (s->compress) snprintf(buf, sizeof buf, "cannot compress to %s: %s", name, why);
+    else snprintf(buf, sizeof buf, "cannot decompress %s data: %s", name, why);
+    return uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)strlen(buf)});
+}
+
+static bool uni_sys_zlib_new(bool compress, int64_t format, int64_t level, int64_t *out, uni_String *err) {
+    pthread_once(&uni_z_once, uni_z_load_once);
+    if (!uni_z.loaded) {
+        *err = uni_str_to_string((uni_str){(const uint8_t *)uni_z.problem, (int64_t)strlen(uni_z.problem)});
+        return false;
+    }
+    uni_zstream *s = (uni_zstream *)uni_alloc_zeroed(1, sizeof *s);
+    s->compress = compress;
+    s->format = (int)(format & 3);
+    int bits = s->format == 0 ? -15 : s->format == 1 ? 15 : s->format == 2 ? 31 : 47;
+    if (level < 0 || level > 9) level = 6;
+    int r = compress ? uni_z.deflateInit2_(&s->z, (int)level, 8 /* Z_DEFLATED */, bits, 8, 0, uni_z.zlibVersion(), (int)sizeof s->z)
+                     : uni_z.inflateInit2_(&s->z, bits, uni_z.zlibVersion(), (int)sizeof s->z);
+    if (r != 0) {
+        *err = uni_z_error(s, "zlib could not start");
+        free(s);
+        return false;
+    }
+    *out = uni_z_register(s);
+    return true;
+}
+
+/* Runs `data` through the stream and gives what comes out; `finish` ends it. */
+static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *out, uni_String *err) {
+    uni_zstream *s = uni_z_find(h, false);
+    if (!s) {
+        const char *m = "cannot use a compression stream after `finish` or `close`";
+        *err = uni_str_to_string((uni_str){(const uint8_t *)m, (int64_t)strlen(m)});
+        return false;
+    }
+    uni_String o = {0};
+    s->z.next_in = data.ptr;
+    s->z.avail_in = 0;
+    int64_t left = data.len;
+    uint8_t buf[65536];
+    for (;;) {
+        if (s->z.avail_in == 0 && left > 0) {
+            unsigned part = left > (1 << 30) ? (1u << 30) : (unsigned)left;
+            s->z.avail_in = part;
+            left -= part;
+        }
+        if (!s->compress && s->ended) {
+            /* Another gzip member may follow; anything else after the end is left alone. */
+            if (s->z.avail_in == 0 || s->format < 2 || s->z.next_in[0] != 0x1f) break;
+            uni_z.inflateReset(&s->z);
+            s->ended = false;
+        }
+        int flush = s->compress && finish && left == 0 ? 4 /* Z_FINISH */ : 0;
+        s->z.next_out = buf;
+        s->z.avail_out = sizeof buf;
+        int r = s->compress ? uni_z.deflate(&s->z, flush) : uni_z.inflate(&s->z, 0);
+        uni_string_push_bytes(&o, buf, (int64_t)(sizeof buf - s->z.avail_out));
+        if (r == 1 /* Z_STREAM_END */) {
+            if (s->compress) break;
+            s->ended = true;
+            continue;
+        }
+        /* Z_BUF_ERROR: nothing more can be done with the input given. */
+        if (r == -5) break;
+        if (r != 0) {
+            uni_string_drop(&o);
+            *err = uni_z_error(s, s->z.msg ? s->z.msg : r == -4 ? "out of memory" : r == 2 ? "it needs a preset dictionary" : "the data is not valid");
+            return false;
+        }
+        if (s->z.avail_out != 0 && s->z.avail_in == 0 && left == 0 && flush == 0) break;
+    }
+    if (finish && !s->compress && !s->ended) {
+        uni_string_drop(&o);
+        *err = uni_z_error(s, "the data ends too soon");
+        return false;
+    }
+    *out = o;
+    return true;
+}
+
+static void uni_sys_zlib_end(int64_t h) {
+    uni_zstream *s = uni_z_find(h, true);
+    if (!s) return;
+    if (s->compress) uni_z.deflateEnd(&s->z);
+    else uni_z.inflateEnd(&s->z);
+    free(s);
 }
 
 /* ---------- SQLite, through libsqlite3 loaded when first needed ---------- */

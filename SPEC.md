@@ -911,8 +911,9 @@ line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
 values.
 
 **Files, input and other programs.** Everything that waits on the operating
-system is `@blocking` (section 21), and everything that can fail returns a
-`Result` whose message names the operation, the path and the reason:
+system is `@blocking` (section 21), except the `process` functions without
+`_blocking`, which are async; everything that can fail returns a `Result`
+whose message names the operation, the path and the reason:
 `cannot read "notes.txt": No such file or directory`. Paths are `str`.
 
 | `io` | |
@@ -940,10 +941,22 @@ system is `@blocking` (section 21), and everything that can fail returns a
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
-| `process` (all `@blocking`) | |
+| `process` | |
 |---|---|
-| `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it |
-| `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0 |
+| `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it. `@blocking` |
+| `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0. `@blocking` |
+| `process.command(program, args): Command` | A program to set up with the methods below, which each give back the command, so they chain |
+| `cmd.arg(a)`, `cmd.cwd(dir)`, `cmd.env(name, value)`, `cmd.env_remove(name)`, `cmd.clear_env()` | One more argument, the folder, and the environment, which starts as this program's |
+| `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
+| `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
+| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
+| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
+| `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
+| `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
+| `Status { code, signal }`, `s.success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
+| `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
+| `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
 | `dev` | |
 |---|---|
@@ -954,10 +967,10 @@ system is `@blocking` (section 21), and everything that can fail returns a
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
-`net`, `http` and `sqlite` are ordinary Uni source, built into the compiler
-and imported like the others.
-The network and database functions are async, with `_blocking` versions for a
-`main` that is not async, tests and worker threads.
+`compress`, `process`, `net`, `http` and `sqlite` are ordinary Uni source,
+built into the compiler and imported like the others.
+The network, process and database functions are async, with `_blocking`
+versions for a `main` that is not async, tests and worker threads.
 
 | `random` | |
 |---|---|
@@ -987,6 +1000,18 @@ The network and database functions are async, with `_blocking` versions for a
 | `crypto.hmac_sha256(key, bytes)` | A message authentication code, as for signing cookies or JWTs |
 | `crypto.random_bytes(n)` | From the operating system's cryptographic generator |
 | `crypto.equal(a, b)` | Compares in time that does not depend on where they differ |
+
+| `compress` | |
+|---|---|
+| `compress.gzip(data, level)`, `compress.zlib(data, level)`, `compress.deflate(data, level)` | `Result<List<u8>>`; `level` from 0 (none) to 9 (smallest), 6 if left out |
+| `compress.gzip_decode(data)`, `zlib_decode(data)`, `deflate_decode(data)`, `decode(data)` | The original bytes; `decode` takes gzip or zlib. Several gzip members one after another are read as one |
+| `compress.gzip_encoder(level)`, `zlib_encoder`, `deflate_encoder` | `Result<Encoder>`, for data that arrives in pieces |
+| `compress.gzip_decoder()`, `zlib_decoder`, `deflate_decoder`, `decoder` | `Result<Decoder>` |
+| `e.write(data)`, `e.finish()`, `e.close()` | The bytes ready so far; the rest, after which the stream is closed; closing without finishing. A decoder's `finish` fails if the data ended too soon |
+
+Compression uses the system's zlib, loaded when it is first needed like
+OpenSSL (`libz.so.1`, or `/usr/lib/libz.1.dylib` on macOS; `UNI_LIBZ` names
+another file).
 
 `String.from_utf8_lossy(bytes)` reads bytes as text, putting U+FFFD where
 they are not UTF-8; `text.bytes().to_list()` goes the other way.
@@ -1085,7 +1110,8 @@ answered, and responses carry `date`, `content-length` or chunked encoding.
 | `http.encode(text)`, `http.decode(text)`, `http.content_type_for(name)`, `http.http_date(ms)`, `http.reason(status)` | |
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
-`GET` where HTTP says to. The client reads a response up to its
+`GET` where HTTP says to. A body sent with `content-encoding: gzip` or
+`deflate` is decompressed, and that header and `content-length` removed. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
 for hosts in `no_proxy` and this computer.
@@ -1675,7 +1701,9 @@ async, a `test` or a worker thread can collect spawned work. It is
 **Network I/O.** Sockets never block the event loop: `net` and `http`
 operations in async code are tasks that wait in the loop's `poll()` along with
 timers, and many connections proceed at once on the one thread. Looking up a
-host name runs on a worker thread. Each operation has a `_blocking` version for
+host name runs on a worker thread. Pipes to child processes wait in the same
+`poll()`, and so does waiting for a child to end on Linux; elsewhere a worker
+thread waits. Each operation has a `_blocking` version for
 code that is not async.
 
 **Threads.** A spawned closure takes no parameters, owns what it captures, and
