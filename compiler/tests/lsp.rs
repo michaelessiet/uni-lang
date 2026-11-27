@@ -147,7 +147,7 @@ fn hover_definition_and_references() {
     let (doc, text) = c.open(&api);
     // A method of a type from another file.
     let h = c.at("textDocument/hover", &doc, at(&text, "app.store.create", 0, 11));
-    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nfn Store.create(self, author: str, draft: Draft): Note\n```"));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nasync fn Store.create(self, author: str, draft: Draft): Result<Note>\n```\n\nA new note, with its tags, in one transaction."));
     let d = c.at("textDocument/definition", &doc, at(&text, "app.store.create", 0, 11));
     assert!(d.get("uri").str().unwrap().ends_with("/examples/24_notes_service/notes/store.uni"), "{:?}", d);
     let store = std::fs::read_to_string(root().join("examples/24_notes_service/notes/store.uni")).unwrap();
@@ -180,7 +180,7 @@ fn rename_across_files() {
     let counts = edit_counts(&e);
     assert!(counts.iter().any(|(f, n)| f == "api.uni" && *n >= 2) && counts.iter().any(|(f, n)| f == "store.uni" && *n >= 2), "{:?}", counts);
     // A field.
-    let e = c.request("textDocument/rename", obj([("textDocument", doc.clone()), ("position", at(&text, "    path: String", 0, 5)), ("newName", "file".into())]));
+    let e = c.request("textDocument/rename", obj([("textDocument", doc.clone()), ("position", at(&text, "    db: sqlite.Database", 0, 5)), ("newName", "database".into())]));
     assert_eq!(edit_counts(&e).len(), 1);
     assert!(edit_counts(&e)[0].1 >= 2);
     // What is not a name is refused, and so is the standard library.
@@ -214,8 +214,8 @@ fn completion_and_signatures() {
     let items = c.at("textDocument/completion", &doc, at(&t, "app.store.cr\n", 0, 12));
     let create = items.items().iter().find(|i| i.get("label").str() == Some("create")).expect("`create` is offered");
     assert_eq!(create.get("insertText").str(), Some("create(${1:author}, ${2:draft})"));
-    assert_eq!(create.get("detail").str(), Some("fn Store.create(self, author: str, draft: Draft): Note"));
-    assert!(labels(&items).contains(&"path".to_string()));
+    assert_eq!(create.get("detail").str(), Some("async fn Store.create(self, author: str, draft: Draft): Result<Note>"));
+    assert!(labels(&items).contains(&"db".to_string()));
     // A module's public items, and a built-in type's methods.
     let t = typed("http.");
     c.change(&doc, &t);
@@ -263,16 +263,16 @@ fn errors_as_you_type() {
     assert_eq!(d[0].get("range").get("start"), &at(&t, "fn create(( ", 0, 10));
     assert!(took.as_millis() < 2000, "errors took {:?}", took);
     let h = c.at("textDocument/hover", &doc, at(&t, "fn count(", 0, 4));
-    assert!(h.get("contents").get("value").str().unwrap().contains("fn Store.count(self): i64"), "{:?}", h);
+    assert!(h.get("contents").get("value").str().unwrap().contains("fn Store.count(self): Result<i64>"), "{:?}", h);
     // A type error, with where the other half of it is.
-    let t = text.replacen("    pub fn count(self): i64 {", "    pub fn count(self): i64 {\n        const wrong: i64 = self.path", 1);
+    let t = text.replacen("    pub async fn count(self): Result<i64> {", "    pub async fn count(self): Result<i64> {\n        const wrong: i64 = self.db", 1);
     c.change(&doc, &t);
     let d = c.diagnostics(&store);
     assert_eq!(d.len(), 1, "{:?}", d);
     assert_eq!(d[0].get("code").str(), Some("E0101"));
-    assert!(d[0].get("message").str().unwrap().starts_with("expected `i64`, found `String`"));
+    assert!(d[0].get("message").str().unwrap().starts_with("expected `i64`, found `Database`"), "{:?}", d);
     // An error in one file caused by a change in another: removing a method breaks its caller.
-    let t = text.replacen("pub fn create(", "pub fn created(", 1);
+    let t = text.replacen("pub async fn create(", "pub async fn created(", 1);
     c.change(&doc, &t);
     assert!(c.diagnostics(&store).is_empty());
     let d = c.diagnostics(&api);

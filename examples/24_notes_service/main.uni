@@ -1,6 +1,6 @@
 // A notes service, and the end-to-end test of the language: a router with middleware and
 // path parameters, sessions in signed cookies, a JSON API, live updates over WebSockets,
-// static files, a store saved to disk on a worker thread, and a graceful stop. `scenario.uni`
+// static files, notes in a SQLite database, and a graceful stop. `scenario.uni`
 // then plays a client against it and prints what happens.
 //
 // Run from the repository root: uni run examples/24_notes_service
@@ -16,7 +16,7 @@ import web.live
 
 async fn main(): Result<void> {
     const dir = os.env("TMPDIR") ?? "/tmp".copy()
-    const data = "{dir}/uni-notes-{encoding.hex(crypto.random_bytes(6))}.json"
+    const data = "{dir}/uni-notes-{encoding.hex(crypto.random_bytes(6))}.db"
     const notes = await store.open(data)?
     const app = shared api.App { store: notes, hub: live.hub(), secret: crypto.random_bytes(32) }
 
@@ -39,11 +39,13 @@ async fn main(): Result<void> {
     const result = await scenario.run("http://127.0.0.1:{server.port()}", "ws://127.0.0.1:{server.port()}")
     server.stop()
     await running?
+    await app.store.close()
     print("server stopped")
 
     // What was saved is there when the service starts again.
     const again = await store.open(data)?
-    print("after a restart: {again.count()} notes, next id {again.to_json().get("next_id")}")
+    print("after a restart: {await again.count()?} notes, next id {await again.next_id()?}")
+    await again.close()
     const path = data.copy()
     const removed = await spawn(() => fs.remove(path))
     return result

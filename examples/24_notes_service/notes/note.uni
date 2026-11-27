@@ -21,11 +21,6 @@ pub struct Note {
         v.set("tags", tags)
         return v
     }
-
-    pub fn matches(self, query: str): bool {
-        const q = query.to_lower()
-        return self.title.to_lower().contains(q) || self.body.to_lower().contains(q) || self.tags.contains(q.copy())
-    }
 }
 
 // What a client may send to create or change a note.
