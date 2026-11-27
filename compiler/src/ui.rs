@@ -74,6 +74,9 @@ impl Paint {
     pub fn bold_green(&self, t: &str) -> String {
         self.wrap("1;32", t)
     }
+    pub fn bold_yellow(&self, t: &str) -> String {
+        self.wrap("1;33", t)
+    }
     pub fn bold_cyan(&self, t: &str) -> String {
         self.wrap("1;36", t)
     }
@@ -102,6 +105,14 @@ pub fn failed(message: &str) {
     if fancy(Stream::Err) {
         let p = Paint::of(Stream::Err);
         eprintln!("{} {}", p.bold_red("✗"), message);
+    }
+}
+
+/// `! message` on standard error, for people only.
+pub fn warned(message: &str) {
+    if fancy(Stream::Err) {
+        let p = Paint::of(Stream::Err);
+        eprintln!("{} {}", p.bold_yellow("!"), message);
     }
 }
 

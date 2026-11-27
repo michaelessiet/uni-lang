@@ -50,6 +50,8 @@ prints
 
 A template written in a Uni string needs its braces escaped, since `{` starts an
 interpolation there: `"Hello, \{\{name\}\}!"`. Templates kept in files need nothing.
+Braces left unescaped are an error, except around a number alone, as in `"{0}"`, which puts
+the number in the text; the compiler warns about that (W0001), and `uni fix` escapes them.
 
 ## Syntax
 

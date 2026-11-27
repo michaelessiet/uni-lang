@@ -27,7 +27,9 @@ fn main(): Result<void> {
 ```
 
 In a Uni string, `{` starts an interpolation, so a pattern's braces are written `\{` and
-`\}`, and its backslashes `\\`: `"\\d\{2,4\}"` is the pattern `\d{2,4}`.
+`\}`, and its backslashes `\\`: `"\\d\{2,4\}"` is the pattern `\d{2,4}`. A count left
+unescaped, as in `"\\d{4}"`, would be the pattern `\d4`; the compiler warns about it
+(W0001), and `uni fix` escapes the braces.
 
 ## Syntax
 

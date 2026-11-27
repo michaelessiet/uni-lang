@@ -286,6 +286,13 @@ fn errors_as_you_type() {
     assert_eq!(d.len(), 1, "{:?}", d);
     assert_eq!(d[0].get("code").str(), Some("E0101"));
     assert!(d[0].get("message").str().unwrap().starts_with("expected `i64`, found `Database`"), "{:?}", d);
+    // A warning is shown as one.
+    let t = text.replacen("    pub async fn count(self): Result<i64> {", "    pub async fn count(self): Result<i64> {\n        print(\"\\\\d{4}\")", 1);
+    c.change(&doc, &t);
+    let d = c.diagnostics(&store);
+    assert_eq!(d.len(), 1, "{:?}", d);
+    assert_eq!(d[0].get("code").str(), Some("W0001"));
+    assert_eq!(d[0].get("severity"), &Json::from(2i64));
     // An error in one file caused by a change in another: removing a method breaks its caller.
     let t = text.replacen("pub async fn create(", "pub async fn created(", 1);
     c.change(&doc, &t);

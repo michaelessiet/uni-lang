@@ -188,8 +188,8 @@ pub const ENTRIES: &[Entry] = &[
       Some("fn main() {\n    for i in 0..3 {\n        print(i)\n    }\n}\n")),
     e("E0208", "overlapping `mut` arguments",
       "A call changes one of its arguments (a `mut` argument, or the value a method like `push` is called on) while another argument refers to the same data, which would change or be freed under it. Pass a copy, or work the other argument out before the call. A closure passed to the call counts too: it must not use the value being changed.",
-      Some("fn main() {\n    var text = \"ab {1}\"\n    text.push(text[0..1])\n    print(text)\n}\n"),
-      Some("fn main() {\n    var text = \"ab {1}\"\n    const head = text[0..1].copy()\n    text.push(head)\n    print(text)\n}\n")),
+      Some("fn main() {\n    var text = \"ab\".copy()\n    text.push(text[0..1])\n    print(text)\n}\n"),
+      Some("fn main() {\n    var text = \"ab\".copy()\n    const head = text[0..1].copy()\n    text.push(head)\n    print(text)\n}\n")),
     e("E0209", "modifying a value an owned closure captured",
       "A closure that is returned or stored keeps its own copy of what it captured, which it cannot modify.",
       None, None),
@@ -203,20 +203,20 @@ pub const ENTRIES: &[Entry] = &[
       Some("fn main() {\n    var counts = Map<String, i64>.new()\n    counts.get_or_insert(\"a\", 0) += 1\n    print(counts)\n}\n")),
     e("E0301", "use of a moved value",
       "An owned value was moved to a new owner, so the old name no longer holds anything. Use the new owner, or `.copy()` the value before the move.",
-      Some("fn main() {\n    const a = \"text {1}\"\n    const b = a\n    print(a)\n}\n"),
-      Some("fn main() {\n    const a = \"text {1}\"\n    const b = a.copy()\n    print(a)\n    print(b)\n}\n")),
+      Some("fn main() {\n    const a = \"text\".copy()\n    const b = a\n    print(a)\n}\n"),
+      Some("fn main() {\n    const a = \"text\".copy()\n    const b = a.copy()\n    print(a)\n    print(b)\n}\n")),
     e("E0302", "a view stored in a field",
       "Fields hold owned data, so a struct never refers to something that may disappear. Store `String` instead of `str`, or `List<T>` instead of `[T]`.",
       Some("struct User {\n    name: str\n}\n\nfn main() {\n    print(1)\n}\n"),
       Some("struct User {\n    name: String\n}\n\nfn main() {\n    print(User { name: \"ana\" })\n}\n")),
     e("E0303", "moving out of something borrowed",
       "A view or a read-only parameter refers to data its owner keeps; taking ownership would leave the owner empty. Make a copy with `.copy()`.",
-      Some("fn keep(text: String): String {\n    return text\n}\n\nfn main() {\n    print(keep(\"a {1}\"))\n}\n"),
-      Some("fn keep(text: String): String {\n    return text.copy()\n}\n\nfn main() {\n    print(keep(\"a {1}\"))\n}\n")),
+      Some("fn keep(text: String): String {\n    return text\n}\n\nfn main() {\n    print(keep(\"a\".copy()))\n}\n"),
+      Some("fn keep(text: String): String {\n    return text.copy()\n}\n\nfn main() {\n    print(keep(\"a\".copy()))\n}\n")),
     e("E0304", "returning a view of a local",
       "The local is freed when the function returns, so a view of it would refer to nothing. Return an owned value.",
-      Some("fn label(): str {\n    const s = \"n {1}\"\n    return s\n}\n\nfn main() {\n    print(label())\n}\n"),
-      Some("fn label(): String {\n    const s = \"n {1}\"\n    return s\n}\n\nfn main() {\n    print(label())\n}\n")),
+      Some("fn label(): str {\n    const s = \"n\".copy()\n    return s\n}\n\nfn main() {\n    print(label())\n}\n"),
+      Some("fn label(): String {\n    const s = \"n\".copy()\n    return s\n}\n\nfn main() {\n    print(label())\n}\n")),
     e("E0305", "a view given a new value",
       "A view variable cannot own what it holds: a new `String` assigned to a `str` variable would be freed at the end of the statement. Make the variable a `String`.",
       Some("fn main() {\n    const n = 3\n    var label = \"start\"\n    label = \"item {n}\"\n    print(label)\n}\n"),
@@ -229,8 +229,8 @@ pub const ENTRIES: &[Entry] = &[
       None, None),
     e("E0308", "a view used after its owner changed",
       "A view points into data that another variable owns: `const first = names[0]` does not copy the element. Changing or moving the owner may free or move that data, so the view cannot be used afterwards. Use the view before the change, or keep a copy with `.copy()`.",
-      Some("fn main() {\n    var names: List<String> = [\"ana {1}\"]\n    const first = names[0]\n    names.clear()\n    print(first)\n}\n"),
-      Some("fn main() {\n    var names: List<String> = [\"ana {1}\"]\n    const first = names[0].copy()\n    names.clear()\n    print(first)\n}\n")),
+      Some("fn main() {\n    var names: List<String> = [\"ana\".copy()]\n    const first = names[0]\n    names.clear()\n    print(first)\n}\n"),
+      Some("fn main() {\n    var names: List<String> = [\"ana\".copy()]\n    const first = names[0].copy()\n    names.clear()\n    print(first)\n}\n")),
     e("E0309", "changing what a loop is going through",
       "A `for` loop reads its list, map or text as it goes, so adding to it, removing from it or replacing it inside the loop would leave the loop reading data that is gone. Collect the changes and make them after the loop, or loop over a copy. Changing an element in place (`items[i].count += 1`, or `for mut item in items`) is fine, and so is a change followed by `break` or `return`.",
       Some("fn main() {\n    var items: List<i64> = [1, 2, 3]\n    for n in items {\n        if n == 2 {\n            items.push(4)\n        }\n    }\n    print(items)\n}\n"),
@@ -349,6 +349,10 @@ pub const ENTRIES: &[Entry] = &[
       "`m.lock()` holds the mutex only until the end of its statement, so other threads can use it again. A binding, loop or `match` that would keep a view into the value is refused; take the part you need (a number, or a `.copy()`) instead.",
       Some("fn main() {\n    const log = Mutex.new(List<String>.new())\n    const items = log.lock()\n    print(items.len)\n}\n"),
       Some("fn main() {\n    const log = Mutex.new(List<String>.new())\n    const count = log.lock().len\n    print(count)\n}\n")),
+    e("W0001", "an interpolation of a number",
+      "In a string, `{` starts an interpolation, so `\"\\\\d{4}\"` is the text `\\d4`: the number 4 is put in the text and the braces disappear. That is rarely what was meant, as in a regular expression or a template. To write the braces, escape them as `\\{` and `\\}`; the safe fix does. A warning does not stop the program from building.",
+      Some("fn main() {\n    print(\"\\\\d{4}\")\n}\n"),
+      Some("fn main() {\n    print(\"\\\\d\\{4\\}\")\n}\n")),
     e("E0900", "a feature this compiler does not support yet",
       "The program uses part of the language that SPEC.md describes but this compiler does not build yet. The message names it.",
       None, None),
@@ -356,7 +360,7 @@ pub const ENTRIES: &[Entry] = &[
 
 pub fn find(code: &str) -> Option<&'static Entry> {
     let code = code.to_ascii_uppercase();
-    let code = if code.starts_with('E') { code } else { format!("E{}", code) };
+    let code = if code.starts_with('E') || code.starts_with('W') { code } else { format!("E{}", code) };
     ENTRIES.iter().find(|e| e.code == code)
 }
 

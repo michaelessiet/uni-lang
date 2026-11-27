@@ -249,6 +249,8 @@ enum Cat {
 pub struct Checker<'a> {
     src: &'a Source,
     diags: Vec<Diagnostic>,
+    /// Warnings, kept apart from `diags` so that they never stop a program from building.
+    warnings: Vec<Diagnostic>,
     structs: Vec<StructInfo<'a>>,
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
@@ -420,6 +422,15 @@ fn parse_int_literal(text: &str) -> Option<u128> {
         u128::from_str_radix(o, 8).ok()
     } else {
         t.parse().ok()
+    }
+}
+
+/// A number on its own, which an interpolation would only copy into the text: `{4}`.
+fn is_literal(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
+        ast::ExprKind::Unary(ast::UnOp::Neg, x) => matches!(x.kind, ast::ExprKind::Int(_) | ast::ExprKind::Float(_)),
+        _ => false,
     }
 }
 
@@ -609,6 +620,7 @@ impl<'a> Checker<'a> {
             index_refs: vec![],
             src,
             diags: vec![],
+            warnings: vec![],
             structs: vec![],
             enums: vec![],
             fns: vec![],
@@ -656,6 +668,10 @@ impl<'a> Checker<'a> {
 
     fn err(&mut self, d: Diagnostic) {
         self.diags.push(d);
+    }
+
+    fn warn(&mut self, d: Diagnostic) {
+        self.warnings.push(d);
     }
 
     fn show(&self, t: &Ty) -> String {
@@ -764,8 +780,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Warnings come with the errors, or alone with a program that builds.
+        let mut warnings = std::mem::take(&mut self.warnings);
         if !self.diags.is_empty() {
             let mut d = self.diags;
+            d.append(&mut warnings);
             crate::diag::normalize(&mut d);
             return (None, d);
         }
@@ -845,10 +864,12 @@ impl<'a> Checker<'a> {
         let program = ir::Program { structs, enums, fns, tests, main, interfaces, param_names, vtables: vec![], uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
         let mut moves = crate::moves::check(&program, self.src);
         if !moves.is_empty() {
+            moves.append(&mut warnings);
             crate::diag::normalize(&mut moves);
             return (None, moves);
         }
-        (Some(program), vec![])
+        crate::diag::normalize(&mut warnings);
+        (Some(program), warnings)
     }
 
     fn declare(&mut self, name: &ast::Ident, sym: Sym) {
@@ -4404,6 +4425,36 @@ impl<'a> Checker<'a> {
         self.mk(K::Int(value), Ty::Int(kind), span)
     }
 
+    /// `"\\d{4}"` puts the number 4 in the text, which is rarely what was meant: a regular
+    /// expression or a template written in a string needs its braces escaped. W0001, with
+    /// the escaped braces as the fix.
+    fn literal_interpolation(&mut self, x: &ast::Expr) {
+        let text = &self.src.text;
+        let bytes = text.as_bytes();
+        let mut open = x.span.lo as usize;
+        while open > 0 && bytes[open - 1] == b' ' {
+            open -= 1;
+        }
+        let mut close = x.span.hi as usize;
+        while close < bytes.len() && bytes[close] == b' ' {
+            close += 1;
+        }
+        if open == 0 || bytes[open - 1] != b'{' || close >= bytes.len() || bytes[close] != b'}' {
+            return;
+        }
+        let open = open - 1;
+        let whole = &text[open..close + 1];
+        let inner = text[x.span.lo as usize..x.span.hi as usize].to_string();
+        let escaped = format!("\\{{{}\\}}", &text[open + 1..close]);
+        let span = Span { lo: open as u32, hi: close as u32 + 1 };
+        let d = Diagnostic::warning("W0001", format!("`{}` puts the number {} in the text, not the braces", whole, inner), span, "an interpolation of a number")
+            .fix(
+                format!("write the braces: change `{}` to `{}`", whole, escaped),
+                vec![edit(Span { lo: open as u32, hi: open as u32 + 1 }, "\\{"), edit(Span { lo: close as u32, hi: close as u32 + 1 }, "\\}")],
+            );
+        self.warn(d);
+    }
+
     fn string_literal(&mut self, parts: &[ast::StrPart], span: Span, exp: Option<&Ty>) -> ir::Expr {
         let wants_string = matches!(exp.map(literal_target), Some(Ty::String));
         if parts.iter().all(|p| matches!(p, ast::StrPart::Lit(_))) {
@@ -4420,6 +4471,9 @@ impl<'a> Checker<'a> {
             match p {
                 ast::StrPart::Lit(l) => out.push(ir::IPart::Lit(l.clone())),
                 ast::StrPart::Expr(x, spec) => {
+                    if spec.is_none() && is_literal(x) {
+                        self.literal_interpolation(x);
+                    }
                     let v = self.expr(x, None);
                     if v.ty == Ty::Void {
                         self.err(Diagnostic::new("E0101", "this expression has no value to show", x.span, "it returns `void`"));

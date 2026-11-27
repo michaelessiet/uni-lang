@@ -379,7 +379,7 @@ impl Server {
         let message = if d.label.is_empty() { d.message.clone() } else { format!("{}\n{}", d.message, d.label) };
         let mut o = vec![
             ("range".to_string(), a.range(d.span)),
-            ("severity".to_string(), 1i64.into()),
+            ("severity".to_string(), (if d.warning { 2i64 } else { 1i64 }).into()),
             ("code".to_string(), d.code.into()),
             ("source".to_string(), "uni".into()),
             ("message".to_string(), message.into()),

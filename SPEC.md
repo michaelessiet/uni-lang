@@ -121,7 +121,10 @@ Literals:
 | C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
 
 An interpolated expression may be any expression, braces included:
-`"{if ok { "yes" } else { "no" }}"`. Format specs: `.N` fixed
+`"{if ok { "yes" } else { "no" }}"`. An interpolation of a number alone,
+as in `"\\d{4}"`, is warning W0001 (section 18): it writes `4` and drops
+the braces, which a regular expression or template meant to keep; write
+`\{4\}` for the braces. Format specs: `.N` fixed
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
 zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
 `printf` does.
@@ -1672,6 +1675,19 @@ Code ranges:
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
 | `E07xx` | Async and UI rules |
+| `W0xxx` | Warnings |
+
+**Warnings.** A warning has a `W` code and the same parts as an error, with
+`warning[CODE]` on its first line and `"severity": "warning"` in JSON. It
+points at code that is legal but almost always a mistake. It never stops a
+program from building: `uni check` exits with status 0 when there are only
+warnings, `uni build`, `run` and `test` show them and go on, `uni fix`
+applies their safe fixes, and the language server shows them as warnings.
+Warnings in the standard library are not shown.
+
+| Code | Problem | Fix offered |
+|---|---|---|
+| `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
 
 The first codes, each with a worked example in `examples/errors/`:
 
@@ -1693,7 +1709,7 @@ The first codes, each with a worked example in `examples/errors/`:
 | `uni run [--release] [--watch] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
-| `uni check [paths] [--json]` | Report errors without building |
+| `uni check [paths] [--json]` | Report errors and warnings without building |
 | `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |

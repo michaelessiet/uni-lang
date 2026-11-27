@@ -144,43 +144,56 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
     }
 }
 
-/// Checks a program: the monomorphized program, or its errors.
-fn checked(l: &Loaded, test_mode: bool) -> Result<ir::Program, Vec<diag::Diagnostic>> {
+/// Checks a program: the monomorphized program unless there are errors, and the errors and
+/// warnings found.
+fn checked(l: &Loaded, test_mode: bool) -> (Option<ir::Program>, Vec<diag::Diagnostic>) {
     if !l.diags.is_empty() {
         let mut d = l.diags.clone();
         diag::normalize(&mut d);
-        return Err(d);
+        return (None, d);
     }
     let (p, diags) = check::Checker::new(&l.src).run_modules(&l.mods, test_mode);
-    match p {
-        Some(p) => Ok(mono::monomorphize(p)),
-        None => Err(diags),
-    }
+    (p.map(mono::monomorphize), diags)
 }
 
-/// Parses and checks a program. On errors, prints them (as text or JSON) and returns None.
+/// Whether any of them is an error rather than a warning.
+fn has_errors(diags: &[diag::Diagnostic]) -> bool {
+    diags.iter().any(|d| !d.warning)
+}
+
+/// Parses and checks a program, printing its errors and warnings (as text or JSON). None when
+/// there are errors.
 fn front_end(l: &Loaded, test_mode: bool, json: bool) -> Option<ir::Program> {
     let src = &l.src;
-    let diags = match checked(l, test_mode) {
-        Ok(p) => return Some(p),
-        Err(d) => d,
-    };
+    let (p, diags) = checked(l, test_mode);
+    // The standard library's warnings are not the program's to fix.
+    let diags: Vec<&diag::Diagnostic> = diags.iter().filter(|d| !d.warning || !src.path_of(d.span.lo).starts_with("<std>")).collect();
     if json {
         for d in &diags {
             println!("{}", diag::render_json(src, d));
         }
     } else {
-        print_diags(&diags.iter().map(|d| diag::render(src, d, &ui::Paint::of(ui::Stream::Err))).collect::<Vec<_>>());
+        let paint = ui::Paint::of(ui::Stream::Err);
+        let texts: Vec<(String, bool)> = diags.iter().map(|d| (diag::render(src, d, &paint), d.warning)).collect();
+        print_diags(&texts);
     }
-    None
+    p
 }
 
-/// Error messages on standard error, and for people a count after them.
-fn print_diags(texts: &[String]) {
-    eprint!("{}", texts.join("\n"));
+/// Error messages and warnings on standard error, and for people a count after them.
+fn print_diags(texts: &[(String, bool)]) {
+    let all: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+    eprint!("{}", all.join("\n"));
     if !texts.is_empty() && ui::fancy(ui::Stream::Err) {
         eprintln!();
-        ui::failed(&ui::plural(texts.len(), "error"));
+        let errors = texts.iter().filter(|t| !t.1).count();
+        let warnings = texts.len() - errors;
+        if errors > 0 {
+            ui::failed(&ui::plural(errors, "error"));
+        }
+        if warnings > 0 {
+            ui::warned(&ui::plural(warnings, "warning"));
+        }
     }
 }
 
@@ -245,6 +258,7 @@ fn cmd_check(args: &[String]) -> i32 {
         let src = load(&paths[0]);
         return match front_end(&src, true, json) {
             Some(_) => {
+                // Warnings alone do not fail the check.
                 let n = src.src.files.iter().filter(|f| !f.path.starts_with("<std>")).count();
                 ui::done(&format!("No errors in {} {}", ui::plural(n, "file"), ui::Paint::of(ui::Stream::Err).dim(&format!("({})", ui::duration(started.elapsed())))));
                 0
@@ -259,23 +273,24 @@ fn cmd_check(args: &[String]) -> i32 {
     let files = uni_files(&paths);
     for (file, root) in &files {
         let l = load_in(file, root.as_deref());
-        if let Err(diags) = checked(&l, true) {
-            for d in &diags {
-                let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
-                if seen.insert(key) {
-                    texts.push(if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) });
-                }
+        for d in &checked(&l, true).1 {
+            if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
+                continue;
+            }
+            let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
+            if seen.insert(key) {
+                texts.push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
             }
         }
     }
     if json {
         for t in &texts {
-            println!("{}", t);
+            println!("{}", t.0);
         }
     } else {
         print_diags(&texts);
     }
-    if texts.is_empty() {
+    if texts.iter().all(|t| t.1) {
         ui::done(&format!("No errors in {} {}", ui::plural(files.len(), "file"), paint.dim(&format!("({})", ui::duration(started.elapsed())))));
         0
     } else {
@@ -382,20 +397,18 @@ fn cmd_fix(args: &[String]) -> i32 {
         // Fixing one error can reveal or remove others, so check again until nothing is fixed.
         for _round in 0..10 {
             let l = load_in(&file, root.as_deref());
-            match checked(&l, true) {
-                Ok(_) => {
+            // Safe fixes of warnings are applied too; only errors are left over.
+            let diags: Vec<diag::Diagnostic> = checked(&l, true).1.into_iter().filter(|d| !d.warning || !l.src.path_of(d.span.lo).starts_with("<std>")).collect();
+            let n = apply_safe_fixes(&l.src, &diags);
+            total += n;
+            if n == 0 {
+                if has_errors(&diags) {
+                    let texts: Vec<String> = diags.iter().filter(|d| !d.warning).map(|d| diag::render(&l.src, d, &ui::Paint::of(ui::Stream::Err))).collect();
+                    remaining.insert(file.clone(), texts);
+                } else {
                     remaining.remove(&file);
-                    break;
                 }
-                Err(diags) => {
-                    let n = apply_safe_fixes(&l.src, &diags);
-                    total += n;
-                    if n == 0 {
-                        let texts: Vec<String> = diags.iter().map(|d| diag::render(&l.src, d, &ui::Paint::of(ui::Stream::Err))).collect();
-                        remaining.insert(file.clone(), texts);
-                        break;
-                    }
-                }
+                break;
             }
         }
     }

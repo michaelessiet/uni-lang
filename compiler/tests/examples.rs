@@ -176,6 +176,39 @@ fn compiler_error_regressions() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Warnings: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`. They
+/// do not fail the check, and `uni fix` applies their safe fixes, after which none is left.
+#[test]
+fn warnings() {
+    let dir = std::env::temp_dir().join(format!("uni-warnings-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = vec![];
+    for name in error_files("compiler/tests/warnings") {
+        let file = format!("compiler/tests/warnings/{}.uni", name);
+        let out = uni(&["check", &file]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/warnings/{}.expected", name));
+        if got != want || out.status.code() != Some(0) {
+            failures.push(format!("{}: exit status {:?}\n--- got\n{}--- want\n{}", name, out.status.code(), got, want));
+        }
+        let out = uni(&["check", "--json", &file]);
+        let got: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| parse_json(l)).collect();
+        let want = parse_json(&read(&format!("compiler/tests/warnings/{}.json", name)));
+        if got.first() != Some(&want) || got.iter().any(|d| d.str("severity") != "warning") {
+            failures.push(format!("{}:\n got {:?}\nwant {:?}", name, got, want));
+        }
+        let copy = dir.join(format!("{}.uni", name));
+        std::fs::copy(root().join(&file), &copy).unwrap();
+        let fixed = uni(&["fix", copy.to_str().unwrap()]);
+        let after = uni(&["check", copy.to_str().unwrap()]);
+        if !fixed.status.success() || !after.status.success() || String::from_utf8_lossy(&after.stderr).contains("warning[") {
+            failures.push(format!("{}: `uni fix` left:\n{}", name, String::from_utf8_lossy(&after.stderr)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// "Applying a fix's edits to the file must make it compile."
 #[test]
 fn error_fixes_compile() {
@@ -437,11 +470,15 @@ fn explain_examples() {
         let (code, kind) = name.split_once('_').unwrap();
         let r = uni(&["check", path.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&r.stderr).to_string();
-        if kind == "right" && !r.status.success() {
-            failures.push(format!("{} right example does not compile:\n{}", code, stderr));
+        if kind == "right" && (!r.status.success() || stderr.contains("warning[")) {
+            failures.push(format!("{} right example does not compile, or warns:\n{}", code, stderr));
         }
         if kind == "wrong" {
-            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[")).map(|l| &l[..5]).collect();
+            // An error's wrong example fails with its code; a warning's builds and warns.
+            if code.starts_with('W') && !r.status.success() {
+                failures.push(format!("{} wrong example does not compile:\n{}", code, stderr));
+            }
+            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[").or_else(|| l.strip_prefix("warning["))).map(|l| &l[..5]).collect();
             if codes.len() != 1 || !codes.contains(code) {
                 failures.push(format!("{} wrong example reports {:?}", code, codes));
             }

@@ -280,6 +280,10 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0707 | `await` in a part of an expression that may not run |
 | E0708 | `await` on something that is not a task |
 | E0900 | A feature this compiler does not support yet |
+| W0001 | Warning: a number interpolated on its own, as in `"\\d{4}"` (safe fix: `\{4\}`) |
+
+Warnings (`W` codes) are shown as `warning[W0001]` and never stop a build;
+`uni fix` applies their safe fixes.
 
 A debug-build check that fails prints `panic: <what happened>` and the
 `--> file:line:col` of the operation to standard error, and exits with status

@@ -52,6 +52,8 @@ builds with every check on. The suites:
   applied to the file, which must then compile.
 - `compiler_error_regressions`: `compiler/tests/errors/*.uni` against their `.expected`
   text; their fixes must compile too.
+- `warnings`: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`;
+  they must still build, and `uni fix` must leave no warning.
 - `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
 - `module_errors`, `module_fixes_compile`: programs of several files that must not
   compile, in `compiler/tests/modules/`.
