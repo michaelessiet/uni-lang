@@ -1,0 +1,17 @@
+// `<<` keeps the bits that fit, in debug and release builds alike: a negative value or one that
+// overflows is shifted as its bits.
+fn main() {
+    var z: i8 = -1
+    z = z << 3
+    const w: i64 = -5
+    const one: i64 = 1
+    var y: i64 = -3
+    y <<= 62
+    const u: u8 = 200
+    print(z)
+    print(w << 2)
+    print(one << 63)
+    print(y)
+    print(u << 1)
+    print(w >> 1)
+}

@@ -234,7 +234,10 @@ Precedence, highest first:
 
 - Integer `/` truncates toward zero and `%` is the remainder, as in C.
 - `+%`, `-%` and `*%` wrap on overflow. The plain operators treat overflow as a
-  bug (section 15).
+  bug (section 15), and so do `MIN / -1` and `MIN % -1` of a signed type.
+- `<<` keeps the bits that fit: `-1 << 3` is `-8`, and bits shifted past the
+  top are lost. A shift by a negative amount or by the type's width or more
+  is a bug.
 - Floating-point arithmetic is evaluated exactly as written: operations are
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function.
@@ -1467,7 +1470,8 @@ behaviour is undefined, exactly as in C.
 | Bug | Debug build | Release build |
 |---|---|---|
 | Index or slice out of bounds | Trap | Unchecked |
-| Integer overflow with `+ - *`, division by zero | Trap | Unchecked |
+| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
+| A shift by a negative amount or by the type's width or more | Trap | Unchecked |
 | `as` to a type that cannot hold the value | Trap | Unchecked |
 | `opt!` on `None` | Trap | Unchecked |
 | `assert` failing | Trap | Removed |

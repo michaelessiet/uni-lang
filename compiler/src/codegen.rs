@@ -5232,6 +5232,10 @@ impl<'a> Gen<'a> {
                         if self.debug() {
                             let f = if op == BinOp::Shl { "shl" } else { "shr" };
                             format!("uni_{}_{}({}, (int64_t)({}), {})", f, name, a, b, self.loc(span))
+                        } else if op == BinOp::Shl {
+                            // Bits shifted out are lost, as in a debug build; a signed `<<` in C
+                            // is undefined for a negative value or one that overflows.
+                            format!("(({})((uint64_t)({}) << ({})))", ct, a, b)
                         } else {
                             format!("(({})({} {} {}))", ct, a, op.text(), b)
                         }

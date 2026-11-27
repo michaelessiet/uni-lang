@@ -264,6 +264,8 @@ fn debug_traps() {
         ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":5:11"),
         ("fn main() {\n    const n = 70000\n    print(n as u16)\n}\n", "70000 does not fit in `u16`", ":3:11"),
         ("fn main() {\n    const z = 0\n    print(10 / z)\n}\n", "division by zero", ":3:11"),
+        // The remainder is 0, but C's `%` is undefined for it: a release build would crash.
+        ("fn main() {\n    const m: i32 = -2147483648\n    const d: i32 = -1\n    print(m % d)\n}\n", "integer overflow: -2147483648 % -1 does not fit in `i32`", ":4:11"),
         ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
         ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
