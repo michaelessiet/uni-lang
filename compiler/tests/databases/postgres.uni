@@ -44,6 +44,10 @@ fn blocking(db: postgres.Database): Result<void> {
         return
     })
     print("blocking commit: {kept}")
+    const age = db.transaction_blocking((tx) => {
+        return tx.query_blocking("select age from uni_test_people where name = 'Blo'")?[0].int("age")
+    })
+    print("blocking, given back: {age}")
     const other = postgres.connect_blocking(os.env("UNI_TEST_POSTGRES_URL") ?? "")?
     print("blocking connect: {other.query_blocking("select 1 as one")?[0]}")
     other.close_blocking()
@@ -111,6 +115,17 @@ async fn main(): Result<void> {
         print("  after a failed statement: {await tx.query("select 1")}")
     })
     print("swallowed: {swallowed}")
+    // A transaction gives back what its body returns.
+    const id = await db.transaction(async (tx) => {
+        const added = await tx.query("insert into uni_test_people (name, age) values ($1, $2) returning id", [sql.text("Hal"), sql.int(9)])?
+        return added[0].int("id")
+    })?
+    const name = await db.transaction<String>(async (tx) => {
+        const rows = await tx.query("select name from uni_test_people where id = $1", [sql.int(id)])?
+        return rows[0].text("name")
+    })?
+    print("added in a transaction: {name}")
+    await db.exec("delete from uni_test_people where id = $1", [sql.int(id)])?
     print("people: {await total(Box.new(db.copy()))?}")
 
     // Several tasks at once share the pool's three connections.

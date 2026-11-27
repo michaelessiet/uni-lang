@@ -33,6 +33,10 @@ fn blocking(path: str): Result<void> {
         return error("changed my mind")
     })
     print("blocking rollback: {undone}")
+    const lines = db.transaction_blocking((tx) => {
+        return tx.query_blocking("select count(*) as n from log")?[0].int("n")
+    })?
+    print("blocking, given back: {lines}")
     for row in db.query_blocking("select id, line from log order by id")? {
         print("  {row.int("id")} {row.text("line")}")
     }
@@ -108,6 +112,27 @@ async fn main(): Result<void> {
         const done = await inserts.remove(0)
         print("insert: id {done?.last_insert_id()}")
     }
+
+    // A transaction gives back what its body returns; an error still rolls it back.
+    const id = await db.transaction(async (tx) => {
+        const added = await tx.exec("insert into people (name, age) values (?, ?)", [sqlite.text("Max"), sqlite.int(7)])?
+        await tx.exec("update people set age = age + 1 where id = ?", [sqlite.int(added.last_insert_id())])?
+        return added.last_insert_id()
+    })?
+    print("in a transaction: id {id}")
+    const named = await db.transaction<String>(async (tx) => {
+        const r = await tx.query("select name, age from people where id = ?", [sqlite.int(id)])?
+        return "{r[0].text("name")} is {r[0].int("age")}"
+    })
+    print("given back: {named}")
+    const none = await db.transaction(async (tx) => {
+        await tx.exec("delete from people where id = ?", [sqlite.int(id)])?
+        if id > 0 {
+            return error("kept")
+        }
+        return id
+    })
+    print("rolled back: {none}, still there: {(await db.query("select count(*) as n from people where id = ?", [sqlite.int(id)])?)[0].int("n")}")
 
     // Errors say what went wrong, and where.
     print(await db.exec("selct * from people"))

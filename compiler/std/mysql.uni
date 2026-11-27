@@ -389,8 +389,8 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     // Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
-    // back when it returns an error, which `transaction` then gives back.
-    pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
+    // back when it returns an error. Gives back what `body` returns.
+    pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
         const s = await self.acquire()?
         defer self.release(s)
         _ = await run_exec(s, "start transaction", [])?
@@ -440,7 +440,7 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    pub fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void> {
+    pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         const s = self.acquire_blocking()?
         defer self.release(s)
         _ = run_exec_blocking(s, "start transaction", [])?

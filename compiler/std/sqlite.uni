@@ -81,9 +81,10 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     // Runs `body` in a transaction, which is committed when it returns `Ok` and rolled back
-    // when it returns an error. Other statements on the database wait until it has finished.
-    // Inside, use `tx`, not the database: a statement on `db` would wait for the transaction.
-    pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
+    // when it returns an error. Gives back what `body` returns. Other statements on the
+    // database wait until it has finished. Inside, use `tx`, not the database: a statement on
+    // `db` would wait for the transaction.
+    pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
         if !(await self.gate.receive() ?? false) {
             return Err(self.closed())
         }
@@ -133,7 +134,7 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    pub fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void> {
+    pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         if !(self.gate.receive_blocking() ?? false) {
             return Err(self.closed())
         }

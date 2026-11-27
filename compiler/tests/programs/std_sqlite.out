@@ -27,6 +27,9 @@ meanwhile:
 insert: id 9
 insert: id 10
 insert: id 11
+in a transaction: id 12
+given back: Ok("Max is 8")
+rolled back: Err(Error { message: "kept" }), still there: 1
 Err(Error { message: "cannot run \"selct * from people\": near \"selct\": syntax error" })
 Err(Error { message: "cannot run \"select * from nobody\": no such table: nobody" })
 Err(Error { message: "cannot run \"insert into people (name) values (?)\": UNIQUE constraint failed: people.name" })
@@ -41,6 +44,7 @@ closed twice is fine
 blocking, inside the transaction: 3
 blocking commit: Ok()
 blocking rollback: Err(Error { message: "changed my mind" })
+blocking, given back: 3
   1 one
   2 two
   3 three

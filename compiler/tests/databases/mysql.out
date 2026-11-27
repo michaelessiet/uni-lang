@@ -31,11 +31,13 @@ true true 70000
 inside: 5
 Err(Error { message: "changed my mind" })
 Some(1062)
+id true: fifth
 title: first
 title: second
 title: third
 title: fourth
 title: in a transaction
+title: fifth
 -- the pool
 6 answers on 2 connections
 n: 3
@@ -43,12 +45,12 @@ n: 3
 true true
 n: 4
 -- blocking
-2 rows: n: 1, n: 2
+2 rows: n: 1, n: 2, sum 3
 -- logging in
 Some(1045) Some("28000")
 the other URLs: ok
 -- through the `sql` interfaces
-5
-[n: 3]
-5
+6
+[n: 4]
+6
 the database is closed

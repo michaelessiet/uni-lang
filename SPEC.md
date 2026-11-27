@@ -1307,7 +1307,7 @@ async fn main(): Result<void> {
 | `sqlite.open(path)`, `sqlite.open_blocking(path)` | `Result<Database>`; the file is created when missing, and `":memory:"` is a database in memory |
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
 | `db.query(sql, params)` | `Result<List<Row>>`, from one statement |
-| `db.transaction(body)` | `body: fn(Tx): Task<Result<void>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; other statements wait for it |
+| `db.transaction<T>(body)` | `body: fn(Tx): Task<Result<T>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; gives back what `body` returns; other statements wait for it |
 | `db.close()` | After the statements asked for before it; then every use is an error |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
 | `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |

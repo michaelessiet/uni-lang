@@ -117,6 +117,16 @@ async fn main(): Result<void> {
         return
     })
     print(mysql.error_code(failed.err()!))
+    // A transaction gives back what its body returns.
+    const id = await db.transaction(async (tx) => {
+        const added = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("fifth")])?
+        return added.last_insert_id()
+    })?
+    const title = await db.transaction<String>(async (tx) => {
+        const rows = await tx.query("select title from uni_notes where id = ?", [mysql.int(id)])?
+        return rows[0].text("title")
+    })?
+    print("id {id > 0}: {title}")
     for row in await db.query("select title from uni_notes order by id")? {
         print(row)
     }
@@ -238,15 +248,16 @@ fn blocking(url: str): Result<String> {
     defer db.close_blocking()
     db.ping_blocking()?
     _ = db.exec_blocking("create table uni_blocking (n int)")?
-    db.transaction_blocking((tx) => {
+    // A transaction gives back what its body returns.
+    const sum = db.transaction_blocking((tx) => {
         _ = tx.exec_blocking("insert into uni_blocking values (?), (?)", [mysql.int(1), mysql.int(2)])?
         const rows = tx.query_blocking("select sum(n) as s from uni_blocking")?
         if rows[0].int("s") != 3 {
             return error("a wrong sum")
         }
-        return
+        return rows[0].int("s")
     })?
     const rows = db.query_blocking("select n from uni_blocking where n > ? order by n", [mysql.int(0)])?
     _ = db.exec_blocking("drop table uni_blocking")?
-    return "{rows.len} rows: {rows[0]}, {rows[1]}"
+    return "{rows.len} rows: {rows[0]}, {rows[1]}, sum {sum}"
 }

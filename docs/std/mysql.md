@@ -110,11 +110,11 @@ Copies of a `Database` share the pool. Close it when done.
 |---|---|
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to its placeholders, in order, and gives `Result<Changes>`. Without parameters `sql` may hold several statements separated by `;`, as a schema script does |
 | `db.query(sql, params = [])` | The rows, as `Result<List<Row>>`. With several statements, the rows of the first that gives any |
-| `db.transaction(body)` | Runs `body: fn(Tx): Task<Result<void>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` then gives back |
+| `db.transaction<T>(body)` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns: `T` is told by its `return`, `void` when it returns nothing, and may be written out, as in `db.transaction<i64>(...)` |
 | `db.ping()` | Checks that the server answers |
 | `db.server_version()` | As `8.0.36` or `10.11.6-MariaDB`, from the first login |
 | `db.close()` | Closes the connections; those in use close when their statement ends. From then on every operation gives an error. Closing twice is harmless |
-| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `ping_blocking`, `close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
+| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `ping_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
 
 A connection that waited in the pool for more than ten seconds is checked with a ping before it
 is used, since the server (or something in between) may have closed it; one that fails is

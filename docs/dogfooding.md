@@ -22,7 +22,7 @@ uni test examples/24_notes_service
 |---|---|
 | `main.uni` | The app as a `shared` value, handlers as closures over it (one an async closure), a router with middleware, `serve`, a graceful `stop`, and starting again from the saved database |
 | `notes/note.uni` | Structs with defaults, an enum implementing `Display`, `Result<T, E>` with a custom error, JSON in and out, `test` blocks |
-| `notes/store.uni` | The notes in SQLite: a table of notes and one of tags, statements on a worker thread, transactions, `?` placeholders, a value out of a transaction through a `Mutex` |
+| `notes/store.uni` | The notes in SQLite: a table of notes and one of tags, statements on a worker thread, transactions, `?` placeholders, a new note's id given back by its transaction |
 | `web/session.uni` | Sessions in cookies signed with HMAC-SHA256, constant-time comparison, base64url |
 | `web/live.uni` | A WebSocket hub: every client hears each change; clients that are gone are dropped |
 | `web/api.uni` | The JSON API: path parameters, query search, form login, validation (400, 422), ownership checks (404), 201 with `location`, 204; a draft taken out of a `Result` by `match`, and `await` inside an `if` value |
@@ -82,6 +82,16 @@ memory:
 The check runs with the move checker, following the function's control flow, with fields
 tracked separately; the standard library and every example compiled unchanged under it.
 
+A transaction could not give back a value: with
+`fn transaction<T>(own body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` was
+E0107, since a closure's parameter types were not inferred while `T` was unknown, and a
+method's type arguments could not be written out. So `notes/store.uni` took a new note's id
+out of its transaction through a `Mutex`. Now a closure passed to a generic call is checked
+with the parameter types already told and its result tells the rest, `db.transaction<i64>(...)`
+may be written, and the store's transactions return the id and whether the note was found.
+The same work found that an async method of a generic struct copied its receiver into the
+task as the generic struct, which did not compile.
+
 ### The rough edges, fixed
 
 The first version of this document listed ten places where Uni got in the way. All ten are
@@ -128,12 +138,6 @@ fixed, each with a regression test, and the example no longer works around them.
   frees it twice.
 - **An async closure cannot change what it captures**: every call gets copies. State that
   handlers share goes behind `shared mut` or a `Mutex`, as the example does.
-- **A closure's parameter types are not inferred for a generic parameter** whose type
-  parameter appears only in the closure's result: with
-  `fn transaction<T>(body: fn(Tx): Task<Result<T>>)`, `db.transaction((tx) => ...)` is
-  E0107, and a method's type arguments cannot be written out. So `db.transaction` takes a
-  body that returns `Result<void>`, and `notes/store.uni` takes a new note's id out of its
-  transaction through a `Mutex`.
 - **A task cancelled in the middle of a `db.transaction`** leaves the transaction open and
   the database's other statements waiting, since nothing runs when a task is dropped.
 

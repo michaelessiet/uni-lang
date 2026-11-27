@@ -432,10 +432,10 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     // Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
-    // back when it returns an error, which `transaction` then gives back. When a statement in
-    // it failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is
-    // an error too. Inside, use `tx`.
-    pub async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void> {
+    // back when it returns an error. Gives back what `body` returns. When a statement in it
+    // failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
+    // error too. Inside, use `tx`.
+    pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
         const (c, _) = await self.acquire()?
         defer self.release(c)
         await c.exec("begin", [])?
@@ -445,7 +445,7 @@ pub struct Database implements common.Database, common.Executor {
             if tag == "ROLLBACK" {
                 return error("the transaction was rolled back, because a statement in it failed")
             }
-            return
+            return result
         }
         _ = await c.exec("rollback", [])
         return result
@@ -509,7 +509,7 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    pub fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void> {
+    pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         const (c, _) = self.acquire_blocking()?
         defer self.release(c)
         c.exec_blocking("begin", [])?
@@ -519,7 +519,7 @@ pub struct Database implements common.Database, common.Executor {
             if tag == "ROLLBACK" {
                 return error("the transaction was rolled back, because a statement in it failed")
             }
-            return
+            return result
         }
         _ = c.exec_blocking("rollback", [])
         return result

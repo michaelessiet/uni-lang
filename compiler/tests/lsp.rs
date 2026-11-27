@@ -168,6 +168,25 @@ fn hover_definition_and_references() {
 }
 
 #[test]
+fn method_type_arguments() {
+    let mut c = Client::start();
+    let store = root().join("examples/24_notes_service/notes/store.uni");
+    let (doc, text) = c.open(&store);
+    // A generic method shows its type parameter; written out, the type arguments come between
+    // the name and the parentheses.
+    let t = text.replacen("n.id = await self.db.transaction(", "n.id = await self.db.transaction<i64>(", 1);
+    c.change(&doc, &t);
+    assert!(c.diagnostics(&store).is_empty());
+    let want = "async fn Database.transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>";
+    let h = c.at("textDocument/hover", &doc, at(&t, "transaction<i64>", 0, 3));
+    let shown = h.get("contents").get("value").str().unwrap();
+    assert!(shown.starts_with(&format!("```uni\n{}\n```", want)), "{}", shown);
+    let s = c.at("textDocument/signatureHelp", &doc, at(&t, "transaction<i64>(async", 0, 17));
+    assert_eq!(s.get("signatures").items()[0].get("label").str(), Some(want));
+    assert_eq!(s.get("activeParameter").int(), Some(0));
+}
+
+#[test]
 fn rename_across_files() {
     let mut c = Client::start();
     let store = root().join("examples/24_notes_service/notes/store.uni");

@@ -24,10 +24,12 @@ async fn main(): Result<void> {
     await db.exec("drop table if exists notes; create table notes (id serial primary key, title text not null, at timestamptz default now())")?
     const added = await db.query("insert into notes (title) values ($1) returning id", [sql.text("Groceries")])?
     print("note {added[0].int("id")}")
-    await db.transaction(async (tx) => {
+    const gone = await db.transaction(async (tx) => {
         await tx.exec("insert into notes (title) values ($1), ($2)", [sql.text("Taxes"), sql.text("Tea")])?
-        await tx.exec("delete from notes where title = $1", [sql.text("Groceries")])?
+        const c = await tx.exec("delete from notes where title = $1", [sql.text("Groceries")])?
+        return c.count()
     })?
+    print("{gone} removed")
     for row in await db.query("select id, title from notes where title like $1 order by id", [sql.text("T%")])? {
         print("{row.int("id")} {row.text("title")}")
     }
@@ -40,6 +42,7 @@ async fn main(): Result<void> {
 
 ```
 note 1
+1 removed
 2 Taxes
 3 Tea
 Some("23502")
@@ -135,12 +138,15 @@ A pool of connections. Copies refer to the same pool. Close it when done.
 |---|---|
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to `$1`, `$2`, ... Without `params`, `sql` may hold several statements separated by `;`, such as a schema, which run in turn. Gives `Result<Changes>`; `c.count()` is the rows inserted, changed or deleted |
 | `db.query(sql, params = [])` | The rows of one statement, as `Result<List<Row>>` |
-| `db.transaction(body)` | Runs `body: fn(Tx): Task<Result<void>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` gives back. If a statement in it failed, PostgreSQL has rolled it back even when `body` returns `Ok`, and `transaction` gives an error |
+| `db.transaction<T>(body)` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns. If a statement in it failed, PostgreSQL has rolled it back even when `body` returns `Ok`, and `transaction` gives an error |
 | `db.listen(channel): Task<Result<Listener>>` | Waits for `NOTIFY` on `channel`, on a connection of its own outside the pool |
 | `db.notify(channel, payload = "")` | Sends a notification |
 | `db.close()` | Closes the connections; those in use close when their statement ends. Afterwards every operation is an error |
 | `db.config(): Config` | The settings of the pool |
-| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
+| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
+
+`T` is what the body returns, `void` when it returns nothing, and may be written out:
+`db.transaction<i64>(...)`. Through `sql.Database` the body returns `Result<void>`.
 
 `Changes.last_insert_id()` is always 0: PostgreSQL does not tell the id of a new row. Write
 `insert ... returning id` and `query` it.
