@@ -289,11 +289,22 @@ pub fn run_exe(ctx: &Ctx, exe: &Path) -> Out {
 pub fn differential(ctx: &Ctx, file: &Path, builds: &[Build]) -> Vec<Failure> {
     let mut fails = vec![];
     let mut reference: Option<(String, Out)> = None;
+    // A program that ends with a bug on purpose: builds that check must all stop at it the same
+    // way; a release build without checks may do anything there.
+    let expect_trap = std::fs::read_to_string(file).map(|s| s.contains("// expects a trap")).unwrap_or(false);
     for b in builds {
+        if expect_trap && b.flags.contains(&"--release") && !b.flags.contains(&"--checked") {
+            continue;
+        }
         let exe = match build(ctx, file, b) {
             Ok(e) => e,
             Err(f) => {
+                // The same C error in a second build: the others would only repeat it.
+                let again = fails.iter().any(|g: &Failure| g.kind == f.kind && g.key == f.key);
                 fails.push(f);
+                if again {
+                    break;
+                }
                 continue;
             }
         };
@@ -322,7 +333,7 @@ pub fn differential(ctx: &Ctx, file: &Path, builds: &[Build]) -> Vec<Failure> {
             }
         }
         let code = out.code.unwrap_or(-1);
-        if code == 101 && out.stderr.contains("panic:") {
+        if code == 101 && out.stderr.contains("panic:") && !expect_trap {
             let l = first_line_with(&out.stderr, "panic:").unwrap_or("");
             fails.push(Failure { kind: "trap".into(), build: b.name.into(), key: normalize(l), detail: out.stderr.clone() });
             continue;
@@ -330,6 +341,10 @@ pub fn differential(ctx: &Ctx, file: &Path, builds: &[Build]) -> Vec<Failure> {
         if code >= 128 && !sanitized {
             fails.push(Failure { kind: "crash".into(), build: b.name.into(), key: format!("signal {}", code - 128), detail: out.stderr.clone() });
             continue;
+        }
+        // Ending normally means the check was left out (a `?` in `main` may end it first).
+        if expect_trap && code == 0 {
+            fails.push(Failure { kind: "no-trap".into(), build: b.name.into(), key: "a bug at the end of `main` was not stopped".into(), detail: out.stderr.clone() });
         }
         match &reference {
             None => reference = Some((b.name.to_string(), out)),
@@ -516,7 +531,9 @@ pub fn front(ctx: &Ctx, src: &str, rng: &mut Rng, with_lsp: bool) -> Vec<Failure
             // Accepted: it must build.
             let b = &BUILDS[0];
             if let Err(f) = build(ctx, &file, b) {
-                if f.kind != "timeout" {
+                // A build may refuse it with an error of its own (no `main`); only C that does not
+                // compile, or a panic, is a bug.
+                if f.kind == "cc-error" || f.kind == "panic" {
                     fails.push(Failure { kind: format!("{} (mutated)", f.kind), ..f });
                 }
             }
@@ -628,7 +645,9 @@ pub fn lsp(ctx: &Ctx, src: &str, rng: &mut Rng) -> Option<Failure> {
         return Some(Failure { kind: "timeout".into(), build: "lsp".into(), key: "uni lsp does not exit".into(), detail: String::new() });
     }
     if let Some(p) = panic_in(&out) {
-        return Some(Failure { kind: "panic".into(), build: "lsp".into(), key: normalize(&p), detail: out.stderr });
+        // The whole session, to replay with `uni lsp < FILE`.
+        let session = String::from_utf8_lossy(&input).to_string();
+        return Some(Failure { kind: "panic".into(), build: "lsp".into(), key: normalize(&p), detail: format!("{}\n--- lsp session\n{}", out.stderr, session) });
     }
     for i in &ids {
         if !out.stdout.contains(&format!("\"id\":{},", i)) && !out.stdout.contains(&format!("\"id\":{}}}", i)) {

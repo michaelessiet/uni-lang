@@ -250,6 +250,8 @@ pub struct Features {
     pub spawn: bool,
     pub mutex: bool,
     pub two_locks: bool,
+    /// The program ends with a bug a debug build must stop at.
+    pub trap: bool,
 }
 
 pub const FEATURE_NAMES: &[&str] = &[
@@ -272,6 +274,7 @@ pub const FEATURE_NAMES: &[&str] = &[
     "spawn",
     "mutex",
     "two_locks",
+    "trap",
 ];
 
 impl Features {
@@ -296,6 +299,7 @@ impl Features {
             spawn: rng.pct(50),
             mutex: rng.pct(30),
             two_locks: rng.pct(5),
+            trap: rng.pct(8),
         }
     }
 
@@ -320,6 +324,7 @@ impl Features {
             "spawn" => &mut self.spawn,
             "mutex" => &mut self.mutex,
             "two_locks" => &mut self.two_locks,
+            "trap" => &mut self.trap,
             _ => return false,
         };
         *f = on;
@@ -1114,6 +1119,7 @@ impl Gen {
             "wrapval" => "fn wrapval<T>(own x: T): Wrap<T> {\n    return Wrap.Val(x)\n}\n".to_string(),
             "wrapnone" => "fn wrapnone<T>(own x: T, c: bool): Wrap<T> {\n    if c {\n        return Wrap<T>.Nothing\n    }\n    return Wrap<T>.Val(x)\n}\n".to_string(),
             "typed" => "fn typed<T>(own x: T): T {\n    return x\n}\n".to_string(),
+            "ident" => "@noinline\nfn ident(x: i64): i64 {\n    return x\n}\n".to_string(),
             "cellof" => "fn cellof<T>(own x: T, n: i64): Cell<T> {\n    return Cell<T> { v: x, n: n }\n}\n".to_string(),
             "mkadd" => "fn mkadd(k: i64): fn(i64): i64 {\n    return (x) => x +% k\n}\n".to_string(),
             "scoreall" => "fn scoreall<T: Scorer>(xs: [T]): i64 {\n    var s: i64 = 0\n    for x in xs {\n        s = s +% x.score()\n    }\n    return s\n}\n".to_string(),
@@ -1769,7 +1775,7 @@ impl Gen {
                 format!("(({} & 127) as char)", x)
             }
             1 => {
-                let x = self.bx(&Ty::Int(IntK::U8), d);
+                let x = self.rx(&Ty::Int(IntK::U8), d);
                 format!("(({} & 127) as char)", x)
             }
             _ => self.lit(&Ty::Char),
@@ -1956,7 +1962,7 @@ impl Gen {
     }
 
     /// `match` over an enum value, as an expression of type `ty`.
-    fn match_expr(&mut self, ty: &Ty, d: u32, own: bool) -> Option<String> {
+    fn match_expr(&mut self, ty: &Ty, d: u32, _own: bool) -> Option<String> {
         let ei = self.rng.below(self.enums.len() as u64) as usize;
         let scrut = self.bx(&Ty::Enum(ei), d);
         let e = self.enums[ei].clone();
@@ -2005,7 +2011,7 @@ impl Gen {
         Some(format!("(match {} {{ {} }})", scrut, arms.join(", ")))
     }
 
-    fn int_match_expr(&mut self, ty: &Ty, d: u32, own: bool) -> Option<String> {
+    fn int_match_expr(&mut self, ty: &Ty, d: u32, _own: bool) -> Option<String> {
         let k = self.int_kind();
         let scrut = self.rx(&Ty::Int(k), d);
         let mut arms = vec![];
@@ -2216,8 +2222,10 @@ impl Gen {
             if f.multiline && f.strings { 1 } else { 0 },        // 19 multi-line string
             if self.f.is_async { 4 } else { 0 },                 // 20 await
             if f.interfaces && self.has_scorer { 1 } else { 0 }, // 21 interfaces
+            if f.mutex && (self.f.is_async || self.f.print) { 2 } else { 0 }, // 22 mutexes and threads
         ];
         match self.rng.weighted(&w) {
+            0 if self.rng.pct(15) => self.s_extra(d),
             0 => self.s_decl(d),
             1 => self.s_assign(d),
             2 => self.s_trace(d),
@@ -2239,7 +2247,8 @@ impl Gen {
             18 => self.s_struct(d),
             19 => self.s_multiline(d),
             20 => self.s_await(d),
-            _ => self.s_interface(d),
+            21 => self.s_interface(d),
+            _ => self.s_mutex(d),
         }
         false
     }
@@ -2480,13 +2489,21 @@ impl Gen {
         };
         self.flush_pending();
         self.line(&hdr);
+        // While a `for mut` element is in use, the list is reached only through it.
+        let mutable = hdr.starts_with("for mut");
         self.var_mut(at).frozen += 1;
+        if mutable {
+            self.var_mut(at).excluded = true;
+        }
         self.loop_body(8, d, &move |g: &mut Gen| {
             for (n, t, kind) in &binds {
                 g.declare(n, t.clone(), *kind);
             }
         });
         self.var_mut(at).frozen -= 1;
+        if mutable {
+            self.var_mut(at).excluded = false;
+        }
         self.line("}");
     }
 
@@ -3413,6 +3430,206 @@ impl Gen {
         self.var_mut(at).moved = true;
     }
 
+    /// Less common forms: tuple bindings, parsing, `?` on an optional, text iterators, sorting
+    /// structs, a field's `mut self` method, `assert`, an immutable `shared` value.
+    fn s_extra(&mut self, d: u32) {
+        match self.rng.below(8) {
+            0 => {
+                let a = self.fresh("v");
+                let b = self.fresh("v");
+                let ta = self.scalar_ty();
+                let x = self.ex(&ta, 1);
+                let x = if self.needs_context(&ta) {
+                    self.need("typed");
+                    format!("typed<{}>({})", self.ty_s(&ta), x)
+                } else {
+                    x
+                };
+                let y = self.ex(&i64t(), 1);
+                self.flush_pending();
+                self.line(&format!("const ({}, {}) = ({}, {})", a, b, x, y));
+                // The first one's type is whatever the literal became: only the second is used.
+                self.declare(&b, i64t(), VK::Const);
+            }
+            1 => {
+                let k = *self.rng.pick(&INTS);
+                let text = self.rng.pick(&["\"12\"", "\"-7\"", "\"x\"", "\"300\"", "\"\"", "\" 4\"", "\"99999999999999999999\""]).to_string();
+                let v = self.fresh("v");
+                let dflt = self.int_lit(k);
+                self.line(&format!("const {}: {} = {}.parse({}) ?? {}", v, k.name(), k.name(), text, dflt));
+                self.declare(&v, Ty::Int(k), VK::Const);
+                if self.f.trace {
+                    let h = self.hash_of(&Ty::Int(k), &v);
+                    self.line(&format!("mix(mut t, {})", h));
+                }
+            }
+            2 if matches!(self.f.ret, Some(Ty::Opt(_))) && self.f.no_hoist == 0 => {
+                let et = self.scalar_ty();
+                let o = self.rx(&Ty::Opt(Box::new(et.clone())), 1);
+                let v = self.fresh("v");
+                self.flush_pending();
+                self.line(&format!("const {} = {}?", v, o));
+                self.declare(&v, et, VK::Const);
+            }
+            3 if self.feat.strings => {
+                let s = self.rx(&Ty::String, 1);
+                let v = self.fresh("v");
+                let chain = match self.rng.below(4) {
+                    0 => format!("{}.split(\",\").count()", paren(&s)),
+                    1 => format!("{}.chars().filter((c) => c != 'a').count()", paren(&s)),
+                    2 => format!("{}.bytes().map((b) => b as i64).sum()", paren(&s)),
+                    _ => format!("{}.lines().count()", paren(&s)),
+                };
+                self.flush_pending();
+                self.line(&format!("const {}: i64 = {}", v, chain));
+                self.declare(&v, i64t(), VK::Const);
+            }
+            4 if !self.structs.is_empty() && self.feat.collections => {
+                let si = self.rng.below(self.structs.len() as u64) as usize;
+                if !self.structs[si].fields.iter().all(|f| matches!(f.ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::String)) {
+                    return self.s_decl(d);
+                }
+                let v = self.fresh("v");
+                let n = self.rng.range(1, 4);
+                let items: Vec<String> = (0..n).map(|_| self.struct_lit(si, 1)).collect();
+                let sn = self.structs[si].name.clone();
+                self.flush_pending();
+                self.line(&format!("var {}: List<{}> = [{}]", v, sn, items.join(", ")));
+                self.line(&format!("{}.sort()", v));
+                self.declare(&v, Ty::List(Box::new(Ty::Struct(si))), VK::Var);
+                if self.f.trace {
+                    let h = self.hash_of(&Ty::List(Box::new(Ty::Struct(si))), &v);
+                    self.line(&format!("mix(mut t, {})", h));
+                }
+            }
+            5 => {
+                // A `mut self` method on a field of a struct variable.
+                let cands = self.changeable(&|t| matches!(t, Ty::Struct(_)));
+                let cands: Vec<_> = cands.into_iter().filter(|&at| matches!(self.var(at).ty, Ty::Struct(si) if self.structs[si].fields.iter().any(|f| matches!(f.ty, Ty::Struct(_))))).collect();
+                if cands.is_empty() {
+                    return self.s_decl(d);
+                }
+                let at = *self.rng.pick(&cands);
+                let v = self.var(at).clone();
+                let Ty::Struct(si) = v.ty else { unreachable!() };
+                let fl = self.structs[si].fields.iter().find(|f| matches!(f.ty, Ty::Struct(_))).unwrap().clone();
+                let Ty::Struct(fi) = fl.ty else { unreachable!() };
+                let bump = self.structs[fi].bump.clone().unwrap();
+                self.var_mut(at).excluded = true;
+                let k = self.bx(&i64t(), 1);
+                self.var_mut(at).excluded = false;
+                self.flush_pending();
+                self.line(&format!("{}.{}.{}({})", v.name, fl.name, bump, k));
+            }
+            6 => {
+                self.f.no_hoist += 1;
+                let c = self.cond(1);
+                self.f.no_hoist -= 1;
+                // Always true: a condition or its negation.
+                self.line(&format!("assert ({}) || !({})", c, c));
+            }
+            _ if !self.structs.is_empty() => {
+                let si = self.rng.below(self.structs.len() as u64) as usize;
+                let h = self.fresh("h");
+                let lit = self.struct_lit(si, 1);
+                self.flush_pending();
+                self.line(&format!("const {} = shared {}", h, lit));
+                let h2 = self.fresh("h");
+                self.line(&format!("const {} = {}", h2, h));
+                if self.f.trace {
+                    self.line(&format!("mix(mut t, ref_count({}) as u64)", h));
+                    self.need("hs");
+                    self.line(&format!("mix(mut t, hs(\"{{{}}}\"))", h2));
+                }
+            }
+            _ => self.s_decl(d),
+        }
+    }
+
+    /// A bug at the end of `main`, which debug and `--checked` builds must stop at with the same
+    /// message. The values come from a function, so the C compiler cannot see them.
+    fn trap_stmt(&mut self) {
+        self.line("// expects a trap");
+        let k = *self.rng.pick(&INTS);
+        let t = k.name();
+        let (a, b, op) = match self.rng.below(9) {
+            0 => (k.max().to_string(), "1".to_string(), "+"),
+            1 if k.signed() => (lit_text(k.min()), "1".to_string(), "-"),
+            1 => ("0".to_string(), "1".to_string(), "-"),
+            2 => (k.max().to_string(), "2".to_string(), "*"),
+            3 => ("7".to_string(), "0".to_string(), "/"),
+            4 => ("7".to_string(), "0".to_string(), "%"),
+            5 if k.signed() => (lit_text(k.min()), "-1".to_string(), "/"),
+            6 => ("1".to_string(), k.bits().to_string(), "<<"),
+            7 => {
+                self.line("const xs: List<i64> = [1, 2, 3]");
+                let i = self.rng.range(3, 9);
+                self.line(&format!("print(xs[ident({})])", i));
+                self.need("ident");
+                return;
+            }
+            _ => {
+                let v = self.rng.range(300, 70000);
+                self.line(&format!("const big: i64 = ident({})", v));
+                self.line("print(big as u8)");
+                self.need("ident");
+                return;
+            }
+        };
+        let b = if b.starts_with('-') { format!("({})", b) } else { b };
+        self.line(&format!("const a: {} = {}", t, a));
+        self.line(&format!("const b: {} = {}", t, b));
+        self.line(&format!("print(trap_op_{}(a, b))", t));
+        let f = format!("fn trap_op_{t}(a: {t}, b: {t}): {t} {{\n    return a {op} b\n}}\n");
+        if self.helpers.insert(format!("trap_op_{}", t)) {
+            self.helper_src.push_str(&f);
+            self.helper_src.push('\n');
+        }
+    }
+
+    /// A mutex that spawned closures change, and its value read back once they finish.
+    fn s_mutex(&mut self, _d: u32) {
+        let m = self.fresh("mx");
+        let start = self.int_lit(IntK::I64);
+        self.line(&format!("const {}: Mutex<i64> = Mutex.new({})", m, start));
+        let other = if self.feat.two_locks {
+            let o = self.fresh("mx");
+            let k = self.rng.range(0, 9);
+            self.line(&format!("const {}: Mutex<i64> = Mutex.new({})", o, k));
+            Some(o)
+        } else {
+            None
+        };
+        let n = self.rng.range(1, 3);
+        let mut tasks = vec![];
+        for _ in 0..n {
+            let tk = self.fresh("tk");
+            let k = self.rng.range(-5, 5);
+            // Operators whose result does not depend on the order the threads run in.
+            let op = *self.rng.pick(&["^=", "|=", "&="]);
+            let body = match (&other, self.rng.below(2)) {
+                // Two different mutexes in one statement.
+                (Some(o), 0) => format!("{}.lock() {} {}.lock()", m, op, o),
+                _ => format!("{}.lock() {} {}", m, op, k),
+            };
+            self.line(&format!("const {} = spawn(() => {{", tk));
+            self.line(&format!("    {}", body));
+            self.line("})");
+            tasks.push(tk);
+        }
+        for tk in tasks {
+            if self.f.is_async {
+                self.line(&format!("await {}", tk));
+            } else {
+                self.line(&format!("{}.wait()", tk));
+            }
+        }
+        let v = self.fresh("v");
+        self.line(&format!("const {}: i64 = {}.lock()", v, m));
+        self.declare(&v, i64t(), VK::Const);
+        let _ = v;
+    }
+
     fn s_await(&mut self, _d: u32) {
         let cands: Vec<usize> = (0..self.fns.len()).filter(|&i| i < self.f.index && self.fns[i].is_async && self.fns[i].cost * self.f.mult <= BUDGET).collect();
         if self.feat.spawn && (cands.is_empty() || self.rng.pct(30)) && !self.pures.is_empty() {
@@ -3785,6 +4002,9 @@ impl Gen {
         }
         self.pop_scope();
         self.line("print(\"trace {t.h} {t.n}\")");
+        if self.feat.trap {
+            self.trap_stmt();
+        }
         self.ind = 0;
         self.out.push_str("}\n");
     }

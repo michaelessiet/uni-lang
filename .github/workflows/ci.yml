@@ -58,6 +58,13 @@ jobs:
       - name: Tests
         working-directory: compiler
         run: cargo test --release
+      # A short fuzzing run over fixed seeds (CONTRIBUTING.md, "Fuzzing"): each generated
+      # program must check, give the same output in every build and run clean under ASan and
+      # UBSan, and broken versions of it must not crash `uni check`, `uni fmt` or `uni lsp`.
+      - name: Fuzzing (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler/fuzz
+        run: cargo build --release && ./target/release/uni-fuzz run --seeds 0..120 --jobs 2 --quick --front
 
   editors:
     name: Editors and highlighters

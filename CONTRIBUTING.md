@@ -96,6 +96,59 @@ A change to code generation or the runtime must keep the C-parity gate:
 `python3 bench/run.py` (or `--instructions` on a noisy machine). See
 [bench/README.md](bench/README.md).
 
+### Fuzzing
+
+`compiler/fuzz` is `uni-fuzz`, a separate crate with no dependencies. It writes random Uni
+programs that are well typed and always end, and checks the compiler against them. Build
+the compiler first; `uni-fuzz` uses `compiler/target/release/uni` (or `$UNI`, or `--uni`).
+
+```
+cd compiler && cargo build --release
+cd fuzz && cargo build --release
+./target/release/uni-fuzz run --time 3600 --jobs 2          # an hour, two programs at a time
+./target/release/uni-fuzz run --seeds 0..200 --front        # with broken source as well
+```
+
+For each seed, `run` writes a program (`uni-fuzz gen SEED` prints it), runs `uni check`
+on it, builds it in debug, `--release` and `--release --checked` with clang and gcc and
+under gcc's ASan and UBSan, runs every build and compares their output, and checks that
+`uni fmt` gives a program it then leaves alone. Each function mixes the values it works out
+into a trace that `main` prints, so a wrong value anywhere shows. `--front` also gives
+`uni check`, `uni fmt` and `uni lsp` broken versions of each program: they must not panic
+or hang, `uni fmt` must be idempotent, and broken source that `uni check` accepts must
+build. `--quick` builds only in debug, release and ASan; `--no-sanitize` skips ASan.
+
+A failure is reported once per kind, with the first seed that showed it, and kept in
+`compiler/fuzz/work/failures/KIND/` as the program and a `.txt` with what went wrong:
+
+| Kind | Means |
+|---|---|
+| `panic` | `uni` itself panicked |
+| `rejected` | `uni check` refused a program the generator thought valid: a bug in the generator or in the checker |
+| `cc-error` | the generated C did not compile |
+| `crash`, `sanitizer`, `leak` | a build crashed, or ASan or UBSan reported something |
+| `trap` | a debug-build check stopped a program the generator made safe |
+| `mismatch` | two builds printed different things |
+| `fmt`, `lsp`, `json`, `timeout` | the tools misbehaved, or something hung |
+
+To work on one:
+
+```
+./target/release/uni-fuzz one SEED                 # every step for one seed
+./target/release/uni-fuzz reduce work/failures/KIND/sSEED.uni --kind KIND -o small.uni
+```
+
+`reduce` deletes lines, blocks and parts of expressions while the program still fails with
+the same signature, then formats the result. It takes a few minutes. Shrink what is left by
+hand, then add it as a test in `compiler/tests/programs/` (or `errors/`) as below, with a
+commit that says it was found by uni-fuzz. `--without FEATURE` (see `uni-fuzz features`)
+keeps a known bug out of a long run; `--with FEATURE` turns a feature on in every program.
+
+When the language gains something, teach `compiler/fuzz/src/gen.rs` to write it. Everything
+it writes must be valid: it tracks each variable's type and whether it is moved or frozen by
+a view, copies owned values unless it moves a variable it will not use again, and guards
+every operation that can trap. CI runs a short fixed range of seeds on Linux.
+
 ### Editor tooling
 
 Each folder in `editors/` has its own tests, run in CI with the tools installed:
