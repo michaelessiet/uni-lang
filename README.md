@@ -24,23 +24,95 @@ fn main(): Result<void> {
 
 ## Status
 
-The compiler builds every runnable example, every error example, and the
-benchmark program; what is left follows the plan below.
+Uni is experimental (0.1). Expect breaking changes: the language, the standard library and
+the commands may all change before 1.0.
+
+It runs on **Linux and macOS, on x86_64 and arm64**. Windows is not supported yet: the
+runtime has no Windows code. On Windows, use WSL.
 
 | Part | State |
 |---|---|
 | Language specification | [SPEC.md](SPEC.md), version 0.1 draft |
+| Guide and standard library reference | [docs/guide/](docs/guide/getting-started.md), [docs/std/](docs/std/README.md) |
 | Example programs with expected output | [examples/](examples/README.md) |
 | Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |
-| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`, `fmt`, `fix`, `explain` and the package manager; examples 01-24 pass |
+| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`, `fmt`, `fix`, `explain`, `lsp`, `dev` and the package manager; every example passes |
+| Editors and highlighters | [editors/](editors/README.md) |
 | Benchmarks and the C-parity gate | [bench/](bench/README.md); Uni is measured against C on every kernel |
 | CSV benchmark | [bench/csv/](bench/csv/README.md): a 50 MB file made, parsed, sorted and summed in Uni, C, Rust, Go and Python |
 
+## Install
+
+With the install script, which puts `uni` in `~/.uni/bin`:
+
 ```
-cd compiler && cargo build --release && cd ..
-compiler/target/release/uni run examples/01_hello.uni
-python3 bench/run.py
+curl -fsSL https://raw.githubusercontent.com/michaelessiet/uni-lang/main/install.sh | sh
 ```
+
+It checks the download against its SHA-256 and prints the line to add to your `PATH`.
+`UNI_VERSION=0.1.0` picks a version and `UNI_INSTALL_DIR` another folder.
+
+Or take an archive from the [releases](https://github.com/michaelessiet/uni-lang/releases):
+`uni-<version>-<target>.tar.gz` for `linux-x86_64`, `linux-aarch64`, `macos-arm64` and
+`macos-x86_64`, each with a `.sha256` file. The archive holds one executable, `uni`; the
+standard library and the C runtime are built into it.
+
+Or with Cargo (Rust 1.82 or later):
+
+```
+cargo install --git https://github.com/michaelessiet/uni-lang uni
+```
+
+Or from source:
+
+```
+git clone https://github.com/michaelessiet/uni-lang && cd uni-lang/compiler
+cargo build --release          # compiler/target/release/uni
+```
+
+What `uni` needs on the machine:
+
+- **A C compiler**, always: Uni compiles to C. `clang`, `cc` or `gcc`, whichever is found
+  first, or `$UNI_CC`. On macOS, `xcode-select --install`; on Linux, your package manager's
+  `clang` or `gcc`.
+- **clang** for programs that import C headers (`import c "header.h"`), even when another
+  compiler builds them.
+- **OpenSSL** (libssl 1.1 or 3) for TLS in `net` and `http`. It is loaded only when a
+  program first uses TLS, so programs build and run without it otherwise.
+- **git** for packages, and **lldb** or **gdb** for debugging with `uni build -g`.
+
+To remove Uni, delete `~/.uni`: it holds the installed `uni`, the build cache and
+downloaded packages.
+
+Then:
+
+```
+uni new hello
+uni run hello
+```
+
+The [guide](docs/guide/getting-started.md) goes on from there.
+
+## Safety in release builds
+
+A debug build (`uni run`, `uni test`) checks bounds, overflow, `opt!` and changes to
+`shared mut` data while a view of it is in use, and stops with a file and line. A plain
+`uni build --release` leaves these checks out, as C would (SPEC.md section 15). Most such
+bugs show up in debug builds and tests. The `shared mut` one is different: the compiler
+follows one handle at a time, so a change made through one handle while a view made
+through another is in use can only be caught at run time, and in a plain release build it
+is not caught at all.
+
+A server whose handlers share `shared mut` state should ship with
+`uni build --release --checked`, which keeps every check in the optimised program (the CSV
+benchmark ran about 13% slower with them), or keep that state in a `Mutex`.
+
+## Helping
+
+Uni is young, and the most useful help is writing programs in it and reporting what gets
+in the way. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send changes.
+Good places to start are the open questions in [SPEC.md section 24](SPEC.md#24-open-questions)
+and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfooding.md).
 
 ## Plan
 
