@@ -18,6 +18,9 @@ pub struct Parser<'a> {
     /// next statement or item, so that the rest of the file is still understood.
     recover: bool,
     errors: Vec<Diagnostic>,
+    /// While a `match` guard is parsed, the position of its arm's `=>`: a parenthesized
+    /// expression before it is not a closure, as in `Some(n) if (n > 3) => ...`.
+    arm_arrow: Option<usize>,
 }
 
 /// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`. A
@@ -51,7 +54,7 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
             }
         }
     };
-    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![] };
+    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
     let program = p.program().unwrap_or(Program { items: vec![], public: vec![] });
     errors.extend(p.errors);
     crate::diag::normalize(&mut errors);
@@ -1017,7 +1020,15 @@ impl<'a> Parser<'a> {
             while self.eat(&Tok::Pipe) {
                 pats.push(self.pattern()?);
             }
-            let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+            let guard = if self.eat(&Tok::If) {
+                let saved = self.arm_arrow;
+                self.arm_arrow = self.arrow_ahead();
+                let g = self.expr();
+                self.arm_arrow = saved;
+                Some(g?)
+            } else {
+                None
+            };
             self.expect(Tok::FatArrow)?;
             let body = if self.at(&Tok::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
             arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
@@ -1430,8 +1441,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The position of the first `=>` ahead outside brackets: the arrow of a `match` arm whose
+    /// guard starts here.
+    fn arrow_ahead(&self) -> Option<usize> {
+        let mut depth = 0;
+        for i in self.pos..self.toks.len() {
+            match self.toks[i].tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                Tok::FatArrow if depth == 0 => return Some(i),
+                Tok::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn is_closure_ahead(&self) -> bool {
-        // `(` ... `)` `=>`
+        // `(` ... `)` `=>`, unless that `=>` is the arrow of the arm whose guard this is.
         let mut depth = 0;
         let mut i = self.pos;
         while i < self.toks.len() {
@@ -1440,7 +1472,7 @@ impl<'a> Parser<'a> {
                 Tok::RParen => {
                     depth -= 1;
                     if depth == 0 {
-                        return i + 1 < self.toks.len() && self.toks[i + 1].tok == Tok::FatArrow;
+                        return i + 1 < self.toks.len() && self.toks[i + 1].tok == Tok::FatArrow && self.arm_arrow != Some(i + 1);
                     }
                 }
                 Tok::Eof | Tok::Newline => return false,
@@ -1499,7 +1531,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![] };
+                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));
