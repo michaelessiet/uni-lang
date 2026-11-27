@@ -20,9 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Debuggers and OpenSSL (Linux)
+      - name: Debuggers, OpenSSL and SQLite (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev libsqlite3-0
       - name: Tests
         working-directory: compiler
         run: cargo test --release

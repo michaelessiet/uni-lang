@@ -1017,3 +1017,264 @@ static bool uni_string_from_utf8(uni_str b, uni_String *out, uni_String *err) {
     *out = s;
     return true;
 }
+
+/* ---------- SQLite, through libsqlite3 loaded when first needed ---------- */
+
+static struct {
+    bool loaded;
+    const char *problem;
+    int (*open_v2)(const char *, void **, int, const char *);
+    int (*close_v2)(void *);
+    int (*busy_timeout)(void *, int);
+    const char *(*errmsg)(void *);
+    const char *(*errstr)(int);
+    int (*prepare_v2)(void *, const char *, int, void **, const char **);
+    int (*bind_parameter_count)(void *);
+    int (*bind_null)(void *, int);
+    int (*bind_int64)(void *, int, int64_t);
+    int (*bind_double)(void *, int, double);
+    int (*bind_text64)(void *, int, const char *, uint64_t, void (*)(void *), unsigned char);
+    int (*bind_blob64)(void *, int, const void *, uint64_t, void (*)(void *));
+    int (*step)(void *);
+    int (*column_count)(void *);
+    const char *(*column_name)(void *, int);
+    int (*column_type)(void *, int);
+    int64_t (*column_int64)(void *, int);
+    double (*column_double)(void *, int);
+    const unsigned char *(*column_text)(void *, int);
+    const void *(*column_blob)(void *, int);
+    int (*column_bytes)(void *, int);
+    int (*finalize)(void *);
+    void *(*db_handle)(void *);
+    int (*changes)(void *);
+    int (*total_changes)(void *);
+    int64_t (*changes64)(void *);
+    int64_t (*total_changes64)(void *);
+    int64_t (*last_insert_rowid)(void *);
+} uni_sqlite;
+
+static pthread_once_t uni_sqlite_once = PTHREAD_ONCE_INIT;
+
+static void uni_sqlite_load_once(void) {
+    /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
+     * and MacPorts. */
+    const char *names[] = {getenv("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
+                           "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib", "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
+                           "/opt/local/lib/libsqlite3.dylib", "libsqlite3.dylib"};
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
+        if (names[i] && names[i][0]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        uni_sqlite.problem = "SQLite needs libsqlite3, which was not found; install it (the libsqlite3-0 package on Debian and Ubuntu) or set UNI_LIBSQLITE3 to its file";
+        return;
+    }
+    bool ok = true;
+#define UNI_SQLITE_SYM(name) ok = ((*(void **)&uni_sqlite.name = dlsym(h, "sqlite3_" #name)) != NULL) && ok
+    UNI_SQLITE_SYM(open_v2);
+    UNI_SQLITE_SYM(close_v2);
+    UNI_SQLITE_SYM(busy_timeout);
+    UNI_SQLITE_SYM(errmsg);
+    UNI_SQLITE_SYM(errstr);
+    UNI_SQLITE_SYM(prepare_v2);
+    UNI_SQLITE_SYM(bind_parameter_count);
+    UNI_SQLITE_SYM(bind_null);
+    UNI_SQLITE_SYM(bind_int64);
+    UNI_SQLITE_SYM(bind_double);
+    UNI_SQLITE_SYM(bind_text64);
+    UNI_SQLITE_SYM(bind_blob64);
+    UNI_SQLITE_SYM(step);
+    UNI_SQLITE_SYM(column_count);
+    UNI_SQLITE_SYM(column_name);
+    UNI_SQLITE_SYM(column_type);
+    UNI_SQLITE_SYM(column_int64);
+    UNI_SQLITE_SYM(column_double);
+    UNI_SQLITE_SYM(column_text);
+    UNI_SQLITE_SYM(column_blob);
+    UNI_SQLITE_SYM(column_bytes);
+    UNI_SQLITE_SYM(finalize);
+    UNI_SQLITE_SYM(db_handle);
+    UNI_SQLITE_SYM(changes);
+    UNI_SQLITE_SYM(total_changes);
+    UNI_SQLITE_SYM(last_insert_rowid);
+    /* Optional: 3.37 and newer count more than 2^31 changes. */
+    *(void **)&uni_sqlite.changes64 = dlsym(h, "sqlite3_changes64");
+    *(void **)&uni_sqlite.total_changes64 = dlsym(h, "sqlite3_total_changes64");
+#undef UNI_SQLITE_SYM
+    if (!ok) {
+        uni_sqlite.problem = "the SQLite library found lacks functions Uni needs: SQLite 3.8.7 or newer is required";
+        return;
+    }
+    uni_sqlite.loaded = true;
+}
+
+static void uni_sqlite_message(uni_String *err, const char *m) {
+    *err = (uni_String){0};
+    uni_string_push(err, (uni_str){(const uint8_t *)m, (int64_t)strlen(m)});
+}
+
+/* A connection, where the text of the statement prepared last ended, and how many changes
+ * the connection had made before it. */
+typedef struct uni_sqlite_db {
+    void *db;
+    int64_t tail;
+    int64_t total;
+} uni_sqlite_db;
+
+static int64_t uni_sqlite_total(void *db) {
+    return uni_sqlite.total_changes64 ? uni_sqlite.total_changes64(db) : uni_sqlite.total_changes(db);
+}
+
+static bool uni_sys_sqlite_open(uni_str path, int64_t *out, uni_String *err) {
+    pthread_once(&uni_sqlite_once, uni_sqlite_load_once);
+    if (!uni_sqlite.loaded) {
+        uni_sqlite_message(err, uni_sqlite.problem);
+        return false;
+    }
+    char *p = uni_cpath(path);
+    void *db = NULL;
+    /* Read and write, created when missing; the connection's own mutex guards it on any thread. */
+    int rc = uni_sqlite.open_v2(p, &db, 0x02 | 0x04 | 0x10000 /* READWRITE | CREATE | FULLMUTEX */, NULL);
+    free(p);
+    if (rc != 0) {
+        const char *why = db ? uni_sqlite.errmsg(db) : uni_sqlite.errstr(rc);
+        *err = uni_io_error("open the database", path, 0);
+        uni_string_push(err, (uni_str){(const uint8_t *)": ", 2});
+        uni_string_push(err, (uni_str){(const uint8_t *)why, (int64_t)strlen(why)});
+        if (db) uni_sqlite.close_v2(db);
+        return false;
+    }
+    /* Another process that holds the database locked is waited for, up to five seconds. */
+    uni_sqlite.busy_timeout(db, 5000);
+    uni_sqlite_db *d = (uni_sqlite_db *)uni_alloc_zeroed(1, sizeof *d);
+    d->db = db;
+    *out = (int64_t)(intptr_t)d;
+    return true;
+}
+
+static void uni_sys_sqlite_close(int64_t h) {
+    uni_sqlite_db *d = (uni_sqlite_db *)(intptr_t)h;
+    if (!d) return;
+    uni_sqlite.close_v2(d->db);
+    free(d);
+}
+
+/* The statement that starts at byte `start` of `sql`, or 0 when only spaces and comments are
+ * left; where it ends is kept for `uni_sys_sqlite_tail`. */
+static bool uni_sys_sqlite_prepare(int64_t h, uni_str sql, int64_t start, int64_t *out, uni_String *err) {
+    uni_sqlite_db *d = (uni_sqlite_db *)(intptr_t)h;
+    if (start < 0 || start > sql.len) start = sql.len;
+    if (sql.len - start > 0x7fffffff) {
+        uni_sqlite_message(err, "the SQL text is too long");
+        return false;
+    }
+    const char *text = sql.len > start ? (const char *)sql.ptr + start : "", *tail = NULL;
+    void *st = NULL;
+    int rc = uni_sqlite.prepare_v2(d->db, text, (int)(sql.len - start), &st, &tail);
+    if (rc != 0) {
+        uni_sqlite_message(err, uni_sqlite.errmsg(d->db));
+        return false;
+    }
+    d->tail = sql.len > start && tail ? start + (int64_t)(tail - text) : sql.len;
+    d->total = uni_sqlite_total(d->db);
+    *out = (int64_t)(intptr_t)st;
+    return true;
+}
+
+static int64_t uni_sys_sqlite_tail(int64_t h) {
+    return ((uni_sqlite_db *)(intptr_t)h)->tail;
+}
+
+static int64_t uni_sys_sqlite_param_count(int64_t st) {
+    return uni_sqlite.bind_parameter_count((void *)(intptr_t)st);
+}
+
+/* Binds placeholder `i` (from 1): `kind` 0 is null, 1 `n`, 2 `x`, 3 `s` as text, 4 `s` as a blob. */
+static bool uni_sys_sqlite_bind(int64_t st, int64_t i, int kind, int64_t n, double x, uni_str s, uni_String *err) {
+    void *s3 = (void *)(intptr_t)st;
+    void (*transient)(void *) = (void (*)(void *))(intptr_t)-1;
+    int rc;
+    switch (kind) {
+    case 0: rc = uni_sqlite.bind_null(s3, (int)i); break;
+    case 1: rc = uni_sqlite.bind_int64(s3, (int)i, n); break;
+    case 2: rc = uni_sqlite.bind_double(s3, (int)i, x); break;
+    case 3: rc = uni_sqlite.bind_text64(s3, (int)i, s.len ? (const char *)s.ptr : "", (uint64_t)s.len, transient, 1 /* UTF-8 */); break;
+    default: rc = uni_sqlite.bind_blob64(s3, (int)i, s.len ? (const void *)s.ptr : "", (uint64_t)s.len, transient); break;
+    }
+    if (rc != 0) {
+        uni_sqlite_message(err, uni_sqlite.errmsg(uni_sqlite.db_handle(s3)));
+        return false;
+    }
+    return true;
+}
+
+/* Runs the statement to its next row: true when there is one, false when it has finished. */
+static bool uni_sys_sqlite_step(int64_t st, bool *out, uni_String *err) {
+    void *s3 = (void *)(intptr_t)st;
+    int rc = uni_sqlite.step(s3);
+    if (rc == 100 /* ROW */ || rc == 101 /* DONE */) {
+        *out = rc == 100;
+        return true;
+    }
+    uni_sqlite_message(err, uni_sqlite.errmsg(uni_sqlite.db_handle(s3)));
+    return false;
+}
+
+static int64_t uni_sys_sqlite_column_count(int64_t st) {
+    return uni_sqlite.column_count((void *)(intptr_t)st);
+}
+
+static uni_String uni_sys_sqlite_column_name(int64_t st, int64_t i) {
+    const char *n = uni_sqlite.column_name((void *)(intptr_t)st, (int)i);
+    if (!n) n = "";
+    return uni_string_from_utf8_lossy((uni_str){(const uint8_t *)n, (int64_t)strlen(n)});
+}
+
+/* 1 integer, 2 real, 3 text, 4 blob, 5 null, as SQLite numbers them. */
+static int64_t uni_sys_sqlite_column_type(int64_t st, int64_t i) {
+    return uni_sqlite.column_type((void *)(intptr_t)st, (int)i);
+}
+
+static int64_t uni_sys_sqlite_column_int(int64_t st, int64_t i) {
+    return uni_sqlite.column_int64((void *)(intptr_t)st, (int)i);
+}
+
+static double uni_sys_sqlite_column_real(int64_t st, int64_t i) {
+    return uni_sqlite.column_double((void *)(intptr_t)st, (int)i);
+}
+
+/* Text that is not UTF-8 gets U+FFFD where it is not. */
+static uni_String uni_sys_sqlite_column_text(int64_t st, int64_t i) {
+    void *s3 = (void *)(intptr_t)st;
+    const unsigned char *t = uni_sqlite.column_text(s3, (int)i);
+    int n = uni_sqlite.column_bytes(s3, (int)i);
+    if (!t || n <= 0) return (uni_String){0};
+    uni_str v = {(const uint8_t *)t, (int64_t)n};
+    if (uni_utf8_valid(v.ptr, v.len)) return uni_str_to_string(v);
+    return uni_string_from_utf8_lossy(v);
+}
+
+static uni_String uni_sys_sqlite_column_blob(int64_t st, int64_t i) {
+    void *s3 = (void *)(intptr_t)st;
+    const void *b = uni_sqlite.column_blob(s3, (int)i);
+    int n = uni_sqlite.column_bytes(s3, (int)i);
+    uni_String out = {0};
+    if (b && n > 0) uni_string_push_bytes(&out, b, (int64_t)n);
+    return out;
+}
+
+static void uni_sys_sqlite_finalize(int64_t st) {
+    if (st) uni_sqlite.finalize((void *)(intptr_t)st);
+}
+
+/* The rows the statement prepared last inserted, changed or deleted. SQLite keeps the count of
+ * the last statement that changed rows, so one that changed none, such as `create table`, is
+ * told apart by the connection's total not having moved. */
+static int64_t uni_sys_sqlite_changes(int64_t h) {
+    uni_sqlite_db *d = (uni_sqlite_db *)(intptr_t)h;
+    if (uni_sqlite_total(d->db) == d->total) return 0;
+    return uni_sqlite.changes64 ? uni_sqlite.changes64(d->db) : uni_sqlite.changes(d->db);
+}
+
+static int64_t uni_sys_sqlite_last_id(int64_t h) {
+    return uni_sqlite.last_insert_rowid(((uni_sqlite_db *)(intptr_t)h)->db);
+}

@@ -1526,6 +1526,34 @@ impl<'a> Gen<'a> {
                     st, st, rdrop, finish, start
                 )
             }
+            F::SysSqliteOpen => result(Some("int64_t"), false, format!("uni_sys_sqlite_open({}, {}, {})", a[0], vr, er)),
+            F::SysSqliteClose => format!("uni_sys_sqlite_close({})", a[0]),
+            F::SysSqlitePrepare => result(Some("int64_t"), false, format!("uni_sys_sqlite_prepare({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysSqliteTail => format!("uni_sys_sqlite_tail({})", a[0]),
+            F::SysSqliteParamCount => format!("uni_sys_sqlite_param_count({})", a[0]),
+            F::SysSqliteBindNull => result(None, false, format!("uni_sys_sqlite_bind({}, {}, 0, 0, 0, (uni_str){{0}}, {})", a[0], a[1], er)),
+            F::SysSqliteBindInt => result(None, false, format!("uni_sys_sqlite_bind({}, {}, 1, {}, 0, (uni_str){{0}}, {})", a[0], a[1], a[2], er)),
+            F::SysSqliteBindReal => result(None, false, format!("uni_sys_sqlite_bind({}, {}, 2, 0, {}, (uni_str){{0}}, {})", a[0], a[1], a[2], er)),
+            F::SysSqliteBindText => result(None, false, format!("uni_sys_sqlite_bind({}, {}, 3, 0, 0, {}, {})", a[0], a[1], a[2], er)),
+            F::SysSqliteBindBlob => {
+                let b = self.fresh_name("b");
+                let call = result(None, false, format!("uni_sys_sqlite_bind({}, {}, 4, 0, 0, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], a[1], b, b, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[2], b, a[2], call)
+            }
+            F::SysSqliteStep => result(Some("bool"), false, format!("uni_sys_sqlite_step({}, {}, {})", a[0], vr, er)),
+            F::SysSqliteColumnCount => format!("uni_sys_sqlite_column_count({})", a[0]),
+            F::SysSqliteColumnName => format!("uni_sys_sqlite_column_name({}, {})", a[0], a[1]),
+            F::SysSqliteColumnType => format!("uni_sys_sqlite_column_type({}, {})", a[0], a[1]),
+            F::SysSqliteColumnInt => format!("uni_sys_sqlite_column_int({}, {})", a[0], a[1]),
+            F::SysSqliteColumnReal => format!("uni_sys_sqlite_column_real({}, {})", a[0], a[1]),
+            F::SysSqliteColumnText => format!("uni_sys_sqlite_column_text({}, {})", a[0], a[1]),
+            F::SysSqliteColumnBlob => {
+                let lt = self.c_type(ty);
+                format!("({{ uni_String _r = uni_sys_sqlite_column_blob({}, {}); {} _l; memcpy(&_l, &_r, sizeof _l); _l; }})", a[0], a[1], lt)
+            }
+            F::SysSqliteFinalize => format!("uni_sys_sqlite_finalize({})", a[0]),
+            F::SysSqliteChanges => format!("uni_sys_sqlite_changes({})", a[0]),
+            F::SysSqliteLastId => format!("uni_sys_sqlite_last_id({})", a[0]),
             F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
             F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),
