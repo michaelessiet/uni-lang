@@ -1,0 +1,90 @@
+-- encoding
+*3|$3|SET|$3|key|$7|a value|
+*1|$4|PING|
+*2|$4|ECHO|$0||
+*2|$4|ECHO|$2|é|
+[42, 53, 13, 10, 36, 51, 13, 10, 83, 69, 84, 13, 10, 36, 49, 13, 10, 107, 13, 10, 36, 52, 13, 10, 0, 13, 10, 255, 13, 10, 36, 50, 13, 10, 45, 53, 13, 10, 36, 51, 13, 10, 50, 46, 53, 13, 10]
+2 *2|$4|INCR|$1|n|
+0
+-- decoding
+OK
+(error) ERR unknown command
+-42
+"hello"
+""
+nil
+nil
+[]
+[1, nil, [a, ["b"]]]
+"a\r\nb"
+nil
+true
+3.25
+-inf
+12345678901234567890123
+{a: 1, "b": [false]}
+{1, 2}
+>["message", "news", "hi"]
+"abcd"
+(error) ERR inner
+"value"
+error: the Redis reply is incomplete
+error: the Redis reply is incomplete
+error: not a Redis reply: it starts with `?`
+error: a Redis reply holds a bad number
+error: a Redis bulk string does not end where its length says
+error: a Redis reply holds a bad boolean
+error: a Redis reply holds a bad number
+error: a Redis reply is nested too deeply
+-- pieces
+OK | 1 | "abc" | ["x", nil] | nil
+[[1, 2], {k: {1.5}}] | 5 bytes left
+error: a Redis bulk string does not end where its length says
+2 1048576 7
+last 9999
+10000
+-- replies
+4
+Some("42")
+Some(42)
+Some(42.0)
+Some(7)
+None
+true
+Some(2.5)
+nil
+4
+1815
+nil
+[name, "Ada", year, 1815]
+Some(1815)
+true (error) WRONGTYPE no
+"\"\\\n\x01h"
+[-3, nil, 0.5, 99999999999999999999, {k: true}, {"s"}, >[(error) E x]]
+true
+$2|hi|
+-- urls
+localhost 6379 tls=false user= pass= db=0 name= protocol=2 timeout=10000 max=10
+localhost 6380 tls=false user= pass= db=2 name= protocol=2 timeout=10000 max=10
+cache.example.com 6390 tls=true user=user pass=p@ss:word db=15 name= protocol=2 timeout=10000 max=10
+127.0.0.1 6379 tls=false user= pass=secret db=0 name= protocol=2 timeout=10000 max=10
+::1 7000 tls=false user=alice pass= db=0 name= protocol=2 timeout=10000 max=10
+h 6379 tls=false user= pass= db=3 name=worker protocol=3 timeout=500 max=2
+127.0.0.1 6379 tls=false user= pass= db=0 name= protocol=2 timeout=10000 max=10
+h 6379 tls=false user= pass= db=4 name= protocol=2 timeout=10000 max=10
+error: a Redis URL starts with redis:// or rediss://
+error: bad Redis URL: the port "port" is not a number
+error: bad Redis URL: the port 70000 is out of range
+error: bad Redis URL: the database number "x" is not a number
+error: bad Redis URL: the protocol is 2 or 3, not 4
+error: bad Redis URL: unknown option "colour"
+error: bad Redis URL: an IPv6 address is missing its `]`
+error: bad Redis URL: a `%` escape is not hexadecimal
+-- client
+Some("hello world")
+Some("WRONGTYPE Operation against a key holding the wrong kind of value")
+[OK, 2, nil, (error) ERR no]
+true Redis at 127.0.0.1:PORT: cannot read from the connection: timed out
+Ok()
+Err(Error { message: "the Redis client is closed" })
+Some("cannot connect to Redis at 127.0.0.1:1: Connection refused")

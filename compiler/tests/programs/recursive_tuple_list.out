@@ -1,0 +1,3 @@
+Pairs([(Leaf(1), Leaf(2)), (Pairs([(Leaf(3), Leaf(4))]), Maybe([Some(Leaf(5)), None]))])
+15
+Tree { name: "root", children: [("a", Tree { name: "leaf", children: [] })] }

@@ -273,6 +273,12 @@ struct Gen<'a> {
     weak_types: HashSet<Ty>,
     /// Reference-counted boxes whose layout is written once every other type is defined.
     pending_rc: Vec<Ty>,
+    /// Tuples, optionals, results and arrays reached only through a pointer (as the elements
+    /// of a list), declared at once and defined later: a type that holds a list of them may be
+    /// one they hold, as `enum Node { Pairs(entries: List<(Node, Node)>) }`.
+    pending_ptr: Vec<(String, Ty)>,
+    /// The names of those declared and not yet defined.
+    declared_only: HashSet<String>,
     /// Debug builds: the places inside each `shared mut` type that the program changes, as
     /// (path of fields, inside an element). Each has a counter in the object.
     shared_changes: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
@@ -415,6 +421,8 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         scopes: vec![],
         weak_types: HashSet::new(),
         pending_rc: vec![],
+        pending_ptr: vec![],
+        declared_only: HashSet::new(),
         shared_changes: vec![],
         shared_checks: vec![],
         origins: HashMap::new(),
@@ -801,23 +809,41 @@ impl<'a> Gen<'a> {
                 let name = format!("uni_{}", self.mangle(t));
                 if !self.defined.contains(&name) {
                     self.define(&name, t);
+                } else if self.declared_only.remove(&name) {
+                    self.define_body(&name, t);
                 }
                 name
             }
         }
     }
 
-    /// The C type for a pointee: user types only need their forward declaration.
+    /// The C type for a pointee: user types only need their forward declaration, and so do
+    /// the types made of others by value, whose definition can wait.
     fn c_type_ptr(&mut self, t: &Ty) -> String {
         match t {
             Ty::Struct(id) => self.p.structs[*id].c_name.clone(),
             Ty::Enum(id) if !self.is_plain_enum(*id) => self.p.enums[*id].name.clone(),
+            Ty::Option(e) if is_ptr_box(e) => self.c_type(t),
+            Ty::Tuple(_) | Ty::Option(_) | Ty::Result(..) | Ty::Array(..) => {
+                let name = format!("uni_{}", self.mangle(t));
+                if self.defined.insert(name.clone()) {
+                    self.fwd.push_str(&format!("typedef struct {} {};\n", name, name));
+                    self.declared_only.insert(name.clone());
+                    self.pending_ptr.push((name.clone(), t.clone()));
+                }
+                name
+            }
             _ => self.c_type(t),
         }
     }
 
     fn define(&mut self, name: &str, t: &Ty) {
         self.defined.insert(name.to_string());
+        self.fwd.push_str(&format!("typedef struct {} {};\n", name, name));
+        self.define_body(name, t);
+    }
+
+    fn define_body(&mut self, name: &str, t: &Ty) {
         let body = match t {
             Ty::Slice(e) => format!("{} *ptr; int64_t len;", self.c_type_ptr(e)),
             Ty::List(e) => format!("{} *ptr; int64_t len; int64_t cap;", self.c_type_ptr(e)),
@@ -859,7 +885,6 @@ impl<'a> Gen<'a> {
             }
             _ => String::from("char unused;"),
         };
-        self.fwd.push_str(&format!("typedef struct {} {};\n", name, name));
         self.defs.push_str(&format!("struct {} {{ {} }};\n", name, body));
     }
 
@@ -2695,7 +2720,15 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
             self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
         }
-        while let Some(t) = self.pending_rc.pop() {
+        while let Some(t) = self.pending_rc.pop().or_else(|| {
+            // The types that waited for their definition, and the boxes they need.
+            while let Some((name, t)) = self.pending_ptr.pop() {
+                if self.declared_only.remove(&name) {
+                    self.define_body(&name, &t);
+                }
+            }
+            self.pending_rc.pop()
+        }) {
             let name = format!("uni_Rc_{}", self.mangle(&t));
             let it = self.c_type(&t);
             let weak = if self.has_weak(&t) { "int64_t weak; " } else { "" };

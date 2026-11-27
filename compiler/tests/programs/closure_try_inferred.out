@@ -1,0 +1,10 @@
+3 items
+Err(Error { message: "nothing to count" })
+4 items
+Err(Error { message: "nothing to count" })
+Ok()
+Err(Error { message: "nothing to count" })
+Ok(42)
+Err(Error { message: "invalid integer: \"x\"" })
+Some("hello")
+None

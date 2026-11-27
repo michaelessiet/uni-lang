@@ -363,7 +363,11 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
 ```
 
 - `(params) => expression` or `(params) => { statements }`. Parameter types are
-  inferred from the expected function type, or written `(x: i64) => ...`.
+  inferred from the expected function type, or written `(x: i64) => ...`. Without an
+  expected type, the closure returns the type of its body or of its first `return`. A `?`
+  in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
+  value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
+  returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
   there are no other arguments. `return` is not allowed inside a trailing block.
@@ -1065,9 +1069,9 @@ whose message names the operation, the path and the reason:
 error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
-`regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http` and
-`sqlite` are ordinary Uni source, built into the compiler and imported like the
-others. `docs/std/` describes each in full.
+`regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
+`sqlite` and `redis` are ordinary Uni source, built into the compiler and imported
+like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
 
@@ -1272,6 +1276,20 @@ async fn main(): Result<void> {
 | `enum Value { Null, Int, Real, Text, Blob }`; `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
 | `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
 | `row.get(name)`, `row.at(i)`, `row.len()`, `row.columns()`, `row.index(name)` | `Value` copies by name or position |
+
+**Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
+over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so
+tasks may share one. An error reply becomes the command's error, with the server's message.
+See [docs/std/redis.md](docs/std/redis.md).
+
+| `redis` | |
+|---|---|
+| `redis.connect(url)`, `redis.open(config)`, and `_blocking` | `Result<Client>`; `redis://user:pass@host:6379/2`, `rediss://` for TLS; `Config { host, port, tls, username, password, db, name, protocol, timeout_ms, max_connections }` |
+| `r.cmd(args)`, `r.run(redis.command(args).arg_bytes(data))` | `Result<Reply>`, for any command; `enum Reply { Simple, Error, Int, Bulk, Nil, Array, Double, Bool, Big, Map, Set, Push }` |
+| `r.get`, `set(key, value, ex, px, nx, xx)`, `del`, `exists`, `incr`, `incrby`, `decr`, `decrby`, `mget`, `mset`, `expire`, `ttl`, `keys`, `scan`, `scan_all`; `get_bytes`, `set_bytes` | Strings |
+| `r.hget`, `hset`, `hgetall`, `hdel`, `hincrby`; `lpush`, `rpush`, `lpop`, `rpop`, `lrange`, `llen`, `blpop`, `brpop`; `sadd`, `srem`, `smembers`, `sismember`; `zadd`, `zrange`, `zrange_withscores`, `zrem`, `zscore`, `zincrby`; `publish` | Hashes, lists, sets and sorted sets, typed alike over RESP2 and RESP3 |
+| `r.pipeline(p)`, `r.multi(p)`, `r.transaction(body)` | A `Pipeline` sent in one round trip; the same in `MULTI`/`EXEC`; `WATCH` on one connection, `None` when a watched key changed |
+| `r.subscriber()`, `sub.subscribe(channels)`, `sub.psubscribe(patterns)`, `sub.next(timeout_ms)` | Publish and subscribe on a connection of its own; `next` gives `Message { channel, pattern, data }`, or `None` once closed |
 
 ## 14. Unsafe code and C interop [core]
 

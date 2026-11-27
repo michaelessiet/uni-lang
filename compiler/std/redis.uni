@@ -1,0 +1,2529 @@
+// A Redis client, for Redis and the servers that speak its protocol (Valkey, KeyDB,
+// Dragonfly). It speaks RESP2, or RESP3 when the configuration asks for protocol 3.
+//
+// A `Client` keeps a pool of connections, so tasks may use one client at once: each command
+// takes a connection, sends, reads its reply and gives the connection back. In async code the
+// operations return tasks that wait on the event loop; each has a `_blocking` version for code
+// that is not async.
+import math
+import net
+
+// ---------- replies ----------
+
+// A reply from the server. RESP2 has the first six kinds; RESP3 adds the others.
+pub enum Reply implements Display {
+    // A status such as `OK` or `PONG`.
+    Simple(text: String)
+    // An error the server sent, such as `WRONGTYPE Operation against a key holding the wrong kind of value`.
+    // A command whose own reply is an error fails with it instead; this kind is seen inside
+    // the replies of a pipeline or a transaction.
+    Error(message: String)
+    Int(value: i64)
+    // A bulk string: any bytes.
+    Bulk(data: List<u8>)
+    // No value, as for a missing key.
+    Nil
+    Array(items: List<Reply>)
+    Double(value: f64)
+    Bool(value: bool)
+    // A number too large for 64 bits, as its digits.
+    Big(digits: String)
+    Map(entries: List<(Reply, Reply)>)
+    Set(items: List<Reply>)
+    // Data the server sent without being asked, such as a published message in RESP3.
+    Push(items: List<Reply>)
+
+    pub fn is_nil(self): bool {
+        return match self {
+            Nil => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_error(self): bool {
+        return match self {
+            Error(_) => true,
+            _ => false,
+        }
+    }
+
+    // The text of a simple or bulk string (with U+FFFD where it is not UTF-8), or of a big
+    // number.
+    pub fn as_text(self): String? {
+        return match self {
+            Simple(t) => Some(t.copy()),
+            Bulk(d) => Some(String.from_utf8_lossy(d)),
+            Big(t) => Some(t.copy()),
+            _ => None,
+        }
+    }
+
+    // The bytes of a bulk or simple string.
+    pub fn as_bytes(self): List<u8>? {
+        return match self {
+            Bulk(d) => Some(d.copy()),
+            Simple(t) => Some(t.bytes().to_list()),
+            _ => None,
+        }
+    }
+
+    // An integer, or a string that holds one.
+    pub fn as_int(self): i64? {
+        return match self {
+            Int(n) => Some(n),
+            Bulk(d) => parse_int(d, 0, d.len).ok(),
+            Simple(t) => i64.parse(t).ok(),
+            _ => None,
+        }
+    }
+
+    // A double, an integer, or a string that holds a number.
+    pub fn as_float(self): f64? {
+        return match self {
+            Double(x) => Some(x),
+            Int(n) => Some(n as f64),
+            Bulk(d) => parse_double(d, 0, d.len).ok(),
+            Simple(t) => parse_double(t.bytes().to_list(), 0, t.len).ok(),
+            _ => None,
+        }
+    }
+
+    // A RESP3 boolean, or an integer 0 or 1 as RESP2 gives them.
+    pub fn as_bool(self): bool? {
+        return match self {
+            Bool(b) => Some(b),
+            Int(n) => if n == 0 || n == 1 { Some(n == 1) } else { None },
+            _ => None,
+        }
+    }
+
+    // Copies of the elements of an array, set or push; a map's keys and values in turn; empty
+    // for other replies.
+    pub fn items(self): List<Reply> {
+        return match self {
+            Array(items) => items.copy(),
+            Set(items) => items.copy(),
+            Push(items) => items.copy(),
+            Map(entries) => flatten(entries),
+            _ => List<Reply>.new(),
+        }
+    }
+
+    // The number of elements of an array, set or push, or of entries of a map; 0 otherwise.
+    pub fn len(self): i64 {
+        return match self {
+            Array(items) => items.len,
+            Set(items) => items.len,
+            Push(items) => items.len,
+            Map(entries) => entries.len,
+            _ => 0,
+        }
+    }
+
+    // A copy of an element of an array, set or push; `Nil` when there is none.
+    pub fn at(self, index: i64): Reply {
+        return match self {
+            Array(items) => element(items, index),
+            Set(items) => element(items, index),
+            Push(items) => element(items, index),
+            _ => Reply.Nil,
+        }
+    }
+
+    // The value for `key` in a map, or in an array of keys and values as RESP2 gives maps;
+    // `Nil` when there is none.
+    pub fn get(self, key: str): Reply {
+        const pairs = pairs_of(self)
+        for p in pairs {
+            if p.0.as_text() == Some(key.copy()) {
+                return p.1.copy()
+            }
+        }
+        return Reply.Nil
+    }
+
+    // The reply in the protocol's own form, as a server would send it.
+    pub fn to_resp(self): List<u8> {
+        var out = List<u8>.new()
+        write_reply(mut out, self)
+        return out
+    }
+
+    // `OK`, `(error) ERR ...`, `42`, `"text"`, `nil`, `[1, "a"]`, `{"k": "v"}`.
+    pub fn display(self): String {
+        return match self {
+            Simple(t) => t.copy(),
+            Error(m) => "(error) {m}",
+            Int(n) => "{n}",
+            Bulk(d) => quote(d),
+            Nil => "nil".copy(),
+            Array(items) => "[{join(items)}]",
+            Double(x) => "{x}",
+            Bool(b) => "{b}",
+            Big(t) => t.copy(),
+            Map(entries) => "\{{join_pairs(entries)}\}",
+            Set(items) => "\{{join(items)}\}",
+            Push(items) => ">[{join(items)}]",
+        }
+    }
+}
+
+fn element(items: [Reply], index: i64): Reply {
+    if index >= 0 && index < items.len {
+        return items[index].copy()
+    }
+    return Reply.Nil
+}
+
+fn flatten(entries: [(Reply, Reply)]): List<Reply> {
+    var out = List<Reply>.new()
+    for e in entries {
+        out.push(e.0.copy())
+        out.push(e.1.copy())
+    }
+    return out
+}
+
+fn join(items: [Reply]): String {
+    var out = String.new()
+    for i, r in items {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(r.display())
+    }
+    return out
+}
+
+fn join_pairs(entries: [(Reply, Reply)]): String {
+    var out = String.new()
+    for i, e in entries {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("{e.0.display()}: {e.1.display()}")
+    }
+    return out
+}
+
+// Text in double quotes, with `"`, `\` and control bytes escaped as redis-cli shows them.
+fn quote(d: [u8]): String {
+    const text = String.from_utf8_lossy(d)
+    var out = "\"".copy()
+    for c in text.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if (c as i64) < 32 {
+            out.push("\\x{hex2(c as i64)}")
+        } else {
+            out.push_char(c)
+        }
+    }
+    out.push("\"")
+    return out
+}
+
+fn hex2(n: i64): String {
+    const digits = "0123456789abcdef"
+    return "{digits[n / 16..n / 16 + 1]}{digits[n % 16..n % 16 + 1]}"
+}
+
+// The pairs of a map, of a flat array of keys and values (RESP2), or of an array of
+// two-element arrays (RESP3's `ZRANGE ... WITHSCORES`).
+fn pairs_of(r: Reply): List<(Reply, Reply)> {
+    var out = List<(Reply, Reply)>.new()
+    match r {
+        Map(entries) => {
+            for e in entries {
+                out.push((e.0.copy(), e.1.copy()))
+            }
+        }
+        Array(items) => {
+            if items.len > 0 && items[0].len() == 2 {
+                for item in items {
+                    out.push((item.at(0), item.at(1)))
+                }
+            } else {
+                var i = 0
+                while i + 1 < items.len {
+                    out.push((items[i].copy(), items[i + 1].copy()))
+                    i += 2
+                }
+            }
+        }
+        _ => {}
+    }
+    return out
+}
+
+fn write_reply(mut out: List<u8>, r: Reply) {
+    match r {
+        Simple(t) => out.extend("+{t}\r\n".bytes().to_list()),
+        Error(m) => out.extend("-{m}\r\n".bytes().to_list()),
+        Int(n) => out.extend(":{n}\r\n".bytes().to_list()),
+        Bulk(d) => {
+            out.extend("${d.len}\r\n".bytes().to_list())
+            out.extend(d)
+            out.extend(CRLF)
+        }
+        Nil => out.extend("_\r\n".bytes().to_list()),
+        Array(items) => {
+            out.extend("*{items.len}\r\n".bytes().to_list())
+            for item in items {
+                write_reply(mut out, item)
+            }
+        }
+        Double(x) => out.extend(",{double_text(x)}\r\n".bytes().to_list()),
+        Bool(b) => out.extend(if b { "#t\r\n".bytes().to_list() } else { "#f\r\n".bytes().to_list() }),
+        Big(t) => out.extend("({t}\r\n".bytes().to_list()),
+        Map(entries) => {
+            out.extend("%{entries.len}\r\n".bytes().to_list())
+            for e in entries {
+                write_reply(mut out, e.0)
+                write_reply(mut out, e.1)
+            }
+        }
+        Set(items) => {
+            out.extend("~{items.len}\r\n".bytes().to_list())
+            for item in items {
+                write_reply(mut out, item)
+            }
+        }
+        Push(items) => {
+            out.extend(">{items.len}\r\n".bytes().to_list())
+            for item in items {
+                write_reply(mut out, item)
+            }
+        }
+    }
+}
+
+const CRLF: [u8; 2] = [13, 10]
+
+// ---------- the protocol ----------
+
+// The largest bulk string accepted, as Redis's own default `proto-max-bulk-len`.
+const MAX_BULK: i64 = 536870912
+
+// How deeply arrays may nest in a reply.
+const MAX_DEPTH: i64 = 64
+
+// A command in the protocol's form: an array of bulk strings.
+pub fn encode(args: [str]): List<u8> {
+    var text = "*{args.len}\r\n"
+    for a in args {
+        text.push("${a.len}\r\n{a}\r\n")
+    }
+    return text.bytes().to_list()
+}
+
+// The first whole reply in `data`; an error when it is incomplete or bad.
+pub fn decode(data: [u8]): Result<Reply> {
+    var d = Decoder {}
+    d.feed(data)
+    const r = d.next()?
+    return match r {
+        Some(reply) => Ok(reply.copy()),
+        None => error("the Redis reply is incomplete"),
+    }
+}
+
+// Reads replies from bytes that arrive in pieces: `feed` what was read, then take whole
+// replies with `next` until it gives `None`.
+pub struct Decoder {
+    buf: List<u8> = List<u8>.new()
+    at: i64 = 0
+
+    // Adds bytes that arrived.
+    pub fn feed(mut self, data: [u8]) {
+        if self.at == self.buf.len {
+            self.buf.clear()
+            self.at = 0
+        } else if self.at > 65536 && self.at * 2 > self.buf.len {
+            var rest = List<u8>.new()
+            rest.extend(self.buf[self.at..self.buf.len])
+            self.buf = rest
+            self.at = 0
+        }
+        self.buf.extend(data)
+    }
+
+    // The next whole reply, or `None` until more bytes arrive. An error means the bytes are
+    // not the protocol; the connection cannot be used after that.
+    pub fn next(mut self): Result<Reply?> {
+        const end = scan(self.buf, self.at, 0)?
+        if end < 0 {
+            return Ok(None)
+        }
+        const built = build(self.buf, self.at)
+        self.at = end
+        if self.at == self.buf.len {
+            self.buf.clear()
+            self.at = 0
+        }
+        return Some(built.0)
+    }
+
+    // How many bytes have arrived that are not part of a reply taken yet.
+    pub fn pending(self): i64 {
+        return self.buf.len - self.at
+    }
+}
+
+fn find_crlf(b: [u8], from: i64): i64 {
+    var i = from
+    while i + 1 < b.len {
+        if b[i] == '\r' && b[i + 1] == '\n' {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// A decimal integer in `b[from..to]`, with an optional sign.
+fn parse_int(b: [u8], from: i64, to: i64): Result<i64> {
+    var i = from
+    var negative = false
+    if i < to && (b[i] == '-' || b[i] == '+') {
+        negative = b[i] == '-'
+        i += 1
+    }
+    if i >= to {
+        return error("a Redis reply holds a bad number")
+    }
+    var n = 0
+    while i < to {
+        const c = b[i]
+        if c < '0' || c > '9' || n > 922337203685477580 {
+            return error("a Redis reply holds a bad number")
+        }
+        n = n * 10 + (c - '0') as i64
+        if n < 0 {
+            return error("a Redis reply holds a bad number")
+        }
+        i += 1
+    }
+    return if negative { -n } else { n }
+}
+
+fn parse_double(b: [u8], from: i64, to: i64): Result<f64> {
+    const text = String.from_utf8_lossy(b[from..to]).to_lower()
+    if text == "inf" || text == "+inf" {
+        return math.INF
+    }
+    if text == "-inf" {
+        return -math.INF
+    }
+    if text == "nan" {
+        return math.INF - math.INF
+    }
+    return match f64.parse(text) {
+        Ok(x) => Ok(x),
+        Err(_) => error("a Redis reply holds a bad number"),
+    }
+}
+
+fn double_text(x: f64): String {
+    if x == math.INF {
+        return "inf".copy()
+    }
+    if x == -math.INF {
+        return "-inf".copy()
+    }
+    if x != x {
+        return "nan".copy()
+    }
+    return "{x}"
+}
+
+// Where the reply that starts at `at` ends, or -1 while it has not all arrived. It checks the
+// reply without building it, so a large reply that arrives in many pieces is built once.
+fn scan(b: [u8], at: i64, depth: i64): Result<i64> {
+    if depth > MAX_DEPTH {
+        return error("a Redis reply is nested too deeply")
+    }
+    if at >= b.len {
+        return -1
+    }
+    const e = find_crlf(b, at + 1)
+    if e < 0 {
+        return -1
+    }
+    const t = b[at]
+    const next = e + 2
+    if t == '+' || t == '-' || t == '(' {
+        return next
+    }
+    if t == ':' {
+        parse_int(b, at + 1, e)?
+        return next
+    }
+    if t == '_' {
+        return next
+    }
+    if t == '#' {
+        if e != at + 2 || (b[at + 1] != 't' && b[at + 1] != 'f') {
+            return error("a Redis reply holds a bad boolean")
+        }
+        return next
+    }
+    if t == ',' {
+        parse_double(b, at + 1, e)?
+        return next
+    }
+    if t == '$' || t == '!' || t == '=' {
+        const n = parse_int(b, at + 1, e)?
+        if n == -1 && t == '$' {
+            return next
+        }
+        if n < 0 || n > MAX_BULK {
+            return error("a Redis reply holds a bad length")
+        }
+        if b.len < next + n + 2 {
+            return -1
+        }
+        if b[next + n] != '\r' || b[next + n + 1] != '\n' {
+            return error("a Redis bulk string does not end where its length says")
+        }
+        return next + n + 2
+    }
+    if t == '*' || t == '~' || t == '>' || t == '%' || t == '|' {
+        const n = parse_int(b, at + 1, e)?
+        if n == -1 && t == '*' {
+            return next
+        }
+        if n < 0 {
+            return error("a Redis reply holds a bad length")
+        }
+        const count = if t == '%' || t == '|' { n * 2 } else { n }
+        var pos = next
+        var i = 0
+        while i < count {
+            pos = scan(b, pos, depth + 1)?
+            if pos < 0 {
+                return -1
+            }
+            i += 1
+        }
+        if t == '|' {
+            // Attributes come before the reply they describe, which follows.
+            return scan(b, pos, depth + 1)
+        }
+        return pos
+    }
+    if t >= 33 && t < 127 {
+        return error("not a Redis reply: it starts with `{t as char}`")
+    }
+    return error("not a Redis reply: it starts with the byte {t}")
+}
+
+// Builds the reply that starts at `at`, which `scan` has checked; gives where it ends.
+fn build(b: [u8], at: i64): (Reply, i64) {
+    const t = b[at]
+    const e = find_crlf(b, at + 1)
+    const next = e + 2
+    if t == '+' {
+        return (Reply.Simple(String.from_utf8_lossy(b[at + 1..e])), next)
+    }
+    if t == '-' {
+        return (Reply.Error(String.from_utf8_lossy(b[at + 1..e])), next)
+    }
+    if t == ':' {
+        return (Reply.Int(parse_int(b, at + 1, e) ?? 0), next)
+    }
+    if t == '_' {
+        return (Reply.Nil, next)
+    }
+    if t == '#' {
+        return (Reply.Bool(b[at + 1] == 't'), next)
+    }
+    if t == ',' {
+        return (Reply.Double(parse_double(b, at + 1, e) ?? 0.0), next)
+    }
+    if t == '(' {
+        return (Reply.Big(String.from_utf8_lossy(b[at + 1..e])), next)
+    }
+    if t == '$' || t == '!' || t == '=' {
+        const n = parse_int(b, at + 1, e) ?? 0
+        if n < 0 {
+            return (Reply.Nil, next)
+        }
+        if t == '!' {
+            return (Reply.Error(String.from_utf8_lossy(b[next..next + n])), next + n + 2)
+        }
+        // A verbatim string starts with its format, as `txt:`.
+        const from = if t == '=' && n >= 4 { next + 4 } else { next }
+        var data = List<u8>.new()
+        data.extend(b[from..next + n])
+        return (Reply.Bulk(data), next + n + 2)
+    }
+    const n = parse_int(b, at + 1, e) ?? 0
+    if n < 0 {
+        return (Reply.Nil, next)
+    }
+    var pos = next
+    if t == '%' || t == '|' {
+        var entries = List<(Reply, Reply)>.new()
+        for _ in 0..n {
+            const k = build(b, pos)
+            const v = build(b, k.1)
+            pos = v.1
+            entries.push((k.0, v.0))
+        }
+        if t == '|' {
+            return build(b, pos)
+        }
+        return (Reply.Map(entries), pos)
+    }
+    var items = List<Reply>.new()
+    for _ in 0..n {
+        const item = build(b, pos)
+        pos = item.1
+        items.push(item.0)
+    }
+    if t == '~' {
+        return (Reply.Set(items), pos)
+    }
+    if t == '>' {
+        return (Reply.Push(items), pos)
+    }
+    return (Reply.Array(items), pos)
+}
+
+// ---------- commands ----------
+
+// A command with arguments of any bytes, made with `redis.command`:
+// `redis.command(["SET", "logo"]).arg_bytes(png)`.
+pub struct Command {
+    args: List<List<u8>> = List<List<u8>>.new()
+
+    // One more argument, as text.
+    pub fn arg(own self, text: str): Command {
+        self.args.push(text.bytes().to_list())
+        return self
+    }
+
+    // One more argument, as bytes.
+    pub fn arg_bytes(own self, data: [u8]): Command {
+        var d = List<u8>.new()
+        d.extend(data)
+        self.args.push(d)
+        return self
+    }
+
+    pub fn arg_int(own self, n: i64): Command {
+        self.args.push("{n}".bytes().to_list())
+        return self
+    }
+
+    pub fn arg_float(own self, x: f64): Command {
+        self.args.push(double_text(x).bytes().to_list())
+        return self
+    }
+
+    // The command in the protocol's form.
+    pub fn encode(self): List<u8> {
+        var out = "*{self.args.len}\r\n".bytes().to_list()
+        for a in self.args {
+            out.extend("${a.len}\r\n".bytes().to_list())
+            out.extend(a)
+            out.extend(CRLF)
+        }
+        return out
+    }
+}
+
+// A command whose first arguments are `args`; add more with its methods.
+pub fn command(args: [str]): Command {
+    var c = Command {}
+    for a in args {
+        c.args.push(a.bytes().to_list())
+    }
+    return c
+}
+
+// Commands to send together, whose replies are read together: one round trip for all of
+// them. Run it with `client.pipeline(p)`, or `client.multi(p)` for a transaction.
+pub struct Pipeline {
+    req: List<u8> = List<u8>.new()
+    count: i64 = 0
+
+    // Adds a command of text arguments.
+    pub fn cmd(mut self, args: [str]) {
+        self.req.extend(encode(args))
+        self.count += 1
+    }
+
+    // Adds a command made with `redis.command`.
+    pub fn add(mut self, c: Command) {
+        self.req.extend(c.encode())
+        self.count += 1
+    }
+
+    // How many commands it holds.
+    pub fn len(self): i64 {
+        return self.count
+    }
+
+    pub fn clear(mut self) {
+        self.req.clear()
+        self.count = 0
+    }
+}
+
+// ---------- connecting ----------
+
+// How to reach a server. `redis.parse_url` makes one from a URL.
+pub struct Config {
+    pub host: String = "127.0.0.1"
+    pub port: i64 = 6379
+    // TLS, as `rediss://` asks for. The server's certificate is checked as `net.connect_tls`
+    // does.
+    pub tls: bool = false
+    // For an ACL user; empty for the default user.
+    pub username: String = ""
+    // Empty for a server without a password.
+    pub password: String = ""
+    // The database number, which `SELECT` chooses.
+    pub db: i64 = 0
+    // The name `CLIENT SETNAME` gives the connections; empty for none.
+    pub name: String = ""
+    // 2 for RESP2, or 3 for RESP3, asked for with `HELLO 3` (Redis 6 or newer).
+    pub protocol: i64 = 2
+    // How long a connect, and each read or write, may wait, in milliseconds; 0 for no limit.
+    pub timeout_ms: i64 = 10000
+    // How many connections the client may open at once.
+    pub max_connections: i64 = 10
+}
+
+// A `Config` from a URL: `redis://[[user]:password@]host[:port][/db][?options]`, or
+// `rediss://` for TLS. The options are `protocol`, `name`, `timeout_ms`, `max_connections`
+// and `db`, as in `redis://localhost/2?protocol=3&name=worker`. The user and the password may
+// hold `%XX` escapes.
+pub fn parse_url(url: str): Result<Config> {
+    var cfg = Config {}
+    var start = 0
+    if url.starts_with("redis://") {
+        start = 8
+    } else if url.starts_with("rediss://") {
+        start = 9
+        cfg.tls = true
+    } else {
+        return error("a Redis URL starts with redis:// or rediss://")
+    }
+    var end = url.len
+    var query = ""
+    if const q = url[start..end].find("?") {
+        query = url[start + q + 1..end]
+        end = start + q
+    }
+    var path = ""
+    if const s = url[start..end].find("/") {
+        path = url[start + s + 1..end]
+        end = start + s
+    }
+    var at = -1
+    for i in start..end {
+        if url[i] == '@' {
+            at = i
+        }
+    }
+    if at >= 0 {
+        const user_info = url[start..at]
+        if const colon = user_info.find(":") {
+            cfg.username = unescape(user_info[0..colon])?
+            cfg.password = unescape(user_info[colon + 1..user_info.len])?
+        } else {
+            cfg.username = unescape(user_info)?
+        }
+        start = at + 1
+    }
+    const rest = url[start..end]
+    var host = rest
+    var port_text = ""
+    if rest.starts_with("[") {
+        const close = rest.find("]") ?? -1
+        if close < 0 {
+            return error("bad Redis URL: an IPv6 address is missing its `]`")
+        }
+        host = rest[1..close]
+        const after = rest[close + 1..rest.len]
+        if after.starts_with(":") {
+            port_text = after[1..after.len]
+        } else if after.len > 0 {
+            return error("bad Redis URL: \"{after}\" after the address")
+        }
+    } else if const colon = rest.find(":") {
+        host = rest[0..colon]
+        port_text = rest[colon + 1..rest.len]
+    }
+    if host.len > 0 {
+        cfg.host = host.copy()
+    }
+    if port_text.len > 0 {
+        cfg.port = number(port_text, "port")?
+        if cfg.port < 1 || cfg.port > 65535 {
+            return error("bad Redis URL: the port {cfg.port} is out of range")
+        }
+    }
+    if path.len > 0 {
+        cfg.db = number(path, "database number")?
+    }
+    if query.len > 0 {
+        for part in query.split("&") {
+            if part.len == 0 {
+                continue
+            }
+            const eq = part.find("=") ?? part.len
+            const key = part[0..eq]
+            const value = if eq < part.len { unescape(part[eq + 1..part.len])? } else { "".copy() }
+            if key == "protocol" {
+                cfg.protocol = number(value, "protocol")?
+                if cfg.protocol != 2 && cfg.protocol != 3 {
+                    return error("bad Redis URL: the protocol is 2 or 3, not {cfg.protocol}")
+                }
+            } else if key == "name" || key == "client_name" {
+                cfg.name = value.copy()
+            } else if key == "timeout_ms" {
+                cfg.timeout_ms = number(value, "timeout_ms")?
+            } else if key == "max_connections" {
+                cfg.max_connections = number(value, "max_connections")?
+            } else if key == "db" {
+                cfg.db = number(value, "database number")?
+            } else {
+                return error("bad Redis URL: unknown option \"{key}\"")
+            }
+        }
+    }
+    return cfg
+}
+
+fn number(text: str, what: str): Result<i64> {
+    const n = i64.parse(text)
+    if n.is_error() || text.starts_with("-") || text.starts_with("+") {
+        return error("bad Redis URL: the {what} \"{text}\" is not a number")
+    }
+    return n
+}
+
+fn hex_digit(c: u8): i64 {
+    if c >= '0' && c <= '9' {
+        return (c - '0') as i64
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a') as i64 + 10
+    }
+    if c >= 'A' && c <= 'F' {
+        return (c - 'A') as i64 + 10
+    }
+    return -1
+}
+
+// `%XX` escapes to the bytes they stand for.
+fn unescape(text: str): Result<String> {
+    var out = List<u8>.new()
+    var i = 0
+    while i < text.len {
+        if text[i] == '%' {
+            if i + 2 >= text.len {
+                return error("bad Redis URL: a `%` escape is cut short")
+            }
+            const hi = hex_digit(text[i + 1])
+            const lo = hex_digit(text[i + 2])
+            if hi < 0 || lo < 0 {
+                return error("bad Redis URL: a `%` escape is not hexadecimal")
+            }
+            out.push((hi * 16 + lo) as u8)
+            i += 3
+        } else {
+            out.push(text[i])
+            i += 1
+        }
+    }
+    return match String.from_utf8(out) {
+        Ok(s) => Ok(s.copy()),
+        Err(_) => error("bad Redis URL: a `%` escape is not UTF-8"),
+    }
+}
+
+fn address(cfg: Config): String {
+    if cfg.host.contains(":") {
+        return "[{cfg.host}]:{cfg.port}"
+    }
+    return "{cfg.host}:{cfg.port}"
+}
+
+// The commands that start each connection: logging in, the protocol, the database and the
+// name. Gives the request and how many replies it has.
+fn hello(cfg: Config): (List<u8>, i64) {
+    var p = Pipeline {}
+    if cfg.protocol == 3 {
+        var c = command(["HELLO", "3"])
+        if cfg.password.len > 0 {
+            const user = if cfg.username.len > 0 { cfg.username.copy() } else { "default".copy() }
+            c = c.arg("AUTH").arg(user).arg(cfg.password)
+        }
+        p.add(c)
+    } else if cfg.password.len > 0 {
+        if cfg.username.len > 0 {
+            p.cmd(["AUTH", cfg.username, cfg.password])
+        } else {
+            p.cmd(["AUTH", cfg.password])
+        }
+    }
+    if cfg.db != 0 {
+        p.cmd(["SELECT", "{cfg.db}"])
+    }
+    if cfg.name.len > 0 {
+        p.cmd(["CLIENT", "SETNAME", cfg.name])
+    }
+    return (p.req.copy(), p.count)
+}
+
+// What went wrong while starting a connection, from the replies to `hello`.
+fn hello_error(cfg: Config, replies: [Reply]): Error? {
+    var i = 0
+    const logs_in = cfg.protocol == 3 || cfg.password.len > 0
+    for r in replies {
+        if const m = error_text(r) {
+            if i == 0 && logs_in {
+                return Some(error("cannot log in to Redis at {address(cfg)}: {m}"))
+            }
+            return Some(error("cannot start a connection to Redis at {address(cfg)}: {m}"))
+        }
+        i += 1
+    }
+    return None
+}
+
+fn error_text(r: Reply): String? {
+    return match r {
+        Error(m) => Some(m.copy()),
+        _ => None,
+    }
+}
+
+fn connect_error(cfg: Config, e: Error): Error {
+    const prefix = "cannot connect to {cfg.host}:{cfg.port}"
+    if e.message.starts_with(prefix) {
+        return error("cannot connect to Redis at {address(cfg)}{e.message[prefix.len..e.message.len]}")
+    }
+    return error("cannot connect to Redis at {address(cfg)}: {e.message}")
+}
+
+async fn dial(cfg: shared Config): Result<net.Conn> {
+    const pending = if cfg.tls { net.connect_tls(cfg.host, cfg.port, cfg.timeout_ms) } else { net.connect(cfg.host, cfg.port, cfg.timeout_ms) }
+    const opened = await pending
+    if const e = opened.err() {
+        return Err(connect_error(cfg, e))
+    }
+    const conn = opened?.with_timeout(cfg.timeout_ms)
+    const start = hello(cfg)
+    if start.1 == 0 {
+        return conn
+    }
+    const t = await talk(cfg, conn, start.0, start.1, cfg.timeout_ms)
+    var failed = t.failure.copy()
+    if failed == None {
+        failed = hello_error(cfg, t.replies)
+    }
+    if const e = failed {
+        conn.close()
+        return Err(e.copy())
+    }
+    return conn
+}
+
+@blocking
+fn dial_blocking(cfg: shared Config): Result<net.Conn> {
+    const opened = if cfg.tls { net.connect_tls_blocking(cfg.host, cfg.port, cfg.timeout_ms) } else { net.connect_blocking(cfg.host, cfg.port, cfg.timeout_ms) }
+    if const e = opened.err() {
+        return Err(connect_error(cfg, e))
+    }
+    const conn = opened?.with_timeout(cfg.timeout_ms)
+    const start = hello(cfg)
+    if start.1 == 0 {
+        return conn
+    }
+    const t = talk_blocking(cfg, conn, start.0, start.1, cfg.timeout_ms)
+    var failed = t.failure.copy()
+    if failed == None {
+        failed = hello_error(cfg, t.replies)
+    }
+    if const e = failed {
+        conn.close()
+        return Err(e.copy())
+    }
+    return conn
+}
+
+// ---------- talking to the server ----------
+
+// What one exchange on a connection gave.
+struct Talk {
+    replies: List<Reply> = List<Reply>.new()
+    failure: Error? = None
+    // Whether any of a reply arrived.
+    received: bool = false
+    // Whether nothing was left over after the replies.
+    clean: bool = false
+}
+
+fn lost(cfg: Config, e: Error): Error {
+    return error("Redis at {address(cfg)}: {e.message}")
+}
+
+fn closed_by_server(cfg: Config): Error {
+    return error("Redis at {address(cfg)} closed the connection")
+}
+
+fn bad_reply(cfg: Config, e: Error): Error {
+    return error("Redis at {address(cfg)} sent a bad reply: {e.message}")
+}
+
+fn is_push(r: Reply): bool {
+    return match r {
+        Push(_) => true,
+        _ => false,
+    }
+}
+
+// Writes `req` and reads `n` replies, passing over RESP3 pushes. Each read and write may wait
+// `limit` milliseconds.
+async fn talk(cfg: shared Config, conn: net.Conn, req: List<u8>, n: i64, limit: i64): Talk {
+    var t = Talk {}
+    const c = conn.with_timeout(limit)
+    const sent = await c.write_bytes(req)
+    if const e = sent.err() {
+        t.failure = Some(lost(cfg, e))
+        return t
+    }
+    var dec = Decoder {}
+    while t.replies.len < n {
+        match dec.next() {
+            Ok(Some(r)) => {
+                if !is_push(r) {
+                    t.replies.push(r)
+                }
+            }
+            Ok(None) => {
+                const part = await c.read()
+                if const e = part.err() {
+                    t.failure = Some(lost(cfg, e))
+                    return t
+                }
+                const bytes = part ?? List<u8>.new()
+                if bytes.len == 0 {
+                    t.failure = Some(closed_by_server(cfg))
+                    return t
+                }
+                t.received = true
+                dec.feed(bytes)
+            }
+            Err(e) => {
+                t.failure = Some(bad_reply(cfg, e))
+                return t
+            }
+        }
+    }
+    t.clean = dec.pending() == 0
+    return t
+}
+
+@blocking
+fn talk_blocking(cfg: shared Config, conn: net.Conn, req: [u8], n: i64, limit: i64): Talk {
+    var t = Talk {}
+    const c = conn.with_timeout(limit)
+    const sent = c.write_bytes_blocking(req)
+    if const e = sent.err() {
+        t.failure = Some(lost(cfg, e))
+        return t
+    }
+    var dec = Decoder {}
+    while t.replies.len < n {
+        match dec.next() {
+            Ok(Some(r)) => {
+                if !is_push(r) {
+                    t.replies.push(r)
+                }
+            }
+            Ok(None) => {
+                const part = c.read_blocking()
+                if const e = part.err() {
+                    t.failure = Some(lost(cfg, e))
+                    return t
+                }
+                const bytes = part ?? List<u8>.new()
+                if bytes.len == 0 {
+                    t.failure = Some(closed_by_server(cfg))
+                    return t
+                }
+                t.received = true
+                dec.feed(bytes)
+            }
+            Err(e) => {
+                t.failure = Some(bad_reply(cfg, e))
+                return t
+            }
+        }
+    }
+    t.clean = dec.pending() == 0
+    return t
+}
+
+// The first reply, or the error it holds.
+fn first(own replies: List<Reply>): Result<Reply> {
+    var rs = replies
+    rs.reverse()
+    const r = rs.pop() ?? Reply.Nil
+    if const m = error_text(r) {
+        return error(m)
+    }
+    return r
+}
+
+fn unexpected(r: Reply): Error {
+    return error("Redis sent an unexpected reply: {r}")
+}
+
+fn to_text(r: Reply): Result<String?> {
+    return match r {
+        Nil => Ok(None),
+        Bulk(d) => Ok(Some(String.from_utf8_lossy(d))),
+        Simple(t) => Ok(Some(t.copy())),
+        _ => Err(unexpected(r)),
+    }
+}
+
+fn to_bytes(r: Reply): Result<List<u8>?> {
+    return match r {
+        Nil => Ok(None),
+        Bulk(d) => Ok(Some(d.copy())),
+        Simple(t) => Ok(Some(t.bytes().to_list())),
+        _ => Err(unexpected(r)),
+    }
+}
+
+fn to_int(r: Reply): Result<i64> {
+    return match r {
+        Int(n) => Ok(n),
+        _ => Err(unexpected(r)),
+    }
+}
+
+// An integer 1 or 0, a RESP3 boolean, `OK`, or `nil` as `SET ... NX` gives when it did not set.
+fn to_bool(r: Reply): Result<bool> {
+    return match r {
+        Int(n) => Ok(n != 0),
+        Bool(b) => Ok(b),
+        Simple(_) => Ok(true),
+        Nil => Ok(false),
+        _ => Err(unexpected(r)),
+    }
+}
+
+fn to_ok(r: Reply): Result<void> {
+    match r {
+        Simple(_) => {}
+        _ => {
+            return Err(unexpected(r))
+        }
+    }
+}
+
+fn to_float(r: Reply): Result<f64?> {
+    if r.is_nil() {
+        return Ok(None)
+    }
+    if const x = r.as_float() {
+        return Some(x)
+    }
+    return Err(unexpected(r))
+}
+
+fn to_strings(r: Reply): Result<List<String>> {
+    var out = List<String>.new()
+    match r {
+        Array(items) => {
+            for item in items {
+                out.push(item.as_text() ?? "".copy())
+            }
+        }
+        Set(items) => {
+            for item in items {
+                out.push(item.as_text() ?? "".copy())
+            }
+        }
+        Nil => {}
+        _ => {
+            return Err(unexpected(r))
+        }
+    }
+    return out
+}
+
+fn to_optional_strings(r: Reply): Result<List<String?>> {
+    var out = List<String?>.new()
+    match r {
+        Array(items) => {
+            for item in items {
+                out.push(item.as_text())
+            }
+        }
+        _ => {
+            return Err(unexpected(r))
+        }
+    }
+    return out
+}
+
+fn to_map(r: Reply): Result<Map<String, String>> {
+    var out = Map<String, String>.new()
+    for p in pairs_of(r) {
+        out[p.0.as_text() ?? "".copy()] = p.1.as_text() ?? "".copy()
+    }
+    return out
+}
+
+fn to_scored(r: Reply): Result<List<(String, f64)>> {
+    var out = List<(String, f64)>.new()
+    for p in pairs_of(r) {
+        out.push((p.0.as_text() ?? "".copy(), p.1.as_float() ?? 0.0))
+    }
+    return out
+}
+
+// The key and value `BLPOP` and `BRPOP` give, or `None` when the time ran out.
+fn to_popped(r: Reply): Result<(String, String)?> {
+    if r.is_nil() {
+        return Ok(None)
+    }
+    if r.len() != 2 {
+        return Err(unexpected(r))
+    }
+    return Some((r.at(0).as_text() ?? "".copy(), r.at(1).as_text() ?? "".copy()))
+}
+
+fn to_page(r: Reply): Result<Page> {
+    if r.len() != 2 {
+        return Err(unexpected(r))
+    }
+    return Page { cursor: r.at(0).as_text() ?? "0".copy(), keys: to_strings(r.at(1))? }
+}
+
+// The replies of a `MULTI` ... `EXEC`: the first error a command met when it was queued, or
+// what `EXEC` gave, which is `None` when a watched key changed.
+fn exec_result(replies: [Reply]): Result<List<Reply>?> {
+    if replies.len == 0 {
+        return error("Redis sent no reply to EXEC")
+    }
+    for r in replies[0..replies.len - 1] {
+        if const m = error_text(r) {
+            return error(m)
+        }
+    }
+    const last = replies[replies.len - 1]
+    return match last {
+        Array(items) => Ok(Some(items.copy())),
+        Nil => Ok(None),
+        Error(m) => error(m.copy()),
+        _ => Err(unexpected(last)),
+    }
+}
+
+fn multi_request(p: Pipeline): List<u8> {
+    var req = encode(["MULTI"])
+    req.extend(p.req)
+    req.extend(encode(["EXEC"]))
+    return req
+}
+
+// `head` and then `rest`, as one command.
+fn request(head: [str], rest: [str]): List<u8> {
+    var args: List<str> = []
+    for a in head {
+        args.push(a)
+    }
+    for a in rest {
+        args.push(a)
+    }
+    return encode(args)
+}
+
+fn set_request(own c: Command, ex: i64, px: i64, nx: bool, xx: bool): List<u8> {
+    var cmd = c
+    if ex > 0 {
+        cmd = cmd.arg("EX").arg_int(ex)
+    }
+    if px > 0 {
+        cmd = cmd.arg("PX").arg_int(px)
+    }
+    if nx {
+        cmd = cmd.arg("NX")
+    }
+    if xx {
+        cmd = cmd.arg("XX")
+    }
+    return cmd.encode()
+}
+
+fn mset_request(pairs: [(str, str)]): List<u8> {
+    var args: List<str> = ["MSET"]
+    for p in pairs {
+        args.push(p.0)
+        args.push(p.1)
+    }
+    return encode(args)
+}
+
+// `BLPOP` or `BRPOP`, with the time limit in seconds as Redis 6 takes it.
+fn pop_request(name: str, keys: [str], timeout_ms: i64): List<u8> {
+    const seconds = "{timeout_ms / 1000}.{timeout_ms % 1000:03}"
+    var args: List<str> = [name]
+    for k in keys {
+        args.push(k)
+    }
+    args.push(seconds)
+    return encode(args)
+}
+
+// How long to wait for the reply of a command that blocks for `timeout_ms` on the server.
+fn blocking_limit(cfg: Config, timeout_ms: i64): i64 {
+    if timeout_ms <= 0 || cfg.timeout_ms <= 0 {
+        return 0
+    }
+    return timeout_ms + cfg.timeout_ms
+}
+
+fn scan_request(cursor: str, pattern: str, count: i64): List<u8> {
+    var c = command(["SCAN", cursor])
+    if pattern != "*" {
+        c = c.arg("MATCH").arg(pattern)
+    }
+    if count > 0 {
+        c = c.arg("COUNT").arg_int(count)
+    }
+    return c.encode()
+}
+
+fn zrange_request(key: str, start: i64, stop: i64, scores: bool): List<u8> {
+    var c = command(["ZRANGE", key]).arg_int(start).arg_int(stop)
+    if scores {
+        c = c.arg("WITHSCORES")
+    }
+    return c.encode()
+}
+
+// ---------- the client ----------
+
+// A connection in the pool, or room for one.
+struct Link {
+    conn: net.Conn? = None
+    // Whether it has served a command, so the server may have closed it since.
+    used: bool = false
+}
+
+struct PoolState {
+    closed: bool = false
+}
+
+// One page of a `SCAN`.
+pub struct Page {
+    // Where the next page starts; `"0"` once the scan has gone through every key.
+    pub cursor: String
+    pub keys: List<String>
+}
+
+// A client for one server, with a pool of up to `max_connections` connections, opened as
+// they are needed. Copies refer to the same pool. Close it when done.
+pub struct Client {
+    config: shared Config
+    // Holds a link for each connection that is not in use, and for room to open one.
+    slots: Channel<Link>
+    state: Mutex<PoolState> = Mutex.new(PoolState {})
+    size: i64 = 1
+    // For the connection a transaction holds, which cannot be replaced by another.
+    pinned: bool = false
+
+    // A link with an open connection, opening one in an empty slot. Whatever goes wrong,
+    // and when the task is cancelled, the slot goes back.
+    async fn take(self): Result<Link> {
+        const slot = (await self.slots.receive()) ?? Link {}
+        var taken = false
+        defer self.unless_taken(slot, taken)
+        if self.state.lock().closed {
+            return error("the Redis client is closed")
+        }
+        if slot.conn != None {
+            taken = true
+            return slot
+        }
+        if self.pinned {
+            return error("the connection of the transaction was lost")
+        }
+        const conn = await dial(self.config)?
+        taken = true
+        return Link { conn: Some(conn) }
+    }
+
+    @blocking
+    fn take_blocking(self): Result<Link> {
+        const slot = self.slots.receive_blocking() ?? Link {}
+        var taken = false
+        defer self.unless_taken(slot, taken)
+        if self.state.lock().closed {
+            return error("the Redis client is closed")
+        }
+        if slot.conn != None {
+            taken = true
+            return slot
+        }
+        if self.pinned {
+            return error("the connection of the transaction was lost")
+        }
+        const conn = dial_blocking(self.config)?
+        taken = true
+        return Link { conn: Some(conn) }
+    }
+
+    fn unless_taken(self, slot: Link, taken: bool) {
+        if !taken {
+            const closed = self.state.lock().closed
+            self.give(slot, !closed)
+        }
+    }
+
+    // Puts a link back; one that is not healthy has its connection closed.
+    fn give(self, link: Link, healthy: bool) {
+        if const c = link.conn {
+            if healthy && !self.state.lock().closed {
+                self.slots.send(Link { conn: Some(c), used: true })
+                return
+            }
+            c.close()
+        }
+        self.slots.send(Link {})
+    }
+
+    // Sends `req` and reads `n` replies on a connection from the pool. A kept connection the
+    // server has closed meanwhile gives nothing back; then the request goes on another.
+    async fn call(self, req: List<u8>, n: i64, limit: i64): Result<List<Reply>> {
+        var tries = 0
+        while true {
+            const link = await self.take()?
+            var healthy = false
+            defer self.give(link, healthy)
+            const t = await talk(self.config, link.conn!, req, n, limit)
+            if const e = t.failure {
+                if link.used && !t.received && tries < self.size {
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
+            }
+            healthy = t.clean
+            return t.replies
+        }
+        return error("unreachable")
+    }
+
+    @blocking
+    fn call_blocking(self, req: [u8], n: i64, limit: i64): Result<List<Reply>> {
+        var tries = 0
+        while true {
+            const link = self.take_blocking()?
+            var healthy = false
+            defer self.give(link, healthy)
+            const t = talk_blocking(self.config, link.conn!, req, n, limit)
+            if const e = t.failure {
+                if link.used && !t.received && tries < self.size {
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
+            }
+            healthy = t.clean
+            return t.replies
+        }
+        return error("unreachable")
+    }
+
+    async fn one(self, req: List<u8>, limit: i64 = -1): Result<Reply> {
+        const wait = if limit < 0 { self.config.timeout_ms } else { limit }
+        return first(await self.call(req, 1, wait)?)
+    }
+
+    @blocking
+    fn one_blocking(self, req: [u8], limit: i64 = -1): Result<Reply> {
+        const wait = if limit < 0 { self.config.timeout_ms } else { limit }
+        return first(self.call_blocking(req, 1, wait)?)
+    }
+
+    // A function that is not async cannot start a task by calling an async one, but a closure
+    // it makes can. The commands that take lists of text (`[str]`, which a task cannot keep)
+    // encode them here and start their task this way.
+    fn reply_task(self, own req: List<u8>, limit: i64 = -1): Task<Result<Reply>> {
+        const c = self.copy()
+        const run = async () => await c.one(req, limit)
+        return run()
+    }
+
+    fn int_task(self, own req: List<u8>): Task<Result<i64>> {
+        const c = self.copy()
+        const run = async () => to_int(await c.one(req)?)
+        return run()
+    }
+
+    fn ok_task(self, own req: List<u8>): Task<Result<void>> {
+        const c = self.copy()
+        const run = async () => to_ok(await c.one(req)?)
+        return run()
+    }
+
+    // ----- any command -----
+
+    // Runs a command of text arguments, as `["SET", "greeting", "hello"]`. An error reply
+    // becomes an error, with the server's message.
+    pub fn cmd(self, args: [str]): Task<Result<Reply>> {
+        return self.reply_task(encode(args))
+    }
+
+    @blocking
+    pub fn cmd_blocking(self, args: [str]): Result<Reply> {
+        return self.one_blocking(encode(args))
+    }
+
+    // Runs a command made with `redis.command`, whose arguments may be any bytes.
+    pub async fn run(self, c: Command): Result<Reply> {
+        return await self.one(c.encode())
+    }
+
+    @blocking
+    pub fn run_blocking(self, c: Command): Result<Reply> {
+        return self.one_blocking(c.encode())
+    }
+
+    // Sends the pipeline's commands at once and gives their replies, in order. Error
+    // replies stay in the list, as `Reply.Error`.
+    pub async fn pipeline(self, p: Pipeline): Result<List<Reply>> {
+        if p.count == 0 {
+            return List<Reply>.new()
+        }
+        return await self.call(p.req, p.count, self.config.timeout_ms)
+    }
+
+    @blocking
+    pub fn pipeline_blocking(self, p: Pipeline): Result<List<Reply>> {
+        if p.count == 0 {
+            return List<Reply>.new()
+        }
+        return self.call_blocking(p.req, p.count, self.config.timeout_ms)
+    }
+
+    // Runs the pipeline's commands as a transaction, between `MULTI` and `EXEC`, and gives
+    // their replies. When a command cannot be queued, as for a wrong number of arguments,
+    // none runs and this gives the error.
+    pub async fn multi(self, p: Pipeline): Result<List<Reply>> {
+        const replies = await self.call(multi_request(p), p.count + 2, self.config.timeout_ms)?
+        return (exec_result(replies)?) ?? List<Reply>.new()
+    }
+
+    @blocking
+    pub fn multi_blocking(self, p: Pipeline): Result<List<Reply>> {
+        const replies = self.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)?
+        return (exec_result(replies)?) ?? List<Reply>.new()
+    }
+
+    // An optimistic transaction. `body` gets a client that holds one connection, on which it
+    // may `watch` keys and read them; the pipeline it gives back then runs between `MULTI` and
+    // `EXEC` on that connection. Gives `None`, and runs nothing, when a watched key changed
+    // meanwhile; try again then. An error from `body` runs nothing and is given back.
+    pub async fn transaction(self, own body: fn(Client): Task<Result<Pipeline>>): Result<List<Reply>?> {
+        if self.pinned {
+            return error("a transaction cannot start inside another")
+        }
+        const inner = self.pin(await self.take()?)
+        defer self.reclaim(inner)
+        const made = await body(inner)
+        if const e = made.err() {
+            _ = await inner.one(encode(["UNWATCH"]))
+            return Err(e.copy())
+        }
+        const p = made?
+        return exec_result(await inner.call(multi_request(p), p.count + 2, self.config.timeout_ms)?)
+    }
+
+    @blocking
+    pub fn transaction_blocking(self, body: fn(Client): Result<Pipeline>): Result<List<Reply>?> {
+        if self.pinned {
+            return error("a transaction cannot start inside another")
+        }
+        const inner = self.pin(self.take_blocking()?)
+        defer self.reclaim(inner)
+        const made = body(inner)
+        if const e = made.err() {
+            _ = inner.one_blocking(encode(["UNWATCH"]))
+            return Err(e.copy())
+        }
+        const p = made?
+        return exec_result(inner.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)?)
+    }
+
+    // A client for one connection, which a transaction holds. It does not open another when
+    // that one fails.
+    fn pin(self, link: Link): Client {
+        const inner = Client { config: self.config, slots: Channel<Link>.new(), pinned: true }
+        inner.slots.send(link)
+        return inner
+    }
+
+    // Puts the connection of a transaction back in the pool; a failed one was closed and
+    // left an empty slot.
+    fn reclaim(self, inner: Client) {
+        self.give(inner.slots.try_receive() ?? Link {}, true)
+    }
+
+    // Watches keys for `transaction`: if one changes before `EXEC`, the transaction does not run.
+    pub fn watch(self, keys: [str]): Task<Result<void>> {
+        return self.ok_task(request(["WATCH"], keys))
+    }
+
+    @blocking
+    pub fn watch_blocking(self, keys: [str]): Result<void> {
+        return to_ok(self.one_blocking(request(["WATCH"], keys))?)
+    }
+
+    pub async fn unwatch(self): Result<void> {
+        return to_ok(await self.one(encode(["UNWATCH"]))?)
+    }
+
+    @blocking
+    pub fn unwatch_blocking(self): Result<void> {
+        return to_ok(self.one_blocking(encode(["UNWATCH"]))?)
+    }
+
+    // A connection of its own for `SUBSCRIBE`, which takes it over.
+    pub async fn subscriber(self): Result<Subscriber> {
+        const conn = await dial(self.config)?
+        return new_subscriber(self.config, conn)
+    }
+
+    @blocking
+    pub fn subscriber_blocking(self): Result<Subscriber> {
+        const conn = dial_blocking(self.config)?
+        return new_subscriber(self.config, conn)
+    }
+
+    // Closes the connections. Commands already running finish first; later ones fail.
+    pub fn close(self) {
+        if self.pinned {
+            return
+        }
+        self.state.lock().closed = true
+        var idle = 0
+        while const link = self.slots.try_receive() {
+            if const c = link.conn {
+                c.close()
+            }
+            idle += 1
+        }
+        for _ in 0..idle {
+            self.slots.send(Link {})
+        }
+    }
+
+    // ----- the server -----
+
+    pub async fn ping(self): Result<void> {
+        return to_ok(await self.one(encode(["PING"]))?)
+    }
+
+    @blocking
+    pub fn ping_blocking(self): Result<void> {
+        return to_ok(self.one_blocking(encode(["PING"]))?)
+    }
+
+    // ----- strings -----
+
+    // The value of `key` as text, or `None` when it has none.
+    pub async fn get(self, key: str): Result<String?> {
+        return to_text(await self.one(encode(["GET", key]))?)
+    }
+
+    @blocking
+    pub fn get_blocking(self, key: str): Result<String?> {
+        return to_text(self.one_blocking(encode(["GET", key]))?)
+    }
+
+    // The value of `key` as bytes, exactly as stored.
+    pub async fn get_bytes(self, key: str): Result<List<u8>?> {
+        return to_bytes(await self.one(encode(["GET", key]))?)
+    }
+
+    @blocking
+    pub fn get_bytes_blocking(self, key: str): Result<List<u8>?> {
+        return to_bytes(self.one_blocking(encode(["GET", key]))?)
+    }
+
+    // Sets `key` to `value`, expiring after `ex` seconds or `px` milliseconds when above 0;
+    // `nx` sets it only when missing and `xx` only when present. Gives whether it was set.
+    pub async fn set(self, key: str, value: str, ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
+        return to_bool(await self.one(set_request(command(["SET", key, value]), ex, px, nx, xx))?)
+    }
+
+    @blocking
+    pub fn set_blocking(self, key: str, value: str, ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
+        return to_bool(self.one_blocking(set_request(command(["SET", key, value]), ex, px, nx, xx))?)
+    }
+
+    pub async fn set_bytes(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
+        return to_bool(await self.one(set_request(command(["SET", key]).arg_bytes(value), ex, px, nx, xx))?)
+    }
+
+    @blocking
+    pub fn set_bytes_blocking(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
+        return to_bool(self.one_blocking(set_request(command(["SET", key]).arg_bytes(value), ex, px, nx, xx))?)
+    }
+
+    // Deletes keys; gives how many there were.
+    pub fn del(self, keys: [str]): Task<Result<i64>> {
+        return self.int_task(request(["DEL"], keys))
+    }
+
+    @blocking
+    pub fn del_blocking(self, keys: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["DEL"], keys))?)
+    }
+
+    // How many of the keys exist.
+    pub fn exists(self, keys: [str]): Task<Result<i64>> {
+        return self.int_task(request(["EXISTS"], keys))
+    }
+
+    @blocking
+    pub fn exists_blocking(self, keys: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["EXISTS"], keys))?)
+    }
+
+    // Adds 1 to the integer in `key` (0 when missing) and gives the result.
+    pub async fn incr(self, key: str): Result<i64> {
+        return to_int(await self.one(encode(["INCR", key]))?)
+    }
+
+    @blocking
+    pub fn incr_blocking(self, key: str): Result<i64> {
+        return to_int(self.one_blocking(encode(["INCR", key]))?)
+    }
+
+    pub async fn incrby(self, key: str, by: i64): Result<i64> {
+        return to_int(await self.one(encode(["INCRBY", key, "{by}"]))?)
+    }
+
+    @blocking
+    pub fn incrby_blocking(self, key: str, by: i64): Result<i64> {
+        return to_int(self.one_blocking(encode(["INCRBY", key, "{by}"]))?)
+    }
+
+    pub async fn decr(self, key: str): Result<i64> {
+        return to_int(await self.one(encode(["DECR", key]))?)
+    }
+
+    @blocking
+    pub fn decr_blocking(self, key: str): Result<i64> {
+        return to_int(self.one_blocking(encode(["DECR", key]))?)
+    }
+
+    pub async fn decrby(self, key: str, by: i64): Result<i64> {
+        return to_int(await self.one(encode(["DECRBY", key, "{by}"]))?)
+    }
+
+    @blocking
+    pub fn decrby_blocking(self, key: str, by: i64): Result<i64> {
+        return to_int(self.one_blocking(encode(["DECRBY", key, "{by}"]))?)
+    }
+
+    // The values of the keys, in order; `None` for each key without one.
+    pub fn mget(self, keys: [str]): Task<Result<List<String?>>> {
+        const c = self.copy()
+        const req = request(["MGET"], keys)
+        const run = async () => to_optional_strings(await c.one(req)?)
+        return run()
+    }
+
+    @blocking
+    pub fn mget_blocking(self, keys: [str]): Result<List<String?>> {
+        return to_optional_strings(self.one_blocking(request(["MGET"], keys))?)
+    }
+
+    // Sets each key to its value, all at once.
+    pub fn mset(self, pairs: [(str, str)]): Task<Result<void>> {
+        return self.ok_task(mset_request(pairs))
+    }
+
+    @blocking
+    pub fn mset_blocking(self, pairs: [(str, str)]): Result<void> {
+        return to_ok(self.one_blocking(mset_request(pairs))?)
+    }
+
+    // Makes `key` expire after `seconds`; gives whether it exists.
+    pub async fn expire(self, key: str, seconds: i64): Result<bool> {
+        return to_bool(await self.one(encode(["EXPIRE", key, "{seconds}"]))?)
+    }
+
+    @blocking
+    pub fn expire_blocking(self, key: str, seconds: i64): Result<bool> {
+        return to_bool(self.one_blocking(encode(["EXPIRE", key, "{seconds}"]))?)
+    }
+
+    // The seconds `key` has left: -1 when it does not expire, -2 when it does not exist.
+    pub async fn ttl(self, key: str): Result<i64> {
+        return to_int(await self.one(encode(["TTL", key]))?)
+    }
+
+    @blocking
+    pub fn ttl_blocking(self, key: str): Result<i64> {
+        return to_int(self.one_blocking(encode(["TTL", key]))?)
+    }
+
+    // Every key that matches `pattern`, as `user:*`. It goes through the whole database at
+    // once, which stops the server meanwhile; prefer `scan` on a large one.
+    pub async fn keys(self, pattern: str): Result<List<String>> {
+        return to_strings(await self.one(encode(["KEYS", pattern]))?)
+    }
+
+    @blocking
+    pub fn keys_blocking(self, pattern: str): Result<List<String>> {
+        return to_strings(self.one_blocking(encode(["KEYS", pattern]))?)
+    }
+
+    // One page of keys that match `pattern`, from `cursor`: start at `"0"` and go on with
+    // each page's `cursor` until it is `"0"` again. A key may come twice.
+    pub async fn scan(self, cursor: str = "0", pattern: str = "*", count: i64 = 0): Result<Page> {
+        return to_page(await self.one(scan_request(cursor, pattern, count))?)
+    }
+
+    @blocking
+    pub fn scan_blocking(self, cursor: str = "0", pattern: str = "*", count: i64 = 0): Result<Page> {
+        return to_page(self.one_blocking(scan_request(cursor, pattern, count))?)
+    }
+
+    // Every key that matches `pattern`, through `scan`, each once.
+    pub async fn scan_all(self, pattern: str = "*"): Result<List<String>> {
+        var seen = Set<String>.new()
+        var out = List<String>.new()
+        var cursor = "0".copy()
+        while true {
+            const page = await self.scan(cursor, pattern, 1000)?
+            for k in page.keys {
+                if seen.insert(k.copy()) {
+                    out.push(k.copy())
+                }
+            }
+            if page.cursor == "0" {
+                break
+            }
+            cursor = page.cursor.copy()
+        }
+        return out
+    }
+
+    @blocking
+    pub fn scan_all_blocking(self, pattern: str = "*"): Result<List<String>> {
+        var seen = Set<String>.new()
+        var out = List<String>.new()
+        var cursor = "0".copy()
+        while true {
+            const page = self.scan_blocking(cursor, pattern, 1000)?
+            for k in page.keys {
+                if seen.insert(k.copy()) {
+                    out.push(k.copy())
+                }
+            }
+            if page.cursor == "0" {
+                break
+            }
+            cursor = page.cursor.copy()
+        }
+        return out
+    }
+
+    // ----- hashes -----
+
+    pub async fn hget(self, key: str, field: str): Result<String?> {
+        return to_text(await self.one(encode(["HGET", key, field]))?)
+    }
+
+    @blocking
+    pub fn hget_blocking(self, key: str, field: str): Result<String?> {
+        return to_text(self.one_blocking(encode(["HGET", key, field]))?)
+    }
+
+    pub async fn hget_bytes(self, key: str, field: str): Result<List<u8>?> {
+        return to_bytes(await self.one(encode(["HGET", key, field]))?)
+    }
+
+    @blocking
+    pub fn hget_bytes_blocking(self, key: str, field: str): Result<List<u8>?> {
+        return to_bytes(self.one_blocking(encode(["HGET", key, field]))?)
+    }
+
+    // Sets a field of the hash in `key`; gives whether the field is new.
+    pub async fn hset(self, key: str, field: str, value: str): Result<bool> {
+        return to_bool(await self.one(encode(["HSET", key, field, value]))?)
+    }
+
+    @blocking
+    pub fn hset_blocking(self, key: str, field: str, value: str): Result<bool> {
+        return to_bool(self.one_blocking(encode(["HSET", key, field, value]))?)
+    }
+
+    pub async fn hset_bytes(self, key: str, field: str, value: [u8]): Result<bool> {
+        return to_bool(await self.one(command(["HSET", key, field]).arg_bytes(value).encode())?)
+    }
+
+    @blocking
+    pub fn hset_bytes_blocking(self, key: str, field: str, value: [u8]): Result<bool> {
+        return to_bool(self.one_blocking(command(["HSET", key, field]).arg_bytes(value).encode())?)
+    }
+
+    // Every field of the hash and its value.
+    pub async fn hgetall(self, key: str): Result<Map<String, String>> {
+        return to_map(await self.one(encode(["HGETALL", key]))?)
+    }
+
+    @blocking
+    pub fn hgetall_blocking(self, key: str): Result<Map<String, String>> {
+        return to_map(self.one_blocking(encode(["HGETALL", key]))?)
+    }
+
+    // Removes fields of the hash; gives how many there were.
+    pub fn hdel(self, key: str, fields: [str]): Task<Result<i64>> {
+        return self.int_task(request(["HDEL", key], fields))
+    }
+
+    @blocking
+    pub fn hdel_blocking(self, key: str, fields: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["HDEL", key], fields))?)
+    }
+
+    pub async fn hincrby(self, key: str, field: str, by: i64): Result<i64> {
+        return to_int(await self.one(encode(["HINCRBY", key, field, "{by}"]))?)
+    }
+
+    @blocking
+    pub fn hincrby_blocking(self, key: str, field: str, by: i64): Result<i64> {
+        return to_int(self.one_blocking(encode(["HINCRBY", key, field, "{by}"]))?)
+    }
+
+    // ----- lists -----
+
+    // Adds values at the start of the list, each in turn; gives the list's new length.
+    pub fn lpush(self, key: str, values: [str]): Task<Result<i64>> {
+        return self.int_task(request(["LPUSH", key], values))
+    }
+
+    @blocking
+    pub fn lpush_blocking(self, key: str, values: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["LPUSH", key], values))?)
+    }
+
+    // Adds values at the end of the list.
+    pub fn rpush(self, key: str, values: [str]): Task<Result<i64>> {
+        return self.int_task(request(["RPUSH", key], values))
+    }
+
+    @blocking
+    pub fn rpush_blocking(self, key: str, values: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["RPUSH", key], values))?)
+    }
+
+    pub async fn lpop(self, key: str): Result<String?> {
+        return to_text(await self.one(encode(["LPOP", key]))?)
+    }
+
+    @blocking
+    pub fn lpop_blocking(self, key: str): Result<String?> {
+        return to_text(self.one_blocking(encode(["LPOP", key]))?)
+    }
+
+    pub async fn rpop(self, key: str): Result<String?> {
+        return to_text(await self.one(encode(["RPOP", key]))?)
+    }
+
+    @blocking
+    pub fn rpop_blocking(self, key: str): Result<String?> {
+        return to_text(self.one_blocking(encode(["RPOP", key]))?)
+    }
+
+    // The elements from `start` to `stop`, both included; negative positions count from the
+    // end, so `lrange(key, 0, -1)` is the whole list.
+    pub async fn lrange(self, key: str, start: i64, stop: i64): Result<List<String>> {
+        return to_strings(await self.one(encode(["LRANGE", key, "{start}", "{stop}"]))?)
+    }
+
+    @blocking
+    pub fn lrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>> {
+        return to_strings(self.one_blocking(encode(["LRANGE", key, "{start}", "{stop}"]))?)
+    }
+
+    pub async fn llen(self, key: str): Result<i64> {
+        return to_int(await self.one(encode(["LLEN", key]))?)
+    }
+
+    @blocking
+    pub fn llen_blocking(self, key: str): Result<i64> {
+        return to_int(self.one_blocking(encode(["LLEN", key]))?)
+    }
+
+    // Takes the first element of the first of the lists that has one, waiting up to
+    // `timeout_ms` (0 for ever) for one to arrive. Gives the list's key and the value, or
+    // `None` when the time ran out. The connection is held meanwhile.
+    pub fn blpop(self, keys: [str], timeout_ms: i64): Task<Result<(String, String)?>> {
+        const c = self.copy()
+        const req = pop_request("BLPOP", keys, timeout_ms)
+        const limit = blocking_limit(self.config, timeout_ms)
+        const run = async () => to_popped(await c.one(req, limit)?)
+        return run()
+    }
+
+    @blocking
+    pub fn blpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?> {
+        return to_popped(self.one_blocking(pop_request("BLPOP", keys, timeout_ms), blocking_limit(self.config, timeout_ms))?)
+    }
+
+    // As `blpop`, from the ends of the lists.
+    pub fn brpop(self, keys: [str], timeout_ms: i64): Task<Result<(String, String)?>> {
+        const c = self.copy()
+        const req = pop_request("BRPOP", keys, timeout_ms)
+        const limit = blocking_limit(self.config, timeout_ms)
+        const run = async () => to_popped(await c.one(req, limit)?)
+        return run()
+    }
+
+    @blocking
+    pub fn brpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?> {
+        return to_popped(self.one_blocking(pop_request("BRPOP", keys, timeout_ms), blocking_limit(self.config, timeout_ms))?)
+    }
+
+    // ----- sets -----
+
+    // Adds members to the set; gives how many were new.
+    pub fn sadd(self, key: str, members: [str]): Task<Result<i64>> {
+        return self.int_task(request(["SADD", key], members))
+    }
+
+    @blocking
+    pub fn sadd_blocking(self, key: str, members: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["SADD", key], members))?)
+    }
+
+    // Removes members from the set; gives how many it had.
+    pub fn srem(self, key: str, members: [str]): Task<Result<i64>> {
+        return self.int_task(request(["SREM", key], members))
+    }
+
+    @blocking
+    pub fn srem_blocking(self, key: str, members: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["SREM", key], members))?)
+    }
+
+    // The members of the set, in no particular order.
+    pub async fn smembers(self, key: str): Result<List<String>> {
+        return to_strings(await self.one(encode(["SMEMBERS", key]))?)
+    }
+
+    @blocking
+    pub fn smembers_blocking(self, key: str): Result<List<String>> {
+        return to_strings(self.one_blocking(encode(["SMEMBERS", key]))?)
+    }
+
+    pub async fn sismember(self, key: str, member: str): Result<bool> {
+        return to_bool(await self.one(encode(["SISMEMBER", key, member]))?)
+    }
+
+    @blocking
+    pub fn sismember_blocking(self, key: str, member: str): Result<bool> {
+        return to_bool(self.one_blocking(encode(["SISMEMBER", key, member]))?)
+    }
+
+    // ----- sorted sets -----
+
+    // Adds a member with its score, or changes its score; gives whether it is new.
+    pub async fn zadd(self, key: str, score: f64, member: str): Result<bool> {
+        return to_bool(await self.one(encode(["ZADD", key, double_text(score), member]))?)
+    }
+
+    @blocking
+    pub fn zadd_blocking(self, key: str, score: f64, member: str): Result<bool> {
+        return to_bool(self.one_blocking(encode(["ZADD", key, double_text(score), member]))?)
+    }
+
+    // The members from rank `start` to `stop` (both included, negative from the end), lowest
+    // score first.
+    pub async fn zrange(self, key: str, start: i64, stop: i64): Result<List<String>> {
+        return to_strings(await self.one(zrange_request(key, start, stop, false))?)
+    }
+
+    @blocking
+    pub fn zrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>> {
+        return to_strings(self.one_blocking(zrange_request(key, start, stop, false))?)
+    }
+
+    // As `zrange`, with each member's score.
+    pub async fn zrange_withscores(self, key: str, start: i64, stop: i64): Result<List<(String, f64)>> {
+        return to_scored(await self.one(zrange_request(key, start, stop, true))?)
+    }
+
+    @blocking
+    pub fn zrange_withscores_blocking(self, key: str, start: i64, stop: i64): Result<List<(String, f64)>> {
+        return to_scored(self.one_blocking(zrange_request(key, start, stop, true))?)
+    }
+
+    // Removes members; gives how many there were.
+    pub fn zrem(self, key: str, members: [str]): Task<Result<i64>> {
+        return self.int_task(request(["ZREM", key], members))
+    }
+
+    @blocking
+    pub fn zrem_blocking(self, key: str, members: [str]): Result<i64> {
+        return to_int(self.one_blocking(request(["ZREM", key], members))?)
+    }
+
+    // A member's score, or `None` when it is not in the set.
+    pub async fn zscore(self, key: str, member: str): Result<f64?> {
+        return to_float(await self.one(encode(["ZSCORE", key, member]))?)
+    }
+
+    @blocking
+    pub fn zscore_blocking(self, key: str, member: str): Result<f64?> {
+        return to_float(self.one_blocking(encode(["ZSCORE", key, member]))?)
+    }
+
+    // Adds `by` to a member's score (from 0 when it is new) and gives the new score.
+    pub async fn zincrby(self, key: str, by: f64, member: str): Result<f64> {
+        return (to_float(await self.one(encode(["ZINCRBY", key, double_text(by), member]))?)?) ?? 0.0
+    }
+
+    @blocking
+    pub fn zincrby_blocking(self, key: str, by: f64, member: str): Result<f64> {
+        return (to_float(self.one_blocking(encode(["ZINCRBY", key, double_text(by), member]))?)?) ?? 0.0
+    }
+
+    // ----- publishing -----
+
+    // Sends a message to a channel; gives how many subscribers got it.
+    pub async fn publish(self, channel: str, message: str): Result<i64> {
+        return to_int(await self.one(encode(["PUBLISH", channel, message]))?)
+    }
+
+    @blocking
+    pub fn publish_blocking(self, channel: str, message: str): Result<i64> {
+        return to_int(self.one_blocking(encode(["PUBLISH", channel, message]))?)
+    }
+
+    pub async fn publish_bytes(self, channel: str, message: [u8]): Result<i64> {
+        return to_int(await self.one(command(["PUBLISH", channel]).arg_bytes(message).encode())?)
+    }
+
+    @blocking
+    pub fn publish_bytes_blocking(self, channel: str, message: [u8]): Result<i64> {
+        return to_int(self.one_blocking(command(["PUBLISH", channel]).arg_bytes(message).encode())?)
+    }
+}
+
+fn new_client(cfg: shared Config, conn: net.Conn): Client {
+    const size = if cfg.max_connections < 1 { 1 } else { cfg.max_connections }
+    const c = Client { config: cfg, slots: Channel<Link>.new(), size: size }
+    c.slots.send(Link { conn: Some(conn) })
+    for _ in 1..size {
+        c.slots.send(Link {})
+    }
+    return c
+}
+
+// Connects to the server a URL names (see `parse_url`). The first connection is opened here,
+// so a wrong address or password shows at once.
+pub async fn connect(url: str): Result<Client> {
+    const cfg = parse_url(url)?
+    return await open(cfg)
+}
+
+@blocking
+pub fn connect_blocking(url: str): Result<Client> {
+    const cfg = parse_url(url)?
+    return open_blocking(cfg)
+}
+
+// Connects with a `Config`.
+pub async fn open(config: Config): Result<Client> {
+    const cfg = shared config.copy()
+    const conn = await dial(cfg)?
+    return new_client(cfg, conn)
+}
+
+@blocking
+pub fn open_blocking(config: Config): Result<Client> {
+    const cfg = shared config.copy()
+    const conn = dial_blocking(cfg)?
+    return new_client(cfg, conn)
+}
+
+// Whether an error is an operation that ran out of time.
+pub fn is_timeout(e: Error): bool {
+    return net.is_timeout(e)
+}
+
+// ---------- publish and subscribe ----------
+
+// A message published to a channel the subscriber listens to.
+pub struct Message implements Display {
+    pub channel: String
+    // The pattern it matched, for a subscription made with `psubscribe`; empty otherwise.
+    pub pattern: String = ""
+    pub data: List<u8>
+
+    // The data as text, with U+FFFD where it is not UTF-8.
+    pub fn text(self): String {
+        return String.from_utf8_lossy(self.data)
+    }
+
+    // `channel: text`.
+    pub fn display(self): String {
+        return "{self.channel}: {self.text()}"
+    }
+}
+
+struct SubState {
+    dec: Decoder = Decoder {}
+    // Messages read while waiting for a confirmation.
+    pending: List<Message> = List<Message>.new()
+    channels: Set<String> = Set<String>.new()
+    patterns: Set<String> = Set<String>.new()
+    // An error the server sent, given to the next caller.
+    failure: String? = None
+    // `close` was called.
+    closed: bool = false
+    // The connection is closed.
+    done: bool = false
+}
+
+// A connection that listens for published messages. Subscribe, then take messages with
+// `next`. Copies refer to the same connection: one task may take messages while another
+// subscribes. Close it when done.
+pub struct Subscriber {
+    config: shared Config
+    conn: net.Conn
+    // Holds `true` while nobody reads from the connection.
+    reader: Channel<bool>
+    // Holds `true` while nobody writes to it.
+    writer: Channel<bool>
+    state: Mutex<SubState>
+
+    // Listens to channels. It returns once the server has confirmed, unless another task is
+    // waiting in `next` meanwhile; then it returns once the request is sent.
+    pub fn subscribe(self, channels: [str]): Task<Result<void>> {
+        return self.change_task(1, request(["SUBSCRIBE"], channels), names(channels))
+    }
+
+    // Listens to every channel that matches each pattern, as `news.*`.
+    pub fn psubscribe(self, patterns: [str]): Task<Result<void>> {
+        return self.change_task(2, request(["PSUBSCRIBE"], patterns), names(patterns))
+    }
+
+    // Stops listening to channels; to every channel when the list is empty.
+    pub fn unsubscribe(self, channels: [str]): Task<Result<void>> {
+        return self.change_task(3, request(["UNSUBSCRIBE"], channels), names(channels))
+    }
+
+    pub fn punsubscribe(self, patterns: [str]): Task<Result<void>> {
+        return self.change_task(4, request(["PUNSUBSCRIBE"], patterns), names(patterns))
+    }
+
+    @blocking
+    pub fn subscribe_blocking(self, channels: [str]): Result<void> {
+        return self.change_blocking(1, request(["SUBSCRIBE"], channels), names(channels))
+    }
+
+    @blocking
+    pub fn psubscribe_blocking(self, patterns: [str]): Result<void> {
+        return self.change_blocking(2, request(["PSUBSCRIBE"], patterns), names(patterns))
+    }
+
+    @blocking
+    pub fn unsubscribe_blocking(self, channels: [str]): Result<void> {
+        return self.change_blocking(3, request(["UNSUBSCRIBE"], channels), names(channels))
+    }
+
+    @blocking
+    pub fn punsubscribe_blocking(self, patterns: [str]): Result<void> {
+        return self.change_blocking(4, request(["PUNSUBSCRIBE"], patterns), names(patterns))
+    }
+
+    // The next message, waiting up to `timeout_ms` for each read (0 for no limit); `None`
+    // once the subscriber is closed or the server has closed the connection. Running out of
+    // time is an error that `redis.is_timeout` recognizes, after which `next` may be called
+    // again.
+    pub async fn next(self, timeout_ms: i64 = 0): Result<Message?> {
+        _ = await self.reader.receive()
+        defer self.reader.send(true)
+        while true {
+            if const m = self.take_pending() {
+                return Some(m)
+            }
+            if const f = self.take_failure() {
+                return error(f)
+            }
+            if !(await self.pump(timeout_ms)?) {
+                return None
+            }
+        }
+        return None
+    }
+
+    @blocking
+    pub fn next_blocking(self, timeout_ms: i64 = 0): Result<Message?> {
+        _ = self.reader.receive_blocking()
+        defer self.reader.send(true)
+        while true {
+            if const m = self.take_pending() {
+                return Some(m)
+            }
+            if const f = self.take_failure() {
+                return error(f)
+            }
+            if !self.pump_blocking(timeout_ms)? {
+                return None
+            }
+        }
+        return None
+    }
+
+    // Closes the connection. A task waiting in `next` gets `None`.
+    pub fn close(self) {
+        self.state.lock().closed = true
+        if self.reader.try_receive() != None {
+            self.finish()
+            self.reader.send(true)
+        } else {
+            // A task is reading. Telling the server nothing more comes makes it close the
+            // connection, and that task then closes this end.
+            self.conn.finish_writing()
+        }
+    }
+
+    // Whether `close` was called or the connection has closed.
+    fn ended(self): bool {
+        const closed = self.state.lock().closed
+        return closed || self.state.lock().done
+    }
+
+    fn finish(self) {
+        if !self.state.lock().done {
+            self.state.lock().done = true
+            self.conn.close()
+        }
+    }
+
+    fn take_pending(self): Message? {
+        if self.state.lock().pending.len == 0 {
+            return None
+        }
+        return Some(self.state.lock().pending.remove(0))
+    }
+
+    fn take_failure(self): String? {
+        const f = self.state.lock().failure.copy()
+        self.state.lock().failure = None
+        return f
+    }
+
+    fn change_task(self, kind: i64, own req: List<u8>, own wanted: List<String>): Task<Result<void>> {
+        const s = self.copy()
+        const run = async () => await s.change(kind, req, wanted)
+        return run()
+    }
+
+    async fn change(self, kind: i64, req: List<u8>, wanted: List<String>): Result<void> {
+        if self.state.lock().closed {
+            return error("the subscriber is closed")
+        }
+        await self.send(req)?
+        if self.reader.try_receive() == None {
+            return
+        }
+        defer self.reader.send(true)
+        while !self.confirmed(kind, wanted) {
+            if const f = self.take_failure() {
+                return error(f)
+            }
+            if !(await self.pump(self.config.timeout_ms)?) {
+                return error("the subscriber is closed")
+            }
+        }
+    }
+
+    @blocking
+    fn change_blocking(self, kind: i64, req: [u8], wanted: [String]): Result<void> {
+        if self.state.lock().closed {
+            return error("the subscriber is closed")
+        }
+        self.send_blocking(req)?
+        if self.reader.try_receive() == None {
+            return
+        }
+        defer self.reader.send(true)
+        while !self.confirmed(kind, wanted) {
+            if const f = self.take_failure() {
+                return error(f)
+            }
+            if !self.pump_blocking(self.config.timeout_ms)? {
+                return error("the subscriber is closed")
+            }
+        }
+    }
+
+    // Writes a request, while no other task writes.
+    async fn send(self, req: List<u8>): Result<void> {
+        _ = await self.writer.receive()
+        defer self.writer.send(true)
+        const sent = await self.conn.write_bytes(req)
+        if const e = sent.err() {
+            return Err(lost(self.config, e))
+        }
+    }
+
+    @blocking
+    fn send_blocking(self, req: [u8]): Result<void> {
+        _ = self.writer.receive_blocking()
+        defer self.writer.send(true)
+        const sent = self.conn.write_bytes_blocking(req)
+        if const e = sent.err() {
+            return Err(lost(self.config, e))
+        }
+    }
+
+    // Whether the server has confirmed a change of `kind` (1 subscribe, 2 psubscribe, 3
+    // unsubscribe, 4 punsubscribe) to the names.
+    fn confirmed(self, kind: i64, wanted: [String]): bool {
+        if kind == 3 && wanted.len == 0 {
+            return self.state.lock().channels.len == 0
+        }
+        if kind == 4 && wanted.len == 0 {
+            return self.state.lock().patterns.len == 0
+        }
+        for w in wanted {
+            const has = if kind == 1 || kind == 3 { self.state.lock().channels.contains(w) } else { self.state.lock().patterns.contains(w) }
+            if has != (kind <= 2) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Takes one reply, from what has arrived or else from the connection: a message goes to
+    // `pending`, a confirmation changes the sets. Gives `false` once the connection is closed.
+    async fn pump(self, timeout_ms: i64): Result<bool> {
+        if self.took_reply()? {
+            return true
+        }
+        if self.ended() {
+            self.finish()
+            return false
+        }
+        const part = await self.conn.with_timeout(timeout_ms).read()
+        return self.arrived(part)
+    }
+
+    @blocking
+    fn pump_blocking(self, timeout_ms: i64): Result<bool> {
+        if self.took_reply()? {
+            return true
+        }
+        if self.ended() {
+            self.finish()
+            return false
+        }
+        const part = self.conn.with_timeout(timeout_ms).read_blocking()
+        return self.arrived(part)
+    }
+
+    fn arrived(self, part: Result<List<u8>>): Result<bool> {
+        if const e = part.err() {
+            if self.state.lock().closed {
+                self.finish()
+                return false
+            }
+            return Err(lost(self.config, e))
+        }
+        const bytes = part ?? List<u8>.new()
+        if bytes.len == 0 {
+            self.finish()
+            return false
+        }
+        self.state.lock().dec.feed(bytes)
+        return true
+    }
+
+    fn took_reply(self): Result<bool> {
+        const next = self.state.lock().dec.next()
+        if const e = next.err() {
+            return Err(bad_reply(self.config, e))
+        }
+        const got = next ?? None
+        if got == None {
+            return false
+        }
+        const r = got ?? Reply.Nil
+        if const m = error_text(r) {
+            self.state.lock().failure = Some(m.copy())
+            return true
+        }
+        const kind = (r.at(0).as_text() ?? "".copy()).to_lower()
+        if kind == "message" || kind == "smessage" {
+            self.state.lock().pending.push(Message { channel: r.at(1).as_text() ?? "".copy(), data: r.at(2).as_bytes() ?? List<u8>.new() })
+        } else if kind == "pmessage" {
+            self.state.lock().pending.push(Message { channel: r.at(2).as_text() ?? "".copy(), pattern: r.at(1).as_text() ?? "".copy(), data: r.at(3).as_bytes() ?? List<u8>.new() })
+        } else if kind == "subscribe" {
+            if const name = r.at(1).as_text() {
+                self.state.lock().channels.insert(name.copy())
+            }
+        } else if kind == "unsubscribe" {
+            if const name = r.at(1).as_text() {
+                self.state.lock().channels.remove(name)
+            }
+        } else if kind == "psubscribe" {
+            if const name = r.at(1).as_text() {
+                self.state.lock().patterns.insert(name.copy())
+            }
+        } else if kind == "punsubscribe" {
+            if const name = r.at(1).as_text() {
+                self.state.lock().patterns.remove(name)
+            }
+        }
+        return true
+    }
+}
+
+fn names(items: [str]): List<String> {
+    var out = List<String>.new()
+    for i in items {
+        out.push(i.copy())
+    }
+    return out
+}
+
+fn new_subscriber(cfg: shared Config, conn: net.Conn): Subscriber {
+    const s = Subscriber { config: cfg, conn: conn, reader: Channel<bool>.new(), writer: Channel<bool>.new(), state: Mutex.new(SubState {}) }
+    s.reader.send(true)
+    s.writer.send(true)
+    return s
+}

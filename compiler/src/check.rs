@@ -175,6 +175,9 @@ struct Ctx {
     no_return: Option<&'static str>,
     /// The return type is inferred from the first `return`.
     infer_ret: bool,
+    /// Where a `?` made the inferred return type a `Result` or an optional before a `return`
+    /// or the end of the body gave the whole type.
+    try_span: Option<Span>,
     /// Type parameters in scope, for closures defined inside generic functions.
     tparams: Vec<u32>,
     /// Depth of closures passed to iterator methods, which are inlined.
@@ -210,6 +213,7 @@ impl Ctx {
             closure_owned: false,
             no_return: None,
             infer_ret: false,
+            try_span: None,
             tparams: vec![],
             inline_closures: 0,
             local_loops: vec![],
@@ -2851,8 +2855,8 @@ impl<'a> Checker<'a> {
                     let t = match value {
                         Some(v) => {
                             let x = self.expr(v, None);
-                            let t = x.ty.clone();
-                            self.cur.ret = t.clone();
+                            let x = self.settle_ret(x, v.span);
+                            let t = self.cur.ret.clone();
                             let x = if t == Ty::Void { x } else { self.consume(x) };
                             self.check_returned_view(&x);
                             out.push(ir::Stmt::Return(Some(x)));
@@ -2860,7 +2864,8 @@ impl<'a> Checker<'a> {
                         }
                         None => Ty::Void,
                     };
-                    self.cur.ret = t;
+                    let _ = t;
+                    self.settle_ret_void(*span);
                 }
                 let ret = self.cur.ret.clone();
                 let v = match value {
@@ -5384,6 +5389,19 @@ impl<'a> Checker<'a> {
     }
 
     fn try_value(&mut self, v: ir::Expr, span: Span) -> ir::Expr {
+        if self.cur.infer_ret && self.cur.ret == Ty::Poison {
+            // A closure whose return type is not written returns what `?` passes on: a
+            // `Result` with the same error, or an optional. Its value type comes later.
+            let shape = match &v.ty {
+                Ty::Result(_, e) => Some(Ty::Result(Box::new(Ty::Poison), e.clone())),
+                Ty::Option(_) => Some(Ty::Option(Box::new(Ty::Poison))),
+                _ => None,
+            };
+            if let Some(t) = shape {
+                self.cur.ret = t;
+                self.cur.try_span = Some(span);
+            }
+        }
         let ret = self.cur.ret.clone();
         let mut conv = None;
         let inner = match (&v.ty, &ret) {
@@ -5421,6 +5439,44 @@ impl<'a> Checker<'a> {
         };
         let v = self.consume(v);
         self.mk(K::Try(Box::new(v), conv), inner, span)
+    }
+
+    /// Gives a closure without a written return type the type of `x`, its first `return`
+    /// value or its body. After a `?`, which made it a `Result` or an optional, a plain value
+    /// becomes the success value of one, as in a function that declares it.
+    fn settle_ret(&mut self, x: ir::Expr, at: Span) -> ir::Expr {
+        let t = x.ty.clone();
+        let ret = match (&self.cur.ret, &t) {
+            (_, t) if t.is_poison() || *t == Ty::Never => t.clone(),
+            (Ty::Result(_, e1), Ty::Result(_, e2)) if e1 != e2 => {
+                let (a, b) = (self.show(e1), self.show(&t));
+                let d = Diagnostic::new("E0404", format!("`?` passes on `{}` errors, but the closure returns `{}`", a, b), self.cur.try_span.unwrap_or(at), "this `?`")
+                    .related(at, "the closure's value");
+                self.err(d);
+                // Go on with the value's type, which the rest of the body may rely on.
+                self.cur.ret = t;
+                return x;
+            }
+            (Ty::Result(..), Ty::Result(..)) | (Ty::Option(_), Ty::Option(_)) => t.clone(),
+            (Ty::Result(_, e), _) => Ty::Result(Box::new(t.clone()), e.clone()),
+            (Ty::Option(_), _) => Ty::Option(Box::new(t.clone())),
+            _ => t.clone(),
+        };
+        self.cur.ret = ret.clone();
+        self.coerce(x, &ret)
+    }
+
+    /// The same for a closure that ends, or returns, without a value: a `?` before makes it
+    /// return `Result<void, E>`.
+    fn settle_ret_void(&mut self, at: Span) {
+        match self.cur.ret.clone() {
+            Ty::Result(_, e) => self.cur.ret = Ty::Result(Box::new(Ty::Void), e),
+            Ty::Option(_) => {
+                self.err(Diagnostic::new("E0404", "`?` on an optional needs a closure that returns an optional", self.cur.try_span.unwrap_or(at), "this closure returns no value"));
+                self.cur.ret = Ty::Poison;
+            }
+            _ => self.cur.ret = Ty::Void,
+        }
     }
 
     /// How `?` turns an error of type `from` into the function's error type `to`: a type that
@@ -6569,9 +6625,7 @@ impl<'a> Checker<'a> {
                     Some(r) => self.expr_as(e, r),
                     None => self.expr(e, None),
                 };
-                if self.cur.infer_ret && self.cur.ret.is_poison() {
-                    self.cur.ret = v.ty.clone();
-                }
+                let v = if self.cur.infer_ret && self.cur.ret.is_poison() { self.settle_ret(v, e.span) } else { v };
                 let ret_now = self.cur.ret.clone();
                 let v = if ret_now == Ty::Void || ret_now.is_poison() { v } else { self.consume(v) };
                 if ret_now == Ty::Void || v.ty == Ty::Never {
@@ -6584,7 +6638,7 @@ impl<'a> Checker<'a> {
             ast::ClosureBody::Block(b) => {
                 let blk = self.block(b);
                 if self.cur.infer_ret && self.cur.ret.is_poison() {
-                    self.cur.ret = Ty::Void;
+                    self.settle_ret_void(span);
                 }
                 let ret_now = self.cur.ret.clone();
                 let nothing = ret_now == Ty::Void || matches!(&ret_now, Ty::Result(v, _) if **v == Ty::Void);
@@ -6765,9 +6819,7 @@ impl<'a> Checker<'a> {
                     Some(r) => self.expr_as(e, r),
                     None => self.expr(e, None),
                 };
-                if infer {
-                    self.cur.ret = v.ty.clone();
-                }
+                let v = if infer { self.settle_ret(v, e.span) } else { v };
                 let ret_now = self.cur.ret.clone();
                 let v = if ret_now == Ty::Void || ret_now.is_poison() { v } else { self.consume(v) };
                 if ret_now == Ty::Void || v.ty == Ty::Never {
@@ -6780,7 +6832,7 @@ impl<'a> Checker<'a> {
             ast::ClosureBody::Block(b) => {
                 let blk = self.block(b);
                 if self.cur.infer_ret && self.cur.ret.is_poison() {
-                    self.cur.ret = Ty::Void;
+                    self.settle_ret_void(span);
                 }
                 let ret_now = self.cur.ret.clone();
                 if ret_now != Ty::Void && !ret_now.is_poison() && !always_returns(&blk) {

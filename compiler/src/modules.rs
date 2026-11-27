@@ -35,6 +35,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("args", include_str!("../std/args.uni")),
     ("log", include_str!("../std/log.uni")),
     ("template", include_str!("../std/template.uni")),
+    ("redis", include_str!("../std/redis.uni")),
 ];
 
 pub fn std_source(name: &str) -> Option<&'static str> {
