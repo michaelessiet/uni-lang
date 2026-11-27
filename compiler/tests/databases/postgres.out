@@ -1,0 +1,81 @@
+pool of 3, application uni-test
+inserted id 1
+inserted 2, last id 0
+updated 1
+  id: 1, name: Ada, age: 37, height: 1.65, photo: x'0001feff'
+  id: 2, name: Bo Ünal, age: NULL, height: -0.5, photo: NULL
+  id: 3, name: Cy, age: 2147483647, height: NULL, photo: NULL
+1 Ada 37 1.65 [0, 1, 254, 255] ["id", "name", "age", "height", "photo"]
+same placeholder twice: abab
+from ?: 5
+  bool: true
+  int2: 7
+  int4: 70000
+  int8: 9000000000
+  float4: 1.5
+  nan: nan
+  neg_inf: -inf
+  numeric: 12345678901234567890.0123
+  text: tëxt
+  varchar: v
+  char: c  
+  name: n
+  bytea: x'00ff'
+  date: 2024-03-09
+  timestamp: 2024-03-09 14:05:00.123456
+  timestamptz: 2024-03-09 13:05:00.25+00
+  time: 14:05:00
+  interval: 1 day 02:00:00
+  json: {"a": [1, 2]}
+  jsonb: {"b": null}
+  uuid: a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11
+  int_array: {1,2,3}
+  text_array: {a,"b c"}
+  nothing: NULL
+as values: Some(true) Some(9000000000) Some(1.5) true Some("12345678901234567890.0123")
+datetime: 2024-03-09T14:05:00.123Z 2024-03-09T13:05:00.250Z 2024-03-09T00:00:00Z
+json: 2 {"b":null} null
+null: true 0
+  a: NULL, b: -7, c: 2.5, d: it's, e: x'', f: false, g: 2024-02-29
+  nan: nan, inf: inf, big: 1e300
+none: 0
+many: s: 200010000, n: 20000
+20000 rows, sum 200010000
+commit: Ok()
+rollback: Err(Error { message: "cannot run \"insert into uni_test_people (name) values ($1)\": duplicate key value violates unique constraint \"uni_test_people_name_key\" (SQLSTATE 23505). Detail: Key (name)=(Ada) already exists." })
+  inside: 0 people
+rollback: Err(Error { message: "not today" })
+  after a failed statement: Err(Error { message: "cannot run \"select 1\": current transaction is aborted, commands ignored until end of transaction block (SQLSTATE 25P02)" })
+swallowed: Err(Error { message: "the transaction was rolled back, because a statement in it failed" })
+people: 5
+9 queries on 3 connections
+Err(Error { message: "cannot run \"selct * from uni_test_people\": syntax error at or near \"selct\" (SQLSTATE 42601, at character 1)" })
+Err(Error { message: "cannot run \"select * from nobody\": relation \"nobody\" does not exist (SQLSTATE 42P01, at character 15)" })
+Err(Error { message: "cannot run \"insert into uni_test_people (name) values ($1)\": duplicate key value violates unique constraint \"uni_test_people_name_key\" (SQLSTATE 23505). Detail: Key (name)=(Ada) already exists." })
+sqlstate: Some("23505") None
+Err(Error { message: "cannot run \"insert into uni_test_people (name) values (null)\": null value in column \"name\" of relation \"uni_test_people\" violates not-null constraint (SQLSTATE 23502). Detail: Failing row contains (10, null, null, null, null)." })
+Err(Error { message: "cannot run \"select nme from uni_test_people\": column \"nme\" does not exist (SQLSTATE 42703, at character 8). Hint: Perhaps you meant to reference the column \"uni_test_people.name\"." })
+Err(Error { message: "cannot run \"insert into uni_test_people (name, age) values ($1, $2)\": bind message supplies 1 parameters, but prepared statement \"\" requires 2 (SQLSTATE 08P01)" })
+Err(Error { message: "cannot run \"select 1 / $1::int\": division by zero (SQLSTATE 22012)" })
+Err(Error { message: "cannot run \"select 1; select 2\": cannot insert multiple commands into a prepared statement (SQLSTATE 42601)" })
+Err(Error { message: "cannot run \"select $1::int\": invalid input syntax for type integer: \"nope\" (SQLSTATE 22P02)" })
+Ok(Changes { rows: 0, rowid: 0 })
+Ok(Changes { rows: 0, rowid: 0 })
+Err(Error { message: "cannot run \"select * from uni_test_people where name = 'a long statem...\": column \"nothing\" does not exist (SQLSTATE 42703, at character 100)" })
+still works: two: 2
+notified: uni_test_channel hello, again
+listener closed: Ok(None)
+timed out: true
+then: three: 3
+Err(Error { message: "cannot run \"select pg_sleep(2)\": canceling statement due to statement timeout (SQLSTATE 57014)" })
+blocking: name: Blo, age: 50
+blocking rollback: Err(Error { message: "no" })
+blocking, inside: 51
+blocking commit: Ok()
+blocking connect: one: 1
+blocking, closed: Err(Error { message: "the database is closed" })
+Ok()
+Err(Error { message: "cannot connect to 127.0.0.1:1: Connection refused" })
+unknown setting: Some("42704") true
+closed: Err(Error { message: "the database is closed" })
+closed twice is fine

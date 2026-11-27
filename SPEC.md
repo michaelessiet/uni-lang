@@ -1082,7 +1082,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-`sqlite` and `sql` are ordinary Uni source, built into the compiler and imported like the
+`sqlite`, `sql` and `postgres` are ordinary Uni source, built into the compiler and imported like the
 others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads.
@@ -1304,6 +1304,21 @@ the interfaces. Placeholders stay each database's own (`?`, `$1`);
 | `row.bool(name)`, `int`, `real`, `text`, `blob`, `is_null`, `datetime`, `json`; the same ending in `_at(i)` | `datetime` and `json` give a `Result` |
 | `Changes { rows, rowid }`, `c.count()`, `c.last_insert_id()` | `rowid` is 0 where the database does not tell it |
 | `interface Database`, `interface Executor`, `Tx` | `Box<any sql.Database>` or `T: sql.Database`; a `Tx` and every `Database` are `Executor`s |
+
+**PostgreSQL.** `import postgres` speaks PostgreSQL's protocol (version 3) over
+`net`, with no libpq: SCRAM-SHA-256, MD5 and cleartext logins, TLS by
+`sslmode`, values bound to `$1`, `$2` and sent apart from the statement.
+A `Database` is a pool that opens connections as needed, up to
+`max_connections`, and implements `sql.Database`. See
+[docs/std/postgres.md](docs/std/postgres.md).
+
+| `postgres` | |
+|---|---|
+| `postgres.connect(url)`, `postgres.open(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
+| `Config { host, port, user, password, database, sslmode, application_name, connect_timeout_ms, timeout_ms, max_connections, settings }` | `postgres.config(text)` reads one |
+| `db.exec`, `db.query`, `db.transaction`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
+| `db.listen(channel)`, `db.notify(channel, payload)`; `l.receive()`, `l.close()` | `LISTEN` and `NOTIFY` |
+| `postgres.sqlstate(e)` | The SQLSTATE of an error from the server; messages also give its position, detail and hint |
 
 ## 14. Unsafe code and C interop [core]
 

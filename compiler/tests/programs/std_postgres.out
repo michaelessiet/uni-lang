@@ -1,0 +1,81 @@
+postgres://ana@db.example.com:6543/shop?sslmode=require user=ana password=s@cret app=web connect=10000 timeout=0 pool=10 settings={"search_path": "app"}
+postgres://postgres@localhost:5432/postgres?sslmode=prefer user=postgres password= app= connect=10000 timeout=0 pool=10 settings={}
+postgres://u@[::1]:5433/d?sslmode=prefer user=u password= app= connect=3000 timeout=250 pool=4 settings={}
+postgres://me@h:1/x?sslmode=prefer user=me password=pw app= connect=10000 timeout=0 pool=10 settings={}
+postgres://app@db:5444/main?sslmode=verify-full user=app password=it's a secret app= connect=10000 timeout=0 pool=10 settings={}
+error: cannot read the PostgreSQL URL: the port "99999" is not a number from 1 to 65535
+error: sslmode "sometimes" is not one of disable, allow, prefer, require, verify-ca, verify-full
+error: max_connections must be at least 1
+error: cannot read the PostgreSQL URL: several hosts are not supported
+error: the option sslrootcert is not supported; for a certificate authority of your own, name its file in SSL_CERT_FILE
+error: cannot read the connection options: the value of "password" has no closing quote
+error: cannot read the connection options: "user" has no `=`
+postgres://app@db:5432/?sslmode=prefer
+n,,n=user,r=rOprNGfwEbeRWgbNEkqO
+c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=
+Ok()
+Err(Error { message: "the server's SCRAM signature is wrong, so it does not know the password" })
+Err(Error { message: "the server refused the SCRAM login: invalid-proof" })
+n,,n=,r=abc
+Err(Error { message: "the server's SCRAM nonce does not extend the client's" })
+Err(Error { message: "the server's SCRAM iteration count \"0\" is not a positive number" })
+n,,n=a=3Db=2Cc,r=n
+Some("23505") None
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: md5 password right: true
+server: parse "select everything", types [0, 16, 20, 701, 0, 17]
+server: bind formats [0, 0, 0, 0, 0, 1], values [NULL, "t", "-42", "0.5", "it's ü", 0x00ff], result formats 0
+  b: true | false
+  i2: -7 | 0
+  i8: 9223372036854775807 | 1
+  f4: 1.5 | 0.0
+  f8: -inf | inf
+  nan: nan | 1e-9
+  num: 1.50 | 0
+  t: héllo | 
+  hex: x'00ff10' | x''
+  esc: x'61005c62' | x''
+  ts: 2024-03-09 13:05:00.25+00 | NULL
+  j: {"k": 1} | NULL
+  u: a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | NULL
+  other: (1,2) | NULL
+  nothing: NULL | 5
+  true 9223372036854775807 1.5 true 1.50 [97, 0, 92, 98] 2024-03-09T13:05:00.250Z {"k":1}
+server: parse "insert three", types [20]
+server: bind formats [], values ["1"], result formats 0
+Ok(Changes { rows: 3, rowid: 0 })
+server: query "create table x (a int); delete from x"
+Ok(Changes { rows: 4, rowid: 0 })
+server: parse "fail", types [20]
+server: bind formats [], values ["1"], result formats 0
+Err(Error { message: "cannot run \"fail\": relation \"x\" does not exist (SQLSTATE 42P01, at character 15). Detail: Some detail. Hint: A hint." })
+server: query "fail"
+Err(Error { message: "cannot run \"fail\": division by zero (SQLSTATE 22012)" })
+server: terminate
+server: SSLRequest, answered N
+cannot connect to PostgreSQL at 127.0.0.1:PORT: the server does not offer TLS, which sslmode=require asks for
+server: SSLRequest, answered N
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: cleartext password secret
+server: terminate
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: SCRAM-SHA-256, n,,n=,r=...
+server: proof right: true
+server: terminate
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: SCRAM-SHA-256, n,,n=,r=...
+server: proof right: true
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server's SCRAM signature is wrong, so it does not know the password
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": no pg_hba.conf entry (SQLSTATE 28000)
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks to sign in with Kerberos (code 2), which is not supported
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: hangs up
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: md5 password right: true
+server: query "create table y (a int)"
+Ok(Changes { rows: 4, rowid: 0 })
+server: terminate
+Ok()
+Ok()

@@ -1,0 +1,49 @@
+// Each way of signing in to PostgreSQL, and TLS, against the server that postgres_setup.sh
+// makes; UNI_TEST_POSTGRES_LOGINS names it as `host:port`. Run by compiler/tests/databases.rs.
+import os
+import postgres
+
+async fn try(name: str, url: str) {
+    match await postgres.connect(url) {
+        Ok(db) => {
+            match await db.query("select current_user as who, coalesce((select ssl from pg_stat_ssl where pid = pg_backend_pid()), false) as tls") {
+                Ok(rows) => print("{name}: {rows[0]}"),
+                Err(e) => print("{name}: {e.message}"),
+            }
+            await db.close()
+        }
+        Err(e) => print("{name}: {postgres.sqlstate(e) ?? "no SQLSTATE".copy()}: {e.message}"),
+    }
+}
+
+async fn main(): Result<void> {
+    const at = os.env("UNI_TEST_POSTGRES_LOGINS") ?? "".copy()
+    if at.is_empty() {
+        return error("set UNI_TEST_POSTGRES_LOGINS to host:port")
+    }
+    const db = "unitest"
+    await try("trust", "postgres://uni_trust@{at}/{db}?sslmode=disable")
+    await try("scram", "postgres://uni_scram:pencil@{at}/{db}?sslmode=disable")
+    await try("scram, wrong password", "postgres://uni_scram:pen@{at}/{db}?sslmode=disable")
+    await try("scram, no password", "postgres://uni_scram@{at}/{db}?sslmode=disable")
+    await try("scram, non-ASCII password", "postgres://uni_utf8:p%C3%A4ssw%C3%B6rd@{at}/{db}?sslmode=disable")
+    await try("md5", "postgres://uni_md5:md5%20pass@{at}/{db}?sslmode=disable")
+    await try("md5, wrong password", "postgres://uni_md5:nope@{at}/{db}?sslmode=disable")
+    const parts = at.split(":").to_list()
+    await try("cleartext", "host={parts[0]} port={parts[1]} dbname={db} user=uni_plain password='plain pass' sslmode=disable")
+    await try("tls required by the server, sslmode=disable", "postgres://uni_ssl:pencil@{at}/{db}?sslmode=disable")
+    await try("tls, sslmode=prefer", "postgres://uni_ssl:pencil@{at}/{db}")
+    await try("tls, sslmode=require", "postgres://uni_ssl:pencil@{at}/{db}?sslmode=require")
+    // The test certificate is for localhost and 127.0.0.1, and SSL_CERT_FILE trusts it.
+    await try("tls, sslmode=verify-full", "postgres://uni_ssl:pencil@{at}/{db}?sslmode=verify-full")
+    // The blocking versions sign in the same way.
+    const url = "postgres://uni_scram:pencil@{at}/{db}?sslmode=require"
+    print(await spawn(() => blocking(url)))
+}
+
+@blocking
+fn blocking(url: str): Result<void> {
+    const b = postgres.connect_blocking(url)?
+    print("blocking: {b.query_blocking("select current_user as who")?[0]}")
+    b.close_blocking()
+}
