@@ -1,4 +1,4 @@
-// `net.start_tls` with each check of the server's certificate. The tests trust the certificate
+// `net.start_tls` with each check of the server's certificate, and a file of certificates to trust. The tests trust the certificate
 // of compiler/tests/tls through SSL_CERT_FILE; it is for localhost and 127.0.0.1.
 import net
 
@@ -15,9 +15,9 @@ fn serve(l: net.Listener, count: i64) {
     }
 }
 
-async fn attempt(port: i64, host: str, verify: net.Verify, ca_file: str): Result<String> {
+async fn attempt(port: i64, host: str, verify: bool, any_host: bool, ca_file: str): Result<String> {
     const plain = (await net.connect("127.0.0.1", port, 5000)?).with_timeout(5000)
-    match await net.start_tls(plain, host, verify, ca_file) {
+    match await net.start_tls(plain, host, verify, any_host, ca_file) {
         Ok(conn) => {
             const text = await conn.read_text()?
             conn.close()
@@ -36,12 +36,12 @@ async fn main(): Result<void> {
     const l = net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
     const port = l.port
     const server = spawn(() => serve(l, 6))
-    print(await attempt(port, "127.0.0.1", net.Verify.Host, "")?)
-    print(await attempt(port, "example.com", net.Verify.Host, "")?)
-    print(await attempt(port, "example.com", net.Verify.Chain, "")?)
-    print(await attempt(port, "example.com", net.Verify.Chain, "compiler/tests/tls/cert.pem")?)
-    print(await attempt(port, "localhost", net.Verify.Host, "compiler/tests/tls/no-such-file.pem")?)
-    print(await attempt(port, "example.com", net.Verify.Off, "compiler/tests/tls/no-such-file.pem")?)
+    print(await attempt(port, "127.0.0.1", true, false, "")?)
+    print(await attempt(port, "example.com", true, false, "")?)
+    print(await attempt(port, "example.com", true, true, "")?)
+    print(await attempt(port, "example.com", true, true, "compiler/tests/tls/cert.pem")?)
+    print(await attempt(port, "localhost", true, false, "compiler/tests/tls/no-such-file.pem")?)
+    print(await attempt(port, "example.com", false, false, "compiler/tests/tls/no-such-file.pem")?)
     await server
     l.close()
 }

@@ -149,30 +149,19 @@ pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn
     return Conn { fd: fd, tls: s? }
 }
 
-// What a TLS client checks of the server's certificate.
-pub enum Verify {
-    // Nothing: the connection is private, but a machine in between could pretend to be the
-    // server. Some database servers offer only certificates made for themselves.
-    Off
-    // That a trusted certificate signed it, for any host name.
-    Chain
-    // That a trusted certificate signed it and that it is for the host name: what
-    // `connect_tls` does.
-    Host
-}
-
-fn verify_level(v: Verify): i64 {
-    return match v {
-        Off => 0,
-        Chain => 1,
-        Host => 2,
-    }
-}
-
 // Starts TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's
-// request for TLS. `ca_file` names a PEM file of the certificates to trust; empty, the system's.
-pub async fn start_tls(conn: Conn, host: str, verify: Verify = Verify.Host, ca_file: str = ""): Result<Conn> {
-    const s = await sys.tls_connect_checked_async(conn.fd, host, conn.timeout_ms, verify_level(verify), ca_file)
+// request for TLS. With `verify` false the server's certificate is not checked: the connection
+// is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must
+// be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
+// certificates to trust instead of the system's.
+pub async fn start_tls(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const s = if !verify {
+        await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms)
+    } else if any_host || ca_file.len > 0 {
+        await sys.tls_connect_checked_async(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+    } else {
+        await sys.tls_connect_async(conn.fd, host, conn.timeout_ms)
+    }
     if s.is_error() {
         conn.close()
     }
@@ -180,8 +169,14 @@ pub async fn start_tls(conn: Conn, host: str, verify: Verify = Verify.Host, ca_f
 }
 
 @blocking
-pub fn start_tls_blocking(conn: Conn, host: str, verify: Verify = Verify.Host, ca_file: str = ""): Result<Conn> {
-    const s = sys.tls_connect_checked(conn.fd, host, conn.timeout_ms, verify_level(verify), ca_file)
+pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const s = if !verify {
+        sys.tls_connect_unverified(conn.fd, host, conn.timeout_ms)
+    } else if any_host || ca_file.len > 0 {
+        sys.tls_connect_checked(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+    } else {
+        sys.tls_connect(conn.fd, host, conn.timeout_ms)
+    }
     if s.is_error() {
         conn.close()
     }

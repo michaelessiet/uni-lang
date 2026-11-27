@@ -1090,7 +1090,8 @@ async fn log_in(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
     if (flags & CLIENT_SSL) != 0 {
         var w = Wire { seq: 1 }
         await conn.write_bytes(w.frame(ssl_request(flags)))?
-        const secured = await net.start_tls(conn.with_timeout(left(deadline)), c.host, verify_of(c.ssl_mode), c.ssl_ca)
+        const (verify, any_host) = verify_of(c.ssl_mode)
+        const secured = await net.start_tls(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
         keep = secured.is_error()
         conn = secured?
         seq = 2
@@ -1126,7 +1127,8 @@ fn log_in_blocking(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
     if (flags & CLIENT_SSL) != 0 {
         var w = Wire { seq: 1 }
         conn.write_bytes_blocking(w.frame(ssl_request(flags)))?
-        const secured = net.start_tls_blocking(conn.with_timeout(left(deadline)), c.host, verify_of(c.ssl_mode), c.ssl_ca)
+        const (verify, any_host) = verify_of(c.ssl_mode)
+        const secured = net.start_tls_blocking(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
         keep = secured.is_error()
         conn = secured?
         seq = 2
@@ -1167,11 +1169,12 @@ fn with_where(c: Config, own r: Result<Session>): Result<Session> {
     return r
 }
 
-fn verify_of(mode: SslMode): net.Verify {
+// Whether the certificate is checked at all, and whether only its signature.
+fn verify_of(mode: SslMode): (bool, bool) {
     return match mode {
-        VerifyCa => net.Verify.Chain,
-        VerifyIdentity => net.Verify.Host,
-        _ => net.Verify.Off,
+        VerifyCa => (true, true),
+        VerifyIdentity => (true, false),
+        _ => (false, false),
     }
 }
 

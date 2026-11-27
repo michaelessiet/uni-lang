@@ -1,0 +1,223 @@
+# `postgres`: PostgreSQL databases
+
+`import postgres` connects to PostgreSQL servers, runs SQL with values bound to `$1`, `$2`
+placeholders, and reads the rows back as typed values. It is written in Uni
+([`compiler/std/postgres.uni`](../../compiler/std/postgres.uni)) over [`net`](net.md): it
+speaks the server's protocol (version 3) itself and needs no libpq. TLS uses the system's
+OpenSSL, as `net` does.
+
+A `Database` is a pool of connections. It opens them as they are needed, up to
+`max_connections`, so several tasks can run statements at once, each on a connection of its
+own. Its values, rows and transactions are those of [`sql`](sql.md), and it implements
+`sql.Database`, so code written for `sql` runs on PostgreSQL and on SQLite alike.
+
+Values reach the server apart from the statement, never pasted into its text, so SQL
+injection cannot happen through values.
+
+```uni
+import os
+import postgres
+import sql
+
+async fn main(): Result<void> {
+    const db = await postgres.connect(os.env("DATABASE_URL") ?? "postgres://postgres@localhost/postgres".copy())?
+    await db.exec("drop table if exists notes; create table notes (id serial primary key, title text not null, at timestamptz default now())")?
+    const added = await db.query("insert into notes (title) values ($1) returning id", [sql.text("Groceries")])?
+    print("note {added[0].int("id")}")
+    await db.transaction(async (tx) => {
+        await tx.exec("insert into notes (title) values ($1), ($2)", [sql.text("Taxes"), sql.text("Tea")])?
+        await tx.exec("delete from notes where title = $1", [sql.text("Groceries")])?
+    })?
+    for row in await db.query("select id, title from notes where title like $1 order by id", [sql.text("T%")])? {
+        print("{row.int("id")} {row.text("title")}")
+    }
+    const bad = await db.exec("insert into notes (title) values (null)")
+    print(postgres.sqlstate(bad.err()!))
+    await db.exec("drop table notes")?
+    await db.close()
+}
+```
+
+```
+note 1
+2 Taxes
+3 Tea
+Some("23502")
+```
+
+## Connecting
+
+`postgres.connect(url)` takes a URL or libpq's `key=value` words:
+
+```
+postgres://user:password@host:5432/database?sslmode=require&application_name=web
+host=localhost port=5432 user=app password='it\'s secret' dbname=shop sslmode=verify-full
+```
+
+Parts of a URL may be `%`-escaped, and an IPv6 address is written in brackets,
+`postgres://app@[::1]/shop`. The port defaults to 5432, the user to `postgres`, and the
+database to the user's name. Besides `host`, `port`, `user`, `password`, `dbname`,
+`sslmode`, `application_name` and `connect_timeout` (in seconds, as in libpq), the options may
+be `connect_timeout_ms`, `timeout_ms` and `max_connections`. Any other name is a run-time
+setting sent to the server when connecting, as `search_path=app`, `TimeZone=UTC` or
+`statement_timeout=5000`; the server refuses names it does not know. Options only libpq uses
+for files (`sslrootcert`, `passfile`, ...) are an error. Only TCP is supported, not Unix
+sockets, and one host.
+
+Or fill a `postgres.Config` and call `postgres.open(config)`:
+
+| `Config` field | Default | |
+|---|---|---|
+| `host` | `"localhost"` | A name or an address |
+| `port` | `5432` | |
+| `user` | `"postgres"` | |
+| `password` | `""` | |
+| `database` | `""` | Empty for the one named like the user |
+| `sslmode` | `"prefer"` | See TLS below |
+| `application_name` | `""` | Shown in `pg_stat_activity` |
+| `connect_timeout_ms` | `10000` | How long connecting and signing in may take; 0 for no limit |
+| `timeout_ms` | `0` | How long each read or write may wait once connected; 0 for no limit |
+| `max_connections` | `10` | The most connections the pool holds open at once |
+| `settings` | empty | `Map<String, String>` of settings sent when connecting |
+
+`connect` and `open` open one connection at once, so a wrong address or password is an error
+there and not at the first query.
+
+## Signing in
+
+Each way PostgreSQL asks for: SCRAM-SHA-256 (the default since PostgreSQL 14), MD5, a
+password in clear (use it only over TLS), and no password (`trust`). SCRAM is done without
+channel binding. Its password goes through SASLprep as far as it can without Unicode tables:
+other kinds of space become a plain space and characters that mean nothing are dropped, but
+there is no Unicode normalization, so a password that normalization would change, such as one
+with a decomposed accent, may be refused. Kerberos, GSSAPI and SSPI are not supported.
+
+## TLS
+
+`sslmode` says whether to use TLS, as in libpq:
+
+| `sslmode` | TLS | Certificate checked |
+|---|---|---|
+| `disable` | Never | |
+| `allow`, `prefer` (the default) | When the server offers it | No |
+| `require` | Always: an error if the server does not offer it | No: the connection is encrypted, but the server is not proved to be who it says |
+| `verify-ca`, `verify-full` | Always | Yes, against the system's trusted certificates or `SSL_CERT_FILE`, and the host name. `verify-ca` checks the name too |
+
+For a server whose certificate a private authority signed, put that authority's certificate in
+a file and name it in `SSL_CERT_FILE`, then use `verify-full`. Client certificates are not
+supported.
+
+## Async and blocking
+
+Every operation is async and returns a task, which waits on the event loop: `await
+db.query(...)`. Each has a `_blocking` version, `@blocking`, for code that is not async, such
+as a plain `main`, a `test` or a closure given to `spawn`. Both kinds may use the same pool.
+
+## Functions
+
+| | |
+|---|---|
+| `postgres.connect(url): Task<Result<Database>>` | Reads `url` with `config` and opens a pool; `connect_blocking` waits on this thread |
+| `postgres.open(c: Config): Task<Result<Database>>` | A pool on the server `c` names; `open_blocking` |
+| `postgres.config(text): Result<Config>` | Reads a URL or `key=value` words |
+| `postgres.sqlstate(e: Error): String?` | The SQLSTATE of an error from the server, as `"23505"`, or `None` |
+| `postgres.int(n)`, `real(x)`, `text(s)`, `blob(bytes)`, `boolean(b)` | The same as `sql.int` and the others |
+| `postgres.Scram` | The client side of a SCRAM-SHA-256 login: `Scram.new(user, password, nonce)`, `s.client_first()`, `s.client_final(server_first)`, `s.verify(server_final)`; for tests and other protocols |
+
+`postgres.Value`, `Row`, `Changes` and `Tx` are `sql.Value`, `sql.Row`, `sql.Changes` and
+`sql.Tx`; [sql.md](sql.md) lists their methods.
+
+## `Database`
+
+A pool of connections. Copies refer to the same pool. Close it when done.
+
+| | |
+|---|---|
+| `db.exec(sql, params = [])` | Runs `sql` with `params` bound to `$1`, `$2`, ... Without `params`, `sql` may hold several statements separated by `;`, such as a schema, which run in turn. Gives `Result<Changes>`; `c.count()` is the rows inserted, changed or deleted |
+| `db.query(sql, params = [])` | The rows of one statement, as `Result<List<Row>>` |
+| `db.transaction(body)` | Runs `body: fn(Tx): Task<Result<void>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` gives back. If a statement in it failed, PostgreSQL has rolled it back even when `body` returns `Ok`, and `transaction` gives an error |
+| `db.listen(channel): Task<Result<Listener>>` | Waits for `NOTIFY` on `channel`, on a connection of its own outside the pool |
+| `db.notify(channel, payload = "")` | Sends a notification |
+| `db.close()` | Closes the connections; those in use close when their statement ends. Afterwards every operation is an error |
+| `db.config(): Config` | The settings of the pool |
+| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
+
+`Changes.last_insert_id()` is always 0: PostgreSQL does not tell the id of a new row. Write
+`insert ... returning id` and `query` it.
+
+Inside the body of a transaction use `tx`, not `db`: the transaction holds one connection, and
+a statement on `db` takes another, which waits if the pool has none left. A connection left
+inside a transaction by a plain `db.exec("begin")` is closed, not kept for others.
+
+## `Listener` and `Notification`
+
+| | |
+|---|---|
+| `l.receive(): Task<Result<Notification?>>` | The next notification, waiting for it; `None` once the listener is closed |
+| `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops |
+| `l.close()` | Closes its connection |
+| `l.receive_blocking()`, `listen_blocking`, `unlisten_blocking` | On this thread |
+| `Notification { channel, payload, pid }` | What `NOTIFY` sent, and the server process that sent it |
+
+## Types
+
+Columns come back in PostgreSQL's text form and are read by their type:
+
+| PostgreSQL | `sql.Value` |
+|---|---|
+| `boolean` | `Bool` |
+| `smallint`, `integer`, `bigint`, `oid` | `Int` |
+| `real`, `double precision` | `Real`; `NaN` and `Infinity` too |
+| `numeric` | `Text`, exact: `"12.50"`; `row.real` and `row.int` read it as a number |
+| `text`, `varchar`, `char`, `name` | `Text` (`char(n)` keeps its padding) |
+| `bytea` | `Blob` |
+| `date`, `timestamp`, `timestamptz`, `time`, `interval` | `Text` in ISO form, as `2024-03-09 13:05:00.25+00`; `row.datetime(name)` reads the first three as a `date.DateTime` (to the millisecond) |
+| `json`, `jsonb` | `Text`; `row.json(name)` reads it |
+| `uuid` | `Text` |
+| arrays, ranges, geometric and other types | `Text`, as PostgreSQL writes them: `{1,2,3}` |
+| NULL | `Null` |
+
+Values bound to placeholders go as:
+
+| `sql.Value` | Sent as |
+|---|---|
+| `Null` | NULL |
+| `Bool` | `boolean` |
+| `Int` | `bigint`; PostgreSQL compares and stores it into other integer and numeric columns |
+| `Real` | `double precision` |
+| `Text` | Text with no type, which the server reads as the column or operator needs: a date, a number, JSON, a UUID |
+| `Blob` | `bytea`, in binary |
+
+So `select $1` with `sql.text("5")` gives the text `5`, and `where at > $1` with
+`sql.datetime(d)` compares timestamps. Write a cast where the server cannot tell:
+`$1::date`. The connection sets `client_encoding` to UTF8 and `DateStyle` to ISO; the time
+zone is the server's unless a `TimeZone` setting is given.
+
+## Errors
+
+Operations give a `Result`, whose message says what failed. An error from the server gives its
+message, SQLSTATE, the position in the statement, its detail and hint:
+
+```
+cannot run "select * from nobody": relation "nobody" does not exist (SQLSTATE 42P01, at character 15)
+cannot run "insert into notes (title) values ($1)": duplicate key value violates unique constraint "notes_title_key" (SQLSTATE 23505). Detail: Key (title)=(Tea) already exists.
+cannot run "select nme from notes": column "nme" does not exist (SQLSTATE 42703, at character 8). Hint: Perhaps you meant to reference the column "notes.title".
+cannot sign in to PostgreSQL at localhost:5432 as "app": password authentication failed for user "app" (SQLSTATE 28P01)
+cannot connect to PostgreSQL at localhost:5432: the server does not offer TLS, which sslmode=require asks for
+```
+
+`postgres.sqlstate(e)` gives the code alone, to tell kinds of errors apart, as `"23505"`
+(unique violation) or `"40001"` (serialization failure, worth running again). Network errors
+are those of `net`, and `net.is_timeout(e)` recognizes a read or write that ran past
+`timeout_ms`; the connection is then closed and the pool opens another. Notices from the
+server (`RAISE NOTICE`) are not errors and are dropped.
+
+## Notes
+
+- A statement sent on a kept connection that the server had closed (after a restart, say) is
+  sent again on a new connection, once, when nothing at all came back.
+- `COPY ... FROM STDIN` is refused, and `COPY ... TO STDOUT` gives no rows; use `insert` and
+  `select`.
+- Prepared statements are not kept: each statement is parsed by the server each time.
+- A task cancelled during a statement leaves its connection in an unknown state, so the pool
+  closes that connection.

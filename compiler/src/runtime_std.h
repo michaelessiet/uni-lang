@@ -462,6 +462,7 @@ UNI_GLOBAL struct uni_ssl_api {
     int (*SSL_CTX_set_default_verify_paths)(void *);
     int (*SSL_CTX_load_verify_locations)(void *, const char *, const char *);
     void (*SSL_CTX_set_verify)(void *, int, void *);
+    void (*SSL_set_verify)(void *, int, void *);
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
     int (*SSL_CTX_use_certificate_chain_file)(void *, const char *);
     int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int);
@@ -517,6 +518,7 @@ static void uni_ssl_load_once(void) {
     UNI_SSL_SYM(h, SSL_CTX_free);
     UNI_SSL_SYM(h, SSL_CTX_set_default_verify_paths);
     UNI_SSL_SYM(h, SSL_CTX_set_verify);
+    UNI_SSL_SYM(h, SSL_set_verify);
     UNI_SSL_SYM(h, SSL_CTX_use_certificate_chain_file);
     UNI_SSL_SYM(h, SSL_CTX_use_PrivateKey_file);
     UNI_SSL_SYM(h, SSL_CTX_check_private_key);
@@ -900,6 +902,14 @@ static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str hos
     return true;
 }
 
+/* The client side without checking the certificate: the connection is encrypted, but the server
+ * is not proved to be who it says, as for PostgreSQL's `sslmode=require`. */
+static bool uni_netop_tls_connect_unverified(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
+    if (!uni_netop_tls_connect(op, fd, host, timeout_ms)) return false;
+    uni_ssl.SSL_set_verify(op->ssl, 0 /* SSL_VERIFY_NONE */, NULL);
+    return true;
+}
+
 static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0, timeout_ms);
     if (!uni_ssl_ready(&op->err)) return false;
@@ -951,6 +961,16 @@ static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t timeout_ms, in
 static bool uni_sys_tls_connect_checked(int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, int64_t *out, uni_String *err) {
     uni_netop op = {0};
     if (!uni_netop_tls_connect_checked(&op, fd, host, timeout_ms, check, ca)) {
+        free(op.host);
+        *err = op.err;
+        return false;
+    }
+    return uni_netop_run(&op, out, NULL, err);
+}
+
+static bool uni_sys_tls_connect_unverified(int64_t fd, uni_str host, int64_t timeout_ms, int64_t *out, uni_String *err) {
+    uni_netop op = {0};
+    if (!uni_netop_tls_connect_unverified(&op, fd, host, timeout_ms)) {
         free(op.host);
         *err = op.err;
         return false;

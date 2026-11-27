@@ -1,0 +1,465 @@
+// What SQL databases have in common: values, rows, what a statement changed, and the
+// interfaces a driver implements, so that code can be written once for any of them. `sqlite`
+// and `postgres` implement them.
+//
+// Values reach SQL only through placeholders, and each database keeps its own: `?` in SQLite
+// and MySQL, `$1`, `$2` in PostgreSQL. Nothing rewrites them; `sql.numbered` turns the first
+// kind into the second for code that wants one text for both.
+import date
+import json
+
+// A value in a column, or one bound to a placeholder.
+pub enum Value implements Display {
+    Null
+    Bool(value: bool)
+    Int(value: i64)
+    Real(value: f64)
+    Text(value: String)
+    Blob(bytes: List<u8>)
+
+    pub fn is_null(self): bool {
+        return match self {
+            Null => true,
+            _ => false,
+        }
+    }
+
+    // A boolean, or an integer as `n != 0`.
+    pub fn as_bool(self): bool? {
+        return match self {
+            Bool(b) => Some(b),
+            Int(n) => Some(n != 0),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(self): i64? {
+        return match self {
+            Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    // A real, or an integer as a real.
+    pub fn as_real(self): f64? {
+        return match self {
+            Real(x) => Some(x),
+            Int(n) => Some(n as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_text(self): String? {
+        return match self {
+            Text(s) => Some(s.copy()),
+            _ => None,
+        }
+    }
+
+    pub fn as_blob(self): List<u8>? {
+        return match self {
+            Blob(b) => Some(b.copy()),
+            _ => None,
+        }
+    }
+
+    // `NULL`, `true` or `false`, the number, the text, or a blob as `x'0a1b'`.
+    pub fn display(self): String {
+        return match self {
+            Null => "NULL".copy(),
+            Bool(b) => "{b}",
+            Int(n) => "{n}",
+            Real(x) => "{x}",
+            Text(s) => s.copy(),
+            Blob(b) => "x'{hex(b)}'",
+        }
+    }
+}
+
+pub fn int(n: i64): Value {
+    return Value.Int(n)
+}
+
+pub fn real(x: f64): Value {
+    return Value.Real(x)
+}
+
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+pub fn blob(bytes: [u8]): Value {
+    return Value.Blob(bytes.iter().to_list())
+}
+
+pub fn boolean(b: bool): Value {
+    return Value.Bool(b)
+}
+
+// A moment as ISO 8601 text, `2024-03-09T14:05:00.250+01:00`, which databases read as a
+// timestamp.
+pub fn datetime(d: date.DateTime): Value {
+    return Value.Text(d.to_iso())
+}
+
+// A JSON value as its text.
+pub fn json(v: json.Value): Value {
+    return Value.Text(v.to_json())
+}
+
+// `NULL` when there is no value.
+pub fn optional(v: Value?): Value {
+    return match v {
+        Some(x) => x.copy(),
+        None => Value.Null,
+    }
+}
+
+fn hex(bytes: [u8]): String {
+    const digits = "0123456789abcdef"
+    var out = String.new()
+    for b in bytes {
+        out.push(digits[(b >> 4) as i64..(b >> 4) as i64 + 1])
+        out.push(digits[(b & 15) as i64..(b & 15) as i64 + 1])
+    }
+    return out
+}
+
+// A row of a query's result. Its typed getters convert as SQLite does: NULL is 0, false or
+// empty, a real gives its whole part as an integer, text is read as a number, and numbers give
+// their text. A getter ending in `_at` takes the column's position, from 0. Naming a column
+// the row has not, or a position past its end, stops the program.
+pub struct Row implements Display {
+    names: shared List<String>
+    values: List<Value>
+
+    // A row with these columns, for drivers. The rows of one result share their names.
+    pub fn new(names: shared List<String>, own values: List<Value>): Row {
+        return Row { names: names, values: values }
+    }
+
+    // The number of columns.
+    pub fn len(self): i64 {
+        return self.values.len
+    }
+
+    // The column names, in order.
+    pub fn columns(self): List<String> {
+        var out: List<String> = []
+        for n in self.names {
+            out.push(n.copy())
+        }
+        return out
+    }
+
+    // Whether the row has a column called `name`.
+    pub fn has(self, name: str): bool {
+        return self.find(name) != None
+    }
+
+    // Where the column called `name` is. Asking for one the row has not stops the program.
+    pub fn index(self, name: str): i64 {
+        if const i = self.find(name) {
+            return i
+        }
+        panic("the row has no column \"{name}\"; its columns are {self.names.join(", ")}")
+    }
+
+    fn find(self, name: str): i64? {
+        for i in 0..self.names.len {
+            if self.names[i] == name {
+                return Some(i)
+            }
+        }
+        return None
+    }
+
+    // A copy of the value of a column.
+    pub fn get(self, name: str): Value {
+        return self.values[self.index(name)].copy()
+    }
+
+    // A copy of the value at `index`, from 0.
+    pub fn at(self, index: i64): Value {
+        return self.values[index].copy()
+    }
+
+    pub fn is_null(self, name: str): bool {
+        return self.values[self.index(name)].is_null()
+    }
+
+    pub fn bool(self, name: str): bool {
+        return to_bool(self.values[self.index(name)])
+    }
+
+    pub fn int(self, name: str): i64 {
+        return to_int(self.values[self.index(name)])
+    }
+
+    pub fn real(self, name: str): f64 {
+        return to_real(self.values[self.index(name)])
+    }
+
+    pub fn text(self, name: str): String {
+        return to_text(self.values[self.index(name)])
+    }
+
+    pub fn blob(self, name: str): List<u8> {
+        return to_blob(self.values[self.index(name)])
+    }
+
+    // The column's text read as ISO 8601, as PostgreSQL and SQLite write timestamps.
+    pub fn datetime(self, name: str): Result<date.DateTime> {
+        return to_datetime(self.values[self.index(name)], name)
+    }
+
+    // The column's text read as JSON; NULL is JSON's `null`.
+    pub fn json(self, name: str): Result<json.Value> {
+        return to_json(self.values[self.index(name)], name)
+    }
+
+    pub fn is_null_at(self, index: i64): bool {
+        return self.values[index].is_null()
+    }
+
+    pub fn bool_at(self, index: i64): bool {
+        return to_bool(self.values[index])
+    }
+
+    pub fn int_at(self, index: i64): i64 {
+        return to_int(self.values[index])
+    }
+
+    pub fn real_at(self, index: i64): f64 {
+        return to_real(self.values[index])
+    }
+
+    pub fn text_at(self, index: i64): String {
+        return to_text(self.values[index])
+    }
+
+    pub fn blob_at(self, index: i64): List<u8> {
+        return to_blob(self.values[index])
+    }
+
+    pub fn datetime_at(self, index: i64): Result<date.DateTime> {
+        return to_datetime(self.values[index], self.names[index])
+    }
+
+    pub fn json_at(self, index: i64): Result<json.Value> {
+        return to_json(self.values[index], self.names[index])
+    }
+
+    // `id: 1, title: Groceries`
+    pub fn display(self): String {
+        var out = String.new()
+        for i in 0..self.values.len {
+            if i > 0 {
+                out.push(", ")
+            }
+            out.push("{self.names[i]}: {self.values[i]}")
+        }
+        return out
+    }
+}
+
+fn to_bool(v: Value): bool {
+    return match v {
+        Bool(b) => b,
+        Int(n) => n != 0,
+        Real(x) => x != 0.0,
+        Text(s) => {
+            const t = s.trim().to_lower()
+            t == "t" || t == "true" || t == "y" || t == "yes" || t == "on" || to_int(Value.Text(t)) != 0
+        }
+        _ => false,
+    }
+}
+
+fn to_int(v: Value): i64 {
+    return match v {
+        Int(n) => n,
+        Bool(b) => if b { 1 } else { 0 },
+        Real(x) => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x as i64 } else { 0 },
+        Text(s) => i64.parse(s.trim()) ?? 0,
+        _ => 0,
+    }
+}
+
+fn to_real(v: Value): f64 {
+    return match v {
+        Real(x) => x,
+        Int(n) => n as f64,
+        Bool(b) => if b { 1.0 } else { 0.0 },
+        Text(s) => f64.parse(s.trim()) ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+fn to_text(v: Value): String {
+    return match v {
+        Text(s) => s.copy(),
+        Null => String.new(),
+        Blob(b) => String.from_utf8_lossy(b),
+        other => "{other}",
+    }
+}
+
+fn to_blob(v: Value): List<u8> {
+    return match v {
+        Blob(b) => b.copy(),
+        Null => List<u8>.new(),
+        other => to_text(other).bytes().to_list(),
+    }
+}
+
+fn to_datetime(v: Value, name: str): Result<date.DateTime> {
+    if v.is_null() {
+        return error("column \"{name}\" is NULL, not a date and time")
+    }
+    const t = to_text(v)
+    return match date.parse(t) {
+        Ok(d) => d,
+        Err(_) => error("column \"{name}\" is not a date and time: \"{t}\""),
+    }
+}
+
+fn to_json(v: Value, name: str): Result<json.Value> {
+    if v.is_null() {
+        return json.Value.Null
+    }
+    const t = to_text(v)
+    return match json.parse(t) {
+        Ok(j) => j,
+        Err(e) => error("column \"{name}\" is not JSON: {e.message}"),
+    }
+}
+
+// What a statement changed.
+pub struct Changes {
+    // How many rows the statements inserted, changed or deleted.
+    pub rows: i64 = 0
+    // The id of the row inserted last, where the database tells it; 0 otherwise.
+    pub rowid: i64 = 0
+
+    // How many rows the statements inserted, changed or deleted.
+    pub fn count(self): i64 {
+        return self.rows
+    }
+
+    // The id of the row inserted last: SQLite's rowid, MySQL's `last_insert_id()`. PostgreSQL
+    // does not tell it; use `returning id` there.
+    pub fn last_insert_id(self): i64 {
+        return self.rowid
+    }
+}
+
+// What runs statements: a database, or a transaction in progress.
+pub interface Executor {
+    // Runs `sql` with `params` bound to its placeholders, in order.
+    async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+    // The rows of one statement.
+    async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+    @blocking
+    fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+    @blocking
+    fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+}
+
+// A database: `sqlite.Database` and `postgres.Database` implement it, so a function can take
+// `Box<any sql.Database>`, or a type parameter `T: sql.Database`.
+pub interface Database {
+    async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+    async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+    // Runs `body` in a transaction: committed when it returns `Ok`, rolled back when it
+    // returns an error, which is then given back.
+    async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
+    async fn close(self)
+    @blocking
+    fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+    @blocking
+    fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+    @blocking
+    fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void>
+    @blocking
+    fn close_blocking(self)
+}
+
+// A transaction in progress, given to the body of `transaction`. Its statements run inside the
+// transaction.
+pub struct Tx implements Executor {
+    conn: Box<any Executor>
+
+    // A transaction running its statements on `conn`, for drivers.
+    pub fn new(own conn: Box<any Executor>): Tx {
+        return Tx { conn: conn }
+    }
+
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        return await self.conn.exec(sql, params)
+    }
+
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return await self.conn.query(sql, params)
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        return self.conn.exec_blocking(sql, params)
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return self.conn.query_blocking(sql, params)
+    }
+}
+
+// `?` placeholders numbered `$1`, `$2`, ... as PostgreSQL writes them. A `?` inside quotes, a
+// quoted name or a comment is left alone.
+pub fn numbered(sql: str): String {
+    var out = String.new()
+    var n = 0
+    var i = 0
+    var from = 0
+    while i < sql.len {
+        const c = sql[i]
+        if c == '\'' || c == '"' {
+            i = skip_quoted(sql, i, c)
+        } else if c == '-' && i + 1 < sql.len && sql[i + 1] == '-' {
+            i = (find_from(sql, "\n", i) ?? sql.len - 1) + 1
+        } else if c == '/' && i + 1 < sql.len && sql[i + 1] == '*' {
+            i = (find_from(sql, "*/", i + 2) ?? sql.len - 2) + 2
+        } else if c == '?' {
+            n += 1
+            out.push(sql[from..i])
+            out.push("${n}")
+            i += 1
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(sql[from..sql.len])
+    return out
+}
+
+// Past a quoted part that starts at `at`; a doubled quote stands for itself.
+fn skip_quoted(sql: str, at: i64, q: u8): i64 {
+    var i = at + 1
+    while i < sql.len {
+        if sql[i] == q {
+            if i + 1 < sql.len && sql[i + 1] == q {
+                i += 2
+                continue
+            }
+            return i + 1
+        }
+        i += 1
+    }
+    return sql.len
+}
+
+fn find_from(s: str, what: str, from: i64): i64? {
+    const at = s[from..s.len].find(what)?
+    return Some(from + at)
+}

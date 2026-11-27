@@ -115,8 +115,8 @@ and `bench/uni/bench.uni`:
   message through pointers, and the generated code wraps them in a `Result`.
 - The modules written in Uni, in `std/` and listed in `STD_SOURCES` in
   `modules.rs`: `random`, `date`, `json`, `encoding`, `crypto`, `regex`,
-  `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-  `sqlite` and `redis`. They are compiled with the program like its own files; only they
+  `args`, `log`, `template`, `compress`, `process`, `net`, `http`, `sqlite`,
+  `sql`, `postgres` and `redis`. They are compiled with the program like its own files; only they
   may use the internal `sys` module, whose functions are in `runtime_std.h`.
   `docs/std/` describes them. `process` runs `process.run` and
   `process.output` with `posix_spawnp`, and `process.command` with `fork` and
@@ -140,7 +140,8 @@ and `bench/uni/bench.uni`:
   arguments inferred from the arguments or written out (`largest<i64>(xs)`),
   one compiled copy per set of type arguments.
 - Interfaces, `implements`, and `Box<any I>` with one method table per
-  concrete type. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
+  concrete type. Interface methods may be `async fn` or `@blocking` and have
+  defaults. `Eq`, `Ord` and `Hash` hold automatically for types whose parts
   have them, so `<`, `sort` and `T: Ord` work on structs, tuples and enums.
 - Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
   pointer into the caller's data.

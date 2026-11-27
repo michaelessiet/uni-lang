@@ -1604,6 +1604,7 @@ impl<'a> Gen<'a> {
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysTlsConnectUnverified => result(Some("int64_t"), false, format!("uni_sys_tls_connect_unverified({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysTlsServerFree => format!("uni_sys_tls_server_free({})", a[0]),
             F::SysTlsAccept => result(Some("int64_t"), false, format!("uni_sys_tls_accept({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
@@ -1614,6 +1615,7 @@ impl<'a> Gen<'a> {
             | F::SysWriteAsync
             | F::SysWriteBytesAsync
             | F::SysTlsConnectAsync
+            | F::SysTlsConnectUnverifiedAsync
             | F::SysTlsAcceptAsync
             | F::SysTlsConnectCheckedAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
@@ -1631,6 +1633,7 @@ impl<'a> Gen<'a> {
                     F::SysTlsConnectCheckedAsync => {
                         format!("uni_netop_start({}, uni_netop_tls_connect_checked({}, {}, {}, {}, {}, {}))", op, op, a[0], a[1], a[2], a[3], a[4])
                     }
+                    F::SysTlsConnectUnverifiedAsync => format!("uni_netop_start({}, uni_netop_tls_connect_unverified({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                     _ => format!("uni_netop_start({}, uni_netop_tls_accept({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                 };
                 format!(
@@ -2482,7 +2485,10 @@ impl<'a> Gen<'a> {
             let rt = self.c_type(&m.ret);
             let mut ps = vec!["void *self".to_string()];
             let self_by_ref = f.params.first().map(|&p| f.locals[p].by_ref).unwrap_or(false);
-            let mut call_args = vec![if self_by_ref { format!("({} *)self", ct) } else { format!("(*({} *)self)", ct) }];
+            // An async method's task keeps a copy of the value it is called on.
+            let recv = if f.is_async && !self_by_ref { self.copy_expr(t, &format!("(*({} *)self)", ct)) } else { format!("(*({} *)self)", ct) };
+            let f = &self.p.fns[fid];
+            let mut call_args = vec![if self_by_ref { format!("({} *)self", ct) } else { recv }];
             for (k, (mode, pt)) in m.params.iter().enumerate() {
                 let pct = self.c_type(pt);
                 let by_ref = f.params.get(k + 1).map(|&p| f.locals[p].by_ref).unwrap_or(false);

@@ -5,64 +5,24 @@
 // Each database is one connection, and its statements run one at a time, in the order they
 // were asked for. Each operation has a `_blocking` version for code that is not async, such as
 // a plain `main` or a worker thread.
+//
+// The values, rows and transactions are those of `sql`, and `Database` implements
+// `sql.Database`, so code written for `sql` runs on SQLite. (`sql` is imported as `common`
+// because statements are called `sql` here.)
+import sql as common
 import sys
 
-// A value in a column, or one bound to a `?` placeholder.
-pub enum Value implements Display {
-    Null
-    Int(value: i64)
-    Real(value: f64)
-    Text(value: String)
-    Blob(bytes: List<u8>)
+// A value in a column, or one bound to a `?` placeholder. `Bool` is stored as 1 or 0.
+pub type Value = common.Value
 
-    pub fn is_null(self): bool {
-        return match self {
-            Null => true,
-            _ => false,
-        }
-    }
+// A row of a query's result; see `sql.Row`.
+pub type Row = common.Row
 
-    pub fn as_int(self): i64? {
-        return match self {
-            Int(n) => Some(n),
-            _ => None,
-        }
-    }
+// What a statement changed: `c.count()` and `c.last_insert_id()`.
+pub type Changes = common.Changes
 
-    // A real, or an integer as a real.
-    pub fn as_real(self): f64? {
-        return match self {
-            Real(x) => Some(x),
-            Int(n) => Some(n as f64),
-            _ => None,
-        }
-    }
-
-    pub fn as_text(self): String? {
-        return match self {
-            Text(s) => Some(s.copy()),
-            _ => None,
-        }
-    }
-
-    pub fn as_blob(self): List<u8>? {
-        return match self {
-            Blob(b) => Some(b.copy()),
-            _ => None,
-        }
-    }
-
-    // `NULL`, the number, the text, or a blob as `x'0a1b'`.
-    pub fn display(self): String {
-        return match self {
-            Null => "NULL".copy(),
-            Int(n) => "{n}",
-            Real(x) => "{x}",
-            Text(s) => s.copy(),
-            Blob(b) => "x'{hex(b)}'",
-        }
-    }
-}
+// A transaction in progress, given to the body of `db.transaction`.
+pub type Tx = common.Tx
 
 pub fn int(n: i64): Value {
     return Value.Int(n)
@@ -85,138 +45,8 @@ pub fn boolean(b: bool): Value {
     return Value.Int(if b { 1 } else { 0 })
 }
 
-fn hex(bytes: [u8]): String {
-    const digits = "0123456789abcdef"
-    var out = String.new()
-    for b in bytes {
-        out.push(digits[(b >> 4) as i64..(b >> 4) as i64 + 1])
-        out.push(digits[(b & 15) as i64..(b & 15) as i64 + 1])
-    }
-    return out
-}
-
-// A row of a query's result. Its typed getters convert as SQLite does: NULL is 0 or empty,
-// a real gives its whole part as an integer, and numbers give their text.
-pub struct Row implements Display {
-    names: shared List<String>
-    values: List<Value>
-
-    // The number of columns.
-    pub fn len(self): i64 {
-        return self.values.len
-    }
-
-    // The column names, in order.
-    pub fn columns(self): List<String> {
-        var out: List<String> = []
-        for n in self.names {
-            out.push(n.copy())
-        }
-        return out
-    }
-
-    // Where the column called `name` is. Asking for one the row has not stops the program.
-    pub fn index(self, name: str): i64 {
-        for i in 0..self.names.len {
-            if self.names[i] == name {
-                return i
-            }
-        }
-        panic("the row has no column \"{name}\"; its columns are {self.names.join(", ")}")
-    }
-
-    // A copy of the value of a column.
-    pub fn get(self, name: str): Value {
-        return self.values[self.index(name)].copy()
-    }
-
-    // A copy of the value at `index`, from 0.
-    pub fn at(self, index: i64): Value {
-        return self.values[index].copy()
-    }
-
-    pub fn is_null(self, name: str): bool {
-        return self.values[self.index(name)].is_null()
-    }
-
-    pub fn int(self, name: str): i64 {
-        return to_int(self.values[self.index(name)])
-    }
-
-    pub fn real(self, name: str): f64 {
-        return to_real(self.values[self.index(name)])
-    }
-
-    pub fn text(self, name: str): String {
-        return to_text(self.values[self.index(name)])
-    }
-
-    pub fn blob(self, name: str): List<u8> {
-        return match self.values[self.index(name)] {
-            Blob(b) => b.copy(),
-            Null => List<u8>.new(),
-            other => to_text(other).bytes().to_list(),
-        }
-    }
-
-    // `id: 1, title: Groceries`
-    pub fn display(self): String {
-        var out = String.new()
-        for i in 0..self.values.len {
-            if i > 0 {
-                out.push(", ")
-            }
-            out.push("{self.names[i]}: {self.values[i]}")
-        }
-        return out
-    }
-}
-
-fn to_int(v: Value): i64 {
-    return match v {
-        Int(n) => n,
-        Real(x) => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x as i64 } else { 0 },
-        Text(s) => i64.parse(s.trim()) ?? 0,
-        _ => 0,
-    }
-}
-
-fn to_real(v: Value): f64 {
-    return match v {
-        Real(x) => x,
-        Int(n) => n as f64,
-        Text(s) => f64.parse(s.trim()) ?? 0.0,
-        _ => 0.0,
-    }
-}
-
-fn to_text(v: Value): String {
-    return match v {
-        Text(s) => s.copy(),
-        Null => String.new(),
-        Blob(b) => String.from_utf8_lossy(b),
-        other => "{other}",
-    }
-}
-
-// What a statement changed.
-pub struct Changes {
-    rows: i64
-    rowid: i64
-
-    // How many rows the statements inserted, changed or deleted; not counting what triggers did.
-    pub fn count(self): i64 {
-        return self.rows
-    }
-
-    // The rowid (the `integer primary key`) of the row inserted last on the connection.
-    pub fn last_insert_id(self): i64 {
-        return self.rowid
-    }
-}
-
 // An open database. Copies refer to the same connection; close it when done.
-pub struct Database {
+pub struct Database implements common.Database, common.Executor {
     handle: i64
     // Holds one value while no statement runs: `true`, or `false` once the database is closed.
     gate: Channel<bool>
@@ -263,7 +93,7 @@ pub struct Database {
             self.gate.send(true)
             return Err(e.copy())
         }
-        const result = await body(Tx { handle: h })
+        const result = await body(common.Tx.new(Box.new(TxConn { handle: h })))
         const commit = result.is_ok()
         const ended = await spawn(() => finish(h, commit))
         self.gate.send(true)
@@ -312,7 +142,7 @@ pub struct Database {
             self.gate.send(true)
             return Err(e.copy())
         }
-        const result = body(Tx { handle: self.handle })
+        const result = body(common.Tx.new(Box.new(TxConn { handle: self.handle })))
         const ended = finish(self.handle, result.is_ok())
         self.gate.send(true)
         if const e = ended.err() {
@@ -336,8 +166,8 @@ pub struct Database {
     }
 }
 
-// A transaction in progress, given to the body of `db.transaction`.
-pub struct Tx {
+// The connection a transaction runs its statements on.
+struct TxConn implements common.Executor {
     handle: i64
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
@@ -409,6 +239,7 @@ fn miscounted(sql: str, values: i64, placeholders: i64): Error {
 fn bind(st: i64, at: i64, v: Value): Result<void> {
     return match v {
         Null => sys.sqlite_bind_null(st, at),
+        Bool(b) => sys.sqlite_bind_int(st, at, if b { 1 } else { 0 }),
         Int(n) => sys.sqlite_bind_int(st, at, n),
         Real(x) => sys.sqlite_bind_real(st, at, x),
         Text(s) => sys.sqlite_bind_text(st, at, s),
@@ -454,7 +285,7 @@ fn step_all(st: i64, sql: str, mut rows: List<Row>, keep: bool): Result<void> {
             for i in 0..names.len {
                 values.push(column(st, i))
             }
-            rows.push(Row { names: names, values: values })
+            rows.push(common.Row.new(names, values))
         }
     }
 }
@@ -502,7 +333,7 @@ fn run_exec(h: i64, sql: str, params: [Value]): Result<Changes> {
     if used < params.len {
         return Err(miscounted(sql, params.len, used))
     }
-    return Changes { rows: count, rowid: sys.sqlite_last_id(h) }
+    return common.Changes { rows: count, rowid: sys.sqlite_last_id(h) }
 }
 
 // The rows of the one statement in `sql`.

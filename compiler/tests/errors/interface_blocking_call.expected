@@ -1,0 +1,5 @@
+error[E0703]: `load` may wait, which would stop every other task
+  --> compiler/tests/errors/interface_blocking_call.uni:7:12
+   |
+ 7 |     return s.load()
+   |            ^^^^^^^^ run it on a worker thread with `spawn`, or use an async version

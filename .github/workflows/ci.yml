@@ -17,23 +17,30 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    # Database servers for compiler/tests/databases.rs, on Linux only: an empty image starts none.
-    services:
-      redis:
-        image: ${{ matrix.os == 'ubuntu-latest' && 'redis:7' || '' }}
-        ports: ["6379:6379"]
-        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Debuggers, OpenSSL and SQLite (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev libsqlite3-0
+      # A PostgreSQL 16 server for compiler/tests/databases.rs, with a user for each way of
+      # signing in and TLS. A service container cannot run on the macOS runner of this matrix.
+      - name: PostgreSQL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y postgresql-16
+          sudo sh compiler/tests/databases/postgres_setup.sh | tee -a "$GITHUB_ENV"
+      # Database servers for compiler/tests/databases.rs, on Linux only. They are installed and
+      # started by steps rather than service containers, which the macOS runner cannot run.
+      - name: Redis (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y redis-server
+          redis-server --port 6390 --save "" --appendonly no --daemonize yes
+          echo "UNI_TEST_REDIS_URL=redis://127.0.0.1:6390" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: compiler
         run: cargo test --release
-        env:
-          UNI_TEST_REDIS_URL: ${{ runner.os == 'Linux' && 'redis://127.0.0.1:6379' || '' }}
 
   editors:
     name: Editors and highlighters

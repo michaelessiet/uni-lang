@@ -1,0 +1,15 @@
+interface Store {
+    async fn load(self): i64
+}
+
+struct Memory implements Store {
+    n: i64
+
+    fn load(self): i64 {
+        return self.n
+    }
+}
+
+fn main() {
+    print(Memory { n: 1 }.n)
+}
