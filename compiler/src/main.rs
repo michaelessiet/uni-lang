@@ -55,6 +55,20 @@ fn main() {
         exit(2);
     };
     let rest = &args[1..];
+    // `uni CMD --help` shows the commands. Without this, a command that takes paths read the
+    // flag as nothing and went on with the current folder: `uni fmt --help` formatted it.
+    if cmd != "lsp" && rest.first().is_some_and(|a| a == "--help" || a == "-h") {
+        print!("{}", usage(ui::Stream::Out));
+        exit(0);
+    }
+    // Commands that change files stop at a flag they do not know, rather than ignore it.
+    if matches!(cmd.as_str(), "fmt" | "fix") {
+        let known: &[&str] = if cmd == "fmt" { &["--check"] } else { &[] };
+        if let Some(bad) = rest.iter().find(|a| a.starts_with('-') && !known.contains(&a.as_str())) {
+            ui::error(&format!("`uni {}` has no option `{}`; `uni help` lists the commands", cmd, bad));
+            exit(2);
+        }
+    }
     let code = match cmd.as_str() {
         "run" => cmd_run(rest),
         "build" => cmd_build(rest),
