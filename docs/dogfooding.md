@@ -144,15 +144,35 @@ fixed, each with a regression test, and the example no longer works around them.
     `sqlite_cancelled_transaction.uni` run under AddressSanitizer in the tests; PostgreSQL and
     MySQL (tested on MariaDB too) roll back by closing the connection, and a PostgreSQL task
     cancelled while it waits for a connection gives its place back.
+13. **Release builds check `shared mut` too.** A plain `uni build --release` keeps the checks
+    of item 10 and leaves out those that cannot fail: the compiler works out what each
+    function may change, following its calls, and keeps a view's or a loop's check only if
+    something that may run meanwhile could change what it depends on, a call's hold only if
+    the call could change what it holds, and a counter only if a check that is kept reads it.
+    On a benchmark of `shared mut` counters, objects in a list, views passed to calls and a
+    graph (all kept checks unneeded), the release build is within the noise of one without
+    checks and its objects are as small; keeping every check cost 0%, 30%, 0% and 17% on its
+    four parts. Programs without `shared mut`, such as the CSV benchmark and the C-parity
+    kernels, are unchanged.
+14. **What a call is given is held however it is called.** A view passed to a function
+    value or an interface method was not held, so a change made meanwhile through another
+    handle freed what the call was reading; it is held now, as in a direct call, and so is a
+    view a borrowed closure argument uses, what a function returning `&T` is given, and what
+    an operand of a comparison or a part of a tuple points into while later ones run. The
+    same holes through one handle are E0208 now: a borrowed closure that changes a value,
+    passed before a view of it (`apply(() => names.clear(), names[0])`), overlapping
+    arguments to a function value, and an operand, or a part of a tuple or list, that
+    changes what an earlier one points into (`names[0] == wipe(mut names)`).
+    Writing the tests found three more ways a change went unseen: through a handle kept in
+    another `shared mut` object, through a handle worked out by a call or an index
+    (`bags[0].items.clear()`), and a view made through one; each is checked now.
 
 ### Still open
 
-- **`shared mut` in a plain release build** is unchecked, as the specification says.
-  `uni build --release --checked` keeps the checks in an optimised program (the CSV benchmark
-  ran about 13% slower with them); a server that shares `shared mut` state should ship that
-  way, or keep the state in a `Mutex`.
-- **A view passed through an interface or a `fn` value** is not held during the call, so a
-  change made meanwhile is caught only if the view is used afterwards.
+- **A `var` view made through a handle kept in another `shared mut` object** depends only on
+  the object it points into, not on the place holding the handle; a `const` view depends on
+  both. An operand of a comparison reached through a handle worked out by a call or an
+  index is not held while the later operand runs.
 
 ## The next step
 

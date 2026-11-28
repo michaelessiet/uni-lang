@@ -168,6 +168,11 @@ static inline void uni_hold_check(uint32_t held, int line, int col) {
     if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
 }
 
+/* A new shared object: its change and hold counters, which follow the value, start at zero.
+   A type with none has nothing after the value but padding. */
+#define UNI_RC_ZERO(p)                                                                                             \
+    memset((char *)&(p)->value + sizeof (p)->value, 0, sizeof *(p) - offsetof(__typeof__(*(p)), value) - sizeof (p)->value)
+
 static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col) {
     if (__builtin_expect(now != then, 0)) uni_trap(line, col, "a `shared mut` value was changed while a view of it was still in use");
 }

@@ -184,8 +184,9 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
-- The debug check for modifying a `shared mut` object while a view into it is
-  in use (section 15) is not emitted yet.
+- A `var` view made through a handle kept in another `shared mut` object is
+  checked against the object it points into, not against the place holding the
+  handle (section 15).
 - Closures cannot be copied (E0138).
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
@@ -245,7 +246,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0205 | Assigning to or passing as `mut` something that is not a place |
 | E0206 | Modifying through a view |
 | E0207 | `for mut` over a range |
-| E0208 | A `mut` argument that overlaps another argument |
+| E0208 | A `mut` argument, or a closure argument that changes a value, overlapping another argument; an operand changing what an earlier one points into |
 | E0209 | Modifying a variable an owned closure captured |
 | E0210 | Modifying data inside a `shared` (not `shared mut`) value |
 | E0211 | A `var` that copies a value out of `map.get_or_insert` |
@@ -391,7 +392,12 @@ Generated code follows the rules that make C parity possible:
   leaves that order unspecified, so the generator sequences them.
 - `@reorder` enables reassociation and contraction for one function
   (`#pragma clang fp`, or `optimize` attributes under GCC).
-- Debug checks are emitted only in debug builds; release builds contain none.
+- Debug checks are emitted only in debug builds, except the `shared mut` checks
+  of section 15, which every build keeps. They are written between markers and
+  decided once the whole program is generated (`decide_sites` in `codegen.rs`):
+  a release build keeps a check only if something that may run while it is in
+  force can change what it depends on, from a summary of what each function,
+  loop and call may change, and a counter only if a kept check reads it.
 - Generic code is checked once, with each type parameter limited to what its
   bounds allow, so errors point at the definition. Code is then generated per
   instance (`Stack<String>` becomes the C struct `Stack_String`), with no

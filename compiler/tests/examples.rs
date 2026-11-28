@@ -372,6 +372,36 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":11:11",
         ),
+        // A view passed to a function value, which clears the list through another handle.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const show = (s: str) => {\n        b.items.clear()\n        print(s)\n    }\n    show(a.items[0])\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":9:9",
+        ),
+        // The same through an interface method.
+        (
+            "interface Sink {\n    fn take(self, text: str)\n}\n\nstruct Bag {\n    items: List<String>\n}\n\nstruct Wiper implements Sink {\n    bag: shared mut Bag\n\n    fn take(self, text: str) {\n        self.bag.items.clear()\n        print(text)\n    }\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const sink: Box<any Sink> = Box.new(Wiper { bag: a })\n    sink.take(a.items[0])\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":13:9",
+        ),
+        // A view a borrowed closure uses is held while the call it is given to runs.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn twice(bag: shared mut Bag, body: fn()) {\n    bag.items.clear()\n    body()\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const first = a.items[0]\n    twice(b, () => print(first))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
+        // A function returning `&T` holds what it is given, as others do.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn pick(items: [String], bag: shared mut Bag): &String {\n    bag.items.clear()\n    return items[0]\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const x = pick(a.items, a)\n    print(x)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
+        // An operand changed by a later one.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn wipe(bag: shared mut Bag): String {\n    bag.items.clear()\n    return \"y {2}\"\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    print(a.items[0] == wipe(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
         // A mutable view, left behind by a change made through another handle. Its own
         // changes do not stop it.
         (
@@ -393,6 +423,33 @@ fn debug_traps() {
         assert_eq!(out.status.code(), Some(101), "{}", stderr);
         assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
     }
+    // A plain release build keeps the `shared mut` checks, at the same places.
+    for (i, (src, msg, at)) in cases.iter().enumerate().skip(10) {
+        let path = dir.join(format!("release{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        let out = uni(&["run", "--release", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "case {}: {}", i, stderr);
+        assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
+    }
+    // A release build leaves out the checks that cannot fail, with their counters: the loop
+    // over `node.children` calls `visit`, which changes only `visits`. A debug build has them.
+    let path = dir.join("visit.uni");
+    std::fs::write(&path, "struct Node {\n    visits: i64\n    children: List<shared mut Node>\n}\n\nfn visit(node: shared mut Node): i64 {\n    node.visits += 1\n    var n = 1\n    for child in node.children {\n        n += visit(child)\n    }\n    return n\n}\n\nfn main() {\n    const root = shared mut Node { visits: 0, children: [] }\n    root.children.push(shared mut Node { visits: 0, children: [] })\n    print(visit(root))\n}\n").unwrap();
+    for (release, counted) in [(true, false), (false, true)] {
+        let c = dir.join("visit.c");
+        let mut args = vec!["build", "--emit-c", path.to_str().unwrap(), "-o", c.to_str().unwrap()];
+        if release {
+            args.insert(1, "--release");
+        }
+        let built = uni(&args);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let text = std::fs::read_to_string(&c).unwrap();
+        assert_eq!(text.contains("->ver[") || text.contains("uni_view_check(uni_ver"), counted, "release {}:\n{}", release, text);
+    }
+    // And never stops a program the compiler accepts through one handle.
+    let out = uni(&["run", "--release", "compiler/tests/programs/shared_mut_views.uni"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), read("compiler/tests/programs/shared_mut_views.out"), "{}", String::from_utf8_lossy(&out.stderr));
     // `--checked` keeps the checks in an optimised build.
     let path = dir.join("checked.uni");
     std::fs::write(&path, cases[10].0).unwrap();

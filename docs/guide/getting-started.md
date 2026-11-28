@@ -598,13 +598,11 @@ grass 2
 - `shared mut` stays on one thread. A `Mutex<T>` or a `Channel<T>` carries data between
   threads.
 
-> **`shared mut` in release builds.** The compiler checks views one handle at a time, so it
-> cannot see an object changed through one handle while a view made through another is
-> still in use. A debug build catches that at run time and stops with the file and line.
-> A plain `uni build --release` does not check it (SPEC.md section 15), and such a bug can
-> corrupt memory. A program whose handlers share `shared mut` state, such as a server,
-> should be built with `uni build --release --checked`, which keeps the checks in the
-> optimised program, or keep that state in a `Mutex`.
+> **`shared mut` and views.** The compiler checks views one handle at a time, so it cannot
+> see an object changed through one handle while a view made through another is still in
+> use. The program checks that as it runs and stops with the file and line, in release
+> builds too (SPEC.md section 15). A release build leaves out the checks the compiler can
+> show are not needed, so most programs pay nothing for them.
 
 ### 10. Closures, generics and interfaces
 

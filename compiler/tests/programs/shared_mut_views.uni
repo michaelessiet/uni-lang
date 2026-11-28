@@ -13,6 +13,31 @@ struct App {
     hits: i64 = 0
 }
 
+interface Shower {
+    fn show(self, text: str)
+}
+
+// Changes another field of the object it is given views of.
+struct Logger implements Shower {
+    app: shared mut App
+
+    fn show(self, text: str) {
+        self.app.log.push("shown".copy())
+        print(text)
+    }
+}
+
+fn twice(app: shared mut App, body: fn()) {
+    app.log.push("twice".copy())
+    body()
+    body()
+}
+
+fn note(app: shared mut App): String {
+    app.hits += 1
+    return "n".copy()
+}
+
 fn make(): shared mut App {
     return shared mut App { items: ["a".copy(), "b".copy()], log: [], counts: Map<String, i64>.new(), cfg: Cfg { name: "n".copy(), tags: ["t".copy()] } }
 }
@@ -68,8 +93,29 @@ fn more() {
     print(a.counts)
 }
 
+// Views given to function values, interface methods and closures, while another field
+// changes through another handle.
+fn calls() {
+    const a = make()
+    const b = a
+    const each = (s: str) => {
+        b.log.push(s.copy())
+        print(s)
+    }
+    each(a.items[0])
+    const shower: Box<any Shower> = Box.new(Logger { app: b })
+    shower.show(a.items[1])
+    const first = a.items[0]
+    twice(b, () => print(first))
+    print(a.cfg.name == note(b))
+    const pair: (str, String) = (a.items[0], note(b))
+    print(pair.0)
+    print(a.log)
+}
+
 fn main() {
     more()
+    calls()
     const a = make()
     const b = a
     // A view used before the change.
