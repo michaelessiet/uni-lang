@@ -1433,7 +1433,7 @@ impl Gen {
                 if k == IntK::I64 {
                     r
                 } else {
-                    format!("(({}) & {}) as {}", r, k.max().min(i64::MAX as i128), k.name())
+                    format!("((({}) & {}) as {})", r, k.max().min(i64::MAX as i128), k.name())
                 }
             }
             21 if self.feat.generics => {
@@ -2096,6 +2096,8 @@ impl Gen {
                 self.var_mut(at).moved = true;
             }
             Some(name)
+        } else if matches!(ty, Ty::Boxed(_)) {
+            Some(format!("Box.new({}.copy())", name))
         } else {
             Some(format!("{}.copy()", name))
         }
@@ -3708,6 +3710,19 @@ impl Gen {
             }
             return;
         }
+        if self.rng.pct(20) {
+            // An async closure, called and waited for.
+            let ac = self.fresh("ac");
+            let p = self.fresh("c");
+            let k = self.rng.range(-9, 9);
+            self.line(&format!("const {} = async ({}: i64) => {} *% {}", ac, p, p, k));
+            let x = self.int_lit(IntK::I64);
+            self.need("hu_i64");
+            if self.f.trace {
+                self.line(&format!("mix(mut t, hu_i64(await {}({})))", ac, x));
+            }
+            return;
+        }
         if cands.is_empty() {
             return;
         }
@@ -3721,6 +3736,11 @@ impl Gen {
         self.flush_pending();
         let tk = self.fresh("tk");
         self.line(&format!("const {} = {}", tk, call));
+        // Cancelled before it ever runs: it frees what it was given and does nothing else.
+        if self.rng.pct(15) {
+            self.line(&format!("{}.cancel()", tk));
+            return;
+        }
         match ret {
             Some(rt) => {
                 let v = self.fresh("v");
