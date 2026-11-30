@@ -66,6 +66,12 @@ pub struct Conn {
         return sys.write_bytes_async(self.sock.fd, self.sock.tls, data, self.timeout_ms)
     }
 
+    /// Writes all of `head` and then all of `body`, as one write: one system call for a short
+    /// message and its header, where `write` then `write_bytes` would make two.
+    pub fn write_parts(self, head: str, body: [u8]): Task<Result<void>> {
+        return sys.write_parts_async(self.sock.fd, self.sock.tls, head, body, self.timeout_ms)
+    }
+
     /// `read` for code that is not async: waits for up to `max` bytes.
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {

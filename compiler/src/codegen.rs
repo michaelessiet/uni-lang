@@ -1912,6 +1912,7 @@ impl<'a> Gen<'a> {
             | F::SysReadAsync
             | F::SysWriteAsync
             | F::SysWriteBytesAsync
+            | F::SysWritePartsAsync
             | F::SysTlsConnectAsync
             | F::SysTlsConnectUnverifiedAsync
             | F::SysTlsAcceptAsync
@@ -1926,6 +1927,10 @@ impl<'a> Gen<'a> {
                     F::SysWriteBytesAsync => format!(
                         "(({{ __typeof__({}) _b = {}; uni_netop_write({}, {}, {}, (uni_str){{ (const uint8_t *)_b.ptr, _b.len }}, {}); }}), uni_netop_start({}, true))",
                         a[2], a[2], op, a[0], a[1], a[3], op
+                    ),
+                    F::SysWritePartsAsync => format!(
+                        "(({{ __typeof__({}) _b = {}; uni_netop_write({}, {}, {}, {}, {}); uni_string_push(&({})->data, (uni_str){{ (const uint8_t *)_b.ptr, _b.len }}); }}), uni_netop_start({}, true))",
+                        a[3], a[3], op, a[0], a[1], a[2], a[4], op, op
                     ),
                     F::SysTlsConnectAsync => format!("uni_netop_start({}, uni_netop_tls_connect({}, {}, {}, {}))", op, op, a[0], a[1], a[2]),
                     F::SysTlsConnectCheckedAsync => {

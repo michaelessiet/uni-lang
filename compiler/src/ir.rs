@@ -365,6 +365,7 @@ pub enum StdFn {
     SysReadAsync,
     SysWriteAsync,
     SysWriteBytesAsync,
+    SysWritePartsAsync,
     SysTlsConnectAsync,
     SysTlsConnectUnverifiedAsync,
     SysTlsAcceptAsync,

@@ -790,6 +790,8 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "read_async") => (F::SysReadAsync, vec![I64, I64, I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
         ("sys", "write_async") => (F::SysWriteAsync, vec![I64, I64, Ty::Str, I64], task(res(Ty::Void)), false),
         ("sys", "write_bytes_async") => (F::SysWriteBytesAsync, vec![I64, I64, bytes.clone(), I64], task(res(Ty::Void)), false),
+        // Text and then bytes, as one write: a response's head and its body.
+        ("sys", "write_parts_async") => (F::SysWritePartsAsync, vec![I64, I64, Ty::Str, bytes.clone(), I64], task(res(Ty::Void)), false),
         ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_connect_unverified_async") => (F::SysTlsConnectUnverifiedAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64, I64], task(res(I64)), false),

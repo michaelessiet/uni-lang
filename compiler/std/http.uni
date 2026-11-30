@@ -65,7 +65,7 @@ pub struct Request {
 
     /// A header by name, in any case.
     pub fn header(self, name: str): String? {
-        return self.headers.get(name.to_lower()).copy()
+        return header_in(self.headers, name)
     }
 
     /// The path without the query.
@@ -195,7 +195,7 @@ pub struct Response implements Display {
 
     /// A header by name, in any case.
     pub fn header(self, name: str): String? {
-        return self.headers.get(name.to_lower()).copy()
+        return header_in(self.headers, name)
     }
 
     /// Sets a header, replacing one of the same name in any case.
@@ -241,6 +241,16 @@ pub struct Response implements Display {
     pub fn display(self): String {
         return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
     }
+}
+
+/// A header from headers kept in lower case; a name already in lower case is looked up as it is.
+fn header_in(headers: Map<String, String>, name: str): String? {
+    for c in name.bytes() {
+        if c >= 65 && c <= 90 {
+            return headers.get(name.to_lower()).copy()
+        }
+    }
+    return headers.get(name).copy()
 }
 
 /// A response with a text body and a content type.
@@ -437,9 +447,8 @@ fn split_path(pattern: str): List<String> {
     return out
 }
 
-/// The parameters a pattern takes from a path, if it matches.
-fn match_path(parts: [String], path: str): Map<String, String>? {
-    const segs = split_path(path)
+/// The parameters a pattern takes from a path split into `segs`, if it matches.
+fn match_path(parts: [String], segs: [String]): Map<String, String>? {
     var params = Map<String, String>.new()
     var i = 0
     while i < parts.len {
@@ -468,7 +477,11 @@ fn min(a: i64, b: i64): i64 {
     return if a < b { a } else { b }
 }
 
+/// The response to `req`, through the middleware and CORS.
 async fn dispatch(r: shared Router, req: Request): Response {
+    if r.cors_origin.len == 0 && r.middleware.len == 0 {
+        return await route_request(r, req)
+    }
     if r.cors_origin.len > 0 && req.method == "OPTIONS" && req.header("access-control-request-method") != None {
         var pre = empty(204)
         pre.headers["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS".copy()
@@ -486,19 +499,23 @@ async fn dispatch(r: shared Router, req: Request): Response {
 
 async fn route_request(r: shared Router, req: Request): Response {
     const path = req.path()
+    const segs = split_path(path)
     for i, s in r.sockets {
-        if match_path(s.parts, path) != None && (req.header("upgrade") ?? "".copy()).to_lower() == "websocket" {
+        if match_path(s.parts, segs) != None && (req.header("upgrade") ?? "".copy()).to_lower() == "websocket" {
             return Response { status: 101, upgrade: i }
         }
     }
     var allowed: List<String> = []
     for route in r.routes {
-        if const params = match_path(route.parts, path) {
+        if const params = match_path(route.parts, segs) {
             const fits = route.method == "*" || route.method == req.method || (req.method == "HEAD" && route.method == "GET")
             if fits {
+                const h = route.handler
+                if params.len == 0 {
+                    return await h(req)
+                }
                 var routed = req.copy()
                 routed.params = params.copy()
-                const h = route.handler
                 return await h(routed)
             }
             if !allowed.contains(route.method) {
@@ -647,10 +664,15 @@ struct State {
     stopping: bool = false
     open: i64 = 0
     /// The open connections by number, so that stopping can close them.
-    conns: Map<i64, net.Conn> = Map<i64, net.Conn>.new()
-    /// Those waiting for their next request, with nothing of it read yet.
-    idle: Set<i64> = Set<i64>.new()
+    conns: Map<i64, Open> = Map<i64, Open>.new()
     next_id: i64 = 0
+}
+
+/// An open connection, as the server keeps track of it.
+struct Open {
+    conn: net.Conn
+    /// Waiting for its next request, with nothing of it read yet.
+    idle: bool = true
 }
 
 /// A server: `serve` answers every connection in a task of its own.
@@ -670,8 +692,12 @@ pub struct Server {
     pub async fn serve(self, own router: Router): Result<void> {
         const r = shared router
         var open: List<Task<void>> = []
+        var prune_at = 64
         while !self.state.lock().stopping {
-            open.retain((t) => !t.is_done())
+            if open.len >= prune_at {
+                open.retain((t) => !t.is_done())
+                prune_at = open.len * 2 + 64
+            }
             if self.state.lock().open >= self.config.max_connections {
                 // Full: the connections waiting stay in the operating system's queue.
                 await time.sleep(5)
@@ -731,7 +757,7 @@ pub struct Server {
                     sent_continue = false
                     const res = handler(req)
                     const keep = req.keep_alive() && !self.state.lock().stopping && !asks_close(res)
-                    const w = conn.write_blocking(response_head(res, req.method == "HEAD", keep))
+                    const w = conn.write_blocking(response_head(res, req.method == "HEAD", keep, http_date(date.unix_ms())))
                     if w.is_error() {
                         break
                     }
@@ -744,7 +770,7 @@ pub struct Server {
                     idle_since = time.now_ms()
                 }
                 Bad(status, why) => {
-                    const w = conn.write_blocking(response_head(text(status, "{why}\n"), false, false))
+                    const w = conn.write_blocking(response_head(text(status, "{why}\n"), false, false, http_date(date.unix_ms())))
                     const b = conn.write_blocking("{why}\n")
                     break
                 }
@@ -763,7 +789,7 @@ pub struct Server {
                 const left = time_left(cfg, waiting, idle_since, rd)
                 if left == 0 {
                     if waiting > 0 {
-                        const w = conn.write_blocking(response_head(text(408, "request timeout\n"), false, false))
+                        const w = conn.write_blocking(response_head(text(408, "request timeout\n"), false, false, http_date(date.unix_ms())))
                         const b = conn.write_blocking("request timeout\n")
                     }
                     break
@@ -805,24 +831,18 @@ pub struct Server {
         const id = self.state.lock().next_id
         self.state.lock().next_id += 1
         self.state.lock().open += 1
-        self.state.lock().conns[id] = conn.copy()
-        _ = self.state.lock().idle.insert(id)
+        self.state.lock().conns[id] = Open { conn: conn.copy() }
         return id
     }
 
     fn leave(self, id: i64) {
         self.state.lock().open -= 1
         _ = self.state.lock().conns.remove(id)
-        _ = self.state.lock().idle.remove(id)
     }
 
     /// Notes whether a connection is waiting for its next request with nothing read of it.
     fn mark(self, id: i64, idle: bool) {
-        if idle {
-            _ = self.state.lock().idle.insert(id)
-        } else {
-            _ = self.state.lock().idle.remove(id)
-        }
+        self.state.lock().conns[id].idle = idle
     }
 
     fn stopping(self): bool {
@@ -832,11 +852,10 @@ pub struct Server {
     /// The connections, idle ones only or all of them.
     fn conns(self, idle_only: bool): List<net.Conn> {
         var out = List<net.Conn>.new()
-        const idle = self.state.lock().idle.copy()
         const all = self.state.lock().conns.copy()
-        for id, c in all {
-            if !idle_only || idle.contains(id) {
-                out.push(c.copy())
+        for id, o in all {
+            if !idle_only || o.idle {
+                out.push(o.conn.copy())
             }
         }
         return out
@@ -940,15 +959,26 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
     var rd = Reader { started_ms: opened }
     var sent_continue = false
     var idle_since = opened
+    var marked_idle = true
+    var clock = Clock {}
     while true {
         const p = rd.parse(cfg)
         var close = false
         match p {
             Done(req) => {
-                server.mark(id, false)
+                if marked_idle {
+                    server.mark(id, false)
+                    marked_idle = false
+                }
                 sent_continue = false
                 const started = time.now_ms()
-                var res = if cfg.handler_timeout_ms > 0 { await answer_within(r, req, cfg.handler_timeout_ms) } else { await dispatch(r, req) }
+                var res = if cfg.handler_timeout_ms > 0 {
+                    await answer_within(r, req, cfg.handler_timeout_ms)
+                } else if r.cors_origin.len == 0 && r.middleware.len == 0 {
+                    await route_request(r, req)
+                } else {
+                    await dispatch(r, req)
+                }
                 if res.upgrade >= 0 {
                     const s = r.sockets[res.upgrade]
                     const h = s.handler
@@ -964,7 +994,12 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                     close = true
                 } else {
                     const keep = req.keep_alive() && !server.stopping() && !asks_close(res)
-                    const ok = await write_response(conn, res, req.method == "HEAD", keep)
+                    const head_only = req.method == "HEAD"
+                    const ok = if res.stream == None && !head_only && res.body.len <= 65536 {
+                        (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
+                    } else {
+                        await write_response(conn, res, head_only, keep)
+                    }
                     if cfg.log {
                         print("{req.method} {req.target} {res.status} {time.now_ms() - started}ms")
                     }
@@ -993,7 +1028,10 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
             if waiting == 0 && server.stopping() {
                 break
             }
-            server.mark(id, waiting == 0)
+            if marked_idle != (waiting == 0) {
+                marked_idle = waiting == 0
+                server.mark(id, marked_idle)
+            }
             const left = time_left(cfg, waiting, idle_since, rd)
             if left == 0 {
                 if waiting > 0 {
@@ -1413,9 +1451,24 @@ fn request_head(b: [u8], cfg: Config): Parse {
     return Parse.Done(Request { method: method, target: target, version: version, headers: headers })
 }
 
+/// The `date` header's value, worked out again only when the second changes.
+struct Clock {
+    second: i64 = -1
+    text: String = String.new()
+
+    fn date(mut self): str {
+        const now = date.unix_ms()
+        if now / 1000 != self.second {
+            self.second = now / 1000
+            self.text = http_date(now)
+        }
+        return self.text
+    }
+}
+
 /// Writes a response; whether it all went out.
 async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
-    if (await conn.write(response_head(res, head_only, keep))).is_error() {
+    if (await conn.write(response_head(res, head_only, keep, http_date(date.unix_ms())))).is_error() {
         return false
     }
     if head_only {
@@ -1455,7 +1508,7 @@ fn hex_of(n: i64): String {
 }
 
 /// The status line and headers, ending in the blank line.
-fn response_head(r: Response, head_only: bool, keep: bool): String {
+fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
     for name, value in r.headers {
         if name != "content-length" && name != "connection" && name != "transfer-encoding" && name != "date" {
@@ -1465,7 +1518,7 @@ fn response_head(r: Response, head_only: bool, keep: bool): String {
     for c in r.cookies {
         out.push("set-cookie: {c}\r\n")
     }
-    out.push("date: {http_date(date.unix_ms())}\r\n")
+    out.push("date: {now}\r\n")
     if r.stream != None {
         out.push("transfer-encoding: chunked\r\n")
     } else if r.status != 204 && r.status != 304 && r.status >= 200 {
