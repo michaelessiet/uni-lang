@@ -1,0 +1,5 @@
+error[E0001]: unknown escape sequence
+  --> compiler/tests/conformance/03_unknown_escape.uni:3:13
+   |
+ 3 |     print("a\qb")
+   |             ^^ valid escapes are \n \t \r \0 \\ \" \' \{ \} \u{...}

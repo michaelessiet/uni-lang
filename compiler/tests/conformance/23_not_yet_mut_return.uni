@@ -1,0 +1,8 @@
+// §23/not-yet: `&mut` return types are in the grammar but not built yet: E0900.
+fn first(mut items: List<i64>): &mut i64 {
+    return items[0]
+}
+
+fn main() {
+    print(1)
+}

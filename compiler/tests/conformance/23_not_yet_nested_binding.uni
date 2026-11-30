@@ -1,0 +1,5 @@
+// §23/not-yet: tuple bindings inside tuple bindings are not built yet: E0900.
+fn main() {
+    const (a, (b, c)) = (1, (2, 3))
+    print(a)
+}

@@ -1,0 +1,8 @@
+// §7/panic: `panic("message")` stops the program in every build, with its message and
+// place on standard error and exit status 101.
+// uni: run --release
+// exit: 101
+fn main() {
+    print("before")
+    panic("stopped here")
+}

@@ -1,0 +1,55 @@
+// §5/const-deep: nothing reachable through a `const` binding can be modified, except through
+// `shared mut` handles and raw pointers, whose mutability is part of their type.
+// §5/var: `var` allows reassignment and modification.
+// §5/mut: `mut` names a place that already exists so it can be changed where it is.
+// §5/top-level: top-level bindings are constants known at compile time: numbers, `bool`,
+// `char`, `str`, and tuples and fixed arrays of these, which may be worked out from other
+// constants. An array literal of literals is static data, so a slice of it may be returned.
+
+const NAMES: [str; 3] = ["ana", "ben", "cy"]
+const PAIR = (1, "one")
+const TABLE = [(1, true), (2, false)]
+const SUM = 1 + 2 * 3
+const MASK: u8 = 0xF0 | 0x0F
+const SHIFTED = 1 << 40
+const RATIO = 1.5 * 2.0
+const LETTER = 'q'
+const ON = !false
+const CODE = (SUM as u8 + 58) as char
+
+struct Counter {
+    hits: i64
+}
+
+struct Holder {
+    counter: shared mut Counter
+}
+
+fn names(): [str] {
+    return NAMES
+}
+
+fn signs(): [f64] {
+    return [-1.5, 0.0, 2.0]
+}
+
+fn main() {
+    var score = 40
+    score += 2
+    score = score * 2
+    print(score)
+    var lists: List<List<i64>> = [[1], [2]]
+    mut first = lists[0]
+    first.push(10)
+    print(lists)
+    const holder = Holder { counter: shared mut Counter { hits: 0 } }
+    holder.counter.hits += 1
+    print(holder.counter.hits)
+    var x = 5
+    unsafe {
+        const p = &x
+        p.* = 6
+    }
+    print(x)
+    print("{names()} {signs()} {PAIR} {TABLE} {SUM} {MASK} {SHIFTED} {RATIO} {LETTER} {ON} {CODE}")
+}

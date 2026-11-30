@@ -1,0 +1,5 @@
+// §3/keywords: a variable cannot be named with a keyword.
+fn main() {
+    const match = 1
+    print(1)
+}

@@ -1,0 +1,6 @@
+error[E0001]: a struct literal in the header of `if`, `while`, `for` or `match` goes in parentheses
+  --> compiler/tests/conformance/07_header_struct_literal.uni:9:8
+   |
+ 9 |     if Point { x: 1 } == p {
+   |        ^^^^^^^ here `{` would open the body
+fix: put the literal in parentheses

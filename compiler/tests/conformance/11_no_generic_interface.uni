@@ -1,0 +1,8 @@
+// §11/iterator-later: generic interfaces are designed but not built yet: E0900.
+interface Source<T> {
+    fn size(self): i64
+}
+
+fn main() {
+    print(1)
+}

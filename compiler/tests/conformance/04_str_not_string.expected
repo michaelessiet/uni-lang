@@ -1,0 +1,6 @@
+error[E0101]: expected `String`, found `str`
+  --> compiler/tests/conformance/04_str_not_string.uni:8:16
+   |
+ 8 |     print(keep(view))
+   |                ^^^^ a `String` is needed here
+suggestion: make an owned copy: add `.copy()` after `view`

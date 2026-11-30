@@ -376,7 +376,7 @@ impl<'a> TypeNames for Checker<'a> {
 
 const PRELUDE: &[&str] = &[
     "print", "eprint", "error", "panic", "Some", "None", "Ok", "Err", "String", "List", "Map", "Set", "Box", "Result", "Error",
-    "ref_count", "same", "size_of", "spawn", "Task", "alloc", "free", "Arena",
+    "ref_count", "same", "size_of", "spawn", "Task", "Mutex", "Channel", "alloc", "free", "Arena",
 ];
 
 const BUILTIN_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str"];
@@ -1794,6 +1794,8 @@ impl<'a> Checker<'a> {
                             ids.push((i, n.span));
                         }
                     }
+                    // Designed in SPEC.md section 11, not built yet.
+                    ast::TypeExpr::Named { name, .. } if name.name == "Iterator" => self.err(unsupported("the `Iterator` interface", name.span)),
                     other => self.err(Diagnostic::new("E0111", "expected the name of an interface", other.span(), "not an interface")),
                 }
             }
@@ -2126,7 +2128,10 @@ impl<'a> Checker<'a> {
                 // Checked with those of other declarations, in `check_stability_attrs`.
                 continue;
             }
-            if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
+            if a.name == "export" {
+                // Designed in SPEC.md section 14, not built yet.
+                self.err(unsupported("`@export`", a.span));
+            } else if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
                 let msg = if a.name == "export" {
                     format!("the `@{}` attribute is not supported by this compiler yet", a.name)
                 } else {
@@ -2969,12 +2974,20 @@ impl<'a> Checker<'a> {
         };
         self.cur = saved;
         if !is_const_expr(&value) {
-            self.err(Diagnostic::new(
-                "E0120",
-                "a top-level constant must be known at compile time",
-                decl.value.span,
-                "this value is computed when the program runs",
-            ));
+            fn constant_type(t: &Ty) -> bool {
+                match t {
+                    Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Str | Ty::Poison => true,
+                    Ty::Tuple(ts) => ts.iter().all(constant_type),
+                    Ty::Array(e, _) => constant_type(e),
+                    _ => false,
+                }
+            }
+            let label = if constant_type(&value.ty) {
+                "this value is computed when the program runs".to_string()
+            } else {
+                format!("this is {} `{}`; a constant is a number, `bool`, `char`, `str`, or a tuple or fixed array of these", article(&self.show(&value.ty)), self.show(&value.ty))
+            };
+            self.err(Diagnostic::new("E0120", "a top-level constant must be known at compile time", decl.value.span, label));
         }
         self.consts[i].value = Some(value);
         self.consts[i].state = 2;
@@ -4799,9 +4812,13 @@ impl<'a> Checker<'a> {
             (le, re)
         } else {
             let le = self.expr(l, exp);
+            let was_box = matches!(&le.ty, Ty::Boxed(i) if !matches!(**i, Ty::Any(_)));
             let le = if unbox { self.unbox(le) } else { le };
             let lt = le.ty.clone();
-            let re = self.expr(r, Some(&lt));
+            // After a box, only a literal takes its type from the left. Anything else is
+            // checked on its own: an `if` or `match` that gives boxes must not be asked for the
+            // values inside them, which would take each out of a temporary box.
+            let re = if unbox && was_box && !literal(r) { self.expr(r, None) } else { self.expr(r, Some(&lt)) };
             let re = if unbox { self.unbox(re) } else { re };
             (le, re)
         }
@@ -4837,6 +4854,17 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let clean: String = text.chars().filter(|c| *c != '_').collect();
+                // A literal that does not fit is refused (SPEC.md section 3), not made infinite.
+                let fits = match ty {
+                    Ty::F32 => clean.parse::<f32>().map(|v| v.is_finite()).unwrap_or(false),
+                    _ => clean.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false),
+                };
+                if !fits {
+                    let name = if ty == Ty::F32 { "f32" } else { "f64" };
+                    let max = if ty == Ty::F32 { "3.4e38" } else { "1.8e308" };
+                    self.err(Diagnostic::new("E0105", format!("`{}` does not fit in `{}`", text, name), span, format!("`{}` holds numbers up to about {}", name, max)));
+                    return ir::Expr::poison(span);
+                }
                 self.mk(K::Float(clean), ty, span)
             }
             ast::ExprKind::Bool(b) => self.mk(K::Bool(*b), Ty::Bool, span),
@@ -5869,8 +5897,10 @@ impl<'a> Checker<'a> {
             _ => {
                 // The operands have the value's type: a `Result<i64>` or `i64?` expected of `a * b`
                 // is an `i64` made into one afterwards.
+                let before = self.diags.len();
                 let (mut a, mut b) = if op.is_comparison() { self.unify_operands(l, r, None, true) } else { self.unify_operands(l, r, exp.map(literal_target), true) };
-                if a.ty.is_poison() || b.ty.is_poison() {
+                // An operand already reported is the one problem (SPEC.md section 18, rule 1).
+                if a.ty.is_poison() || b.ty.is_poison() || self.diags.len() > before {
                     return ir::Expr::poison(span);
                 }
                 // Text compares as text whether owned or viewed.
@@ -5935,6 +5965,15 @@ impl<'a> Checker<'a> {
                     };
                     self.err(Diagnostic::new("E0104", format!("`{}` cannot be used on `{}`", op.text(), shown), span, hint));
                     return ir::Expr::poison(span);
+                }
+                // Arithmetic on constants is worked out now, and a bug in it is an error rather
+                // than a trap (SPEC.md section 6).
+                if let (Ty::Int(k), Some(x), Some(y)) = (&t, const_int(&a), const_int(&b)) {
+                    if let Err(problem) = fold_int(op, x, y, *k) {
+                        let text = self.text(span).to_string();
+                        self.err(Diagnostic::new("E0105", format!("`{}` {}", text, problem.0), span, problem.1));
+                        return ir::Expr::poison(span);
+                    }
                 }
                 let rt = if op.is_comparison() { Ty::Bool } else { t };
                 self.mk(K::Binary(op, Box::new(a), Box::new(b)), rt, span)
@@ -7142,9 +7181,15 @@ impl<'a> Checker<'a> {
                 return ir::Expr::poison(span);
             }
         };
-        let sid = match self.resolve_template_use(sid, exp, span) {
+        // A generic struct's type arguments come from the expected type, or else from the
+        // values of its fields, as a generic enum's do from its payloads (SPEC.md section 8.3).
+        let inferred = if self.structs[sid].tparams.is_empty() || self.struct_target_known(sid, exp) { None } else { self.infer_struct_args(sid, fields) };
+        let sid = match inferred {
             Some(s) => s,
-            None => return ir::Expr::poison(span),
+            None => match self.resolve_template_use(sid, exp, span) {
+                Some(s) => s,
+                None => return ir::Expr::poison(span),
+            },
         };
         let mut given: HashMap<String, (Span, ir::Expr)> = HashMap::new();
         for (name, value) in fields {
@@ -8325,6 +8370,50 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a generic struct named without type arguments takes them from the expected type
+    /// or from the generic code it is written in.
+    fn struct_target_known(&self, sid: usize, exp: Option<&Ty>) -> bool {
+        if let Some(Ty::Struct(e)) = exp.map(|t| match t {
+            Ty::Option(i) => &**i,
+            o => o,
+        }) {
+            if self.structs[*e].template.as_ref().map(|(t, _)| *t == sid).unwrap_or(false) {
+                return true;
+            }
+        }
+        self.structs[sid].tparams.iter().all(|p| self.generic_scope.values().any(|q| q == p))
+    }
+
+    /// The instance of a generic struct whose type arguments the values of a literal's fields
+    /// tell. Each value is looked at for its type only; the literal checks it again against the
+    /// instance's field, which reports any error once.
+    fn infer_struct_args(&mut self, sid: usize, fields: &[(ast::Ident, ast::Expr)]) -> Option<usize> {
+        let params = self.structs[sid].tparams.clone();
+        let mut subst = HashMap::new();
+        for pass in 0..2 {
+            for (name, value) in fields {
+                let Some(f) = self.structs[sid].fields.iter().find(|f| f.name == name.name) else { continue };
+                let ft = f.ty.clone();
+                // Literals are typed after the other values, with what those told.
+                if is_untyped_literal(value) != (pass == 1) {
+                    continue;
+                }
+                if pass == 1 && !matches!(&ft, Ty::Param(p) if !subst.contains_key(p)) {
+                    continue;
+                }
+                let before = self.diags.len();
+                let v = self.expr(value, None);
+                self.diags.truncate(before);
+                self.unify(&ft, &v.ty, &mut subst, &params);
+            }
+        }
+        if params.iter().any(|p| !subst.contains_key(p) || subst[p].is_poison()) {
+            return None;
+        }
+        let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
+        Some(self.instance(sid, targs, Span::default()))
+    }
+
     /// A generic struct named without type arguments takes them from the expected type.
     fn resolve_template_use(&mut self, sid: usize, exp: Option<&Ty>, span: Span) -> Option<usize> {
         if self.structs[sid].tparams.is_empty() {
@@ -8804,15 +8893,25 @@ impl<'a> Checker<'a> {
                 },
             }
         }
-        // Mutable arguments must not overlap any other argument.
+        // Mutable arguments must not overlap any other argument. A plain value is copied in
+        // every mode (SPEC.md section 8.1), so it may come from what a `mut` argument changes:
+        // the copy is made when the arguments are worked out, never a pointer into the place.
         let roots: Vec<(Option<usize>, ParamMode, Span)> = out.iter().map(|a| (place_root(&a.expr), a.mode, a.expr.span)).collect();
+        for (j, (rj, mj, _)) in roots.iter().enumerate() {
+            let copied = matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self);
+            if copied && rj.is_some() && roots.iter().any(|(r, m, _)| *m == ParamMode::Mut && r == rj) {
+                let arg = std::mem::replace(&mut out[j].expr, ir::Expr::poison(span));
+                let (t, s) = (arg.ty.clone(), arg.span);
+                out[j].expr = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: arg, mode: ParamMode::Read }]), t, s);
+            }
+        }
         for (i, (ri, mi, si)) in roots.iter().enumerate() {
             if *mi != ParamMode::Mut {
                 continue;
             }
             let Some(ri) = ri else { continue };
             for (j, (rj, mj, sj)) in roots.iter().enumerate() {
-                if i != j && *rj == Some(*ri) && !(*mj == ParamMode::Read && is_plain_copy(&out[j].expr.ty, self)) {
+                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) {
                     let name = self.cur.locals[*ri].name.clone();
                     self.err(
                         Diagnostic::new("E0208", format!("`{}` is passed as `mut` and also as another argument", name), *si, "passed as `mut` here")
@@ -10379,6 +10478,57 @@ pub fn is_static_data(e: &ir::Expr) -> bool {
         K::Unary(UnOp::Neg, x) => matches!(x.kind, K::Int(_) | K::Float(_)),
         K::Tuple(items) | K::Array(items) => items.iter().all(is_static_data),
         _ => false,
+    }
+}
+
+/// The value of an integer expression made only of literals and constants, if it is one.
+fn const_int(e: &ir::Expr) -> Option<i128> {
+    let Ty::Int(k) = e.ty else { return None };
+    match &e.kind {
+        K::Int(n) => Some(*n),
+        K::Unary(UnOp::Neg, x) => const_int(x).map(|v| -v).filter(|v| *v >= k.min() && *v <= k.max()),
+        K::Unary(UnOp::BitNot, x) => const_int(x).map(|v| if k.signed() { !v } else { k.max() - v }),
+        K::Binary(op, a, b) => fold_int(*op, const_int(a)?, const_int(b)?, k).ok().flatten(),
+        _ => None,
+    }
+}
+
+/// `x op y` on constants of type `k`: its value (none for an operation not worked out here),
+/// or what is wrong with it: the rest of the message and a label.
+fn fold_int(op: BinOp, x: i128, y: i128, k: IntKind) -> Result<Option<i128>, (String, String)> {
+    let wrap = |v: i128| -> i128 {
+        let m = 1i128 << k.bits();
+        let mut r = v.rem_euclid(m);
+        if k.signed() && r > k.max() {
+            r -= m;
+        }
+        r
+    };
+    let overflow = |v: Option<i128>| match v {
+        Some(v) if v >= k.min() && v <= k.max() => Ok(Some(v)),
+        Some(v) => Err((format!("does not fit in `{}`", k.name()), format!("this is {}, and `{}` holds {} to {}", v, k.name(), k.min(), k.max()))),
+        None => Err((format!("does not fit in `{}`", k.name()), format!("`{}` holds {} to {}", k.name(), k.min(), k.max()))),
+    };
+    let width = k.bits() as i128;
+    match op {
+        BinOp::Add => overflow(x.checked_add(y)),
+        BinOp::Sub => overflow(x.checked_sub(y)),
+        BinOp::Mul => overflow(x.checked_mul(y)),
+        BinOp::Div | BinOp::Rem if y == 0 => Err(("divides by zero".to_string(), "the divisor is 0".to_string())),
+        // Truncating division and its remainder, as in C.
+        BinOp::Div => overflow(Some(x / y)),
+        BinOp::Rem if x == k.min() && y == -1 && k.signed() => overflow(None),
+        BinOp::Rem => Ok(Some(x % y)),
+        BinOp::Shl | BinOp::Shr if y < 0 || y >= width => Err((format!("shifts by {}", y), format!("a shift of `{}` is by 0 to {}", k.name(), width - 1))),
+        BinOp::Shl => Ok(Some(wrap(x << y))),
+        BinOp::Shr => Ok(Some(x >> y)),
+        BinOp::AddWrap => Ok(Some(wrap(x + y))),
+        BinOp::SubWrap => Ok(Some(wrap(x - y))),
+        BinOp::MulWrap => Ok(x.checked_mul(y).map(wrap)),
+        BinOp::BitAnd => Ok(Some(x & y)),
+        BinOp::BitOr => Ok(Some(x | y)),
+        BinOp::BitXor => Ok(Some(x ^ y)),
+        _ => Ok(None),
     }
 }
 

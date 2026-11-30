@@ -1,0 +1,5 @@
+error[E0001]: comparisons cannot be chained
+  --> compiler/tests/conformance/06_chained_comparison.uni:3:17
+   |
+ 3 |     print(1 < 2 < 3)
+   |                 ^ a second comparison here

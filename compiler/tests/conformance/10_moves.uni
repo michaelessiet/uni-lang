@@ -1,0 +1,78 @@
+// §10/kinds: plain values are never allocated, owned values are freed when their single owner
+// goes out of scope (a type's `drop` first), shared ones with the last handle.
+// §10.1/owners: every owned value has one owner, and owners going out of scope free their values
+// in reverse order of declaration.
+// §10.2/moves: assigning an owned value, passing it to `own` or returning it moves it; nothing
+// is copied.
+// §10.2/copy: `.copy()` makes a deep copy of the same type; a `Box<T>`'s copy is a new box,
+// and where a `T` is wanted the copy of a box is of the value alone.
+// §10.2/reassign: assigning a new value to a moved `var` makes it usable again.
+// §10.2/field-move: a field may be moved out of a local variable; the variable is then unusable
+// and its other fields are freed at the end of its scope.
+// §10.2/temporaries: a value can be taken out of a temporary: `opt!` on a temporary gives the
+// value itself, and a `match` on a temporary lets its arms take the parts they bind.
+
+struct Noisy {
+    name: String
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+struct Pair {
+    left: Noisy
+    right: Noisy
+}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn keep(own n: Noisy): Noisy {
+    return n
+}
+
+fn make(name: str): Noisy? {
+    return Noisy { name: name.copy() }
+}
+
+fn consume(p: Point): i64 {
+    return p.x
+}
+
+fn main() {
+    if true {
+        const a = Noisy { name: "first".copy() }
+        const b = Noisy { name: "second".copy() }
+        print("scope ends")
+    }
+    const moved = Noisy { name: "moved".copy() }
+    const owner = keep(moved)
+    print("now owned by {owner.name}")
+    var list: List<List<i64>> = [[1, 2]]
+    var copy = list.copy()
+    copy[0].push(3)
+    print("{list} {copy}")
+    const boxed = Box.new(Point { x: 1, y: 2 })
+    const box_copy = boxed.copy()
+    const value_copy: Point = boxed.copy()
+    print("{box_copy.x} {value_copy.y} {consume(boxed.copy())}")
+    var v = Noisy { name: "v1".copy() }
+    const taken = v
+    v = Noisy { name: "v2".copy() }
+    print("{taken.name} {v.name}")
+    if true {
+        const pair = Pair { left: Noisy { name: "left".copy() }, right: Noisy { name: "right".copy() } }
+        const l = pair.left
+        print("took {l.name}")
+    }
+    const n = make("temporary")!
+    print(n.name)
+    match make("matched") {
+        Some(inner) => print("arm owns {inner.name}")
+        None => {}
+    }
+    print("end of main")
+}

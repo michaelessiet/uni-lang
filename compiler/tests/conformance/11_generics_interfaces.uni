@@ -1,0 +1,96 @@
+// §11/monomorphized: generic functions and types are compiled once per set of type arguments.
+// §11/bounds: `<T: A + B>` requires `T` to implement `A` and `B`.
+// §11/implements: a type lists the interfaces it implements and defines their methods.
+// §11/any: `any Interface` is the only dynamic dispatch, always written out; `.copy()` of a
+// `Box<any I>` copies the value inside through its method table.
+// §11/builtin-interfaces: `Eq`, `Ord` and `Hash` come automatically for types whose parts have
+// them, and `Display` replaces how a value prints.
+// §11/receivers: an interface method takes `self`, `mut self` or `own self`; through a
+// `Box<any I>`, an `own self` method takes the box.
+
+interface Shape {
+    fn area(self): f64
+    fn name(self): str
+}
+
+interface Scaled {
+    fn scale(mut self, by: f64)
+    fn finish(own self): String
+}
+
+struct Circle implements Shape, Scaled, Display {
+    radius: f64
+
+    fn area(self): f64 {
+        return 3.0 * self.radius * self.radius
+    }
+
+    fn name(self): str {
+        return "circle"
+    }
+
+    fn scale(mut self, by: f64) {
+        self.radius *= by
+    }
+
+    fn finish(own self): String {
+        return "finished a circle of {self.radius}"
+    }
+
+    fn display(self): String {
+        return "(r={self.radius})"
+    }
+}
+
+struct Square implements Shape {
+    side: f64
+
+    fn area(self): f64 {
+        return self.side * self.side
+    }
+
+    fn name(self): str {
+        return "square"
+    }
+}
+
+struct Key {
+    group: i64
+    label: String
+}
+
+fn describe<T: Shape + Display>(shape: T): String {
+    return "{shape.name()} {shape} with area {shape.area():.1}"
+}
+
+fn total(shapes: [Box<any Shape>]): f64 {
+    var t = 0.0
+    for s in shapes {
+        t += s.area()
+    }
+    return t
+}
+
+fn biggest<T: Ord>(a: T, b: T): T {
+    return if a > b { a.copy() } else { b.copy() }
+}
+
+fn main() {
+    print(describe(Circle { radius: 1.0 }))
+    const shapes: List<Box<any Shape>> = [Box.new(Circle { radius: 1.0 }), Box.new(Square { side: 2.0 })]
+    print(total(shapes))
+    const copy = shapes[1].copy()
+    print("{copy.name()} {copy.area()}")
+    var scaled: Box<any Scaled> = Box.new(Circle { radius: 1.0 })
+    scaled.scale(2.0)
+    print(scaled.finish())
+    print("{biggest(3, 9)} {biggest("pear", "apple")}")
+    var counts = Map<Key, i64>.new()
+    counts[Key { group: 1, label: "a".copy() }] = 10
+    counts[Key { group: 1, label: "a".copy() }] += 1
+    print(counts)
+    var keys: List<Key> = [Key { group: 2, label: "b".copy() }, Key { group: 1, label: "z".copy() }]
+    keys.sort()
+    print(keys)
+    print([Circle { radius: 1.5 }])
+}

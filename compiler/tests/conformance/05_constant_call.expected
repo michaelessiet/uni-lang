@@ -1,0 +1,5 @@
+error[E0120]: a top-level constant must be known at compile time
+  --> compiler/tests/conformance/05_constant_call.uni:6:14
+   |
+ 6 | const SEED = seed()
+   |              ^^^^^^ this value is computed when the program runs

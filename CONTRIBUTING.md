@@ -38,6 +38,8 @@ builds with every check on. The suites:
 |---|---|
 | `src/sha256.rs` | Known answers for the hash in `uni.lock` |
 | `tests/examples.rs` | The acceptance tests, below |
+| `tests/conformance.rs` | The conformance suite, `tests/conformance/`: a test for the rules of SPEC.md (below), the keywords, and the C that section 17 describes |
+| `tests/spec_coverage.rs` | Every rule of SPEC.md has a test (below) |
 | `tests/lsp.rs` | `uni lsp` driven as an editor would: hover, definition, type definition, implementation, references, highlights, rename, completion, signature help, call hierarchy, errors as you type, fixes (every fix `uni check` offers is a quick fix), formatting of a file or a range, symbols, selection ranges, code lenses, semantic tokens, cancelled requests |
 | `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
 | `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_MYSQL_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, `UNI_TEST_MONGODB_URL`, ...; `compiler/tests/databases/postgres_setup.sh` and `mysql_setup.sh` make PostgreSQL and MySQL servers); skipped otherwise |
@@ -206,6 +208,11 @@ cd editors/vim && sh test/run.sh
 cd editors/neovim && nvim --headless -u NONE -l test/lsp.lua
 ```
 
+`editors/tree-sitter-uni/test/parse-generated.sh FIRST LAST` checks the grammar against the
+compiler's parser on the programs `uni-fuzz gen` writes for those seeds: `uni check` must
+accept each and tree-sitter parse it without an error. Build the compiler and `compiler/fuzz`
+first.
+
 The others (Shiki, CodeMirror, Monaco, Ace, highlight.js, Prism, Rouge, Sublime, Kate,
 Emacs) are in `ci.yml`. A test whose tool is missing is skipped. When the language gains
 syntax, change `editors/tree-sitter-uni/grammar.js` and `editors/textmate/uni.tmLanguage.json`
@@ -219,6 +226,20 @@ Every fix comes with a test that failed before it.
 `compiler/tests/programs/`. A folder with a `main.uni` is a program of several files.
 `regression_programs` finds it on its own. Paths in the program are relative to the
 repository root, where the tests run.
+
+**A rule of SPEC.md.** Each rule of sections 3 to 21 ends with an anchor, an HTML comment
+that does not show when the file is rendered: `<!--§6/int-div-->`. A table whose header has
+one is one rule; text that states no rule has `<!--info-->`. The productions of section 23
+are rules named `§23/production`. `tests/spec_coverage.rs` fails when a list item, table row
+or paragraph has neither, and when a rule has no test; `UNI_SPEC_COVERAGE=1 cargo test
+--release --test spec_coverage -- --nocapture` prints each rule with its tests. A test names
+the rules it covers in a comment, anywhere under `compiler/tests/`. New ones go in
+`compiler/tests/conformance/`, starting with a comment that names the rule and says what it
+requires, beside their `.out` (with `.err` and a `// exit: N` line for a program that fails
+on purpose), `.expected` (`uni check`'s output) or `.test.out` (`uni test`'s); a `// uni:
+run --release` line gives other flags. A test that lives elsewhere, such as an example or a
+`uni explain` entry, is listed in `conformance/other_tests.txt`. A change to a rule changes
+its test in the same commit, and a new rule gets an anchor and a test.
 
 **An example.** Examples are the tour of the language as well as tests, so add one only
 for something a reader should see. Write `examples/NN_name.uni` (or a folder

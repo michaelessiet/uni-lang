@@ -1,0 +1,10 @@
+// §9.4/discard: a `Result` cannot be silently dropped.
+fn check(n: i64): Result<void> {
+    if n < 0 {
+        return error("negative")
+    }
+}
+
+fn main() {
+    check(1)
+}

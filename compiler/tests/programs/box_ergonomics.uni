@@ -60,6 +60,25 @@ fn wrap(label: str): Box<Pet>? {
     return Some(Box.new(Pet { label: label.copy(), tags: ["a", "b"] }))
 }
 
+// §4/box-operators: boxes on either side, from `if`, `match` and temporaries, holding owned
+// values (found by uni-fuzz, seed 144: an `if` giving boxes after a box was refused with E0303).
+fn operands() {
+    const c = true
+    const a = Pet { label: "a", tags: [] }
+    print(Box.new(a.copy()) != (if c { Box.new(Pet { label: "b", tags: [] }) } else { Box.new(a.copy()) }))
+    print((if c { Box.new(a.copy()) } else { wrap("x")! }) == Box.new(a.copy()))
+    print(Box.new(a.copy()) == (match c { true => Box.new(a.copy()), false => wrap("y")! }))
+    print(wrap("z")! == wrap("z")!)
+    const k = Box.new(a.copy())
+    print("{k == Box.new(a.copy())} {Box.new(a.copy()) == k}")
+    const (x, y) = (3, 4)
+    const b = Box.new(10)
+    print(Box.new(1) < (if c { Box.new(2) } else { Box.new(0) }))
+    print((match c { true => Box.new(5), false => Box.new(6) }) >= Box.new(5))
+    print("{b + (if c { x } else { y })} {b + (if c { 1 } else { 2 })} {b > (match c { true => x, false => y })}")
+    print(Box.new(a.copy()) == (if c { a.copy() } else { Pet { label: "b", tags: [] } }))
+}
+
 fn main() {
     // Operators read the value inside a box.
     const n = Box.new(41)
@@ -70,6 +89,7 @@ fn main() {
     print("{m} {m.*} {n == m}")
     const flag = Box.new(false)
     print(!flag)
+    operands()
 
     // A match looks inside boxes.
     var t = Tree.Leaf

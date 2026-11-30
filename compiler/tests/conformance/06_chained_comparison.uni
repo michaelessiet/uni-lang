@@ -1,0 +1,4 @@
+// §6/precedence: comparisons cannot be chained.
+fn main() {
+    print(1 < 2 < 3)
+}

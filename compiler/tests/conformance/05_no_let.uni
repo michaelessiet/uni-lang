@@ -1,0 +1,5 @@
+// §5/let: `let` does not exist; the error offers `const` and `var`.
+fn main() {
+    let x = 1
+    print(x)
+}

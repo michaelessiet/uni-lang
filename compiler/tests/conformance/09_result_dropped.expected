@@ -1,0 +1,6 @@
+error[E0117]: this `Result` is not used
+  --> compiler/tests/conformance/09_result_dropped.uni:9:5
+   |
+ 9 |     check(1)
+   |     ^^^^^^^^ an error here would be silently lost
+suggestion: discard it on purpose: write `_ = check(1)`

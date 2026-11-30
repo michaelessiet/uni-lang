@@ -1,0 +1,6 @@
+// §6/assignment: an assignment is a statement, not an expression.
+fn main() {
+    var x = 1
+    const y = (x = 2)
+    print(y)
+}

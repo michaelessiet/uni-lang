@@ -1,0 +1,115 @@
+// §9.4/result: `Result<T>` is `Result<T, Error>`; `Error` is a built-in struct with a `message`
+// field, made by `error("...")`. `Result<T, E>` uses your own error type.
+// §9.4/try: `value?` unwraps `Ok` or returns the error from the enclosing function.
+// §9.4/handling: `match` with `Ok(value)` and `Err(e)` (an enum error's variant may be matched
+// as `Err(Missing)`), `??`, `.is_ok()` and `.is_error()` work on results.
+// §9.4/ok-err: `Ok(value)` and `Err(e)` may always be written out.
+// §9.4/discard: a `Result` is discarded with `_ = f()`.
+// §9.4/convert-display: `?` converts an error whose type implements `Display` to `Error`, with its
+// `display()` as the message.
+// §9.4/convert-from: to any other type through a static `from` of that type, which may take the
+// error with `own`; a type may have several `from`s, each taking a different type.
+// §9.4/conversion-cost: the conversion runs only when there is an error, and costs one call.
+// §9.4/converting §9.4/several-from §9.4/custom-error: see above.
+
+enum Code {
+    Missing
+    Bad(n: i64)
+}
+
+enum ParseError implements Display {
+    Empty
+
+    fn display(self): String {
+        return "nothing to parse"
+    }
+}
+
+enum AppError implements Display {
+    Parse(error: ParseError)
+    Io(message: String)
+
+    fn from(own e: ParseError): AppError {
+        print("converting a ParseError")
+        return AppError.Parse(e)
+    }
+
+    fn from(own e: Error): AppError {
+        print("converting an Error")
+        return AppError.Io(e.message)
+    }
+
+    fn display(self): String {
+        return match self {
+            Parse(e) => "bad config: {e}"
+            Io(m) => m.copy()
+        }
+    }
+}
+
+fn parse(text: str): Result<i64, ParseError> {
+    if text.is_empty() {
+        return ParseError.Empty
+    }
+    return text.len
+}
+
+fn lookup(key: str): Result<i64, Code> {
+    if key == "a" {
+        return 1
+    }
+    if key == "b" {
+        return Code.Bad(2)
+    }
+    return Err(Code.Missing)
+}
+
+fn signed(n: i64): Result<i64, i64> {
+    if n < 0 {
+        return Err(n)
+    }
+    return Ok(n)
+}
+
+fn to_error(text: str): Result<i64> {
+    return parse(text)?
+}
+
+fn load(text: str, fail_io: bool): Result<i64, AppError> {
+    if fail_io {
+        const n = i64.parse(text)?
+        return n
+    }
+    return parse(text)?
+}
+
+fn twice(text: str): Result<i64> {
+    const n = i64.parse(text)?
+    return n * 2
+}
+
+fn main() {
+    const e = error("boom")
+    print(e.message)
+    print("{twice("21")} {twice("x").is_error()} {twice("4").is_ok()}")
+    match twice("x") {
+        Ok(v) => print(v)
+        Err(err) => print(err.message)
+    }
+    print(twice("y") ?? -1)
+    for key in ["a", "b", "c"] {
+        const text = match lookup(key) {
+            Ok(v) => "found {v}"
+            Err(Missing) => "missing"
+            Err(Bad(n)) => "bad {n}"
+        }
+        print(text)
+    }
+    print("{signed(1)} {signed(-1)}")
+    _ = twice("discarded")
+    print(to_error("").err())
+    print(load("abc", false))
+    print(load("", false).is_error())
+    print(load("x", true).is_error())
+    print(load("7", true))
+}

@@ -1,0 +1,6 @@
+error[E0303]: `names[0]` cannot be moved here
+  --> compiler/tests/conformance/10_no_index_move.uni:9:16
+   |
+ 9 |     print(keep(names[0]))
+   |                ^^^^^^^^ an element cannot be moved out of a list or array
+suggestion: make a copy: change `names[0]` to `names[0].copy()` on line 9

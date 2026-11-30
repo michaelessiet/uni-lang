@@ -1,0 +1,6 @@
+// §4/literal-typing: a literal that does not fit the type its context asks for is an error.
+fn main() {
+    var x: u8 = 300
+    x += 1
+    print(x)
+}

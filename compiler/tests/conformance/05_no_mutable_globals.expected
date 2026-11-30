@@ -1,0 +1,6 @@
+error[E0001]: a top-level binding cannot be `var`: there are no mutable globals
+  --> compiler/tests/conformance/05_no_mutable_globals.uni:2:1
+   |
+ 2 | var COUNT = 0
+   | ^^^ only `const` is allowed here
+suggestion: make it a constant: change `var` to `const`

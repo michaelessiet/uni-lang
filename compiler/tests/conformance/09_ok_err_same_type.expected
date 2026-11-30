@@ -1,0 +1,5 @@
+error[E0116]: cannot tell whether this `i64` is a success or an error
+  --> compiler/tests/conformance/09_ok_err_same_type.uni:4:16
+   |
+ 4 |         return n
+   |                ^ write `Ok(...)` or `Err(...)`

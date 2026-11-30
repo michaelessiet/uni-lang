@@ -1,0 +1,9 @@
+// §15/traps: a debug build stops on a slice out of bounds, naming the values.
+// exit: 101
+fn main() {
+    const items = [1, 2, 3]
+    var hi = 3
+    print(items[1..hi])
+    hi += 1
+    print(items[1..hi])
+}

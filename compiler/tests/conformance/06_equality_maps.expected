@@ -1,0 +1,5 @@
+error[E0104]: `==` cannot be used on `Map<str, i64>`
+  --> compiler/tests/conformance/06_equality_maps.uni:5:11
+   |
+ 5 |     print(a == b)
+   |           ^^^^^^ `Map<str, i64>` does not support `==`

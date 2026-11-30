@@ -397,6 +397,10 @@ struct Gen<'a> {
     ind: usize,
     tmp: usize,
     temps: Vec<Vec<(String, Ty, bool)>>,
+    /// For each loop being generated, the label `continue` jumps to when it is not C's own.
+    continues: Vec<Option<String>>,
+    /// The label the next loop body gets, set by the loop that opens it.
+    next_continue: Option<String>,
     scopes: Vec<Scope>,
     /// Types used with `weak`: their allocations carry a second counter.
     weak_types: HashSet<Ty>,
@@ -585,6 +589,8 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         ind: 0,
         tmp: 0,
         temps: vec![],
+        continues: vec![],
+        next_continue: None,
         scopes: vec![],
         weak_types: HashSet::new(),
         pending_rc: vec![],
@@ -3714,8 +3720,15 @@ impl<'a> Gen<'a> {
     fn block(&mut self, b: &ir::Block, loop_body: bool) {
         let drops = self.pending_drop.take().into_iter().collect();
         self.scopes.push(Scope { drops, loop_body, temp_depth: self.temps.len() });
+        if loop_body {
+            let label = self.next_continue.take();
+            self.continues.push(label);
+        }
         for s in &b.stmts {
             self.stmt(s);
+        }
+        if loop_body {
+            self.continues.pop();
         }
         let scope = self.scopes.pop().unwrap();
         if !always_returns(b) {
@@ -4098,7 +4111,6 @@ impl<'a> Gen<'a> {
                 let h = self.expr(hi);
                 let h = self.lock_scope(hi, h);
                 let end = self.fresh_name("end");
-                let cmp = if *inclusive { "<=" } else { "<" };
                 let step_v = match step {
                     Some(s) => {
                         let sv = self.expr(s);
@@ -4106,31 +4118,44 @@ impl<'a> Gen<'a> {
                     }
                     None => None,
                 };
-                if self.async_mode {
+                // An inclusive range or a step could carry the variable past the type's largest
+                // value on the last pass, so such a loop ends its body by leaving when there is
+                // no next pass, before the step: `lo..=255` of `u8` ends, and
+                // `(0..255).step(10)` does not wrap around. `continue` jumps to that test.
+                let ut = if ct.starts_with('u') { ct.to_string() } else { format!("u{}", ct) };
+                let st = self.fresh_name("step");
+                let (d, v, end, st) = if self.async_mode {
                     // The loop's state lives in the frame, so the loop resumes after an `await`.
-                    for n in [&v, &end] {
-                        self.frame_field(&ct, n);
+                    for n in [&v, &end, &st] {
+                        self.frame_field(ct, n);
                     }
-                    let (fv, fe) = (self.lname(&v), self.lname(&end));
-                    match step_v {
-                        None => self.line(&format!("for ({} = {}, {} = {}; {} {} {}; {}++) {{", fv, l, fe, h, fv, cmp, fe, fv)),
-                        Some(sv) => {
-                            let st = self.fresh_name("step");
-                            self.frame_field(&ct, &st);
-                            self.line(&format!("for ({} = {}, {} = {}, F->{} = {}; {} {} {}; {} += F->{}) {{", fv, l, fe, h, st, sv, fv, cmp, fe, fv, st));
-                        }
-                    }
+                    (String::new(), self.lname(&v), self.lname(&end), self.lname(&st))
                 } else {
-                    match step_v {
-                        None => self.line(&format!("for ({} {} = {}, {} = {}; {} {} {}; {}++) {{", ct, v, l, end, h, v, cmp, end, v)),
-                        Some(sv) => {
-                            let st = self.fresh_name("step");
-                            self.line(&format!("for ({} {} = {}, {} = {}, {} = {}; {} {} {}; {} += {}) {{", ct, v, l, end, h, st, sv, v, cmp, end, v, st));
-                        }
+                    (format!("{} ", ct), v, end, st)
+                };
+                let cmp = if *inclusive { "<=" } else { "<" };
+                let max = format!("{}_MAX", ct.trim_end_matches("_t").to_uppercase());
+                let (head, last) = match &step_v {
+                    // `for (i = a; i < b; i++)`, exactly as C (section 17).
+                    None if !*inclusive => (format!("for ({d}{v} = {l}, {end} = {h}; {v} < {end}; {v}++) {{"), None),
+                    // Only an end at the largest value can wrap; the test of that does not change
+                    // in the loop, so the C compiler makes a copy of the loop without it.
+                    None => (format!("for ({d}{v} = {l}, {end} = {h}; {v} <= {end}; {v}++) {{"), Some(format!("{end} == {max} && {v} == {end}"))),
+                    // No next pass when the distance left, counted without overflow, is less
+                    // than the step (or no more than it, for an exclusive range).
+                    Some(sv) => {
+                        let none = if *inclusive { "<" } else { "<=" };
+                        (format!("for ({d}{v} = {l}, {end} = {h}, {st} = {sv}; {v} {cmp} {end}; {v} += {st}) {{"), Some(format!("{end} > {max} - {st} && ({ut}){end} - ({ut}){v} {none} ({ut}){st}")))
                     }
-                }
+                };
+                self.line(&head);
+                let label = last.as_ref().map(|_| self.fresh_name("next"));
+                self.next_continue = label.clone();
                 self.ind += 1;
                 self.block(body, true);
+                if let (Some(label), Some(last)) = (label, last) {
+                    self.line(&format!("{}: if ({}) break;", label, last));
+                }
                 self.ind -= 1;
                 self.line("}");
             }
@@ -4321,7 +4346,11 @@ impl<'a> Gen<'a> {
             }
             Stmt::Break | Stmt::Continue => {
                 let mut code = self.cleanup(Exit::Loop);
-                code.push(if matches!(s, Stmt::Break) { "break;".into() } else { "continue;".into() });
+                code.push(match (s, self.continues.last()) {
+                    (Stmt::Break, _) => "break;".into(),
+                    (_, Some(Some(label))) => format!("goto {};", label),
+                    _ => "continue;".into(),
+                });
                 self.line(&format!("{{ {} }}", code.join(" ")));
             }
             Stmt::Assert(c, span) => {
@@ -4346,15 +4375,26 @@ impl<'a> Gen<'a> {
         // A value that may run code is worked out before the place, which it may change: the
         // place is then worked out, and the views it is reached through checked, as they are
         // after it. (C leaves the order of the two sides open.)
-        let map_put = op.is_none() && matches!(&place.kind, K::Index(m, _) if matches!(m.ty, Ty::Map(..)));
-        let reorder = !is_simple(value) && !map_put && !matches!(place.kind, K::Local(id) if !self.local(id).by_ref);
+        // `map[key] = value` too: its key is part of the place.
+        let reorder = !is_simple(value) && !matches!(place.kind, K::Local(id) if !self.local(id).by_ref);
         if reorder {
             let target_view = op.is_none()
                 && (crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View && !(self.local(r).by_ref && self.local(r).mutable)).unwrap_or(false)
                     || crate::check::through_pointer(place));
             let v = if target_view { self.borrow(value) } else { self.expr(value) };
-            let (ct, t) = (self.c_type(&value.ty), self.fresh_name("v"));
-            self.line(&format!("{{ {} {} = {};", ct, t, v));
+            let ct = self.c_type(&value.ty);
+            // An owned value made before a place that may leave the statement (`?`) is held
+            // in a statement temporary, which that exit drops; the assignment takes it out.
+            let held = !target_view && self.owned(&value.ty) && may_leave(place);
+            let t = if held {
+                let t = self.add_temp(&value.ty, true);
+                self.line(&format!("{{ {} = {};", t, v));
+                t
+            } else {
+                let t = self.fresh_name("v");
+                self.line(&format!("{{ {} {} = {};", ct, t, v));
+                t
+            };
             let mut ids = vec![];
             ir::walk_expr(place, &mut |e| {
                 if let K::Local(id) = e.kind {
@@ -4369,8 +4409,12 @@ impl<'a> Gen<'a> {
                     self.line(checks.trim_end());
                 }
             }
-            let hoisted = ir::Expr { kind: K::Hoisted(t, false, false), ty: value.ty.clone(), span: value.span };
+            let hoisted = ir::Expr { kind: K::Hoisted(t.clone(), false, false), ty: value.ty.clone(), span: value.span };
             self.assign_ordered(place, op, &hoisted, span);
+            if held {
+                // The place has it now: the temporary is left empty, so dropping it does nothing.
+                self.line(&format!("{} = ({}){{0}};", t, ct));
+            }
             self.use_checks = use_checks;
             self.line("}");
             return;

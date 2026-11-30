@@ -1,0 +1,5 @@
+// §3/float-literal: a float literal too large for its type is an error, not infinity.
+fn main() {
+    const x = 1e400
+    print(x)
+}

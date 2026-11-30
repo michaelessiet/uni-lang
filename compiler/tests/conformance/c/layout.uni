@@ -1,0 +1,81 @@
+// §17/types: what each Uni construct becomes in C, checked on the generated C by
+// tests/conformance.rs (`generated_c`), and in sizes printed by `size_of`.
+struct Point {
+    zeta: i64
+    alpha: f32
+    flag: bool
+}
+
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+    e: i64
+    f: i64
+}
+
+enum Direction { North, South }
+
+enum Shape {
+    Circle(r: f64)
+    Square(side: f64)
+}
+
+struct Handle {
+    fd: i64
+
+    fn drop(mut self) {
+        print("closed {self.fd}")
+    }
+}
+
+fn read_small(p: Point): i64 {
+    return p.zeta
+}
+
+fn read_big(b: Big): i64 {
+    return b.a
+}
+
+fn change(mut b: Big) {
+    b.a = 1
+}
+
+fn length(s: str, xs: [i64]): i64 {
+    return s.len + xs.len
+}
+
+fn ident<T>(x: T): T {
+    return x.copy()
+}
+
+fn parse(t: str): Result<i64> {
+    const n = i64.parse(t)?
+    return n
+}
+
+@reorder
+fn total(xs: [f64]): f64 {
+    var t = 0.0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+fn main() {
+    var big = Big { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 }
+    change(mut big)
+    var sum = 0
+    for i in 0..10 {
+        sum += i
+    }
+    const zeros = List<i64>.filled(0, 1000)
+    const h = Handle { fd: 3 }
+    const s = shared Point { zeta: 1, alpha: 2.0, flag: true }
+    print("{read_small(Point { zeta: 1, alpha: 0.5, flag: false })} {read_big(big)} {length("ab", [1])} {ident(1)} {ident("x")}")
+    print("{parse("1")} {total([1.0])} {zeros.len} {sum} {s.zeta} {Direction.North} {Shape.Circle(1.0)}")
+    print("{size_of<str>()} {size_of<[i64]>()} {size_of<String>()} {size_of<List<i64>>()} {size_of<Box<Point>?>()} {size_of<shared Point?>()}")
+    print("{size_of<Direction>()} {size_of<Point>()} {size_of<i64?>()} {size_of<Handle>()}")
+}

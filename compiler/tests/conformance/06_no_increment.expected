@@ -1,0 +1,6 @@
+error[E0001]: Uni has no `++`
+  --> compiler/tests/conformance/06_no_increment.uni:4:6
+   |
+ 4 |     x++
+   |      ^^ write ` += 1`
+fix: write ` += 1`

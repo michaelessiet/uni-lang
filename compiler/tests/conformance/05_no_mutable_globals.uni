@@ -1,0 +1,6 @@
+// §5/top-level: there are no mutable globals.
+var COUNT = 0
+
+fn main() {
+    print(COUNT)
+}

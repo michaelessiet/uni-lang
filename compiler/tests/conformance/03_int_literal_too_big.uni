@@ -1,0 +1,4 @@
+// §3/int-literal: a literal that does not fit its type is an error: here the default `i64`.
+fn main() {
+    print(9223372036854775808)
+}

@@ -1,0 +1,14 @@
+3 0
+has 3
+empty
+false true true
+3
+Some(5) None None Some(Error { message: "bad" })
+Some(4) None None
+20 0 3
+stopped at 3
+Some("LISBON") None
+Some(1000) None
+Some("ANA") None
+Ok(2) Ok(2)
+true true

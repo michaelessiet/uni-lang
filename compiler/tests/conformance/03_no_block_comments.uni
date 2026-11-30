@@ -1,0 +1,5 @@
+// §3/comments: there are no block comments, so `/*` is a syntax error.
+fn main() {
+    /* not a comment */
+    print(1)
+}

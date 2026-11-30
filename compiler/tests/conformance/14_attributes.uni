@@ -1,0 +1,29 @@
+// §14/attributes: `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`,
+// `@deprecated` and `@experimental` are the attributes of functions.
+@inline
+fn twice(n: i64): i64 {
+    return n * 2
+}
+
+@noinline
+fn thrice(n: i64): i64 {
+    return n * 3
+}
+
+@reorder
+fn sum(xs: [f64]): f64 {
+    var t = 0.0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+@deprecated("use twice")
+fn double_it(n: i64): i64 {
+    return twice(n)
+}
+
+fn main() {
+    print("{twice(2)} {thrice(2)} {sum([0.5, 0.25])} {double_it(4)}")
+}

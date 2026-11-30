@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support `@export` yet
+  --> compiler/tests/conformance/14_export_not_yet.uni:2:1
+   |
+ 2 | @export
+   | ^^^^^^^ not supported yet

@@ -1,0 +1,109 @@
+// §4/literal-typing: a literal takes the type its context asks for; with none, integers are
+// `i64`, floats `f64`, strings `str` and `[a, b, c]` a fixed array. A string literal may become a
+// `String` and a list literal a `List<T>` where the context asks.
+// §4/literal-arms: an arm or branch made only of number literals takes its type from the others.
+// §4/as: `value as T` converts between numeric types and between integers and `char`. A float
+// becomes an integer by truncating toward zero; an integer becomes a float rounded to the nearest.
+// §4/implicit: the only implicit conversions are an owner to its borrowed form when passed
+// (`String` to `str`, a list or array to a slice, `Box<T>` or a handle to `T`, a list of
+// `String` to `[str]`), a `T` to `T?` or `Result<T>`, an error to `Result<T, E>`, and `Box<T>` to
+// `Box<any I>`.
+
+interface Shape {
+    fn area(self): f64
+}
+
+struct Square implements Shape {
+    side: f64
+
+    fn area(self): f64 {
+        return self.side * self.side
+    }
+}
+
+enum Code {
+    Missing
+}
+
+fn total(items: [i64]): i64 {
+    var t = 0
+    for i in items {
+        t += i
+    }
+    return t
+}
+
+fn length(text: str): i64 {
+    return text.len
+}
+
+fn joined(words: [str]): String {
+    return words.join("+")
+}
+
+fn side(s: Square): f64 {
+    return s.side
+}
+
+fn maybe(n: i64): i64? {
+    return n
+}
+
+fn checked(n: i64): Result<i64> {
+    return n
+}
+
+fn coded(fail: bool): Result<i64, Code> {
+    if fail {
+        return Code.Missing
+    }
+    return 1
+}
+
+fn main() {
+    // Literal typing.
+    const small: u8 = 200
+    const wide: u64 = 1
+    const half: f32 = 0.5
+    const n = 3
+    const x = 2.5
+    const s = "text"
+    const arr = [1, 2, 3]
+    print("{small} {wide} {half} {n} {x} {s} {arr}")
+    const owned: String = "static"
+    const list: List<i64> = [1, 2]
+    print("{owned} {list}")
+    const flag = true
+    const tiny: u8 = 7
+    const picked = if flag { 1 } else { tiny }
+    const other = match n {
+        3 => (6 & 15) * 2
+        _ => tiny
+    }
+    print("{picked} {other}")
+    // `as`.
+    print("{65 as char} {'a' as u8} {'é' as i64} {3.99 as i64} {-3.99 as i64} {7 as f64 / 2.0}")
+    const big: i64 = 9007199254740993
+    print(big as f64)
+    const narrow: i64 = 200
+    print(narrow as u8)
+    // Implicit conversions.
+    const text: String = "abc".copy()
+    print(length(text))
+    var items: List<i64> = [1, 2, 3]
+    print(total(items))
+    print(total(arr))
+    const words: List<String> = ["a".copy(), "b".copy()]
+    print(joined(words))
+    const fixed: [String; 2] = ["c".copy(), "d".copy()]
+    print(joined(fixed))
+    const boxed = Box.new(Square { side: 2.0 })
+    print(side(boxed))
+    const handle = shared Square { side: 3.0 }
+    print(side(handle))
+    const counter = shared mut Square { side: 4.0 }
+    print(side(counter))
+    print("{maybe(1)} {checked(2).ok()} {coded(true).is_error()}")
+    const shape: Box<any Shape> = Box.new(Square { side: 1.5 })
+    print(shape.area())
+}

@@ -1,0 +1,6 @@
+// §6/equality: maps cannot be compared with `==`.
+fn main() {
+    const a = Map<str, i64>.new()
+    const b = Map<str, i64>.new()
+    print(a == b)
+}

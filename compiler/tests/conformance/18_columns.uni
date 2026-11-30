@@ -1,0 +1,4 @@
+// §18/positions: lines and columns start at 1 and count characters, not bytes.
+fn main() {
+    const words = ["ééé", nope]
+}

@@ -86,8 +86,10 @@ fn main(): Result<void> {
 
 ## 3. Lexical structure [core]
 
-- Source files are UTF-8 and end in `.uni`.
-- Comments: `//` to end of line. There are no block comments.
+- Source files are UTF-8 and end in `.uni`. <!--§3/files-->
+- Comments: `//` to end of line. There are no block comments. <!--§3/comments-->
+- Names are made of ASCII letters, digits and `_`, and do not start with a
+  digit. Other characters may appear in strings, characters and comments. <!--§3/identifiers-->
 - Documentation comments: `///` lines right above a declaration document it;
   `//!` lines at the top of a file, before anything but blank lines and other
   comments, document the module. A blank line or a plain comment between the
@@ -95,7 +97,7 @@ fn main(): Result<void> {
   Functions, structs, fields, enums, variants, interfaces and their methods,
   constants and type aliases take them. Their text, without the marker and one
   space after it, is Markdown: `uni doc` renders it, the language server shows
-  it, and its ```` ```uni ```` blocks are doc tests (section 20).
+  it, and its ```` ```uni ```` blocks are doc tests (section 20). <!--§3/doc-comments-->
 
 ```uni
 //! Shapes on a plane.
@@ -112,17 +114,20 @@ pub fn area(r: f64): f64 {
 - **Statements end at a newline.** There are no semicolons. A statement
   continues onto the next line only when:
   1. it is inside an unclosed `(` or `[`; or
-  2. the line ends with a binary operator, `=`, `,`, `.`, `:` or `=>`; or
-  3. the next line starts with `.`, `??`, `&&` or `||`.
-- Inside `{ }` of a struct literal, map literal, enum body or `match`, entries
-  are separated by a newline or a comma.
+  2. the line ends with a binary operator other than `>` and `>>` (a type
+     such as `List<T>` may end a line), or with `=`, `,`, `.`, `:` or `=>`; or
+  3. the next line starts with `.`, `??`, `&&` or `||`. <!--§3/newlines-->
+- Inside `{ }` of a struct literal, map or set literal, enum body or `match`,
+  entries are separated by a newline or a comma. <!--§3/entries-->
 - **Names are checked by the compiler.** Types, enum variants and interfaces
   are `PascalCase`. Top-level constants are `UPPER_SNAKE_CASE`. Everything
-  else is `snake_case`. A wrong case is an error with an automatic fix.
+  else is `snake_case`. A wrong case is an error with an automatic fix. <!--§3/names-->
 - A name cannot be declared twice in one scope, and a local cannot shadow
-  another local of the same function. `_` discards a value.
+  another local of the same function that is still in scope; once a block
+  ends, its names may be used again. A local may take the name of a
+  top-level item, which it hides until its block ends. `_` discards a value. <!--§3/declared-once-->
 
-Keywords:
+Keywords: <!--§3/keywords-->
 
 ```
 any as assert async await break const continue defer else enum export extern
@@ -133,33 +138,38 @@ self shared struct test true type unsafe var void weak while
 A keyword can still be the name of a method, a field or a part of an enum
 variant, because those are only ever written after a dot or before a colon:
 `fn any(self, ...)`, `token.type`, `Token { type: "name" }`. Variables,
-parameters and functions outside a type cannot be named with a keyword.
+parameters and functions outside a type cannot be named with a keyword. <!--§3/keyword-members-->
 
-Literals:
+Literals: <!--info-->
 
 | Kind | Examples | Notes |
 |---|---|---|
-| Integer | `42`, `1_000_000`, `0xFF`, `0b1010` | Type comes from context, otherwise `i64` |
-| Float | `3.14`, `1e-9`, `2.0` | Type comes from context, otherwise `f64` |
-| Bool | `true`, `false` | |
-| Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` |
-| String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
-| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation |
-| C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
+| Integer | `42`, `1_000_000`, `0xFF`, `0o17`, `0b1010` | Type comes from context, otherwise `i64`. `_` between digits is ignored <!--§3/int-literal--> |
+| Float | `3.14`, `1e-9`, `2.0` | Type comes from context, otherwise `f64`. A literal too large for its type, such as `1e400`, is an error (E0105), not infinity <!--§3/float-literal--> |
+| Bool | `true`, `false` | <!--§3/bool-literal--> |
+| Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` <!--§3/char-literal--> |
+| String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace <!--§3/string-literal--> |
+| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation <!--§3/multiline-string--> |
+| C string | `c"hello"` | NUL-terminated `*u8`, for C interop; no interpolation <!--§3/c-string--> |
+
+Escapes are the same in strings and characters: `\n`, `\t`, `\r`, `\0`,
+`\\`, `\"`, `\'`, `\{`, `\}`, and `\u{1F600}` for any Unicode scalar value
+in hexadecimal. Any other `\` is an error that lists them. <!--§3/escapes-->
 
 An interpolated expression may be any expression, braces included:
-`"{if ok { "yes" } else { "no" }}"`. An interpolation of a number alone,
+`"{if ok { "yes" } else { "no" }}"`. <!--§3/interpolation--> An interpolation of a number alone,
 as in `"\\d{4}"`, is warning W0001 (section 18): it writes `4` and drops
 the braces, which a regular expression or template meant to keep; write
-`\{4\}` for the braces. Format specs: `.N` fixed
+`\{4\}` for the braces. <!--§3/w0001--> Format specs: `.N` fixed
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
-zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
-`printf` does.
+zero-padded, `x` hexadecimal. They combine in that order, as in `{x:<8.2}`
+and `{n:08x}`. Fixed decimals round to the nearest, as C's
+`printf` does. <!--§3/format-spec-->
 
 A multi-line string starts with `"""` at the end of a line and ends with
 `"""` on a line of its own. Its text is the lines in between. The indentation
 of the closing line is removed from every line, so the text can be indented
-with the code around it, and the last line break is not part of it:
+with the code around it, and the last line break is not part of it: <!--§3/multiline-layout-->
 
 ```uni
 fn usage(name: str): String {
@@ -175,11 +185,11 @@ Here the text starts with `usage` and ends with `nothing`. Every line must
 start with the closing line's indentation, except lines of only spaces, which
 become empty lines. Inside, `"` and `""` need no escape, and `\"""` writes
 three quotes. Escapes and interpolation work as in other strings; an
-interpolation stays on one line. C strings are written on one line.
+interpolation stays on one line. C strings are written on one line. <!--§3/multiline-indent-->
 
 ## 4. Types [core]
 
-| Type | Meaning |
+| Type | Meaning <!--§4/types--> |
 |---|---|
 | `i8 i16 i32 i64`, `u8 u16 u32 u64` | Integers. Lengths and indexes are always `i64` |
 | `f32 f64` | IEEE floats |
@@ -200,54 +210,60 @@ interpolation stays on one line. C strings are written on one line.
 
 `type Name = Other` declares an alias: the two names are the same type, and the
 alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
-and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
+and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`. <!--§4/alias-->
 
 **Boxes.** A `Box<T>` has one owner and no identity of its own, so wherever
 it is used for what it holds, it reaches through to the `T`, at the cost of
-one pointer load:
+one pointer load: <!--§4/boxes-->
 
-- fields and methods: `b.x`, `b.area()`;
-- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`;
+- fields and methods: `b.x`, `b.area()`; <!--§4/box-members-->
+- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`; <!--§4/box-operators-->
 - patterns look inside it: `Leaf` and `Node(v, Leaf, _)` match a
   `Box<Tree>` by the tree it holds (section 9.2). A name or `_` stands for
-  the box itself;
+  the box itself; <!--§4/box-patterns-->
 - `b.*` is the value itself, a place like a field: `print(b.*)`,
   `b.* = Point { x: 0.0, y: 0.0 }`, `b.* += 1`. A compound assignment needs
-  it, since `b += 1` would change the box (E0104, with the fix);
+  it, since `b += 1` would change the box (E0104, with the fix); <!--§4/box-deref-->
 - it converts to `T` where a `T` is wanted, as a view: `const p: Point = b`,
-  `area(b)`.
+  `area(b)`. <!--§4/box-converts-->
 
 Taking the value out moves it, as for a field (section 10.2):
 `consume(b.*)` frees the box and leaves `b` moved. A `Box<any I>` is reached
-only through its methods.
+only through its methods. <!--§4/box-move-out-->
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
 error. With no context, integers are `i64`, floats are `f64`, strings are `str`
 and `[a, b, c]` is a fixed array. A string literal may become a `String` and a
 list literal may become a `List<T>` when the context asks for one; a `String`
-made from a literal points at static data and does not allocate.
+made from a literal points at static data and does not allocate. <!--§4/literal-typing-->
 A `match` arm or an `if` branch made only of number literals, as `(6 & 15) * 2`
 or `if c { 1 } else { 2 }`, takes its type from the other arms or branches:
 in `match x { 0 => (6 & 15) * 2, _ => small }` with `small` a `u8`, both
-arms are `u8`.
+arms are `u8`. <!--§4/literal-arms-->
 
 **Conversions.** There are no implicit numeric conversions. `value as T`
-converts between numeric types, and between integers and `char`. These are
-the only implicit conversions:
+converts between numeric types, and between integers and `char`; nothing else
+(`true as i64` is E0104). A float becomes an integer by truncating toward
+zero, and an integer becomes a float rounded to the nearest. A value the
+target type cannot hold (`300 as u8`, `-1 as u64`, a float out of range or
+NaN, a number that is not a Unicode scalar value as `char`) is a bug
+(section 15), and an error when the value is a constant. <!--§4/as-->
+
+These are the only implicit conversions: <!--info-->
 
 - an owner to its borrowed form when passed to a function (`String` to `str`,
   `List<T>` or `[T; N]` to `[T]`, `Box<T>`, `shared T` or `shared mut T` to
   `T`), and a list, array or slice of `String` to `[str]` (or of `List<T>` to
   `[[T]]`). A `String` and a `str` are laid out differently, so for the last
   the call gets an array of the elements' views, made when the argument is
-  worked out and freed when the statement ends;
-- a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`;
-- `Box<T>` to `Box<any I>` when `T` implements `I`.
+  worked out and freed when the statement ends; <!--§4/implicit-->
+- a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`; <!--§4/implicit-optional-->
+- `Box<T>` to `Box<any I>` when `T` implements `I`. <!--§4/implicit-any-->
 
 **Plain types** are numbers, `bool`, `char`, raw pointers, and structs, enums,
 tuples and fixed arrays made only of plain types. Plain values are copied on
-assignment, exactly as in C.
+assignment, exactly as in C. <!--§4/plain-types-->
 
 ## 5. Bindings [core]
 
@@ -262,24 +278,30 @@ mut first = lists[0]        // a name for a place, changed in place (section 10.
 - `const` is **deep**: nothing reachable through a `const` binding can be
   modified. You cannot push onto a `const` list or assign a field of a `const`
   struct. The only exceptions are `shared mut` handles and raw pointers, whose
-  mutability is part of their type.
-- `var` allows reassignment and modification.
+  mutability is part of their type. <!--§5/const-deep-->
+- `var` allows reassignment and modification. <!--§5/var-->
 - `mut` names a place that already exists (a variable, a field, an element or a
   map entry) so that it can be changed where it is: `first.push(x)` changes
-  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3).
-- `let` does not exist.
-- Top-level bindings must be `const` with a value known at compile time.
-  There are no mutable globals. A constant is a number, `bool`, `char` or
-  text, or a tuple or fixed array of these:
-  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array made only of
-  literals, a constant's or one written in a function, is static data, so a
-  slice of it may be returned: `fn names(): [str] { return NAMES }`.
+  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3). <!--§5/mut-->
+- `let` does not exist; writing it is an error that offers `const` and `var`. <!--§5/let-->
+- Top-level bindings must be `const` with a value known at compile time
+  (E0120). There are no mutable globals. A constant is a number, `bool`,
+  `char` or `str`, or a tuple or fixed array of these, and may be worked out
+  from literals and other constants with operators and `as`:
+  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array literal made only
+  of literals, a constant's or one written directly where a slice is
+  expected, is static data, so a slice of it may be returned:
+  `fn names(): [str] { return NAMES }`, `return [1.0, 2.0]`. A local variable
+  holding an array is the function's own value, whose slice cannot be
+  returned (E0304). <!--§5/top-level-->
 
 ## 6. Expressions and operators [core]
 
-Precedence, highest first:
+Precedence, highest first. Binary operators of one level group to the left,
+`a - b - c` being `(a - b) - c`, except `??`, which groups to the right:
+`a ?? b ?? c` is `a ?? (b ?? c)`. <!--info-->
 
-| Level | Operators |
+| Level | Operators <!--§6/precedence--> |
 |---|---|
 | 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` (a raw pointer or a box) |
 | 2 | unary `-x`, `!x`, `~x`, `&x` (address-of, `unsafe` only) |
@@ -296,33 +318,60 @@ Precedence, highest first:
 | 13 | `\|\|` |
 | 14 | `??` (default for `None` or an error) |
 
-- Integer `/` truncates toward zero and `%` is the remainder, as in C.
+- Integer `/` truncates toward zero and `%` is the remainder, as in C. <!--§6/int-div-->
 - `+%`, `-%` and `*%` wrap on overflow. The plain operators treat overflow as a
-  bug (section 15), and so do `MIN / -1` and `MIN % -1` of a signed type.
+  bug (section 15), and so do `MIN / -1` and `MIN % -1` of a signed type. <!--§6/wrapping-->
 - `<<` keeps the bits that fit: `-1 << 3` is `-8`, and bits shifted past the
-  top are lost. A shift by a negative amount or by the type's width or more
-  is a bug.
+  top are lost. `>>` of a signed value copies its sign bit (`-16 >> 2` is
+  `-4`); of an unsigned one it shifts in zeros. The amount may be of any
+  integer type. A shift by a negative amount or by the type's width or more
+  is a bug. <!--§6/shifts-->
+- Arithmetic whose operands are all constants (literals and top-level
+  constants) is worked out by the compiler, and an overflow, a division by
+  zero or a shift out of range in it is an error (E0105), not a bug at run
+  time: `const LIMIT: u8 = 250 + 10` does not compile. <!--§6/constant-folding-->
 - Floating-point arithmetic is evaluated exactly as written: operations are
   never reordered or fused. `@reorder` (section 14) lifts this for one
-  function.
+  function. <!--§6/float-exact-->
+- Operands, arguments and the parts of a tuple or list literal are worked out
+  from left to right. The fields of a struct literal and arguments passed by
+  name are worked out in the order the type declares its fields and the
+  function its parameters, whatever order they are written in. `&&`, `||`
+  and `??` work out their right side only when it is needed. <!--§6/evaluation-order-->
 - `==` and `!=` compare structurally and work on any type whose parts are
-  comparable. `<` and friends require the `Ord` interface.
+  comparable: numbers by value (floats as IEEE, so a NaN is not equal to
+  itself and `0.0 == -0.0`), text byte by byte, arrays, lists, slices and
+  tuples element by element, structs field by field (private fields too),
+  enums by variant and then payload, optionals and `Result`s by side and
+  value, and a `Box` or a `shared` handle by the value it holds (`same(a, b)`
+  asks whether two handles are one object). Raw pointers compare by address.
+  Functions, tasks, maps, sets, `any I`, `weak` handles, mutexes and channels
+  cannot be compared (E0104). <!--§6/equality-->
+- `<` and friends require the `Ord` interface: numbers, `bool` (`false <
+  true`), `char`, text (byte by byte), and lists, arrays, slices and tuples
+  (element by element, a shorter prefix first), optionals (`None` first),
+  boxes and handles of ordered types; a struct compares its fields in the
+  order they are declared, and an enum its variants in the order they are
+  declared, then their payloads. `Result` is not ordered. <!--§6/ordering-->
 - An operand that is a `Box<T>` stands for the `T` inside it (section 4):
   `count + 1` with `count: Box<i64>`, and `a == b` compares what two boxes
-  hold.
+  hold. <!--§6/box-operands-->
 - `await` (section 21) applies to the calls, fields and indexing after it, and
-  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
-- Strings are built with interpolation, not `+`.
+  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`. <!--§6/await-precedence-->
+- Strings are built with interpolation, not `+`. <!--§6/strings-->
 - `if` and `match` can be used as expressions. Each branch is then a single
   expression: `const sign = if n < 0 { -1 } else { 1 }`. So can `if const`,
   with the name bound in its first branch:
-  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`.
+  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`. <!--§6/if-match-values-->
 - Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
   statement, not an expression. There is no `++`. The value is worked out
-  before the place it is assigned to, so `lists[0][1] = refill(mut lists)`
-  writes into the list as `refill` left it.
+  before the place it is assigned to, the index or key of the place included,
+  so `lists[0][1] = refill(mut lists)` writes into the list as `refill` left
+  it. <!--§6/assignment-->
 
 ## 7. Statements and control flow [core]
+
+The statements that direct control: <!--§7/forms-->
 
 ```uni
 if n % 15 == 0 {
@@ -359,14 +408,19 @@ defer file.close()              // runs when the enclosing block exits
 ```
 
 - `match` (section 9.2) is a statement or a value; an arm may carry a guard,
-  `Some(n) if n > 10 => ...`.
-- `break` and `continue` apply to the innermost loop.
+  `Some(n) if n > 10 => ...`. <!--§7/match-guard-->
+- `break` and `continue` apply to the innermost loop. <!--§7/break-continue-->
+- A range `a..b` runs from `a` up to but not including `b`, `a..=b` up to
+  and including `b`, and `.step(n)` goes by `n`, which must be positive (a
+  bug otherwise, checked in debug builds). An empty range runs no pass, and a
+  range never wraps around: `250..=255` of `u8` runs six passes. <!--§7/ranges-->
 - `return` is always explicit. A function with no return type returns `void`.
   A function returning `void` or `Result<void>` may end without a `return`.
   So may a function whose last statement is a `match` or `if`/`else` that
-  returns in every branch.
+  returns in every branch. Any other function that can reach its end is
+  E0402. <!--§7/return-->
 - In the header of `if`, `while`, `for` and `match`, a `{` always opens the
-  body. Wrap a struct literal or a trailing-block call in parentheses there.
+  body. Wrap a struct literal or a trailing-block call in parentheses there. <!--§7/header-brace-->
 - `defer expr` runs `expr` whenever the enclosing block exits: at its end,
   and on `return`, `break`, `continue` and `?` out of it, and when a task is
   cancelled. Deferred expressions and the drops of values declared in the
@@ -374,10 +428,12 @@ defer file.close()              // runs when the enclosing block exits
   computed. A deferred expression cannot use `?` (E0406) or `await`. What it
   moves is moved when it runs, so `defer conn.close()` with `close(own self)`
   leaves `conn` usable until the block ends; moving `conn` elsewhere after the
-  `defer` is E0301.
+  `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
-  checked in debug builds and in tests, and removed in release builds.
-- `panic("message")` stops the program in every build.
+  checked in debug builds and in tests, and removed in release builds,
+  condition and all. <!--§7/assert-->
+- `panic("message")` stops the program in every build, writing the message
+  and its place to standard error, with exit status 101. <!--§7/panic-->
 
 ## 8. Functions [core]
 
@@ -395,7 +451,12 @@ greet("Ada")
 greet("Grace", greeting: "Welcome")     // any argument may be passed by name
 ```
 
-Parameter and return types are always written. Local types are inferred.
+Parameter and return types are always written. Local types are inferred. <!--§8/signatures-->
+
+A parameter may have a default value, and any argument may be passed by name;
+the arguments without a name come first, in order. A default is worked out at
+each call that leaves its argument out, in the scope where the function is
+declared, so it cannot name another parameter. <!--§8/defaults-->
 
 A named function is a value of a `fn` type wherever one is expected:
 `list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
@@ -405,27 +466,29 @@ generic function takes its type arguments from the expected type
 arguments, as a call would (section 21). Extern and `@blocking` functions,
 functions with `mut` or `own` parameters or that return a view, and async
 functions with arguments they cannot copy cannot be used this way (E0139);
-wrap the call in a closure instead.
+wrap the call in a closure instead. <!--§8/fn-values-->
 
 ### 8.1 Parameter modes
 
-| Written | Meaning | At the call site |
+| Written | Meaning | At the call site <!--§8.1/modes--> |
 |---|---|---|
 | `x: T` | Read-only. The function may read `x` but not modify or keep it | `f(x)` |
 | `mut x: T` | The function may modify the caller's value in place | `f(mut x)` |
 | `own x: T` | The function takes ownership; the caller can no longer use `x` | `f(x)` |
 
 - Plain values are copied in all three modes, so `own` only matters for types
-  that own memory.
+  that own memory. The copy is made when the arguments are worked out, so a
+  plain value may be passed beside a `mut` argument it comes from:
+  `place(mut grid, grid)` gives the function the grid as it was. <!--§8.1/plain-copied-->
 - `mut` must be written at the call site so that mutation is visible to a
-  reviewer. `own` needs no marker because using the value afterwards is a
-  compile error.
-- Two `mut` arguments, or a `mut` argument and any other argument, may not
-  overlap. This is what lets the compiler tell the C compiler that pointers do
-  not alias.
+  reviewer (E0202). `own` needs no marker because using the value afterwards
+  is a compile error. <!--§8.1/call-site-->
+- Two `mut` arguments, or a `mut` argument and any other argument that is not
+  copied, may not overlap (E0208). This is what lets the compiler tell the C
+  compiler that pointers do not alias. <!--§8.1/no-overlap-->
 - Methods take `self`, `mut self` or `own self` as their first parameter. A
   method call needs no marker on the receiver; a `mut self` method requires the
-  receiver to be a `var`.
+  receiver to be a `var` (E0201). <!--§8.1/methods-->
 
 ### 8.2 Closures
 
@@ -443,26 +506,29 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   inferred from the expected function type, or written `(x: i64) => ...`. Without an
   expected type, the closure returns the type of its body or of its first `return`. A `?`
   in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
-  value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
-  returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
+  value returned then is its success value: `(t: str) => i64.parse(t)? + 1`
+  returns `Result<i64>`, and a body that returns nothing, `Result<void>`. <!--§8.2/syntax-->
 - A closure passed to a generic function or method is checked after the other arguments,
   with the parameter types they have told. A type parameter that appears only in the
   closure's result is told by what the closure returns: with
   `fn transaction<T>(own body: fn(Tx): Task<Result<T>>): Result<T>`,
-  `db.transaction(async (tx) => { ...; return id })` makes `T` the type of `id`. An expected
+  `db.transaction(async (tx) => { ... return id })` makes `T` the type of `id`. An expected
   `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
   returned is its success value, and a body that returns only errors or nothing makes it
   `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
-  write the type arguments out (E0107).
+  write the type arguments out (E0107). <!--§8.2/generic-inference-->
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
-  there are no other arguments. `return` is not allowed inside a trailing block.
+  there are no other arguments. `return` is not allowed inside a trailing
+  block (E0405), nor in a closure given to an iterator method such as `map`,
+  whose body becomes part of the chain's loop: there the body's last
+  expression is its value. <!--§8.2/trailing-block-->
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
-  modify the variables around it, cannot be stored, and costs nothing.
+  modify the variables around it, cannot be stored, and costs nothing. <!--§8.2/borrowed-->
 - A closure that is returned, stored in a field or a variable, or passed to an
   `own` parameter is **owned**: every variable it uses is moved (or copied, if
   plain) into it when it is made. It cannot capture views. If it captures
-  anything, it allocates once.
+  anything, it allocates once. <!--§8.2/owned-->
 - An owned closure never changes what it captured (E0209). A change would go
   to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
   change `n`. And since calling a `fn` value changes nothing, any `fn` value
@@ -472,7 +538,7 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   what it captured is hidden by its type.) State that lasts between calls is kept where its type
   says it can change: a `shared mut` value or a `Mutex` whose handle the
   closure captures, or a struct with a `mut self` method in place of the
-  closure:
+  closure: <!--§8.2/owned-no-change-->
 
   ```uni
   fn counter(): fn(): i64 {
@@ -484,22 +550,24 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   }
   ```
 - `async (params) => body` is a closure whose body may `await`; calling it
-  starts a task (section 21).
+  starts a task (section 21). <!--§8.2/async-closure-->
 
 ### 8.3 Generic calls
 
 `alloc<f32>(n)` and `List<i64>.new()` pass type arguments explicitly. `name<`
 is read as a type-argument list when its contents are types and it is followed
-by `(` or `.`.
+by `(` or `.`. <!--§8.3/explicit-->
 
 A method's own type arguments are written the same way, after its name:
 `items.iter().map<f64>(half)`, `db.transaction<i64>(body)`,
 `Holder<i64>.pair<String>(a, b)`. The type's own come from the value, or are
-written after the type. A method without type parameters takes none (E0103).
+written after the type. A method without type parameters takes none (E0103). <!--§8.3/method-type-args-->
 
 Type arguments may be left out when the arguments determine them:
 `largest(scores)`, or `Box.new(value)`, which moves `value` into a new
-`Box<T>`.
+`Box<T>`. A generic struct's literal takes them from the expected type or
+from the values of its fields: `Holder { value: 20 }` is a `Holder<i64>`.
+Where nothing tells them, they are written out (E0107). <!--§8.3/inferred-->
 
 ## 9. Structs, enums, optionals and errors [core]
 
@@ -527,11 +595,11 @@ method, so a field that holds a function is then called as `(c.step)(x)`. A
 literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
 equivalent C struct; a struct with `drop` has one more field, a `bool` after the
-others (section 10.7).
+others (section 10.7). <!--§9.1/structs-->
 
 Two method names have a meaning of their own. `fn drop(mut self)` runs when a
 value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
-(section 10.7). A struct or an enum may declare them.
+(section 10.7). A struct or an enum may declare them. <!--§9.1/special-methods-->
 
 ### 9.2 Enums and match
 
@@ -555,14 +623,14 @@ match s {
 ```
 
 - In expressions a variant is written `Type.Variant`. Inside `match`, where the
-  type is known, patterns use the bare variant name.
+  type is known, patterns use the bare variant name. <!--§9.2/variants-->
 - An arm's body is an expression, a block, or one assignment, `return`,
   `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
   `match` used as a value, an arm that leaves this way gives no value, so the
-  other arms decide the type.
+  other arms decide the type. <!--§9.2/arm-body-->
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
-  joined by `|`.
+  joined by `|`. <!--§9.2/patterns-->
 - An arm may add a guard, `if condition`, after its patterns:
   `Some(n) if n > 10 => "big"`. The arm runs only when its patterns match and
   the guard is true; otherwise the next arms are tried. The guard sees the
@@ -570,20 +638,20 @@ match s {
   variables around the `match`, but it cannot move anything (E0140), because
   the next arms still match the same value. A guarded arm covers nothing for
   exhaustiveness, so `Some(n) if n > 0` still needs an arm for the other
-  `Some` values.
+  `Some` values. <!--§9.2/guards-->
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
-  `match self { Group(mut items) => items.push(x), _ => {} }`.
+  `match self { Group(mut items) => items.push(x), _ => {} }`. <!--§9.2/mut-binding-->
 - A box is matched by what it holds. A pattern other than a name or `_`,
   given a `Box<T>`, matches the `T` inside it, at any depth: with
   `left: Box<Tree<T>>`, `Node(v, Leaf, _)` matches a node whose left child is
   a leaf, and `match b { Leaf => 0, Node(_, _, _) => 1 }` matches a `Box<Tree>`.
   A name binds the box itself, as a view; on a temporary the arm may take it,
-  or the parts of the value inside it (section 10.2).
+  or the parts of the value inside it (section 10.2). <!--§9.2/box-patterns-->
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
-  union.
+  union. <!--§9.2/layout-->
 - Enums may be generic. Type arguments are inferred from the payloads or the
-  expected type, or written out:
+  expected type, or written out: <!--§9.2/generic-enums-->
 
 ```uni
 enum Tree<T> {
@@ -597,9 +665,9 @@ const empty = Tree<str>.Leaf
 
 ### 9.3 Optionals
 
-`T?` holds `Some(value)` or `None`. There is no null in safe code.
+`T?` holds `Some(value)` or `None`. There is no null in safe code. <!--§9.3/optionals-->
 
-| Operation | Meaning |
+| Operation | Meaning <!--§9.3/operations--> |
 |---|---|
 | `opt ?? fallback` | The value, or `fallback` when `None` |
 | `if const x = opt { }` | Run the block with `x` bound when there is a value |
@@ -611,7 +679,7 @@ const empty = Tree<str>.Leaf
 | `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
 
 The right side of `??` may also leave instead of giving a value: `return`,
-`break`, `continue`, or an expression that never finishes, such as `panic(...)`.
+`break`, `continue`, or an expression that never finishes, such as `panic(...)`. <!--§9.3/coalesce-leaves-->
 
 ```uni
 const first = items.first() ?? return 0
@@ -624,10 +692,10 @@ on. The result is an optional, never an optional of an optional, and a value
 that lives inside the optional (such as a `String` field) is copied out.
 Followed by `.` on a `Result`, `?` keeps its usual meaning and returns the
 error early: `fs.read_text(path)?.lines()`. To return early on an optional
-instead, write `const x = opt?` and continue from `x`.
+instead, write `const x = opt?` and continue from `x`. <!--§9.3/chaining-->
 
 An optional pointer-like type (`Box<T>?`, `shared T?`) is a single nullable
-pointer, with no extra tag.
+pointer, with no extra tag. <!--§9.3/nullable-->
 
 ### 9.4 Errors
 
@@ -642,28 +710,28 @@ fn parse_port(text: str): Result<u16> {
 ```
 
 - `Result<T>` is `Result<T, Error>`. `Error` is a built-in struct with a
-  `message: String` field; `error("...")` creates one.
+  `message: String` field; `error("...")` creates one. <!--§9.4/result-->
 - `Result<T, E>` uses your own error type, typically a plain enum, and then
-  costs no more than a C error code.
+  costs no more than a C error code. <!--§9.4/custom-error-->
 - `value?` unwraps `Ok` or returns the error from the enclosing function,
-  converting it when the function's error type is different (below).
+  converting it when the function's error type is different (below). <!--§9.4/try-->
 - `match`, `??`, `.is_ok()` and `.is_error()` also work on results. The
   patterns are `Ok(value)` and `Err(e)`; with an enum error type,
-  `Err(MissingKey)` matches one variant.
+  `Err(MissingKey)` matches one variant. <!--§9.4/handling-->
 - `Ok(value)` and `Err(e)` may always be written out, and must be when `T`
-  and `E` are the same type.
-- A `Result` cannot be silently dropped. Write `_ = f()` to discard one.
+  and `E` are the same type. <!--§9.4/ok-err-->
+- A `Result` cannot be silently dropped. Write `_ = f()` to discard one. <!--§9.4/discard-->
 - `main` may return `Result<void>`. If it returns an error, the program prints
-  `error: <message>` to standard error and exits with status 1.
+  `error: <message>` to standard error and exits with status 1. <!--§9.4/main-result-->
 
 **Converting errors with `?`.** When the error of `value?` has another type
-than the function's, `?` converts it, and only then:
+than the function's, `?` converts it, and only then: <!--§9.4/converting-->
 
 - To the built-in `Error`, when the error's type implements `Display`. The
   message is its `display()`. So a function returning `Result<T>` can use `?`
-  on a `Result<T, ParseError>`, and so can `main` and `test` blocks.
+  on a `Result<T, ParseError>`, and so can `main` and `test` blocks. <!--§9.4/convert-display-->
 - To any other type `E`, through a static function of `E` named `from` that
-  takes the error's type and returns `E`. It may take the error with `own`.
+  takes the error's type and returns `E`. It may take the error with `own`. <!--§9.4/convert-from-->
 
 ```uni
 enum AppError implements Display {
@@ -691,21 +759,21 @@ fn load(path: str): Result<Config, AppError> {
   different type; `from` is the only name a type may declare more than once.
   `AppError.from(e)` calls the one that takes `e`'s type; when none does, or
   a value such as a literal fits several, it is E0145. Two `from` functions
-  that take the same type are E0112.
+  that take the same type are E0112. <!--§9.4/several-from-->
 - There is one step at most: an error is not converted to `Error` and then on
   to another type. A `from` declared in another file must be `pub`
-  (section 12). Errors whose type is a type parameter are not converted.
+  (section 12). Errors whose type is a type parameter are not converted. <!--§9.4/convert-once-->
 - With no way to convert, `?` is E0121, and the message names what to add:
-  `implements Display` with a `display` method, or a `from` function.
+  `implements Display` with a `display` method, or a `from` function. <!--§9.4/no-conversion-->
 - The conversion runs only when there is an error, in async functions too;
-  it costs one call.
+  it costs one call. <!--§9.4/conversion-cost-->
 
 ## 10. Memory [core]
 
 Memory is freed automatically, with no garbage collector. There are four ways
-to hold data, and each states its cost.
+to hold data, and each states its cost. <!--§10/kinds-->
 
-| Kind | Examples | Freed | Cost compared with C |
+| Kind | Examples | Freed | Cost compared with C <!--§10/kinds-table--> |
 |---|---|---|---|
 | Plain values | numbers, plain structs, fixed arrays | Never allocated | None |
 | Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, types with `drop`, structs containing them | When the single owner goes out of scope | None; a type's `drop` runs first |
@@ -717,13 +785,13 @@ to hold data, and each states its cost.
 Every owned value has exactly one owner: a variable, a field, or a collection
 slot. When the owner goes out of scope the value is freed, in reverse order of
 declaration. A type that holds something outside memory, such as a socket,
-declares `drop` to release it then (section 10.7).
+declares `drop` to release it then (section 10.7). <!--§10.1/owners-->
 
 ### 10.2 Moves
 
 Assigning an owned value to another variable, passing it to an `own`
 parameter, or returning it **moves** it. The original variable cannot be used
-afterwards; doing so is a compile error. Nothing is copied.
+afterwards; doing so is a compile error. Nothing is copied. <!--§10.2/moves-->
 
 ```uni
 const a = build_squares(1000)
@@ -735,13 +803,13 @@ const c = b.copy()          // an explicit, independent copy
   own, and those holding one (E0311), and makes a deep copy, of the same type: on a
   `Box<T>` it gives a new `Box<T>` holding a copy of the value. Where a `T` is
   wanted (a variable given the type, an argument), the copy of a box is of the
-  value alone: `const p: Point = b.copy()`, `consume(b.copy())`.
-- Assigning a new value to a moved `var` makes it usable again.
+  value alone: `const p: Point = b.copy()`, `consume(b.copy())`. <!--§10.2/copy-->
+- Assigning a new value to a moved `var` makes it usable again. <!--§10.2/reassign-->
 - A field may be moved out of a local variable; the variable as a whole is then
   unusable and its remaining fields are freed at scope end. Not out of a value
-  whose type has `drop`, which needs the whole value (E0310).
+  whose type has `drop`, which needs the whole value (E0310). <!--§10.2/field-move-->
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
-  or `swap`.
+  or `swap`. <!--§10.2/no-index-move-->
 - A value can be taken out of a temporary, which nothing else can reach.
   `opt!` on a temporary optional gives the value itself, as in
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
@@ -750,40 +818,40 @@ const c = b.copy()          // an explicit, independent copy
   where they are (E0310). A temporary box is taken the same way:
   `match parse(text) { Node(v, left, _) => keep(left) }` with
   `parse(text): Box<Tree>` moves `left` out of the tree in the box, and the box
-  and the rest of the tree are freed when the `match` ends.
+  and the rest of the tree are freed when the `match` ends. <!--§10.2/temporaries-->
 - `b.*` moves the value out of a box it owns, as a field is moved out of a
   local variable: `consume(b.*)` leaves `b` moved, and the box itself is
-  freed at the end of its scope.
+  freed at the end of its scope. <!--§10.2/box-move-out-->
 
 ### 10.3 Views
 
-A **view** refers to data owned elsewhere. Views are created by:
+A **view** refers to data owned elsewhere. Views are created by: <!--§10.3/views-->
 
-- passing an argument to a parameter that is not `own`;
+- passing an argument to a parameter that is not `own`; <!--§10.3/view-param-->
 - reading an owned value from inside something, as in `const title = track.title`
-  or `const first = names[0]`;
-- slicing, as in `items[1..4]` or `text[0..5]`;
-- iterating, as in `for line in text.lines()`;
-- calling a function whose return type is a view.
+  or `const first = names[0]`; <!--§10.3/view-read-->
+- slicing, as in `items[1..4]` or `text[0..5]`; <!--§10.3/view-slice-->
+- iterating, as in `for line in text.lines()`; <!--§10.3/view-iterate-->
+- calling a function whose return type is a view. <!--§10.3/view-call-->
 
 A type is **view-bound** if it is a view (`str`, `[T]`, `&T`) or has a view
 among its type arguments or elements, such as `List<str>`, `(str, i64)` or
-`str?`.
+`str?`. <!--§10.3/view-bound-->
 
-The rules:
+The rules: <!--§10.3/rules-->
 
 1. **Views are short-lived.** A view-bound value can be a local, a parameter
    or a return value. It cannot be a field of a struct or enum you declare,
    the contents of a `shared` value, or captured by an owned closure. To keep
    the data, call `.copy()` to get an owner. (A top-level constant may hold
-   views of literals, such as a `[str; 3]`, which point at static data.)
+   views of literals, such as a `[str; 3]`, which point at static data.) <!--§10.3/short-lived-->
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
-   Using a view after its owner changed is E0308. The details are below.
+   Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
-   treats the result as viewing every argument it passed by view.
+   treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
    place, and changes made through `first` go to it. While it is in use, its
    owner is reached only through it (below). A view declared with `const` or
@@ -791,10 +859,10 @@ The rules:
    would copy a plain value out of the map, so that changes to `n` were lost
    (E0211); both errors suggest `mut`. A mutable view cannot be returned,
    stored or captured by an owned closure: those need an owner, made with
-   `.copy()`.
+   `.copy()`. <!--§10.3/mut-views-->
 
 `&` appears only in return types. Parameters are already views, and locals
-infer it.
+infer it. <!--§10.3/ref-return-->
 
 ```uni
 fn longest(tracks: [Track]): &Track { ... }
@@ -805,7 +873,7 @@ playlist.push(new_track)            // fine: `top` is not used after this point
 ```
 
 **What freezing means.** The check follows the function's control flow, so a
-view is only in the way where it can still be used:
+view is only in the way where it can still be used: <!--§10.3/flow-->
 
 ```uni
 var names: List<String> = ["ana", "ben"]
@@ -817,13 +885,13 @@ print(first)                        // E0308 if this line is added
 
 - **A change** is an assignment, a call that takes the value as `mut` (a
   `mut self` method such as `push` included), a move, or a borrowed closure
-  that does one of these.
+  that does one of these. <!--§10.3/change-->
 - **Pointing a view variable elsewhere is not a change.** A `str` or slice
   variable is itself a view, so after `rest = rest[1..rest.len]` the views
-  taken from `rest` before still point into the data it pointed into.
+  taken from `rest` before still point into the data it pointed into. <!--§10.3/repoint-->
 - **Fields are separate.** A view of `user.name` is not disturbed by
   `user.visits += 1`. Elements of a list or map are not told apart: a view of
-  `items[0]` ends when any part of `items` changes.
+  `items[0]` ends when any part of `items` changes. <!--§10.3/fields-separate-->
 - **A call does not change what its other arguments point into** (E0208):
   `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
   is a closure that uses the value its call changes, as in
@@ -831,28 +899,28 @@ print(first)                        // E0308 if this line is added
   argument points into, as in `each(() => items[0].push(1), items)` and
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
-  its arguments as a function is.
+  its arguments as a function is. <!--§10.3/call-arguments-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
-  earlier one points into, as in `names[0] == take(mut names)`.
+  earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
 - **A `for` loop freezes what it goes through** (E0309): the list, map, set or
   text cannot grow, shrink or be replaced inside the loop. Changing an element
   in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
-  is a change followed by `break` or `return`.
+  is a change followed by `break` or `return`. <!--§10.3/for-freezes-->
 - **A change through a mutable view** (a `mut` name, a `for mut` element, a
   `mut` pattern binding) ends the other views of the same data, but not the
-  views it was made from.
+  views it was made from. <!--§10.3/mut-change-->
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
-  `names.clear()` is E0308.
+  `names.clear()` is E0308. <!--§10.3/defer-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in
   `return self.bag.items[0]` with `bag` a `shared mut Bag`: another handle
   could change that object while the caller uses the view. It returns a copy,
-  or the handle, through which the caller's view is checked (section 15).
+  or the handle, through which the caller's view is checked (section 15). <!--§10.3/view-returning-call-->
 
-To keep data across a change, copy it: `const first = names[0].copy()`.
+To keep data across a change, copy it: `const first = names[0].copy()`. <!--§10.3/copy-to-keep-->
 
 **Mutable views.** `mut name = place` names a place in data owned elsewhere so
 that it can be changed in place. The place is a variable, a field, an element
@@ -860,7 +928,7 @@ that it can be changed in place. The place is a variable, a field, an element
 the value of a map entry (`map.get_or_insert(key, start)`), or any of these
 inside a `shared mut` object; the owner must be one that may change (a `var`,
 a `mut` parameter, `mut self`). A new value, a view such as `str` or a slice
-element, and a locked value cannot be named this way (E0213, E0713).
+element, and a locked value cannot be named this way (E0213, E0713). <!--§10.3/mutable-views-->
 
 ```uni
 var groups = Map<String, Group>.new()
@@ -881,29 +949,29 @@ print(lists)                        // fine: `first` is not used again
   again except through the view (E0212). `print(lists.len)` between
   `mut first = lists[0]` and `first.push(4)` is refused, and so is a second
   `mut b = lists[1]` while `first` is in use. Fields are separate, as for other
-  views: `mut name = user.name` leaves `user.visits` free.
+  views: `mut name = user.name` leaves `user.visits` free. <!--§10.3/mut-exclusive-->
 - A `for mut` element and a `mut` pattern binding are mutable views too, and
-  follow the same rule: `for mut x in items { x += items[0] }` is E0212.
+  follow the same rule: `for mut x in items { x += items[0] }` is E0212. <!--§10.3/mut-loop-pattern-->
 - **Assigning to it changes the place.** A `mut` name is never pointed
-  somewhere else.
+  somewhere else. <!--§10.3/mut-assign-->
 - **It does not escape.** It is a view: returning it, storing it in a field,
   moving it into an `own` parameter or capturing it in an owned closure needs
   `.copy()` (E0303, E0307). A closure passed to a call may change the place
-  through it.
+  through it. <!--§10.3/mut-no-escape-->
 - **Across `await`.** While a task waits, other tasks run, and they may change
   a `shared mut` object through their own handles. A mutable view into one
   cannot be used after an `await` (E0214); name the place again. A view into a
-  local's data may cross an `await`: no other task can reach it.
+  local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
   through another handle while the view is in use stops a debug build where
-  the view is next used (section 15).
-- In C it is a pointer to the place, so it costs nothing.
+  the view is next used (section 15). <!--§10.3/mut-shared-->
+- In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
 
 These rules are checked inside one function at a time, with no annotations.
 They guarantee that safe code never reads freed memory, and they give the
-compiler the no-overlap facts C compilers need for their best optimisations.
+compiler the no-overlap facts C compilers need for their best optimisations. <!--§10.4/guarantee-->
 
 ### 10.5 Shared data
 
@@ -916,36 +984,36 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
 - `shared value` moves a value into a reference-counted allocation.
   Copying a handle adds one to the count; dropping one subtracts one; the value
   is freed at zero. Passing a handle to an ordinary parameter does not touch
-  the count.
+  the count. <!--§10.5/shared-->
 - Unlike other owned values, a handle stays usable after it is assigned,
   stored in a field or passed to an `own` parameter: the handle is copied.
   When the handle is not used again afterwards it is moved instead, and the
-  count does not change.
-- `shared T` is immutable for its whole life.
+  count does not change. <!--§10.5/handle-copied-->
+- `shared T` is immutable for its whole life. <!--§10.5/immutable-->
 - `shared mut T` may be modified through any handle: `counter.hits += 1`.
   Modifying an object while a view into it is active elsewhere is a bug, which
-  stops the program in every build (section 15).
+  stops the program in every build (section 15). <!--§10.5/shared-mut-->
 - `weak handle` creates a handle that does not keep the object alive.
   `w.get()` returns an optional strong handle. Use `weak` for back-references
   such as a child pointing at its parent; a cycle of strong handles is never
-  freed.
+  freed. <!--§10.5/weak-->
 - Copying a value that holds handles (`point.copy()`, a struct passed to an
   async function) copies the handles, so the copy shares their objects.
-  `handle.copy()` itself makes a new object with a copy of the value.
+  `handle.copy()` itself makes a new object with a copy of the value. <!--§10.5/copy-handles-->
 - A function value behind a handle is called directly: `const h = shared f`,
-  then `h(x)`.
+  then `h(x)`. <!--§10.5/fn-handle-->
 - `ref_count(handle)` and `same(a, b)` report the count and whether two
-  handles point at one object.
+  handles point at one object. <!--§10.5/ref-count-->
 
 ### 10.6 Manual memory
 
-See section 14.
+See section 14. <!--info-->
 
 ### 10.7 Cleanup: `drop`
 
 A struct or enum that stands for something outside memory, such as a socket,
 a C library's handle, a child process or a place in a pool, says how to release
-it with a method `drop`:
+it with a method `drop`: <!--§10.7/drop-->
 
 ```uni
 // One of a limited number of places, given back when the permit ends.
@@ -981,7 +1049,7 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   else and returns nothing (E0141). It cannot be `async`, `@blocking` or fail,
   since it may run in async code and nothing waits for it or sees its result;
   work that may wait or fail goes in a method callers call first, such as
-  `close`.
+  `close`. <!--§10.7/method-->
 - **When it runs.** Exactly once, when the value's owner ends: at the end of
   its scope, on `return`, `?` and `break`, when it is replaced by an
   assignment, when it is removed from a list or map or the collection is
@@ -989,7 +1057,7 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
   A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it.
+  `os.exit` ends the program without running it. <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
@@ -998,10 +1066,10 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   whose box can be copied. A type whose values can be duplicated says how
   with `fn copy(self): T`, which then makes every copy. To use one value from
   several places or tasks, put it behind `shared`: the handles are copied,
-  and `drop` runs with the last one.
+  and `drop` runs with the last one. <!--§10.7/owned-->
 - **Whole values only.** Moving a field out of such a value, or a part a
   `match` binds inside it, is E0310: `drop` needs all of it. Copy the part,
-  or move the whole value.
+  or move the whole value. <!--§10.7/whole-->
 - **Closing early.** The pattern is that `drop` does the cleanup, and a method
   that ends the value early takes `own self`: `fn close(own self)` does what
   must happen first (sending a goodbye, reporting an error) and leaves the
@@ -1009,15 +1077,15 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   `close`. No flag is needed to stop a second release. Since the value moved
   into `close`, using it afterwards is a compile error (E0301), as is closing
   it twice: a use after close cannot happen. `defer conn.close()` moves
-  `conn` when the block ends.
+  `conn` when the block ends. <!--§10.7/close-early-->
 - **What `drop` may do.** It runs wherever the value happens to end, so it
   must not wait: no `await`, no blocking network I/O. Release what is held
   (close a descriptor, free a C handle, give back a pool slot) and leave
-  polite goodbyes to `close`.
+  polite goodbyes to `close`. <!--§10.7/no-wait-->
 - In C, a value of a type with `drop` carries a `bool` set by its literal and
   cleared when it is moved (a move zeroes the source) or dropped; the
   generated drop function runs `drop` only for a value whose flag is set.
-  Types without `drop` get no new code.
+  Types without `drop` get no new code. <!--§10.7/c-flag-->
 
 ## 11. Generics and interfaces [core]
 
@@ -1055,20 +1123,20 @@ struct Stack<T> {
 ```
 
 - Generic functions and types are compiled separately for each set of type
-  arguments, as if written by hand for that type.
-- `<T: A + B>` requires `T` to implement interfaces `A` and `B`.
+  arguments, as if written by hand for that type. <!--§11/monomorphized-->
+- `<T: A + B>` requires `T` to implement interfaces `A` and `B`. <!--§11/bounds-->
 - A type lists the interfaces it implements after `implements` and defines
-  their methods in its body.
+  their methods in its body. <!--§11/implements-->
 - `any Interface` is the only form of dynamic dispatch and is always written
   out. `b.copy()` on a `Box<any I>` gives a new `Box<any I>`, copying the value
-  inside through its method table.
+  inside through its method table. <!--§11/any-->
 - An interface method may be `async fn`, implemented by an `async fn`: called
   through the interface it gives a `Task`, and its read-only arguments are
   copied for the task as for any async function (section 21). A method marked
   `@blocking` in the interface may be implemented by one that blocks; a
   `@blocking` implementation of a method the interface does not mark is E0132,
   since a call through the interface must know it may wait. Parameters may
-  have defaults and be passed by name, as for functions.
+  have defaults and be passed by name, as for functions. <!--§11/async-blocking-methods-->
 
 ```uni
 interface Store {
@@ -1083,28 +1151,34 @@ interface Store {
   `fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>`
   implements `fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>`
   with `T` as `void`. Calls through the interface use that copy; direct calls
-  may use any `T`.
-- Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
-  `Ord` and `Hash` are provided automatically for types whose parts have them.
+  may use any `T`. <!--§11/no-generic-methods-->
+- Built-in interfaces: `Eq`, `Ord`, `Hash` and `Display`. `Eq`, `Ord` and
+  `Hash` are provided automatically for types whose parts have them (section
+  6 says how values compare), and `Display` replaces how a value prints
+  (section 13). <!--§11/builtin-interfaces-->
+- **[later]** `Iterator<T>`, so that a type of your own can be looped over
+  and chained like the built-in iterators of section 13, and generic
+  interfaces (`interface Source<T>`). Both are designed but not built: the
+  compiler refuses them with E0900. <!--§11/iterator-later-->
 - A `Box<any I>` can be copied, which copies the value inside into a new box, so
   a value that holds a closure or a task cannot be boxed as `any I` (E0138),
-  nor one whose type has `drop` and no `copy` (E0311).
+  nor one whose type has `drop` and no `copy` (E0311). <!--§11/box-any-copy-->
 - An interface method takes `self`, `mut self` or `own self`. Called through a
   `Box<any I>`, an `own self` method takes the box: the value leaves it, and
-  the method owns it, as `sql.Database`'s `close(own self)` does.
+  the method owns it, as `sql.Database`'s `close(own self)` does. <!--§11/receivers-->
 
 **What generic code does with a type argument.** A type parameter may stand for
 any type, but the type argument must suit what the generic code does with
 values of it. The compiler works this out from the body of each generic
 function, following its calls to other generic functions, and checks every
-call, function value and closure that gives type arguments:
+call, function value and closure that gives type arguments: <!--§11/type-arguments-->
 
 - Code that **keeps** values of `T` after the call that made them cannot be
   given a view-bound type for `T` (E0315): `str`, `[T]`, `List<str>`, or a
   struct holding one. A value is kept when it is an argument or the result of
   an async function, what an async closure uses (each task keeps a copy),
   what an owned closure captures, or the contents of a `shared` value. So
-  `later<str>(text)` is refused when `later` is async; `later<String>` is not.
+  `later<str>(text)` is refused when `later` is async; `later<String>` is not. <!--§11/keeps-->
 - Code that **copies** values of `T` cannot be given a type that cannot be
   copied (E0316): a closure, a task, or a type holding one, and a `shared`
   handle to one, since `x.copy()` on a handle copies the object. Values are
@@ -1112,10 +1186,10 @@ call, function value and closure that gives type arguments:
   read-only slice arguments, what an async closure uses), by `List.filled`
   and `extend`, and by boxing as `any I`. `fn dup<T>(x: T): T { return x.copy() }`
   cannot be given a closure; a list of `shared` handles to closures can be
-  copied, and the copies share the closures.
+  copied, and the copies share the closures. <!--§11/copies-->
 
 The error points at the call that gives the type argument, and at the place in
-the generic code that keeps or copies the value.
+the generic code that keeps or copies the value. <!--§11/error-places-->
 
 ## 12. Modules [core]
 
@@ -1137,63 +1211,76 @@ const PI_ISH = 3.14                 // private to this file
 ```
 
 - One file is one module. Folders group files; there are no folder modules
-  and no index files.
+  and no index files. <!--§12/files-->
 - `import a.b` loads the file `a/b.uni` from the **project root**, whatever
   file the import is written in, so every file names a module the same way.
   The root is the nearest folder above the entry file that holds a
   `uni.toml` (which the package manager will also read), or else the entry
-  file's own folder. A missing file is E0501.
+  file's own folder. A missing file is E0501. <!--§12/root-->
 - `import a.b` binds the last part of the path, `b`, as the module's name in
   this file; `as` renames it. `import a.b.{x, y as z}` instead brings the
   named items in directly. A module's items are reached as `b.item`:
   `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
   `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
-  `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+  `implements b.Shape`, `T: b.Shape` and `any b.Shape`. <!--§12/binding-->
 - A module's name is only ever written before a dot, so a function may share
   it: with `import json`, a file may declare `fn json(...)`, and
   `json.parse(text)` is still the module. Other declarations may not share a
-  module's name (E0112).
+  module's name (E0112). <!--§12/module-name-->
 - `import a.b.Name` for a name inside `a/b.uni` is E0501, with a fix that
-  writes `import a.b.{Name}`.
+  writes `import a.b.{Name}`. <!--§12/import-name-->
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
-  E0505.
+  E0505. <!--§12/pub-->
 - The fields, methods and static functions of a struct or enum are private to
   its file in the same way, unless marked `pub`: `pub radius: f64`,
   `pub fn area(self): f64`. A `pub` member can be used wherever its type can.
   Using a private one from another file is E0508. The fix that adds `pub`,
   here and for E0506, is offered only for the project's own files, never for
-  the standard library or a dependency.
+  the standard library or a dependency. <!--§12/member-pub-->
 - Enum variants and their values are always public with the enum, so other
-  files can make them and match on them.
+  files can make them and match on them. <!--§12/variants-public-->
 - A method that implements an interface or `Display` is public whether or not
-  it says `pub`: any code can call it through the interface anyway.
+  it says `pub`: any code can call it through the interface anyway. <!--§12/interface-methods-public-->
 - A struct literal in another file may give only `pub` fields, and the private
   ones take their defaults. So a module can keep its own state beside the
   fields its users set (`http.Client { timeout_ms: 5000 }` leaves the
   connection pool alone). A type with a private field that has no default can
   only be made in its own file, usually by a `pub` function. Requiring every
   field to be public instead would forbid that pattern, and requiring none
-  would let other files skip invariants the module keeps.
+  would let other files skip invariants the module keeps. <!--§12/private-literal-->
 - Privacy is about names only: printing a value, `==`, ordering and hashing
-  use every field, private ones too.
+  use every field, private ones too. <!--§12/privacy-names-->
 - `export` is another spelling of `pub`, for those who know it from
   JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
-  file may use both, and `uni fmt` leaves each as written.
+  file may use both, and `uni fmt` leaves each as written. <!--§12/export-->
 - Imports may form cycles: the whole program is checked and generated at once,
-  so the order of files never matters.
+  so the order of files never matters. <!--§12/cycles-->
 - The program's `main` and `test` blocks are those of the file given to
   `uni run`, `uni build` or `uni test`. Other files may have their own `main`
   and tests, which run when that file is the one given. `uni run folder` runs
-  `folder/main.uni`.
+  `folder/main.uni`. <!--§12/entry-->
 - Names from different files never clash: each file's items are kept apart in
-  the generated C.
+  the generated C. <!--§12/no-clash-->
+- The prelude is always available, with no import: `print`, `eprint`,
+  `error`, `panic`, `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`,
+  `Set`, `Box`, `Result`, `Error`, `Task`, `Mutex`, `Channel`, `spawn`,
+  `ref_count`, `same`, `size_of`, and for `unsafe` code `alloc`, `free` and
+  `Arena`. These names, and those of the built-in types, cannot be declared
+  again (E0112). <!--§12/prelude-->
+- A program starts at `fn main()` or `fn main(): Result<void>`, or their
+  `async` forms (section 21). <!--§12/main-->
+- Command-line arguments come from the `os` module: `os.args()` returns a
+  `[str]` whose first element is the program name. <!--§12/args-->
+- The standard library modules written in C are `math`, `os`, `time` (section
+  21), `io`, `fs` and `process` (section 13); the rest are written in Uni
+  (section 13). <!--§12/std-modules-->
 
 ### 12.1 Packages
 
 A package is a folder with a `uni.toml`, kept in a git repository; its
-versions are the repository's tags (`v1.2.0` or `1.2.0`).
+versions are the repository's tags (`v1.2.0` or `1.2.0`). <!--§12.1/packages-->
 
 ```toml
 [package]
@@ -1226,39 +1313,39 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
   package is checked in the newest. An edition this compiler does not know is
   an error before anything is checked, which says when a newer `uni` is
   needed. `edition = "next"` checks the package with the changes planned for
-  the next edition, to try them; it may still change, and warns (W0004).
+  the next edition, to try them; it may still change, and warns (W0004). <!--§12.1/edition-->
 - `uni` is the oldest compiler that builds the package, written `">=X.Y"` or
   `">=X.Y.Z"`; an older compiler stops with an error naming both versions,
   before it reads the edition. `uni new` writes `edition` and `uni` for the
-  compiler that runs it.
+  compiler that runs it. <!--§12.1/uni-version-->
 - `experimental = true` under `[features]` accepts the experimental parts of
   the standard library for every file of the package (section 14). It is the
-  only feature.
+  only feature. <!--§12.1/experimental-->
 - `import pkg name.file` loads a file of the dependency `name` (E0507 if the
   `uni.toml` of the importing package has none); `import pkg name` loads the
   package's `name.uni`. `pkg` keeps dependencies apart from the project's own
   folders, which may have any names. Inside a package, plain imports start at
-  that package's root, and `pub` decides what its users can reach.
+  that package's root, and `pub` decides what its users can reach. <!--§12.1/pkg-import-->
 - `version` is the lowest version that works. Versions are chosen by
   **minimal version selection**: across the project and every package it
   uses, the build takes, for each dependency, the highest of the versions
   asked for. Nothing newer is chosen by itself, so a build never changes
   because someone published a release; `uni update` raises the versions
-  asked for. Two different major versions of one package are an error.
+  asked for. Two different major versions of one package are an error. <!--§12.1/mvs-->
 - `rev` names a branch, tag or commit for a package without releases; every
   package that asks for it must name the same commit. `path` uses a folder on
   this machine, for working on two packages together; a package with a `path`
-  dependency cannot be used from git.
+  dependency cannot be used from git. <!--§12.1/rev-path-->
 - `uni.lock`, written next to `uni.toml`, records the commit of every version
   involved and a SHA-256 hash of its files. Commit it. With the lock and the
   local cache, nothing is fetched; a cached package whose files no longer
-  match its hash is refused.
+  match its hash is refused. <!--§12.1/lock-->
 - Repositories are mirrored in `$UNI_HOME/git` and each version unpacked in
   `$UNI_HOME/pkg`; `$UNI_HOME` defaults to `~/.uni`. git does the fetching, so
-  private repositories work with the credentials git already has.
-- `uni run`, `build`, `check` and `test` fetch what is missing on their own.
+  private repositories work with the credentials git already has. <!--§12.1/cache-->
+- `uni run`, `build`, `check` and `test` fetch what is missing on their own. <!--§12.1/fetch-->
 
-| Command | Does |
+| Command | Does <!--§12.1/commands--> |
 |---|---|
 | `uni new NAME` | A project folder with `main.uni` and a `uni.toml` that names the newest edition and this compiler's version |
 | `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
@@ -1269,27 +1356,19 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 | `uni deps` | Lists the dependencies and the versions the build uses |
 
 Packages come from git for now; a registry of short names can be added later
-as one more kind of source.
-- The prelude is always available: `print`, `eprint`, `error`, `panic`,
-  `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
-  `Result`, `Error`, `ref_count`, `same`, `size_of`.
-- A program starts at `fn main()` or `fn main(): Result<void>`.
-- Command-line arguments come from the `os` module: `os.args()` returns a
-  `[str]` whose first element is the program name.
-- The standard library modules are `math`, `os`, `time` (section 21), `io`,
-  `fs` and `process` (section 13).
+as one more kind of source. <!--info-->
 
 ## 13. Strings, collections and printing [std]
 
 **Printing.** `print(value)` writes any value and a newline to standard
 output through C stdio; `eprint` writes to standard error. Passing an
-interpolated string directly to `print` does not allocate.
+interpolated string directly to `print` does not allocate. <!--§13/print-->
 
-| Value | Printed as |
+| Value | Printed as <!--§13/printed-as--> |
 |---|---|
 | Integers | `42` |
 | Floats | Shortest text that reads back exactly, always with a decimal point: `5.0`, `0.1`. Magnitudes below `1e-5` or from `1e16` up use an exponent: `1e-9` |
-| `bool`, `char` | `true`, `a` |
+| `bool`, `char` | `true`, `a`; a `char` inside another value is quoted: `'a'` |
 | `str`, `String` | The text itself; quoted when nested inside another value |
 | Arrays, lists | `[1, 2, 3]` |
 | Maps, sets | `{"ben": 28, "cy": 45}`, `{1, 2}` |
@@ -1297,11 +1376,13 @@ interpolated string directly to `print` does not allocate.
 | Optionals | `Some(3)`, `None` |
 | Structs | `Point { x: 3.0, y: 4.0 }` |
 | Enums | `North`, `Circle(1.0)` |
+| Results | `Ok(2)`, `Err(Error { message: "no" })` |
+| Boxes and handles | The value they hold |
 
 Implement `Display` to replace the default. Its one method is
 `fn display(self): String`, and it is used by `print`, interpolation (with
 padding, as in `"{m:<10}"`), and when the value is inside a list, map,
-optional or another value being printed:
+optional or another value being printed: <!--§13/display-->
 
 ```uni
 struct Money implements Display {
@@ -1316,21 +1397,21 @@ print([Money { cents: 5 }, Money { cents: 1205 }])   // [$0.05, $12.05]
 ```
 
 **Strings.** Text is UTF-8. `.len` is the length in bytes, slicing uses byte
-offsets, and `text[i]` is the byte (`u8`) at offset `i`.
+offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 
-| On `str` and `String` | |
+| On `str` and `String` | <!--§13/string-methods--> |
 |---|---|
 | `len`, `is_empty()` | |
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
 | `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
-| `to_upper()`, `to_lower()`, `copy()` | Return a new `String` |
+| `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
 | `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 `String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
-A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
+A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§13/string-type-->
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
 `List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
@@ -1341,13 +1422,13 @@ order they were in. `first` and `last` give an optional view of an
 element, and also work on arrays and slices. A fixed array also has `contains`,
 and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
-removes every element for which the closure returns `false`.
+removes every element for which the closure returns `false`. <!--§13/lists-->
 
 **Maps and sets.** `Map<K, V>.new()` and the literal
 `Map<String, i64> { "ana": 31, "ben": 27 }`; `Set<T>.new()` and
-`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing.
+`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing. <!--§13/maps-sets-->
 
-| Operation | Meaning |
+| Operation | Meaning <!--§13/map-ops--> |
 |---|---|
 | `map[key] = value` | Insert or replace |
 | `map[key]` | The value; stops the program if the key is missing (every build) |
@@ -1364,35 +1445,35 @@ with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
 copy the key only when they insert. Keys and set elements need `==` and a
 hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
 optionals, structs and enums made of them (E0130 otherwise). Maps and sets
-cannot be compared with `==`.
+cannot be compared with `==`. <!--§13/keys-->
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
 over with `for`. Chains compile to plain loops. `to_list()` makes a list that
 owns its elements: values that still belong to what is iterated are copied, so
 `map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
-views such as the pieces of `text.split(",")` stay views.
+views such as the pieces of `text.split(",")` stay views. <!--§13/iterators-->
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
 `lines()` splits at `\n`, drops a `\r` before it, and gives no last empty
 line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
-values.
+values. <!--§13/split-lines-->
 
 **Files, input and other programs.** Everything that waits on the operating
 system is `@blocking` (section 21), except the `process` functions without
 `_blocking`, which are async; everything that can fail returns a `Result`
 whose message names the operation, the path and the reason:
-`cannot read "notes.txt": No such file or directory`. Paths are `str`.
+`cannot read "notes.txt": No such file or directory`. Paths are `str`. <!--§13/os-io-->
 
-| `io` | |
+| `io` | <!--§13/io--> |
 |---|---|
 | `io.read_line(): String?` | The next line of standard input without its line ending; `None` at the end. `@blocking` |
 | `io.read_all(): String` | The rest of standard input. `@blocking` |
 | `io.write(text)`, `io.ewrite(text)` | Text to standard output or error, without a newline |
 | `io.flush()` | Writes out what standard output has buffered |
 
-| `fs` (all `@blocking`) | |
+| `fs` (all `@blocking`) | <!--§13/fs--> |
 |---|---|
 | `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
 | `fs.read_bytes(path): Result<List<u8>>` | |
@@ -1402,7 +1483,7 @@ whose message names the operation, the path and the reason:
 | `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
 | `fs.remove(path)`, `fs.rename(from, to)` | `Result<void>`; `remove` takes a file or an empty directory |
 
-| `os` | |
+| `os` | <!--§13/os--> |
 |---|---|
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
@@ -1410,7 +1491,7 @@ whose message names the operation, the path and the reason:
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
-| `process` | |
+| `process` | <!--§13/process--> |
 |---|---|
 | `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it. `@blocking` |
 | `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0. `@blocking` |
@@ -1427,13 +1508,13 @@ whose message names the operation, the path and the reason:
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
-| `dev` | |
+| `dev` | <!--§13/dev--> |
 |---|---|
 | `dev.keep(value): T` | `value`; under `uni dev`, the state kept from before `main` was started again (section 19) |
 | `dev.checkpoint()`, `dev.checkpoint(mut state)` | Does nothing; under `uni dev`, a point where changed code may be taken, and the state to keep |
 
 `result ?? fallback` on a `Result<void>` runs `fallback` when there is an
-error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
+error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!--§13/result-coalesce-->
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
@@ -1441,15 +1522,15 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
 `url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
-versions for a `main` that is not async, tests and worker threads.
+versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
 
-| `random` | |
+| `random` | <!--§13/random--> |
 |---|---|
 | `random.int(lo, hi)`, `random.float()`, `random.coin()` | From the operating system's randomness: an integer in `lo..hi`, a float in `[0, 1)`, a `bool` |
 | `random.shuffle(mut items)` | Puts a list in a random order |
 | `random.seeded(seed)`, `random.new()` | A `Rng` with the same methods (`int`, `float`, `coin`, `next_u64`), reproducible from its seed |
 
-| `date` | |
+| `date` | <!--§13/date--> |
 |---|---|
 | `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
 | `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
@@ -1463,20 +1544,20 @@ versions for a `main` that is not async, tests and worker threads.
 | `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file or a POSIX `TZ` rule |
 | `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
 
-| `encoding` | |
+| `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
 | `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
-| `crypto` | |
+| `crypto` | <!--§13/crypto--> |
 |---|---|
 | `crypto.sha256(bytes)`, `crypto.sha1(bytes)` | Digests as `List<u8>`; SHA-1 only for protocols that need it |
 | `crypto.hmac_sha256(key, bytes)` | A message authentication code, as for signing cookies or JWTs |
 | `crypto.random_bytes(n)` | From the operating system's cryptographic generator |
 | `crypto.equal(a, b)` | Compares in time that does not depend on where they differ |
 
-| `compress` | |
+| `compress` | <!--§13/compress--> |
 |---|---|
 | `compress.gzip(data, level)`, `compress.zlib(data, level)`, `compress.deflate(data, level)` | `Result<List<u8>>`; `level` from 0 (none) to 9 (smallest), 6 if left out |
 | `compress.gzip_decode(data)`, `zlib_decode(data)`, `deflate_decode(data)`, `decode(data)` | The original bytes; `decode` takes gzip or zlib. Several gzip members one after another are read as one |
@@ -1486,12 +1567,12 @@ versions for a `main` that is not async, tests and worker threads.
 
 Compression uses the system's zlib, loaded when it is first needed like
 OpenSSL (`libz.so.1`, or `/usr/lib/libz.1.dylib` on macOS; `UNI_LIBZ` names
-another file).
+another file). <!--§13/zlib-->
 
 `String.from_utf8_lossy(bytes)` reads bytes as text, putting U+FFFD where
-they are not UTF-8; `text.bytes().to_list()` goes the other way.
+they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-lossy-->
 
-| `json` | |
+| `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
 | `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
@@ -1500,7 +1581,7 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 | `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
-| `regex` | |
+| `regex` | <!--§13/regex--> |
 |---|---|
 | `regex.compile(pattern, ignore_case): Result<Regex>` | Classes, `\d \w \s \b`, anchors, groups (`(?: )`, `(?<name> )`), `\|`, greedy and lazy quantifiers, flags `(?ims)`. Matching is linear in the text (a Pike VM); errors give the byte offset |
 | `re.is_match(text)`, `re.find(text): Match?`, `re.find_at(text, start)`, `re.find_all(text)`, `re.count(text)` | Leftmost-first matches, as in Perl |
@@ -1508,19 +1589,19 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 | `m.start()`, `m.end()`, `m.text()`, `m.group(i)`, `m.named(name)`, `m.span(i)` | A `Match` owns copies of its groups |
 | `regex.escape(text)` | A pattern that matches `text` itself |
 
-| `args` | |
+| `args` | <!--§13/args--> |
 |---|---|
 | `args.parser(name, about): Parser` | `p.flag(name, short, help)`, `p.option(name, short, help, default, required, many, value_name, choices)`, `p.positional(name, help, required, many, default)`, `p.command(sub)` |
 | `p.parse(argv): Result<Args>`, `p.parse_or_exit(argv)`, `p.help()` | `argv` as `os.args()` gives it; `parse_or_exit` prints the help or the error and exits |
 | `a.flag(name)`, `a.count(name)`, `a.get(name)`, `a.all(name)`, `a.int(name)`, `a.command()`, `a.help()` | Values by name; a name never declared is a panic |
 
-| `log` | |
+| `log` | <!--§13/log--> |
 |---|---|
 | `log.new(level, json, time)`, `log.from_env()`, `log.memory()` | A `Logger` writing to standard error; set from `UNI_LOG` and `UNI_LOG_FORMAT`; keeping lines for tests |
 | `l.debug(msg, fields)`, `l.info`, `l.warn`, `l.error`, `l.log(level, msg, fields)` | `fields` are `[(str, str)]`; lines are text with `key=value` or JSON |
 | `l.with(fields)`, `l.enabled(level)`, `l.set_level(level)`, `l.lines()` | Copies share where lines go, from any thread |
 
-| `template` | |
+| `template` | <!--§13/template--> |
 |---|---|
 | `template.compile(text, html): Result<Template>`, `t.render(data: json.Value): Result<String>` | `{{path}}` escaped for HTML, `{{{path}}}` raw, `{{#if}}`, `{{#unless}}`, `{{#each}}` with `{{else}}`, `{{! }}`; errors name the line |
 
@@ -1560,9 +1641,9 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 In `net` and `http`, functions without `_blocking` are for async code and
 return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.
 Times are in milliseconds; a time limit of 0 means none. An operation that runs
-out of time fails with an error that `net.is_timeout(e)` recognizes.
+out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/net-async-->
 
-| `net` (TCP and TLS) | |
+| `net` (TCP and TLS) | <!--§13/net--> |
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
@@ -1576,10 +1657,10 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
 programs need no TLS library to build and run without one until they use TLS.
 On macOS it is found where Homebrew or MacPorts install it; `UNI_LIBSSL` and
-`UNI_LIBCRYPTO` name the library files otherwise.
+`UNI_LIBCRYPTO` name the library files otherwise. <!--§13/openssl-->
 
 **HTTP servers.** Handlers are async functions:
-`type Handler = fn(Request): Task<Response>`.
+`type Handler = fn(Request): Task<Response>`. <!--§13/http-handlers-->
 
 ```uni
 import http
@@ -1607,7 +1688,7 @@ async fn main(): Result<void> {
 }
 ```
 
-| `http` server | |
+| `http` server | <!--§13/http-server--> |
 |---|---|
 | `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
 | `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then they finish what they are doing and `serve` returns |
@@ -1628,11 +1709,11 @@ async fn main(): Result<void> {
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding.
+answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
 
-**HTTP clients.**
+**HTTP clients.** <!--info-->
 
-| `http` client | |
+| `http` client | <!--§13/http-client--> |
 |---|---|
 | `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
 | `Client { timeout_ms, max_redirects, headers, keep_alive }` | Reuses connections to a server for later requests; defaults: 30 s per connect, read and write, 5 redirects, keep-alive on. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
@@ -1646,7 +1727,7 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, and that header and `content-length` removed. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer.
+for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On
@@ -1654,7 +1735,7 @@ macOS the system's own library is used; `UNI_LIBSQLITE3` names the file
 otherwise. Values reach SQL only through `?` placeholders. Each database is
 one connection: in async code its statements run on a worker thread, one at
 a time, in the order they were asked for. See
-[docs/std/sqlite.md](docs/std/sqlite.md).
+[docs/std/sqlite.md](docs/std/sqlite.md). <!--§13/sqlite-intro-->
 
 ```uni
 import sqlite
@@ -1670,7 +1751,7 @@ async fn main(): Result<void> {
 }
 ```
 
-| `sqlite` | |
+| `sqlite` | <!--§13/sqlite--> |
 |---|---|
 | `sqlite.open(path)`, `sqlite.open_blocking(path)` | `Result<Database>`; the file is created when missing, and `":memory:"` is a database in memory |
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
@@ -1689,9 +1770,9 @@ interfaces `Database` and `Executor`, with async `exec`, `query`,
 `Row`, `Changes` and `Tx` are these types, and `sqlite.Database` implements
 the interfaces. Placeholders stay each database's own (`?`, `$1`);
 `sql.numbered(text)` turns `?` into `$1`, `$2`. See
-[docs/std/sql.md](docs/std/sql.md).
+[docs/std/sql.md](docs/std/sql.md). <!--§13/sql-intro-->
 
-| `sql` | |
+| `sql` | <!--§13/sql--> |
 |---|---|
 | `enum Value { Null, Bool, Int, Real, Text, Blob }`; `sql.int(n)`, `real`, `text`, `blob`, `boolean`, `datetime(d)`, `json(v)`, `optional(v)` | `v.as_bool()`, `as_int()`, ...; dates, decimals and JSON are text |
 | `row.bool(name)`, `int`, `real`, `text`, `blob`, `is_null`, `datetime`, `json`; the same ending in `_at(i)` | `datetime` and `json` give a `Result` |
@@ -1703,9 +1784,9 @@ the interfaces. Placeholders stay each database's own (`?`, `$1`);
 `sslmode`, values bound to `$1`, `$2` and sent apart from the statement.
 A `Database` is a pool that opens connections as needed, up to
 `max_connections`, and implements `sql.Database`. See
-[docs/std/postgres.md](docs/std/postgres.md).
+[docs/std/postgres.md](docs/std/postgres.md). <!--§13/postgres-intro-->
 
-| `postgres` | |
+| `postgres` | <!--§13/postgres--> |
 |---|---|
 | `postgres.connect(url)`, `postgres.open(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
 | `Config { host, port, user, password, database, sslmode, application_name, connect_timeout_ms, timeout_ms, max_connections, settings }` | `postgres.config(text)` reads one |
@@ -1718,9 +1799,9 @@ client library, to MySQL 5.7 and later and MariaDB: `mysql_native_password`,
 `caching_sha2_password` (the password over TLS, or encrypted with the server's RSA key
 without it), `sha256_password` and auth switches; TLS by `ssl-mode`. Values bound to `?`
 go in the binary protocol, apart from the statement. A `Database` is a pool, up to
-`max_connections`, and implements `sql.Database`. See [docs/std/mysql.md](docs/std/mysql.md).
+`max_connections`, and implements `sql.Database`. See [docs/std/mysql.md](docs/std/mysql.md). <!--§13/mysql-intro-->
 
-| `mysql` | |
+| `mysql` | <!--§13/mysql--> |
 |---|---|
 | `mysql.open(url)`, `mysql.connect(config)` and their `_blocking` versions | `Result<Database>`; `mysql://user:pw@host:3306/db?ssl-mode=verify-identity&ssl-ca=ca.pem&timeout=5000` |
 | `Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms, max_connections }`, `mysql.parse_url(url)` | `SslMode { Disabled, Preferred, Required, VerifyCa, VerifyIdentity }` |
@@ -1730,9 +1811,9 @@ go in the binary protocol, apart from the statement. A `Database` is a pool, up 
 **Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
 over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so
 tasks may share one. An error reply becomes the command's error, with the server's message.
-See [docs/std/redis.md](docs/std/redis.md).
+See [docs/std/redis.md](docs/std/redis.md). <!--§13/redis-intro-->
 
-| `redis` | |
+| `redis` | <!--§13/redis--> |
 |---|---|
 | `redis.connect(url)`, `redis.open(config)`, and `_blocking` | `Result<Client>`; `redis://user:pass@host:6379/2`, `rediss://` for TLS; `Config { host, port, tls, username, password, db, name, protocol, timeout_ms, max_connections }` |
 | `r.cmd(args)`, `r.run(redis.command(args).arg_bytes(data))` | `Result<Reply>`, for any command; `enum Reply { Simple, Error, Int, Bulk, Nil, Array, Double, Bool, Big, Map, Set, Push }` |
@@ -1745,9 +1826,9 @@ See [docs/std/redis.md](docs/std/redis.md).
 `import mongodb` is a client for MongoDB 3.6 and later over `net`: OP_MSG, SCRAM-SHA-256 and
 SCRAM-SHA-1 logins, TLS, and a pool of connections to a standalone server or a replica set's
 primary. An error the server reports keeps its message and code. See
-[docs/std/bson.md](docs/std/bson.md) and [docs/std/mongodb.md](docs/std/mongodb.md).
+[docs/std/bson.md](docs/std/bson.md) and [docs/std/mongodb.md](docs/std/mongodb.md). <!--§13/mongodb-intro-->
 
-| `bson` and `mongodb` | |
+| `bson` and `mongodb` | <!--§13/mongodb--> |
 |---|---|
 | `bson.doc([(name, value), ...])`, `bson.document().with(name, value)`, `bson.text(s)`, `bson.int(n)`, `bson.object(fields)`, `bson.array(items)`, ... | Building; `enum Value` has a variant for each BSON type |
 | `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
@@ -1774,30 +1855,30 @@ fn sum_squares(n: i64): i64 {
 }
 ```
 
-Inside an `unsafe { }` block or an `unsafe fn` you may additionally:
+Inside an `unsafe { }` block or an `unsafe fn` you may additionally: <!--§14/unsafe-ops-->
 
 - use raw pointers: `&x` takes an address, `p.*` dereferences, `p[i]` indexes,
-  `p.field` reads through the pointer, `null` is the empty pointer;
-- call `alloc<T>(count)` and `free(pointer)`;
+  `p.field` reads through the pointer, `null` is the empty pointer; <!--§14/pointers-->
+- call `alloc<T>(count)` and `free(pointer)`; <!--§14/alloc-free-->
 - use `Arena`: `Arena.new(bytes)`, `arena.alloc<T>(count)` and
-  `arena.release()`, which frees everything at once;
-- call C functions and `extern` functions;
+  `arena.release()`, which frees everything at once; <!--§14/arena-ops-->
+- call C functions and `extern` functions; <!--§14/c-calls-->
 - cast between pointer types, and between pointers and `u64` or `i64`, with
-  `as`.
+  `as`. <!--§14/casts-->
 
 Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
 an `unsafe` block (E0602); the operations above outside one are E0601. Pointer
-types, `null` and comparing pointers need no `unsafe`.
+types, `null` and comparing pointers need no `unsafe`. <!--§14/unchecked-->
 
 - `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
   (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
-  free what you stored with `free`, or by hand for owned fields.
-- `p.field` and `p.method()` reach the value behind a pointer to a struct.
+  free what you stored with `free`, or by hand for owned fields. <!--§14/alloc-->
+- `p.field` and `p.method()` reach the value behind a pointer to a struct. <!--§14/through-pointer-->
 - `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
-  from it and adds blocks as needed. Nothing is freed before `release()`.
-- A pointer prints as its address (`0x...`), or `null`.
+  from it and adds blocks as needed. Nothing is freed before `release()`. <!--§14/arena-->
+- A pointer prints as its address (`0x...`), or `null`. <!--§14/pointer-print-->
 
-**C headers.**
+**C headers.** <!--info-->
 
 ```uni
 import c "sqlite3.h" link "sqlite3"
@@ -1816,31 +1897,32 @@ fn open_db(path: str): Result<*c.sqlite3> {
 
 - `import c "header.h"` makes the header's functions, structs, enums and
   constant macros available under `c.`. Several headers share the `c`
-  namespace unless renamed with `as`.
+  namespace unless renamed with `as`. <!--§14/import-c-->
 - The generated C includes the header directly, so calls cost nothing.
-  Signatures are read from the C compiler's own parse of the header.
+  Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
   `*void`, enums are `i32`, and C structs keep their layout. A C struct is
   named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
   `size_of<c.name>` work because C knows its size (E0606 for a struct by
   value). A name whose type Uni cannot express, such as a function pointer
-  or `long double`, is E0603 where it is used.
+  or `long double`, is E0603 where it is used. <!--§14/mapping-->
 - Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
   variadic function such as `printf` are passed as they are: numbers, `bool`
-  and pointers.
+  and pointers. <!--§14/void-pointer-->
 - Calling a C function requires `unsafe`. Reading a constant from a header,
-  such as `c.INT_MAX`, does not.
+  such as `c.INT_MAX`, does not. <!--§14/c-unsafe-->
 - Function-like macros are not imported. Declare what you need by hand:
   `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
-  numbers, `bool` and pointers (E0605), and needs `unsafe` to call.
+  numbers, `bool` and pointers (E0605), and needs `unsafe` to call. <!--§14/extern-->
 - Headers are found beside the source file and on the C compiler's search
-  path (`-I` flags in `UNI_CFLAGS` are honoured).
-- `@export fn` gives a Uni function a C symbol so C can call it.
+  path (`-I` flags in `UNI_CFLAGS` are honoured). <!--§14/header-search-->
+- **[later]** `@export fn` gives a Uni function a C symbol so C can call it.
+  It is not built yet: the compiler refuses it with E0900. <!--§14/export-->
 
-**Attributes.**
+**Attributes.** <!--info-->
 
-| Attribute | Effect |
+| Attribute | Effect <!--§14/attributes--> |
 |---|---|
 | `@reorder` | Lets the compiler reorder floating-point arithmetic in this function, which enables vectorising sums. Results may differ in the last digits |
 | `@inline`, `@noinline` | Inlining hints |
@@ -1853,7 +1935,7 @@ fn open_db(path: str): Result<*c.sqlite3> {
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are
-numbers and fixed strings, a named one written `name: value` as in a call.
+numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
@@ -1862,16 +1944,16 @@ where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
 declares an item never warn, and neither do warnings in the standard library
-(section 18).
+(section 18). <!--§14/experimental-std-->
 
 ## 15. Debug and release builds [core]
 
 Uni treats the following as bugs. A debug build stops with a message naming
 the file, line and values involved. A release build does not check the first
 five, and their behaviour is undefined, exactly as in C. It does check the
-last, which would otherwise let safe code read freed memory.
+last, which would otherwise let safe code read freed memory. <!--§15/bugs-->
 
-| Bug | Debug build | Release build |
+| Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
 | Index or slice out of bounds | Trap | Unchecked |
 | Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
@@ -1882,12 +1964,12 @@ last, which would otherwise let safe code read freed memory.
 | Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
-mutation of `const` data are compile errors in both builds.
+mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
 
 **`shared mut` and views.** The compiler follows one handle at a time, so it
 cannot see an object changed through one handle while something made through
 another still uses it. The program checks it as it runs, in every build. The
-object keeps two kinds of counters for the places inside it:
+object keeps two kinds of counters for the places inside it: <!--§15/shared-mut-checks-->
 
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
@@ -1899,7 +1981,7 @@ object keeps two kinds of counters for the places inside it:
   uses when it runs. A mutable view (a `mut`
   name, a `for mut` element, a `mut` binding) takes the counters again after
   each change made through it. The program stops with
-  "a `shared mut` value was changed while a view of it was still in use".
+  "a `shared mut` value was changed while a view of it was still in use". <!--§15/changes-->
 - **Calls.** While a call runs, what it was given of the object, to read or as
   `mut`, is counted as held: by a function, a method, a builtin such as `push`
   or `contains`, a function value or an interface method alike, and so is a
@@ -1907,17 +1989,17 @@ object keeps two kinds of counters for the places inside it:
   While an operand of a comparison, or a part of a tuple or list, is worked
   out, what the earlier ones point into is held the same way. A change to
   something held stops the program where the change is made, with "a `shared
-  mut` value was changed while a call was using it".
+  mut` value was changed while a call was using it". <!--§15/calls-->
 - **Handles inside objects.** A view made through a handle kept in another
   `shared mut` object, as in `outer.inner.items[0]`, depends on the place that
   holds the handle too, since replacing it may free the object; a `var` view
   as much as a `const` one, and a view into a `shared` object whose handle is
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
-  has been worked out.
+  has been worked out. <!--§15/handles-inside-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
-through one handle is never stopped through two.
+through one handle is never stopped through two. <!--§15/places-->
 
 A release build keeps these checks and leaves out each one that cannot fail.
 The compiler works out what each function may change, through any handle,
@@ -1929,20 +2011,20 @@ can change what is held. A function value, an interface method, C and an
 kept. A counter that no remaining check reads is left out, with its updates,
 so an object whose views never need checking is as small as it would be in C,
 and a change to it costs nothing. Leaving out a check that cannot fail changes
-nothing a program does.
+nothing a program does. <!--§15/release-checks-->
 
 `uni build --release --checked` (and `uni run --release --checked`) makes an
-optimised program that keeps every check in the table above.
+optimised program that keeps every check in the table above. <!--§15/checked-->
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
-the optimised program.
+the optimised program. <!--§15/modes-->
 
 ## 16. Cost table
 
 Every construct and what it costs in a release build. Anything not listed
-costs what the equivalent C costs.
+costs what the equivalent C costs. <!--§16/costs-intro-->
 
-| Construct | Time | Memory |
+| Construct | Time | Memory <!--§16/costs--> |
 |---|---|---|
 | Plain values, structs, fixed arrays, tuples | None | None |
 | Function calls, methods, generics | None | One compiled copy per type used |
@@ -1966,15 +2048,15 @@ costs what the equivalent C costs.
 The compiler emits C for the whole program and hands it to the system C
 compiler: one C file for a release build, and for a debug build the same C in
 one file per source file, each compiled only when its C changes
-(compiler/README.md, "How a program is built").
+(compiler/README.md, "How a program is built"). <!--§17/whole-program-->
 
-| Uni | C |
+| Uni | C <!--§17/types--> |
 |---|---|
 | `i64`, `f32`, `bool` | `int64_t`, `float`, `bool` |
 | `struct` | `struct` with the same field order |
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
-| Read-only parameter | By value when small, otherwise `const T *` |
+| Read-only parameter | By value when small, otherwise a pointer the function only reads |
 | `mut` parameter | `T *restrict` |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
@@ -1982,24 +2064,25 @@ one file per source file, each compiled only when its C changes
 | `for i in a..b` | `for (int64_t i = a; i < b; i++)` |
 | End of an owner's scope | A call to `free`, or to the type's generated drop function, which starts with the type's `drop` |
 | Struct or enum with `drop` | One more field, `bool uni_live`: set by a literal, cleared by a move and by the drop |
-| `shared T` | Pointer to `struct { intptr_t count; T value; }` |
-| `x?` | `if (r.tag != OK) return ...;` |
+| `shared T` | Pointer to `struct { int64_t strong; T value; }` |
+| `x?` | `if (r.is_err) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
 | `@reorder` function | The same function with floating-point reordering enabled for its body only |
 
-Release builds compile with full optimisation and link-time optimisation.
+Release builds compile with full optimisation (`-O3`), and since a release
+build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
 6 promises. Debug builds add the checks in section 15 and line information
-that maps back to `.uni` files.
+that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
 written in both C and Uni, both are built with the same optimisation flags,
-and the script fails if the Uni version is slower or uses more memory.
+and the script fails if the Uni version is slower or uses more memory. <!--§17/parity-->
 
 ## 18. Diagnostics [core]
 
 Every error has the same parts: a stable code, one sentence saying what is
-wrong, the location, any second location that explains the cause, and a fix.
+wrong, the location, any second location that explains the cause, and a fix. <!--§18/parts-->
 
 ```
 error[E0201]: cannot assign to `total` because it is declared `const`
@@ -2012,22 +2095,22 @@ error[E0201]: cannot assign to `total` because it is declared `const`
 fix: change `const` to `var` on line 2
 ```
 
-The text form, exactly:
+The text form, exactly: <!--info-->
 
 - Line 1 is `error[CODE]: message`. Line 2 is the location of the primary
   span, `--> file:line:col`, with the path as it was given on the command
-  line.
+  line. <!--§18/text-head-->
 - Source lines follow in line order, each with its marker line beneath it.
   `^` marks the primary span and `-` marks a related one; the label follows
   the marker. The gutter is as wide as the largest line number shown, and the
-  `-->` is indented one column more than that.
+  `-->` is indented one column more than that. <!--§18/text-lines-->
 - The last part is the fix: `fix:` for a safe fix, `suggestion:` for a single
   suggestion, or `suggestions (choose one):` followed by a numbered list. An
-  error with no exact edit has no fix line.
+  error with no exact edit has no fix line. <!--§18/text-fix-->
 - Errors are written to standard error with one blank line between them.
-  There is no summary line. The exit status is 1 when there is any error.
+  There is no summary line. The exit status is 1 when there is any error. <!--§18/text-stream-->
 
-`uni check --json` prints one object per error, one per line:
+`uni check --json` prints one object per error, one per line: <!--§18/json-->
 
 ```json
 {
@@ -2055,26 +2138,26 @@ The text form, exactly:
 
 Lines and columns start at 1 and count characters; `end_col` is exclusive. An
 edit with `col` equal to `end_col` inserts text. Applying every edit of one
-fix produces the corrected file.
+fix produces the corrected file. <!--§18/positions-->
 
-Rules the compiler must follow:
+Rules the compiler must follow: <!--info-->
 
 1. One problem per error. Report the root cause and suppress errors that
-   follow from it.
+   follow from it. <!--§18/one-problem-->
 2. Plain words. State what was expected and what was found; never expose
-   compiler internals.
-3. Always point at the second location when the cause is elsewhere.
+   compiler internals. <!--§18/plain-words-->
+3. Always point at the second location when the cause is elsewhere. <!--§18/related-->
 4. A fix is an exact edit. `"confidence": "safe"` fixes are always correct and
    `uni fix` applies them. `"confidence": "suggestion"` fixes need judgement;
-   when there are several they are listed as numbered choices.
+   when there are several they are listed as numbered choices. <!--§18/exact-fix-->
 5. Codes are stable. `uni explain E0201` prints a description with a
-   before-and-after example.
+   before-and-after example. <!--§18/stable-codes-->
 6. Output is deterministic: the same input gives the same errors in the same
-   order.
+   order. <!--§18/deterministic-->
 
-Code ranges:
+Code ranges: <!--info-->
 
-| Range | Area |
+| Range | Area <!--§18/ranges--> |
 |---|---|
 | `E00xx` | Syntax and naming |
 | `E01xx` | Types |
@@ -2092,18 +2175,18 @@ points at code that is legal but almost always a mistake. It never stops a
 program from building: `uni check` exits with status 0 when there are only
 warnings, `uni build`, `run` and `test` show them and go on, `uni fix`
 applies their safe fixes, and the language server shows them as warnings.
-Warnings in the standard library are not shown.
+Warnings in the standard library are not shown. <!--§18/warnings-->
 
-| Code | Problem | Fix offered |
+| Code | Problem | Fix offered <!--§18/warning-codes--> |
 |---|---|---|
 | `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
 | `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
 | `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
 | `W0004` | A package in edition `next` (section 12.1) | None |
 
-The first codes, each with a worked example in `examples/errors/`:
+The first codes, each with a worked example in `examples/errors/`: <!--§18/first-codes-intro-->
 
-| Code | Problem | Fix offered |
+| Code | Problem | Fix offered <!--§18/first-codes--> |
 |---|---|---|
 | `E0003` | A name is in the wrong case | Safe: rename every use |
 | `E0110` | Unknown name | Suggestions: the closest declared name; for a name a standard library module has, `module.name` with the import |
@@ -2116,7 +2199,7 @@ The first codes, each with a worked example in `examples/errors/`:
 
 ## 19. Tooling [core]
 
-| Command | Does |
+| Command | Does <!--§19/commands--> |
 |---|---|
 | `uni run [--release] [--watch] [--sanitize=list] [--profile] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
@@ -2141,9 +2224,9 @@ start there unless a `uni.toml` above it says otherwise. `uni check` checks
 every file as the start of a program and reports an error in a shared file
 once; it does not require a `main`, since libraries and test files have
 none. `uni test` on several files prints each file's name before its results
-and one total at the end. Exit status is 1 when anything failed.
+and one total at the end. Exit status is 1 when anything failed. <!--§19/paths-->
 
-**Build speed.** Four things keep builds short:
+**Build speed.** Four things keep builds short: <!--§19/build-speed-->
 
 - *The build cache.* An executable is kept under a hash of everything that
   went into it: every source file of the program (the standard library's
@@ -2151,17 +2234,17 @@ and one total at the end. Exit status is 1 when anything failed.
   Building or running a program that has not changed compiles nothing. The
   cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
   recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
-  are always built, since a header may change without the program changing.
+  are always built, since a header may change without the program changing. <!--§19/cache-->
 - *A debug build in parts.* Each source file's C is a file of its own, kept in
   the cache as an object file by a hash of its C, so an edit compiles only the
   C that changed, and the parts that did change are compiled in parallel. The
   runtime is compiled once for each C compiler and its flags. Release builds
-  are one C file, so the C compiler sees the whole program.
+  are one C file, so the C compiler sees the whole program. <!--§19/parts-->
 - *Only what is used.* The C given to the compiler holds the functions
   reachable from `main` (or from the tests), so importing a large module
-  costs only the parts a program calls.
+  costs only the parts a program calls. <!--§19/reachable-->
 - *No debug information by default.* Uni's own messages (panics, failed
-  assertions) carry source positions without it.
+  assertions) carry source positions without it. <!--§19/no-debug-info-->
 
 **Output for people and for programs.** On a terminal the commands use color,
 show a spinner while the C compiler runs, and end with a summary: `✓ Built
@@ -2172,39 +2255,39 @@ can rely on it. The one such line is a release build's: `built PATH (release,
 588 KB)` on standard error, with `static`, the target, `stripped` or
 `profile` in the parentheses when they apply. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
 terminal form anywhere. Programs color their own `panic:` and `error:` lines
-by the same rules.
+by the same rules. <!--§19/output-->
 
 **The canonical format.** `uni fmt` keeps every token, comment and line break
-the program was written with, and decides everything else:
+the program was written with, and decides everything else: <!--§19/fmt-->
 
 - Four spaces of indentation for each open block or bracket group; a line
   that continues the one before (after a trailing operator, or starting with
-  `.`, `&&`, `||` or `??`) is indented one more level.
+  `.`, `&&`, `||` or `??`) is indented one more level. <!--§19/fmt-indent-->
 - One space around binary operators, after `,` and `:`, and inside
   `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
   `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,
   around `.` and `..`. A comment at the end of a line keeps the spaces before
-  it, so aligned comments stay aligned.
+  it, so aligned comments stay aligned. <!--§19/fmt-spaces-->
 - At most one blank line in a row, none just inside a block, and one after
-  every top-level declaration that ends with a block.
+  every top-level declaration that ends with a block. <!--§19/fmt-blank-lines-->
 - The lines of a multi-line string are kept exactly as written, closing
-  quotes included, since their indentation is part of the text.
+  quotes included, since their indentation is part of the text. <!--§19/fmt-multiline-->
 
 The output is checked to hold exactly the input's tokens, so formatting never
 changes what a program does; a file it cannot keep the meaning of is left
-alone and reported. Formatting twice gives the same text as formatting once.
+alone and reported. Formatting twice gives the same text as formatting once. <!--§19/fmt-safe-->
 
 **Fixes.** `uni fix` applies only fixes marked safe, which never change what a
 correct part of the program does (`const` to `var`, adding `mut` at a call,
 adding an `import`, adding `pub` in the file that declares an item). It
 checks again after each round, since one fix can make another possible, and
-reports the errors left. Suggestions are never applied automatically.
+reports the errors left. Suggestions are never applied automatically. <!--§19/fix-->
 
 **More than one error.** A syntax error does not stop the parser: it is
 reported, and parsing carries on at the next statement, the next member of
 the type, or the next declaration, so a file reports every syntax error it
 has. While a program has syntax errors, only those are reported; the rest of
-the checks wait until it parses.
+the checks wait until it parses. <!--§19/recovery-->
 
 **The language server.** `uni lsp` speaks the Language Server Protocol on
 standard input and output. It is the compiler itself: it finds the program a
@@ -2219,44 +2302,44 @@ scope and of module paths after `import`, each with its documentation comment; s
 workspace symbols; inlay hints for types that were worked out; semantic
 tokens; and folding. `editors/` holds the extensions and grammars for
 editors and highlighters, and `uni lsp --help` says how to start it from any
-other editor.
+other editor. <!--§19/lsp-->
 
 **Builds to ship and to examine.** [docs/guide/building.md](docs/guide/building.md)
-and [docs/guide/profiling.md](docs/guide/profiling.md) give the details.
+and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§19/ship-->
 
 - `--sanitize=address,undefined,thread,leak` builds with the C compiler's
   sanitizers, choosing a C compiler that has their runtime libraries (clang,
   then gcc) or naming the libraries missing. `thread` excludes `address` and
-  `leak`. `uni run` and `uni test` stop the program at the first report.
+  `leak`. `uni run` and `uni test` stop the program at the first report. <!--§19/sanitize-->
 - `--profile` is a release build with frame pointers and the Uni line of
-  every statement in its debug information.
+  every statement in its debug information. <!--§19/profile-->
 - `--static` links with musl when `musl-gcc` or `zig` is installed and
   statically with glibc otherwise, on Linux only. Such an executable cannot
   load OpenSSL, SQLite or zlib: the build warns when the program imports a
-  module that loads one, and using it returns an error that says so.
+  module that loads one, and using it returns an error that says so. <!--§19/static-->
 - `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
   clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
   runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux);
   other targets, Windows among them, are refused before any C is compiled.
-  A musl target is static.
-- `--strip` leaves out the symbols.
+  A musl target is static. <!--§19/target-->
+- `--strip` leaves out the symbols. <!--§19/strip-->
 - A release build holds no path of the machine that built it and no time:
-  the same source and C compiler give the same bytes from any folder.
+  the same source and C compiler give the same bytes from any folder. <!--§19/reproducible-->
 - The `[build]` table of `uni.toml` gives `uni build` defaults: `release`,
   `checked`, `profile`, `static` and `strip` (booleans), `cpu = "native"`,
-  `target` and `sanitize` (strings). Options on the command line add to them.
+  `target` and `sanitize` (strings). Options on the command line add to them. <!--§19/build-table-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
 take breakpoints in them and name them in backtraces. `uni debugger` writes
 scripts for both debuggers that show a `String` as its text, a list by its
 elements, a map by its size and an optional as its value or `None`. A local
-`total` appears as `total_`.
+`total` appears as `total_`. <!--§19/debugging-->
 
 **Running while writing.** `uni run --watch` builds and runs the program
 again whenever one of its files changes. While the program has errors they
 are shown and the last good build keeps running. Its state is lost at each
-restart.
+restart. <!--§19/watch-->
 
 `uni dev` keeps the program running and puts the changed code into it. The
 program's functions are called through a table; a change is compiled into a
@@ -2266,17 +2349,17 @@ program, `time.sleep_blocking`, and `dev.checkpoint()`. A task keeps the
 code it started with: a request being served finishes on the old code and
 the next one gets the new. Closures and `any` values made before the change
 run the new code when they are next called; a closure whose captures changed
-keeps the code it was made with.
+keeps the code it was made with. <!--§19/dev-->
 
 Some changes cannot be swapped in: a struct or enum whose layout changed, or
-a changed `main`. Then:
+a changed `main`. Then: <!--§19/dev-restart-->
 
 - a program that hands its state over has `main` started again in the new
-  code, with that state;
-- any other program is started again from nothing.
+  code, with that state; <!--§19/dev-handover-->
+- any other program is started again from nothing. <!--§19/dev-fresh-->
 
 Either way `uni dev` says which happened and why, as in `restarted: the type
-of Counter.count changed from i64 to String`.
+of Counter.count changed from i64 to String`. <!--§19/dev-says-->
 
 ```uni
 @experimental import dev            // an experimental module (section 14)
@@ -2297,10 +2380,10 @@ keeps what `value` gave it, a field whose type changed starts again, and
 nested structs are carried over field by field in the same way. What was not
 kept is named. An async `main` is started again this way only when no other
 task is alive at the checkpoint, since a task holds values laid out by the
-old code; otherwise the program is started again from nothing.
+old code; otherwise the program is started again from nothing. <!--§19/dev-keep-->
 
 Outside `uni dev`, `dev.keep` is its argument and `dev.checkpoint` does
-nothing; ordinary and release builds contain no table and no reload code.
+nothing; ordinary and release builds contain no table and no reload code. <!--§19/dev-outside-->
 
 ## 20. Tests [core]
 
@@ -2313,7 +2396,7 @@ test "clamp keeps values in range" {
 
 A `test` block may appear in any file and may use `?`; an error fails the
 test. Its name is fixed text: `{...}` in it is an error. `uni test file.uni` prints one line per test and a final count, and
-exits with status 1 if any test failed:
+exits with status 1 if any test failed: <!--§20/test-blocks-->
 
 ```
 ok      clamp keeps values in range
@@ -2328,7 +2411,7 @@ Results are printed in the order the tests are written, whatever order they
 finish in, each after what its test wrote, so the output is the same on every
 run. On a terminal a failing test's output is shown under its name, in one
 block, and a passing test's is not shown. Standard input is empty for every
-test. `--fail-fast` stops at the first failure in that order.
+test. `--fail-fast` stops at the first failure in that order. <!--§20/running-->
 
 ```uni
 @serial                     // runs with no other test running
@@ -2340,13 +2423,13 @@ test "answers quickly" { ... }
 
 `--timeout SECS` gives every test without `@timeout` a limit; a test that
 reaches its limit is stopped and reported as failed, with its name. With no
-limit a test may run for ever.
+limit a test may run for ever. <!--§20/timeout-->
 
 `--list` prints the tests, `FILE: NAME` for several files, without building
 anything. `--format json` prints one JSON object per line for each test
 (`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout` or `ignored`,
 `duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`.
-`--format junit` prints JUnit XML, a `testsuite` per file, for CI systems.
+`--format junit` prints JUnit XML, a `testsuite` per file, for CI systems. <!--§20/list-format-->
 
 **Doc tests.** Each ```` ```uni ```` block in a documentation comment
 (section 3) is a test named `doc NAME (line N)`, where `NAME` is what the
@@ -2360,21 +2443,21 @@ can be used. Each line of a block keeps its line in the file, so errors and
 failures name the file and line of the comment. ```` ```uni,ignore ```` is not
 built and is reported as ignored; ```` ```uni,no_run ```` is built but not run.
 Blocks marked with another language, or none, are not tests. `uni test --std`
-runs the standard library's doc tests.
+runs the standard library's doc tests. <!--§20/doc-tests-->
 
 **Coverage.** `uni test --coverage` builds with gcc's `--coverage` and
 reports, after the results, the share of each file's statements that the
 tests ran, from `gcov`. `--coverage-out FILE` also writes the counts as an
 lcov file, which editors and CI services read. Without gcc and gcov (or the C
 compiler in `UNI_CC` and the `gcov` in `UNI_GCOV`) it stops with an error that
-says which is missing.
+says which is missing. <!--§20/coverage-->
 
 **Benchmarks.** `uni bench` builds each file that has `@bench` functions as a
 release build and times them, one at a time. Each is called in batches whose
 size is doubled until a batch takes a twentieth of a second, then timed batch
 by batch for a second (`UNI_BENCH_MS` changes this), and the median time per
 call is reported with the median absolute deviation and the fastest and
-slowest batch:
+slowest batch: <!--§20/bench-->
 
 ```uni
 @experimental import bench
@@ -2394,7 +2477,7 @@ bench   sort_small                             3.7 ns/call  ± 0.0 ns  (3.6 ns .
 `bench.keep(value)` gives back `value`, after telling the C compiler that
 anything may read or change it; `@experimental import bench` brings it in,
 since the module is experimental (section 14). A file's `@bench`
-functions do not run in `uni test`.
+functions do not run in `uni test`. <!--§20/bench-keep-->
 
 ## 21. Async and threads [core]
 
@@ -2417,11 +2500,11 @@ async fn main(): Result<void> {
 once, where `T` is the function's return type; the task runs the next time the
 current task waits. `await task` waits for it and gives its value. `spawn(()
 => work())` runs a closure on a worker thread and also returns a `Task<T>`.
-`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds.
+`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds. <!--§21/tasks-->
 
 `Task<T>` is an owned handle. It moves and cannot be copied; `await` consumes
 it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
-and cancels it, and dropping a task that was never awaited cancels it too.
+and cancels it, and dropping a task that was never awaited cancels it too. <!--§21/task-handle-->
 
 **Scheduler.** No hidden threads: every `async fn` compiles to a state machine
 (a frame holding its locals, and a function that resumes it), and all of them
@@ -2429,7 +2512,7 @@ run on one thread, taking turns at each `await` that has to wait. Tasks run in
 the order they become ready. Worker threads, one per core, start the first
 time `spawn` is called. The program ends when `main` finishes; tasks still
 waiting then are cancelled. If every task is waiting and nothing can wake them,
-the program stops with a panic.
+the program stops with a panic. <!--§21/scheduler-->
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
 waiting (or before it starts). The task it was waiting for is cancelled
@@ -2445,7 +2528,7 @@ the channel ahead of the others. A spawned closure cannot be interrupted; its
 result is thrown away when it arrives. A timer simply stops counting.
 Cleanup that must happen when a task is cancelled, such as giving a
 connection back to a pool or rolling a transaction back, goes in a
-`defer`.
+`defer`. <!--§21/cancellation-->
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
@@ -2455,10 +2538,10 @@ the right side of `&&`, `||` and `??`, where it waits only if that part runs. It
 `items[await index()] = 1` (E0707). An `async fn` can only be called from
 another `async fn` (E0704), or from a closure, which gives the task back to its
 caller as in `r.get("/notes", (req) => list_notes(req, app))`; this is how a
-handler reaches state, since there are no mutable globals.
+handler reaches state, since there are no mutable globals. <!--§21/await-where-->
 
 **Async closures.** `async (params) => body` is a closure whose body may
-`await`. Its type is `fn(Params): Task<R>`: calling it starts a task.
+`await`. Its type is `fn(Params): Task<R>`: calling it starts a task. <!--§21/async-closures-->
 
 ```uni
 r.get("/notes", async (req) => {
@@ -2477,7 +2560,7 @@ shared state behind `shared mut` or a `Mutex` (section 8.2). An async closure
 may be written inside a generic function; a value of a type parameter is copied with
 `.copy()` like any other, so the type argument must own its data and be one
 that can be copied (E0315, E0316; section 11), as for the type parameters of a
-generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`. <!--§21/async-closure-copies-->
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -2487,18 +2570,18 @@ object. Later changes by the caller do not reach the task. `own` parameters
 move in without a copy. A value that cannot be copied, such as one whose type
 has `drop` (section 10.7), is taken with `own`, or as a `shared` handle (E0705). An `async fn` cannot take `mut` parameters, slices of
 views such as `[str]`, or borrowed closures (E0705), and it cannot return a
-view.
+view. <!--§21/arguments-->
 
 **Detached tasks.** `task.detach()` lets a task run to its end with nobody
 waiting for it (dropping a task cancels it instead); its result is dropped.
 A detached task still running when `main` ends is cancelled.
 A handler that streams server-sent events detaches the task that produces
-them.
+them. <!--§21/detach-->
 
 **Waiting outside async code.** `task.wait()` blocks the current thread until
 a task from `spawn` finishes and gives its result, so a `main` that is not
 async, a `test` or a worker thread can collect spawned work. It is
-`@blocking`; in an async function write `await` instead (E0703).
+`@blocking`; in an async function write `await` instead (E0703). <!--§21/wait-->
 
 **Network I/O.** Sockets never block the event loop: `net` and `http`
 operations in async code are tasks that wait in the loop's `poll()` along with
@@ -2506,7 +2589,7 @@ timers, and many connections proceed at once on the one thread. Looking up a
 host name runs on a worker thread. Pipes to child processes wait in the same
 `poll()`, and so does waiting for a child to end on Linux; elsewhere a worker
 thread waits. Each operation has a `_blocking` version for
-code that is not async.
+code that is not async. <!--§21/network-->
 
 **Threads.** A spawned closure takes no parameters, owns what it captures, and
 captures and returns only values that are safe to send to another thread: owned
@@ -2514,7 +2597,7 @@ values without views, and `shared` (never `shared mut` or `weak`) handles
 (E0706). The counts of a `shared T` change with atomic instructions only when
 handles of `T` are captured by or returned from a spawned closure, or held in a
 `Mutex` or `Channel`; every other `shared T` keeps plain counts. Data that
-several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`.
+several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`. <!--§21/threads-->
 
 **Mutexes.** `Mutex.new(value)` moves a value into a `Mutex<T>`, a handle with
 an atomic count: like a `shared` handle it is copied, not moved, and every
@@ -2533,13 +2616,13 @@ releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
 Two different mutexes may be locked in one statement, in the order it reaches
 them; as in C, threads that lock the same two in opposite orders can wait for
 each other forever. Locking a mutex the same thread already holds through
-another handle to it is a panic instead of a hang.
+another handle to it is a panic instead of a hang. <!--§21/mutex-->
 
 **Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
 threads send to and receive from, in order. Like a mutex it is a handle, and
-it holds only values that are safe to send (E0706).
+it holds only values that are safe to send (E0706). <!--§21/channels-->
 
-| Method | Meaning |
+| Method | Meaning <!--§21/channel-methods--> |
 |---|---|
 | `ch.send(own value)` | Adds a value; never waits. Sending on a closed channel is a panic |
 | `ch.receive(): Task<T?>` | Waits for the next value without blocking; async functions only. `None` once the channel is closed and empty |
@@ -2576,11 +2659,11 @@ is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
 that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
 cannot be `@blocking` or call a blocking function (E0703), since waiting would
 stop every other task; run such work with `spawn`, whose closures may block.
-Blocking functions cannot be called where waiting is forbidden.
+Blocking functions cannot be called where waiting is forbidden. <!--§21/blocking-->
 
-**The `time` module.**
+**The `time` module.** <!--info-->
 
-| Function | Meaning |
+| Function | Meaning <!--§21/time--> |
 |---|---|
 | `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
@@ -2619,6 +2702,7 @@ implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
 interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
+signature    = { attribute } [ "async" ] "fn" NAME "(" [ param { "," param } ] ")" [ ":" return_type ]
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
@@ -2647,28 +2731,48 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
 condition    = expr | "const" binding "=" expr
 arm          = pattern { "|" pattern } [ "if" expr ] "=>" arm_body
 arm_body     = expr | block | place assign_op expr | "return" [ expr ] | "break" | "continue"
-pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
+pattern      = [ "-" ] INT | CHAR | STRING | "true" | "false" | "_" | [ "mut" ] NAME
+             | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"
 
-expr         = binary expression over the operators in section 6
+place        = postfix
+assign_op    = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+
+expr         = operand { binary_op operand }
              | expr "??" ( "return" [ expr ] | "break" | "continue" )
-primary      = literal | NAME | path | "(" expr { "," expr } ")"
+binary_op    = one of the binary operators of section 6, which gives their precedence
+operand      = { "-" | "!" | "~" | "&" } postfix { "as" type }
+postfix      = primary { "." NAME | "." INT | "?." NAME | "?" | "!" | ".*" | "[" expr "]"
+             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ] }
+primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
-             | type "{" [ field_init { "," field_init } ] "}"
+             | type "{" [ field_init { ( "," | newline ) field_init } ] "}"
              | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
                "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
-call         = primary [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ]
+field_init   = NAME ":" expr | expr [ ":" expr ]
+closure_param = NAME [ ":" type ]
 argument     = [ NAME ":" ] [ "mut" ] expr
+literal      = INT | FLOAT | CHAR | STRING | C_STRING | "true" | "false" | "null"
+path         = NAME { "." NAME }
 
 STRING       = '"' { char | escape | interpolation } '"'
              | '"""' newline { line } indent '"""'
 interpolation = "{" expr [ ":" format ] "}"
+format       = [ "<" | ">" | "0" ] [ DIGITS ] [ "." DIGITS ] [ "x" ]
 ```
+
+`NAME`, `TYPE_NAME`, `INT`, `FLOAT`, `CHAR`, `C_STRING` and `DIGITS` are the
+tokens of section 3, where the rules for newlines are too. <!--info-->
+
+**[later]** The grammar takes some forms that the compiler does not build
+yet, each refused with E0900: `&mut` return types, generic interfaces,
+defaults in variant fields, array sizes other than an integer literal, tuple
+bindings inside tuple bindings, and tuple bindings in `if const`. <!--§23/not-yet-->
 
 ## 24. Open questions
 
