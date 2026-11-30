@@ -4845,6 +4845,14 @@ impl<'a> Gen<'a> {
     fn shared_origin(&mut self, e: &ir::Expr) -> Option<Origin> {
         let (seg, base) = match &e.kind {
             K::Coerce(Coerce::SharedDeref, h) => {
+                // A `shared` object never changes, but the place holding its handle may be in
+                // a `shared mut` one, and replacing the handle may free the object: a view into
+                // it depends on that place.
+                if let Ty::Shared(_, false) = &h.ty {
+                    let mut o = self.shared_origin(h)?;
+                    o.deep = true;
+                    return Some(o);
+                }
                 let Ty::Shared(inner, true) = &h.ty else { return None };
                 // A handle worked out by a call or an index is kept in a variable where the
                 // place is generated (`handle_vars`), so it is not worked out again.

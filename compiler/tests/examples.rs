@@ -458,6 +458,12 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":16:10",
         ),
+        // A view into a `shared` object whose handle is kept in a `shared mut` one.
+        (
+            "struct Label {\n    text: String\n}\n\nstruct Outer {\n    label: shared Label\n}\n\nfn main() {\n    const a = shared mut Outer { label: shared Label { text: \"x\".copy() } }\n    const b = a\n    const t = a.label.text\n    b.label = shared Label { text: \"y\".copy() }\n    print(t)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":14:5",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));

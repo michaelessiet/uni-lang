@@ -6,9 +6,14 @@ struct Inner {
     items: List<String>
 }
 
+struct Label {
+    text: String
+}
+
 struct Outer {
     inner: shared mut Inner
     log: List<String>
+    label: shared Label
 }
 
 struct Bag {
@@ -47,7 +52,7 @@ fn refill(mut lists: List<List<i64>>): i64 {
 }
 
 fn nested() {
-    const a = shared mut Outer { inner: fresh("first"), log: [] }
+    const a = shared mut Outer { inner: fresh("first"), log: [], label: shared Label { text: "label".copy() } }
     const b = a
     const plain = fresh("plain")
     // A `var` view pointed at a plain place, then through the handle in `a`, then back.
@@ -77,6 +82,12 @@ fn nested() {
     }
     print(list.iter().map((s) => s.len).sum())
     print(a.log)
+    // Through a `shared` handle kept in the object.
+    const t = a.label.text
+    b.log.push("y".copy())
+    print(t)
+    b.label = shared Label { text: "new label".copy() }
+    print(a.label.text)
 }
 
 fn statements() {
