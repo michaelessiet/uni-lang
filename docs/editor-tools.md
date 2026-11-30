@@ -17,19 +17,37 @@ Built, with tests in `compiler/tests/lsp.rs` and `compiler/tests/debug.rs`:
   The lexer leaves out a line it cannot read, and forgets a parenthesis left open before a
   line that starts a declaration. No existing `.expected` file changed.
 - **The position index** (`compiler/src/index.rs`), filled while checking when asked for.
-- **`uni lsp`** with every feature listed in section 1. Errors arrive 43 ms after an edit on
-  the notes service, by checking the whole program again each time.
+- **`uni lsp`** with every feature listed in section 1, and type definition, implementation,
+  document highlights, call hierarchy, selection ranges, semantic tokens for a range and as a
+  change, range formatting and code lenses (Run and Debug above `main` and each test). Errors
+  arrive 43 ms after an edit on the notes service, by checking the whole program again each
+  time; on a generated project of 50 modules and 50,000 lines (`bench/lsp/`), about 0.2 s,
+  down from 1.1 s, with unchanged files reused and the checker's slow spots fixed.
 - **Editors** in [`editors/`](../editors/README.md): VS Code, a tree-sitter grammar, Zed,
   Helix, Neovim, a TextMate grammar, CodeMirror and the common highlighters.
-- **Debugging**: `uni build -g`, and `uni debugger` for the lldb and gdb formatters.
+- **Debugging**: `uni build -g`, and `uni debugger` for the lldb and gdb formatters: text,
+  lists, maps, sets, optionals and the variables of async functions. `uni build -g --test`
+  builds a file's tests for the debugger. The VS Code extension debugs through CodeLLDB, LLDB
+  DAP or gdb, and shows the line coverage of `uni test --coverage-out`.
 
 Decisions made:
 
 - **While a file has syntax errors, only those are shown.** The checker still runs on what
   parsed, for hover and completion, but its errors would mostly be about the missing parts.
-- **Completion after a dot on a line that does not parse yet** checks the program once more
-  with a name put in after the dot. A half-typed `value.` takes the next line as its
-  continuation, so there is no tree to read the answer from otherwise.
+- **Completion after a dot on a line that does not parse yet** reads what may follow from the
+  dot the next line's name was taken for: a half-typed `value.` takes the next line as its
+  continuation, and what may follow the dot is the same. Only when that fails is the program
+  checked once more with a name put in after the dot.
+- **Unchanged files are not parsed again.** Spans are offsets into the program's combined text,
+  so a file can be reused only at the same offset: each file open in the editor gets room
+  after it, and while a change fits, the files after it keep their offsets. Checking is not
+  incremental; the whole program is checked after each change.
+- **Range formatting** takes the lines a range touches from the formatted file, which has the
+  same tokens on the same lines, and is kept only if formatting the result gives the same
+  file as formatting everything.
+- **Code lenses name the editor's commands** (`uni.run`, `uni.debug`, `uni.runTest`,
+  `uni.debugTest`), not server commands: running a program belongs in the editor's terminal,
+  so there is no `workspace/executeCommand`.
 - **Signature help reads the text** back to the open parenthesis, then finds the function by
   name, because the call being typed rarely parses.
 - **The standard library is written out** to a temporary folder for go to definition, since
@@ -37,12 +55,15 @@ Decisions made:
 - **`uni lsp` and `uni dev` are separate processes** for now.
 - **Locals keep a `_` in the debugger** (`total_`): the C name avoids clashing with C's own
   names, and renaming it for debug builds would bring the clashes back.
-- **Async frames** show their locals as fields of `F`. Formatters for frames are not written.
+- **Async frames** show their locals as fields of `F`, and the formatters show only those
+  (`frame variable *F`, `print *F`, or `F` opened in an editor). lldb's frame recognizers
+  could list them in `frame variable`, but lldb 18 prints recognised values without the
+  formatters, so they are not used.
 
 Not done: the error code does not link to its `uni explain` text (the VS Code extension
-offers "Explain" as an action instead); rename does not follow a method into the interface
-it implements; and the examples `26_snip` and `27_lens` this document mentions were never
-merged, so the tests use the notes service.
+offers "Explain" as an action instead); checking is not incremental, so a program much
+larger than 50,000 lines would be slow; and the examples `26_snip` and `27_lens` this
+document mentions were never merged, so the tests use the notes service.
 
 ## What exists to build on
 

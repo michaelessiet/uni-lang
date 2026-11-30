@@ -1,9 +1,53 @@
 # Uni in editors, highlighters and code viewers
 
 Two things give an editor Uni support: a grammar, for colours and structure, and the
-language server `uni lsp`, for everything that needs the compiler (errors as you type,
-hover, go to definition, rename, completion, formatting, fixes). `uni lsp --help` says how
+language server `uni lsp`, for everything that needs the compiler. `uni lsp --help` says how
 to start the server from an editor not listed here.
+
+## What the language server does
+
+Any editor that speaks the Language Server Protocol gets these from `uni lsp` with no
+configuration beyond starting it, as far as the editor supports each request:
+
+| | Request |
+|---|---|
+| Errors and warnings as you type, across every file of the program | `publishDiagnostics` |
+| Quick fixes (every fix `uni check` offers), and all safe fixes at once | `codeAction` (`quickfix`, `source.fixAll`) |
+| Formatting of a file, or of the lines a selection touches | `formatting`, `rangeFormatting` |
+| Hover, go to definition, type definition, implementation | `hover`, `definition`, `typeDefinition`, `implementation` |
+| References, highlights, rename | `references`, `documentHighlight`, `rename` |
+| Completion and signature help | `completion`, `signatureHelp` |
+| Call hierarchy | `prepareCallHierarchy`, `incomingCalls`, `outgoingCalls` |
+| Symbols, inlay hints, folding, smart selection | `documentSymbol`, `workspace/symbol`, `inlayHint`, `foldingRange`, `selectionRange` |
+| Semantic highlighting | `semanticTokens/full`, `/full/delta`, `/range` |
+| Run and Debug above `fn main`, Run test and Debug test above each test | `codeLens` |
+
+The code lenses name commands the editor runs, with the file's URI (and for a test its name)
+as arguments:
+
+| Command | Arguments | Does |
+|---|---|---|
+| `uni.run` | URI | `uni run FILE` |
+| `uni.debug` | URI | `uni build -g -o EXE FILE`, then a debugger on `EXE` |
+| `uni.runTest` | URI, name | `uni test FILE --filter NAME` |
+| `uni.debugTest` | URI, name | `uni build -g --test -o EXE FILE`, then a debugger on `EXE` with `UNI_TEST_FILTER=NAME` |
+
+The VS Code extension and the Neovim plugin handle all four. Helix and Zed show no lenses;
+Zed's run buttons do the same from tree-sitter.
+
+The server checks the whole program after each change, waiting 50 ms for typing to pause, and
+reuses the files that did not change; on a 50,000-line project an answer after an edit takes
+about 0.2 s (`bench/lsp/`). Requests the editor cancels are dropped.
+
+## Debugging
+
+`uni build -g` writes `#line` directives naming each `.uni` file by its full path (and copies
+the standard library's files to `~/.uni/debug/std-VERSION/`), so lldb and gdb set breakpoints
+and step by Uni line with no source map. `uni debugger` writes the scripts that show text,
+lists, maps, sets and optionals as values, and the variables of an async function, which
+live in its frame `F` (`frame variable *F` in lldb, `print *F` in gdb).
+
+## The folders
 
 | Folder | For | Gives |
 |---|---|---|

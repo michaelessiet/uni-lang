@@ -1972,13 +1972,13 @@ The first codes, each with a worked example in `examples/errors/`:
 | Code | Problem | Fix offered |
 |---|---|---|
 | `E0003` | A name is in the wrong case | Safe: rename every use |
-| `E0110` | Unknown name | Suggestion: the closest declared name |
+| `E0110` | Unknown name | Suggestions: the closest declared name; for a name a standard library module has, `module.name` with the import |
 | `E0118` | A `Result` used where its value is expected | Suggestions: add `?`, or add `?? fallback` |
 | `E0201` | Assignment to a `const` | Safe: change `const` to `var` |
 | `E0202` | A `mut` parameter passed without `mut` | Safe: add `mut` at the call |
 | `E0301` | Use of a moved value | Suggestions: use the new owner, or `.copy()` at the move |
 | `E0302` | A view type stored in a field | Suggestion: the owning type |
-| `E0401` | `match` does not cover a case | None |
+| `E0401` | `match` does not cover a case | Suggestion: an arm for each missing case, which stops the program |
 
 ## 19. Tooling [core]
 
@@ -1986,7 +1986,7 @@ The first codes, each with a worked example in `examples/errors/`:
 |---|---|
 | `uni run [--release] [--watch] [--sanitize=list] [--profile] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
-| `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
+| `uni build file.uni [--release] [--checked] [--cpu native] [-g] [--test] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger; `--test` builds the program `uni test` runs, whose tests run when it starts (the environment variable `UNI_TEST_FILTER` keeps those whose name contains its text), for debugging a test |
 | `uni build file.uni [--profile] [--strip] [--static] [--target triple] [--sanitize=list]` | Build to ship or to examine (below): `--profile` (`-p`) a release build for profilers, `--strip` without symbols, `--static` with no shared libraries, `--target` for another machine, `--sanitize` with the C compiler's sanitizers |
 | `uni build file.uni --emit-c [-o path]` | Write the generated C (`-o -` prints it) instead of building |
 | `uni check [paths] [--json]` | Report errors and warnings without building |

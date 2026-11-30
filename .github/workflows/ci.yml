@@ -90,7 +90,7 @@ jobs:
       - name: Editors and their tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y vim emacs-nox bat libkf5syntaxhighlighting-tools libxml2-utils libonig-dev
+          sudo apt-get install -y vim neovim emacs-nox bat libkf5syntaxhighlighting-tools libxml2-utils libonig-dev
           cargo install syntect --example syntest --locked
           gem install rouge minitest
           pip install pygments onigurumacffi pyyaml
@@ -139,6 +139,9 @@ jobs:
       - name: Vim
         working-directory: editors/vim
         run: sh test/run.sh
+      - name: Neovim and uni lsp
+        working-directory: editors/neovim
+        run: nvim --headless -u NONE -l test/lsp.lua
       - name: Emacs
         working-directory: editors/emacs
         run: |

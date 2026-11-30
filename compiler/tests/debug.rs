@@ -99,6 +99,81 @@ fn gdb_steps_through_uni_lines() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An async function keeps its variables in its frame, `F`; maps and sets show their entries.
+const ASYNC_VALUES: &str = "import time
+
+struct Pet {
+    name: String
+    age: i64
+}
+
+async fn fetch(n: i64): i64 {
+    const doubled = n * 2
+    await time.sleep(1)
+    const label = \"got {doubled}\"
+    print(label)
+    return doubled + 1
+}
+
+async fn main() {
+    var ages = Map<String, i64>.new()
+    ages[\"ana\"] = 3
+    ages[\"bo\"] = 5
+    ages.remove(\"ana\")
+    ages[\"cy\"] = 7
+    const seen = Set<i64> { 4, 9 }
+    const pet: Pet? = Pet { name: \"rex\", age: 2 }
+    const r = await fetch(20)
+    print(ages.len + seen.len + r)
+    print(pet)
+}
+";
+
+#[test]
+fn lldb_shows_async_frames_and_maps() {
+    if !have("lldb") {
+        eprintln!("lldb is not installed; skipped");
+        return;
+    }
+    let (dir, exe) = build("lldb-async", "tasks", ASYNC_VALUES);
+    let script = root().join("compiler/debug/uni_lldb.py");
+    let out = Command::new("lldb")
+        .args(["--batch", "-o", &format!("command script import {}", script.display()), "-o", "breakpoint set --file tasks.uni --line 12", "-o", "breakpoint set --file tasks.uni --line 25", "-o", "run", "-o", "frame variable *F", "-o", "continue", "-o", "frame variable *F"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Stopped inside the async function, on its line, after an `await`.
+    assert!(text.contains("at tasks.uni:12") && text.contains("uni_poll_fn_fetch"), "{}", text);
+    for want in ["n_ = 20", "doubled_ = 40", "label_ = \"got 40\"", "at tasks.uni:25", "ages_ = 2 entries", "[\"bo\"] = 5", "[\"cy\"] = 7", "seen_ = 2 items", "[1] = 9", "pet_ = Some(name = \"rex\", age = 2)"] {
+        assert!(text.contains(want), "missing `{}` in:\n{}", want, text);
+    }
+    // The task's own fields and the compiler's temporaries are left out.
+    assert!(!text.contains("hdr =") && !text.contains("[\"ana\"]"), "{}", text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gdb_shows_async_frames_and_maps() {
+    if !have("gdb") {
+        eprintln!("gdb is not installed; skipped");
+        return;
+    }
+    let (dir, exe) = build("gdb-async", "tasks", ASYNC_VALUES);
+    let script = root().join("compiler/debug/uni_gdb.py");
+    let out = Command::new("gdb")
+        .args(["-batch", "-ex", &format!("source {}", script.display()), "-ex", "break tasks.uni:12", "-ex", "break tasks.uni:25", "-ex", "run", "-ex", "print *F", "-ex", "next", "-ex", "continue", "-ex", "print *F"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("uni_poll_fn_fetch") && text.contains("tasks.uni:12"), "{}", text);
+    for want in ["{n_ = 20, doubled_ = 40, label_ = \"got 40\"}", "13\t    return doubled + 1", "tasks.uni:25", "ages_ = 2 entries = {[\"bo\"] = 5, [\"cy\"] = 7}", "seen_ = 2 items = {4, 9}", "pet_ = {name = \"rex\", age = 2}"] {
+        assert!(text.contains(want), "missing `{}` in:\n{}", want, text);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn debug_builds_run_the_examples() {
     // `-g` only adds line information: the programs behave the same, async ones included.

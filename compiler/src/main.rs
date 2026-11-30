@@ -1026,6 +1026,8 @@ fn cmd_build(args: &[String]) -> i32 {
             "--checked" => checked = true,
             "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
+            // The program that runs the file's tests, as `uni test` builds it: for a debugger.
+            "--test" => opts.test = true,
             "--cpu" => {
                 i += 1;
                 match args.get(i).map(|s| s.as_str()) {
@@ -1085,8 +1087,8 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
-        let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false }));
+        let Some(program) = front_end(&src, opts.test, false) else { return 1 };
+        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false }));
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

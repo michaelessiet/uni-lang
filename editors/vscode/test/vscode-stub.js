@@ -143,6 +143,8 @@ function create(options = {}) {
                     run[kind] = (item, message) => run.events.push({ kind, label: item.label, message: kind === 'passed' ? undefined : message });
                 }
                 run.appendOutput = (text) => (run.output += text);
+                run.coverage = [];
+                run.addCoverage = (covered) => run.coverage.push(covered);
                 run.end = () => (run.ended = true);
                 controller.runs.push(run);
                 return run;
@@ -155,7 +157,26 @@ function create(options = {}) {
 
     const folders = (options.workspaceFolders || []).map((p, index) => ({ uri: Uri.file(p), name: path.basename(p), index }));
 
+    class TestCoverageCount {
+        constructor(covered, total) {
+            Object.assign(this, { covered, total });
+        }
+    }
+    class FileCoverage {
+        constructor(uri, statementCoverage) {
+            Object.assign(this, { uri, statementCoverage });
+        }
+    }
+    class StatementCoverage {
+        constructor(executed, location) {
+            Object.assign(this, { executed, location });
+        }
+    }
+
     const vscode = {
+        TestCoverageCount,
+        FileCoverage,
+        StatementCoverage,
         Position,
         Range,
         Location,
@@ -266,7 +287,7 @@ function create(options = {}) {
         },
         tests: { createTestController },
     };
-    return { vscode, log };
+    return { vscode, log, settings };
 }
 
 module.exports = { create };

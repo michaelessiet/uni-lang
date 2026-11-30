@@ -1,0 +1,19 @@
+error[E0131]: `Memory` does not define `load`, which `Store` requires
+  --> compiler/tests/errors/missing_methods.uni:7:26
+   |
+ 2 |     fn load(self, key: str): String?
+   |        ---- required here
+ 7 | struct Memory implements Store {
+   |                          ^^^^^ `Store` needs `fn load(self, str): String?`
+   |        ------ add the method to this type
+suggestion: add the methods `load`, `save` that `Store` requires
+
+error[E0131]: `Memory` does not define `save`, which `Store` requires
+  --> compiler/tests/errors/missing_methods.uni:7:26
+   |
+ 4 |     fn save(mut self, key: str, value: str)
+   |        ---- required here
+ 7 | struct Memory implements Store {
+   |                          ^^^^^ `Store` needs `@blocking fn save(mut self, str, str)`
+   |        ------ add the method to this type
+suggestion: add the methods `load`, `save` that `Store` requires

@@ -199,3 +199,29 @@ pub fn missing(pats: &[Pat], t: &Ty, info: &TypeInfo) -> Option<Witness> {
     let rows: Vec<Vec<Pat>> = pats.iter().map(|p| vec![p.clone()]).collect();
     useful(&rows, &[t.clone()], info).map(|mut w| w.remove(0))
 }
+
+/// Every case the patterns miss, at most `limit` of them: each one found is added as a
+/// pattern and the search repeated.
+pub fn all_missing(pats: &[Pat], t: &Ty, info: &TypeInfo, limit: usize) -> Vec<Witness> {
+    let mut rows: Vec<Pat> = pats.to_vec();
+    let mut out = vec![];
+    while out.len() < limit {
+        let Some(w) = missing(&rows, t, info) else { break };
+        rows.push(as_pat(&w));
+        out.push(w);
+    }
+    out
+}
+
+fn as_pat(w: &Witness) -> Pat {
+    match w {
+        Witness::Wild => Pat::Wild,
+        Witness::Variant(e, v, args) => Pat::Variant { enum_id: *e, index: *v, args: args.iter().map(as_pat).collect() },
+        Witness::Some(w) => Pat::Some(Box::new(as_pat(w))),
+        Witness::None => Pat::None,
+        Witness::Ok(w) => Pat::Ok(Box::new(as_pat(w))),
+        Witness::Err(w) => Pat::Err(Box::new(as_pat(w))),
+        Witness::Bool(b) => Pat::Bool(*b),
+        Witness::Tuple(items) => Pat::Tuple(items.iter().map(as_pat).collect()),
+    }
+}
