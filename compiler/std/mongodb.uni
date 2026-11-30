@@ -18,9 +18,12 @@ const DRIVER_VERSION = "0.1.0"
 
 /// A server's address.
 pub struct Host implements Display {
+    /// The host name or address.
     pub host: String
+    /// The port.
     pub port: i64 = 27017
 
+    /// `host:port`, with an IPv6 address in brackets.
     pub fn display(self): String {
         if self.host.contains(":") {
             return "[{self.host}]:{self.port}"
@@ -31,8 +34,11 @@ pub struct Host implements Display {
 
 /// What a connection URL says. `parse_url` makes one; `connect` reads it from the URL.
 pub struct Options implements Display {
+    /// The servers the URL names.
     pub hosts: List<Host> = List<Host>.new()
+    /// The user to log in as; empty for none.
     pub username: String = ""
+    /// The password.
     pub password: String = ""
     /// The database in the URL's path, or "".
     pub database: String = ""
@@ -40,14 +46,19 @@ pub struct Options implements Display {
     pub auth_source: String = ""
     /// "SCRAM-SHA-256", "SCRAM-SHA-1", or "" to take SCRAM-SHA-256 when the server offers it.
     pub auth_mechanism: String = ""
+    /// Whether to connect with TLS: `tls=true`, or a `mongodb+srv://` URL.
     pub tls: bool = false
+    /// The name the server logs for the connections: `appName`.
     pub app_name: String = ""
+    /// The replica set's name: `replicaSet`.
     pub replica_set: String = ""
+    /// Whether to use the one server named and not look for the others: `directConnection`.
     pub direct_connection: bool = false
     /// How long connecting and logging in may take.
     pub connect_timeout_ms: i64 = 10000
     /// How long each read and write may wait once connected; 0 for no limit.
     pub timeout_ms: i64 = 0
+    /// The most connections open at once: `maxPoolSize`.
     pub max_pool_size: i64 = 100
     /// "" or "primary" reads from the primary; other modes are sent with read commands.
     pub read_preference: String = ""
@@ -351,17 +362,23 @@ const MAX_MESSAGE = 67108864
 
 /// A section of kind 1 in an OP_MSG: documents under a name, as `documents` for an insert.
 pub struct Sequence {
+    /// The section's name, as `documents`.
     pub name: String
+    /// The section's documents.
     pub documents: List<bson.Document> = List<bson.Document>.new()
 }
 
 /// An OP_MSG, the one message MongoDB 3.6 and later use for commands and their replies.
 pub struct Message {
+    /// The message's number, which a reply names.
     pub request_id: i32 = 0
+    /// For a reply, the `request_id` it answers.
     pub response_to: i32 = 0
+    /// `CHECKSUM_PRESENT`, `MORE_TO_COME` and `EXHAUST_ALLOWED`, or 0.
     pub flags: u32 = 0
     /// The section of kind 0: the command or the reply.
     pub body: bson.Document = bson.Document {}
+    /// The sections of kind 1.
     pub sequences: List<Sequence> = List<Sequence>.new()
 
     /// The bytes on the wire. With `CHECKSUM_PRESENT` in `flags`, a CRC-32C ends them.
@@ -552,6 +569,7 @@ pub fn decode_message(data: [u8]): Result<Message> {
 pub struct Framer {
     buf: List<u8> = List<u8>.new()
 
+    /// Adds bytes that arrived.
     pub fn push(mut self, data: [u8]) {
         self.buf.extend(data)
     }
@@ -606,6 +624,7 @@ fn with_arrays(own body: bson.Document, own arrays: List<(String, bson.Value)>):
 /// One SCRAM login (RFC 5802, and RFC 7677 for SHA-256), from the client's side:
 /// `client_first()`, then `client_final(server_first)`, then `verify(server_final)`.
 pub struct Scram {
+    /// `SCRAM-SHA-256` or `SCRAM-SHA-1`.
     pub mechanism: String
     user: String
     password: List<u8>
@@ -1018,11 +1037,13 @@ struct State {
 /// A connection to MongoDB with a pool of connections, which any number of tasks and threads may
 /// use at once. Copies share the pool. Make one with `mongodb.connect(url)`.
 pub struct Client implements Display {
+    /// What the URL said.
     pub options: shared Options
     state: Mutex<State> = Mutex.new(State {})
     /// One value for each connection that may be in use; taking one waits when all are.
     slots: Channel<bool>
 
+    /// A database by name. Nothing is sent until it is used.
     pub fn database(self, name: str): Database {
         return Database { client: self.copy(), name: name.copy() }
     }
@@ -1038,6 +1059,7 @@ pub struct Client implements Display {
         return self.state.lock().server.copy()
     }
 
+    /// `mongodb://` and the servers in use, without the password.
     pub fn display(self): String {
         return "mongodb.Client({self.options})"
     }
@@ -1051,11 +1073,13 @@ pub struct Client implements Display {
         }
     }
 
+    /// The names of the databases on the server.
     pub async fn list_database_names(self): Result<List<String>> {
         const r = await self.command("admin", bson.doc([("listDatabases", bson.int(1)), ("nameOnly", bson.boolean(true))]))?
         return database_names(r)
     }
 
+    /// `list_database_names` for code that is not async.
     @blocking
     pub fn list_database_names_blocking(self): Result<List<String>> {
         const r = self.command_blocking("admin", bson.doc([("listDatabases", bson.int(1)), ("nameOnly", bson.boolean(true))]))?
@@ -1539,6 +1563,7 @@ pub async fn connect(url: str): Result<Client> {
     return c
 }
 
+/// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(url: str): Result<Client> {
     const c = new_client(parse_url(url)?)
@@ -1551,9 +1576,23 @@ pub fn connect_blocking(url: str): Result<Client> {
 
 /// A database on the server. Copies share the client.
 pub struct Database {
+    /// The client it was opened from.
     pub client: Client
+    /// The database's name.
     pub name: String
 
+    /// A collection by name. Nothing is sent until it is used.
+    ///
+    /// ```uni,no_run
+    /// import bson
+    ///
+    /// const client = mongodb.connect_blocking("mongodb://localhost:27017/shop")?
+    /// const products = client.default_database().collection("products")
+    /// products.insert_one_blocking(bson.doc([("name", bson.text("tea")), ("price", bson.int(4))]))?
+    /// const cheap = products.find_blocking(bson.doc([("price", bson.object([("$lt", bson.int(10))]))]))?
+    /// print(cheap.to_list_blocking()?.len)
+    /// client.close()
+    /// ```
     pub fn collection(self, name: str): Collection {
         return Collection { client: self.client.copy(), database: self.name.copy(), name: name.copy() }
     }
@@ -1563,6 +1602,7 @@ pub struct Database {
         return await self.client.command(self.name, command)
     }
 
+    /// `run_command` for code that is not async.
     @blocking
     pub fn run_command_blocking(self, own command: bson.Document): Result<bson.Document> {
         return self.client.command_blocking(self.name, command)
@@ -1575,6 +1615,7 @@ pub struct Database {
         return await cursor.to_list()
     }
 
+    /// `list_collections` for code that is not async.
     @blocking
     pub fn list_collections_blocking(self, filter: bson.Document = bson.Document {}): Result<List<bson.Document>> {
         const r = self.client.command_blocking(self.name, list_collections_command(filter, false))?
@@ -1589,6 +1630,7 @@ pub struct Database {
         return names_of(await cursor.to_list()?)
     }
 
+    /// `list_collection_names` for code that is not async.
     @blocking
     pub fn list_collection_names_blocking(self): Result<List<String>> {
         const r = self.client.command_blocking(self.name, list_collections_command(bson.Document {}, true))?
@@ -1602,6 +1644,7 @@ pub struct Database {
         await self.client.command(self.name, create_command(name, options, self.client.options.write_concern))?
     }
 
+    /// `create_collection` for code that is not async.
     @blocking
     pub fn create_collection_blocking(self, name: str, options: bson.Document = bson.Document {}): Result<void> {
         self.client.command_blocking(self.name, create_command(name, options, self.client.options.write_concern))?
@@ -1613,6 +1656,7 @@ pub struct Database {
         await self.client.command(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
     }
 
+    /// `drop_database` for code that is not async.
     @blocking
     pub fn drop_database_blocking(self): Result<void> {
         self.client.command_blocking(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
@@ -1662,8 +1706,11 @@ fn with_concern(own cmd: bson.Document, concern: bson.Document): bson.Document {
 
 /// How `find` picks and orders documents. Fields left out are not sent.
 pub struct FindOptions {
+    /// The order, as `{age: -1}` for the oldest first.
     pub sort: bson.Document = bson.Document {}
+    /// The fields to return, as `{name: 1}`.
     pub projection: bson.Document = bson.Document {}
+    /// How many documents to skip first.
     pub skip: i64 = 0
     /// At most this many documents; 0 for no limit.
     pub limit: i64 = 0
@@ -1677,8 +1724,11 @@ pub struct FindOptions {
 
 /// How `aggregate` runs.
 pub struct AggregateOptions {
+    /// How many documents each reply from the server holds; 0 for the server's choice.
     pub batch_size: i64 = 0
+    /// How long the server may work on it, in milliseconds; 0 for no limit.
     pub max_time_ms: i64 = 0
+    /// Whether the server may write to disk for stages that need much memory.
     pub allow_disk_use: bool = false
 }
 
@@ -1686,7 +1736,9 @@ pub struct AggregateOptions {
 pub struct IndexOptions {
     /// The index's name; when empty, one is made from the keys, as `age_1_name_-1`.
     pub name: String = ""
+    /// Whether two documents may not have the same keys.
     pub unique: bool = false
+    /// Whether documents without the keys are left out of the index.
     pub sparse: bool = false
     /// A TTL index's lifetime for documents, in seconds; -1 for none.
     pub expire_after_seconds: i64 = -1
@@ -1704,8 +1756,11 @@ pub struct UpdateResult {
 
 /// A collection in a database.
 pub struct Collection {
+    /// The client it was opened from.
     pub client: Client
+    /// The database's name.
     pub database: String
+    /// The collection's name.
     pub name: String
 
     /// `database.name`
@@ -1721,6 +1776,7 @@ pub struct Collection {
         return id
     }
 
+    /// `insert_one` for code that is not async.
     @blocking
     pub fn insert_one_blocking(self, doc: bson.Document): Result<bson.Value> {
         const (bytes, id) = with_id(doc)?
@@ -1758,6 +1814,7 @@ pub struct Collection {
         return ids
     }
 
+    /// `insert_many` for code that is not async.
     @blocking
     pub fn insert_many_blocking(self, docs: [bson.Document], ordered: bool = true): Result<List<bson.Value>> {
         var ids = List<bson.Value>.with_capacity(docs.len)
@@ -1797,6 +1854,7 @@ pub struct Collection {
         return cursor_from(self.client, self.database, self.name, r, options.batch_size)
     }
 
+    /// `find` for code that is not async.
     @blocking
     pub fn find_blocking(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<Cursor> {
         const r = self.client.command_blocking(self.database, self.find_command(filter, options, false))?
@@ -1809,6 +1867,7 @@ pub struct Collection {
         return first_of(r)
     }
 
+    /// `find_one` for code that is not async.
     @blocking
     pub fn find_one_blocking(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<bson.Document?> {
         const r = self.client.command_blocking(self.database, self.find_command(filter, options, true))?
@@ -1862,6 +1921,7 @@ pub struct Collection {
         return update_result(r)
     }
 
+    /// `update_one` for code that is not async.
     @blocking
     pub fn update_one_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, false, true)?)?
@@ -1874,6 +1934,7 @@ pub struct Collection {
         return update_result(r)
     }
 
+    /// `update_many` for code that is not async.
     @blocking
     pub fn update_many_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, true, true)?)?
@@ -1886,6 +1947,7 @@ pub struct Collection {
         return update_result(r)
     }
 
+    /// `replace_one` for code that is not async.
     @blocking
     pub fn replace_one_blocking(self, filter: bson.Document, replacement: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, replacement, upsert, false, false)?)?
@@ -1902,6 +1964,7 @@ pub struct Collection {
         return r.int("n") ?? 0
     }
 
+    /// `delete_one` for code that is not async.
     @blocking
     pub fn delete_one_blocking(self, filter: bson.Document): Result<i64> {
         const r = self.client.command_blocking(self.database, self.delete_command(), "deletes", delete_bytes(filter, 1)?)?
@@ -1914,6 +1977,7 @@ pub struct Collection {
         return r.int("n") ?? 0
     }
 
+    /// `delete_many` for code that is not async.
     @blocking
     pub fn delete_many_blocking(self, filter: bson.Document): Result<i64> {
         const r = self.client.command_blocking(self.database, self.delete_command(), "deletes", delete_bytes(filter, 0)?)?
@@ -1932,6 +1996,7 @@ pub struct Collection {
         return r.doc("value")
     }
 
+    /// `find_one_and_update` for code that is not async.
     @blocking
     pub fn find_one_and_update_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false, return_new: bool = false): Result<bson.Document?> {
         check_update(update)?
@@ -1945,6 +2010,7 @@ pub struct Collection {
         return r.doc("value")
     }
 
+    /// `find_one_and_delete` for code that is not async.
     @blocking
     pub fn find_one_and_delete_blocking(self, filter: bson.Document): Result<bson.Document?> {
         const r = self.client.command_blocking(self.database, self.modify_command(filter, bson.Document {}, true, false, false))?
@@ -1970,6 +2036,7 @@ pub struct Collection {
         return count_of(r)
     }
 
+    /// `count_documents` for code that is not async.
     @blocking
     pub fn count_documents_blocking(self, filter: bson.Document = bson.Document {}, skip: i64 = 0, limit: i64 = 0): Result<i64> {
         const r = self.client.command_blocking(self.database, self.count_command(filter, skip, limit))?
@@ -1996,6 +2063,7 @@ pub struct Collection {
         return r.int("n") ?? 0
     }
 
+    /// `estimated_document_count` for code that is not async.
     @blocking
     pub fn estimated_document_count_blocking(self): Result<i64> {
         const r = self.client.command_blocking(self.database, self.read_preference(bson.doc([("count", bson.text(self.name))])))?
@@ -2008,6 +2076,7 @@ pub struct Collection {
         return r.array("values") ?? List<bson.Value>.new()
     }
 
+    /// `distinct` for code that is not async.
     @blocking
     pub fn distinct_blocking(self, field: str, filter: bson.Document = bson.Document {}): Result<List<bson.Value>> {
         const r = self.client.command_blocking(self.database, self.distinct_command(field, filter))?
@@ -2024,6 +2093,7 @@ pub struct Collection {
         return cursor_from(self.client, self.database, self.name, r, options.batch_size)
     }
 
+    /// `aggregate` for code that is not async.
     @blocking
     pub fn aggregate_blocking(self, pipeline: [bson.Document], options: AggregateOptions = AggregateOptions {}): Result<Cursor> {
         const r = self.client.command_blocking(self.database, self.aggregate_command(pipeline, options))?
@@ -2056,6 +2126,7 @@ pub struct Collection {
         return name
     }
 
+    /// `create_index` for code that is not async.
     @blocking
     pub fn create_index_blocking(self, keys: bson.Document, options: IndexOptions = IndexOptions {}): Result<String> {
         const name = index_name(keys, options)
@@ -2077,10 +2148,12 @@ pub struct Collection {
         return with_concern(bson.doc([("createIndexes", bson.text(self.name)), ("indexes", bson.array([bson.Value.Doc(index)]))]), self.client.options.write_concern)
     }
 
+    /// Removes the index called `name`.
     pub async fn drop_index(self, name: str): Result<void> {
         await self.client.command(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
     }
 
+    /// `drop_index` for code that is not async.
     @blocking
     pub fn drop_index_blocking(self, name: str): Result<void> {
         self.client.command_blocking(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
@@ -2093,6 +2166,7 @@ pub struct Collection {
         return await cursor.to_list()
     }
 
+    /// `list_indexes` for code that is not async.
     @blocking
     pub fn list_indexes_blocking(self): Result<List<bson.Document>> {
         const r = self.client.command_blocking(self.database, bson.doc([("listIndexes", bson.text(self.name)), ("cursor", bson.object([]))]))?
@@ -2106,6 +2180,7 @@ pub struct Collection {
         return drop_result(r)
     }
 
+    /// `drop_collection` for code that is not async.
     @blocking
     pub fn drop_collection_blocking(self): Result<void> {
         const r = self.client.command_blocking(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
@@ -2270,6 +2345,7 @@ pub struct Cursor {
         return None
     }
 
+    /// `next` for code that is not async.
     @blocking
     pub fn next_blocking(self): Result<bson.Document?> {
         while true {
@@ -2295,6 +2371,7 @@ pub struct Cursor {
         return out
     }
 
+    /// `to_list` for code that is not async.
     @blocking
     pub fn to_list_blocking(self): Result<List<bson.Document>> {
         var out = List<bson.Document>.new()
@@ -2321,6 +2398,7 @@ pub struct Cursor {
         }
     }
 
+    /// `close` for code that is not async.
     @blocking
     pub fn close_blocking(own self): Result<void> {
         const id = self.state.lock().id

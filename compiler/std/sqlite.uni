@@ -289,7 +289,7 @@ pub async fn open(path: str): Result<Database> {
 
 /// `open` for code that is not async.
 ///
-/// ```uni,no_run
+/// ```uni
 /// const db = sqlite.open_blocking(":memory:")?
 /// db.exec_blocking("create table notes (id integer primary key, text text)")?
 /// db.exec_blocking("insert into notes (text) values (?)", [sqlite.text("milk")])?

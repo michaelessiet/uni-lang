@@ -394,8 +394,10 @@ pub interface Executor {
     async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
     /// The rows of one statement.
     async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+    /// `exec` for code that is not async.
     @blocking
     fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+    /// `query` for code that is not async.
     @blocking
     fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
 }
@@ -403,19 +405,26 @@ pub interface Executor {
 /// A database: `sqlite.Database` and `postgres.Database` implement it, so a function can take
 /// `Box<any sql.Database>`, or a type parameter `T: sql.Database`.
 pub interface Database {
+    /// Runs `sql` with `params` bound to its placeholders, in order.
     async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+    /// The rows of one statement.
     async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
     /// Runs `body` in a transaction: committed when it returns `Ok`, rolled back when it
     /// returns an error, which is then given back. A driver implements it with a generic
     /// `transaction<T>` that gives back what the body returns; here `T` is `void`.
     async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
+    /// Closes the database's connections.
     async fn close(own self)
+    /// `exec` for code that is not async.
     @blocking
     fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+    /// `query` for code that is not async.
     @blocking
     fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+    /// `transaction` for code that is not async.
     @blocking
     fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void>
+    /// `close` for code that is not async.
     @blocking
     fn close_blocking(own self)
 }

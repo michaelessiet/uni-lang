@@ -4,7 +4,7 @@
 //!
 //! `level` goes from 0 (no compression, fastest) to 9 (smallest); 6 is zlib's usual balance.
 //!
-//! ```uni,no_run
+//! ```uni
 //! const data = "hello hello hello hello".bytes().to_list()
 //! const packed = compress.gzip(data)?
 //! assert compress.gzip_decode(packed)? == data

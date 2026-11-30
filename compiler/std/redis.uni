@@ -18,21 +18,28 @@ pub enum Reply implements Display {
     /// A command whose own reply is an error fails with it instead; this kind is seen inside
     /// the replies of a pipeline or a transaction.
     Error(message: String)
+    /// An integer.
     Int(value: i64)
     /// A bulk string: any bytes.
     Bulk(data: List<u8>)
     /// No value, as for a missing key.
     Nil
+    /// A list of replies.
     Array(items: List<Reply>)
+    /// A floating-point number (RESP3).
     Double(value: f64)
+    /// A boolean (RESP3).
     Bool(value: bool)
     /// A number too large for 64 bits, as its digits.
     Big(digits: String)
+    /// Pairs of a key and a value, in the order sent (RESP3).
     Map(entries: List<(Reply, Reply)>)
+    /// A set of replies (RESP3).
     Set(items: List<Reply>)
     /// Data the server sent without being asked, such as a published message in RESP3.
     Push(items: List<Reply>)
 
+    /// Whether it is `Nil`.
     pub fn is_nil(self): bool {
         return match self {
             Nil => true,
@@ -40,6 +47,7 @@ pub enum Reply implements Display {
         }
     }
 
+    /// Whether it is an `Error`.
     pub fn is_error(self): bool {
         return match self {
             Error(_) => true,
@@ -620,11 +628,13 @@ pub struct Command {
         return self
     }
 
+    /// One more argument, an integer as its digits.
     pub fn arg_int(own self, n: i64): Command {
         self.args.push("{n}".bytes().to_list())
         return self
     }
 
+    /// One more argument, a number as its digits.
     pub fn arg_float(own self, x: f64): Command {
         self.args.push(double_text(x).bytes().to_list())
         return self
@@ -674,6 +684,7 @@ pub struct Pipeline {
         return self.count
     }
 
+    /// Removes every command, to use the pipeline again.
     pub fn clear(mut self) {
         self.req.clear()
         self.count = 0
@@ -684,7 +695,9 @@ pub struct Pipeline {
 
 /// How to reach a server. `redis.parse_url` makes one from a URL.
 pub struct Config {
+    /// The server's host name or address.
     pub host: String = "127.0.0.1"
+    /// The server's port.
     pub port: i64 = 6379
     /// TLS, as `rediss://` asks for. The server's certificate is checked as `net.connect_tls`
     /// does.
@@ -1340,6 +1353,7 @@ struct PoolState {
 pub struct Page {
     /// Where the next page starts; `"0"` once the scan has gone through every key.
     pub cursor: String
+    /// The keys on this page.
     pub keys: List<String>
 }
 
@@ -1499,6 +1513,7 @@ pub struct Client {
         return self.reply_task(encode(args))
     }
 
+    /// `cmd` for code that is not async.
     @blocking
     pub fn cmd_blocking(self, args: [str]): Result<Reply> {
         return self.one_blocking(encode(args))
@@ -1509,6 +1524,7 @@ pub struct Client {
         return await self.one(c.encode())
     }
 
+    /// `run` for code that is not async.
     @blocking
     pub fn run_blocking(self, c: Command): Result<Reply> {
         return self.one_blocking(c.encode())
@@ -1523,6 +1539,7 @@ pub struct Client {
         return await self.call(p.req, p.count, self.config.timeout_ms)
     }
 
+    /// `pipeline` for code that is not async.
     @blocking
     pub fn pipeline_blocking(self, p: Pipeline): Result<List<Reply>> {
         if p.count == 0 {
@@ -1539,6 +1556,7 @@ pub struct Client {
         return (exec_result(replies)?) ?? List<Reply>.new()
     }
 
+    /// `multi` for code that is not async.
     @blocking
     pub fn multi_blocking(self, p: Pipeline): Result<List<Reply>> {
         const replies = self.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)?
@@ -1564,6 +1582,7 @@ pub struct Client {
         return exec_result(await inner.call(multi_request(p), p.count + 2, self.config.timeout_ms)?)
     }
 
+    /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking(self, body: fn(Client): Result<Pipeline>): Result<List<Reply>?> {
         if self.pinned {
@@ -1599,15 +1618,18 @@ pub struct Client {
         return self.ok_task(request(["WATCH"], keys))
     }
 
+    /// `watch` for code that is not async.
     @blocking
     pub fn watch_blocking(self, keys: [str]): Result<void> {
         return to_ok(self.one_blocking(request(["WATCH"], keys))?)
     }
 
+    /// `UNWATCH`: forgets the keys `watch` named.
     pub async fn unwatch(self): Result<void> {
         return to_ok(await self.one(encode(["UNWATCH"]))?)
     }
 
+    /// `unwatch` for code that is not async.
     @blocking
     pub fn unwatch_blocking(self): Result<void> {
         return to_ok(self.one_blocking(encode(["UNWATCH"]))?)
@@ -1619,6 +1641,7 @@ pub struct Client {
         return new_subscriber(self.config, conn)
     }
 
+    /// `subscriber` for code that is not async.
     @blocking
     pub fn subscriber_blocking(self): Result<Subscriber> {
         const conn = dial_blocking(self.config)?
@@ -1645,10 +1668,12 @@ pub struct Client {
 
     // ----- the server -----
 
+    /// `PING`: an error unless the server answers.
     pub async fn ping(self): Result<void> {
         return to_ok(await self.one(encode(["PING"]))?)
     }
 
+    /// `ping` for code that is not async.
     @blocking
     pub fn ping_blocking(self): Result<void> {
         return to_ok(self.one_blocking(encode(["PING"]))?)
@@ -1661,6 +1686,7 @@ pub struct Client {
         return to_text(await self.one(encode(["GET", key]))?)
     }
 
+    /// `get` for code that is not async.
     @blocking
     pub fn get_blocking(self, key: str): Result<String?> {
         return to_text(self.one_blocking(encode(["GET", key]))?)
@@ -1671,6 +1697,7 @@ pub struct Client {
         return to_bytes(await self.one(encode(["GET", key]))?)
     }
 
+    /// `get_bytes` for code that is not async.
     @blocking
     pub fn get_bytes_blocking(self, key: str): Result<List<u8>?> {
         return to_bytes(self.one_blocking(encode(["GET", key]))?)
@@ -1682,15 +1709,18 @@ pub struct Client {
         return to_bool(await self.one(set_request(command(["SET", key, value]), ex, px, nx, xx))?)
     }
 
+    /// `set` for code that is not async.
     @blocking
     pub fn set_blocking(self, key: str, value: str, ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
         return to_bool(self.one_blocking(set_request(command(["SET", key, value]), ex, px, nx, xx))?)
     }
 
+    /// `SET` with a value of bytes; the options are those of `set`.
     pub async fn set_bytes(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
         return to_bool(await self.one(set_request(command(["SET", key]).arg_bytes(value), ex, px, nx, xx))?)
     }
 
+    /// `set_bytes` for code that is not async.
     @blocking
     pub fn set_bytes_blocking(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool> {
         return to_bool(self.one_blocking(set_request(command(["SET", key]).arg_bytes(value), ex, px, nx, xx))?)
@@ -1701,6 +1731,7 @@ pub struct Client {
         return self.int_task(request(["DEL"], keys))
     }
 
+    /// `del` for code that is not async.
     @blocking
     pub fn del_blocking(self, keys: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["DEL"], keys))?)
@@ -1711,6 +1742,7 @@ pub struct Client {
         return self.int_task(request(["EXISTS"], keys))
     }
 
+    /// `exists` for code that is not async.
     @blocking
     pub fn exists_blocking(self, keys: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["EXISTS"], keys))?)
@@ -1721,33 +1753,40 @@ pub struct Client {
         return to_int(await self.one(encode(["INCR", key]))?)
     }
 
+    /// `incr` for code that is not async.
     @blocking
     pub fn incr_blocking(self, key: str): Result<i64> {
         return to_int(self.one_blocking(encode(["INCR", key]))?)
     }
 
+    /// `INCRBY`: adds `by` to the number at `key`, from 0 when it is missing, and gives the result.
     pub async fn incrby(self, key: str, by: i64): Result<i64> {
         return to_int(await self.one(encode(["INCRBY", key, "{by}"]))?)
     }
 
+    /// `incrby` for code that is not async.
     @blocking
     pub fn incrby_blocking(self, key: str, by: i64): Result<i64> {
         return to_int(self.one_blocking(encode(["INCRBY", key, "{by}"]))?)
     }
 
+    /// `DECR`: takes 1 from the number at `key` and gives the result.
     pub async fn decr(self, key: str): Result<i64> {
         return to_int(await self.one(encode(["DECR", key]))?)
     }
 
+    /// `decr` for code that is not async.
     @blocking
     pub fn decr_blocking(self, key: str): Result<i64> {
         return to_int(self.one_blocking(encode(["DECR", key]))?)
     }
 
+    /// `DECRBY`: takes `by` from the number at `key` and gives the result.
     pub async fn decrby(self, key: str, by: i64): Result<i64> {
         return to_int(await self.one(encode(["DECRBY", key, "{by}"]))?)
     }
 
+    /// `decrby` for code that is not async.
     @blocking
     pub fn decrby_blocking(self, key: str, by: i64): Result<i64> {
         return to_int(self.one_blocking(encode(["DECRBY", key, "{by}"]))?)
@@ -1761,6 +1800,7 @@ pub struct Client {
         return run()
     }
 
+    /// `mget` for code that is not async.
     @blocking
     pub fn mget_blocking(self, keys: [str]): Result<List<String?>> {
         return to_optional_strings(self.one_blocking(request(["MGET"], keys))?)
@@ -1771,6 +1811,7 @@ pub struct Client {
         return self.ok_task(mset_request(pairs))
     }
 
+    /// `mset` for code that is not async.
     @blocking
     pub fn mset_blocking(self, pairs: [(str, str)]): Result<void> {
         return to_ok(self.one_blocking(mset_request(pairs))?)
@@ -1781,6 +1822,7 @@ pub struct Client {
         return to_bool(await self.one(encode(["EXPIRE", key, "{seconds}"]))?)
     }
 
+    /// `expire` for code that is not async.
     @blocking
     pub fn expire_blocking(self, key: str, seconds: i64): Result<bool> {
         return to_bool(self.one_blocking(encode(["EXPIRE", key, "{seconds}"]))?)
@@ -1791,6 +1833,7 @@ pub struct Client {
         return to_int(await self.one(encode(["TTL", key]))?)
     }
 
+    /// `ttl` for code that is not async.
     @blocking
     pub fn ttl_blocking(self, key: str): Result<i64> {
         return to_int(self.one_blocking(encode(["TTL", key]))?)
@@ -1802,6 +1845,7 @@ pub struct Client {
         return to_strings(await self.one(encode(["KEYS", pattern]))?)
     }
 
+    /// `keys` for code that is not async.
     @blocking
     pub fn keys_blocking(self, pattern: str): Result<List<String>> {
         return to_strings(self.one_blocking(encode(["KEYS", pattern]))?)
@@ -1813,6 +1857,7 @@ pub struct Client {
         return to_page(await self.one(scan_request(cursor, pattern, count))?)
     }
 
+    /// `scan` for code that is not async.
     @blocking
     pub fn scan_blocking(self, cursor: str = "0", pattern: str = "*", count: i64 = 0): Result<Page> {
         return to_page(self.one_blocking(scan_request(cursor, pattern, count))?)
@@ -1838,6 +1883,7 @@ pub struct Client {
         return out
     }
 
+    /// `scan_all` for code that is not async.
     @blocking
     pub fn scan_all_blocking(self, pattern: str = "*"): Result<List<String>> {
         var seen = Set<String>.new()
@@ -1860,19 +1906,23 @@ pub struct Client {
 
     // ----- hashes -----
 
+    /// `HGET`: a field of the hash at `key`, as text; `None` when it is missing.
     pub async fn hget(self, key: str, field: str): Result<String?> {
         return to_text(await self.one(encode(["HGET", key, field]))?)
     }
 
+    /// `hget` for code that is not async.
     @blocking
     pub fn hget_blocking(self, key: str, field: str): Result<String?> {
         return to_text(self.one_blocking(encode(["HGET", key, field]))?)
     }
 
+    /// `HGET`, as bytes.
     pub async fn hget_bytes(self, key: str, field: str): Result<List<u8>?> {
         return to_bytes(await self.one(encode(["HGET", key, field]))?)
     }
 
+    /// `hget_bytes` for code that is not async.
     @blocking
     pub fn hget_bytes_blocking(self, key: str, field: str): Result<List<u8>?> {
         return to_bytes(self.one_blocking(encode(["HGET", key, field]))?)
@@ -1883,15 +1933,18 @@ pub struct Client {
         return to_bool(await self.one(encode(["HSET", key, field, value]))?)
     }
 
+    /// `hset` for code that is not async.
     @blocking
     pub fn hset_blocking(self, key: str, field: str, value: str): Result<bool> {
         return to_bool(self.one_blocking(encode(["HSET", key, field, value]))?)
     }
 
+    /// `HSET` with a value of bytes; whether the field is new.
     pub async fn hset_bytes(self, key: str, field: str, value: [u8]): Result<bool> {
         return to_bool(await self.one(command(["HSET", key, field]).arg_bytes(value).encode())?)
     }
 
+    /// `hset_bytes` for code that is not async.
     @blocking
     pub fn hset_bytes_blocking(self, key: str, field: str, value: [u8]): Result<bool> {
         return to_bool(self.one_blocking(command(["HSET", key, field]).arg_bytes(value).encode())?)
@@ -1902,6 +1955,7 @@ pub struct Client {
         return to_map(await self.one(encode(["HGETALL", key]))?)
     }
 
+    /// `hgetall` for code that is not async.
     @blocking
     pub fn hgetall_blocking(self, key: str): Result<Map<String, String>> {
         return to_map(self.one_blocking(encode(["HGETALL", key]))?)
@@ -1912,15 +1966,18 @@ pub struct Client {
         return self.int_task(request(["HDEL", key], fields))
     }
 
+    /// `hdel` for code that is not async.
     @blocking
     pub fn hdel_blocking(self, key: str, fields: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["HDEL", key], fields))?)
     }
 
+    /// `HINCRBY`: adds `by` to a field of the hash at `key` and gives the result.
     pub async fn hincrby(self, key: str, field: str, by: i64): Result<i64> {
         return to_int(await self.one(encode(["HINCRBY", key, field, "{by}"]))?)
     }
 
+    /// `hincrby` for code that is not async.
     @blocking
     pub fn hincrby_blocking(self, key: str, field: str, by: i64): Result<i64> {
         return to_int(self.one_blocking(encode(["HINCRBY", key, field, "{by}"]))?)
@@ -1933,6 +1990,7 @@ pub struct Client {
         return self.int_task(request(["LPUSH", key], values))
     }
 
+    /// `lpush` for code that is not async.
     @blocking
     pub fn lpush_blocking(self, key: str, values: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["LPUSH", key], values))?)
@@ -1943,24 +2001,29 @@ pub struct Client {
         return self.int_task(request(["RPUSH", key], values))
     }
 
+    /// `rpush` for code that is not async.
     @blocking
     pub fn rpush_blocking(self, key: str, values: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["RPUSH", key], values))?)
     }
 
+    /// `LPOP`: takes the first element of the list at `key`; `None` when it is empty.
     pub async fn lpop(self, key: str): Result<String?> {
         return to_text(await self.one(encode(["LPOP", key]))?)
     }
 
+    /// `lpop` for code that is not async.
     @blocking
     pub fn lpop_blocking(self, key: str): Result<String?> {
         return to_text(self.one_blocking(encode(["LPOP", key]))?)
     }
 
+    /// `RPOP`: takes the last element of the list at `key`; `None` when it is empty.
     pub async fn rpop(self, key: str): Result<String?> {
         return to_text(await self.one(encode(["RPOP", key]))?)
     }
 
+    /// `rpop` for code that is not async.
     @blocking
     pub fn rpop_blocking(self, key: str): Result<String?> {
         return to_text(self.one_blocking(encode(["RPOP", key]))?)
@@ -1972,15 +2035,18 @@ pub struct Client {
         return to_strings(await self.one(encode(["LRANGE", key, "{start}", "{stop}"]))?)
     }
 
+    /// `lrange` for code that is not async.
     @blocking
     pub fn lrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>> {
         return to_strings(self.one_blocking(encode(["LRANGE", key, "{start}", "{stop}"]))?)
     }
 
+    /// `LLEN`: the length of the list at `key`; 0 when it is missing.
     pub async fn llen(self, key: str): Result<i64> {
         return to_int(await self.one(encode(["LLEN", key]))?)
     }
 
+    /// `llen` for code that is not async.
     @blocking
     pub fn llen_blocking(self, key: str): Result<i64> {
         return to_int(self.one_blocking(encode(["LLEN", key]))?)
@@ -1997,6 +2063,7 @@ pub struct Client {
         return run()
     }
 
+    /// `blpop` for code that is not async.
     @blocking
     pub fn blpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?> {
         return to_popped(self.one_blocking(pop_request("BLPOP", keys, timeout_ms), blocking_limit(self.config, timeout_ms))?)
@@ -2011,6 +2078,7 @@ pub struct Client {
         return run()
     }
 
+    /// `brpop` for code that is not async.
     @blocking
     pub fn brpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?> {
         return to_popped(self.one_blocking(pop_request("BRPOP", keys, timeout_ms), blocking_limit(self.config, timeout_ms))?)
@@ -2023,6 +2091,7 @@ pub struct Client {
         return self.int_task(request(["SADD", key], members))
     }
 
+    /// `sadd` for code that is not async.
     @blocking
     pub fn sadd_blocking(self, key: str, members: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["SADD", key], members))?)
@@ -2033,6 +2102,7 @@ pub struct Client {
         return self.int_task(request(["SREM", key], members))
     }
 
+    /// `srem` for code that is not async.
     @blocking
     pub fn srem_blocking(self, key: str, members: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["SREM", key], members))?)
@@ -2043,15 +2113,18 @@ pub struct Client {
         return to_strings(await self.one(encode(["SMEMBERS", key]))?)
     }
 
+    /// `smembers` for code that is not async.
     @blocking
     pub fn smembers_blocking(self, key: str): Result<List<String>> {
         return to_strings(self.one_blocking(encode(["SMEMBERS", key]))?)
     }
 
+    /// `SISMEMBER`: whether the set at `key` holds `member`.
     pub async fn sismember(self, key: str, member: str): Result<bool> {
         return to_bool(await self.one(encode(["SISMEMBER", key, member]))?)
     }
 
+    /// `sismember` for code that is not async.
     @blocking
     pub fn sismember_blocking(self, key: str, member: str): Result<bool> {
         return to_bool(self.one_blocking(encode(["SISMEMBER", key, member]))?)
@@ -2064,6 +2137,7 @@ pub struct Client {
         return to_bool(await self.one(encode(["ZADD", key, double_text(score), member]))?)
     }
 
+    /// `zadd` for code that is not async.
     @blocking
     pub fn zadd_blocking(self, key: str, score: f64, member: str): Result<bool> {
         return to_bool(self.one_blocking(encode(["ZADD", key, double_text(score), member]))?)
@@ -2075,6 +2149,7 @@ pub struct Client {
         return to_strings(await self.one(zrange_request(key, start, stop, false))?)
     }
 
+    /// `zrange` for code that is not async.
     @blocking
     pub fn zrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>> {
         return to_strings(self.one_blocking(zrange_request(key, start, stop, false))?)
@@ -2085,6 +2160,7 @@ pub struct Client {
         return to_scored(await self.one(zrange_request(key, start, stop, true))?)
     }
 
+    /// `zrange_withscores` for code that is not async.
     @blocking
     pub fn zrange_withscores_blocking(self, key: str, start: i64, stop: i64): Result<List<(String, f64)>> {
         return to_scored(self.one_blocking(zrange_request(key, start, stop, true))?)
@@ -2095,6 +2171,7 @@ pub struct Client {
         return self.int_task(request(["ZREM", key], members))
     }
 
+    /// `zrem` for code that is not async.
     @blocking
     pub fn zrem_blocking(self, key: str, members: [str]): Result<i64> {
         return to_int(self.one_blocking(request(["ZREM", key], members))?)
@@ -2105,6 +2182,7 @@ pub struct Client {
         return to_float(await self.one(encode(["ZSCORE", key, member]))?)
     }
 
+    /// `zscore` for code that is not async.
     @blocking
     pub fn zscore_blocking(self, key: str, member: str): Result<f64?> {
         return to_float(self.one_blocking(encode(["ZSCORE", key, member]))?)
@@ -2115,6 +2193,7 @@ pub struct Client {
         return (to_float(await self.one(encode(["ZINCRBY", key, double_text(by), member]))?)?) ?? 0.0
     }
 
+    /// `zincrby` for code that is not async.
     @blocking
     pub fn zincrby_blocking(self, key: str, by: f64, member: str): Result<f64> {
         return (to_float(self.one_blocking(encode(["ZINCRBY", key, double_text(by), member]))?)?) ?? 0.0
@@ -2127,15 +2206,18 @@ pub struct Client {
         return to_int(await self.one(encode(["PUBLISH", channel, message]))?)
     }
 
+    /// `publish` for code that is not async.
     @blocking
     pub fn publish_blocking(self, channel: str, message: str): Result<i64> {
         return to_int(self.one_blocking(encode(["PUBLISH", channel, message]))?)
     }
 
+    /// `PUBLISH` with a message of bytes; how many subscribers got it.
     pub async fn publish_bytes(self, channel: str, message: [u8]): Result<i64> {
         return to_int(await self.one(command(["PUBLISH", channel]).arg_bytes(message).encode())?)
     }
 
+    /// `publish_bytes` for code that is not async.
     @blocking
     pub fn publish_bytes_blocking(self, channel: str, message: [u8]): Result<i64> {
         return to_int(self.one_blocking(command(["PUBLISH", channel]).arg_bytes(message).encode())?)
@@ -2159,6 +2241,7 @@ pub async fn connect(url: str): Result<Client> {
     return await open(cfg)
 }
 
+/// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(url: str): Result<Client> {
     const cfg = parse_url(url)?
@@ -2172,6 +2255,7 @@ pub async fn open(config: Config): Result<Client> {
     return new_client(cfg, conn)
 }
 
+/// `open` for code that is not async.
 @blocking
 pub fn open_blocking(config: Config): Result<Client> {
     const cfg = shared config.copy()
@@ -2188,9 +2272,11 @@ pub fn is_timeout(e: Error): bool {
 
 /// A message published to a channel the subscriber listens to.
 pub struct Message implements Display {
+    /// The channel it was published to.
     pub channel: String
     /// The pattern it matched, for a subscription made with `psubscribe`; empty otherwise.
     pub pattern: String = ""
+    /// What was published.
     pub data: List<u8>
 
     /// The data as text, with U+FFFD where it is not UTF-8.
@@ -2246,25 +2332,30 @@ pub struct Subscriber {
         return self.change_task(3, request(["UNSUBSCRIBE"], channels), names(channels))
     }
 
+    /// Stops listening to patterns; to every pattern when the list is empty.
     pub fn punsubscribe(self, patterns: [str]): Task<Result<void>> {
         return self.change_task(4, request(["PUNSUBSCRIBE"], patterns), names(patterns))
     }
 
+    /// `subscribe` for code that is not async.
     @blocking
     pub fn subscribe_blocking(self, channels: [str]): Result<void> {
         return self.change_blocking(1, request(["SUBSCRIBE"], channels), names(channels))
     }
 
+    /// `psubscribe` for code that is not async.
     @blocking
     pub fn psubscribe_blocking(self, patterns: [str]): Result<void> {
         return self.change_blocking(2, request(["PSUBSCRIBE"], patterns), names(patterns))
     }
 
+    /// `unsubscribe` for code that is not async.
     @blocking
     pub fn unsubscribe_blocking(self, channels: [str]): Result<void> {
         return self.change_blocking(3, request(["UNSUBSCRIBE"], channels), names(channels))
     }
 
+    /// `punsubscribe` for code that is not async.
     @blocking
     pub fn punsubscribe_blocking(self, patterns: [str]): Result<void> {
         return self.change_blocking(4, request(["PUNSUBSCRIBE"], patterns), names(patterns))
@@ -2291,6 +2382,7 @@ pub struct Subscriber {
         return None
     }
 
+    /// `next` for code that is not async.
     @blocking
     pub fn next_blocking(self, timeout_ms: i64 = 0): Result<Message?> {
         _ = self.reader.receive_blocking()
