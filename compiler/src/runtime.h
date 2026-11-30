@@ -103,6 +103,9 @@ UNI_GLOBAL const char *const *uni_source_files;
 UNI_GLOBAL uni_out uni_stdout_v;
 UNI_GLOBAL uni_out uni_stderr_v;
 UNI_GLOBAL uni_Slice_str uni_args;
+/* Keeps the arguments reachable for the leak checker when a release build drops an unused
+   `uni_args`: a volatile store is never removed. */
+UNI_GLOBAL void *volatile uni_args_root UNI_INIT(NULL);
 UNI_GLOBAL jmp_buf uni_test_jmp;
 UNI_GLOBAL int uni_test_active;
 
@@ -872,6 +875,7 @@ static void uni_init(int argc, char **argv, const char *path) {
     uni_stdout_v.file = stdout;
     uni_stderr_v.file = stderr;
     uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));
+    uni_args_root = uni_args.ptr;
     uni_args.len = argc;
     for (int i = 0; i < argc; i++) uni_args.ptr[i] = (uni_str){(const uint8_t *)argv[i], (int64_t)strlen(argv[i])};
 }
