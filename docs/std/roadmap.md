@@ -23,8 +23,8 @@ module is in the library now.
 | 10 | Limiting concurrency and waiting for a group of tasks | `x/sync/semaphore`, `sync.WaitGroup` / `tokio::sync::Semaphore`, `JoinSet` / `asyncio.Semaphore`, `gather` | Done: [`sync`](sync.md) |
 | 11 | Non-cryptographic hashes and checksums | `hash/fnv`, `hash/crc32` / `crc32fast`, `xxhash-rust` / `zlib.crc32`, `hashlib` | Done: [`hash`](hash.md) |
 | 12 | Password hashing (Argon2, bcrypt, scrypt or PBKDF2), JWTs, AES-GCM and Ed25519 | `x/crypto` / `argon2`, `jsonwebtoken`, `ring` / `hashlib.pbkdf2_hmac`, `cryptography` | Not yet. Needs OpenSSL's ciphers through the runtime, as TLS already loads it; PBKDF2-HMAC-SHA256 could be written over `crypto.hmac_sha256` today |
-| 13 | `select` over several channels, and receiving with a time limit | `select` / `tokio::select!` / `asyncio.wait` | Not yet. Needs a primitive in the runtime that waits on the first of several tasks; written over today's `Channel` it could lose values |
-| 14 | Read-write locks, atomics, `Once` | `sync.RWMutex`, `sync/atomic`, `sync.Once` / `RwLock`, `AtomicU64`, `OnceLock` / `threading` | Not yet. These hand out places to their value as `Mutex.lock()` does, which needs the checker; there are no mutable globals for `Once` to guard |
+| 13 | `select` over several channels, and receiving with a time limit | `select` / `tokio::select!` / `asyncio.wait` | Done: the `select` statement and `ch.receive_timeout(ms)`, in the language ([built-in types](builtins.md#select)) |
+| 14 | Read-write locks, atomics, `Once` | `sync.RWMutex`, `sync/atomic`, `sync.Once` / `RwLock`, `AtomicU64`, `OnceLock` / `threading` | Done: `RwLock<T>` and `Atomic<T>` are built in ([built-in types](builtins.md#rwlockt)). `Once` is not needed without mutable globals; a `Mutex<T?>` does its work ([proposal](../proposals/lazy-const.md)) |
 | 15 | Setting and listing environment variables; host name | `os.Setenv`, `os.Environ`, `os.Hostname` / `std::env` / `os.environ` | Partly: `os.env` reads one, and `process.command(...).env(...)` sets them for a child. Setting them in the running program is not safe once threads run |
 | 16 | IP addresses and networks (CIDR) | `net/netip` / `std::net`, `ipnet` / `ipaddress` | Not yet; pure Uni, small |
 | 17 | YAML | `yaml.v3` / `serde_yaml` / `PyYAML` | Not yet. Large, and less needed with TOML and JSON in |
@@ -49,6 +49,9 @@ clients for SQLite, PostgreSQL, MySQL, Redis and MongoDB were in the library bef
   the event loop's `poll()` like a socket, on Linux and macOS alike.
 - `sync` is written over `Mutex` and `Channel`, so it needed nothing new in the language.
 - `signal` and `sync` are experimental modules ([stability](../stability.md)): their shape may
-  change as the runtime gains `select` and other ways to wait.
+  change now that the runtime has `select` and other ways to wait.
+- `select`, `RwLock` and `Atomic` are part of the language (SPEC.md section 21), not of `sync`:
+  they hand out places to a value, or wait on several tasks at once, which needs the checker and
+  the runtime.
 - Each new parser (`url`, `csv`, `toml`, and the patterns, HTTP dates and zone files of `date`)
   has a target in `compiler/fuzz/targets` for `uni-fuzz parsers`.

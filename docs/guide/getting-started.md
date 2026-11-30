@@ -784,6 +784,11 @@ fib(30) = 832040
   `spawn`. The network modules have an async version of each operation and a `_blocking`
   one.
 - Dropping a task that was never awaited cancels it.
+- Tasks and threads share data through handles any of them may copy: `Mutex` and `RwLock`
+  for values, `Atomic` for counters and flags, `Channel` for queues. `select` waits for
+  whichever of several tasks finishes first, such as a receive and a timer:
+  `select { const job = await jobs.receive() => run(job), await time.sleep(1000) => idle() }`
+  ([built-in types](../std/builtins.md#tasks-locks-atomics-and-channels)).
 
 ### 12. Tests
 

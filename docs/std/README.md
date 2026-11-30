@@ -31,7 +31,7 @@ The rules that hold across the library:
 
 | Module | For |
 |---|---|
-| [built-in types](builtins.md) | Methods of `str`, `String`, `List`, `Map`, `Set`, optionals, `Result`, `Task`, `Mutex` and `Channel` (no import) |
+| [built-in types](builtins.md) | Methods of `str`, `String`, `List`, `Map`, `Set`, optionals, `Result`, `Task`, `Mutex`, `RwLock`, `Atomic` and `Channel`, and `select` (no import) |
 | [`io`](io.md) | Standard input and output |
 | [`fs`](fs.md) | Files and directories |
 | [`file`](file.md) | Files held open: streaming reads and writes, buffered lines, seeking, locks, file details, temporary files, copying and removing trees |
@@ -52,7 +52,7 @@ The rules that hold across the library:
 | [`csv`](csv.md) | Reading and writing CSV, from text, files or pieces as they arrive |
 | [`url`](url.md) | Parsing, building and resolving URLs; query strings; percent-encoding |
 | [`net`](net.md) | TCP connections and servers, with TLS |
-| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex` and `Channel` (experimental) |
+| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex`, `RwLock`, `Atomic` and `Channel` (experimental) |
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
