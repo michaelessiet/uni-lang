@@ -1,0 +1,8 @@
+// §23/not-yet: defaults in variant fields are in the grammar but not built yet: E0900.
+enum Shape {
+    Circle(r: f64 = 1.0)
+}
+
+fn main() {
+    print(1)
+}

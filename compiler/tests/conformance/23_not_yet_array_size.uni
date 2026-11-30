@@ -1,0 +1,7 @@
+// §23/not-yet: an array size other than an integer literal is not built yet: E0900.
+const N = 3
+
+fn main() {
+    const xs: [i64; N] = [1, 2, 3]
+    print(xs)
+}

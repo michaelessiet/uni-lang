@@ -104,10 +104,10 @@ fn main() {
       (assignment_statement
         (identifier)
         (binary_expression
+          (identifier)
           (binary_expression
             (identifier)
-            (identifier))
-          (identifier)))
+            (identifier))))
       (assignment_statement
         (identifier)
         (reference_expression

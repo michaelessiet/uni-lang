@@ -268,3 +268,86 @@
 §16/costs compiler/tests/conformance.rs bench/run.py compiler/tests/units.rs
 §17/whole-program compiler/tests/units.rs compiler/tests/conformance.rs
 §17/parity bench/run.py
+
+# 18. Diagnostics
+§18/parts examples/errors/const_assign.uni compiler/tests/examples.rs
+§18/text-head examples/errors/const_assign.uni compiler/tests/examples.rs
+§18/text-lines examples/errors/const_assign.uni examples/errors/use_after_move.uni
+§18/text-fix examples/errors/const_assign.uni examples/errors/unhandled_result.uni examples/errors/use_after_move.uni
+§18/json examples/errors/const_assign.uni compiler/tests/examples.rs
+§18/positions compiler/tests/examples.rs
+§18/one-problem compiler/tests/examples.rs
+§18/plain-words compiler/tests/examples.rs
+§18/related examples/errors/const_assign.uni examples/errors/use_after_move.uni
+§18/exact-fix compiler/tests/examples.rs compiler/tests/conformance.rs
+§18/stable-codes compiler/tests/examples.rs explain:E0201
+§18/ranges compiler/tests/examples.rs
+§18/warnings compiler/tests/warnings/number_interpolation.uni compiler/tests/examples.rs compiler/tests/stability.rs
+§18/warning-codes compiler/tests/warnings/number_interpolation.uni compiler/tests/stability/deprecated compiler/tests/stability/experimental compiler/tests/stability/edition_next explain:W0001
+§18/first-codes-intro examples/errors/naming.uni
+§18/first-codes examples/errors/naming.uni examples/errors/unknown_name.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni examples/errors/missing_mut.uni examples/errors/use_after_move.uni examples/errors/stored_view.uni examples/errors/missing_match_case.uni
+
+# 19. Tooling
+§19/commands compiler/tests/examples.rs compiler/tests/tooling.rs compiler/tests/build.rs
+§19/paths compiler/tests/examples.rs compiler/tests/tooling.rs
+§19/build-speed compiler/tests/examples.rs compiler/tests/units.rs
+§19/cache compiler/tests/examples.rs
+§19/parts compiler/tests/units.rs
+§19/reachable compiler/tests/units.rs compiler/tests/examples.rs
+§19/no-debug-info compiler/tests/debug.rs compiler/tests/examples.rs
+§19/output compiler/tests/examples.rs
+§19/fmt compiler/tests/examples.rs compiler/tests/fmt/messy.input
+§19/fmt-indent compiler/tests/fmt/messy.input compiler/tests/fmt/leaving.input
+§19/fmt-spaces compiler/tests/fmt/messy.input compiler/tests/fmt/method_type_args.input
+§19/fmt-blank-lines compiler/tests/fmt/messy.input
+§19/fmt-multiline compiler/tests/fmt/multiline_strings.input
+§19/fmt-safe compiler/tests/examples.rs
+§19/fix compiler/tests/examples.rs compiler/tests/fix/project/main.uni
+§19/recovery compiler/tests/errors/several_syntax_errors.uni
+§19/lsp compiler/tests/lsp.rs
+§19/ship compiler/tests/build.rs
+§19/sanitize compiler/tests/build.rs compiler/tests/examples.rs
+§19/profile compiler/tests/build.rs
+§19/static compiler/tests/build.rs
+§19/target compiler/tests/build.rs
+§19/strip compiler/tests/build.rs
+§19/reproducible compiler/tests/build.rs
+§19/build-table compiler/tests/build.rs
+§19/debugging compiler/tests/debug.rs
+§19/watch compiler/tests/reload.rs
+§19/dev compiler/tests/reload.rs examples/26_live_reload.uni
+§19/dev-restart compiler/tests/reload.rs
+§19/dev-handover compiler/tests/reload.rs
+§19/dev-fresh compiler/tests/reload.rs
+§19/dev-says compiler/tests/reload.rs
+§19/dev-keep compiler/tests/reload.rs
+§19/dev-outside examples/26_live_reload.uni
+
+# 20. Tests
+§20/test-blocks examples/19_tests.uni compiler/tests/errors/test_name_interpolation.uni compiler/tests/examples.rs
+§20/running compiler/tests/tooling.rs
+§20/timeout compiler/tests/tooling.rs
+§20/list-format compiler/tests/tooling.rs
+§20/doc-tests compiler/tests/tooling.rs
+§20/coverage compiler/tests/tooling.rs
+§20/bench compiler/tests/tooling.rs
+§20/bench-keep compiler/tests/tooling.rs bench/uni/bench.uni
+
+# 21. Async and threads
+§21/tasks compiler/tests/programs/async.uni examples/21_async.uni
+§21/task-handle compiler/tests/programs/async.uni compiler/tests/errors/copy_task.uni compiler/tests/programs/cancel_cleanup.uni
+§21/scheduler compiler/tests/programs/async.uni compiler/tests/programs/async_loops.uni
+§21/cancellation compiler/tests/programs/cancel_cleanup.uni compiler/tests/programs/drop_tasks.uni compiler/tests/programs/sqlite_cancelled_transaction.uni
+§21/await-where compiler/tests/programs/await_in_branches.uni compiler/tests/programs/async_match_guards.uni compiler/tests/errors/await_outside_async.uni compiler/tests/errors/await_in_closure.uni compiler/tests/errors/await_not_task.uni compiler/tests/errors/await_in_target.uni compiler/tests/errors/async_from_sync.uni explain:E0701 explain:E0704 explain:E0707 explain:E0708
+§21/async-closures compiler/tests/programs/async_closures.uni compiler/tests/programs/async_generic_closures.uni
+§21/async-closure-copies compiler/tests/programs/async_closures.uni compiler/tests/errors/async_closure_captures.uni
+§21/arguments compiler/tests/programs/async_copied_params.uni compiler/tests/errors/async_mut_param.uni compiler/tests/errors/async_view_param.uni compiler/tests/errors/drop_task_copy.uni explain:E0705
+§21/detach compiler/tests/programs/cancel_cleanup.uni compiler/tests/programs/http_server.uni
+§21/wait compiler/tests/programs/task_wait.uni compiler/tests/errors/wait_in_async.uni
+§21/network compiler/tests/programs/net_async.uni compiler/tests/programs/http_async.uni compiler/tests/programs/std_process.uni
+§21/threads compiler/tests/programs/closure_tasks.uni compiler/tests/errors/spawn_view.uni compiler/tests/errors/spawn_param.uni compiler/tests/errors/spawn_shared_mut.uni explain:E0706
+§21/mutex compiler/tests/programs/mutex.uni compiler/tests/programs/mutex_two_locks.uni compiler/tests/errors/mutex_locked_twice.uni compiler/tests/errors/lock_temporary.uni compiler/tests/errors/lock_view.uni compiler/tests/errors/mutex_of_view.uni explain:E0158 explain:E0712 explain:E0713
+§21/channels compiler/tests/programs/channels.uni compiler/tests/errors/receive_outside_async.uni
+§21/channel-methods compiler/tests/programs/channels.uni compiler/tests/examples.rs
+§21/blocking compiler/tests/errors/blocking_call.uni compiler/tests/errors/blocking_in_async.uni compiler/tests/errors/blocking_async_fn.uni compiler/tests/errors/fs_needs_blocking.uni explain:E0702 explain:E0703
+§21/time compiler/tests/programs/async.uni examples/21_async.uni

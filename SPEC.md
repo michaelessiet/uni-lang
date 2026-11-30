@@ -454,7 +454,9 @@ greet("Grace", greeting: "Welcome")     // any argument may be passed by name
 Parameter and return types are always written. Local types are inferred. <!--§8/signatures-->
 
 A parameter may have a default value, and any argument may be passed by name;
-the arguments without a name come first, in order. <!--§8/defaults-->
+the arguments without a name come first, in order. A default is worked out at
+each call that leaves its argument out, in the scope where the function is
+declared, so it cannot name another parameter. <!--§8/defaults-->
 
 A named function is a value of a `fn` type wherever one is expected:
 `list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
@@ -2042,7 +2044,7 @@ and the script fails if the Uni version is slower or uses more memory. <!--§17/
 ## 18. Diagnostics [core]
 
 Every error has the same parts: a stable code, one sentence saying what is
-wrong, the location, any second location that explains the cause, and a fix.
+wrong, the location, any second location that explains the cause, and a fix. <!--§18/parts-->
 
 ```
 error[E0201]: cannot assign to `total` because it is declared `const`
@@ -2055,22 +2057,22 @@ error[E0201]: cannot assign to `total` because it is declared `const`
 fix: change `const` to `var` on line 2
 ```
 
-The text form, exactly:
+The text form, exactly: <!--info-->
 
 - Line 1 is `error[CODE]: message`. Line 2 is the location of the primary
   span, `--> file:line:col`, with the path as it was given on the command
-  line.
+  line. <!--§18/text-head-->
 - Source lines follow in line order, each with its marker line beneath it.
   `^` marks the primary span and `-` marks a related one; the label follows
   the marker. The gutter is as wide as the largest line number shown, and the
-  `-->` is indented one column more than that.
+  `-->` is indented one column more than that. <!--§18/text-lines-->
 - The last part is the fix: `fix:` for a safe fix, `suggestion:` for a single
   suggestion, or `suggestions (choose one):` followed by a numbered list. An
-  error with no exact edit has no fix line.
+  error with no exact edit has no fix line. <!--§18/text-fix-->
 - Errors are written to standard error with one blank line between them.
-  There is no summary line. The exit status is 1 when there is any error.
+  There is no summary line. The exit status is 1 when there is any error. <!--§18/text-stream-->
 
-`uni check --json` prints one object per error, one per line:
+`uni check --json` prints one object per error, one per line: <!--§18/json-->
 
 ```json
 {
@@ -2098,26 +2100,26 @@ The text form, exactly:
 
 Lines and columns start at 1 and count characters; `end_col` is exclusive. An
 edit with `col` equal to `end_col` inserts text. Applying every edit of one
-fix produces the corrected file.
+fix produces the corrected file. <!--§18/positions-->
 
-Rules the compiler must follow:
+Rules the compiler must follow: <!--info-->
 
 1. One problem per error. Report the root cause and suppress errors that
-   follow from it.
+   follow from it. <!--§18/one-problem-->
 2. Plain words. State what was expected and what was found; never expose
-   compiler internals.
-3. Always point at the second location when the cause is elsewhere.
+   compiler internals. <!--§18/plain-words-->
+3. Always point at the second location when the cause is elsewhere. <!--§18/related-->
 4. A fix is an exact edit. `"confidence": "safe"` fixes are always correct and
    `uni fix` applies them. `"confidence": "suggestion"` fixes need judgement;
-   when there are several they are listed as numbered choices.
+   when there are several they are listed as numbered choices. <!--§18/exact-fix-->
 5. Codes are stable. `uni explain E0201` prints a description with a
-   before-and-after example.
+   before-and-after example. <!--§18/stable-codes-->
 6. Output is deterministic: the same input gives the same errors in the same
-   order.
+   order. <!--§18/deterministic-->
 
-Code ranges:
+Code ranges: <!--info-->
 
-| Range | Area |
+| Range | Area <!--§18/ranges--> |
 |---|---|
 | `E00xx` | Syntax and naming |
 | `E01xx` | Types |
@@ -2135,18 +2137,18 @@ points at code that is legal but almost always a mistake. It never stops a
 program from building: `uni check` exits with status 0 when there are only
 warnings, `uni build`, `run` and `test` show them and go on, `uni fix`
 applies their safe fixes, and the language server shows them as warnings.
-Warnings in the standard library are not shown.
+Warnings in the standard library are not shown. <!--§18/warnings-->
 
-| Code | Problem | Fix offered |
+| Code | Problem | Fix offered <!--§18/warning-codes--> |
 |---|---|---|
 | `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
 | `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
 | `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
 | `W0004` | A package in edition `next` (section 12.1) | None |
 
-The first codes, each with a worked example in `examples/errors/`:
+The first codes, each with a worked example in `examples/errors/`: <!--§18/first-codes-intro-->
 
-| Code | Problem | Fix offered |
+| Code | Problem | Fix offered <!--§18/first-codes--> |
 |---|---|---|
 | `E0003` | A name is in the wrong case | Safe: rename every use |
 | `E0110` | Unknown name | Suggestions: the closest declared name; for a name a standard library module has, `module.name` with the import |
@@ -2159,7 +2161,7 @@ The first codes, each with a worked example in `examples/errors/`:
 
 ## 19. Tooling [core]
 
-| Command | Does |
+| Command | Does <!--§19/commands--> |
 |---|---|
 | `uni run [--release] [--watch] [--sanitize=list] [--profile] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
@@ -2184,9 +2186,9 @@ start there unless a `uni.toml` above it says otherwise. `uni check` checks
 every file as the start of a program and reports an error in a shared file
 once; it does not require a `main`, since libraries and test files have
 none. `uni test` on several files prints each file's name before its results
-and one total at the end. Exit status is 1 when anything failed.
+and one total at the end. Exit status is 1 when anything failed. <!--§19/paths-->
 
-**Build speed.** Four things keep builds short:
+**Build speed.** Four things keep builds short: <!--§19/build-speed-->
 
 - *The build cache.* An executable is kept under a hash of everything that
   went into it: every source file of the program (the standard library's
@@ -2194,17 +2196,17 @@ and one total at the end. Exit status is 1 when anything failed.
   Building or running a program that has not changed compiles nothing. The
   cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
   recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
-  are always built, since a header may change without the program changing.
+  are always built, since a header may change without the program changing. <!--§19/cache-->
 - *A debug build in parts.* Each source file's C is a file of its own, kept in
   the cache as an object file by a hash of its C, so an edit compiles only the
   C that changed, and the parts that did change are compiled in parallel. The
   runtime is compiled once for each C compiler and its flags. Release builds
-  are one C file, so the C compiler sees the whole program.
+  are one C file, so the C compiler sees the whole program. <!--§19/parts-->
 - *Only what is used.* The C given to the compiler holds the functions
   reachable from `main` (or from the tests), so importing a large module
-  costs only the parts a program calls.
+  costs only the parts a program calls. <!--§19/reachable-->
 - *No debug information by default.* Uni's own messages (panics, failed
-  assertions) carry source positions without it.
+  assertions) carry source positions without it. <!--§19/no-debug-info-->
 
 **Output for people and for programs.** On a terminal the commands use color,
 show a spinner while the C compiler runs, and end with a summary: `✓ Built
@@ -2215,39 +2217,39 @@ can rely on it. The one such line is a release build's: `built PATH (release,
 588 KB)` on standard error, with `static`, the target, `stripped` or
 `profile` in the parentheses when they apply. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
 terminal form anywhere. Programs color their own `panic:` and `error:` lines
-by the same rules.
+by the same rules. <!--§19/output-->
 
 **The canonical format.** `uni fmt` keeps every token, comment and line break
-the program was written with, and decides everything else:
+the program was written with, and decides everything else: <!--§19/fmt-->
 
 - Four spaces of indentation for each open block or bracket group; a line
   that continues the one before (after a trailing operator, or starting with
-  `.`, `&&`, `||` or `??`) is indented one more level.
+  `.`, `&&`, `||` or `??`) is indented one more level. <!--§19/fmt-indent-->
 - One space around binary operators, after `,` and `:`, and inside
   `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
   `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,
   around `.` and `..`. A comment at the end of a line keeps the spaces before
-  it, so aligned comments stay aligned.
+  it, so aligned comments stay aligned. <!--§19/fmt-spaces-->
 - At most one blank line in a row, none just inside a block, and one after
-  every top-level declaration that ends with a block.
+  every top-level declaration that ends with a block. <!--§19/fmt-blank-lines-->
 - The lines of a multi-line string are kept exactly as written, closing
-  quotes included, since their indentation is part of the text.
+  quotes included, since their indentation is part of the text. <!--§19/fmt-multiline-->
 
 The output is checked to hold exactly the input's tokens, so formatting never
 changes what a program does; a file it cannot keep the meaning of is left
-alone and reported. Formatting twice gives the same text as formatting once.
+alone and reported. Formatting twice gives the same text as formatting once. <!--§19/fmt-safe-->
 
 **Fixes.** `uni fix` applies only fixes marked safe, which never change what a
 correct part of the program does (`const` to `var`, adding `mut` at a call,
 adding an `import`, adding `pub` in the file that declares an item). It
 checks again after each round, since one fix can make another possible, and
-reports the errors left. Suggestions are never applied automatically.
+reports the errors left. Suggestions are never applied automatically. <!--§19/fix-->
 
 **More than one error.** A syntax error does not stop the parser: it is
 reported, and parsing carries on at the next statement, the next member of
 the type, or the next declaration, so a file reports every syntax error it
 has. While a program has syntax errors, only those are reported; the rest of
-the checks wait until it parses.
+the checks wait until it parses. <!--§19/recovery-->
 
 **The language server.** `uni lsp` speaks the Language Server Protocol on
 standard input and output. It is the compiler itself: it finds the program a
@@ -2262,44 +2264,44 @@ scope and of module paths after `import`, each with its documentation comment; s
 workspace symbols; inlay hints for types that were worked out; semantic
 tokens; and folding. `editors/` holds the extensions and grammars for
 editors and highlighters, and `uni lsp --help` says how to start it from any
-other editor.
+other editor. <!--§19/lsp-->
 
 **Builds to ship and to examine.** [docs/guide/building.md](docs/guide/building.md)
-and [docs/guide/profiling.md](docs/guide/profiling.md) give the details.
+and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§19/ship-->
 
 - `--sanitize=address,undefined,thread,leak` builds with the C compiler's
   sanitizers, choosing a C compiler that has their runtime libraries (clang,
   then gcc) or naming the libraries missing. `thread` excludes `address` and
-  `leak`. `uni run` and `uni test` stop the program at the first report.
+  `leak`. `uni run` and `uni test` stop the program at the first report. <!--§19/sanitize-->
 - `--profile` is a release build with frame pointers and the Uni line of
-  every statement in its debug information.
+  every statement in its debug information. <!--§19/profile-->
 - `--static` links with musl when `musl-gcc` or `zig` is installed and
   statically with glibc otherwise, on Linux only. Such an executable cannot
   load OpenSSL, SQLite or zlib: the build warns when the program imports a
-  module that loads one, and using it returns an error that says so.
+  module that loads one, and using it returns an error that says so. <!--§19/static-->
 - `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
   clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
   runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux);
   other targets, Windows among them, are refused before any C is compiled.
-  A musl target is static.
-- `--strip` leaves out the symbols.
+  A musl target is static. <!--§19/target-->
+- `--strip` leaves out the symbols. <!--§19/strip-->
 - A release build holds no path of the machine that built it and no time:
-  the same source and C compiler give the same bytes from any folder.
+  the same source and C compiler give the same bytes from any folder. <!--§19/reproducible-->
 - The `[build]` table of `uni.toml` gives `uni build` defaults: `release`,
   `checked`, `profile`, `static` and `strip` (booleans), `cpu = "native"`,
-  `target` and `sanitize` (strings). Options on the command line add to them.
+  `target` and `sanitize` (strings). Options on the command line add to them. <!--§19/build-table-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
 take breakpoints in them and name them in backtraces. `uni debugger` writes
 scripts for both debuggers that show a `String` as its text, a list by its
 elements, a map by its size and an optional as its value or `None`. A local
-`total` appears as `total_`.
+`total` appears as `total_`. <!--§19/debugging-->
 
 **Running while writing.** `uni run --watch` builds and runs the program
 again whenever one of its files changes. While the program has errors they
 are shown and the last good build keeps running. Its state is lost at each
-restart.
+restart. <!--§19/watch-->
 
 `uni dev` keeps the program running and puts the changed code into it. The
 program's functions are called through a table; a change is compiled into a
@@ -2309,17 +2311,17 @@ program, `time.sleep_blocking`, and `dev.checkpoint()`. A task keeps the
 code it started with: a request being served finishes on the old code and
 the next one gets the new. Closures and `any` values made before the change
 run the new code when they are next called; a closure whose captures changed
-keeps the code it was made with.
+keeps the code it was made with. <!--§19/dev-->
 
 Some changes cannot be swapped in: a struct or enum whose layout changed, or
-a changed `main`. Then:
+a changed `main`. Then: <!--§19/dev-restart-->
 
 - a program that hands its state over has `main` started again in the new
-  code, with that state;
-- any other program is started again from nothing.
+  code, with that state; <!--§19/dev-handover-->
+- any other program is started again from nothing. <!--§19/dev-fresh-->
 
 Either way `uni dev` says which happened and why, as in `restarted: the type
-of Counter.count changed from i64 to String`.
+of Counter.count changed from i64 to String`. <!--§19/dev-says-->
 
 ```uni
 @experimental import dev            // an experimental module (section 14)
@@ -2340,10 +2342,10 @@ keeps what `value` gave it, a field whose type changed starts again, and
 nested structs are carried over field by field in the same way. What was not
 kept is named. An async `main` is started again this way only when no other
 task is alive at the checkpoint, since a task holds values laid out by the
-old code; otherwise the program is started again from nothing.
+old code; otherwise the program is started again from nothing. <!--§19/dev-keep-->
 
 Outside `uni dev`, `dev.keep` is its argument and `dev.checkpoint` does
-nothing; ordinary and release builds contain no table and no reload code.
+nothing; ordinary and release builds contain no table and no reload code. <!--§19/dev-outside-->
 
 ## 20. Tests [core]
 
@@ -2356,7 +2358,7 @@ test "clamp keeps values in range" {
 
 A `test` block may appear in any file and may use `?`; an error fails the
 test. Its name is fixed text: `{...}` in it is an error. `uni test file.uni` prints one line per test and a final count, and
-exits with status 1 if any test failed:
+exits with status 1 if any test failed: <!--§20/test-blocks-->
 
 ```
 ok      clamp keeps values in range
@@ -2371,7 +2373,7 @@ Results are printed in the order the tests are written, whatever order they
 finish in, each after what its test wrote, so the output is the same on every
 run. On a terminal a failing test's output is shown under its name, in one
 block, and a passing test's is not shown. Standard input is empty for every
-test. `--fail-fast` stops at the first failure in that order.
+test. `--fail-fast` stops at the first failure in that order. <!--§20/running-->
 
 ```uni
 @serial                     // runs with no other test running
@@ -2383,13 +2385,13 @@ test "answers quickly" { ... }
 
 `--timeout SECS` gives every test without `@timeout` a limit; a test that
 reaches its limit is stopped and reported as failed, with its name. With no
-limit a test may run for ever.
+limit a test may run for ever. <!--§20/timeout-->
 
 `--list` prints the tests, `FILE: NAME` for several files, without building
 anything. `--format json` prints one JSON object per line for each test
 (`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout` or `ignored`,
 `duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`.
-`--format junit` prints JUnit XML, a `testsuite` per file, for CI systems.
+`--format junit` prints JUnit XML, a `testsuite` per file, for CI systems. <!--§20/list-format-->
 
 **Doc tests.** Each ```` ```uni ```` block in a documentation comment
 (section 3) is a test named `doc NAME (line N)`, where `NAME` is what the
@@ -2403,21 +2405,21 @@ can be used. Each line of a block keeps its line in the file, so errors and
 failures name the file and line of the comment. ```` ```uni,ignore ```` is not
 built and is reported as ignored; ```` ```uni,no_run ```` is built but not run.
 Blocks marked with another language, or none, are not tests. `uni test --std`
-runs the standard library's doc tests.
+runs the standard library's doc tests. <!--§20/doc-tests-->
 
 **Coverage.** `uni test --coverage` builds with gcc's `--coverage` and
 reports, after the results, the share of each file's statements that the
 tests ran, from `gcov`. `--coverage-out FILE` also writes the counts as an
 lcov file, which editors and CI services read. Without gcc and gcov (or the C
 compiler in `UNI_CC` and the `gcov` in `UNI_GCOV`) it stops with an error that
-says which is missing.
+says which is missing. <!--§20/coverage-->
 
 **Benchmarks.** `uni bench` builds each file that has `@bench` functions as a
 release build and times them, one at a time. Each is called in batches whose
 size is doubled until a batch takes a twentieth of a second, then timed batch
 by batch for a second (`UNI_BENCH_MS` changes this), and the median time per
 call is reported with the median absolute deviation and the fastest and
-slowest batch:
+slowest batch: <!--§20/bench-->
 
 ```uni
 @experimental import bench
@@ -2437,7 +2439,7 @@ bench   sort_small                             3.7 ns/call  ± 0.0 ns  (3.6 ns .
 `bench.keep(value)` gives back `value`, after telling the C compiler that
 anything may read or change it; `@experimental import bench` brings it in,
 since the module is experimental (section 14). A file's `@bench`
-functions do not run in `uni test`.
+functions do not run in `uni test`. <!--§20/bench-keep-->
 
 ## 21. Async and threads [core]
 
@@ -2460,11 +2462,11 @@ async fn main(): Result<void> {
 once, where `T` is the function's return type; the task runs the next time the
 current task waits. `await task` waits for it and gives its value. `spawn(()
 => work())` runs a closure on a worker thread and also returns a `Task<T>`.
-`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds.
+`time.sleep(ms)` returns a `Task<void>` that finishes after `ms` milliseconds. <!--§21/tasks-->
 
 `Task<T>` is an owned handle. It moves and cannot be copied; `await` consumes
 it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
-and cancels it, and dropping a task that was never awaited cancels it too.
+and cancels it, and dropping a task that was never awaited cancels it too. <!--§21/task-handle-->
 
 **Scheduler.** No hidden threads: every `async fn` compiles to a state machine
 (a frame holding its locals, and a function that resumes it), and all of them
@@ -2472,7 +2474,7 @@ run on one thread, taking turns at each `await` that has to wait. Tasks run in
 the order they become ready. Worker threads, one per core, start the first
 time `spawn` is called. The program ends when `main` finishes; tasks still
 waiting then are cancelled. If every task is waiting and nothing can wake them,
-the program stops with a panic.
+the program stops with a panic. <!--§21/scheduler-->
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
 waiting (or before it starts). The task it was waiting for is cancelled
@@ -2488,7 +2490,7 @@ the channel ahead of the others. A spawned closure cannot be interrupted; its
 result is thrown away when it arrives. A timer simply stops counting.
 Cleanup that must happen when a task is cancelled, such as giving a
 connection back to a pool or rolling a transaction back, goes in a
-`defer`.
+`defer`. <!--§21/cancellation-->
 
 **Where `await` goes.** Only inside an `async fn` or an async closure (E0701).
 Its operand must be a task (E0708). It may appear anywhere in an expression,
@@ -2498,10 +2500,10 @@ the right side of `&&`, `||` and `??`, where it waits only if that part runs. It
 `items[await index()] = 1` (E0707). An `async fn` can only be called from
 another `async fn` (E0704), or from a closure, which gives the task back to its
 caller as in `r.get("/notes", (req) => list_notes(req, app))`; this is how a
-handler reaches state, since there are no mutable globals.
+handler reaches state, since there are no mutable globals. <!--§21/await-where-->
 
 **Async closures.** `async (params) => body` is a closure whose body may
-`await`. Its type is `fn(Params): Task<R>`: calling it starts a task.
+`await`. Its type is `fn(Params): Task<R>`: calling it starts a task. <!--§21/async-closures-->
 
 ```uni
 r.get("/notes", async (req) => {
@@ -2520,7 +2522,7 @@ shared state behind `shared mut` or a `Mutex` (section 8.2). An async closure
 may be written inside a generic function; a value of a type parameter is copied with
 `.copy()` like any other, so the type argument must own its data and be one
 that can be copied (E0315, E0316; section 11), as for the type parameters of a
-generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`.
+generic `async fn`. `main` may be `async fn main()` or `async fn main(): Result<void>`. <!--§21/async-closure-copies-->
 
 **Arguments.** A task keeps its arguments until it finishes, after its caller
 has moved on. So an `async fn` copies its read-only arguments when it is
@@ -2530,18 +2532,18 @@ object. Later changes by the caller do not reach the task. `own` parameters
 move in without a copy. A value that cannot be copied, such as one whose type
 has `drop` (section 10.7), is taken with `own`, or as a `shared` handle (E0705). An `async fn` cannot take `mut` parameters, slices of
 views such as `[str]`, or borrowed closures (E0705), and it cannot return a
-view.
+view. <!--§21/arguments-->
 
 **Detached tasks.** `task.detach()` lets a task run to its end with nobody
 waiting for it (dropping a task cancels it instead); its result is dropped.
 A detached task still running when `main` ends is cancelled.
 A handler that streams server-sent events detaches the task that produces
-them.
+them. <!--§21/detach-->
 
 **Waiting outside async code.** `task.wait()` blocks the current thread until
 a task from `spawn` finishes and gives its result, so a `main` that is not
 async, a `test` or a worker thread can collect spawned work. It is
-`@blocking`; in an async function write `await` instead (E0703).
+`@blocking`; in an async function write `await` instead (E0703). <!--§21/wait-->
 
 **Network I/O.** Sockets never block the event loop: `net` and `http`
 operations in async code are tasks that wait in the loop's `poll()` along with
@@ -2549,7 +2551,7 @@ timers, and many connections proceed at once on the one thread. Looking up a
 host name runs on a worker thread. Pipes to child processes wait in the same
 `poll()`, and so does waiting for a child to end on Linux; elsewhere a worker
 thread waits. Each operation has a `_blocking` version for
-code that is not async.
+code that is not async. <!--§21/network-->
 
 **Threads.** A spawned closure takes no parameters, owns what it captures, and
 captures and returns only values that are safe to send to another thread: owned
@@ -2557,7 +2559,7 @@ values without views, and `shared` (never `shared mut` or `weak`) handles
 (E0706). The counts of a `shared T` change with atomic instructions only when
 handles of `T` are captured by or returned from a spawned closure, or held in a
 `Mutex` or `Channel`; every other `shared T` keeps plain counts. Data that
-several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`.
+several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`. <!--§21/threads-->
 
 **Mutexes.** `Mutex.new(value)` moves a value into a `Mutex<T>`, a handle with
 an atomic count: like a `shared` handle it is copied, not moved, and every
@@ -2576,13 +2578,13 @@ releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
 Two different mutexes may be locked in one statement, in the order it reaches
 them; as in C, threads that lock the same two in opposite orders can wait for
 each other forever. Locking a mutex the same thread already holds through
-another handle to it is a panic instead of a hang.
+another handle to it is a panic instead of a hang. <!--§21/mutex-->
 
 **Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
 threads send to and receive from, in order. Like a mutex it is a handle, and
-it holds only values that are safe to send (E0706).
+it holds only values that are safe to send (E0706). <!--§21/channels-->
 
-| Method | Meaning |
+| Method | Meaning <!--§21/channel-methods--> |
 |---|---|
 | `ch.send(own value)` | Adds a value; never waits. Sending on a closed channel is a panic |
 | `ch.receive(): Task<T?>` | Waits for the next value without blocking; async functions only. `None` once the channel is closed and empty |
@@ -2619,11 +2621,11 @@ is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
 that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
 cannot be `@blocking` or call a blocking function (E0703), since waiting would
 stop every other task; run such work with `spawn`, whose closures may block.
-Blocking functions cannot be called where waiting is forbidden.
+Blocking functions cannot be called where waiting is forbidden. <!--§21/blocking-->
 
-**The `time` module.**
+**The `time` module.** <!--info-->
 
-| Function | Meaning |
+| Function | Meaning <!--§21/time--> |
 |---|---|
 | `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
@@ -2662,6 +2664,7 @@ implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
 interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
+signature    = { attribute } [ "async" ] "fn" NAME "(" [ param { "," param } ] ")" [ ":" return_type ]
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
@@ -2690,28 +2693,48 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
 condition    = expr | "const" binding "=" expr
 arm          = pattern { "|" pattern } [ "if" expr ] "=>" arm_body
 arm_body     = expr | block | place assign_op expr | "return" [ expr ] | "break" | "continue"
-pattern      = literal | "_" | NAME | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
+pattern      = [ "-" ] INT | CHAR | STRING | "true" | "false" | "_" | [ "mut" ] NAME
+             | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"
 binding      = NAME | "_" | "(" binding { "," binding } ")"
 
-expr         = binary expression over the operators in section 6
+place        = postfix
+assign_op    = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+
+expr         = operand { binary_op operand }
              | expr "??" ( "return" [ expr ] | "break" | "continue" )
-primary      = literal | NAME | path | "(" expr { "," expr } ")"
+binary_op    = one of the binary operators of section 6, which gives their precedence
+operand      = { "-" | "!" | "~" | "&" } postfix { "as" type }
+postfix      = primary { "." NAME | "." INT | "?." NAME | "?" | "!" | ".*" | "[" expr "]"
+             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ] }
+primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
-             | type "{" [ field_init { "," field_init } ] "}"
+             | type "{" [ field_init { ( "," | newline ) field_init } ] "}"
              | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
                "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
-call         = primary [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ]
+field_init   = NAME ":" expr | expr [ ":" expr ]
+closure_param = NAME [ ":" type ]
 argument     = [ NAME ":" ] [ "mut" ] expr
+literal      = INT | FLOAT | CHAR | STRING | C_STRING | "true" | "false" | "null"
+path         = NAME { "." NAME }
 
 STRING       = '"' { char | escape | interpolation } '"'
              | '"""' newline { line } indent '"""'
 interpolation = "{" expr [ ":" format ] "}"
+format       = [ "<" | ">" | "0" ] [ DIGITS ] [ "." DIGITS ] [ "x" ]
 ```
+
+`NAME`, `TYPE_NAME`, `INT`, `FLOAT`, `CHAR`, `C_STRING` and `DIGITS` are the
+tokens of section 3, where the rules for newlines are too. <!--info-->
+
+**[later]** The grammar takes some forms that the compiler does not build
+yet, each refused with E0900: `&mut` return types, generic interfaces,
+defaults in variant fields, array sizes other than an integer literal, tuple
+bindings inside tuple bindings, and tuple bindings in `if const`. <!--§23/not-yet-->
 
 ## 24. Open questions
 

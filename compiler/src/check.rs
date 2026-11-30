@@ -5871,8 +5871,10 @@ impl<'a> Checker<'a> {
             _ => {
                 // The operands have the value's type: a `Result<i64>` or `i64?` expected of `a * b`
                 // is an `i64` made into one afterwards.
+                let before = self.diags.len();
                 let (mut a, mut b) = if op.is_comparison() { self.unify_operands(l, r, None, true) } else { self.unify_operands(l, r, exp.map(literal_target), true) };
-                if a.ty.is_poison() || b.ty.is_poison() {
+                // An operand already reported is the one problem (SPEC.md section 18, rule 1).
+                if a.ty.is_poison() || b.ty.is_poison() || self.diags.len() > before {
                     return ir::Expr::poison(span);
                 }
                 // Text compares as text whether owned or viewed.

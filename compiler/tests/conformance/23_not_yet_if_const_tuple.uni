@@ -1,0 +1,7 @@
+// §23/not-yet: tuple bindings in `if const` are not built yet: E0900.
+fn main() {
+    const pair: (i64, i64)? = Some((1, 2))
+    if const (a, b) = pair {
+        print(1)
+    }
+}

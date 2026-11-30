@@ -108,8 +108,9 @@ function expressionFamily(header) {
   return {
     [n('binary_expression')]: $ =>
       choice(
+        // `??` groups to the right, `a ?? b ?? c` being `a ?? (b ?? c)`; the others to the left.
         ...BINARY_OPERATORS.map(([operator, precedence]) =>
-          prec.left(precedence, seq(field('left', E($)), field('operator', operator), field('right', E($)))),
+          (operator === '??' ? prec.right : prec.left)(precedence, seq(field('left', E($)), field('operator', operator), field('right', E($)))),
         ),
         // `opt ?? return 0`: the right side may leave instead of giving a value.
         prec.left(

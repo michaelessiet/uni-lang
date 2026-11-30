@@ -1199,6 +1199,12 @@ impl<'a> Parser<'a> {
             Tok::Ident(n) if n == "_" => Ok(Pattern::Wild(self.advance().span)),
             Tok::Ident(n) if is_type_name(&n) => {
                 let name = self.ident()?;
+                // `Shape.Circle(r)`: the type is known in a pattern (SPEC.md section 9.2).
+                if self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(v) if is_type_name(v)) {
+                    let dot = self.span();
+                    return Err(Diagnostic::new("E0001", "a pattern names a variant without its type", name.span.to(dot), "write the variant's name alone")
+                        .fix(format!("remove `{}.`", name.name), vec![crate::diag::edit(name.span.to(dot), "")]));
+                }
                 let args = if self.eat(&Tok::LParen) {
                     let mut args = vec![];
                     while !self.at(&Tok::RParen) {
