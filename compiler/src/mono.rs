@@ -336,11 +336,17 @@ impl Mono {
     }
 
     fn rewrite(&mut self, fid: FnId, map: &HashMap<u32, Ty>) {
-        let mut f = self.p.fns[fid].clone();
-        for l in &mut f.locals {
+        // The function's parts are taken out while they are rewritten, rather than the whole
+        // function copied: nothing reads a function while it is rewritten, and copying each
+        // one cost as much as the rest of this pass.
+        let mut locals = std::mem::take(&mut self.p.fns[fid].locals);
+        for l in &mut locals {
             l.ty = self.subst(&l.ty, map);
         }
-        f.ret = self.subst(&f.ret, map);
+        self.p.fns[fid].locals = locals;
+        let ret = self.p.fns[fid].ret.clone();
+        self.p.fns[fid].ret = self.subst(&ret, map);
+        let mut body = std::mem::replace(&mut self.p.fns[fid].body, ir::Block { stmts: vec![] });
         let mut visit = |e: &mut ir::Expr| {
             e.ty = self.subst(&e.ty, map);
             match &mut e.kind {
@@ -388,7 +394,7 @@ impl Mono {
                 _ => {}
             }
         };
-        ir::walk_block_mut(&mut f.body, &mut visit);
-        self.p.fns[fid] = f;
+        ir::walk_block_mut(&mut body, &mut visit);
+        self.p.fns[fid].body = body;
     }
 }
