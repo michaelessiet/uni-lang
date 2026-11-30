@@ -861,6 +861,7 @@ fn run_tests(o: &Options) -> i32 {
                 _ => println!("{}: {}", file, name),
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
         return 0;
     }
     queue.items.lock().unwrap().1 = true;
