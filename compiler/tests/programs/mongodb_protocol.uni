@@ -17,9 +17,9 @@ fn urls() {
         match mongodb.parse_url(url) {
             Ok(o) => {
                 print("{o}")
-                print("  user \"{o.username}\", a {o.password.len}-byte password, auth source \"{o.auth_source}\", mechanism \"{o.auth_mechanism}\", tls {o.tls}")
+                print("  user \"{o.user}\", a {o.password.len}-byte password, auth source \"{o.auth_source}\", mechanism \"{o.auth_mechanism}\", tls {o.tls}")
                 print("  replica set \"{o.replica_set}\", direct {o.direct_connection}, read preference \"{o.read_preference}\", app \"{o.app_name}\"")
-                print("  limits {o.connect_timeout_ms} {o.timeout_ms} {o.max_pool_size}, write concern {o.write_concern}")
+                print("  limits {o.connect_timeout_ms} {o.timeout_ms} {o.max_connections}, write concern {o.write_concern}")
             }
             Err(e) => print("unexpected: {e.message}"),
         }

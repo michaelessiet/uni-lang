@@ -51,6 +51,8 @@ kinds may be used on the same database; they wait for each other.
 | `sqlite.open_blocking(path): Result<Database>` | The same, on this thread |
 | `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)` | A `Value` to bind to a placeholder |
 | `sqlite.boolean(b)` | `true` as 1 and `false` as 0, as SQLite keeps them |
+| `sqlite.is_duplicate_key(e): bool` | Whether an error is a unique index or primary key broken (`UNIQUE constraint failed`) |
+| `sqlite.is_timeout(e): bool` | Whether an error is a lock another connection held longer than the 5 s a statement waits (`database is locked`) |
 
 For NULL, write `sqlite.Value.Null`.
 

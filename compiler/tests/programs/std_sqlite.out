@@ -33,6 +33,7 @@ rolled back: Err(Error { message: "kept" }), still there: 1
 Err(Error { message: "cannot run \"selct * from people\": near \"selct\": syntax error" })
 Err(Error { message: "cannot run \"select * from nobody\": no such table: nobody" })
 Err(Error { message: "cannot run \"insert into people (name) values (?)\": UNIQUE constraint failed: people.name" })
+duplicate key: true false, timeout: false true
 Err(Error { message: "cannot run \"insert into people (name) values (null)\": NOT NULL constraint failed: people.name" })
 Err(Error { message: "cannot run \"insert into people (name, age) values (?, ?)\": 1 value was given for 2 placeholders" })
 Err(Error { message: "cannot run \"select ?\": 2 values were given for 1 placeholder" })

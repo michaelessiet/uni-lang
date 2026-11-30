@@ -1,0 +1,40 @@
+warning[W0002]: type `Options` is deprecated: use `mongodb.Config`, named as in the other database clients
+fix: use `Config` instead
+warning[W0002]: type `Options` is deprecated: use `mongodb.Config`, named as in the other database clients
+fix: use `Config` instead
+warning[W0002]: function `open` is deprecated: use `postgres.connect_with`
+fix: use `connect_with` instead
+warning[W0002]: function `config` is deprecated: use `postgres.parse_url`
+fix: use `parse_url` instead
+warning[W0002]: function `open` is deprecated: use `mysql.connect`, which takes the URL now
+fix: use `connect` instead
+warning[W0002]: function `open` is deprecated: use `redis.connect_with`
+fix: use `connect_with` instead
+warning[W0002]: method `next` is deprecated: use `receive`, as for channels and other messages
+fix: use `receive` instead
+warning[W0002]: method `try_next` is deprecated: use `try_receive`
+fix: use `try_receive` instead
+warning[W0002]: method `next` is deprecated: use `receive`, as for channels and other messages
+fix: use `receive` instead
+warning[W0002]: function `open_blocking` is deprecated: use `postgres.connect_with_blocking`
+fix: use `connect_with_blocking` instead
+warning[W0002]: function `open_blocking` is deprecated: use `mysql.connect_blocking`, which takes the URL now
+fix: use `connect_blocking` instead
+warning[W0002]: function `open_blocking` is deprecated: use `redis.connect_with_blocking`
+fix: use `connect_with_blocking` instead
+warning[W0002]: method `next_blocking` is deprecated: use `receive_blocking`
+fix: use `receive_blocking` instead
+warning[W0002]: method `next_blocking` is deprecated: use `receive_blocking`
+fix: use `receive_blocking` instead
+warning[W0002]: method `ok` is deprecated: use `is_success`; `ok()` on a `Result` gives an optional
+fix: use `is_success` instead
+warning[W0002]: method `success` is deprecated: use `is_success`
+fix: use `is_success` instead
+warning[W0002]: method `enabled` is deprecated: use `is_enabled`
+fix: use `is_enabled` instead
+warning[W0002]: method `as_f64` is deprecated: use `as_number`, as in `json`
+fix: use `as_number` instead
+warning[W0002]: type `Options` is deprecated: use `mongodb.Config`, named as in the other database clients
+fix: use `Config` instead
+warning[W0002]: method `as_date` is deprecated: use `to_date`: it reads text and can fail, so it gives a `Result`
+fix: use `to_date` instead

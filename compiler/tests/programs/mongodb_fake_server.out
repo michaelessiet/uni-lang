@@ -25,6 +25,7 @@ Err(Error { message: "a replacement cannot hold update operators such as \"$set\
 5
 0
 {"ok": 1.0}
+Ok()
 Err(Error { message: "frobnicate failed: no such command: 'frobnicate' (code 59, CommandNotFound)" })
 6 inserts from tasks at once
 Ok(6)
@@ -32,6 +33,7 @@ Ok(Some({"_id": 12, "task": 2}))
 Err(Error { message: "the MongoDB client is closed" })
 ["hello", "saslStart", "saslContinue", "insert", "find", "getMore", "killCursors", "update", "aggregate", "delete", "ping", "frobnicate"]
 true
+connect_with: Ok()
 starved: true true
 the slow one answered: Some(true)
 hung up: true

@@ -52,5 +52,5 @@ fn main() {
     print(i)
     const rows: List<List<i64>> = [[1, 2], [3]]
     print(total(rows))
-    print(process.output("echo", keys) ?? "failed".copy())
+    print(process.output_blocking("echo", keys) ?? "failed".copy())
 }

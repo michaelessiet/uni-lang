@@ -196,14 +196,21 @@ pub enum Value implements Display {
         }
     }
 
-    /// A `Double`, or an integer as a float.
-    pub fn as_f64(self): f64? {
+    /// A `Double`, or an integer as a float, as `json.Value.as_number` and `Document.number` give
+    /// them.
+    pub fn as_number(self): f64? {
         return match self {
             Double(x) => Some(x),
             Int32(n) => Some(n as f64),
             Int64(n) => Some(n as f64),
             _ => None,
         }
+    }
+
+    /// The old name of `as_number`.
+    @deprecated("use `as_number`, as in `json`", replace: "as_number")
+    pub fn as_f64(self): f64? {
+        return self.as_number()
     }
 
     /// The boolean of a `Bool`; `None` for other values.
@@ -378,7 +385,7 @@ pub struct Document implements Display {
     /// The field as a number: a `Double`, an `Int32` or an `Int64`.
     pub fn number(self, key: str): f64? {
         const i = self.index(key)?
-        return self.list[i].value.as_f64()
+        return self.list[i].value.as_number()
     }
 
     /// The field as a boolean.

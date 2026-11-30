@@ -67,22 +67,22 @@ true (error) WRONGTYPE no
 true
 $2|hi|
 -- urls
-localhost 6379 tls=false user= pass= db=0 name= protocol=2 timeout=10000 max=10
-localhost 6380 tls=false user= pass= db=2 name= protocol=2 timeout=10000 max=10
-cache.example.com 6390 tls=true user=user pass=p@ss:word db=15 name= protocol=2 timeout=10000 max=10
-127.0.0.1 6379 tls=false user= pass=secret db=0 name= protocol=2 timeout=10000 max=10
-::1 7000 tls=false user=alice pass= db=0 name= protocol=2 timeout=10000 max=10
-h 6379 tls=false user= pass= db=3 name=worker protocol=3 timeout=500 max=2
-127.0.0.1 6379 tls=false user= pass= db=0 name= protocol=2 timeout=10000 max=10
-h 6379 tls=false user= pass= db=4 name= protocol=2 timeout=10000 max=10
-error: a Redis URL starts with redis:// or rediss://
-error: bad Redis URL: the port "port" is not a number
-error: bad Redis URL: the port 70000 is out of range
-error: bad Redis URL: the database number "x" is not a number
-error: bad Redis URL: the protocol is 2 or 3, not 4
-error: bad Redis URL: unknown option "colour"
-error: bad Redis URL: an IPv6 address is missing its `]`
-error: bad Redis URL: a `%` escape is not hexadecimal
+localhost 6379 tls=disable user= pass= db=0 name= protocol=2 timeout=10000 max=10
+localhost 6380 tls=disable user= pass= db=2 name= protocol=2 timeout=10000 max=10
+cache.example.com 6390 tls=verify-full user=user pass=p@ss:word db=15 name= protocol=2 timeout=10000 max=10
+127.0.0.1 6379 tls=disable user= pass=secret db=0 name= protocol=2 timeout=10000 max=10
+::1 7000 tls=disable user=alice pass= db=0 name= protocol=2 timeout=10000 max=10
+h 6379 tls=disable user= pass= db=3 name=worker protocol=3 timeout=500 max=2
+127.0.0.1 6379 tls=disable user= pass= db=0 name= protocol=2 timeout=10000 max=10
+h 6379 tls=disable user= pass= db=4 name= protocol=2 timeout=10000 max=10
+error: invalid Redis URL: it must start with redis:// or rediss://
+error: invalid Redis URL: the port "port" is not a number
+error: invalid Redis URL: the port 70000 is out of range
+error: invalid Redis URL: the database number "x" is not a number
+error: invalid Redis URL: the protocol is 2 or 3, not 4
+error: invalid Redis URL: unknown option "colour"
+error: invalid Redis URL: an IPv6 address is missing its `]`
+error: invalid Redis URL: a `%` escape is not hexadecimal
 -- client
 Some("hello world")
 Some("WRONGTYPE Operation against a key holding the wrong kind of value")

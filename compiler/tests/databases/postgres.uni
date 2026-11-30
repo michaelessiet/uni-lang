@@ -63,7 +63,7 @@ async fn main(): Result<void> {
     }
     const sep = if url.contains("?") { "&" } else { "?" }
     const db = await postgres.connect("{url}{sep}TimeZone=UTC&application_name=uni-test&max_connections=3")?
-    print("pool of {db.config().max_connections}, application {db.config().application_name}")
+    print("pool of {db.config().max_connections}, application {db.config().app_name}, ping {await db.ping()}")
 
     // A schema in one `exec`: the simple protocol runs several statements.
     await db.exec("drop table if exists uni_test_people; drop table if exists uni_test_kinds;\n create table uni_test_people (id serial primary key, name text not null unique, age int, height float8, photo bytea);\n create index on uni_test_people (age)")?
@@ -155,7 +155,7 @@ async fn main(): Result<void> {
     print(await db.query("select * from nobody"))
     const dup = await db.exec("insert into uni_test_people (name) values ($1)", [sql.text("Ada")])
     print(dup)
-    print("sqlstate: {postgres.sqlstate(dup.err()!)} {postgres.sqlstate(error("other"))}")
+    print("sqlstate: {postgres.sqlstate(dup.err()!)} {postgres.sqlstate(error("other"))}, duplicate key: {postgres.is_duplicate_key(dup.err()!)}")
     print(await db.exec("insert into uni_test_people (name) values (null)"))
     print(await db.query("select nme from uni_test_people"))
     print(await db.exec("insert into uni_test_people (name, age) values ($1, $2)", [sql.text("Mo")]))
@@ -198,7 +198,7 @@ async fn main(): Result<void> {
     var slow_cfg = capped.config()
     slow_cfg.acquire_timeout_ms = 100
     slow_cfg.query_timeout_ms = 0
-    const one = await postgres.open(slow_cfg)?
+    const one = await postgres.connect_with(slow_cfg)?
     const busy = one.query("select pg_sleep(0.5)")
     await time.sleep(50)
     const starved = await one.query("select 1")

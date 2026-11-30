@@ -44,8 +44,14 @@ fn stability_packages() {
     for name in &names {
         let main = format!("compiler/tests/stability/{}/main.uni", name);
         let out = uni_in(&root(), &["check", &main]);
-        let got = String::from_utf8_lossy(&out.stderr).replace(&shown_root, "");
-        let want = std::fs::read_to_string(dir.join(name).join("expected")).unwrap_or_default();
+        let mut got = String::from_utf8_lossy(&out.stderr).replace(&shown_root, "");
+        let mut want = std::fs::read_to_string(dir.join(name).join("expected")).unwrap_or_default();
+        // A package about the standard library keeps only the headline and the fix of each
+        // message in `headlines`: the places in the standard library move as it changes.
+        if let Ok(h) = std::fs::read_to_string(dir.join(name).join("headlines")) {
+            got = got.lines().filter(|l| l.starts_with("warning[") || l.starts_with("error[") || l.starts_with("fix: ") || l.starts_with("uni: ")).map(|l| format!("{}\n", l)).collect();
+            want = h;
+        }
         let fails = want.starts_with("uni: ") || want.contains("\nuni: ") || want.contains("error[");
         if got != want || out.status.code() != Some(if fails { 1 } else { 0 }) {
             failures.push(format!("{}: exit status {:?}\n--- got\n{}--- want\n{}", name, out.status.code(), got, want));

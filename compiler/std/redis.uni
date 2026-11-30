@@ -758,25 +758,28 @@ pub struct Config {
     pub host: String = "127.0.0.1"
     /// The server's port.
     pub port: i64 = 6379
-    /// TLS, as `rediss://` asks for. The server's certificate is checked as `net.connect_tls`
-    /// does, unless `verify` is false.
-    pub tls: bool = false
-    /// With `tls`, whether the server's certificate must be valid for `host` and signed by a
-    /// trusted authority. False encrypts without checking, for tests only.
-    pub verify: bool = true
+    /// Whether to use TLS and how far to check the server's certificate. `rediss://` gives
+    /// `VerifyFull`, which checks it as `net.connect_tls` does, and `rediss://...?verify=false`
+    /// gives `Require`, which encrypts without checking, for tests only. A Redis server cannot
+    /// offer TLS after connecting, so `Prefer` is refused.
+    pub tls: net.TlsMode = net.TlsMode.Disable
     /// With `tls`, a PEM file of the certificates to trust instead of the system's.
     pub ca_file: String = ""
     /// For an ACL user; empty for the default user.
-    pub username: String = ""
+    pub user: String = ""
     /// Empty for a server without a password.
     pub password: String = ""
     /// The database number, which `SELECT` chooses.
     pub db: i64 = 0
-    /// The name `CLIENT SETNAME` gives the connections; empty for none.
-    pub name: String = ""
+    /// The name `CLIENT SETNAME` gives the connections, which `CLIENT LIST` shows; empty for
+    /// none. The URL's `name`.
+    pub app_name: String = ""
     /// 2 for RESP2, or 3 for RESP3, asked for with `HELLO 3` (Redis 6 or newer).
     pub protocol: i64 = 2
-    /// How long a connect, and each read or write, may wait, in milliseconds; 0 for no limit.
+    /// How long connecting, TLS and logging in may take, together; 0 for no limit.
+    pub connect_timeout_ms: i64 = 10000
+    /// How long each read or write may wait once connected; 0 for no limit. A blocking command
+    /// such as `blpop` may wait its own time on top of this.
     pub timeout_ms: i64 = 10000
     /// How many connections the client may open at once.
     pub max_connections: i64 = 10
@@ -792,20 +795,29 @@ pub struct Config {
 }
 
 /// A `Config` from a URL: `redis://[[user]:password@]host[:port][/db][?options]`, or
-/// `rediss://` for TLS. The options are `protocol`, `name`, `timeout_ms`, `max_connections`,
-/// `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms`, `db`, and for TLS `verify`
-/// (`true` or `false`) and `ca_file`, as in `redis://localhost/2?protocol=3&name=worker`. The user and the password may
-/// hold `%XX` escapes.
+/// `rediss://` for TLS. The options are `protocol`, `name`, `connect_timeout_ms`, `timeout_ms`,
+/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms`, `db`, and for
+/// TLS `verify` (`true` or `false`) and `ca_file`, as in
+/// `redis://localhost/2?protocol=3&name=worker`. The user and the password may hold `%XX`
+/// escapes. An error starts `invalid Redis URL:`.
 pub fn parse_url(url: str): Result<Config> {
+    const c = read_url(url)
+    if const e = c.err() {
+        return error("invalid Redis URL: {e.message}")
+    }
+    return c
+}
+
+fn read_url(url: str): Result<Config> {
     var cfg = Config {}
     var start = 0
     if url.starts_with("redis://") {
         start = 8
     } else if url.starts_with("rediss://") {
         start = 9
-        cfg.tls = true
+        cfg.tls = net.TlsMode.VerifyFull
     } else {
-        return error("a Redis URL starts with redis:// or rediss://")
+        return error("it must start with redis:// or rediss://")
     }
     var end = url.len
     var query = ""
@@ -827,10 +839,10 @@ pub fn parse_url(url: str): Result<Config> {
     if at >= 0 {
         const user_info = url[start..at]
         if const colon = user_info.find(":") {
-            cfg.username = unescape(user_info[0..colon])?
+            cfg.user = unescape(user_info[0..colon])?
             cfg.password = unescape(user_info[colon + 1..user_info.len])?
         } else {
-            cfg.username = unescape(user_info)?
+            cfg.user = unescape(user_info)?
         }
         start = at + 1
     }
@@ -840,14 +852,14 @@ pub fn parse_url(url: str): Result<Config> {
     if rest.starts_with("[") {
         const close = rest.find("]") ?? -1
         if close < 0 {
-            return error("bad Redis URL: an IPv6 address is missing its `]`")
+            return error("an IPv6 address is missing its `]`")
         }
         host = rest[1..close]
         const after = rest[close + 1..rest.len]
         if after.starts_with(":") {
             port_text = after[1..after.len]
         } else if after.len > 0 {
-            return error("bad Redis URL: \"{after}\" after the address")
+            return error("\"{after}\" after the address")
         }
     } else if const colon = rest.find(":") {
         host = rest[0..colon]
@@ -859,7 +871,7 @@ pub fn parse_url(url: str): Result<Config> {
     if port_text.len > 0 {
         cfg.port = number(port_text, "port")?
         if cfg.port < 1 || cfg.port > 65535 {
-            return error("bad Redis URL: the port {cfg.port} is out of range")
+            return error("the port {cfg.port} is out of range")
         }
     }
     if path.len > 0 {
@@ -876,12 +888,14 @@ pub fn parse_url(url: str): Result<Config> {
             if key == "protocol" {
                 cfg.protocol = number(value, "protocol")?
                 if cfg.protocol != 2 && cfg.protocol != 3 {
-                    return error("bad Redis URL: the protocol is 2 or 3, not {cfg.protocol}")
+                    return error("the protocol is 2 or 3, not {cfg.protocol}")
                 }
             } else if key == "name" || key == "client_name" {
-                cfg.name = value.copy()
+                cfg.app_name = value.copy()
             } else if key == "timeout_ms" {
                 cfg.timeout_ms = number(value, "timeout_ms")?
+            } else if key == "connect_timeout_ms" {
+                cfg.connect_timeout_ms = number(value, key)?
             } else if key == "max_connections" {
                 cfg.max_connections = number(value, "max_connections")?
             } else if key == "acquire_timeout_ms" {
@@ -894,13 +908,15 @@ pub fn parse_url(url: str): Result<Config> {
                 cfg.ca_file = value.copy()
             } else if key == "verify" {
                 if value != "true" && value != "false" {
-                    return error("bad Redis URL: verify is true or false, not \"{value}\"")
+                    return error("verify is true or false, not \"{value}\"")
                 }
-                cfg.verify = value == "true"
+                if cfg.tls != net.TlsMode.Disable {
+                    cfg.tls = if value == "true" { net.TlsMode.VerifyFull } else { net.TlsMode.Require }
+                }
             } else if key == "db" {
                 cfg.db = number(value, "database number")?
             } else {
-                return error("bad Redis URL: unknown option \"{key}\"")
+                return error("unknown option \"{key}\"")
             }
         }
     }
@@ -910,7 +926,7 @@ pub fn parse_url(url: str): Result<Config> {
 fn number(text: str, what: str): Result<i64> {
     const n = i64.parse(text)
     if n.is_error() || text.starts_with("-") || text.starts_with("+") {
-        return error("bad Redis URL: the {what} \"{text}\" is not a number")
+        return error("the {what} \"{text}\" is not a number")
     }
     return n
 }
@@ -935,12 +951,12 @@ fn unescape(text: str): Result<String> {
     while i < text.len {
         if text[i] == '%' {
             if i + 2 >= text.len {
-                return error("bad Redis URL: a `%` escape is cut short")
+                return error("a `%` escape is cut short")
             }
             const hi = hex_digit(text[i + 1])
             const lo = hex_digit(text[i + 2])
             if hi < 0 || lo < 0 {
-                return error("bad Redis URL: a `%` escape is not hexadecimal")
+                return error("a `%` escape is not hexadecimal")
             }
             out.push((hi * 16 + lo) as u8)
             i += 3
@@ -951,7 +967,7 @@ fn unescape(text: str): Result<String> {
     }
     return match String.from_utf8(out) {
         Ok(s) => Ok(s.copy()),
-        Err(_) => error("bad Redis URL: a `%` escape is not UTF-8"),
+        Err(_) => error("a `%` escape is not UTF-8"),
     }
 }
 
@@ -969,13 +985,13 @@ fn hello(cfg: Config): (List<u8>, i64) {
     if cfg.protocol == 3 {
         var c = command(["HELLO", "3"])
         if cfg.password.len > 0 {
-            const user = if cfg.username.len > 0 { cfg.username.copy() } else { "default".copy() }
+            const user = if cfg.user.len > 0 { cfg.user.copy() } else { "default".copy() }
             c = c.arg("AUTH").arg(user).arg(cfg.password)
         }
         p.add(c)
     } else if cfg.password.len > 0 {
-        if cfg.username.len > 0 {
-            p.cmd(["AUTH", cfg.username, cfg.password])
+        if cfg.user.len > 0 {
+            p.cmd(["AUTH", cfg.user, cfg.password])
         } else {
             p.cmd(["AUTH", cfg.password])
         }
@@ -983,8 +999,8 @@ fn hello(cfg: Config): (List<u8>, i64) {
     if cfg.db != 0 {
         p.cmd(["SELECT", "{cfg.db}"])
     }
-    if cfg.name.len > 0 {
-        p.cmd(["CLIENT", "SETNAME", cfg.name])
+    if cfg.app_name.len > 0 {
+        p.cmd(["CLIENT", "SETNAME", cfg.app_name])
     }
     return (p.req.copy(), p.count)
 }
@@ -1023,23 +1039,23 @@ fn connect_error(cfg: Config, e: Error): Error {
 /// TLS on a new connection, when the configuration asks for it.
 async fn secure(cfg: shared Config, own opened: Result<net.Conn>): Result<net.Conn> {
     const conn = opened?
-    if !cfg.tls {
+    if cfg.tls == net.TlsMode.Disable {
         return conn
     }
-    return await net.start_tls(conn.with_timeout(cfg.timeout_ms), cfg.host, cfg.verify, false, cfg.ca_file)
+    return await net.start_tls(conn.with_timeout(cfg.connect_timeout_ms), cfg.host, cfg.tls.is_verified(), cfg.tls == net.TlsMode.VerifyCa, cfg.ca_file)
 }
 
 @blocking
 fn secure_blocking(cfg: shared Config, own opened: Result<net.Conn>): Result<net.Conn> {
     const conn = opened?
-    if !cfg.tls {
+    if cfg.tls == net.TlsMode.Disable {
         return conn
     }
-    return net.start_tls_blocking(conn.with_timeout(cfg.timeout_ms), cfg.host, cfg.verify, false, cfg.ca_file)
+    return net.start_tls_blocking(conn.with_timeout(cfg.connect_timeout_ms), cfg.host, cfg.tls.is_verified(), cfg.tls == net.TlsMode.VerifyCa, cfg.ca_file)
 }
 
 async fn dial(cfg: shared Config): Result<net.Conn> {
-    const opened = await secure(cfg, await net.connect(cfg.host, cfg.port, cfg.timeout_ms))
+    const opened = await secure(cfg, await net.connect(cfg.host, cfg.port, cfg.connect_timeout_ms))
     if const e = opened.err() {
         return Err(connect_error(cfg, e))
     }
@@ -1048,7 +1064,7 @@ async fn dial(cfg: shared Config): Result<net.Conn> {
     if start.1 == 0 {
         return conn
     }
-    const t = await talk(cfg, conn, start.0, start.1, cfg.timeout_ms)
+    const t = await talk(cfg, conn, start.0, start.1, cfg.connect_timeout_ms)
     var failed = t.failure.copy()
     if failed == None {
         failed = hello_error(cfg, t.replies)
@@ -1062,7 +1078,7 @@ async fn dial(cfg: shared Config): Result<net.Conn> {
 
 @blocking
 fn dial_blocking(cfg: shared Config): Result<net.Conn> {
-    const opened = secure_blocking(cfg, net.connect_blocking(cfg.host, cfg.port, cfg.timeout_ms))
+    const opened = secure_blocking(cfg, net.connect_blocking(cfg.host, cfg.port, cfg.connect_timeout_ms))
     if const e = opened.err() {
         return Err(connect_error(cfg, e))
     }
@@ -1071,7 +1087,7 @@ fn dial_blocking(cfg: shared Config): Result<net.Conn> {
     if start.1 == 0 {
         return conn
     }
-    const t = talk_blocking(cfg, conn, start.0, start.1, cfg.timeout_ms)
+    const t = talk_blocking(cfg, conn, start.0, start.1, cfg.connect_timeout_ms)
     var failed = t.failure.copy()
     if failed == None {
         failed = hello_error(cfg, t.replies)
@@ -2418,29 +2434,53 @@ fn new_client(cfg: shared Config, conn: net.Conn): Client {
 /// so a wrong address or password shows at once.
 pub async fn connect(url: str): Result<Client> {
     const cfg = parse_url(url)?
-    return await open(cfg)
+    return await connect_with(cfg)
 }
 
 /// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(url: str): Result<Client> {
     const cfg = parse_url(url)?
-    return open_blocking(cfg)
+    return connect_with_blocking(cfg)
 }
 
-/// Connects with a `Config`.
-pub async fn open(config: Config): Result<Client> {
+/// As `connect`, from a `Config`.
+pub async fn connect_with(config: Config): Result<Client> {
+    check_config(config)?
     const cfg = shared config.copy()
     const conn = await dial(cfg)?
     return new_client(cfg, conn)
 }
 
-/// `open` for code that is not async.
+/// `connect_with` for code that is not async.
 @blocking
-pub fn open_blocking(config: Config): Result<Client> {
+pub fn connect_with_blocking(config: Config): Result<Client> {
+    check_config(config)?
     const cfg = shared config.copy()
     const conn = dial_blocking(cfg)?
     return new_client(cfg, conn)
+}
+
+/// The old name of `connect_with`.
+@deprecated("use `redis.connect_with`", replace: "connect_with")
+pub async fn open(config: Config): Result<Client> {
+    return await connect_with(config)
+}
+
+/// The old name of `connect_with_blocking`.
+@deprecated("use `redis.connect_with_blocking`", replace: "connect_with_blocking")
+@blocking
+pub fn open_blocking(config: Config): Result<Client> {
+    return connect_with_blocking(config)
+}
+
+fn check_config(c: Config): Result<void> {
+    if c.tls == net.TlsMode.Prefer {
+        return error("cannot connect to Redis at {address(c)}: a Redis server cannot offer TLS after connecting, so TlsMode.Prefer is refused; use Disable, Require or VerifyFull")
+    }
+    if c.max_connections < 1 {
+        return error("cannot connect to Redis at {address(c)}: max_connections must be at least 1")
+    }
 }
 
 /// Whether an error is an operation that ran out of time.
@@ -2543,9 +2583,9 @@ pub struct Subscriber {
 
     /// The next message, waiting up to `timeout_ms` for each read (0 for no limit); `None`
     /// once the subscriber is closed or the server has closed the connection. Running out of
-    /// time is an error that `redis.is_timeout` recognizes, after which `next` may be called
+    /// time is an error that `redis.is_timeout` recognizes, after which `receive` may be called
     /// again.
-    pub async fn next(self, timeout_ms: i64 = 0): Result<Message?> {
+    pub async fn receive(self, timeout_ms: i64 = 0): Result<Message?> {
         _ = await self.reader.receive()
         defer self.reader.send(true)
         while true {
@@ -2562,9 +2602,9 @@ pub struct Subscriber {
         return None
     }
 
-    /// `next` for code that is not async.
+    /// `receive` for code that is not async.
     @blocking
-    pub fn next_blocking(self, timeout_ms: i64 = 0): Result<Message?> {
+    pub fn receive_blocking(self, timeout_ms: i64 = 0): Result<Message?> {
         _ = self.reader.receive_blocking()
         defer self.reader.send(true)
         while true {
@@ -2581,7 +2621,20 @@ pub struct Subscriber {
         return None
     }
 
-    /// Closes the connection. A task waiting in `next` gets `None`.
+    /// The old name of `receive`.
+    @deprecated("use `receive`, as for channels and other messages", replace: "receive")
+    pub async fn next(self, timeout_ms: i64 = 0): Result<Message?> {
+        return await self.receive(timeout_ms)
+    }
+
+    /// The old name of `receive_blocking`.
+    @deprecated("use `receive_blocking`", replace: "receive_blocking")
+    @blocking
+    pub fn next_blocking(self, timeout_ms: i64 = 0): Result<Message?> {
+        return self.receive_blocking(timeout_ms)
+    }
+
+    /// Closes the connection. A task waiting in `receive` gets `None`.
     pub fn close(own self) {
         self.state.lock().closed = true
         if self.reader.try_receive() != None {

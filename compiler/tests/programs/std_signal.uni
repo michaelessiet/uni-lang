@@ -1,4 +1,4 @@
-// The `signal` module: listening in async code and on a thread, `try_next`, `ignore`.
+// The `signal` module: listening in async code and on a thread, `try_receive`, `ignore`.
 // §13/signal
 @experimental import signal
 import time
@@ -8,11 +8,11 @@ async fn main(): Result<void> {
     const usr = signal.listen([signal.Signal.User1, signal.Signal.User2])?
     print(signal.Signal.Terminate.number())
     signal.raise(signal.Signal.User1)?
-    print(await usr.next()?)
+    print(await usr.receive()?)
     signal.raise(signal.Signal.User2)?
-    print(usr.try_next())
-    print(usr.try_next())
-    const waiting = stop.next()
+    print(usr.try_receive())
+    print(usr.try_receive())
+    const waiting = stop.receive()
     await time.sleep(10)
     signal.raise(signal.Signal.Terminate)?
     print(await waiting?)
@@ -20,7 +20,7 @@ async fn main(): Result<void> {
     usr.close()
     const t = spawn(() => {
         const l = signal.listen([signal.Signal.Hangup]) ?? panic("no")
-        return l.next_blocking() ?? panic("no")
+        return l.receive_blocking() ?? panic("no")
     })
     await time.sleep(20)
     signal.raise(signal.Signal.Hangup)?

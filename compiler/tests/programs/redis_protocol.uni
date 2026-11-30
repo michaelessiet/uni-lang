@@ -235,7 +235,7 @@ fn urls() {
     ]
     for c in cases {
         match redis.parse_url(c) {
-            Ok(cfg) => print("{cfg.host} {cfg.port} tls={cfg.tls} user={cfg.username} pass={cfg.password} db={cfg.db} name={cfg.name} protocol={cfg.protocol} timeout={cfg.timeout_ms} max={cfg.max_connections}"),
+            Ok(cfg) => print("{cfg.host} {cfg.port} tls={cfg.tls} user={cfg.user} pass={cfg.password} db={cfg.db} name={cfg.app_name} protocol={cfg.protocol} timeout={cfg.timeout_ms} max={cfg.max_connections}"),
             Err(e) => print("error: {e.message}"),
         }
     }
@@ -284,7 +284,7 @@ async fn client(): Result<void> {
     var cfg = redis.parse_url("redis://127.0.0.1:{l.port}")?
     cfg.timeout_ms = 100
     cfg.max_connections = 1
-    const r = await redis.open(cfg)?
+    const r = await redis.connect_with(cfg)?
     // Each answer goes on a new connection, as the fake server closes each one: a command on
     // a kept connection that the server closed goes on a new one.
     print(await r.get("greeting")?)

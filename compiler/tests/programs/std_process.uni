@@ -3,18 +3,18 @@ import process
 @blocking
 fn blocking_part(): Result<void> {
     // The two simple functions.
-    print(process.output("printf", ["%s-%s\n", "a", "b"])?)
-    print(process.run("sh", ["-c", "exit 3"])?)
+    print(process.output_blocking("printf", ["%s-%s\n", "a", "b"])?)
+    print(process.run_blocking("sh", ["-c", "exit 3"])?)
 
     // Output and error apart, and the exit status.
     const out = process.command("sh", ["-c", "echo out; echo err >&2; exit 2"]).output_blocking()?
-    print("{out.status} {out.status.code} {out.status.success()}")
+    print("{out.status} {out.status.code} {out.status.is_success()}")
     print("stdout {out.text().trim()}, stderr {out.error_text().trim()}")
 
     // Input, and much output on both streams at once, which must not get stuck.
     const big = "x".repeat(200000)
     const echoed = process.command("sh", ["-c", "cat; cat >&2 < /dev/null; yes e | head -c 300000 >&2"]).stdin_text(big).output_blocking()?
-    print("{echoed.stdout.len} {echoed.stderr.len} {echoed.status.success()}")
+    print("{echoed.stdout.len} {echoed.stderr.len} {echoed.status.is_success()}")
 
     // The folder and the environment.
     const here = process.command("sh", ["-c", "pwd"]).cwd("compiler/tests").output_blocking()?
@@ -30,7 +30,7 @@ fn blocking_part(): Result<void> {
 
     // Inherited output, and input given to `status`.
     const st = process.command("sh", ["-c", "read line; echo \"got $line\""]).stdin_text("hello\n").status_blocking()?
-    print(st.success())
+    print(st.is_success())
 
     // A child to talk to.
     var cat = process.command("cat", []).stdin(process.Stdio.Piped).stdout(process.Stdio.Piped).spawn()?
@@ -48,7 +48,7 @@ fn blocking_part(): Result<void> {
     var a = process.command("printf", ["c\\nb\\na\\n"]).stdout(process.Stdio.Piped).spawn()?
     const sorted = process.command("sort", []).stdin_from(mut a.stdout).output_blocking()?
     print(sorted.text().trim().split("\n").to_list())
-    print(a.wait_blocking()?.success())
+    print(a.wait_blocking()?.is_success())
 
     // Killing a child that would run for long.
     const sleeper = process.command("sleep", ["30"]).spawn()?
@@ -68,7 +68,7 @@ fn blocking_part(): Result<void> {
     print(process.command("pwd", []).cwd("no/such/folder").output_blocking())
     print(process.command("cat", []).stdin_text("x").spawn())
     print(process.command("true", []).spawn()?.stdout.read_blocking())
-    print(process.output("sh", ["-c", "exit 4"]))
+    print(process.output_blocking("sh", ["-c", "exit 4"]))
 }
 
 async fn async_part(): Result<void> {

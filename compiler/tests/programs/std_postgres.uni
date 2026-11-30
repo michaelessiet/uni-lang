@@ -22,8 +22,8 @@ fn configs() {
         "user",
     ]
     for t in texts {
-        match postgres.config(t) {
-            Ok(c) => print("{c} user={c.user} password={c.password} app={c.application_name} connect={c.connect_timeout_ms} timeout={c.timeout_ms} pool={c.max_connections} settings={c.settings}"),
+        match postgres.parse_url(t) {
+            Ok(c) => print("{c} user={c.user} password={c.password} app={c.app_name} connect={c.connect_timeout_ms} timeout={c.timeout_ms} pool={c.max_connections} settings={c.settings}"),
             Err(e) => print("error: {e.message}"),
         }
     }

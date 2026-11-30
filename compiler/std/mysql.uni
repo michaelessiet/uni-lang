@@ -55,30 +55,14 @@ pub fn boolean(b: bool): Value {
 
 // ---------- configuration ----------
 
-/// How a connection uses TLS.
-pub enum SslMode implements Display {
-    /// Never.
-    Disabled
-    /// When the server offers it, without checking its certificate. The default, as in MySQL's
-    /// own client.
-    Preferred
-    /// Always, without checking the certificate: protects against listening, not against a
-    /// server that pretends.
-    Required
-    /// Always, with a certificate signed by a trusted one: `ssl_ca`, or the system's.
-    VerifyCa
-    /// As `VerifyCa`, and the certificate must be for the host connected to.
-    VerifyIdentity
-
-    /// The name used in URLs: `verify-identity`.
-    pub fn display(self): String {
-        return match self {
-            Disabled => "disabled".copy(),
-            Preferred => "preferred".copy(),
-            Required => "required".copy(),
-            VerifyCa => "verify-ca".copy(),
-            VerifyIdentity => "verify-identity".copy(),
-        }
+/// The name a URL's `ssl-mode` gives a TLS mode: `verify-identity` for `VerifyFull`.
+fn ssl_mode_name(mode: net.TlsMode): str {
+    return match mode {
+        Disable => "disabled",
+        Prefer => "preferred",
+        Require => "required",
+        VerifyCa => "verify-ca",
+        VerifyFull => "verify-identity",
     }
 }
 
@@ -94,11 +78,12 @@ pub struct Config implements Display {
     pub password: String = ""
     /// The database to use; empty for none.
     pub database: String = ""
-    /// Whether to use TLS and how far to check the server's certificate.
-    pub ssl_mode: SslMode = SslMode.Preferred
-    /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyIdentity`; empty for the
-    /// system's (or `SSL_CERT_FILE`).
-    pub ssl_ca: String = ""
+    /// Whether to use TLS and how far to check the server's certificate: the URL's `ssl-mode`.
+    /// `Prefer` is the default, as in MySQL's own client.
+    pub tls: net.TlsMode = net.TlsMode.Prefer
+    /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`; empty for the
+    /// system's (or `SSL_CERT_FILE`). The URL's `ssl-ca`.
+    pub ca_file: String = ""
     /// How long connecting, TLS and logging in may take, together.
     pub connect_timeout_ms: i64 = 10000
     /// How long each read and write of a statement may wait; 0 for no limit. Past it the
@@ -124,9 +109,9 @@ pub struct Config implements Display {
     /// The URL, without the password: `mysql://ana@db.example.com:3306/shop?ssl-mode=required`.
     pub fn display(self): String {
         const host = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
-        var out = "mysql://{escape(self.user)}@{host}:{self.port}/{escape(self.database)}?ssl-mode={self.ssl_mode}"
-        if self.ssl_ca.len > 0 {
-            out.push("&ssl-ca={escape(self.ssl_ca)}")
+        var out = "mysql://{escape(self.user)}@{host}:{self.port}/{escape(self.database)}?ssl-mode={ssl_mode_name(self.tls)}"
+        if self.ca_file.len > 0 {
+            out.push("&ssl-ca={escape(self.ca_file)}")
         }
         return out
     }
@@ -136,11 +121,19 @@ pub struct Config implements Display {
 /// is the same. Parts written with `%XX` are decoded. The parameters are `ssl-mode` (`disabled`,
 /// `preferred`, `required`, `verify-ca` or `verify-identity`), `ssl-ca` (a file),
 /// `connect-timeout`, `timeout`, `query-timeout`, `acquire-timeout`, `idle-timeout` and
-/// `max-lifetime` (milliseconds), and `max-connections`.
+/// `max-lifetime` (milliseconds), and `max-connections`. An error starts `invalid MySQL URL:`.
 pub fn parse_url(url: str): Result<Config> {
+    const c = read_url(url)
+    if const e = c.err() {
+        return error("invalid MySQL URL: {e.message}")
+    }
+    return c
+}
+
+fn read_url(url: str): Result<Config> {
     const scheme = if url.starts_with("mysql://") { 8 } else if url.starts_with("mariadb://") { 10 } else { 0 }
     if scheme == 0 {
-        return error("cannot read the MySQL URL: it must start with mysql://")
+        return error("it must start with mysql://")
     }
     const q = url.find("?") ?? url.len
     const rest = url[scheme..q]
@@ -165,13 +158,13 @@ pub fn parse_url(url: str): Result<Config> {
     if hostpart.starts_with("[") {
         const close = hostpart.find("]") ?? 0
         if close == 0 {
-            return error("cannot read the MySQL URL: a `[` before the host has no `]`")
+            return error("a `[` before the host has no `]`")
         }
         c.host = hostpart[1..close].copy()
         const after = hostpart[close + 1..hostpart.len]
         if after.len > 0 {
             if !after.starts_with(":") {
-                return error("cannot read the MySQL URL: `{after}` after the host")
+                return error("`{after}` after the host")
             }
             port_text = after[1..after.len]
         }
@@ -182,12 +175,12 @@ pub fn parse_url(url: str): Result<Config> {
         c.host = unescape(hostpart)?
     }
     if c.host.len == 0 {
-        return error("cannot read the MySQL URL: it names no host")
+        return error("it names no host")
     }
     if port_text.len > 0 {
         c.port = i64.parse(port_text) ?? 0
         if c.port < 1 || c.port > 65535 {
-            return error("cannot read the MySQL URL: the port must be a number from 1 to 65535, not `{port_text}`")
+            return error("the port must be a number from 1 to 65535, not `{port_text}`")
         }
     }
     if query.len > 0 {
@@ -199,9 +192,9 @@ pub fn parse_url(url: str): Result<Config> {
             const key = pair[0..eq].to_lower().replace("_", "-")
             const value = unescape(if eq < pair.len { pair[eq + 1..pair.len] } else { "" })?
             if key == "ssl-mode" || key == "sslmode" {
-                c.ssl_mode = ssl_mode_named(value)?
+                c.tls = ssl_mode_named(value)?
             } else if key == "ssl-ca" || key == "sslca" {
-                c.ssl_ca = value.copy()
+                c.ca_file = value.copy()
             } else if key == "connect-timeout" {
                 c.connect_timeout_ms = number_param(key, value)?
             } else if key == "timeout" {
@@ -217,40 +210,40 @@ pub fn parse_url(url: str): Result<Config> {
             } else if key == "max-connections" {
                 c.max_connections = number_param(key, value)?
                 if c.max_connections < 1 {
-                    return error("cannot read the MySQL URL: max-connections must be at least 1")
+                    return error("max-connections must be at least 1")
                 }
             } else {
-                return error("cannot read the MySQL URL: unknown parameter `{key}`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout, query-timeout, acquire-timeout, idle-timeout, max-lifetime and max-connections")
+                return error("unknown parameter `{key}`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout, query-timeout, acquire-timeout, idle-timeout, max-lifetime and max-connections")
             }
         }
     }
     return c
 }
 
-fn ssl_mode_named(name: str): Result<SslMode> {
+fn ssl_mode_named(name: str): Result<net.TlsMode> {
     const n = name.to_lower().replace("_", "-")
     if n == "disabled" {
-        return SslMode.Disabled
+        return net.TlsMode.Disable
     }
     if n == "preferred" {
-        return SslMode.Preferred
+        return net.TlsMode.Prefer
     }
     if n == "required" {
-        return SslMode.Required
+        return net.TlsMode.Require
     }
     if n == "verify-ca" {
-        return SslMode.VerifyCa
+        return net.TlsMode.VerifyCa
     }
     if n == "verify-identity" {
-        return SslMode.VerifyIdentity
+        return net.TlsMode.VerifyFull
     }
-    return error("cannot read the MySQL URL: ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `{name}`")
+    return error("ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `{name}`")
 }
 
 fn number_param(key: str, value: str): Result<i64> {
     const n = i64.parse(value) ?? -1
     if n < 0 {
-        return error("cannot read the MySQL URL: {key} must be a whole number, not `{value}`")
+        return error("{key} must be a whole number, not `{value}`")
     }
     return n
 }
@@ -275,7 +268,7 @@ fn unescape(text: str): Result<String> {
             const hi = if i + 2 < text.len + 0 { hex_digit(text[i + 1]) } else { -1 }
             const lo = if i + 2 < text.len + 0 { hex_digit(text[i + 2]) } else { -1 }
             if i + 2 >= text.len || hi < 0 || lo < 0 {
-                return error("cannot read the MySQL URL: `%` must be followed by two hexadecimal digits")
+                return error("`%` must be followed by two hexadecimal digits")
             }
             out.push((hi * 16 + lo) as u8)
             i += 3
@@ -321,14 +314,14 @@ fn escape(text: str): String {
 
 /// Connects to the server at `url` (see `parse_url`) and gives a pool of connections to it, with
 /// one open already, so that a wrong password or an unreachable server shows here.
-pub async fn open(url: str): Result<Database> {
-    return await connect(parse_url(url)?)
+pub async fn connect(url: str): Result<Database> {
+    return await connect_with(parse_url(url)?)
 }
 
-/// `open` for code that is not async.
+/// `connect` for code that is not async.
 ///
 /// ```uni,no_run
-/// const db = mysql.open_blocking("mysql://app:secret@localhost:3306/shop")?
+/// const db = mysql.connect_blocking("mysql://app:secret@localhost:3306/shop")?
 /// const rows = db.query_blocking("select name from products where price < ?", [mysql.int(10)])?
 /// for row in rows {
 ///     print(row.text("name"))
@@ -336,21 +329,34 @@ pub async fn open(url: str): Result<Database> {
 /// db.close_blocking()
 /// ```
 @blocking
-pub fn open_blocking(url: str): Result<Database> {
-    return connect_blocking(parse_url(url)?)
+pub fn connect_blocking(url: str): Result<Database> {
+    return connect_with_blocking(parse_url(url)?)
 }
 
-/// As `open`, from a `Config`.
-pub async fn connect(config: Config): Result<Database> {
+/// As `connect`, from a `Config`.
+pub async fn connect_with(config: Config): Result<Database> {
     check_config(config)?
     return database(config, await open_session(config)?)
 }
 
-/// `connect` for code that is not async.
+/// `connect_with` for code that is not async.
 @blocking
-pub fn connect_blocking(config: Config): Result<Database> {
+pub fn connect_with_blocking(config: Config): Result<Database> {
     check_config(config)?
     return database(config, open_session_blocking(config)?)
+}
+
+/// The old name of `connect`.
+@deprecated("use `mysql.connect`, which takes the URL now", replace: "connect")
+pub async fn open(url: str): Result<Database> {
+    return await connect(url)
+}
+
+/// The old name of `connect_blocking`.
+@deprecated("use `mysql.connect_blocking`, which takes the URL now", replace: "connect_blocking")
+@blocking
+pub fn open_blocking(url: str): Result<Database> {
+    return connect_blocking(url)
 }
 
 fn check_config(c: Config): Result<void> {
@@ -760,6 +766,13 @@ pub fn sqlstate(e: Error): String? {
     }
     const at = rfind(m, ", SQLSTATE ")?
     return m[at + 11..m.len - 1].copy()
+}
+
+/// Whether an error is a duplicate key in a unique index (error 1062, or 1586 where the server
+/// names the key).
+pub fn is_duplicate_key(e: Error): bool {
+    const code = error_code(e)
+    return code == Some(1062) || code == Some(1586)
 }
 
 fn rfind(text: str, part: str): i64? {
@@ -1180,8 +1193,8 @@ async fn log_in(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
     if (flags & CLIENT_SSL) != 0 {
         var w = Wire { seq: 1 }
         await conn.write_bytes(w.frame(ssl_request(flags)))?
-        const (verify, any_host) = verify_of(c.ssl_mode)
-        const secured = await net.start_tls(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
+        const (verify, any_host) = verify_of(c.tls)
+        const secured = await net.start_tls(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ca_file)
         keep = secured.is_error()
         conn = secured?
         seq = 2
@@ -1217,8 +1230,8 @@ fn log_in_blocking(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
     if (flags & CLIENT_SSL) != 0 {
         var w = Wire { seq: 1 }
         conn.write_bytes_blocking(w.frame(ssl_request(flags)))?
-        const (verify, any_host) = verify_of(c.ssl_mode)
-        const secured = net.start_tls_blocking(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ssl_ca)
+        const (verify, any_host) = verify_of(c.tls)
+        const secured = net.start_tls_blocking(conn.with_timeout(left(deadline)), c.host, verify, any_host, c.ca_file)
         keep = secured.is_error()
         conn = secured?
         seq = 2
@@ -1264,10 +1277,10 @@ fn with_where(c: Config, own r: Result<Session>): Result<Session> {
 }
 
 /// Whether the certificate is checked at all, and whether only its signature.
-fn verify_of(mode: SslMode): (bool, bool) {
+fn verify_of(mode: net.TlsMode): (bool, bool) {
     return match mode {
         VerifyCa => (true, true),
-        VerifyIdentity => (true, false),
+        VerifyFull => (true, false),
         _ => (false, false),
     }
 }
@@ -1357,16 +1370,16 @@ fn client_caps(server: i64, c: Config): Result<i64> {
     }
     caps = caps & server
     const offered = (server & CLIENT_SSL) != 0
-    match c.ssl_mode {
-        Disabled => {}
-        Preferred => {
+    match c.tls {
+        Disable => {}
+        Prefer => {
             if offered {
                 caps = caps | CLIENT_SSL
             }
         }
         _ => {
             if !offered {
-                return error("the server does not offer TLS, and ssl-mode={c.ssl_mode} needs it")
+                return error("the server does not offer TLS, and ssl-mode={ssl_mode_name(c.tls)} needs it")
             }
             caps = caps | CLIENT_SSL
         }

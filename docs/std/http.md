@@ -235,9 +235,9 @@ fn answer(req: http.Request): http.Response {
 |---|---|---|
 | `http.get(url)` | `http.get_blocking(url)` | A `GET` on a new connection, closed after the response |
 | `http.post(url, body, content_type = "application/json")` | `http.post_blocking` | A `POST` with a text body |
-| `http.send(method, url, headers, body: str)` | `http.send_blocking` | Any request |
+| `http.send(method, url, headers, body: [u8])` | `http.send_blocking` | Any request; the body is bytes, as `Client.send` takes it |
 
-Each gives a `Result<Response>`; `r.ok()` tells whether the status is 2xx, and `r.text()`,
+Each gives a `Result<Response>`; `r.is_success()` tells whether the status is 2xx, and `r.text()`,
 `r.json()` and `r.header(name)` read it. Header lookups ignore case.
 
 A `http.Client` keeps connections open for later requests to the same server. Its fields, all
@@ -312,7 +312,7 @@ with no message to continue, and a client frame without a mask (or a server fram
 
 | Function | Gives |
 |---|---|
-| `http.encode(text)`, `http.decode(text)` | Text made safe for a query (`%XX`), and back |
+| `http.is_timeout(e)` | Whether an error is a time limit that ran out, as `net.is_timeout` |
 | `http.content_type_for(name)` | The content type for a file name, by extension |
 | `http.http_date(unix_ms)` | `Sun, 06 Nov 1994 08:49:37 GMT` |
 | `http.reason(status)` | The usual text for a status code, as `Not Found` |
@@ -356,7 +356,7 @@ does not control; most programs need not change them. What to look at:
 
 Client calls fail with the network error (see [`net`](net.md#errors)) or a message about a
 bad URL or response; a status such as 404 or 500 is not an error, so check `r.status` or
-`r.ok()`. On the server, a handler always returns a `Response`; requests that are too large,
+`r.is_success()`. On the server, a handler always returns a `Response`; requests that are too large,
 too slow or ambiguous are answered with 400, 408, 413, 414, 431, 501 or 505 before they reach
 it, and a handler that takes longer than `handler_timeout_ms` is answered with 503.
 
@@ -364,4 +364,17 @@ Client errors about limits: `the server's response headers are larger than N byt
 `the response body is larger than N bytes`, `cannot decompress gzip data: it decompresses to
 more than N bytes, the limit`, `the request took longer than its time limit: timed out`, and
 `cannot follow the redirect from A to B: it would leave https for http`. Time limits end in
-`timed out`, which `net.is_timeout` recognizes.
+`timed out`, which `http.is_timeout` (and `net.is_timeout`) recognizes.
+
+## Old names
+
+These still work and warn (W0002); see [api-guidelines.md](api-guidelines.md).
+
+| Old | New |
+|---|---|
+| `r.ok()` | `r.is_success()`, which `uni fix` writes: `ok()` on a `Result` gives an optional, so a `bool` method of that name read wrongly |
+| `http.encode(text)` | `url.encode(text)`, which is the same |
+| `http.decode(text)` | `url.decode_form(text)`, which reports a bad escape instead of keeping it |
+
+`http.send` and `send_blocking` take the body as `[u8]`, as `Client.send` does; before, they
+took `str`. Write `"text".bytes().to_list()`, or use `post` for text.

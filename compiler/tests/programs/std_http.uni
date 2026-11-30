@@ -1,5 +1,6 @@
 import http
 import json
+import url
 
 fn hello(req: http.Request): http.Response {
     if req.path() == "/echo" {
@@ -27,7 +28,7 @@ fn main(): Result<void> {
     const b = http.post_blocking("http://127.0.0.1:{port}/echo", "\{\"x\": 1\}")?
     print(b.text())
     const c = http.get_blocking("http://127.0.0.1:{port}/missing")?
-    print("{c.status} {c.ok()} {c.text().trim()}")
+    print("{c.status} {c.is_success()} {c.text().trim()}")
     print(http.get_blocking("http://127.0.0.1:1/"))
     const secure = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
     const secure_port = secure.port()
@@ -39,6 +40,6 @@ fn main(): Result<void> {
     print(s.text())
     tls_worker.wait()
     secure.close()
-    print(http.encode("a b&c/é"))
-    print(http.decode("a+b%26c%2F%C3%A9"))
+    print(url.encode("a b&c/é"))
+    print(url.decode_form("a+b%26c%2F%C3%A9")?)
 }

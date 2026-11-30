@@ -2,26 +2,53 @@
 //! folder, an environment and input; it runs to the end with its output collected, or starts
 //! with pipes to talk to while it runs, and the pipes of one may feed another.
 //!
-//! A program is looked up on `PATH` unless its name holds a `/`. In async code, `output`,
-//! `status` and `wait` return tasks that wait on the event loop; each has a `_blocking` version.
+//! A program is looked up on `PATH` unless its name holds a `/`. Waiting for a program is
+//! async, as waiting on the network is: `run`, `output`, `status` and `wait` return tasks that
+//! wait on the event loop, and each has a `_blocking` version for code that is not async.
 //!
 //! ```uni,no_run
-//! const text = process.output("echo", ["hello"])?
+//! const text = process.output_blocking("echo", ["hello"])?
 //! assert text == "hello\n"
 //! ```
 import sys
 
-/// Runs `program` with the same standard input and output, and gives its exit status: 128 plus
-/// the signal number if a signal stopped it.
+/// Runs `program` with the same standard input, output and error, and gives its exit status:
+/// 128 plus the signal number if a signal stopped it.
+pub fn run(program: str, args: [str]): Task<Result<i64>> {
+    const c = command(program, args)
+    const go = async () => code_of(await c.status())
+    return go()
+}
+
+fn code_of(own r: Result<Status>): Result<i64> {
+    return r?.code
+}
+
+/// `run` for code that is not async.
 @blocking
-pub fn run(program: str, args: [str]): Result<i64> {
+pub fn run_blocking(program: str, args: [str]): Result<i64> {
     return sys.process_run(program, args)
 }
 
-/// Runs `program` with its standard output collected; an error if it cannot start or exits with
-/// a status other than 0.
+/// Runs `program` with its standard output collected, and its standard input and error shared;
+/// an error if it cannot start or exits with a status other than 0.
+pub fn output(program: str, args: [str]): Task<Result<String>> {
+    const c = command(program, args).stdin(Stdio.Inherit).stderr(Stdio.Inherit)
+    const go = async () => text_of(c.program, await c.output())
+    return go()
+}
+
+fn text_of(program: str, own r: Result<Output>): Result<String> {
+    const o = r?
+    if !o.status.is_success() {
+        return error("\"{program}\" exited with status {o.status.code}")
+    }
+    return o.text()
+}
+
+/// `output` for code that is not async.
 @blocking
-pub fn output(program: str, args: [str]): Result<String> {
+pub fn output_blocking(program: str, args: [str]): Result<String> {
     return sys.process_output(program, args)
 }
 
@@ -246,8 +273,14 @@ pub struct Status implements Display {
     pub signal: i64 = 0
 
     /// Whether it exited with status 0.
-    pub fn success(self): bool {
+    pub fn is_success(self): bool {
         return self.code == 0 && self.signal == 0
+    }
+
+    /// The old name of `is_success`.
+    @deprecated("use `is_success`", replace: "is_success")
+    pub fn success(self): bool {
+        return self.is_success()
     }
 
     /// `exit status 3` or `killed by signal 9`.

@@ -201,7 +201,7 @@ fn edit_text(initial: str): Result<String> {
         args.push(parts[k])
     }
     args.push(path)
-    const status = process.run(parts[0], args)?
+    const status = process.run_blocking(parts[0], args)?
     if status != 0 {
         return error("{editor} stopped with status {status}; nothing saved")
     }

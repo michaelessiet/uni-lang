@@ -27,7 +27,7 @@ fn main(): Result<void> {
     print(doc.get("title")?.as_text())
     print(doc.get_path("server.port")?.as_int())
     print(doc.get_path("server.timeouts.write")?.as_float())
-    print(doc.get_path("server.started")!.as_date()?.year)
+    print(doc.get_path("server.started")!.to_date()?.year)
     for u in doc.get("users")?.as_array() ?? [] {
         print("{u.get("name")?.as_text()} {u.get("admin")?.as_bool() ?? false}")
     }
@@ -67,7 +67,7 @@ Tables keep the order their keys were written in. Printing a value writes it as 
 | `v.at(i): Value?` | An array's element |
 | `v.as_text()`, `v.as_int()`, `v.as_float()`, `v.as_bool()` | The value, if it is of that kind; `as_float` takes integers too |
 | `v.as_array(): List<Value>?`, `v.as_table(): Map<String, Value>?` | Copies |
-| `v.as_date(): Result<date.DateTime>` | A date with or without a time; a local time is taken as UTC |
+| `v.to_date(): Result<date.DateTime>` | A date with or without a time; a local time is taken as UTC. It reads text and can fail, so it is a `to_` method and gives a `Result` |
 | `v.keys(): List<String>`, `v.len(): i64` | A table's keys; the length of an array or table |
 | `v.to_json(): json.Value` | The same value as [JSON](json.md), dates as strings |
 
@@ -82,3 +82,9 @@ table made by dotted keys or inline, adding to an inline table or an array, inte
 fit in `i64`, leading zeros, `_` not between digits, invalid escapes, control characters,
 dates that do not exist. Tables and arrays may nest 128 deep, headers and dotted keys included. Errors name the line:
 `invalid TOML on line 7: the key "port" is defined twice`.
+
+## Old names
+
+`v.as_date()` still works and warns (W0002), and `uni fix` writes `v.to_date()`: an `as_`
+method gives an optional view of what a value holds, and a `to_` method converts and may fail
+([api-guidelines.md](api-guidelines.md)).

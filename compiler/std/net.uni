@@ -143,12 +143,12 @@ pub struct Listener {
     pub port: i64
 
     /// The next connection; with a `timeout_ms` above 0, an error when none arrives in time.
-    /// With TLS, the handshake may take `handshake_ms`; a server that accepts many clients
-    /// should use `accept_plain` and `handshake` instead, so that a slow handshake holds up only
-    /// its own connection.
-    pub async fn accept(self, timeout_ms: i64 = 0, handshake_ms: i64 = 30000): Result<Conn> {
+    /// With TLS, the handshake may take `handshake_timeout_ms`; a server that accepts many
+    /// clients should use `accept_plain` and `handshake` instead, so that a slow handshake holds
+    /// up only its own connection.
+    pub async fn accept(self, timeout_ms: i64 = 0, handshake_timeout_ms: i64 = 30000): Result<Conn> {
         const c = await self.accept_plain(timeout_ms)?
-        return await self.handshake(c, handshake_ms)
+        return await self.handshake(c, handshake_timeout_ms)
     }
 
     /// The next connection, before its TLS handshake, which `handshake` then does; for a
@@ -169,12 +169,24 @@ pub struct Listener {
 
     /// `accept` for code that is not async.
     @blocking
-    pub fn accept_blocking(self, timeout_ms: i64 = 0, handshake_ms: i64 = 30000): Result<Conn> {
-        const c = conn(sys.tcp_accept(self.sock.fd, timeout_ms)?)
+    pub fn accept_blocking(self, timeout_ms: i64 = 0, handshake_timeout_ms: i64 = 30000): Result<Conn> {
+        const c = self.accept_plain_blocking(timeout_ms)?
+        return self.handshake_blocking(c, handshake_timeout_ms)
+    }
+
+    /// `accept_plain` for code that is not async.
+    @blocking
+    pub fn accept_plain_blocking(self, timeout_ms: i64 = 0): Result<Conn> {
+        return conn(sys.tcp_accept(self.sock.fd, timeout_ms)?)
+    }
+
+    /// `handshake` for code that is not async.
+    @blocking
+    pub fn handshake_blocking(self, own c: Conn, timeout_ms: i64 = 30000): Result<Conn> {
         if self.sock.tls == 0 {
             return c
         }
-        const tls = sys.tls_accept(self.sock.tls, c.sock.fd, handshake_ms)?
+        const tls = sys.tls_accept(self.sock.tls, c.sock.fd, timeout_ms)?
         return tls_on(c, tls)
     }
 
@@ -312,6 +324,46 @@ pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<L
     b.fd = sys.tcp_listen(host, port)?
     const port_used = sys.local_port(b.fd)
     return Listener { sock: shared b, port: port_used }
+}
+
+/// How a client uses TLS. Every database client's `Config.tls` is one, whatever its URL calls
+/// the option (`sslmode`, `ssl-mode`, `tls`, `rediss://`). The names follow PostgreSQL's
+/// `sslmode`, and `print` shows them that way: `verify-full`.
+pub enum TlsMode implements Display {
+    /// Never.
+    Disable
+    /// When the server offers it, without checking its certificate. Only servers that agree on
+    /// TLS after connecting can offer it (PostgreSQL and MySQL); the other clients refuse it.
+    Prefer
+    /// Always, without checking the certificate: it protects against listening, not against a
+    /// server that pretends to be another.
+    Require
+    /// Always, with a certificate signed by a trusted authority (the system's, or the client's
+    /// `ca_file`), for any host name.
+    VerifyCa
+    /// As `VerifyCa`, and the certificate must be for the host connected to.
+    VerifyFull
+
+    /// `disable`, `prefer`, `require`, `verify-ca` or `verify-full`.
+    pub fn display(self): String {
+        return match self {
+            Disable => "disable".copy(),
+            Prefer => "prefer".copy(),
+            Require => "require".copy(),
+            VerifyCa => "verify-ca".copy(),
+            VerifyFull => "verify-full".copy(),
+        }
+    }
+
+    /// Whether the server's certificate is checked (`VerifyCa` and `VerifyFull`): `start_tls`'s
+    /// `verify`. Its `any_host` is `mode == TlsMode.VerifyCa`.
+    pub fn is_verified(self): bool {
+        return match self {
+            VerifyCa => true,
+            VerifyFull => true,
+            _ => false,
+        }
+    }
 }
 
 /// Whether an error is an operation that ran out of time.

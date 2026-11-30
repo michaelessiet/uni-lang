@@ -1,27 +1,27 @@
 mongodb://localhost:27017/
-  user "", a 0-byte password, auth source "", mechanism "", tls false
+  user "", a 0-byte password, auth source "", mechanism "", tls disable
   replica set "", direct false, read preference "", app ""
-  limits 10000 0 100, write concern {}
+  limits 10000 0 10, write concern {}
 mongodb://ada:****@db.example.com:27018/shop
-  user "ada", a 9-byte password, auth source "admin", mechanism "", tls true
+  user "ada", a 9-byte password, auth source "admin", mechanism "", tls verify-full
   replica set "", direct false, read preference "", app ""
-  limits 10000 0 100, write concern {}
+  limits 10000 0 10, write concern {}
 mongodb://a:****@h1:27017,h2:27019,[::1]:27020/
-  user "a", a 1-byte password, auth source "", mechanism "", tls false
+  user "a", a 1-byte password, auth source "", mechanism "", tls disable
   replica set "rs0", direct false, read preference "secondaryPreferred", app "notes"
-  limits 10000 0 100, write concern {}
+  limits 10000 0 10, write concern {}
 mongodb://h:27017/
-  user "", a 0-byte password, auth source "", mechanism "", tls false
+  user "", a 0-byte password, auth source "", mechanism "", tls disable
   replica set "", direct false, read preference "", app ""
   limits 2000 3000 5, write concern {"w": "majority", "j": true, "wtimeout": 500}
 mongodb://h:27017/db
-  user "", a 0-byte password, auth source "", mechanism "SCRAM-SHA-1", tls true
+  user "", a 0-byte password, auth source "", mechanism "SCRAM-SHA-1", tls verify-full
   replica set "", direct false, read preference "", app ""
-  limits 10000 0 100, write concern {}
+  limits 10000 0 10, write concern {}
 mongodb://us%C3%A9r:****@h:1/
-  user "usér", a 2-byte password, auth source "", mechanism "", tls false
+  user "usér", a 2-byte password, auth source "", mechanism "", tls disable
   replica set "", direct true, read preference "", app ""
-  limits 10000 0 100, write concern {}
+  limits 10000 0 10, write concern {}
 invalid MongoDB URL: it must start with "mongodb://"
 cannot use a "mongodb+srv://" URL: it needs DNS SRV lookups, which this client does not make; list the hosts in a "mongodb://" URL instead
 invalid MongoDB URL: it names no host

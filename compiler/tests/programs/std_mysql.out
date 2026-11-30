@@ -2,12 +2,12 @@ mysql://root@localhost:3306/?ssl-mode=preferred user=root password= timeouts=100
 mysql://ana@db.example.com:3307/shop?ssl-mode=verify-identity&ssl-ca=%2Fetc%2Fca.pem user=ana password=s@cr:t timeouts=10000/0 pool=10
 mysql://ana@[::1]:3306/x?ssl-mode=required user=ana password=p@ss timeouts=500/2000 pool=3
 mysql://u@h:3306/db%20name?ssl-mode=disabled user=u password=p timeouts=10000/0 pool=10
-cannot read the MySQL URL: it must start with mysql://
-cannot read the MySQL URL: the port must be a number from 1 to 65535, not `99999`
-cannot read the MySQL URL: ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `strict`
-cannot read the MySQL URL: unknown parameter `pool`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout, query-timeout, acquire-timeout, idle-timeout, max-lifetime and max-connections
-cannot read the MySQL URL: it names no host
-cannot read the MySQL URL: `%` must be followed by two hexadecimal digits
+invalid MySQL URL: it must start with mysql://
+invalid MySQL URL: the port must be a number from 1 to 65535, not `99999`
+invalid MySQL URL: ssl-mode must be disabled, preferred, required, verify-ca or verify-identity, not `strict`
+invalid MySQL URL: unknown parameter `pool`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout, query-timeout, acquire-timeout, idle-timeout, max-lifetime and max-connections
+invalid MySQL URL: it names no host
+invalid MySQL URL: `%` must be followed by two hexadecimal digits
 Some(1062) Some("23000")
 Some(1094) None
 None None

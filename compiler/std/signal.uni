@@ -1,8 +1,8 @@
 //! Signals from the operating system, such as `SIGINT` from Ctrl-C and `SIGTERM` from a
 //! service manager, for a program that stops cleanly.
 //!
-//! `listen` catches signals and gives a `Listener` to wait on: in async code with `next`, which
-//! waits in the event loop beside the other tasks, or on a thread with `next_blocking`. While a
+//! `listen` catches signals and gives a `Listener` to wait on: in async code with `receive`, which
+//! waits in the event loop beside the other tasks, or on a thread with `receive_blocking`. While a
 //! listener holds a signal it no longer stops the program. When the last listener for a signal
 //! is closed or dropped, the signal does again what it does by default.
 //!
@@ -15,7 +15,7 @@
 //!     var r = http.Router {}
 //!     const server = http.listen(8080)?
 //!     const serving = server.serve(r)
-//!     const sig = await stop.next()?
+//!     const sig = await stop.receive()?
 //!     print("got {sig}, stopping")
 //!     server.stop()
 //!     await serving?
@@ -81,7 +81,7 @@ pub struct Listener {
     ends: Mutex<Ends>
 
     /// Waits for the next signal, without blocking other tasks.
-    pub async fn next(self): Result<Signal> {
+    pub async fn receive(self): Result<Signal> {
         while true {
             const fd = self.fd()?
             const got = await sys.read_async(fd, 0, 1, 0)?
@@ -96,9 +96,9 @@ pub struct Listener {
         return error("the signal listener was closed")
     }
 
-    /// `next` for code that is not async: waits on this thread.
+    /// `receive` for code that is not async: waits on this thread.
     @blocking
-    pub fn next_blocking(self): Result<Signal> {
+    pub fn receive_blocking(self): Result<Signal> {
         while true {
             const fd = self.fd()?
             const got = sys.read(fd, 0, 1, 0)?
@@ -114,7 +114,7 @@ pub struct Listener {
     }
 
     /// A signal that has arrived and not been taken, without waiting.
-    pub fn try_next(self): Signal? {
+    pub fn try_receive(self): Signal? {
         const fd = self.ends.lock().read_fd
         if fd < 0 {
             return None
@@ -131,9 +131,28 @@ pub struct Listener {
         return None
     }
 
+    /// The old name of `receive`.
+    @deprecated("use `receive`, as for channels and other messages", replace: "receive")
+    pub async fn next(self): Result<Signal> {
+        return await self.receive()
+    }
+
+    /// The old name of `receive_blocking`.
+    @deprecated("use `receive_blocking`", replace: "receive_blocking")
+    @blocking
+    pub fn next_blocking(self): Result<Signal> {
+        return self.receive_blocking()
+    }
+
+    /// The old name of `try_receive`.
+    @deprecated("use `try_receive`", replace: "try_receive")
+    pub fn try_next(self): Signal? {
+        return self.try_receive()
+    }
+
     /// Stops listening, for every copy; the signals do what they do by default again unless
-    /// another listener holds them.
-    pub fn close(self) {
+    /// another listener holds them. It takes the listener, as `close` does everywhere.
+    pub fn close(own self) {
         const rfd = self.ends.lock().read_fd
         const wfd = self.ends.lock().write_fd
         self.ends.lock().read_fd = -1
@@ -157,8 +176,8 @@ pub struct Listener {
 /// ```uni
 /// const l = signal.listen([signal.Signal.User1])?
 /// signal.raise(signal.Signal.User1)?
-/// assert l.next_blocking()? == signal.Signal.User1
-/// assert l.try_next() == None
+/// assert l.receive_blocking()? == signal.Signal.User1
+/// assert l.try_receive() == None
 /// l.close()
 /// ```
 pub fn listen(signals: [Signal]): Result<Listener> {

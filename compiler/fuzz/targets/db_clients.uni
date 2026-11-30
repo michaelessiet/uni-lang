@@ -142,7 +142,7 @@ async fn pg(port: i64): Result<void> {
 }
 
 async fn my(port: i64): Result<void> {
-    const db = await mysql.open("mysql://ada:pencil@127.0.0.1:{port}/shop?ssl-mode=disabled&connect-timeout=3000&timeout=3000&max-connections=1")?
+    const db = await mysql.connect("mysql://ada:pencil@127.0.0.1:{port}/shop?ssl-mode=disabled&connect-timeout=3000&timeout=3000&max-connections=1")?
     fuzzlib.check_text("version", db.server_version())
     for r in await db.query("select ?, ?", [mysql.int(1), mysql.text("x")]) ?? [] {
         for i in 0..r.len() {
@@ -161,7 +161,7 @@ async fn rd(port: i64): Result<void> {
     var cfg = redis.parse_url("redis://:pencil@127.0.0.1:{port}/1?protocol=3")?
     cfg.timeout_ms = 3000
     cfg.max_connections = 1
-    const r = await redis.open(cfg)?
+    const r = await redis.connect_with(cfg)?
     _ = await r.get("k")
     _ = await r.hgetall("h")
     _ = await r.scan()

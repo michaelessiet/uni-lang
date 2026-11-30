@@ -138,7 +138,9 @@ async fn main(): Result<void> {
     // Errors say what went wrong, and where.
     print(await db.exec("selct * from people"))
     print(await db.query("select * from nobody"))
-    print(await db.exec("insert into people (name) values (?)", [sqlite.text("Ada")]))
+    const dup = await db.exec("insert into people (name) values (?)", [sqlite.text("Ada")])
+    print(dup)
+    print("duplicate key: {sqlite.is_duplicate_key(dup.err()!)} {sqlite.is_duplicate_key(error("other"))}, timeout: {sqlite.is_timeout(dup.err()!)} {sqlite.is_timeout(error("database is locked"))}")
     print(await db.exec("insert into people (name) values (null)"))
     print(await db.exec("insert into people (name, age) values (?, ?)", [sqlite.text("Mo")]))
     print(await db.query("select ?", [sqlite.int(1), sqlite.int(2)]))

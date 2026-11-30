@@ -66,12 +66,12 @@ works with any text, and so does a `List<String>` made at run time: `r.del(keys)
 | | |
 |---|---|
 | `redis.connect(url): Task<Result<Client>>`, `redis.connect_blocking(url)` | Connects to the server the URL names. The first connection opens here, so a wrong address or password shows at once |
-| `redis.open(config): Task<Result<Client>>`, `redis.open_blocking(config)` | The same with a `Config` |
-| `redis.parse_url(url): Result<Config>` | The `Config` a URL stands for |
+| `redis.connect_with(config): Task<Result<Client>>`, `redis.connect_with_blocking(config)` | The same with a `Config` |
+| `redis.parse_url(url): Result<Config>` | The `Config` a URL stands for; an error starts `invalid Redis URL:` |
 
 URLs are `redis://[[user]:password@]host[:port][/db][?options]`, or `rediss://` for TLS. The
 user and password may hold `%XX` escapes, as `redis://app:p%40ss@cache:6380/2`. An IPv6
-address goes in brackets: `redis://[::1]:6379`. The options are `protocol` (2 or 3), `name`,
+address goes in brackets: `redis://[::1]:6379`. The options are `protocol` (2 or 3), `name`, `connect_timeout_ms`,
 `timeout_ms`, `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms`,
 `db`, and for TLS `verify` (`true` or `false`) and `ca_file`:
 `redis://localhost/2?protocol=3&name=worker`.
@@ -81,19 +81,21 @@ and sets its name, in one round trip.
 
 ### `Config`
 
+The fields are named as in the other database clients (`postgres`, `mysql`, `mongodb`).
+
 | Field | Default | |
 |---|---|---|
 | `host` | `"127.0.0.1"` | A name or an address |
 | `port` | `6379` | |
-| `tls` | `false` | TLS, as `rediss://` asks for |
-| `verify` | `true` | With TLS, whether the certificate must be valid for `host` and signed by a trusted authority |
+| `tls` | `net.TlsMode.Disable` | `VerifyFull` for `rediss://`, `Require` for `rediss://...?verify=false`; see TLS below |
 | `ca_file` | `""` | With TLS, a PEM file of certificates to trust instead of the system's |
-| `username` | `""` | An ACL user; empty for the default user |
+| `user` | `""` | An ACL user; empty for the default user |
 | `password` | `""` | Empty for a server without one |
 | `db` | `0` | The database number, chosen with `SELECT` |
-| `name` | `""` | The connections' name, set with `CLIENT SETNAME`; empty for none |
+| `app_name` | `""` | The URL's `name`: the connections' name, set with `CLIENT SETNAME`; empty for none |
 | `protocol` | `2` | 2 for RESP2; 3 for RESP3, asked for with `HELLO 3` (Redis 6 or newer) |
-| `timeout_ms` | `10000` | How long a connect, and each read or write, may wait; 0 for no limit |
+| `connect_timeout_ms` | `10000` | How long connecting, TLS and logging in may take together; 0 for no limit |
+| `timeout_ms` | `10000` | How long each read or write may wait once connected; 0 for no limit |
 | `max_connections` | `10` | How many connections the client may have open at once |
 | `acquire_timeout_ms` | `30000` | How long a command may wait for a connection when all are in use; then an error `redis.is_timeout` recognizes. 0 waits for ever |
 | `idle_timeout_ms` | `600000` (10 min) | How long a connection may wait unused before it is closed rather than used |
@@ -226,12 +228,12 @@ async fn deposit(r: redis.Client): Result<bool> {
 
 ## Publish and subscribe
 
-A `Subscriber` is a connection that listens for messages. One task may wait in `next` while
+A `Subscriber` is a connection that listens for messages. One task may wait in `receive` while
 others subscribe and unsubscribe. Copies refer to the same connection.
 
 ```uni
 async fn listen(sub: redis.Subscriber): Result<void> {
-    while const m = await sub.next()? {
+    while const m = await sub.receive()? {
         print("{m.channel}: {m.text()}")
         if m.text() == "bye" {
             return
@@ -259,11 +261,11 @@ news: bye
 
 | | |
 |---|---|
-| `sub.subscribe(channels: [str])`, `sub.psubscribe(patterns: [str])` | `Task<Result<void>>`: listens to channels, or to every channel that matches a pattern such as `news.*`. Returns once the server has confirmed, or, when another task is waiting in `next`, once sent |
+| `sub.subscribe(channels: [str])`, `sub.psubscribe(patterns: [str])` | `Task<Result<void>>`: listens to channels, or to every channel that matches a pattern such as `news.*`. Returns once the server has confirmed, or, when another task is waiting in `receive`, once sent |
 | `sub.unsubscribe(channels: [str])`, `sub.punsubscribe(patterns: [str])` | Stops; an empty list stops them all |
-| `sub.next(timeout_ms = 0): Task<Result<Message?>>` | The next message, waiting up to `timeout_ms` for each read (0 for no limit); `None` once the subscriber is closed or the server closed the connection. Running out of time is an error that `redis.is_timeout` recognizes, and `next` may be called again |
-| `sub.close()` | Closes the connection, for every copy; a task waiting in `next` gets `None`. It takes `sub`; a subscriber that is dropped is closed with its last copy |
-| `sub.subscribe_blocking`, `psubscribe_blocking`, `unsubscribe_blocking`, `punsubscribe_blocking`, `next_blocking` | The same, on this thread |
+| `sub.receive(timeout_ms = 0): Task<Result<Message?>>` | The next message, waiting up to `timeout_ms` for each read (0 for no limit); `None` once the subscriber is closed or the server closed the connection. Running out of time is an error that `redis.is_timeout` recognizes, and `receive` may be called again. It is named as `Channel.receive` is, and was `next` before |
+| `sub.close()` | Closes the connection, for every copy; a task waiting in `receive` gets `None`. It takes `sub`; a subscriber that is dropped is closed with its last copy |
+| `sub.subscribe_blocking`, `psubscribe_blocking`, `unsubscribe_blocking`, `punsubscribe_blocking`, `receive_blocking` | The same, on this thread |
 | `Message { channel, pattern, data }`, `m.text()` | `data` is `List<u8>`; `pattern` is the one it matched, for `psubscribe`, else empty. `print(m)` shows `channel: text` |
 
 ## `Reply`
@@ -321,10 +323,12 @@ connection has TCP keep-alive, so a server that vanishes is noticed within about
 
 ## TLS
 
-`rediss://` (or `tls: true`) connects with TLS through [`net`](net.md#tls): the server's
+`rediss://` (or `tls: net.TlsMode.VerifyFull`) connects with TLS through [`net`](net.md#tls): the server's
 certificate is checked against the system's trusted ones, the file `SSL_CERT_FILE` names, or
 `ca_file`, and must be valid for the host name, which is also sent in the handshake (SNI).
-`verify: false` (`?verify=false`) encrypts without checking, for tests only. Client
+`?verify=false` (`tls: net.TlsMode.Require`) encrypts without checking, for tests only, and
+`VerifyCa` checks the certificate but not its host name. A Redis server cannot offer TLS after
+connecting, so `Prefer` is refused when connecting. Client
 certificates are not supported yet.
 
 ## Notes
@@ -338,3 +342,18 @@ certificates are not supported yet.
 - RESP3 data the server sends unasked on a client's connection (as from `CLIENT TRACKING`) is
   passed over.
 - Sharded channels (`SSUBSCRIBE`) and Redis Cluster are not supported.
+
+## Old names
+
+These still work and warn (W0002), and `uni fix` writes the new name; see
+[api-guidelines.md](api-guidelines.md).
+
+| Old | New |
+|---|---|
+| `redis.open(config)`, `open_blocking` | `redis.connect_with(config)`, `connect_with_blocking` |
+| `sub.next(timeout_ms)`, `next_blocking` | `sub.receive(timeout_ms)`, `receive_blocking` |
+
+Fields cannot keep an old name, so these changed outright: `Config.tls: bool` and
+`Config.verify` are `Config.tls: net.TlsMode`, `username` is `user`, `name` is `app_name`, and
+the connect time limit, which was `timeout_ms`, is `connect_timeout_ms`. A URL error starts
+`invalid Redis URL:`.
