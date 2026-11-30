@@ -18,11 +18,17 @@ fn one(data: [u8]) {
             fuzzlib.check_text("url display", s)
             match url.parse(s) {
                 Ok(v) => {
-                    if !same_url(u, v) {
-                        panic("FUZZ: url wrote {s} but read it back as {v.display()}")
-                    }
+                    // A path written with `./` or `/.` in front, so that it keeps its meaning,
+                    // reads back with them: the second reading must match the first.
                     if v.display() != s {
                         panic("FUZZ: url wrote {s}, then {v.display()}")
+                    }
+                    const w = url.parse(v.display()) ?? panic("FUZZ: url cannot read {s} again")
+                    if !same_url(v, w) {
+                        panic("FUZZ: url read {s} twice and got two different URLs")
+                    }
+                    if !same_url(u, v) && v.path != "./{u.path}" && v.path != "/.{u.path}" {
+                        panic("FUZZ: url wrote {s} but read it back as {v.display()}")
                     }
                 }
                 Err(e) => panic("FUZZ: url wrote {s}, which it cannot read: {e.message}"),

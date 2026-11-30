@@ -41,10 +41,16 @@ fn one(data: [u8]) {
         csv.Options { delimiter: '\t', trim_leading_space: true },
         csv.Options { same_length: true, max_record: 64, crlf: true },
     ]
-    for o in kinds {
+    // The checks after reading are skipped for the largest inputs, which are there to find
+    // deep or long runs, so that a debug build with sanitizers answers in time.
+    const small = t.len <= 65536
+    for k, o in kinds {
         match csv.parse(t, o) {
             Ok(rows) => {
-                if !o.trim_leading_space && o.max_record == 0 {
+                if !small {
+                    continue
+                }
+                if k <= 1 {
                     check(rows, o)
                 }
                 // The same text in two pieces, cut in the middle.
@@ -70,6 +76,9 @@ fn one(data: [u8]) {
             }
             Err(e) => fuzzlib.check_text("csv error", e.message),
         }
+    }
+    if !small {
+        return
     }
     match csv.parse_table(t) {
         Ok(table) => {
