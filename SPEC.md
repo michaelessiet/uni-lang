@@ -2193,7 +2193,8 @@ Tests run several at a time: `--jobs N`, the number of processors by default.
 Results are printed in the order the tests are written, whatever order they
 finish in, each after what its test wrote, so the output is the same on every
 run. On a terminal a failing test's output is shown under its name, in one
-block. `--fail-fast` stops at the first failure in that order.
+block, and a passing test's is not shown. Standard input is empty for every
+test. `--fail-fast` stops at the first failure in that order.
 
 ```uni
 @serial                     // runs with no other test running
