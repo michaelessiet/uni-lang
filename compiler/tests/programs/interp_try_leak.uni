@@ -1,0 +1,45 @@
+// A `?` inside an interpolation returns with the text made so far dropped, and the values
+// made before it in the same statement too. Run under AddressSanitizer in the tests, whose
+// leak check found the text left behind.
+struct Res {
+    name: String
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+struct Two {
+    a: Res
+    b: Res
+}
+
+fn fail(n: i64): Result<i64> {
+    if n > 0 {
+        return error("failed {n}")
+    }
+    return n
+}
+
+fn text(n: i64): Result<i64> {
+    const s = "a long piece of text before the part that may fail: {fail(n)?} and {n}"
+    return s.len
+}
+
+fn parts(n: i64): Result<i64> {
+    const t = Two { a: Res { name: "a".copy() }, b: Res { name: "b {fail(n)?}" } }
+    return t.a.name.len
+}
+
+fn nested(n: i64): Result<String> {
+    return "outer {"inner {fail(n)?} text that is long enough to be on the heap"} end"
+}
+
+fn main() {
+    print(text(0))
+    print(text(1))
+    print(parts(0))
+    print(parts(2))
+    print(nested(0))
+    print(nested(3))
+}

@@ -190,9 +190,6 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
-- A `var` view made through a handle kept in another `shared mut` object is
-  checked against the object it points into, not against the place holding the
-  handle (section 15).
 - Closures cannot be copied (E0138), nor values whose type has `drop` and no `copy`
   (E0311), so neither can be boxed as `any I`, whose box can be copied.
 - Inside a generic function a type parameter may stand for an owned type, so it
@@ -272,6 +269,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0311 | Copying a value whose type has `drop` and no `copy`, or that holds one |
 | E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
 | E0316 | A type that cannot be copied given to generic code that copies values of it |
+| E0317 | A returned view into a `shared mut` object |
 | E0401 | `match` does not cover a case (suggestion: an arm for each missing case) |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |

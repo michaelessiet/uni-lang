@@ -189,17 +189,56 @@ fixed, each with a regression test, and the example no longer works around them.
     move now waits for the other arguments. `compiler/tests/programs/drop_order.uni`,
     `drop_containers.uni`, `drop_tasks.uni` and `interface_own_self.uni`.
 
+17. **The last ways around the `shared mut` checks are closed.** A `var` view made through a
+    handle kept in another `shared mut` object depended only on the object it pointed into,
+    so replacing the handle freed what it viewed; it now keeps a guard for each place on the
+    way, as a `const` view does. An operand of a comparison, or the base of an index,
+    reached through a handle worked out by a call or an index (`bags[0].items[0] ==
+    wipe(b)`) is held from when it has been worked out. Looking for more found that checks
+    made at the start of a statement missed changes made in the middle of it: a `var` view
+    given to a call was checked only when the call came back, after the call had read freed
+    memory; a builtin's receiver was not held while its later arguments ran
+    (`a.lists[0].push(wipe(b))` freed the list and pushed onto it); a view used after a call
+    in the same statement (`wipe(b) + first.len`), and the element a step of an iterator
+    chain is given, were not checked again; a call given a closure using a view and, as
+    `mut`, what the view points into could change it first; and the two sides of an
+    assignment were worked out in the order the C compiler chose, so
+    `lists[0][1] = refill(mut lists)` wrote into a freed list even through one handle. Now
+    builtins hold what they are given as calls do, a `var` view given to a call is held
+    wherever it points, a view used after code that may change its object is checked where
+    it is used, a call holds what it reads before it checks what it changes, and an
+    assignment works out its value first (SPEC.md section 6). The C-parity gate is
+    unchanged. `compiler/tests/programs/shared_mut_nested.uni` (also under AddressSanitizer)
+    and eight new cases in `debug_traps`.
+
+18. **A `match` arm or `if` branch made of literals takes its type from the others.** A bare
+    number already did, but an arm such as `(6 & 15) * 2` or `if c { 1 } else { 2 }` set the
+    type itself: `match x { 0 => (6 & 15) * 2, _ => small_u8 }` was `i64`, and a mismatch.
+    Such an arm is now checked again, in its own scope, with the type of the other arms, and
+    the same for the first branch of an `if`. (Found by `uni-fuzz`.)
+    `compiler/tests/programs/literal_arms.uni`, `tests/errors/literal_arm_overflow.uni`.
+
+19. **Looking for more holes in the ownership rules** (views into collections changed
+    through methods, closures, interfaces, generics and `async`; views across `await`; moves
+    in loops and `match` guards; `defer` with moves; `drop` on every exit; partly moved
+    structs) found five more, each fixed with a test. A view into a `shared` object whose
+    handle is kept in a `shared mut` one was not checked at all; a `defer` used its views
+    unchecked when its block ended; a method could return a view reached through a
+    `shared mut` handle in its struct, which the caller could not check (E0317 now); an
+    argument that reads a variable a later one moves ran after the move with gcc, which
+    works out C arguments from the last (`take(b.name.copy(), b)` copied an emptied name,
+    and an async call read a handle its task had taken); and a `?` inside an interpolation
+    left the text made so far allocated. `uni build` of a file with tests and no `main`
+    panicked; it is E0502 now. The rest was refused at compile time or ran clean under
+    AddressSanitizer: changes while a view is in use, through each of those routes, are
+    E0308, E0208, E0209, E0212 or E0309; a view of a `shared mut` object across `await` is
+    checked and a mutable one refused (E0214); moves in loops and guards are E0301 and E0140;
+    `drop` runs once on `?`, `return`, `break`, `continue`, a cancelled task and a value
+    moved in one branch; and moving part of a value with `drop` is E0310.
+
 ### Still open
 
-- **A `var` view made through a handle kept in another `shared mut` object** depends only on
-  the object it points into, not on the place holding the handle; a `const` view depends on
-  both. An operand of a comparison reached through a handle worked out by a call or an
-  index is not held while the later operand runs.
-- **A number literal first in a `match` arm still sets the arm type** when that arm is an
-  `if` expression or a binary expression of literals: in
-  `match x { 0 => (6 & 15) * 2, _ => small_u8 }` the first arm makes it `i64`. Fixing it
-  means checking the arm again once the other arms are known. (Found by `uni-fuzz`, which
-  avoids the form for now.)
+Nothing from the last round.
 
 ## The next step
 

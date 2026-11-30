@@ -45,6 +45,8 @@ pub enum ViewSource {
     Temp,
     /// The value of a mutex, reachable only while `lock()` holds it.
     Locked,
+    /// Inside a `shared mut` object, which another handle may change.
+    SharedMut,
 }
 
 #[derive(Clone, Debug)]

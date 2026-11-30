@@ -966,10 +966,12 @@ impl<'a> Checker<'a> {
         let has_tests = self.fns.iter().any(|f| f.test_name.is_some());
         {
             match main {
-                None if test_mode || has_tests => {}
+                None if test_mode => {}
                 None => {
                     let end = self.src.text.len() as u32;
-                    self.err(Diagnostic::new("E0502", "the program has no `main` function", Span::empty_at(end.min(0)), "a program starts at `fn main()`"));
+                    // A file of tests is run by `uni test`, which needs no `main`.
+                    let label = if has_tests { "a program starts at `fn main()`; `uni test` runs the tests of a file without one" } else { "a program starts at `fn main()`" };
+                    self.err(Diagnostic::new("E0502", "the program has no `main` function", Span::empty_at(end.min(0)), label));
                 }
                 Some(f) => {
                     let info = &self.fns[f];
@@ -4335,6 +4337,7 @@ impl<'a> Checker<'a> {
             ViewSource::Owner(i) => 2 + *i,
             ViewSource::Temp => usize::MAX,
             ViewSource::Locked => usize::MAX - 1,
+            ViewSource::SharedMut => usize::MAX - 2,
         });
         out.dedup();
         out
@@ -4367,6 +4370,10 @@ impl<'a> Checker<'a> {
                     out.push(ViewSource::Temp);
                     self.collect_sources(b, out);
                 }
+            }
+            K::Coerce(Coerce::SharedDeref, b) if matches!(b.ty, Ty::Shared(_, true)) => {
+                out.push(ViewSource::SharedMut);
+                self.collect_sources(b, out);
             }
             K::Field(b, _)
             | K::TupleField(b, _)
@@ -4487,6 +4494,15 @@ impl<'a> Checker<'a> {
                         "cannot return a view of a temporary value",
                         e.span,
                         format!("this value is freed when `{}` returns", fname),
+                    ));
+                    return;
+                }
+                ViewSource::SharedMut => {
+                    self.err(Diagnostic::new(
+                        "E0317",
+                        format!("`{}` cannot return a view into a `shared mut` object", fname),
+                        e.span,
+                        "another handle may change the object while the caller uses the view; return a copy",
                     ));
                     return;
                 }
@@ -6517,17 +6533,21 @@ impl<'a> Checker<'a> {
             ast::Cond::Expr(e) => self.expr_as(e, &Ty::Bool),
             ast::Cond::Let { binding, value, kw } => return self.if_const_value(ifx, binding, value, *kw, span, exp),
         };
-        let then = self.block_value(&ifx.then, exp);
+        let before = self.diags.len();
+        let mut then = self.block_value(&ifx.then, exp);
         let then_lit = block_is_literal(&ifx.then);
+        // A block of literals that is not a bare number, as `{ 2 * 3 }`, takes its type from
+        // the `else` too: it is checked again with it.
+        let later = exp.is_none() && !then_lit && untyped_block(&ifx.then) && self.diags.len() == before;
         let mut lits = vec![then_lit, false];
         let els = match &ifx.else_ {
             Some(ast::Else::Block(b)) => {
                 lits[1] = block_is_literal(b);
-                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit { Some(then.ty.clone()) } else { exp.cloned() };
+                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit && !later { Some(then.ty.clone()) } else { exp.cloned() };
                 self.block_value(b, e2.as_ref())
             }
             Some(ast::Else::If(inner)) => {
-                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit { Some(then.ty.clone()) } else { exp.cloned() };
+                let e2 = if exp.is_none() && then.ty != Ty::Never && !then_lit && !later { Some(then.ty.clone()) } else { exp.cloned() };
                 self.if_value(inner, inner.span, e2.as_ref())
             }
             None => {
@@ -6535,6 +6555,14 @@ impl<'a> Checker<'a> {
                 return ir::Expr::poison(span);
             }
         };
+        let else_literals = match &ifx.else_ {
+            Some(ast::Else::Block(b)) => untyped_block(b),
+            Some(ast::Else::If(inner)) => untyped_if(inner),
+            None => true,
+        };
+        if later && !else_literals && els.ty != Ty::Never && els.ty != then.ty {
+            then = self.block_value(&ifx.then, Some(&els.ty));
+        }
         let (mut vals, ty) = self.unify_branches(vec![then, els], &lits, exp, span);
         let els = vals.pop().unwrap();
         let then = vals.pop().unwrap();
@@ -6617,6 +6645,9 @@ impl<'a> Checker<'a> {
         let mut values = vec![];
         let mut lits = vec![];
         let mut first_ty: Option<Ty> = None;
+        // Arms of literals that are not bare numbers, as `(6 & 15) * 2`, checked before the
+        // type was known: checked again with it, in their own scope, once the arms are.
+        let mut untyped: Vec<(usize, Vec<usize>)> = vec![];
         for arm in &m.arms {
             self.push_scope();
             let mut pats = vec![];
@@ -6643,12 +6674,18 @@ impl<'a> Checker<'a> {
                         (None, Some(t)) => Some(t.clone()),
                         _ => None,
                     };
-                    let (v, lit) = match &arm.body {
-                        ast::ArmBody::Expr(e) => (self.expr(e, e2.as_ref()), is_bare_number(e)),
-                        ast::ArmBody::Block(b) => (self.block_value(b, e2.as_ref()), block_is_literal(b)),
+                    let before = self.diags.len();
+                    let (v, lit, literals) = match &arm.body {
+                        ast::ArmBody::Expr(e) => (self.expr(e, e2.as_ref()), is_bare_number(e), is_untyped_literal(e)),
+                        ast::ArmBody::Block(b) => (self.block_value(b, e2.as_ref()), block_is_literal(b), untyped_block(b)),
                     };
-                    // A bare number gives no type to the arms after it.
-                    if first_ty.is_none() && v.ty != Ty::Never && !lit {
+                    // Not checked again if it had an error or a warning, which would show twice.
+                    let later = e2.is_none() && literals && !lit && self.diags.len() == before;
+                    if later {
+                        untyped.push((values.len(), self.cur.scopes.last().cloned().unwrap_or_default()));
+                    }
+                    // A bare number, or an arm of literals, gives no type to the arms after it.
+                    if first_ty.is_none() && v.ty != Ty::Never && !lit && !later {
                         first_ty = Some(v.ty.clone());
                     }
                     values.push(v);
@@ -6661,6 +6698,19 @@ impl<'a> Checker<'a> {
             arms.push(ir::Arm { pats, guard, body });
         }
         self.cur.taking = was_taking;
+        if let (Some(None), Some(t)) = (mode, &first_ty) {
+            for (i, scope) in untyped {
+                if values[i].ty == *t {
+                    continue;
+                }
+                self.cur.scopes.push(scope);
+                values[i] = match &m.arms[i].body {
+                    ast::ArmBody::Expr(e) => self.expr(e, Some(t)),
+                    ast::ArmBody::Block(b) => self.block_value(b, Some(t)),
+                };
+                self.pop_scope();
+            }
+        }
         let mut ty = Ty::Void;
         if let Some(exp) = mode {
             let (vals, t) = self.unify_branches(values, &lits, exp, span);
