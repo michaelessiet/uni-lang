@@ -15,7 +15,7 @@ use crate::pkg::Packages;
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev", "bench"];
 
 /// Modules of the standard library written in Uni, built into the compiler. Like the others,
 /// no file can replace them. They reach the operating system through the internal `sys` module.
@@ -103,7 +103,7 @@ fn declares(text: &str, name: &str) -> bool {
 }
 
 fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
-    Module { name, ast: ast::Program { items: vec![], public: vec![] }, root, c_prefix, links: HashMap::new() }
+    Module { name, ast: ast::Program { items: vec![], public: vec![], doc: None }, root, c_prefix, links: HashMap::new() }
 }
 
 thread_local! {
@@ -123,6 +123,12 @@ pub fn read_source(file: &Path) -> std::io::Result<String> {
 /// Every module the entry file needs, the entry first. Errors are missing files, unknown
 /// dependencies and syntax errors; the modules that could be read are returned either way.
 pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages) -> (Source, Vec<Module>, Vec<Diagnostic>) {
+    load_with(entry, text, fallback_root, packages, true)
+}
+
+/// Like `load`, for an entry whose text is not the file at its path: a doc test, shown with
+/// the path of the file its code is in. With `is_file` false that file can still be imported.
+pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages, is_file: bool) -> (Source, Vec<Module>, Vec<Diagnostic>) {
     let mut src = Source::new(entry.to_string(), text);
     let mut diags = vec![];
     let root = project_root(Path::new(entry), fallback_root);
@@ -132,7 +138,9 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
     diags.extend(errors);
     mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() });
     let mut by_file: HashMap<PathBuf, usize> = HashMap::new();
-    by_file.insert(canon(Path::new(entry)), 0);
+    if is_file {
+        by_file.insert(canon(Path::new(entry)), 0);
+    }
     let mut i = 0;
     while i < mods.len() {
         let mut wanted = vec![];

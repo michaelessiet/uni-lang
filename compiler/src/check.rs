@@ -1047,9 +1047,11 @@ impl<'a> Checker<'a> {
             params: param_names.clone(),
             ifaces: self.ifaces.iter().map(|i| i.name.clone()).collect(),
         };
+        // `@bench` functions of the entry file, for `uni bench`.
+        let benches = (0..self.fns.len()).filter(|&i| self.fns[i].owner.is_none() && self.src.file_index(self.fns[i].span.lo) == 0 && self.fns[i].decl.is_some_and(|d| d.attrs.iter().any(|a| a.name == "bench"))).collect();
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
-        let program = ir::Program { structs, enums, fns, tests, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
+        let program = ir::Program { structs, enums, fns, tests, benches, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
         let mut targs = crate::typeargs::check(&program, &copied, &names);
         if !targs.is_empty() {
             crate::diag::normalize(&mut targs);
@@ -1909,6 +1911,17 @@ impl<'a> Checker<'a> {
                 // Only the entry file's tests run; another file's tests run when it is the entry.
                 ast::Item::Test(_) if !is_entry => {}
                 ast::Item::Test(t) => {
+                    for a in &t.attrs {
+                        let ok = match (a.name.as_str(), &a.arg) {
+                            ("serial", None) => true,
+                            ("timeout", Some(n)) => n.parse::<f64>().map(|n| n > 0.0).unwrap_or(false),
+                            _ => false,
+                        };
+                        if !ok {
+                            let msg = if a.name == "timeout" { "`@timeout` takes a number of seconds, as in `@timeout(10)`".to_string() } else { format!("unknown attribute `@{}` on a test", a.name) };
+                            self.err(Diagnostic::new("E0006", msg, a.span, "a test may be `@serial` and `@timeout(SECONDS)`"));
+                        }
+                    }
                     test_count += 1;
                     let id = self.fns.len();
                     self.fns.push(FnInfo {
@@ -2025,13 +2038,17 @@ impl<'a> Checker<'a> {
             }
         }
         for a in &f.attrs {
-            if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking") {
+            if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
                 let msg = if a.name == "export" {
                     format!("the `@{}` attribute is not supported by this compiler yet", a.name)
                 } else {
                     format!("unknown attribute `@{}`", a.name)
                 };
-                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline` and `@blocking`"));
+                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`"));
+            } else if a.arg.is_some() {
+                self.err(Diagnostic::new("E0006", format!("the `@{}` attribute takes no argument", a.name), a.span, format!("write `@{}`", a.name)));
+            } else if a.name == "bench" && (owner.is_some() || !f.params.is_empty() || f.ret.is_some() || f.is_async || !f.generics.is_empty()) {
+                self.err(Diagnostic::new("E0006", "`@bench` is for a function with no parameters that returns nothing", a.span, "`uni bench` calls it many times and measures how long a call takes"));
             }
         }
         let prefix = self.c_prefix();
@@ -8496,6 +8513,28 @@ impl<'a> Checker<'a> {
     }
 
     fn module_call(&mut self, m: &str, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if m == "bench" {
+            // `bench.keep(value)`: the value, which the C compiler must assume is used, so
+            // the work that made it is not optimized away in a benchmark.
+            if name.name != "keep" {
+                self.err(Diagnostic::new("E0505", format!("module `bench` has no function `{}`", name.name), name.span, "it has `keep`"));
+                for a in args {
+                    self.expr(&a.value, None);
+                }
+                return ir::Expr::poison(span);
+            }
+            if args.len() != 1 {
+                self.arity_error("`bench.keep`", 1, args.len(), span);
+                for a in args {
+                    self.expr(&a.value, None);
+                }
+                return ir::Expr::poison(span);
+            }
+            let v = self.expr(&args[0].value, None);
+            let v = self.consume(v);
+            let ty = v.ty.clone();
+            return self.mk(K::Builtin(Builtin::BenchKeep, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), ty, span);
+        }
         if m == "dev" {
             // For `uni dev`: where a running program may take new code, and the state it
             // hands from one version of itself to the next.
@@ -10462,6 +10501,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "os" => &["args", "env", "exit", "cwd", "peak_memory"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
+        "bench" => &["keep"],
         _ => &[],
     }
 }
@@ -10515,7 +10555,7 @@ impl<'a> Checker<'a> {
     fn fn_member(&self, name: &str, f: usize) -> Member {
         let (label, _) = self.signature(f);
         let params = self.fns[f].params.iter().filter(|p| !p.is_self && p.default.is_none()).map(|p| p.name.clone()).collect();
-        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params) }
+        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params), doc: self.fns[f].decl.and_then(|d| d.doc.as_ref()).map(|d| d.text.clone()) }
     }
 
     /// What may follow a dot after a value of type `t`.
@@ -10533,7 +10573,8 @@ impl<'a> Checker<'a> {
                     if !self.member_visible(f.span, self.field_public(*sid, fi)) {
                         continue;
                     }
-                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None });
+                    let doc = self.structs[*sid].decl.fields.iter().find(|d| d.name.name == f.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
+                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None, doc });
                 }
                 let tid = self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid);
                 let mut methods: Vec<(&String, &usize)> = self.structs[*sid].methods.iter().chain(self.structs[tid].methods.iter()).collect();
@@ -10558,7 +10599,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Tuple(ts) => {
                 for (i, x) in ts.iter().enumerate() {
-                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None });
+                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None, doc: None });
                 }
             }
             _ => {}
@@ -10571,14 +10612,14 @@ impl<'a> Checker<'a> {
             } else {
                 None
             };
-            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params });
+            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None });
         }
         // `.copy()` of a box or a handle copies the box or the object, giving the same type.
         if !std::ptr::eq(outer, t) {
             out.retain(|m| m.name != "copy");
         }
         if !matches!(t, Ty::Poison | Ty::Void | Ty::Never) && !out.iter().any(|m| m.name == "copy") {
-            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]) });
+            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]), doc: None });
         }
         out
     }
@@ -10586,12 +10627,12 @@ impl<'a> Checker<'a> {
     fn sym_member(&self, name: &str, sym: Sym) -> Option<Member> {
         Some(match sym {
             Sym::Fn(f) => self.fn_member(name, f),
-            Sym::Struct(_) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None },
-            Sym::Enum(_) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None },
-            Sym::Const(_) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None },
-            Sym::Iface(_) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None },
-            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None },
-            Sym::Alias(_) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None },
+            Sym::Struct(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None, doc: self.structs[i].decl.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Enum(i) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None, doc: self.enums[i].decl.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Const(i) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None, doc: self.consts[i].decl.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Iface(i) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None, doc: self.ifaces[i].decl.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None, doc: None },
+            Sym::Alias(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None, doc: self.aliases[i].0.doc.as_ref().map(|d| d.text.clone()) },
             _ => return None,
         })
     }
@@ -10618,14 +10659,15 @@ impl<'a> Checker<'a> {
             members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
         } else if let ast::ExprKind::Name(n) = &base.kind {
             if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
-                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None }).collect();
+                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None }).collect();
             } else if self.lookup_local(&n.name).is_none() {
                 match self.globals.get(&n.name).copied() {
                     Some(Sym::Enum(e)) => {
                         for v in &self.enums[e].variants {
                             let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.name, self.show(&f.ty))).collect();
                             let detail = if fields.is_empty() { v.name.clone() } else { format!("{}({})", v.name, fields.join(", ")) };
-                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) } });
+                            let doc = self.enums[e].decl.variants.iter().find(|d| d.name.name == v.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
+                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) }, doc });
                         }
                         let mut ms: Vec<(&String, &usize)> = self.enums[e].methods.iter().collect();
                         ms.sort();

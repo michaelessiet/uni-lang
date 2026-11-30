@@ -9,6 +9,16 @@ pub struct Ident {
     pub span: Span,
 }
 
+/// `@name` or `@name(argument)` before a function or test.
+#[derive(Clone, Debug)]
+pub struct Attr {
+    pub name: String,
+    /// From `@` to the end of the attribute.
+    pub span: Span,
+    /// The text between the parentheses, as in `@timeout(10)`.
+    pub arg: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum TypeExpr {
     Named { name: Ident, args: Vec<TypeExpr>, span: Span },
@@ -53,6 +63,44 @@ pub struct Program {
     pub items: Vec<Item>,
     /// Whether each item is marked `pub`, so other modules can use it.
     pub public: Vec<bool>,
+    /// The module's own documentation: the `//!` lines at the top of the file.
+    pub doc: Option<Doc>,
+}
+
+/// A documentation comment: the `///` lines right above a declaration, or the `//!` lines at
+/// the top of a file, as text without the markers.
+#[derive(Clone, Debug)]
+pub struct Doc {
+    pub text: String,
+    /// From the first marker to the end of the last line.
+    pub span: Span,
+}
+
+impl Item {
+    /// The documentation comment of a declaration.
+    pub fn doc(&self) -> Option<&Doc> {
+        match self {
+            Item::Fn(f) => f.doc.as_ref(),
+            Item::Struct(s) => s.doc.as_ref(),
+            Item::Enum(e) => e.doc.as_ref(),
+            Item::Const(c) => c.doc.as_ref(),
+            Item::Interface(i) => i.doc.as_ref(),
+            Item::Alias(a) => a.doc.as_ref(),
+            Item::Test(_) | Item::Import(_) => None,
+        }
+    }
+
+    pub fn set_doc(&mut self, doc: Option<Doc>) {
+        match self {
+            Item::Fn(f) => f.doc = doc,
+            Item::Struct(s) => s.doc = doc,
+            Item::Enum(e) => e.doc = doc,
+            Item::Const(c) => c.doc = doc,
+            Item::Interface(i) => i.doc = doc,
+            Item::Alias(a) => a.doc = doc,
+            Item::Test(_) | Item::Import(_) => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +121,7 @@ pub struct AliasDecl {
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub ty: TypeExpr,
+    pub doc: Option<Doc>,
 }
 
 /// A type parameter with its bounds: `T: Shape + Ord`.
@@ -88,6 +137,7 @@ pub struct InterfaceDecl {
     pub generics: Vec<Generic>,
     /// Signatures only; their bodies are empty.
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +161,7 @@ pub struct Param {
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: Ident,
-    pub attrs: Vec<Ident>,
+    pub attrs: Vec<Attr>,
     pub generics: Vec<Generic>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
@@ -126,6 +176,7 @@ pub struct FnDecl {
     /// A method or static function marked `pub`, which other modules may use.
     pub public: bool,
     pub span: Span,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +186,7 @@ pub struct Field {
     pub default: Option<Expr>,
     /// A struct field marked `pub`, which other modules may use.
     pub public: bool,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,12 +196,14 @@ pub struct StructDecl {
     pub implements: Vec<TypeExpr>,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Variant {
     pub name: Ident,
     pub fields: Vec<Field>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +213,7 @@ pub struct EnumDecl {
     pub implements: Vec<TypeExpr>,
     pub variants: Vec<Variant>,
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +221,7 @@ pub struct ConstDecl {
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +229,8 @@ pub struct TestDecl {
     pub name: String,
     pub span: Span,
     pub body: Block,
+    /// `@serial`, `@timeout_...`: how `uni test` runs it.
+    pub attrs: Vec<Attr>,
 }
 
 #[derive(Clone, Debug)]

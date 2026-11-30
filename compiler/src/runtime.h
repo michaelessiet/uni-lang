@@ -108,6 +108,8 @@ UNI_GLOBAL uni_Slice_str uni_args;
 UNI_GLOBAL void *volatile uni_args_root UNI_INIT(NULL);
 UNI_GLOBAL jmp_buf uni_test_jmp;
 UNI_GLOBAL int uni_test_active;
+/* Set when one test runs alone for `uni test`: no result lines, only the exit status. */
+UNI_GLOBAL int uni_test_quiet;
 
 /* ---------- failure ---------- */
 
@@ -136,10 +138,58 @@ static int64_t uni_clock_us(void) {
 /* One line per test: `ok      name` or `FAILED  name`, with its time in microseconds after a
  * tab when `uni test` asks for it. Written out at once, so progress shows through a pipe. */
 static void uni_test_line(bool ok, const char *name, int64_t started) {
+    if (uni_test_quiet) return;
     fputs(ok ? "ok      " : "FAILED  ", stdout);
     fputs(name, stdout);
     if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)(uni_clock_us() - started));
     fputc('\n', stdout);
+    fflush(stdout);
+}
+
+static int64_t uni_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static int uni_bench_cmp(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* `uni bench`: calls `f` in batches. The batch size is doubled until a batch takes a
+ * twentieth of the time allowed (`UNI_BENCH_MS`, 1000 by default), then batches are timed
+ * until the time is used, at least 5 and at most 100. One line per function, for `uni bench`
+ * to show: name, then the median, smallest and largest time of a call in nanoseconds, the
+ * median absolute deviation, the batch size and the number of batches. */
+static void uni_bench_run(const char *name, void (*f)(void)) {
+    const char *ms = getenv("UNI_BENCH_MS");
+    double budget = (ms ? atof(ms) : 1000.0) * 1e6;
+    if (budget <= 0) budget = 1e6;
+    int64_t iters = 1;
+    for (;;) {
+        int64_t t0 = uni_clock_ns();
+        for (int64_t i = 0; i < iters; i++) f();
+        int64_t took = uni_clock_ns() - t0;
+        if (took >= budget / 20 || iters >= ((int64_t)1 << 40)) break;
+        iters = took <= 0 ? iters * 16 : (int64_t)(iters * ((budget / 20) / (double)took) * 1.2) + 1;
+        if (iters < 2) iters = 2;
+    }
+    double samples[100];
+    int n = 0;
+    int64_t start = uni_clock_ns();
+    while (n < 100 && (n < 5 || uni_clock_ns() - start < budget)) {
+        int64_t t0 = uni_clock_ns();
+        for (int64_t i = 0; i < iters; i++) f();
+        samples[n++] = (double)(uni_clock_ns() - t0) / (double)iters;
+    }
+    qsort(samples, (size_t)n, sizeof samples[0], uni_bench_cmp);
+    double median = n % 2 ? samples[n / 2] : (samples[n / 2 - 1] + samples[n / 2]) / 2;
+    double dev[100];
+    for (int i = 0; i < n; i++) dev[i] = samples[i] > median ? samples[i] - median : median - samples[i];
+    qsort(dev, (size_t)n, sizeof dev[0], uni_bench_cmp);
+    double mad = n % 2 ? dev[n / 2] : (dev[n / 2 - 1] + dev[n / 2]) / 2;
+    printf("bench\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%lld\t%d\n", name, median, samples[0], samples[n - 1], mad, (long long)iters, n);
     fflush(stdout);
 }
 
