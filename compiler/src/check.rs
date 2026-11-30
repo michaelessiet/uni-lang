@@ -4925,10 +4925,18 @@ impl<'a> Checker<'a> {
                 let v = self.expr(x, None);
                 // `b.*` is the value inside a box, and needs no `unsafe`.
                 if let Ty::Boxed(inner) = &v.ty {
-                    if !matches!(**inner, Ty::Any(_)) {
-                        let t = (**inner).clone();
-                        return self.mk(K::Coerce(Coerce::BoxDeref, Box::new(v)), t, span);
+                    if matches!(**inner, Ty::Any(_)) {
+                        let shown = self.show(&v.ty);
+                        self.err(Diagnostic::new("E0104", format!("`.*` cannot reach inside a `{}`", shown), x.span, "what it holds is reached only through its methods"));
+                        return ir::Expr::poison(span);
                     }
+                    let t = (**inner).clone();
+                    return self.mk(K::Coerce(Coerce::BoxDeref, Box::new(v)), t, span);
+                }
+                if !v.ty.is_poison() && !matches!(v.ty, Ty::Ptr(_)) {
+                    let shown = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer or a box, found `{}`", shown), x.span, "only raw pointers and boxes are dereferenced with `.*`"));
+                    return ir::Expr::poison(span);
                 }
                 self.need_unsafe("`.*`", span);
                 match v.ty.clone() {
@@ -11498,7 +11506,9 @@ impl<'a> Checker<'a> {
         for (s, span) in std::mem::take(&mut self.index_refs) {
             for k in [s, home(self, s)] {
                 if !described.contains_key(&k) {
-                    described.insert(k, describe(self, k));
+                    // Hover shows `@deprecated(...)` and `@experimental` above the declaration.
+                    let marks = self.stability_marks(k);
+                    described.insert(k, describe(self, k).map(|(sp, kind, text)| (sp, kind, format!("{}{}", marks, text))));
                 }
             }
             let Some((_, kind, hover)) = &described[&s] else { continue };

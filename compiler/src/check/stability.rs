@@ -191,6 +191,19 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The `@deprecated(...)` and `@experimental` lines of a declaration, for hover.
+    pub(super) fn stability_marks(&self, sym: Sym) -> String {
+        let Some((attrs, _, _)) = self.stability_of(sym) else { return String::new() };
+        let mut out = String::new();
+        for a in attrs.iter().filter(|a| STABILITY_ATTRS.contains(&a.name.as_str())) {
+            match &a.arg {
+                Some(arg) => out.push_str(&format!("@{}({})\n", a.name, arg)),
+                None => out.push_str(&format!("@{}\n", a.name)),
+            }
+        }
+        out
+    }
+
     /// Whether `sym` is marked `@deprecated`, for editors.
     pub(super) fn is_deprecated(&self, sym: Sym) -> bool {
         self.stability_of(sym).is_some_and(|(attrs, _, _)| attrs.iter().any(|a| a.name == "deprecated"))

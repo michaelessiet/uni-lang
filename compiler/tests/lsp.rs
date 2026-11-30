@@ -841,6 +841,8 @@ fn deprecated_items_are_struck_through() {
     assert_eq!(size.get("tags"), &Json::Arr(vec![1i64.into()]));
     let area = items.items().iter().find(|i| i.get("label").str() == Some("area")).expect("`area` is offered");
     assert!(area.get("tags").is_null(), "{:?}", area);
+    let h = c.at("textDocument/hover", &doc, at(&text, "shapes.size", 0, 8));
+    assert!(h.get("contents").get("value").str().unwrap().contains("@deprecated(\"use `area`\", replace: \"area\")\nfn size("), "{:?}", h);
     let range = d[0].get("range").clone();
     let actions = c.request("textDocument/codeAction", obj([("textDocument", doc.clone()), ("range", range), ("context", obj([("diagnostics", Json::Arr(d.clone()))]))]));
     assert!(actions.items().iter().any(|a| a.get("title").str() == Some("Use `area` instead")), "{:?}", actions);

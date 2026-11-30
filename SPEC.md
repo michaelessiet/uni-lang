@@ -1260,7 +1260,7 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 
 | Command | Does |
 |---|---|
-| `uni new NAME` | A project folder with `uni.toml` and `main.uni` |
+| `uni new NAME` | A project folder with `main.uni` and a `uni.toml` that names the newest edition and this compiler's version |
 | `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
 | `uni add [NAME] URL --rev REV`, `uni add NAME --path DIR` | Adds an unreleased or a local dependency |
 | `uni remove NAME` | Removes a dependency |
