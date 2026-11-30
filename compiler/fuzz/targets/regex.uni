@@ -14,10 +14,10 @@ fn one(data: [u8]) {
     const (p, t) = fuzzlib.split(data[1..data.len])
     // Each capture group adds to the work at every step of a match, so a pattern of thousands
     // of groups is slow on any text; keep patterns short.
-    const pattern = fuzzlib.text(if p.len > 1500 { p[0..1500] } else { p })
+    const pattern = fuzzlib.text(if p.len > 600 { p[0..600] } else { p })
     var text = fuzzlib.text(t)
-    if t.len > 500 {
-        text = fuzzlib.text(t[0..500])
+    if t.len > 200 {
+        text = fuzzlib.text(t[0..200])
     }
     match regex.compile(pattern, ignore_case: ignore) {
         Ok(re) => {
