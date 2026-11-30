@@ -37,8 +37,8 @@ invalid MongoDB URL: the host "[::1" has no closing `]`
 invalid MongoDB URL: tls must be true or false, not "maybe"
 invalid MongoDB URL: tls and ssl disagree
 cannot use the authentication mechanism "PLAIN": only SCRAM-SHA-256 and SCRAM-SHA-1 are supported
-cannot use tlsCAFile: TLS takes its trusted certificates from the system or from the file named by SSL_CERT_FILE, and client certificates are not supported
-cannot use tlsInsecure=true: TLS always checks the server's certificate and name
+cannot use tlsCertificateKeyFile: client certificates are not supported
+invalid MongoDB URL: tlsInsecure must be true or false, not "maybe"
 invalid MongoDB URL: maxPoolSize must be a whole number of 0 or more, not "-1"
 invalid MongoDB URL: unknown readPreference "fastest"
 invalid MongoDB URL: the option "appName" has no value

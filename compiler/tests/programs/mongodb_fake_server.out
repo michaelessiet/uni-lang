@@ -32,3 +32,9 @@ Ok(Some({"_id": 12, "task": 2}))
 Err(Error { message: "the MongoDB client is closed" })
 ["hello", "saslStart", "saslContinue", "insert", "find", "getMore", "killCursors", "update", "aggregate", "delete", "ping", "frobnicate"]
 true
+starved: true true
+the slow one answered: Some(true)
+hung up: true
+{"ok": 1.0}
+a new connection: true
+replaced after idling: true
