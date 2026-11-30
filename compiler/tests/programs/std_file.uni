@@ -1,0 +1,131 @@
+// The `file` module: files held open, buffers, seeking, locks, details, links, temporary
+// files and directories, copying and removing trees.
+import file
+import fs
+
+fn main(): Result<void> {
+    const dir = file.temp_dir("std-file-")?
+    defer file.remove_all(dir) ?? print("could not remove the directory")
+    print(dir.contains("/std-file-"))
+    print(file.info(dir)?.is_dir())
+    print(file.info(dir)?.mode)
+
+    // Writing through a buffer, then reading lines back.
+    const log = "{dir}/log.txt"
+    var w = file.writer(file.create(log)?, 4)
+    w.write_line("first")?
+    w.write("sec")?
+    w.write_line("ond")?
+    w.write_bytes([116, 104, 105, 114, 100])?
+    w.close()?
+    var r = file.reader(file.open(log)?, 3)
+    while const line = r.read_line()? {
+        print("line: {line}")
+    }
+    print(fs.read_text(log)?)
+
+    // Appending, and \r\n line ends.
+    const a = file.append(log)?
+    a.write("\r\nfourth\r\n")?
+    a.close()
+    var r2 = file.reader(file.open(log)?)
+    var n = 0
+    while const line = r2.read_line()? {
+        n += 1
+        if n == 4 {
+            print("{line} {line.len}")
+        }
+    }
+
+    // Seeking and lengths.
+    const f = file.open_with(log, file.Options { write: true })?
+    print(f.seek(0, file.Seek.End)?)
+    print(f.seek(-8, file.Seek.Current)?)
+    print(String.from_utf8(f.read(6)?)?)
+    print(f.position()?)
+    f.set_len(5)?
+    print(f.info()?.size)
+    _ = f.seek(0)?
+    print(f.read_text()?)
+    f.close()
+
+    // Bytes that are not UTF-8.
+    const bin = "{dir}/bin"
+    fs.write_bytes(bin, [255, 254, 10])?
+    match file.open(bin)?.read_text() {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+    var rb = file.reader(file.open(bin)?)
+    print(rb.read_line_bytes()?)
+    var rb2 = file.reader(file.open(bin)?)
+    match rb2.read_line() {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+
+    // Lock files.
+    const lock = "{dir}/app.lock"
+    const first = file.open_with(lock, file.Options { write: true, create_new: true })?
+    match file.open_with(lock, file.Options { write: true, create_new: true }) {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+    print(first.try_lock()?)
+    const other = file.open(lock)?
+    print(other.try_lock()?)
+    first.unlock()?
+    print(other.try_lock(false)?)
+    other.close()
+    first.close()
+
+    // Details, links and permissions.
+    file.symlink("log.txt", "{dir}/link")?
+    print(file.read_link("{dir}/link")?)
+    print(file.link_info("{dir}/link")?.kind)
+    print(file.info("{dir}/link")?.kind)
+    print(file.info("{dir}/link")?.size)
+    file.set_mode(log, 384)?
+    print(file.info(log)?.mode)
+    print(file.info(log)?.modified_ms > 1600000000000)
+
+    // Copying keeps the mode.
+    print(file.copy(log, "{dir}/copy.txt")?)
+    print(file.info("{dir}/copy.txt")?.mode)
+    print(fs.read_text("{dir}/copy.txt")?)
+
+    // Temporary files.
+    const t = file.temp_file("std-file-")?
+    print(file.info(t)?.size)
+    print(file.info(t)?.mode)
+    file.remove_all(t)?
+    print(fs.exists(t))
+    print(file.temp_dir("a/b").is_error())
+
+    // Removing a tree, links included and not followed.
+    fs.create_dir("{dir}/tree/a/b")?
+    fs.write_text("{dir}/tree/a/b/x", "x")?
+    file.symlink(dir, "{dir}/tree/a/up")?
+    file.remove_all("{dir}/tree")?
+    print(fs.exists("{dir}/tree"))
+    print(fs.exists(log))
+    file.remove_all("{dir}/not-there")?
+
+    // Errors name the path.
+    match file.open("{dir}/missing") {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+    match file.info("{dir}/missing") {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+    match file.open_with(log, file.Options { read: false }) {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+    match file.open(dir)?.read() {
+        Ok(_) => print("unexpected"),
+        Err(e) => print(e.message.replace(dir, "DIR")),
+    }
+}

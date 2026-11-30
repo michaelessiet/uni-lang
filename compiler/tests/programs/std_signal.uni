@@ -1,0 +1,29 @@
+import signal
+import time
+
+async fn main(): Result<void> {
+    const stop = signal.shutdown()?
+    const usr = signal.listen([signal.Signal.User1, signal.Signal.User2])?
+    print(signal.Signal.Terminate.number())
+    signal.raise(signal.Signal.User1)?
+    print(await usr.next()?)
+    signal.raise(signal.Signal.User2)?
+    print(usr.try_next())
+    print(usr.try_next())
+    const waiting = stop.next()
+    await time.sleep(10)
+    signal.raise(signal.Signal.Terminate)?
+    print(await waiting?)
+    stop.close()
+    usr.close()
+    const t = spawn(() => {
+        const l = signal.listen([signal.Signal.Hangup]) ?? panic("no")
+        return l.next_blocking() ?? panic("no")
+    })
+    await time.sleep(20)
+    signal.raise(signal.Signal.Hangup)?
+    print(await t)
+    signal.ignore(signal.Signal.Interrupt)
+    signal.raise(signal.Signal.Interrupt)?
+    print("still here")
+}
