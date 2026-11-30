@@ -4451,6 +4451,17 @@ impl<'a> Checker<'a> {
         self.mk(K::Coerce(Coerce::Views, Box::new(slice)), target.clone(), span)
     }
 
+    /// For a type error about `b.copy()` where `b` is a `Box<T>`: that the copy is a box, and how
+    /// to copy just the value.
+    fn box_copy_hint(&self, e: &ir::Expr) -> Option<String> {
+        match (&e.kind, &e.ty) {
+            (K::Builtin(Builtin::Copy, _), Ty::Boxed(inner)) if !matches!(**inner, Ty::Any(_)) => {
+                Some(format!("`.copy()` of a box gives a box; `const v: {} = b.copy()` copies just the value", self.show(inner)))
+            }
+            _ => None,
+        }
+    }
+
     fn coerce(&mut self, e: ir::Expr, target: &Ty) -> ir::Expr {
         if e.ty == *target || e.ty.is_poison() || target.is_poison() || e.ty == Ty::Never {
             return e;
@@ -4501,6 +4512,14 @@ impl<'a> Checker<'a> {
             (Ty::Ptr(n), Ty::Ptr(_)) if **n == Ty::Never => return ir::Expr { ty: target.clone(), ..e },
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => {
+                // A box's copy used where its value is wanted: copy just the value.
+                if let K::Builtin(Builtin::Copy, args) = &e.kind {
+                    let src = args[0].expr.clone();
+                    let sspan = src.span;
+                    let inner = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(src)), (**a).clone(), sspan);
+                    let copy = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: inner, mode: ParamMode::Read }]), (**a).clone(), span);
+                    return self.coerce(copy, t);
+                }
                 let inner = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(e)), (**a).clone(), span);
                 return self.coerce(inner, t);
             }
@@ -4572,6 +4591,9 @@ impl<'a> Checker<'a> {
             d = d.suggestion(format!("convert the value: add ` as {}` after `{}`", want, text), vec![edit(Span::empty_at(span.hi), format!(" as {}", want))]);
         } else if e.ty == Ty::Str && *target == Ty::String {
             d = d.suggestion(format!("make an owned copy: add `.copy()` after `{}`", text), vec![edit(Span::empty_at(span.hi), ".copy()")]);
+        }
+        if let Some(h) = self.box_copy_hint(&e) {
+            d = d.related(span, format!("this is {} `{}`: {}", article(&found), found, h));
         }
         self.err(d);
         ir::Expr::poison(span)
@@ -5619,13 +5641,12 @@ impl<'a> Checker<'a> {
                 if a.ty != b.ty && !(shifts && a.ty.is_int() && b.ty.is_int()) {
                     let lt = self.show(&a.ty);
                     let rt = self.show(&b.ty);
-                    let mut d = Diagnostic::new(
-                        "E0104",
-                        format!("`{}` needs two values of the same type, found `{}` and `{}`", op.text(), lt, rt),
-                        r.span,
-                        format!("this is {} `{}`", article(&rt), rt),
-                    )
-                    .related(l.span, format!("this is {} `{}`", article(&lt), lt));
+                    let side = |c: &Self, e: &ir::Expr, t: &str| match c.box_copy_hint(e) {
+                        Some(h) => format!("this is {} `{}`: {}", article(t), t, h),
+                        None => format!("this is {} `{}`", article(t), t),
+                    };
+                    let mut d = Diagnostic::new("E0104", format!("`{}` needs two values of the same type, found `{}` and `{}`", op.text(), lt, rt), r.span, side(self, &b, &rt))
+                        .related(l.span, side(self, &a, &lt));
                     if a.ty.is_numeric() && b.ty.is_numeric() {
                         let text = self.text(r.span);
                         d = d.suggestion(format!("convert the right side: add ` as {}` after `{}`", lt, text), vec![edit(Span::empty_at(r.span.hi), format!(" as {}", lt))]);
@@ -9144,6 +9165,16 @@ impl<'a> Checker<'a> {
             let t = recv.ty.clone();
             return self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, span);
         }
+        // `.copy()` of a box gives a new box holding a copy of the value.
+        if name.name == "copy" && args.is_empty() && matches!(&recv.ty, Ty::Boxed(i) if !matches!(**i, Ty::Any(_))) {
+            if self.contains_fn(&recv.ty) {
+                let shown = self.show(&recv.ty);
+                self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), name.span, "a closure's captured values cannot be copied"));
+                return ir::Expr::poison(span);
+            }
+            let t = recv.ty.clone();
+            return self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, span);
+        }
         let recv = self.auto_deref(recv);
         let rty = recv.ty.clone();
         self.index_dot(name, &rty);
@@ -10669,6 +10700,7 @@ impl<'a> Checker<'a> {
     /// What may follow a dot after a value of type `t`.
     fn members_of(&self, t: &Ty) -> Vec<Member> {
         let mut out = vec![];
+        let outer = t;
         let t = match t {
             Ty::Shared(i, _) | Ty::Boxed(i) => &**i,
             other => other,
@@ -10720,8 +10752,12 @@ impl<'a> Checker<'a> {
             };
             out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params });
         }
+        // `.copy()` of a box or a handle copies the box or the object, giving the same type.
+        if !std::ptr::eq(outer, t) {
+            out.retain(|m| m.name != "copy");
+        }
         if !matches!(t, Ty::Poison | Ty::Void | Ty::Never) && !out.iter().any(|m| m.name == "copy") {
-            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(t)), params: Some(vec![]) });
+            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]) });
         }
         out
     }

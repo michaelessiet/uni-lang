@@ -1,0 +1,132 @@
+// `.copy()` of a `Box<T>` gives a new `Box<T>` holding a copy of the value.
+
+interface Named {
+    fn name(self): String
+    fn rename(mut self, to: str)
+}
+
+struct Pet implements Named {
+    label: String
+    tags: List<String>
+
+    fn name(self): String { return self.label.copy() }
+    fn rename(mut self, to: str) { self.label = to.copy() }
+}
+
+struct Holder {
+    pet: Box<Pet>
+    spare: Box<Pet>?
+}
+
+enum Tree {
+    Leaf
+    Node(value: i64, left: Box<Tree>, right: Box<Tree>)
+}
+
+fn insert(own t: Tree, v: i64): Tree {
+    return match t {
+        Leaf => Tree.Node(v, Box.new(Tree.Leaf), Box.new(Tree.Leaf)),
+        Node(x, l, r) => {
+            if v < x {
+                Tree.Node(x, Box.new(insert(l.copy(), v)), r.copy())
+            } else {
+                Tree.Node(x, l.copy(), Box.new(insert(r.copy(), v)))
+            }
+        }
+    }
+}
+
+fn walk(t: Tree, mut out: List<i64>) {
+    match t {
+        Leaf => {}
+        Node(x, l, r) => {
+            walk(l, mut out)
+            out.push(x)
+            walk(r, mut out)
+        }
+    }
+}
+
+fn keep(own b: Box<Pet>): Box<Pet> {
+    return b
+}
+
+fn label_of(own p: Pet): String {
+    return p.label
+}
+
+fn make(): Box<Pet> {
+    return Box.new(Pet { label: "made", tags: ["new"] })
+}
+
+fn dup<T>(b: Box<T>): Box<T> {
+    return b.copy()
+}
+
+fn twice<T>(x: T): (T, T) {
+    return (x.copy(), x.copy())
+}
+
+fn main() {
+    // Box<T>
+    var a = Box.new(Pet { label: "rex", tags: ["dog"] })
+    var b: Box<Pet> = a.copy()
+    b.label = "fido"
+    b.tags.push("good")
+    print("{a.label} {a.tags.len} / {b.label} {b.tags.len}")
+    const c = keep(a.copy())
+    print(c.label)
+
+    // Where the value is wanted, the copy of the value is used.
+    const inner: Pet = a.copy()
+    print("{inner.label} {label_of(b.copy())} {label_of(make().copy())}")
+    const n = Box.new(41)
+    const m = n.copy()
+    const k: i64 = n.copy()
+    print("{m} {k + 1}")
+
+    // In generic code
+    const g = dup(Box.new("gen".copy()))
+    const pair = twice(g)
+    const first: Box<String> = pair.0.copy()
+    print("{g} {first} {pair.1}")
+
+    // Box<any I>
+    const d: Box<any Named> = Box.new(Pet { label: "tom", tags: [] })
+    var e = d.copy()
+    e.rename("jerry")
+    print("{d.name()} {e.name()}")
+    const many: List<Box<any Named>> = [d.copy(), e.copy()]
+    print(many.len)
+
+    // A box inside a struct and an enum
+    const h = Holder { pet: Box.new(Pet { label: "kit", tags: [] }), spare: None }
+    var h2 = h.copy()
+    h2.pet.label = "cat"
+    print("{h.pet.label} {h2.pet.label}")
+    const p2: Box<Pet> = h.pet.copy()
+    print(p2.label)
+
+    var t = Tree.Leaf
+    for v in [5, 2, 8, 1, 9] {
+        t = insert(t, v)
+    }
+    const t2 = t.copy()
+    var out = List<i64>.new()
+    walk(t2, mut out)
+    print(out)
+
+    // An optional box
+    var o: Box<Pet>? = Some(Box.new(Pet { label: "opt", tags: [] }))
+    const o2 = o.copy()
+    o = None
+    if const x = o2 {
+        const y: Box<Pet> = x.copy()
+        print("{y.label} {o.is_none()}")
+    }
+    const h3 = Holder { pet: Box.new(Pet { label: "a", tags: [] }), spare: Some(Box.new(Pet { label: "b", tags: [] })) }
+    if const s = h3.spare {
+        const s2: Box<Pet> = s.copy()
+        print(s2.label)
+    }
+}

@@ -776,10 +776,7 @@ impl Gen {
             self.var_mut(at).moved = true;
             return Some(text);
         }
-        // `.copy()` of a box copies the value inside.
-        if matches!(ty, Ty::Boxed(_)) {
-            return Some(format!("Box.new({}.copy())", text));
-        }
+        // `.copy()` of a box gives a new box.
         Some(format!("{}.copy()", text))
     }
 
@@ -2096,8 +2093,6 @@ impl Gen {
                 self.var_mut(at).moved = true;
             }
             Some(name)
-        } else if matches!(ty, Ty::Boxed(_)) {
-            Some(format!("Box.new({}.copy())", name))
         } else {
             Some(format!("{}.copy()", name))
         }

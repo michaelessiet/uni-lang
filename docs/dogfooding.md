@@ -166,6 +166,10 @@ fixed, each with a regression test, and the example no longer works around them.
     Writing the tests found three more ways a change went unseen: through a handle kept in
     another `shared mut` object, through a handle worked out by a call or an index
     (`bags[0].items.clear()`), and a view made through one; each is checked now.
+15. **`.copy()` on a `Box<T>` gives a `Box<T>`**, a new box holding a copy of the value, as
+    `.copy()` on a `Box<any I>` already did; it gave the `T` inside. Where a `T` is wanted, a
+    typed variable or an argument, the copy is of the value alone: `const p: Point = b.copy()`.
+    A type error about such a copy says so. `compiler/tests/programs/box_copy.uni`.
 
 ### Still open
 
@@ -178,8 +182,6 @@ fixed, each with a regression test, and the example no longer works around them.
   `match x { 0 => (6 & 15) * 2, _ => small_u8 }` the first arm makes it `i64`. Fixing it
   means checking the arm again once the other arms are known. (Found by `uni-fuzz`, which
   avoids the form for now.)
-- **`.copy()` on a `Box<T>` gives a `T`, not a box.** `tests/programs/generic_enums.uni`
-  relies on this, so changing it is a design decision rather than a fix.
 - **A listener or connection that is never closed** keeps its socket and TLS context until
   the process ends: there are no destructors for resources, only `close()`.
 

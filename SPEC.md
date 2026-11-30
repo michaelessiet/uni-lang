@@ -162,7 +162,7 @@ interpolation stays on one line. C strings are written on one line.
 | `[T; N]` | Fixed array of `N` values, stored inline |
 | `[T]` | View of consecutive `T` values. The borrowed form of arrays and `List<T>` |
 | `List<T>`, `Map<K, V>`, `Set<T>` | Owned collections |
-| `Box<T>` | Owned single heap value; needed for recursive types |
+| `Box<T>` | Owned single heap value; needed for recursive types. Its fields and methods are reached through it (`b.x`), and it converts to `T` where a `T` is wanted (`const p: Point = b`) |
 | `(A, B)` | Tuple; fields are `.0`, `.1` |
 | `T?` | Optional: `Some(value)` or `None` |
 | `Result<T>`, `Result<T, E>` | Success or error (section 9) |
@@ -661,7 +661,10 @@ const b = a                 // moved: `a` is no longer usable
 const c = b.copy()          // an explicit, independent copy
 ```
 
-- `.copy()` exists on every type and makes a deep copy.
+- `.copy()` exists on every type and makes a deep copy, of the same type: on a
+  `Box<T>` it gives a new `Box<T>` holding a copy of the value. Where a `T` is
+  wanted (a variable given the type, an argument), the copy of a box is of the
+  value alone: `const p: Point = b.copy()`, `consume(b.copy())`.
 - Assigning a new value to a moved `var` makes it usable again.
 - A field may be moved out of a local variable; the variable as a whole is then
   unusable and its remaining fields are freed at scope end.
@@ -896,8 +899,8 @@ struct Stack<T> {
 - A type lists the interfaces it implements after `implements` and defines
   their methods in its body.
 - `any Interface` is the only form of dynamic dispatch and is always written
-  out. `b.copy()` on a `Box<any I>` copies the value inside through its method
-  table.
+  out. `b.copy()` on a `Box<any I>` gives a new `Box<any I>`, copying the value
+  inside through its method table.
 - An interface method may be `async fn`, implemented by an `async fn`: called
   through the interface it gives a `Task`, and its read-only arguments are
   copied for the task as for any async function (section 21). A method marked
@@ -922,8 +925,8 @@ interface Store {
   may use any `T`.
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
-- A `Box<any I>` can be copied, which copies the value inside, so a value that
-  holds a closure or a task cannot be boxed as `any I` (E0138).
+- A `Box<any I>` can be copied, which copies the value inside into a new box, so
+  a value that holds a closure or a task cannot be boxed as `any I` (E0138).
 
 **What generic code does with a type argument.** A type parameter may stand for
 any type, but the type argument must suit what the generic code does with
