@@ -591,8 +591,7 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
     for f in &p.fns {
         scan(&f.ret, &mut out);
         f.locals.iter().for_each(|l| scan(&l.ty, &mut out));
-        let mut body = f.body.clone();
-        ir::walk_block_mut(&mut body, &mut |e| scan(&e.ty, &mut out));
+        ir::walk_block(&f.body, &mut |e| scan(&e.ty, &mut out));
     }
     out
 }
@@ -633,8 +632,7 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
     }
     let mut out = HashSet::new();
     for f in &p.fns {
-        let mut body = f.body.clone();
-        ir::walk_block_mut(&mut body, &mut |e| {
+        ir::walk_block(&f.body, &mut |e| {
             if let K::Builtin(Builtin::Spawn, args) = &e.kind {
                 scan(p, &e.ty, &mut out, &mut HashSet::new());
                 if let K::Closure(c) = &args[0].expr.kind {
@@ -650,15 +648,13 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
 
 fn expr_locks(e: &ir::Expr) -> bool {
     let mut found = false;
-    let mut e = e.clone();
-    ir::walk_expr_mut(&mut e, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_expr(e, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
     found
 }
 
 fn stmt_locks(s: &Stmt) -> bool {
     let mut found = false;
-    let mut s = s.clone();
-    ir::walk_stmt_mut(&mut s, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_stmt(s, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
     found
 }
 
@@ -689,14 +685,8 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
 /// in a block or `match` used as a value, or an `await` that the task's cancellation ends.
 /// Owned operands made before such an expression are held in statement temporaries.
 fn may_leave(e: &ir::Expr) -> bool {
-    let mut copy = e.clone();
-    let mut found = false;
-    ir::walk_expr_mut(&mut copy, &mut |x| {
-        if matches!(x.kind, K::Try(..) | K::Block(..) | K::Match(..) | K::Await(..)) {
-            found = true;
-        }
-    });
-    found
+    // A block or `match` is enough, so what is inside them is not looked at.
+    matches!(e.kind, K::Try(..) | K::Block(..) | K::Match(..) | K::Await(..)) || ir::children(e).into_iter().any(may_leave)
 }
 
 /// Whether a place is reached through a `shared mut` handle worked out by a call or an index,
@@ -3046,9 +3036,8 @@ impl<'a> Gen<'a> {
             let mut batch = vec![];
             while let Some(i) = stack.pop() {
                 batch.push(i);
-                let mut body = self.p.fns[i].body.clone();
                 let mut found = vec![];
-                ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+                ir::walk_block(&self.p.fns[i].body, &mut |e| match &e.kind {
                     K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
                     K::Closure(c) => found.push(c.fid),
                     _ => {}
@@ -5258,8 +5247,7 @@ impl<'a> Gen<'a> {
         }
         let mut used: Vec<usize> = vec![];
         for h in heads {
-            let mut probe = h.clone();
-            ir::walk_expr_mut(&mut probe, &mut |e| {
+            ir::walk_expr(h, &mut |e| {
                 if let K::Local(id) = e.kind {
                     if !used.contains(&id) {
                         used.push(id);
@@ -5291,7 +5279,12 @@ impl<'a> Gen<'a> {
         // A value moved out of a variable before an operand that may leave (`?`, `return`)
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
-        let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && items[k + 1..].iter().any(|(e, _)| may_leave(e)));
+        // Whether an operand after each one may leave, worked out once from the end.
+        let mut leaves_after = vec![false; items.len()];
+        for k in (0..items.len().saturating_sub(1)).rev() {
+            leaves_after[k] = leaves_after[k + 1] || may_leave(items[k + 1].0);
+        }
+        let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && leaves_after[k]);
         let hoist = moves_wait || items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
@@ -5303,7 +5296,7 @@ impl<'a> Gen<'a> {
             // A new owned value waiting for the operands after it is held in a statement
             // temporary, so that a `?` or `return` in a later operand drops it. Using it
             // takes it out of the temporary.
-            if hoist && *p == Pass::Value && items[k + 1..].iter().any(|(e, _)| may_leave(e)) && self.fresh(e) && !self.temps.is_empty() {
+            if hoist && *p == Pass::Value && leaves_after[k] && self.fresh(e) && !self.temps.is_empty() {
                 let t = self.add_temp(&e.ty, true);
                 let ct = self.c_type(&e.ty);
                 let v = self.expr(e);
@@ -6289,8 +6282,7 @@ impl<'a> Gen<'a> {
             };
             if let (K::Interp(parts), Some(root)) = (&inner.kind, crate::check::place_root(&args[0].expr)) {
                 let mut reads_target = false;
-                let mut probe = inner.clone();
-                ir::walk_expr_mut(&mut probe, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
+                ir::walk_expr(inner, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
                 if !reads_target {
                     let target = self.mut_arg(&args[0].expr);
                     let o = self.fresh_name("o");

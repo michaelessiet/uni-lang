@@ -3197,8 +3197,7 @@ impl<'a> Checker<'a> {
             ast::Stmt::Defer { expr, span } => {
                 let e = self.expr(expr, None);
                 let mut early = None;
-                let mut copy = e.clone();
-                ir::walk_expr_mut(&mut copy, &mut |x| {
+                ir::walk_expr(&e, &mut |x| {
                     if matches!(x.kind, K::Try(..)) && early.is_none() {
                         early = Some(x.span);
                     }
@@ -3209,9 +3208,8 @@ impl<'a> Checker<'a> {
                 if self.cur.is_async && has_await(&e) {
                     self.err(Diagnostic::new("E0707", "`await` cannot be used in `defer`", *span, "the deferred code also runs when the task is cancelled"));
                 }
-                let mut probe = e.clone();
                 let mut used = vec![];
-                ir::walk_expr_mut(&mut probe, &mut |x| {
+                ir::walk_expr(&e, &mut |x| {
                     if let K::Local(id) = x.kind {
                         used.push(id);
                     }
@@ -10119,9 +10117,8 @@ fn contains_break(b: &ir::Block) -> bool {
 // evaluated into temporaries first, so that evaluation stays left to right.
 
 fn has_await(e: &ir::Expr) -> bool {
-    let mut copy = e.clone();
     let mut found = false;
-    ir::walk_expr_mut(&mut copy, &mut |x| {
+    ir::walk_expr(e, &mut |x| {
         if matches!(x.kind, K::Await(_)) {
             found = true;
         }
@@ -10520,7 +10517,11 @@ impl<'a> Checker<'a> {
                     a.guard.as_ref().map(has_await).unwrap_or(false)
                         || match &a.body {
                             ir::ArmBody::Expr(x) => has_await(x),
-                            ir::ArmBody::Block(b) => has_await(&self.mk(K::Block(Box::new(b.clone()), None), Ty::Void, span)),
+                            ir::ArmBody::Block(b) => {
+                                let mut found = false;
+                                ir::walk_block(b, &mut |x| found |= matches!(x.kind, K::Await(_)));
+                                found
+                            }
                         }
                 });
                 let scrut = self.lift_expr(scrut, out);

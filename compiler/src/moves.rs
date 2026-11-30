@@ -962,8 +962,7 @@ impl<'a> Mc<'a> {
                 };
                 if let (Some(Builtin::StringPush), K::Interp(parts)) = (builtin, &inner.kind) {
                     let mut names_target = false;
-                    let mut probe = inner.clone();
-                    ir::walk_expr_mut(&mut probe, &mut |e| names_target |= matches!(e.kind, K::Local(id) if id == p.root));
+                    ir::walk_expr(inner, &mut |e| names_target |= matches!(e.kind, K::Local(id) if id == p.root));
                     if !names_target {
                         let pieces: Vec<&ir::Expr> = parts.iter().filter_map(|part| if let ir::IPart::Expr(x, _) = part { Some(x) } else { None }).collect();
                         r = self.refs_of(&pieces, st, false);
@@ -1256,8 +1255,7 @@ impl<'a> Mc<'a> {
                 self.expr(e, &mut st.clone());
                 self.in_defer = was;
                 let mut views = vec![];
-                let mut probe = e.clone();
-                ir::walk_expr_mut(&mut probe, &mut |x| {
+                ir::walk_expr(e, &mut |x| {
                     if let K::Local(id) = x.kind {
                         if !views.contains(&id) {
                             views.push(id);
