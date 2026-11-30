@@ -275,7 +275,14 @@ fn pairs_of(r: Reply): List<(Reply, Reply)> {
 fn write_reply(mut out: List<u8>, r: Reply) {
     match r {
         Simple(t) => out.extend("+{t}\r\n".bytes().to_list()),
-        Error(m) => out.extend("-{m}\r\n".bytes().to_list()),
+        Error(m) => {
+            // A blob error (RESP3's `!`) can hold line breaks, which a simple one cannot.
+            if m.contains("\r") || m.contains("\n") {
+                out.extend("!{m.len}\r\n{m}\r\n".bytes().to_list())
+            } else {
+                out.extend("-{m}\r\n".bytes().to_list())
+            }
+        }
         Int(n) => out.extend(":{n}\r\n".bytes().to_list()),
         Bulk(d) => {
             out.extend("${d.len}\r\n".bytes().to_list())
@@ -411,13 +418,14 @@ fn parse_int(b: [u8], from: i64, to: i64): Result<i64> {
     var n = 0
     while i < to {
         const c = b[i]
-        if c < '0' || c > '9' || n > 922337203685477580 {
+        if c < '0' || c > '9' {
             return error("a Redis reply holds a bad number")
         }
-        n = n * 10 + (c - '0') as i64
-        if n < 0 {
+        const d = (c - '0') as i64
+        if n > (9223372036854775807 - d) / 10 {
             return error("a Redis reply holds a bad number")
         }
+        n = n * 10 + d
         i += 1
     }
     return if negative { -n } else { n }
@@ -509,7 +517,8 @@ fn scan(b: [u8], at: i64, depth: i64): Result<i64> {
         if n == -1 && t == '*' {
             return next
         }
-        if n < 0 {
+        // Each element takes at least three bytes, so no reply has this many.
+        if n < 0 || n > 4611686018427387903 {
             return error("a Redis reply holds a bad length")
         }
         const count = if t == '%' || t == '|' { n * 2 } else { n }

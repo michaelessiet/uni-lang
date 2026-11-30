@@ -17,6 +17,9 @@
 //! ```
 import json
 
+/// The most blocks a template may have inside each other.
+const MAX_DEPTH = 100
+
 /// A piece of a compiled template.
 enum Node {
     Text(text: String)
@@ -65,7 +68,7 @@ pub fn compile(text: str, html: bool = true): Result<Template> {
     var tokens = tokenize(text)?
     standalone(mut tokens)
     var i = 0
-    const nodes = parse_nodes(tokens, mut i, "", 0)?
+    const nodes = parse_nodes(tokens, mut i, "", 0, 0)?
     return Template { nodes: nodes, html: html }
 }
 
@@ -288,7 +291,10 @@ fn standalone(mut tokens: List<Token>) {
 
 /// The nodes up to the `{{/name}}` or `{{else}}` that ends the block opened by `name` on
 /// `line`; at the top level, `name` is "" and they go to the end.
-fn parse_nodes(tokens: [Token], mut i: i64, name: str, line: i64): Result<List<Node>> {
+fn parse_nodes(tokens: [Token], mut i: i64, name: str, line: i64, depth: i64): Result<List<Node>> {
+    if depth > MAX_DEPTH {
+        return error("line {line}: blocks are nested more than {MAX_DEPTH} deep")
+    }
     var nodes = List<Node>.new()
     while i < tokens.len {
         const t = tokens[i]
@@ -310,14 +316,14 @@ fn parse_nodes(tokens: [Token], mut i: i64, name: str, line: i64): Result<List<N
         } else if t.kind == "value" || t.kind == "raw" {
             nodes.push(Node.Value(split_path(t.text), t.kind == "raw", t.line))
         } else if t.kind == "open" {
-            const body = parse_nodes(tokens, mut i, t.text, t.line)?
+            const body = parse_nodes(tokens, mut i, t.text, t.line, depth + 1)?
             var otherwise = List<Node>.new()
             if i >= tokens.len {
                 return error("line {t.line}: `\{\{#{t.text}\}\}` is never closed with `\{\{/{t.text}\}\}`")
             }
             if tokens[i].kind == "else" {
                 i += 1
-                otherwise = parse_nodes(tokens, mut i, t.text, t.line)?
+                otherwise = parse_nodes(tokens, mut i, t.text, t.line, depth + 1)?
                 if i >= tokens.len {
                     return error("line {t.line}: `\{\{#{t.text}\}\}` is never closed with `\{\{/{t.text}\}\}`")
                 }

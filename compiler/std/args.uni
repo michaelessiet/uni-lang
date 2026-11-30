@@ -455,8 +455,13 @@ fn parse_into(p: Parser, program: str, outer: [Spec], argv: [str], start: i64, m
         // Short options, which may be grouped: `-v`, `-vx`, `-o file`, `-ofile`.
         var j = 1
         while j < arg.len {
-            const letter = arg[j..j + 1]
-            j += 1
+            // A whole character, which may be more than one byte.
+            var w = 1
+            while j + w < arg.len && arg[j + w] & 0xC0 == 0x80 {
+                w += 1
+            }
+            const letter = arg[j..j + w]
+            j += w
             if letter == "h" {
                 a.help_text = Some(p.help_for(program))
                 return

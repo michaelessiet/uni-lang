@@ -1019,12 +1019,13 @@ fn dechunk_prefix(b: [u8], max: i64): Result<(List<u8>, i64)?> {
         var size = 0
         var digits = 0
         while i < b.len && hex(b[i]) >= 0 {
+            // Fifteen digits keep the size inside an `i64`.
+            if digits == 15 {
+                return error("a chunk size is too large")
+            }
             size = size * 16 + hex(b[i])
             i += 1
             digits += 1
-            if digits > 15 {
-                return error("a chunk size is too large")
-            }
         }
         if i >= b.len {
             return Ok(None)
@@ -1133,7 +1134,7 @@ fn parse_multipart(body: [u8], boundary: str): Result<List<Part>> {
             return parts
         }
         start += 2
-        const head_end = header_end(body[start..body.len]) ?? -1
+        const head_end = if start <= body.len { header_end(body[start..body.len]) ?? -1 } else { -1 }
         if head_end < 0 {
             return error("a multipart part has no headers")
         }
@@ -2107,6 +2108,9 @@ fn parse_response(b: [u8], head_only: bool): Result<Response> {
             var n = rest.len
             if const len = headers.get("content-length") {
                 const want = i64.parse(len.trim()) ?? rest.len
+                if want < 0 {
+                    return error("the server's content-length, {len}, is negative")
+                }
                 if want < n {
                     n = want
                 }
@@ -2139,6 +2143,10 @@ fn dechunk(b: [u8]): Result<List<u8>> {
         var size = 0
         var digits = 0
         while i < b.len && hex(b[i]) >= 0 {
+            // Fifteen digits keep the size inside an `i64`.
+            if digits == 15 {
+                return error("a chunk size is too large")
+            }
             size = size * 16 + hex(b[i])
             i += 1
             digits += 1
