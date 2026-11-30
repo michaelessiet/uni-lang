@@ -27,22 +27,27 @@ pub type Changes = common.Changes
 /// A transaction in progress, given to the body of `db.transaction`.
 pub type Tx = common.Tx
 
+/// An integer value, for a placeholder.
 pub fn int(n: i64): Value {
     return Value.Int(n)
 }
 
+/// A floating-point value, for a placeholder.
 pub fn real(x: f64): Value {
     return Value.Real(x)
 }
 
+/// A text value, for a placeholder.
 pub fn text(s: str): Value {
     return Value.Text(s.copy())
 }
 
+/// A value of bytes, for a placeholder.
 pub fn blob(bytes: [u8]): Value {
     return Value.Blob(bytes.iter().to_list())
 }
 
+/// A boolean value, for a placeholder.
 pub fn boolean(b: bool): Value {
     return Value.Bool(b)
 }
@@ -52,14 +57,19 @@ pub fn boolean(b: bool): Value {
 /// Where the server is, how to sign in, and the pool's limits. `postgres.config(text)` reads one
 /// from a URL or from `key=value` words; a literal may give only the fields it needs.
 pub struct Config implements Display {
+    /// The server's host name or address.
     pub host: String = "localhost"
+    /// The server's port.
     pub port: i64 = 5432
+    /// The user to sign in as.
     pub user: String = "postgres"
+    /// The password; empty for none.
     pub password: String = ""
     /// The database; empty for the one named like the user.
     pub database: String = ""
     /// `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, as in libpq.
     pub sslmode: String = "prefer"
+    /// The name the server shows for the connections, in `pg_stat_activity`.
     pub application_name: String = ""
     /// How long connecting and signing in may take; 0 for no limit.
     pub connect_timeout_ms: i64 = 10000
@@ -319,6 +329,16 @@ pub async fn connect(url: str): Result<Database> {
     return await open(config(url)?)
 }
 
+/// `connect` for code that is not async.
+///
+/// ```uni,no_run
+/// const db = postgres.connect_blocking("postgres://app:secret@localhost/shop")?
+/// const rows = db.query_blocking("select name from products where price < $1", [postgres.int(10)])?
+/// for row in rows {
+///     print(row.text("name"))
+/// }
+/// db.close_blocking()
+/// ```
 @blocking
 pub fn connect_blocking(url: str): Result<Database> {
     return open_blocking(config(url)?)
@@ -333,6 +353,7 @@ pub async fn open(c: Config): Result<Database> {
     return db
 }
 
+/// `open` for code that is not async.
 @blocking
 pub fn open_blocking(c: Config): Result<Database> {
     const db = pool(c)?
@@ -454,6 +475,7 @@ pub struct Database implements common.Database, common.Executor {
         }
     }
 
+    /// `exec` for code that is not async.
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
@@ -470,6 +492,7 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
+    /// `query` for code that is not async.
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
@@ -486,6 +509,7 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
+    /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         const (c, _) = self.acquire_blocking()?
@@ -503,6 +527,7 @@ pub struct Database implements common.Database, common.Executor {
         return result
     }
 
+    /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<Listener> {
         if self.pool.closed.lock() {
@@ -514,11 +539,13 @@ pub struct Database implements common.Database, common.Executor {
         return l
     }
 
+    /// `notify` for code that is not async.
     @blocking
     pub fn notify_blocking(self, channel: str, payload: str = ""): Result<void> {
         self.exec_blocking("select pg_notify($1, $2)", [text(channel), text(payload)])?
     }
 
+    /// `close` for code that is not async.
     @blocking
     pub fn close_blocking(self) {
         for c in self.shut() {
@@ -626,7 +653,9 @@ struct TxConn implements common.Executor {
 
 /// What `NOTIFY` sent.
 pub struct Notification {
+    /// The channel it was sent on.
     pub channel: String
+    /// What was sent with it; empty for nothing.
     pub payload: String
     /// The server process that sent it.
     pub pid: i64
@@ -660,10 +689,12 @@ pub struct Listener {
         await self.conn.exec("listen {quote_name(channel)}", [])?
     }
 
+    /// Stops listening on a channel.
     pub async fn unlisten(self, channel: str): Result<void> {
         await self.conn.exec("unlisten {quote_name(channel)}", [])?
     }
 
+    /// `receive` for code that is not async.
     @blocking
     pub fn receive_blocking(self): Result<Notification?> {
         while true {
@@ -683,11 +714,13 @@ pub struct Listener {
         return Ok(None)
     }
 
+    /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<void> {
         self.conn.exec_blocking("listen {quote_name(channel)}", [])?
     }
 
+    /// `unlisten` for code that is not async.
     @blocking
     pub fn unlisten_blocking(self, channel: str): Result<void> {
         self.conn.exec_blocking("unlisten {quote_name(channel)}", [])?

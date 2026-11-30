@@ -28,18 +28,22 @@ pub type Changes = common.Changes
 /// A transaction in progress, given to the body of `db.transaction`.
 pub type Tx = common.Tx
 
+/// An integer value, for a placeholder.
 pub fn int(n: i64): Value {
     return Value.Int(n)
 }
 
+/// A floating-point value, for a placeholder.
 pub fn real(x: f64): Value {
     return Value.Real(x)
 }
 
+/// A text value, for a placeholder.
 pub fn text(s: str): Value {
     return Value.Text(s.copy())
 }
 
+/// A value of bytes, for a placeholder.
 pub fn blob(bytes: [u8]): Value {
     return Value.Blob(bytes_of(bytes))
 }
@@ -80,12 +84,17 @@ pub enum SslMode implements Display {
 
 /// Where the server is and how to reach it. `mysql.parse_url` makes one from a URL.
 pub struct Config implements Display {
+    /// The server's host name or address.
     pub host: String = "localhost"
+    /// The server's port.
     pub port: i64 = 3306
+    /// The user to log in as.
     pub user: String = "root"
+    /// The password; empty for none.
     pub password: String = ""
     /// The database to use; empty for none.
     pub database: String = ""
+    /// Whether to use TLS and how far to check the server's certificate.
     pub ssl_mode: SslMode = SslMode.Preferred
     /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyIdentity`; empty for the
     /// system's (or `SSL_CERT_FILE`).
@@ -292,6 +301,16 @@ pub async fn open(url: str): Result<Database> {
     return await connect(parse_url(url)?)
 }
 
+/// `open` for code that is not async.
+///
+/// ```uni,no_run
+/// const db = mysql.open_blocking("mysql://app:secret@localhost:3306/shop")?
+/// const rows = db.query_blocking("select name from products where price < ?", [mysql.int(10)])?
+/// for row in rows {
+///     print(row.text("name"))
+/// }
+/// db.close_blocking()
+/// ```
 @blocking
 pub fn open_blocking(url: str): Result<Database> {
     return connect_blocking(parse_url(url)?)
@@ -303,6 +322,7 @@ pub async fn connect(config: Config): Result<Database> {
     return database(config, await open_session(config)?)
 }
 
+/// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(config: Config): Result<Database> {
     check_config(config)?
@@ -421,6 +441,7 @@ pub struct Database implements common.Database, common.Executor {
         }
     }
 
+    /// `exec` for code that is not async.
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
         const s = self.acquire_blocking()?
@@ -430,6 +451,7 @@ pub struct Database implements common.Database, common.Executor {
         return r
     }
 
+    /// `query` for code that is not async.
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
         const s = self.acquire_blocking()?
@@ -439,6 +461,7 @@ pub struct Database implements common.Database, common.Executor {
         return r
     }
 
+    /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         const s = self.acquire_blocking()?
@@ -453,6 +476,7 @@ pub struct Database implements common.Database, common.Executor {
         return result
     }
 
+    /// `ping` for code that is not async.
     @blocking
     pub fn ping_blocking(self): Result<void> {
         const s = self.acquire_blocking()?
@@ -461,6 +485,7 @@ pub struct Database implements common.Database, common.Executor {
         s.finish()
     }
 
+    /// `close` for code that is not async.
     @blocking
     pub fn close_blocking(self) {
         const all = self.idle.lock().shut()
