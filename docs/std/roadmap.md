@@ -48,5 +48,7 @@ clients for SQLite, PostgreSQL, MySQL, Redis and MongoDB were in the library bef
   Signals reach the program through a pipe the signal handler writes to, so a listener waits in
   the event loop's `poll()` like a socket, on Linux and macOS alike.
 - `sync` is written over `Mutex` and `Channel`, so it needed nothing new in the language.
+- `signal` and `sync` are experimental modules ([stability](../stability.md)): their shape may
+  change as the runtime gains `select` and other ways to wait.
 - Each new parser (`url`, `csv`, `toml`, and the patterns, HTTP dates and zone files of `date`)
   has a target in `compiler/fuzz/targets` for `uni-fuzz parsers`.
