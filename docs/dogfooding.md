@@ -211,13 +211,16 @@ fixed, each with a regression test, and the example no longer works around them.
     unchanged. `compiler/tests/programs/shared_mut_nested.uni` (also under AddressSanitizer)
     and eight new cases in `debug_traps`.
 
+18. **A `match` arm or `if` branch made of literals takes its type from the others.** A bare
+    number already did, but an arm such as `(6 & 15) * 2` or `if c { 1 } else { 2 }` set the
+    type itself: `match x { 0 => (6 & 15) * 2, _ => small_u8 }` was `i64`, and a mismatch.
+    Such an arm is now checked again, in its own scope, with the type of the other arms, and
+    the same for the first branch of an `if`. (Found by `uni-fuzz`.)
+    `compiler/tests/programs/literal_arms.uni`, `tests/errors/literal_arm_overflow.uni`.
+
 ### Still open
 
-- **A number literal first in a `match` arm still sets the arm type** when that arm is an
-  `if` expression or a binary expression of literals: in
-  `match x { 0 => (6 & 15) * 2, _ => small_u8 }` the first arm makes it `i64`. Fixing it
-  means checking the arm again once the other arms are known. (Found by `uni-fuzz`, which
-  avoids the form for now.)
+Nothing from the last round.
 
 ## The next step
 

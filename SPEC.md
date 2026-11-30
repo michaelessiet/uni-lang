@@ -201,6 +201,10 @@ error. With no context, integers are `i64`, floats are `f64`, strings are `str`
 and `[a, b, c]` is a fixed array. A string literal may become a `String` and a
 list literal may become a `List<T>` when the context asks for one; a `String`
 made from a literal points at static data and does not allocate.
+A `match` arm or an `if` branch made only of number literals, as `(6 & 15) * 2`
+or `if c { 1 } else { 2 }`, takes its type from the other arms or branches:
+in `match x { 0 => (6 & 15) * 2, _ => small }` with `small` a `u8`, both
+arms are `u8`.
 
 **Conversions.** There are no implicit numeric conversions. `value as T`
 converts between numeric types, and between integers and `char`. These are
