@@ -376,7 +376,7 @@ impl<'a> TypeNames for Checker<'a> {
 
 const PRELUDE: &[&str] = &[
     "print", "eprint", "error", "panic", "Some", "None", "Ok", "Err", "String", "List", "Map", "Set", "Box", "Result", "Error",
-    "ref_count", "same", "size_of", "spawn", "Task", "alloc", "free", "Arena",
+    "ref_count", "same", "size_of", "spawn", "Task", "Mutex", "Channel", "alloc", "free", "Arena",
 ];
 
 const BUILTIN_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str"];

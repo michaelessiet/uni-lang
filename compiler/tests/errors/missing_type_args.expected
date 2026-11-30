@@ -1,5 +1,5 @@
 error[E0107]: cannot tell the type arguments of `Pair`
   --> compiler/tests/errors/missing_type_args.uni:7:15
    |
- 7 |     const p = Pair { first: 1, second: 2 }
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ write them out, as in `Pair<i64, i64>`
+ 7 |     const p = Pair { first: 1, second: [] }
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ write them out, as in `Pair<i64, i64>`

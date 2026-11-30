@@ -1,0 +1,5 @@
+error[E0111]: expected the name of an interface
+  --> compiler/tests/conformance/11_no_user_iterator.uni:2:29
+   |
+ 2 | struct Countdown implements Iterator<i64> {
+   |                             ^^^^^^^^^^^^^ not an interface

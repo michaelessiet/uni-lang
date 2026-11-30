@@ -214,22 +214,22 @@ and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`. <!
 
 **Boxes.** A `Box<T>` has one owner and no identity of its own, so wherever
 it is used for what it holds, it reaches through to the `T`, at the cost of
-one pointer load:
+one pointer load: <!--§4/boxes-->
 
-- fields and methods: `b.x`, `b.area()`;
-- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`;
+- fields and methods: `b.x`, `b.area()`; <!--§4/box-members-->
+- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`; <!--§4/box-operators-->
 - patterns look inside it: `Leaf` and `Node(v, Leaf, _)` match a
   `Box<Tree>` by the tree it holds (section 9.2). A name or `_` stands for
-  the box itself;
+  the box itself; <!--§4/box-patterns-->
 - `b.*` is the value itself, a place like a field: `print(b.*)`,
   `b.* = Point { x: 0.0, y: 0.0 }`, `b.* += 1`. A compound assignment needs
-  it, since `b += 1` would change the box (E0104, with the fix);
+  it, since `b += 1` would change the box (E0104, with the fix); <!--§4/box-deref-->
 - it converts to `T` where a `T` is wanted, as a view: `const p: Point = b`,
-  `area(b)`.
+  `area(b)`. <!--§4/box-converts-->
 
 Taking the value out moves it, as for a field (section 10.2):
 `consume(b.*)` frees the box and leaves `b` moved. A `Box<any I>` is reached
-only through its methods.
+only through its methods. <!--§4/box-move-out-->
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
@@ -593,11 +593,11 @@ method, so a field that holds a function is then called as `(c.step)(x)`. A
 literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
 equivalent C struct; a struct with `drop` has one more field, a `bool` after the
-others (section 10.7).
+others (section 10.7). <!--§9.1/structs-->
 
 Two method names have a meaning of their own. `fn drop(mut self)` runs when a
 value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
-(section 10.7). A struct or an enum may declare them.
+(section 10.7). A struct or an enum may declare them. <!--§9.1/special-methods-->
 
 ### 9.2 Enums and match
 
@@ -621,14 +621,14 @@ match s {
 ```
 
 - In expressions a variant is written `Type.Variant`. Inside `match`, where the
-  type is known, patterns use the bare variant name.
+  type is known, patterns use the bare variant name. <!--§9.2/variants-->
 - An arm's body is an expression, a block, or one assignment, `return`,
   `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
   `match` used as a value, an arm that leaves this way gives no value, so the
-  other arms decide the type.
+  other arms decide the type. <!--§9.2/arm-body-->
 - `match` must cover every case. Patterns are literals (numbers, characters,
   strings, booleans), variants with bindings, tuples, `_`, and alternatives
-  joined by `|`.
+  joined by `|`. <!--§9.2/patterns-->
 - An arm may add a guard, `if condition`, after its patterns:
   `Some(n) if n > 10 => "big"`. The arm runs only when its patterns match and
   the guard is true; otherwise the next arms are tried. The guard sees the
@@ -636,20 +636,20 @@ match s {
   variables around the `match`, but it cannot move anything (E0140), because
   the next arms still match the same value. A guarded arm covers nothing for
   exhaustiveness, so `Some(n) if n > 0` still needs an arm for the other
-  `Some` values.
+  `Some` values. <!--§9.2/guards-->
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
-  `match self { Group(mut items) => items.push(x), _ => {} }`.
+  `match self { Group(mut items) => items.push(x), _ => {} }`. <!--§9.2/mut-binding-->
 - A box is matched by what it holds. A pattern other than a name or `_`,
   given a `Box<T>`, matches the `T` inside it, at any depth: with
   `left: Box<Tree<T>>`, `Node(v, Leaf, _)` matches a node whose left child is
   a leaf, and `match b { Leaf => 0, Node(_, _, _) => 1 }` matches a `Box<Tree>`.
   A name binds the box itself, as a view; on a temporary the arm may take it,
-  or the parts of the value inside it (section 10.2).
+  or the parts of the value inside it (section 10.2). <!--§9.2/box-patterns-->
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
-  union.
+  union. <!--§9.2/layout-->
 - Enums may be generic. Type arguments are inferred from the payloads or the
-  expected type, or written out:
+  expected type, or written out: <!--§9.2/generic-enums-->
 
 ```uni
 enum Tree<T> {
@@ -663,9 +663,9 @@ const empty = Tree<str>.Leaf
 
 ### 9.3 Optionals
 
-`T?` holds `Some(value)` or `None`. There is no null in safe code.
+`T?` holds `Some(value)` or `None`. There is no null in safe code. <!--§9.3/optionals-->
 
-| Operation | Meaning |
+| Operation | Meaning <!--§9.3/operations--> |
 |---|---|
 | `opt ?? fallback` | The value, or `fallback` when `None` |
 | `if const x = opt { }` | Run the block with `x` bound when there is a value |
@@ -677,7 +677,7 @@ const empty = Tree<str>.Leaf
 | `result.ok()`, `result.err()` | One side of a `Result` as an optional (a copy) |
 
 The right side of `??` may also leave instead of giving a value: `return`,
-`break`, `continue`, or an expression that never finishes, such as `panic(...)`.
+`break`, `continue`, or an expression that never finishes, such as `panic(...)`. <!--§9.3/coalesce-leaves-->
 
 ```uni
 const first = items.first() ?? return 0
@@ -690,10 +690,10 @@ on. The result is an optional, never an optional of an optional, and a value
 that lives inside the optional (such as a `String` field) is copied out.
 Followed by `.` on a `Result`, `?` keeps its usual meaning and returns the
 error early: `fs.read_text(path)?.lines()`. To return early on an optional
-instead, write `const x = opt?` and continue from `x`.
+instead, write `const x = opt?` and continue from `x`. <!--§9.3/chaining-->
 
 An optional pointer-like type (`Box<T>?`, `shared T?`) is a single nullable
-pointer, with no extra tag.
+pointer, with no extra tag. <!--§9.3/nullable-->
 
 ### 9.4 Errors
 
@@ -708,28 +708,28 @@ fn parse_port(text: str): Result<u16> {
 ```
 
 - `Result<T>` is `Result<T, Error>`. `Error` is a built-in struct with a
-  `message: String` field; `error("...")` creates one.
+  `message: String` field; `error("...")` creates one. <!--§9.4/result-->
 - `Result<T, E>` uses your own error type, typically a plain enum, and then
-  costs no more than a C error code.
+  costs no more than a C error code. <!--§9.4/custom-error-->
 - `value?` unwraps `Ok` or returns the error from the enclosing function,
-  converting it when the function's error type is different (below).
+  converting it when the function's error type is different (below). <!--§9.4/try-->
 - `match`, `??`, `.is_ok()` and `.is_error()` also work on results. The
   patterns are `Ok(value)` and `Err(e)`; with an enum error type,
-  `Err(MissingKey)` matches one variant.
+  `Err(MissingKey)` matches one variant. <!--§9.4/handling-->
 - `Ok(value)` and `Err(e)` may always be written out, and must be when `T`
-  and `E` are the same type.
-- A `Result` cannot be silently dropped. Write `_ = f()` to discard one.
+  and `E` are the same type. <!--§9.4/ok-err-->
+- A `Result` cannot be silently dropped. Write `_ = f()` to discard one. <!--§9.4/discard-->
 - `main` may return `Result<void>`. If it returns an error, the program prints
-  `error: <message>` to standard error and exits with status 1.
+  `error: <message>` to standard error and exits with status 1. <!--§9.4/main-result-->
 
 **Converting errors with `?`.** When the error of `value?` has another type
-than the function's, `?` converts it, and only then:
+than the function's, `?` converts it, and only then: <!--§9.4/converting-->
 
 - To the built-in `Error`, when the error's type implements `Display`. The
   message is its `display()`. So a function returning `Result<T>` can use `?`
-  on a `Result<T, ParseError>`, and so can `main` and `test` blocks.
+  on a `Result<T, ParseError>`, and so can `main` and `test` blocks. <!--§9.4/convert-display-->
 - To any other type `E`, through a static function of `E` named `from` that
-  takes the error's type and returns `E`. It may take the error with `own`.
+  takes the error's type and returns `E`. It may take the error with `own`. <!--§9.4/convert-from-->
 
 ```uni
 enum AppError implements Display {
@@ -757,21 +757,21 @@ fn load(path: str): Result<Config, AppError> {
   different type; `from` is the only name a type may declare more than once.
   `AppError.from(e)` calls the one that takes `e`'s type; when none does, or
   a value such as a literal fits several, it is E0145. Two `from` functions
-  that take the same type are E0112.
+  that take the same type are E0112. <!--§9.4/several-from-->
 - There is one step at most: an error is not converted to `Error` and then on
   to another type. A `from` declared in another file must be `pub`
-  (section 12). Errors whose type is a type parameter are not converted.
+  (section 12). Errors whose type is a type parameter are not converted. <!--§9.4/convert-once-->
 - With no way to convert, `?` is E0121, and the message names what to add:
-  `implements Display` with a `display` method, or a `from` function.
+  `implements Display` with a `display` method, or a `from` function. <!--§9.4/no-conversion-->
 - The conversion runs only when there is an error, in async functions too;
-  it costs one call.
+  it costs one call. <!--§9.4/conversion-cost-->
 
 ## 10. Memory [core]
 
 Memory is freed automatically, with no garbage collector. There are four ways
-to hold data, and each states its cost.
+to hold data, and each states its cost. <!--§10/kinds-->
 
-| Kind | Examples | Freed | Cost compared with C |
+| Kind | Examples | Freed | Cost compared with C <!--§10/kinds-table--> |
 |---|---|---|---|
 | Plain values | numbers, plain structs, fixed arrays | Never allocated | None |
 | Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, types with `drop`, structs containing them | When the single owner goes out of scope | None; a type's `drop` runs first |
@@ -783,13 +783,13 @@ to hold data, and each states its cost.
 Every owned value has exactly one owner: a variable, a field, or a collection
 slot. When the owner goes out of scope the value is freed, in reverse order of
 declaration. A type that holds something outside memory, such as a socket,
-declares `drop` to release it then (section 10.7).
+declares `drop` to release it then (section 10.7). <!--§10.1/owners-->
 
 ### 10.2 Moves
 
 Assigning an owned value to another variable, passing it to an `own`
 parameter, or returning it **moves** it. The original variable cannot be used
-afterwards; doing so is a compile error. Nothing is copied.
+afterwards; doing so is a compile error. Nothing is copied. <!--§10.2/moves-->
 
 ```uni
 const a = build_squares(1000)
@@ -801,13 +801,13 @@ const c = b.copy()          // an explicit, independent copy
   own, and those holding one (E0311), and makes a deep copy, of the same type: on a
   `Box<T>` it gives a new `Box<T>` holding a copy of the value. Where a `T` is
   wanted (a variable given the type, an argument), the copy of a box is of the
-  value alone: `const p: Point = b.copy()`, `consume(b.copy())`.
-- Assigning a new value to a moved `var` makes it usable again.
+  value alone: `const p: Point = b.copy()`, `consume(b.copy())`. <!--§10.2/copy-->
+- Assigning a new value to a moved `var` makes it usable again. <!--§10.2/reassign-->
 - A field may be moved out of a local variable; the variable as a whole is then
   unusable and its remaining fields are freed at scope end. Not out of a value
-  whose type has `drop`, which needs the whole value (E0310).
+  whose type has `drop`, which needs the whole value (E0310). <!--§10.2/field-move-->
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
-  or `swap`.
+  or `swap`. <!--§10.2/no-index-move-->
 - A value can be taken out of a temporary, which nothing else can reach.
   `opt!` on a temporary optional gives the value itself, as in
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
@@ -816,40 +816,40 @@ const c = b.copy()          // an explicit, independent copy
   where they are (E0310). A temporary box is taken the same way:
   `match parse(text) { Node(v, left, _) => keep(left) }` with
   `parse(text): Box<Tree>` moves `left` out of the tree in the box, and the box
-  and the rest of the tree are freed when the `match` ends.
+  and the rest of the tree are freed when the `match` ends. <!--§10.2/temporaries-->
 - `b.*` moves the value out of a box it owns, as a field is moved out of a
   local variable: `consume(b.*)` leaves `b` moved, and the box itself is
-  freed at the end of its scope.
+  freed at the end of its scope. <!--§10.2/box-move-out-->
 
 ### 10.3 Views
 
-A **view** refers to data owned elsewhere. Views are created by:
+A **view** refers to data owned elsewhere. Views are created by: <!--§10.3/views-->
 
-- passing an argument to a parameter that is not `own`;
+- passing an argument to a parameter that is not `own`; <!--§10.3/view-param-->
 - reading an owned value from inside something, as in `const title = track.title`
-  or `const first = names[0]`;
-- slicing, as in `items[1..4]` or `text[0..5]`;
-- iterating, as in `for line in text.lines()`;
-- calling a function whose return type is a view.
+  or `const first = names[0]`; <!--§10.3/view-read-->
+- slicing, as in `items[1..4]` or `text[0..5]`; <!--§10.3/view-slice-->
+- iterating, as in `for line in text.lines()`; <!--§10.3/view-iterate-->
+- calling a function whose return type is a view. <!--§10.3/view-call-->
 
 A type is **view-bound** if it is a view (`str`, `[T]`, `&T`) or has a view
 among its type arguments or elements, such as `List<str>`, `(str, i64)` or
-`str?`.
+`str?`. <!--§10.3/view-bound-->
 
-The rules:
+The rules: <!--§10.3/rules-->
 
 1. **Views are short-lived.** A view-bound value can be a local, a parameter
    or a return value. It cannot be a field of a struct or enum you declare,
    the contents of a `shared` value, or captured by an owned closure. To keep
    the data, call `.copy()` to get an owner. (A top-level constant may hold
-   views of literals, such as a `[str; 3]`, which point at static data.)
+   views of literals, such as a `[str; 3]`, which point at static data.) <!--§10.3/short-lived-->
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
-   Using a view after its owner changed is E0308. The details are below.
+   Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
    if it is derived from its parameters or from static data. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
-   treats the result as viewing every argument it passed by view.
+   treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
    place, and changes made through `first` go to it. While it is in use, its
    owner is reached only through it (below). A view declared with `const` or
@@ -857,10 +857,10 @@ The rules:
    would copy a plain value out of the map, so that changes to `n` were lost
    (E0211); both errors suggest `mut`. A mutable view cannot be returned,
    stored or captured by an owned closure: those need an owner, made with
-   `.copy()`.
+   `.copy()`. <!--§10.3/mut-views-->
 
 `&` appears only in return types. Parameters are already views, and locals
-infer it.
+infer it. <!--§10.3/ref-return-->
 
 ```uni
 fn longest(tracks: [Track]): &Track { ... }
@@ -871,7 +871,7 @@ playlist.push(new_track)            // fine: `top` is not used after this point
 ```
 
 **What freezing means.** The check follows the function's control flow, so a
-view is only in the way where it can still be used:
+view is only in the way where it can still be used: <!--§10.3/flow-->
 
 ```uni
 var names: List<String> = ["ana", "ben"]
@@ -883,13 +883,13 @@ print(first)                        // E0308 if this line is added
 
 - **A change** is an assignment, a call that takes the value as `mut` (a
   `mut self` method such as `push` included), a move, or a borrowed closure
-  that does one of these.
+  that does one of these. <!--§10.3/change-->
 - **Pointing a view variable elsewhere is not a change.** A `str` or slice
   variable is itself a view, so after `rest = rest[1..rest.len]` the views
-  taken from `rest` before still point into the data it pointed into.
+  taken from `rest` before still point into the data it pointed into. <!--§10.3/repoint-->
 - **Fields are separate.** A view of `user.name` is not disturbed by
   `user.visits += 1`. Elements of a list or map are not told apart: a view of
-  `items[0]` ends when any part of `items` changes.
+  `items[0]` ends when any part of `items` changes. <!--§10.3/fields-separate-->
 - **A call does not change what its other arguments point into** (E0208):
   `text.push(text[0..2])` and `clear(mut names, names[0])` are refused, and so
   is a closure that uses the value its call changes, as in
@@ -897,28 +897,28 @@ print(first)                        // E0308 if this line is added
   argument points into, as in `each(() => items[0].push(1), items)` and
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
-  its arguments as a function is.
+  its arguments as a function is. <!--§10.3/call-arguments-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
-  earlier one points into, as in `names[0] == take(mut names)`.
+  earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
 - **A `for` loop freezes what it goes through** (E0309): the list, map, set or
   text cannot grow, shrink or be replaced inside the loop. Changing an element
   in place is allowed (`items[i].count += 1`, `for mut item in items`), and so
-  is a change followed by `break` or `return`.
+  is a change followed by `break` or `return`. <!--§10.3/for-freezes-->
 - **A change through a mutable view** (a `mut` name, a `for mut` element, a
   `mut` pattern binding) ends the other views of the same data, but not the
-  views it was made from.
+  views it was made from. <!--§10.3/mut-change-->
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
-  `names.clear()` is E0308.
+  `names.clear()` is E0308. <!--§10.3/defer-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in
   `return self.bag.items[0]` with `bag` a `shared mut Bag`: another handle
   could change that object while the caller uses the view. It returns a copy,
-  or the handle, through which the caller's view is checked (section 15).
+  or the handle, through which the caller's view is checked (section 15). <!--§10.3/view-returning-call-->
 
-To keep data across a change, copy it: `const first = names[0].copy()`.
+To keep data across a change, copy it: `const first = names[0].copy()`. <!--§10.3/copy-to-keep-->
 
 **Mutable views.** `mut name = place` names a place in data owned elsewhere so
 that it can be changed in place. The place is a variable, a field, an element
@@ -926,7 +926,7 @@ that it can be changed in place. The place is a variable, a field, an element
 the value of a map entry (`map.get_or_insert(key, start)`), or any of these
 inside a `shared mut` object; the owner must be one that may change (a `var`,
 a `mut` parameter, `mut self`). A new value, a view such as `str` or a slice
-element, and a locked value cannot be named this way (E0213, E0713).
+element, and a locked value cannot be named this way (E0213, E0713). <!--§10.3/mutable-views-->
 
 ```uni
 var groups = Map<String, Group>.new()
@@ -947,29 +947,29 @@ print(lists)                        // fine: `first` is not used again
   again except through the view (E0212). `print(lists.len)` between
   `mut first = lists[0]` and `first.push(4)` is refused, and so is a second
   `mut b = lists[1]` while `first` is in use. Fields are separate, as for other
-  views: `mut name = user.name` leaves `user.visits` free.
+  views: `mut name = user.name` leaves `user.visits` free. <!--§10.3/mut-exclusive-->
 - A `for mut` element and a `mut` pattern binding are mutable views too, and
-  follow the same rule: `for mut x in items { x += items[0] }` is E0212.
+  follow the same rule: `for mut x in items { x += items[0] }` is E0212. <!--§10.3/mut-loop-pattern-->
 - **Assigning to it changes the place.** A `mut` name is never pointed
-  somewhere else.
+  somewhere else. <!--§10.3/mut-assign-->
 - **It does not escape.** It is a view: returning it, storing it in a field,
   moving it into an `own` parameter or capturing it in an owned closure needs
   `.copy()` (E0303, E0307). A closure passed to a call may change the place
-  through it.
+  through it. <!--§10.3/mut-no-escape-->
 - **Across `await`.** While a task waits, other tasks run, and they may change
   a `shared mut` object through their own handles. A mutable view into one
   cannot be used after an `await` (E0214); name the place again. A view into a
-  local's data may cross an `await`: no other task can reach it.
+  local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
   through another handle while the view is in use stops a debug build where
-  the view is next used (section 15).
-- In C it is a pointer to the place, so it costs nothing.
+  the view is next used (section 15). <!--§10.3/mut-shared-->
+- In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
 
 These rules are checked inside one function at a time, with no annotations.
 They guarantee that safe code never reads freed memory, and they give the
-compiler the no-overlap facts C compilers need for their best optimisations.
+compiler the no-overlap facts C compilers need for their best optimisations. <!--§10.4/guarantee-->
 
 ### 10.5 Shared data
 
@@ -982,36 +982,36 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
 - `shared value` moves a value into a reference-counted allocation.
   Copying a handle adds one to the count; dropping one subtracts one; the value
   is freed at zero. Passing a handle to an ordinary parameter does not touch
-  the count.
+  the count. <!--§10.5/shared-->
 - Unlike other owned values, a handle stays usable after it is assigned,
   stored in a field or passed to an `own` parameter: the handle is copied.
   When the handle is not used again afterwards it is moved instead, and the
-  count does not change.
-- `shared T` is immutable for its whole life.
+  count does not change. <!--§10.5/handle-copied-->
+- `shared T` is immutable for its whole life. <!--§10.5/immutable-->
 - `shared mut T` may be modified through any handle: `counter.hits += 1`.
   Modifying an object while a view into it is active elsewhere is a bug, which
-  stops the program in every build (section 15).
+  stops the program in every build (section 15). <!--§10.5/shared-mut-->
 - `weak handle` creates a handle that does not keep the object alive.
   `w.get()` returns an optional strong handle. Use `weak` for back-references
   such as a child pointing at its parent; a cycle of strong handles is never
-  freed.
+  freed. <!--§10.5/weak-->
 - Copying a value that holds handles (`point.copy()`, a struct passed to an
   async function) copies the handles, so the copy shares their objects.
-  `handle.copy()` itself makes a new object with a copy of the value.
+  `handle.copy()` itself makes a new object with a copy of the value. <!--§10.5/copy-handles-->
 - A function value behind a handle is called directly: `const h = shared f`,
-  then `h(x)`.
+  then `h(x)`. <!--§10.5/fn-handle-->
 - `ref_count(handle)` and `same(a, b)` report the count and whether two
-  handles point at one object.
+  handles point at one object. <!--§10.5/ref-count-->
 
 ### 10.6 Manual memory
 
-See section 14.
+See section 14. <!--info-->
 
 ### 10.7 Cleanup: `drop`
 
 A struct or enum that stands for something outside memory, such as a socket,
 a C library's handle, a child process or a place in a pool, says how to release
-it with a method `drop`:
+it with a method `drop`: <!--§10.7/drop-->
 
 ```uni
 // One of a limited number of places, given back when the permit ends.
@@ -1047,7 +1047,7 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   else and returns nothing (E0141). It cannot be `async`, `@blocking` or fail,
   since it may run in async code and nothing waits for it or sees its result;
   work that may wait or fail goes in a method callers call first, such as
-  `close`.
+  `close`. <!--§10.7/method-->
 - **When it runs.** Exactly once, when the value's owner ends: at the end of
   its scope, on `return`, `?` and `break`, when it is replaced by an
   assignment, when it is removed from a list or map or the collection is
@@ -1055,7 +1055,7 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
   A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it.
+  `os.exit` ends the program without running it. <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
@@ -1064,10 +1064,10 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   whose box can be copied. A type whose values can be duplicated says how
   with `fn copy(self): T`, which then makes every copy. To use one value from
   several places or tasks, put it behind `shared`: the handles are copied,
-  and `drop` runs with the last one.
+  and `drop` runs with the last one. <!--§10.7/owned-->
 - **Whole values only.** Moving a field out of such a value, or a part a
   `match` binds inside it, is E0310: `drop` needs all of it. Copy the part,
-  or move the whole value.
+  or move the whole value. <!--§10.7/whole-->
 - **Closing early.** The pattern is that `drop` does the cleanup, and a method
   that ends the value early takes `own self`: `fn close(own self)` does what
   must happen first (sending a goodbye, reporting an error) and leaves the
@@ -1075,15 +1075,15 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   `close`. No flag is needed to stop a second release. Since the value moved
   into `close`, using it afterwards is a compile error (E0301), as is closing
   it twice: a use after close cannot happen. `defer conn.close()` moves
-  `conn` when the block ends.
+  `conn` when the block ends. <!--§10.7/close-early-->
 - **What `drop` may do.** It runs wherever the value happens to end, so it
   must not wait: no `await`, no blocking network I/O. Release what is held
   (close a descriptor, free a C handle, give back a pool slot) and leave
-  polite goodbyes to `close`.
+  polite goodbyes to `close`. <!--§10.7/no-wait-->
 - In C, a value of a type with `drop` carries a `bool` set by its literal and
   cleared when it is moved (a move zeroes the source) or dropped; the
   generated drop function runs `drop` only for a value whose flag is set.
-  Types without `drop` get no new code.
+  Types without `drop` get no new code. <!--§10.7/c-flag-->
 
 ## 11. Generics and interfaces [core]
 
@@ -1121,20 +1121,20 @@ struct Stack<T> {
 ```
 
 - Generic functions and types are compiled separately for each set of type
-  arguments, as if written by hand for that type.
-- `<T: A + B>` requires `T` to implement interfaces `A` and `B`.
+  arguments, as if written by hand for that type. <!--§11/monomorphized-->
+- `<T: A + B>` requires `T` to implement interfaces `A` and `B`. <!--§11/bounds-->
 - A type lists the interfaces it implements after `implements` and defines
-  their methods in its body.
+  their methods in its body. <!--§11/implements-->
 - `any Interface` is the only form of dynamic dispatch and is always written
   out. `b.copy()` on a `Box<any I>` gives a new `Box<any I>`, copying the value
-  inside through its method table.
+  inside through its method table. <!--§11/any-->
 - An interface method may be `async fn`, implemented by an `async fn`: called
   through the interface it gives a `Task`, and its read-only arguments are
   copied for the task as for any async function (section 21). A method marked
   `@blocking` in the interface may be implemented by one that blocks; a
   `@blocking` implementation of a method the interface does not mark is E0132,
   since a call through the interface must know it may wait. Parameters may
-  have defaults and be passed by name, as for functions.
+  have defaults and be passed by name, as for functions. <!--§11/async-blocking-methods-->
 
 ```uni
 interface Store {
@@ -1149,28 +1149,32 @@ interface Store {
   `fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>`
   implements `fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>`
   with `T` as `void`. Calls through the interface use that copy; direct calls
-  may use any `T`.
-- Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
-  `Ord` and `Hash` are provided automatically for types whose parts have them.
+  may use any `T`. <!--§11/no-generic-methods-->
+- Built-in interfaces: `Eq`, `Ord`, `Hash` and `Display`. `Eq`, `Ord` and
+  `Hash` are provided automatically for types whose parts have them (section
+  6 says how values compare), and `Display` replaces how a value prints
+  (section 13). Iterators are the built-in chains of section 13; a type of
+  your own does not implement one, and `implements` names only interfaces
+  declared with `interface` or `Display` (E0111). <!--§11/builtin-interfaces-->
 - A `Box<any I>` can be copied, which copies the value inside into a new box, so
   a value that holds a closure or a task cannot be boxed as `any I` (E0138),
-  nor one whose type has `drop` and no `copy` (E0311).
+  nor one whose type has `drop` and no `copy` (E0311). <!--§11/box-any-copy-->
 - An interface method takes `self`, `mut self` or `own self`. Called through a
   `Box<any I>`, an `own self` method takes the box: the value leaves it, and
-  the method owns it, as `sql.Database`'s `close(own self)` does.
+  the method owns it, as `sql.Database`'s `close(own self)` does. <!--§11/receivers-->
 
 **What generic code does with a type argument.** A type parameter may stand for
 any type, but the type argument must suit what the generic code does with
 values of it. The compiler works this out from the body of each generic
 function, following its calls to other generic functions, and checks every
-call, function value and closure that gives type arguments:
+call, function value and closure that gives type arguments: <!--§11/type-arguments-->
 
 - Code that **keeps** values of `T` after the call that made them cannot be
   given a view-bound type for `T` (E0315): `str`, `[T]`, `List<str>`, or a
   struct holding one. A value is kept when it is an argument or the result of
   an async function, what an async closure uses (each task keeps a copy),
   what an owned closure captures, or the contents of a `shared` value. So
-  `later<str>(text)` is refused when `later` is async; `later<String>` is not.
+  `later<str>(text)` is refused when `later` is async; `later<String>` is not. <!--§11/keeps-->
 - Code that **copies** values of `T` cannot be given a type that cannot be
   copied (E0316): a closure, a task, or a type holding one, and a `shared`
   handle to one, since `x.copy()` on a handle copies the object. Values are
@@ -1178,10 +1182,10 @@ call, function value and closure that gives type arguments:
   read-only slice arguments, what an async closure uses), by `List.filled`
   and `extend`, and by boxing as `any I`. `fn dup<T>(x: T): T { return x.copy() }`
   cannot be given a closure; a list of `shared` handles to closures can be
-  copied, and the copies share the closures.
+  copied, and the copies share the closures. <!--§11/copies-->
 
 The error points at the call that gives the type argument, and at the place in
-the generic code that keeps or copies the value.
+the generic code that keeps or copies the value. <!--§11/error-places-->
 
 ## 12. Modules [core]
 
@@ -1203,63 +1207,76 @@ const PI_ISH = 3.14                 // private to this file
 ```
 
 - One file is one module. Folders group files; there are no folder modules
-  and no index files.
+  and no index files. <!--§12/files-->
 - `import a.b` loads the file `a/b.uni` from the **project root**, whatever
   file the import is written in, so every file names a module the same way.
   The root is the nearest folder above the entry file that holds a
   `uni.toml` (which the package manager will also read), or else the entry
-  file's own folder. A missing file is E0501.
+  file's own folder. A missing file is E0501. <!--§12/root-->
 - `import a.b` binds the last part of the path, `b`, as the module's name in
   this file; `as` renames it. `import a.b.{x, y as z}` instead brings the
   named items in directly. A module's items are reached as `b.item`:
   `b.f(...)`, `b.CONST`, `b.Type { ... }`, `b.Type.function()`,
   `b.Enum.Variant`, and in types `b.Type` and `b.Generic<T>`; interfaces as
-  `implements b.Shape`, `T: b.Shape` and `any b.Shape`.
+  `implements b.Shape`, `T: b.Shape` and `any b.Shape`. <!--§12/binding-->
 - A module's name is only ever written before a dot, so a function may share
   it: with `import json`, a file may declare `fn json(...)`, and
   `json.parse(text)` is still the module. Other declarations may not share a
-  module's name (E0112).
+  module's name (E0112). <!--§12/module-name-->
 - `import a.b.Name` for a name inside `a/b.uni` is E0501, with a fix that
-  writes `import a.b.{Name}`.
+  writes `import a.b.{Name}`. <!--§12/import-name-->
 - Items are private to their file unless marked `pub` (functions, structs,
   enums, constants and interfaces). Using a private item from another file is
   E0506, with a fix that adds `pub`; an item the module does not have is
-  E0505.
+  E0505. <!--§12/pub-->
 - The fields, methods and static functions of a struct or enum are private to
   its file in the same way, unless marked `pub`: `pub radius: f64`,
   `pub fn area(self): f64`. A `pub` member can be used wherever its type can.
   Using a private one from another file is E0508. The fix that adds `pub`,
   here and for E0506, is offered only for the project's own files, never for
-  the standard library or a dependency.
+  the standard library or a dependency. <!--§12/member-pub-->
 - Enum variants and their values are always public with the enum, so other
-  files can make them and match on them.
+  files can make them and match on them. <!--§12/variants-public-->
 - A method that implements an interface or `Display` is public whether or not
-  it says `pub`: any code can call it through the interface anyway.
+  it says `pub`: any code can call it through the interface anyway. <!--§12/interface-methods-public-->
 - A struct literal in another file may give only `pub` fields, and the private
   ones take their defaults. So a module can keep its own state beside the
   fields its users set (`http.Client { timeout_ms: 5000 }` leaves the
   connection pool alone). A type with a private field that has no default can
   only be made in its own file, usually by a `pub` function. Requiring every
   field to be public instead would forbid that pattern, and requiring none
-  would let other files skip invariants the module keeps.
+  would let other files skip invariants the module keeps. <!--§12/private-literal-->
 - Privacy is about names only: printing a value, `==`, ordering and hashing
-  use every field, private ones too.
+  use every field, private ones too. <!--§12/privacy-names-->
 - `export` is another spelling of `pub`, for those who know it from
   JavaScript: `export fn area(...)` and `pub fn area(...)` mean the same, a
-  file may use both, and `uni fmt` leaves each as written.
+  file may use both, and `uni fmt` leaves each as written. <!--§12/export-->
 - Imports may form cycles: the whole program is checked and generated at once,
-  so the order of files never matters.
+  so the order of files never matters. <!--§12/cycles-->
 - The program's `main` and `test` blocks are those of the file given to
   `uni run`, `uni build` or `uni test`. Other files may have their own `main`
   and tests, which run when that file is the one given. `uni run folder` runs
-  `folder/main.uni`.
+  `folder/main.uni`. <!--§12/entry-->
 - Names from different files never clash: each file's items are kept apart in
-  the generated C.
+  the generated C. <!--§12/no-clash-->
+- The prelude is always available, with no import: `print`, `eprint`,
+  `error`, `panic`, `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`,
+  `Set`, `Box`, `Result`, `Error`, `Task`, `Mutex`, `Channel`, `spawn`,
+  `ref_count`, `same`, `size_of`, and for `unsafe` code `alloc`, `free` and
+  `Arena`. These names, and those of the built-in types, cannot be declared
+  again (E0112). <!--§12/prelude-->
+- A program starts at `fn main()` or `fn main(): Result<void>`, or their
+  `async` forms (section 21). <!--§12/main-->
+- Command-line arguments come from the `os` module: `os.args()` returns a
+  `[str]` whose first element is the program name. <!--§12/args-->
+- The standard library modules written in C are `math`, `os`, `time` (section
+  21), `io`, `fs` and `process` (section 13); the rest are written in Uni
+  (section 13). <!--§12/std-modules-->
 
 ### 12.1 Packages
 
 A package is a folder with a `uni.toml`, kept in a git repository; its
-versions are the repository's tags (`v1.2.0` or `1.2.0`).
+versions are the repository's tags (`v1.2.0` or `1.2.0`). <!--§12.1/packages-->
 
 ```toml
 [package]
@@ -1292,39 +1309,39 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
   package is checked in the newest. An edition this compiler does not know is
   an error before anything is checked, which says when a newer `uni` is
   needed. `edition = "next"` checks the package with the changes planned for
-  the next edition, to try them; it may still change, and warns (W0004).
+  the next edition, to try them; it may still change, and warns (W0004). <!--§12.1/edition-->
 - `uni` is the oldest compiler that builds the package, written `">=X.Y"` or
   `">=X.Y.Z"`; an older compiler stops with an error naming both versions,
   before it reads the edition. `uni new` writes `edition` and `uni` for the
-  compiler that runs it.
+  compiler that runs it. <!--§12.1/uni-version-->
 - `experimental = true` under `[features]` accepts the experimental parts of
   the standard library for every file of the package (section 14). It is the
-  only feature.
+  only feature. <!--§12.1/experimental-->
 - `import pkg name.file` loads a file of the dependency `name` (E0507 if the
   `uni.toml` of the importing package has none); `import pkg name` loads the
   package's `name.uni`. `pkg` keeps dependencies apart from the project's own
   folders, which may have any names. Inside a package, plain imports start at
-  that package's root, and `pub` decides what its users can reach.
+  that package's root, and `pub` decides what its users can reach. <!--§12.1/pkg-import-->
 - `version` is the lowest version that works. Versions are chosen by
   **minimal version selection**: across the project and every package it
   uses, the build takes, for each dependency, the highest of the versions
   asked for. Nothing newer is chosen by itself, so a build never changes
   because someone published a release; `uni update` raises the versions
-  asked for. Two different major versions of one package are an error.
+  asked for. Two different major versions of one package are an error. <!--§12.1/mvs-->
 - `rev` names a branch, tag or commit for a package without releases; every
   package that asks for it must name the same commit. `path` uses a folder on
   this machine, for working on two packages together; a package with a `path`
-  dependency cannot be used from git.
+  dependency cannot be used from git. <!--§12.1/rev-path-->
 - `uni.lock`, written next to `uni.toml`, records the commit of every version
   involved and a SHA-256 hash of its files. Commit it. With the lock and the
   local cache, nothing is fetched; a cached package whose files no longer
-  match its hash is refused.
+  match its hash is refused. <!--§12.1/lock-->
 - Repositories are mirrored in `$UNI_HOME/git` and each version unpacked in
   `$UNI_HOME/pkg`; `$UNI_HOME` defaults to `~/.uni`. git does the fetching, so
-  private repositories work with the credentials git already has.
-- `uni run`, `build`, `check` and `test` fetch what is missing on their own.
+  private repositories work with the credentials git already has. <!--§12.1/cache-->
+- `uni run`, `build`, `check` and `test` fetch what is missing on their own. <!--§12.1/fetch-->
 
-| Command | Does |
+| Command | Does <!--§12.1/commands--> |
 |---|---|
 | `uni new NAME` | A project folder with `main.uni` and a `uni.toml` that names the newest edition and this compiler's version |
 | `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
@@ -1335,15 +1352,7 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 | `uni deps` | Lists the dependencies and the versions the build uses |
 
 Packages come from git for now; a registry of short names can be added later
-as one more kind of source.
-- The prelude is always available: `print`, `eprint`, `error`, `panic`,
-  `Some`, `None`, `Ok`, `Err`, `String`, `List`, `Map`, `Set`, `Box`,
-  `Result`, `Error`, `ref_count`, `same`, `size_of`.
-- A program starts at `fn main()` or `fn main(): Result<void>`.
-- Command-line arguments come from the `os` module: `os.args()` returns a
-  `[str]` whose first element is the program name.
-- The standard library modules are `math`, `os`, `time` (section 21), `io`,
-  `fs` and `process` (section 13).
+as one more kind of source. <!--info-->
 
 ## 13. Strings, collections and printing [std]
 

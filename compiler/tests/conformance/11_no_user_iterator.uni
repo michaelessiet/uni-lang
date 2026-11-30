@@ -1,0 +1,8 @@
+// §11/builtin-interfaces: iterators are built in; a type of your own cannot implement one.
+struct Countdown implements Iterator<i64> {
+    n: i64
+}
+
+fn main() {
+    print(Countdown { n: 3 }.n)
+}

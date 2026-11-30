@@ -1,0 +1,11 @@
+// §9.4/ok-err: `Ok` and `Err` must be written out when `T` and `E` are the same type.
+fn signed(n: i64): Result<i64, i64> {
+    if n < 0 {
+        return n
+    }
+    return Ok(n)
+}
+
+fn main() {
+    print(signed(1))
+}

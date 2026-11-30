@@ -1,0 +1,133 @@
+// §9.1/structs: fields and methods are declared together; a field may have a default, and a
+// literal must name every field without one. A method without `self` is called on the type.
+// A field and a method may share a name: `c.count` reads the field, `c.count()` calls the
+// method, and a field holding a function is called as `(c.step)(x)`.
+// §9.2/variants: in expressions a variant is `Type.Variant`; inside `match` the bare name.
+// §9.2/arm-body: an arm's body is an expression, a block, or one assignment, `return`, `break`
+// or `continue`; in a `match` used as a value such an arm gives no value.
+// §9.2/patterns: literals (numbers, characters, strings, booleans), variants with bindings,
+// tuples, `_`, and alternatives joined by `|`; a `match` covers every case.
+// §9.2/guards: a guard runs after the patterns match, sees their bindings, and a guarded arm
+// covers nothing for exhaustiveness.
+// §9.2/mut-binding: a binding written `mut name` changes the matched value in place.
+// §9.2/generic-enums: enums may be generic, with type arguments from the payloads, the expected
+// type, or written out.
+
+struct Point {
+    x: f64
+    y: f64
+}
+
+struct Rect {
+    top_left: Point
+    width: f64 = 1.0
+    height: f64 = 2.0
+
+    fn area(self): f64 {
+        return self.width * self.height
+    }
+
+    fn unit(): Rect {
+        return Rect { top_left: Point { x: 0.0, y: 0.0 }, width: 1.0, height: 1.0 }
+    }
+}
+
+struct Counter {
+    count: i64
+    step: fn(i64): i64
+
+    fn count(self): i64 {
+        return self.count * 10
+    }
+}
+
+enum Direction { North, East, South, West }
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Group(items: List<Shape>)
+}
+
+enum Tree<T> {
+    Leaf
+    Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+}
+
+fn describe(d: Direction): str {
+    return match d {
+        North | South => "vertical"
+        _ => "horizontal"
+    }
+}
+
+fn kind(n: i64, c: char, s: str, b: bool): String {
+    const a = match n {
+        0 => "zero"
+        1 | 2 => "small"
+        _ => "big"
+    }
+    const k = match c {
+        'a' => "a"
+        _ => "other"
+    }
+    const t = match s {
+        "hi" => "greeting"
+        _ => "text"
+    }
+    const u = match b {
+        true => "yes"
+        false => "no"
+    }
+    return "{a} {k} {t} {u}"
+}
+
+fn total(items: [i64?]): i64 {
+    var sum = 0
+    for item in items {
+        match item {
+            Some(n) if n < 0 => continue
+            Some(n) => sum += n
+            None => break
+        }
+    }
+    return sum
+}
+
+fn first_big(items: [i64]): i64 {
+    for x in items {
+        match x {
+            n if n > 10 => return n
+            _ => {}
+        }
+    }
+    return -1
+}
+
+fn main() {
+    const r = Rect { top_left: Point { x: 1.0, y: 1.0 } }
+    print("{r.area()} {Rect.unit().area()} {r.width}")
+    const c = Counter { count: 3, step: (n) => n + 1 }
+    print("{c.count} {c.count()} {(c.step)(4)}")
+    print("{describe(Direction.North)} {describe(Direction.West)}")
+    print(kind(0, 'a', "hi", true))
+    print(kind(2, 'z', "x", false))
+    print(kind(9, 'a', "hi", true))
+    print(total([Some(1), Some(-5), Some(2), None, Some(100)]))
+    print(first_big([1, 20, 30]))
+    const pair = (1, "a")
+    match pair {
+        (0, _) => print("zero")
+        (n, s) => print("{n} {s}")
+    }
+    var g = Shape.Group([Shape.Circle(1.0)])
+    match g {
+        Group(mut items) => items.push(Shape.Rect(2.0, 3.0))
+        _ => {}
+    }
+    print(g)
+    const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))
+    const empty = Tree<str>.Leaf
+    const expected: Tree<f64> = Tree.Leaf
+    print("{t} {empty} {expected}")
+}

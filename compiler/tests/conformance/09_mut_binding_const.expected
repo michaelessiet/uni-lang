@@ -1,0 +1,8 @@
+error[E0201]: cannot modify `g` because it is declared `const`
+   --> compiler/tests/conformance/09_mut_binding_const.uni:10:11
+    |
+  9 |     const g = Shape.Group([1])
+    |     ----- declared immutable here
+ 10 |     match g {
+    |           ^ changed by a `mut` binding
+fix: change `const` to `var` on line 9

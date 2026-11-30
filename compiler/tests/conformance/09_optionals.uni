@@ -1,0 +1,86 @@
+// §9.3/operations §9.3/optionals: `T?` holds `Some(value)` or `None`; the operations of the table: `??`,
+// `if const`, `match`, chaining with `?.`, `opt?` in a function returning an optional, `opt!`,
+// comparing with `None`, and a `Result`'s sides as optionals.
+// §9.3/coalesce-leaves: the right side of `??` may leave: `return`, `break`, `continue`, or an
+// expression that never finishes.
+// §9.3/chaining: in `a?.b?.c`, the first `None` makes the whole chain `None`; the result is never
+// an optional of an optional, and a value inside the optional is copied out. Followed by `.` on a
+// `Result`, `?` returns the error early.
+// §9.3/nullable: an optional pointer-like type is a single nullable pointer, with no tag.
+
+struct Address {
+    city: String
+    zip: i64?
+}
+
+struct User {
+    name: String
+    address: Address?
+
+    fn city_upper(self): String {
+        return self.name.to_upper()
+    }
+}
+
+fn first_even(items: [i64]): i64? {
+    const f = items.first()?
+    if f % 2 == 0 {
+        return f
+    }
+    return None
+}
+
+fn first_or_zero(items: [i64]): i64 {
+    const f = items.first() ?? return 0
+    return f * 10
+}
+
+fn parse_all(texts: [str]): i64 {
+    var total = 0
+    for t in texts {
+        total += i64.parse(t).ok() ?? continue
+    }
+    return total
+}
+
+fn lines_of(text: str): Result<i64> {
+    const n = String.from_utf8(text.bytes().to_list())?.len
+    return n
+}
+
+fn main() {
+    const some: i64? = Some(3)
+    const none: i64? = None
+    print("{some ?? 0} {none ?? 0}")
+    if const x = some {
+        print("has {x}")
+    }
+    match none {
+        Some(x) => print(x)
+        None => print("empty")
+    }
+    print("{some == None} {none == None} {some != None}")
+    print("{some!}")
+    const r: Result<i64> = 5
+    const e: Result<i64> = error("bad")
+    print("{r.ok()} {r.err()} {e.ok()} {e.err()}")
+    print("{first_even([4, 1])} {first_even([3])} {first_even([])}")
+    print("{first_or_zero([2])} {first_or_zero([])} {parse_all(["1", "x", "2"])}")
+    var n = 0
+    while true {
+        n += 1
+        const stop: i64? = if n > 2 { Some(n) } else { None }
+        const v = stop ?? continue
+        print("stopped at {v}")
+        break
+    }
+    const ana = User { name: "ana".copy(), address: Some(Address { city: "Lisbon".copy(), zip: Some(1000) }) }
+    const ben = User { name: "ben".copy(), address: None }
+    const maybe_ana: User? = Some(ana)
+    const nobody: User? = None
+    print("{maybe_ana?.address?.city.to_upper()} {nobody?.address?.city}")
+    print("{maybe_ana?.address?.zip} {ben.address?.zip}")
+    print("{maybe_ana?.city_upper()} {nobody?.city_upper()}")
+    print("{lines_of("-4")} {lines_of("xy")}")
+    print("{size_of<Box<i64>?>() == size_of<Box<i64>>()} {size_of<shared Address?>() == 8}")
+}

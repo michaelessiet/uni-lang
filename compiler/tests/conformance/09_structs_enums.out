@@ -1,0 +1,11 @@
+2.0 1.0 1.0
+3 30 5
+vertical horizontal
+zero a greeting yes
+small other text no
+big a greeting yes
+3
+20
+1 a
+Group([Circle(1.0), Rect(2.0, 3.0)])
+Node(1, Leaf, Leaf) Leaf Leaf

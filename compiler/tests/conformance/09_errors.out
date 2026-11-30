@@ -1,0 +1,15 @@
+boom
+Ok(42) true true
+invalid integer: "x"
+-1
+found 1
+bad 2
+missing
+Ok(1) Err(-1)
+Some(Error { message: "nothing to parse" })
+Ok(3)
+converting a ParseError
+true
+converting an Error
+true
+Ok(7)

@@ -891,6 +891,8 @@ fn packages() {
     assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
     std::fs::rename(base.join("json.away"), &json).unwrap();
     assert!(ok(&run(&app, "uni", &["deps"])).contains("json 1.1.0"));
+    // `uni fetch` downloads what the lock names; here it is all cached already.
+    ok(&run(&app, "uni", &["fetch"]));
     // `update` moves to the newest release with the same major version, never 2.0.0.
     assert!(ok(&run(&app, "uni", &["update", "json"])).contains("json 1.0.0 -> 1.1.0"));
     // A cache that no longer matches the lock is refused.

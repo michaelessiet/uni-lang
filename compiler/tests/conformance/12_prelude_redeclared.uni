@@ -1,0 +1,8 @@
+// §12/prelude: the names of the prelude cannot be declared again.
+fn same(a: i64, b: i64): bool {
+    return a == b
+}
+
+fn main() {
+    print(1)
+}
