@@ -1,0 +1,7 @@
+error[E0714]: a `select` can wait for one time limit only
+  --> compiler/tests/conformance/21_select_two_limits.uni:9:9
+   |
+ 8 |         time.sleep_blocking(10) => print("soon")
+   |         ----------------------- the first
+ 9 |         time.sleep_blocking(20) => print("later")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^ a second time limit

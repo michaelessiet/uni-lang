@@ -1,0 +1,15 @@
+// §21/atomic-ordering: `RwLock` and `Atomic` came after the prelude was fixed, so a program's
+// own types of those names hide the built-in ones, and programs that had them keep working.
+struct Atomic {
+    weight: f64
+}
+
+struct RwLock<T> {
+    value: T
+}
+
+fn main() {
+    const carbon = Atomic { weight: 12.011 }
+    const lock: RwLock<i64> = RwLock { value: 3 }
+    print("{carbon.weight} {lock.value}")
+}

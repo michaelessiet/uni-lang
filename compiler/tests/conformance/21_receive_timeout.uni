@@ -1,0 +1,61 @@
+// §21/receive-timeout: `receive_timeout(ms)` gives `Ok(Some(value))`, `Ok(None)` once the
+// channel is closed and empty, or an error ending in `timed out` when no value comes in time,
+// and takes nothing then. `receive_timeout_blocking` does the same on a thread, and
+// `is_closed()` tells whether the channel was closed.
+import net
+import time
+
+fn describe(r: Result<i64?>): String {
+    return match r {
+        Ok(Some(v)) => "value {v}",
+        Ok(None) => "closed",
+        Err(e) => if net.is_timeout(e) { "timed out" } else { e.message.copy() },
+    }
+}
+
+async fn wait_for(replies: Channel<i64>): Result<i64> {
+    const reply = await replies.receive_timeout(20)?
+    return reply ?? -1
+}
+
+async fn main() {
+    const ch = Channel<i64>.new()
+    print(describe(await ch.receive_timeout(10)))
+    match await ch.receive_timeout(0) {
+        Ok(_) => print("unexpected")
+        Err(e) => print(e.message)
+    }
+    ch.send(1)
+    print(describe(await ch.receive_timeout(10)))
+    // A value that comes while it waits.
+    const later = ch
+    const sender = spawn(() => {
+        time.sleep_blocking(5)
+        later.send(2)
+    })
+    print(describe(await ch.receive_timeout(5000)))
+    await sender
+    // The error goes to the caller with `?`.
+    match await wait_for(ch) {
+        Ok(v) => print("reply {v}")
+        Err(e) => print("no reply: {e.message}")
+    }
+    // A receive that timed out took nothing: the next value is still there.
+    ch.send(3)
+    print(ch.try_receive() ?? -1)
+    // On a thread.
+    const other = ch
+    const t = spawn(() => {
+        const first = describe(other.receive_timeout_blocking(5))
+        other.send(4)
+        const second = describe(other.receive_timeout_blocking(5))
+        return "{first}, {second}"
+    })
+    print(await t)
+    print(ch.is_closed())
+    ch.send(5)
+    ch.close()
+    print(ch.is_closed())
+    print(describe(await ch.receive_timeout(10)))
+    print(describe(await ch.receive_timeout(10)))
+}

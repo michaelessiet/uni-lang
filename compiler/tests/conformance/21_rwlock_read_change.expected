@@ -1,0 +1,5 @@
+error[E0210]: `count.read()` is locked for reading, so it cannot be modified
+  --> compiler/tests/conformance/21_rwlock_read_change.uni:4:5
+   |
+ 4 |     count.read() += 1
+   |     ^^^^^^^^^^^^ other threads may be reading it too; lock it with `write()` to change it

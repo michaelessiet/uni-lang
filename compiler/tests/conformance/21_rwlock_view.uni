@@ -1,0 +1,6 @@
+// §21/rwlock: no view of a value locked with `read()` may outlive its statement (E0713).
+fn main() {
+    const names = RwLock.new(List<String>.new())
+    const items = names.read()
+    print(items.len)
+}

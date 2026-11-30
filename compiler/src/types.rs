@@ -120,6 +120,11 @@ pub enum Ty {
     Mutex(Box<Ty>),
     /// `Channel<T>`: a handle to a queue that tasks and threads send values through.
     Channel(Box<Ty>),
+    /// `RwLock<T>`: a handle to a value that many threads may read at once, or one change.
+    RwLock(Box<Ty>),
+    /// `Atomic<T>`: a handle to an integer or `bool` that threads read and change with atomic
+    /// instructions.
+    Atomic(Box<Ty>),
     /// `Map<K, V>`: a hash map that keeps insertion order.
     Map(Box<Ty>, Box<Ty>),
     /// `Set<T>`: a hash set that keeps insertion order.
@@ -151,7 +156,7 @@ impl Ty {
     pub fn is_poison(&self) -> bool {
         match self {
             Ty::Poison => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::Set(t) | Ty::Ptr(t) => t.is_poison(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.is_poison(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
@@ -176,7 +181,7 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
+            Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
@@ -236,6 +241,8 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Task(e) => format!("Task<{}>", show(e, names)),
         Ty::Mutex(e) => format!("Mutex<{}>", show(e, names)),
         Ty::Channel(e) => format!("Channel<{}>", show(e, names)),
+        Ty::RwLock(e) => format!("RwLock<{}>", show(e, names)),
+        Ty::Atomic(e) => format!("Atomic<{}>", show(e, names)),
         Ty::Map(k, v) => format!("Map<{}, {}>", show(k, names), show(v, names)),
         Ty::Set(e) => format!("Set<{}>", show(e, names)),
         Ty::Ptr(e) => format!("*{}", show(e, names)),

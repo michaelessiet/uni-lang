@@ -1,0 +1,5 @@
+error[E0130]: an `Atomic` cannot hold `str`
+  --> compiler/tests/conformance/21_atomic_string.uni:3:29
+   |
+ 3 |     const name = Atomic.new("none")
+   |                             ^^^^^^ an `Atomic` holds an integer type or `bool`; put other values in a `Mutex`

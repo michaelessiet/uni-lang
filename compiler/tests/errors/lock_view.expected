@@ -2,10 +2,10 @@ error[E0713]: a view of a locked value cannot outlive the statement that locks i
   --> compiler/tests/errors/lock_view.uni:3:19
    |
  3 |     const items = log.lock()
-   |                   ^^^^^^^^^^ the mutex is released when this statement ends; copy what you need with `.copy()`
+   |                   ^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
 
 error[E0713]: a view of a locked value cannot outlive the statement that locks it
   --> compiler/tests/errors/lock_view.uni:4:17
    |
  4 |     for line in log.lock() {
-   |                 ^^^^^^^^^^ the mutex is released when this statement ends; copy what you need with `.copy()`
+   |                 ^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`

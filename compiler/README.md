@@ -303,6 +303,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0706 | A `spawn` argument that is not a closure literal, or captures or returns what cannot cross threads |
 | E0707 | `await` in a part of an expression that may not run |
 | E0708 | `await` on something that is not a task |
+| E0714 | A `select` arm that waits for something `select` cannot wait for, a second time limit, or a `select` with no arms |
 | E0900 | A feature this compiler does not support yet |
 | W0001 | Warning: a number interpolated on its own, as in `"\\d{4}"` (safe fix: `\{4\}`) |
 | W0002 | Warning: a use of a `@deprecated` item, with its message (safe fix when it names a `replace`) |

@@ -167,6 +167,13 @@ pub enum Coerce {
     SharedDeref,
 }
 
+impl Builtin {
+    /// `m.lock()`, `l.read()` and `l.write()`: a place held locked until its statement ends.
+    pub fn is_lock(self) -> bool {
+        matches!(self, Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
     Print,
@@ -227,6 +234,36 @@ pub enum Builtin {
     ChanReceiveBlocking,
     ChanTryReceive,
     ChanClose,
+    /// `ch.receive_timeout(ms)`: a task giving `Result<T?>`, an error when no value came in time.
+    ChanReceiveTimeout,
+    /// `ch.receive_timeout_blocking(ms)`: `Result<T?>`, stopping the thread.
+    ChanReceiveTimeoutBlocking,
+    ChanIsClosed,
+    /// `select` in async code: a task giving the index of the first of its arguments, tasks
+    /// held in variables, to finish.
+    SelectFirst,
+    /// `select` outside async code: pairs of a channel and a `mut` place for its `T?`, then the
+    /// milliseconds of the time limit if there is one. Waits for the first value and gives the
+    /// index of its pair, or the number of pairs when the time ran out.
+    SelectBlocking,
+    /// `RwLock.new(value)`
+    RwLockNew,
+    /// `l.read()`: the value's place, to read, shared with other readers until the
+    /// expression that uses it is done.
+    RwLockRead,
+    /// `l.write()`: the value's place, held alone until the expression that uses it is done.
+    RwLockWrite,
+    /// `Atomic.new(value)`
+    AtomicNew,
+    AtomicLoad,
+    AtomicStore,
+    AtomicSwap,
+    /// `a.compare_exchange(expected, new)`: whether the value was `expected`, and is now `new`.
+    AtomicCompareExchange,
+    AtomicFetchAdd,
+    AtomicFetchSub,
+    AtomicFetchMax,
+    AtomicFetchMin,
     NowMs,
     /// `dev.keep(value)` and `dev.checkpoint()`: for `uni dev`, and nothing otherwise.
     DevKeep,

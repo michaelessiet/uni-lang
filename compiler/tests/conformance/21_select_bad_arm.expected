@@ -1,0 +1,5 @@
+error[E0714]: an arm of `select` in an async function waits for a task with `await`
+  --> compiler/tests/conformance/21_select_bad_arm.uni:8:19
+   |
+ 8 |         const v = ch.try_receive() => print(v ?? 0)
+   |                   ^^^^^^^^^^^^^^^^ write `await` and a task here, as in `await ch.receive()` or `await time.sleep(100)`

@@ -348,6 +348,19 @@ pub enum Stmt {
     Defer { expr: Expr, span: Span },
     /// `unsafe { ... }`
     Unsafe { body: Block },
+    /// `select { arm... }`: waits for whichever of several operations finishes first.
+    Select { arms: Vec<SelectArm>, span: Span },
+}
+
+/// An arm of `select`: what it waits for, the name its value gets, and what runs when it is
+/// the one that finishes first.
+#[derive(Clone, Debug)]
+pub struct SelectArm {
+    /// `const binding =` (with the span of `const`), or `_ =` as `Binding::Discard`.
+    pub binding: Option<(Span, Binding)>,
+    /// `await task` in async code; `ch.receive_blocking()` or `time.sleep_blocking(ms)` elsewhere.
+    pub wait: Expr,
+    pub body: ArmBody,
 }
 
 #[derive(Clone, Debug)]

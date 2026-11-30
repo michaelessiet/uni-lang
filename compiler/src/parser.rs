@@ -996,6 +996,9 @@ impl<'a> Parser<'a> {
                 .suggestion("write `const`", vec![crate::diag::edit(at, "const")])
                 .suggestion("write `var`", vec![crate::diag::edit(at, "var")]));
         }
+        if matches!(self.peek(), Tok::Ident(w) if w == "select") && matches!(self.peek_at(1), Tok::LBrace) {
+            return self.select_stmt();
+        }
         match self.peek().clone() {
             Tok::Const | Tok::Var => {
                 let is_var = self.at(&Tok::Var);
@@ -1167,22 +1170,7 @@ impl<'a> Parser<'a> {
                 None
             };
             self.expect(Tok::FatArrow)?;
-            let body = if self.at(&Tok::LBrace) {
-                ArmBody::Block(self.block()?)
-            } else {
-                // `None => return 0` and `Some(x) => total += x` are statements in a block of their own.
-                let lo = self.span();
-                let s = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
-                    self.jump()?
-                } else {
-                    let e = self.expr()?;
-                    self.assignment(e)?
-                };
-                match s {
-                    Stmt::Expr(e) => ArmBody::Expr(e),
-                    s => ArmBody::Block(Block { stmts: vec![s], span: lo.to(self.prev_span()) }),
-                }
-            };
+            let body = self.arm_body()?;
             arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
@@ -1191,6 +1179,67 @@ impl<'a> Parser<'a> {
         self.expect(Tok::RBrace)?;
         self.no_struct = saved;
         Ok(MatchExpr { scrutinee, arms, head })
+    }
+
+    /// What follows the `=>` of a `match` or `select` arm.
+    fn arm_body(&mut self) -> PResult<ArmBody> {
+        if self.at(&Tok::LBrace) {
+            return Ok(ArmBody::Block(self.block()?));
+        }
+        // `None => return 0` and `Some(x) => total += x` are statements in a block of their own.
+        let lo = self.span();
+        let s = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+            self.jump()?
+        } else {
+            let e = self.expr()?;
+            self.assignment(e)?
+        };
+        Ok(match s {
+            Stmt::Expr(e) => ArmBody::Expr(e),
+            s => ArmBody::Block(Block { stmts: vec![s], span: lo.to(self.prev_span()) }),
+        })
+    }
+
+    /// `select { [const x =] wait => body ... }`. `select` is a keyword only here, at the start
+    /// of a statement and before `{`, where a name could not stand, so it stays a name elsewhere.
+    fn select_stmt(&mut self) -> PResult<Stmt> {
+        let lo = self.advance().span;
+        self.expect(Tok::LBrace)?;
+        let saved = self.no_struct;
+        self.no_struct = false;
+        let mut arms = vec![];
+        loop {
+            self.skip_newlines();
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            let binding = if self.at(&Tok::Const) {
+                let kw = self.advance().span;
+                let b = self.binding()?;
+                self.expect(Tok::Eq)?;
+                Some((kw, b))
+            } else if matches!(self.peek(), Tok::Ident(n) if n == "_") && matches!(self.peek_at(1), Tok::Eq) {
+                let s = self.advance().span;
+                self.advance();
+                Some((s, Binding::Discard(s)))
+            } else {
+                None
+            };
+            let saved_arrow = self.arm_arrow;
+            self.arm_arrow = self.arrow_ahead();
+            let wait = self.expr();
+            self.arm_arrow = saved_arrow;
+            let wait = wait?;
+            self.expect(Tok::FatArrow)?;
+            let body = self.arm_body()?;
+            arms.push(SelectArm { binding, wait, body });
+            if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
+                self.end_of_statement()?;
+            }
+        }
+        self.expect(Tok::RBrace)?;
+        self.no_struct = saved;
+        Ok(Stmt::Select { arms, span: lo.to(self.prev_span()) })
     }
 
     fn pattern(&mut self) -> PResult<Pattern> {

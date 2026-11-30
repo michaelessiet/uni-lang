@@ -1,0 +1,11 @@
+// §21/select-arms: an arm of `select` in an async function must `await` a task; anything else
+// is E0714.
+import time
+
+async fn main() {
+    const ch = Channel<i64>.new()
+    select {
+        const v = ch.try_receive() => print(v ?? 0)
+        await time.sleep(10) => print("none")
+    }
+}

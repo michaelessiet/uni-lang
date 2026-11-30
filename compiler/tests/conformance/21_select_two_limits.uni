@@ -1,0 +1,11 @@
+// §21/select-arms: outside async code a `select` may have one time limit only (E0714).
+import time
+
+fn main() {
+    const ch = Channel<i64>.new()
+    select {
+        const v = ch.receive_blocking() => print(v ?? 0)
+        time.sleep_blocking(10) => print("soon")
+        time.sleep_blocking(20) => print("later")
+    }
+}
