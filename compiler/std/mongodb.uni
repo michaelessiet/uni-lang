@@ -1,11 +1,11 @@
-// A MongoDB client, written over `net`, speaking OP_MSG with BSON documents from `bson`.
-// `mongodb.connect(url)` gives a `Client`, which keeps a pool of connections to one server:
-// a standalone server, or the primary of a replica set found from the hosts in the URL. It
-// logs in with SCRAM-SHA-256 or SCRAM-SHA-1, and uses TLS when the URL asks.
-//
-// In async code, operations return tasks: `await coll.insert_one(doc)?`. Each has a
-// `_blocking` version for code that is not async. Errors the server reports keep its message
-// and code: `mongodb.error_code(e)` gives the code back.
+//! A MongoDB client, written over `net`, speaking OP_MSG with BSON documents from `bson`.
+//! `mongodb.connect(url)` gives a `Client`, which keeps a pool of connections to one server:
+//! a standalone server, or the primary of a replica set found from the hosts in the URL. It
+//! logs in with SCRAM-SHA-256 or SCRAM-SHA-1, and uses TLS when the URL asks.
+//!
+//! In async code, operations return tasks: `await coll.insert_one(doc)?`. Each has a
+//! `_blocking` version for code that is not async. Errors the server reports keep its message
+//! and code: `mongodb.error_code(e)` gives the code back.
 import bson
 import net
 import crypto
@@ -16,11 +16,14 @@ const DRIVER_VERSION = "0.1.0"
 
 // ---------- connection URLs ----------
 
-// A server's address.
+/// A server's address.
 pub struct Host implements Display {
+    /// The host name or address.
     pub host: String
+    /// The port.
     pub port: i64 = 27017
 
+    /// `host:port`, with an IPv6 address in brackets.
     pub fn display(self): String {
         if self.host.contains(":") {
             return "[{self.host}]:{self.port}"
@@ -29,32 +32,40 @@ pub struct Host implements Display {
     }
 }
 
-// What a connection URL says. `parse_url` makes one; `connect` reads it from the URL.
+/// What a connection URL says. `parse_url` makes one; `connect` reads it from the URL.
 pub struct Options implements Display {
+    /// The servers the URL names.
     pub hosts: List<Host> = List<Host>.new()
+    /// The user to log in as; empty for none.
     pub username: String = ""
+    /// The password.
     pub password: String = ""
-    // The database in the URL's path, or "".
+    /// The database in the URL's path, or "".
     pub database: String = ""
-    // Where the user is defined: `authSource`, else the URL's database, else "admin".
+    /// Where the user is defined: `authSource`, else the URL's database, else "admin".
     pub auth_source: String = ""
-    // "SCRAM-SHA-256", "SCRAM-SHA-1", or "" to take SCRAM-SHA-256 when the server offers it.
+    /// "SCRAM-SHA-256", "SCRAM-SHA-1", or "" to take SCRAM-SHA-256 when the server offers it.
     pub auth_mechanism: String = ""
+    /// Whether to connect with TLS: `tls=true`, or a `mongodb+srv://` URL.
     pub tls: bool = false
+    /// The name the server logs for the connections: `appName`.
     pub app_name: String = ""
+    /// The replica set's name: `replicaSet`.
     pub replica_set: String = ""
+    /// Whether to use the one server named and not look for the others: `directConnection`.
     pub direct_connection: bool = false
-    // How long connecting and logging in may take.
+    /// How long connecting and logging in may take.
     pub connect_timeout_ms: i64 = 10000
-    // How long each read and write may wait once connected; 0 for no limit.
+    /// How long each read and write may wait once connected; 0 for no limit.
     pub timeout_ms: i64 = 0
+    /// The most connections open at once: `maxPoolSize`.
     pub max_pool_size: i64 = 100
-    // "" or "primary" reads from the primary; other modes are sent with read commands.
+    /// "" or "primary" reads from the primary; other modes are sent with read commands.
     pub read_preference: String = ""
-    // `w`, `j` and `wtimeout`, sent with every write when not empty.
+    /// `w`, `j` and `wtimeout`, sent with every write when not empty.
     pub write_concern: bson.Document = bson.Document {}
 
-    // The URL with the password hidden.
+    /// The URL with the password hidden.
     pub fn display(self): String {
         var out = "mongodb://".copy()
         if self.username.len > 0 {
@@ -71,10 +82,10 @@ pub struct Options implements Display {
     }
 }
 
-// Reads a connection URL: `mongodb://user:pass@host:27017,host2/db?authSource=admin&tls=true`.
-// User names and passwords must be percent-encoded where they hold `:`, `/`, `?`, `#`, `[`,
-// `]`, `@` or `%`. Options the client does not use are ignored; those it cannot honour, such as
-// `tlsCAFile`, are errors.
+/// Reads a connection URL: `mongodb://user:pass@host:27017,host2/db?authSource=admin&tls=true`.
+/// User names and passwords must be percent-encoded where they hold `:`, `/`, `?`, `#`, `[`,
+/// `]`, `@` or `%`. Options the client does not use are ignored; those it cannot honour, such as
+/// `tlsCAFile`, are errors.
 pub fn parse_url(url: str): Result<Options> {
     if url.starts_with("mongodb+srv://") {
         return error("cannot use a \"mongodb+srv://\" URL: it needs DNS SRV lookups, which this client does not make; list the hosts in a \"mongodb://\" URL instead")
@@ -339,32 +350,38 @@ fn encode_part(s: str): String {
 
 // ---------- OP_MSG ----------
 
-// The message header's flag that says a CRC-32C checksum ends the message.
+/// The message header's flag that says a CRC-32C checksum ends the message.
 pub const CHECKSUM_PRESENT: u32 = 1
-// The flag that says another message follows without a request.
+/// The flag that says another message follows without a request.
 pub const MORE_TO_COME: u32 = 2
-// The flag that lets the server answer with several messages.
+/// The flag that lets the server answer with several messages.
 pub const EXHAUST_ALLOWED: u32 = 65536
 
-// The largest message read, in bytes.
+/// The largest message read, in bytes.
 const MAX_MESSAGE = 67108864
 
-// A section of kind 1 in an OP_MSG: documents under a name, as `documents` for an insert.
+/// A section of kind 1 in an OP_MSG: documents under a name, as `documents` for an insert.
 pub struct Sequence {
+    /// The section's name, as `documents`.
     pub name: String
+    /// The section's documents.
     pub documents: List<bson.Document> = List<bson.Document>.new()
 }
 
-// An OP_MSG, the one message MongoDB 3.6 and later use for commands and their replies.
+/// An OP_MSG, the one message MongoDB 3.6 and later use for commands and their replies.
 pub struct Message {
+    /// The message's number, which a reply names.
     pub request_id: i32 = 0
+    /// For a reply, the `request_id` it answers.
     pub response_to: i32 = 0
+    /// `CHECKSUM_PRESENT`, `MORE_TO_COME` and `EXHAUST_ALLOWED`, or 0.
     pub flags: u32 = 0
-    // The section of kind 0: the command or the reply.
+    /// The section of kind 0: the command or the reply.
     pub body: bson.Document = bson.Document {}
+    /// The sections of kind 1.
     pub sequences: List<Sequence> = List<Sequence>.new()
 
-    // The bytes on the wire. With `CHECKSUM_PRESENT` in `flags`, a CRC-32C ends them.
+    /// The bytes on the wire. With `CHECKSUM_PRESENT` in `flags`, a CRC-32C ends them.
     pub fn to_bytes(self): Result<List<u8>> {
         const body = bson.encode(self.body)?
         var sections = List<u8>.new()
@@ -436,7 +453,7 @@ fn op_msg(request_id: i64, response_to: i64, flags: u32, body: [u8], sections: [
     return out
 }
 
-// The CRC-32C (Castagnoli) checksum, as OP_MSG uses.
+/// The CRC-32C (Castagnoli) checksum, as OP_MSG uses.
 pub fn crc32c(data: [u8]): u32 {
     var crc: u32 = 0xffffffff
     for b in data {
@@ -452,8 +469,8 @@ pub fn crc32c(data: [u8]): u32 {
     return ~crc
 }
 
-// The length of the message that starts `head`, from its first four bytes: `None` while fewer
-// have arrived, an error when the length cannot be a message's.
+/// The length of the message that starts `head`, from its first four bytes: `None` while fewer
+/// have arrived, an error when the length cannot be a message's.
 pub fn message_size(head: [u8]): Result<i64?> {
     if head.len < 4 {
         return None
@@ -465,7 +482,7 @@ pub fn message_size(head: [u8]): Result<i64?> {
     return Some(n)
 }
 
-// Reads one OP_MSG from its bytes, checking its length, flags, sections and checksum.
+/// Reads one OP_MSG from its bytes, checking its length, flags, sections and checksum.
 pub fn decode_message(data: [u8]): Result<Message> {
     if data.len < 16 {
         return error("invalid MongoDB message: {data.len} bytes is shorter than a header")
@@ -548,15 +565,16 @@ pub fn decode_message(data: [u8]): Result<Message> {
     return m
 }
 
-// Collects bytes as they arrive, in pieces of any size, and gives back whole messages.
+/// Collects bytes as they arrive, in pieces of any size, and gives back whole messages.
 pub struct Framer {
     buf: List<u8> = List<u8>.new()
 
+    /// Adds bytes that arrived.
     pub fn push(mut self, data: [u8]) {
         self.buf.extend(data)
     }
 
-    // The bytes of the next whole message, once they have all arrived.
+    /// The bytes of the next whole message, once they have all arrived.
     pub fn next(mut self): Result<List<u8>?> {
         const size = message_size(self.buf)?
         const n = size ?? -1
@@ -571,13 +589,13 @@ pub struct Framer {
         return Some(out)
     }
 
-    // How many bytes are waiting for the rest of their message.
+    /// How many bytes are waiting for the rest of their message.
     pub fn pending(self): i64 {
         return self.buf.len
     }
 }
 
-// The body of a reply, with its document sequences put in as arrays of the same names.
+/// The body of a reply, with its document sequences put in as arrays of the same names.
 fn reply_body(own m: Message): bson.Document {
     var whole = m
     var arrays = List<(String, bson.Value)>.new()
@@ -603,9 +621,10 @@ fn with_arrays(own body: bson.Document, own arrays: List<(String, bson.Value)>):
 
 // ---------- SCRAM ----------
 
-// One SCRAM login (RFC 5802, and RFC 7677 for SHA-256), from the client's side:
-// `client_first()`, then `client_final(server_first)`, then `verify(server_final)`.
+/// One SCRAM login (RFC 5802, and RFC 7677 for SHA-256), from the client's side:
+/// `client_first()`, then `client_final(server_first)`, then `verify(server_final)`.
 pub struct Scram {
+    /// `SCRAM-SHA-256` or `SCRAM-SHA-1`.
     pub mechanism: String
     user: String
     password: List<u8>
@@ -613,25 +632,25 @@ pub struct Scram {
     sha256: bool
     auth_message: String = ""
     server_signature: List<u8> = List<u8>.new()
-    // The salted password worked out by `client_final`, which a client may keep for the next
-    // login with the same salt and iteration count.
+    /// The salted password worked out by `client_final`, which a client may keep for the next
+    /// login with the same salt and iteration count.
     salted: List<u8> = List<u8>.new()
 
     fn first_bare(self): String {
         return "n={self.user},r={self.nonce}"
     }
 
-    // The client's first message.
+    /// The client's first message.
     pub fn client_first(self): String {
         return "n,,{self.first_bare()}"
     }
 
-    // The client's final message, with its proof, from the server's first message.
+    /// The client's final message, with its proof, from the server's first message.
     pub fn client_final(mut self, server_first: str): Result<String> {
         return self.final_with(server_first, List<u8>.new())
     }
 
-    // The same, with the salted password of an earlier login when it is not empty.
+    /// The same, with the salted password of an earlier login when it is not empty.
     fn final_with(mut self, server_first: str, salted: [u8]): Result<String> {
         var nonce = ""
         var salt = ""
@@ -682,7 +701,7 @@ pub struct Scram {
         return "{without_proof},p={encoding.base64(proof)}"
     }
 
-    // Checks the server's final message, which proves the server knew the password too.
+    /// Checks the server's final message, which proves the server knew the password too.
     pub fn verify(self, server_final: str): Result<void> {
         for part in server_final.split(",") {
             if part.starts_with("e=") {
@@ -699,7 +718,7 @@ pub struct Scram {
         return error("SCRAM login failed: the server sent no signature")
     }
 
-    // The salted password, once `client_final` has worked it out.
+    /// The salted password, once `client_final` has worked it out.
     fn salted_password(self): List<u8> {
         return self.salted.copy()
     }
@@ -712,9 +731,9 @@ fn hmac(sha256: bool, key: [u8], data: [u8]): List<u8> {
     return crypto.hmac_sha1(key, data)
 }
 
-// A SCRAM login for `mechanism`, "SCRAM-SHA-256" or "SCRAM-SHA-1". SHA-256 prepares the password
-// with SASLprep; SHA-1 uses MongoDB's digest of the user name and password, as servers keep it.
-// `nonce` is for tests; when empty, 24 random bytes are used.
+/// A SCRAM login for `mechanism`, "SCRAM-SHA-256" or "SCRAM-SHA-1". SHA-256 prepares the password
+/// with SASLprep; SHA-1 uses MongoDB's digest of the user name and password, as servers keep it.
+/// `nonce` is for tests; when empty, 24 random bytes are used.
 pub fn scram(mechanism: str, username: str, password: str, nonce: str = ""): Result<Scram> {
     var sha256 = true
     if mechanism == "SCRAM-SHA-1" {
@@ -737,11 +756,11 @@ pub fn scram(mechanism: str, username: str, password: str, nonce: str = ""): Res
 
 // ---------- SASLprep ----------
 
-// Prepares a password as SASLprep (RFC 4013) says: characters mapped to nothing are dropped,
-// spaces of other scripts become ASCII spaces, and prohibited characters and wrong mixes of
-// right-to-left text are errors. Normalization (NFKC) is applied to the cases passwords meet:
-// full-width forms, Roman numerals, ligatures, superscript digits, `ª`, `º`, and Latin letters
-// followed by a combining accent; other text is kept as it is.
+/// Prepares a password as SASLprep (RFC 4013) says: characters mapped to nothing are dropped,
+/// spaces of other scripts become ASCII spaces, and prohibited characters and wrong mixes of
+/// right-to-left text are errors. Normalization (NFKC) is applied to the cases passwords meet:
+/// full-width forms, Roman numerals, ligatures, superscript digits, `ª`, `º`, and Latin letters
+/// followed by a combining accent; other text is kept as it is.
 pub fn saslprep(text: str): Result<String> {
     var chars = List<char>.new()
     for c in text.chars() {
@@ -814,12 +833,12 @@ fn prohibited(n: u32): bool {
     return n < 0x20 || n == 0x7f || (n >= 0x80 && n <= 0x9f) || n == 0x340 || n == 0x341 || n == 0x6dd || n == 0x70f || n == 0x180e || (n >= 0x200c && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x2063) || (n >= 0x206a && n <= 0x206f) || (n >= 0x2ff0 && n <= 0x2ffb) || (n >= 0xd800 && n <= 0xf8ff) || (n >= 0xfdd0 && n <= 0xfdef) || n == 0xfeff || (n >= 0xfff9 && n <= 0xfffd) || (n & 0xfffe) == 0xfffe || (n >= 0x1d173 && n <= 0x1d17a) || n == 0xe0001 || (n >= 0xe0020 && n <= 0xe007f) || n >= 0xf0000
 }
 
-// Right-to-left letters (RFC 3454 table D.1), for the scripts in common use.
+/// Right-to-left letters (RFC 3454 table D.1), for the scripts in common use.
 fn is_rand_al(n: u32): bool {
     return n == 0x5be || n == 0x5c0 || n == 0x5c3 || (n >= 0x5d0 && n <= 0x5f4) || n == 0x61b || n == 0x61f || (n >= 0x621 && n <= 0x64a) || (n >= 0x66d && n <= 0x6d5) || (n >= 0x6e5 && n <= 0x6e6) || (n >= 0x6fa && n <= 0x70d) || (n >= 0x710 && n <= 0x72c) || (n >= 0x780 && n <= 0x7a5) || n == 0x7b1 || n == 0x200f || (n >= 0xfb1d && n <= 0xfdfc) || (n >= 0xfe70 && n <= 0xfefc)
 }
 
-// Left-to-right letters (RFC 3454 table D.2), for the scripts in common use.
+/// Left-to-right letters (RFC 3454 table D.2), for the scripts in common use.
 fn is_l(n: u32): bool {
     return (n >= 0x41 && n <= 0x5a) || (n >= 0x61 && n <= 0x7a) || n == 0xaa || n == 0xb5 || n == 0xba || (n >= 0xc0 && n <= 0x2b8 && n != 0xd7 && n != 0xf7) || (n >= 0x386 && n <= 0x58f) || (n >= 0x900 && n <= 0x1fff) || (n >= 0x3040 && n <= 0x9fff) || (n >= 0xac00 && n <= 0xd7a3)
 }
@@ -862,7 +881,7 @@ fn push_text(mut chars: List<char>, s: str) {
     }
 }
 
-// The compatibility forms NFKC replaces, for the characters passwords meet.
+/// The compatibility forms NFKC replaces, for the characters passwords meet.
 fn push_compat(mut chars: List<char>, c: char) {
     const n = c as u32
     if n >= 0xff01 && n <= 0xff5e {
@@ -892,7 +911,7 @@ fn push_compat(mut chars: List<char>, c: char) {
     }
 }
 
-// The letters each combining accent goes with, and what they become.
+/// The letters each combining accent goes with, and what they become.
 fn accented(mark: u32): (str, str) {
     return match mark {
         0x300 => ("AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
@@ -906,7 +925,7 @@ fn accented(mark: u32): (str, str) {
     }
 }
 
-// Puts a combining accent together with the Latin letter before it, as NFKC does; whether it did.
+/// Puts a combining accent together with the Latin letter before it, as NFKC does; whether it did.
 fn compose(mut chars: List<char>, mark: u32): bool {
     if chars.len == 0 {
         return false
@@ -926,8 +945,8 @@ fn compose(mut chars: List<char>, mark: u32): bool {
 
 // ---------- errors ----------
 
-// The code of an error the server reported, as in `E11000 duplicate key ... (code 11000,
-// DuplicateKey)`; `None` for other errors.
+/// The code of an error the server reported, as in `E11000 duplicate key ... (code 11000,
+/// DuplicateKey)`; `None` for other errors.
 pub fn error_code(e: Error): i64? {
     const m = e.message
     var at = -1
@@ -949,7 +968,7 @@ pub fn error_code(e: Error): i64? {
     return i64.parse(m[at..z]).ok()
 }
 
-// Whether an error is a duplicate key in a unique index (code 11000).
+/// Whether an error is a duplicate key in a unique index (code 11000).
 pub fn is_duplicate_key(e: Error): bool {
     return error_code(e) == Some(11000)
 }
@@ -966,7 +985,7 @@ fn code_suffix(d: bson.Document): String {
     return out
 }
 
-// The reply when the command worked; its error otherwise, with the server's message and code.
+/// The reply when the command worked; its error otherwise, with the server's message and code.
 fn check_reply(name: str, own reply: bson.Document): Result<bson.Document> {
     if (reply.number("ok") ?? 0.0) != 1.0 {
         const msg = reply.text("errmsg") ?? "no reason given".copy()
@@ -999,14 +1018,14 @@ fn command_name(cmd: bson.Document): String {
 struct State {
     idle: List<net.Conn> = List<net.Conn>.new()
     next_id: i64 = 0
-    // The server chosen from the hosts in the URL, once one has answered.
+    /// The server chosen from the hosts in the URL, once one has answered.
     server: Host? = None
     closed: bool = false
     max_bson_size: i64 = 16777216
     max_message_size: i64 = 48000000
     max_batch: i64 = 100000
-    // Salted passwords by mechanism, salt and iteration count, so that a new connection logs
-    // in without working one out again.
+    /// Salted passwords by mechanism, salt and iteration count, so that a new connection logs
+    /// in without working one out again.
     salted: Map<String, List<u8>> = Map<String, List<u8>>.new()
 
     fn take_id(mut self): i64 {
@@ -1015,35 +1034,38 @@ struct State {
     }
 }
 
-// A connection to MongoDB with a pool of connections, which any number of tasks and threads may
-// use at once. Copies share the pool. Make one with `mongodb.connect(url)`.
+/// A connection to MongoDB with a pool of connections, which any number of tasks and threads may
+/// use at once. Copies share the pool. Make one with `mongodb.connect(url)`.
 pub struct Client implements Display {
+    /// What the URL said.
     pub options: shared Options
     state: Mutex<State> = Mutex.new(State {})
-    // One value for each connection that may be in use; taking one waits when all are.
+    /// One value for each connection that may be in use; taking one waits when all are.
     slots: Channel<bool>
 
+    /// A database by name. Nothing is sent until it is used.
     pub fn database(self, name: str): Database {
         return Database { client: self.copy(), name: name.copy() }
     }
 
-    // The database named in the URL, or "test".
+    /// The database named in the URL, or "test".
     pub fn default_database(self): Database {
         const name = if self.options.database.len > 0 { self.options.database.copy() } else { "test".copy() }
         return Database { client: self.copy(), name: name }
     }
 
-    // The server in use, once connected.
+    /// The server in use, once connected.
     pub fn server(self): Host? {
         return self.state.lock().server.copy()
     }
 
+    /// `mongodb://` and the servers in use, without the password.
     pub fn display(self): String {
         return "mongodb.Client({self.options})"
     }
 
-    // Closes the connections in the pool. Operations already running finish and close theirs;
-    // later ones are errors.
+    /// Closes the connections in the pool. Operations already running finish and close theirs;
+    /// later ones are errors.
     pub fn close(own self) {
         self.state.lock().closed = true
         while const c = self.state.lock().idle.pop() {
@@ -1051,11 +1073,13 @@ pub struct Client implements Display {
         }
     }
 
+    /// The names of the databases on the server.
     pub async fn list_database_names(self): Result<List<String>> {
         const r = await self.command("admin", bson.doc([("listDatabases", bson.int(1)), ("nameOnly", bson.boolean(true))]))?
         return database_names(r)
     }
 
+    /// `list_database_names` for code that is not async.
     @blocking
     pub fn list_database_names_blocking(self): Result<List<String>> {
         const r = self.command_blocking("admin", bson.doc([("listDatabases", bson.int(1)), ("nameOnly", bson.boolean(true))]))?
@@ -1066,7 +1090,7 @@ pub struct Client implements Display {
         self.slots.send(true)
     }
 
-    // Gives a connection back to the pool, or closes it when it may be out of step.
+    /// Gives a connection back to the pool, or closes it when it may be out of step.
     fn checkin(self, conn: net.Conn, healthy: bool) {
         const closed = self.state.lock().closed
         if healthy && !closed {
@@ -1106,7 +1130,7 @@ pub struct Client implements Display {
         return "admin".copy()
     }
 
-    // Keeps the limits a server's `hello` gives and checks it is new enough.
+    /// Keeps the limits a server's `hello` gives and checks it is new enough.
     fn note_hello(self, hello: bson.Document): Result<void> {
         const wire = hello.int("maxWireVersion") ?? 0
         if wire < 6 {
@@ -1117,7 +1141,7 @@ pub struct Client implements Display {
         self.state.lock().max_batch = hello.int("maxWriteBatchSize") ?? 100000
     }
 
-    // The mechanism to log in with: the URL's, else SCRAM-SHA-256 when the server offers it.
+    /// The mechanism to log in with: the URL's, else SCRAM-SHA-256 when the server offers it.
     fn mechanism(self, hello: bson.Document): String {
         if self.options.auth_mechanism.len > 0 {
             return self.options.auth_mechanism.copy()
@@ -1146,7 +1170,7 @@ pub struct Client implements Display {
         return "{mechanism}:{salt}:{iterations}"
     }
 
-    // Whether a server that answered `hello` is the one to use.
+    /// Whether a server that answered `hello` is the one to use.
     fn suitable(self, hello: bson.Document): bool {
         if self.options.direct_connection || (self.options.hosts.len == 1 && self.options.replica_set.len == 0) {
             return true
@@ -1207,8 +1231,8 @@ pub struct Client implements Display {
         }
     }
 
-    // A new connection to `host`, with `hello` sent and the login done, and the server's reply
-    // to `hello`.
+    /// A new connection to `host`, with `hello` sent and the login done, and the server's reply
+    /// to `hello`.
     async fn open(self, host: Host): Result<(net.Conn, bson.Document)> {
         const limit = self.options.connect_timeout_ms
         const pending = if self.options.tls { net.connect_tls(host.host, host.port, limit) } else { net.connect(host.host, host.port, limit) }
@@ -1243,7 +1267,7 @@ pub struct Client implements Display {
         return (conn.with_timeout(self.options.timeout_ms), h)
     }
 
-    // A new connection to the server in use, choosing it first from the URL's hosts.
+    /// A new connection to the server in use, choosing it first from the URL's hosts.
     async fn open_any(self): Result<net.Conn> {
         if const known = self.state.lock().server.copy() {
             const (conn, _) = await self.open(known)?
@@ -1294,8 +1318,8 @@ pub struct Client implements Display {
         return r
     }
 
-    // Runs a command on `db` and gives its reply; a reply with `ok: 0`, write errors or a write
-    // concern error is an error.
+    /// Runs a command on `db` and gives its reply; a reply with `ok: 0`, write errors or a write
+    /// concern error is an error.
     async fn command(self, db: str, own cmd: bson.Document, seq_name: str = "", seq: [u8] = []): Result<bson.Document> {
         const name = command_name(cmd)
         const conn = await self.checkout()?
@@ -1452,7 +1476,7 @@ pub struct Client implements Display {
     }
 }
 
-// The code of a reply that says the command failed.
+/// The code of a reply that says the command failed.
 fn failed_code(r: Result<bson.Document>): i64? {
     return match r {
         Ok(d) => if (d.number("ok") ?? 0.0) != 1.0 { d.int("code") } else { None },
@@ -1530,8 +1554,8 @@ fn new_client(own options: Options): Client {
     return Client { options: shared options, slots: slots }
 }
 
-// Connects to the server a URL names and logs in, keeping the connection in the new client's
-// pool. With several hosts, the first that is the primary of its replica set is used.
+/// Connects to the server a URL names and logs in, keeping the connection in the new client's
+/// pool. With several hosts, the first that is the primary of its replica set is used.
 pub async fn connect(url: str): Result<Client> {
     const c = new_client(parse_url(url)?)
     const conn = await c.checkout()?
@@ -1539,6 +1563,7 @@ pub async fn connect(url: str): Result<Client> {
     return c
 }
 
+/// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(url: str): Result<Client> {
     const c = new_client(parse_url(url)?)
@@ -1549,32 +1574,48 @@ pub fn connect_blocking(url: str): Result<Client> {
 
 // ---------- databases ----------
 
-// A database on the server. Copies share the client.
+/// A database on the server. Copies share the client.
 pub struct Database {
+    /// The client it was opened from.
     pub client: Client
+    /// The database's name.
     pub name: String
 
+    /// A collection by name. Nothing is sent until it is used.
+    ///
+    /// ```uni,no_run
+    /// import bson
+    ///
+    /// const client = mongodb.connect_blocking("mongodb://localhost:27017/shop")?
+    /// const products = client.default_database().collection("products")
+    /// products.insert_one_blocking(bson.doc([("name", bson.text("tea")), ("price", bson.int(4))]))?
+    /// const cheap = products.find_blocking(bson.doc([("price", bson.object([("$lt", bson.int(10))]))]))?
+    /// print(cheap.to_list_blocking()?.len)
+    /// client.close()
+    /// ```
     pub fn collection(self, name: str): Collection {
         return Collection { client: self.client.copy(), database: self.name.copy(), name: name.copy() }
     }
 
-    // Runs any command on this database and gives the server's reply; `ok: 0` is an error.
+    /// Runs any command on this database and gives the server's reply; `ok: 0` is an error.
     pub async fn run_command(self, own command: bson.Document): Result<bson.Document> {
         return await self.client.command(self.name, command)
     }
 
+    /// `run_command` for code that is not async.
     @blocking
     pub fn run_command_blocking(self, own command: bson.Document): Result<bson.Document> {
         return self.client.command_blocking(self.name, command)
     }
 
-    // The collections' descriptions (`name`, `type`, `options`, ...), matching `filter`.
+    /// The collections' descriptions (`name`, `type`, `options`, ...), matching `filter`.
     pub async fn list_collections(self, filter: bson.Document = bson.Document {}): Result<List<bson.Document>> {
         const r = await self.client.command(self.name, list_collections_command(filter, false))?
         const cursor = cursor_from(self.client, self.name, "$cmd.listCollections", r, 0)?
         return await cursor.to_list()
     }
 
+    /// `list_collections` for code that is not async.
     @blocking
     pub fn list_collections_blocking(self, filter: bson.Document = bson.Document {}): Result<List<bson.Document>> {
         const r = self.client.command_blocking(self.name, list_collections_command(filter, false))?
@@ -1582,13 +1623,14 @@ pub struct Database {
         return cursor.to_list_blocking()
     }
 
-    // The collections' names, sorted.
+    /// The collections' names, sorted.
     pub async fn list_collection_names(self): Result<List<String>> {
         const r = await self.client.command(self.name, list_collections_command(bson.Document {}, true))?
         const cursor = cursor_from(self.client, self.name, "$cmd.listCollections", r, 0)?
         return names_of(await cursor.to_list()?)
     }
 
+    /// `list_collection_names` for code that is not async.
     @blocking
     pub fn list_collection_names_blocking(self): Result<List<String>> {
         const r = self.client.command_blocking(self.name, list_collections_command(bson.Document {}, true))?
@@ -1596,23 +1638,25 @@ pub struct Database {
         return names_of(cursor.to_list_blocking()?)
     }
 
-    // Makes a collection; `options` may hold `capped`, `size`, `validator` and the others
-    // `create` takes.
+    /// Makes a collection; `options` may hold `capped`, `size`, `validator` and the others
+    /// `create` takes.
     pub async fn create_collection(self, name: str, options: bson.Document = bson.Document {}): Result<void> {
         await self.client.command(self.name, create_command(name, options, self.client.options.write_concern))?
     }
 
+    /// `create_collection` for code that is not async.
     @blocking
     pub fn create_collection_blocking(self, name: str, options: bson.Document = bson.Document {}): Result<void> {
         self.client.command_blocking(self.name, create_command(name, options, self.client.options.write_concern))?
     }
 
-    // Drops the database and everything in it. (Not `drop`, which a type with `drop` runs when
-    // a value of it is dropped.)
+    /// Drops the database and everything in it. (Not `drop`, which a type with `drop` runs when
+    /// a value of it is dropped.)
     pub async fn drop_database(self): Result<void> {
         await self.client.command(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
     }
 
+    /// `drop_database` for code that is not async.
     @blocking
     pub fn drop_database_blocking(self): Result<void> {
         self.client.command_blocking(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
@@ -1660,67 +1704,79 @@ fn with_concern(own cmd: bson.Document, concern: bson.Document): bson.Document {
 
 // ---------- collections ----------
 
-// How `find` picks and orders documents. Fields left out are not sent.
+/// How `find` picks and orders documents. Fields left out are not sent.
 pub struct FindOptions {
+    /// The order, as `{age: -1}` for the oldest first.
     pub sort: bson.Document = bson.Document {}
+    /// The fields to return, as `{name: 1}`.
     pub projection: bson.Document = bson.Document {}
+    /// How many documents to skip first.
     pub skip: i64 = 0
-    // At most this many documents; 0 for no limit.
+    /// At most this many documents; 0 for no limit.
     pub limit: i64 = 0
-    // How many documents each reply from the server holds; 0 for the server's choice.
+    /// How many documents each reply from the server holds; 0 for the server's choice.
     pub batch_size: i64 = 0
-    // How long the server may work on the query, in milliseconds; 0 for no limit.
+    /// How long the server may work on the query, in milliseconds; 0 for no limit.
     pub max_time_ms: i64 = 0
-    // An index to use, by its keys.
+    /// An index to use, by its keys.
     pub hint: bson.Document = bson.Document {}
 }
 
-// How `aggregate` runs.
+/// How `aggregate` runs.
 pub struct AggregateOptions {
+    /// How many documents each reply from the server holds; 0 for the server's choice.
     pub batch_size: i64 = 0
+    /// How long the server may work on it, in milliseconds; 0 for no limit.
     pub max_time_ms: i64 = 0
+    /// Whether the server may write to disk for stages that need much memory.
     pub allow_disk_use: bool = false
 }
 
-// An index's options, for `create_index`.
+/// An index's options, for `create_index`.
 pub struct IndexOptions {
-    // The index's name; when empty, one is made from the keys, as `age_1_name_-1`.
+    /// The index's name; when empty, one is made from the keys, as `age_1_name_-1`.
     pub name: String = ""
+    /// Whether two documents may not have the same keys.
     pub unique: bool = false
+    /// Whether documents without the keys are left out of the index.
     pub sparse: bool = false
-    // A TTL index's lifetime for documents, in seconds; -1 for none.
+    /// A TTL index's lifetime for documents, in seconds; -1 for none.
     pub expire_after_seconds: i64 = -1
 }
 
-// What an update or replace did.
+/// What an update or replace did.
 pub struct UpdateResult {
-    // How many documents matched the filter.
+    /// How many documents matched the filter.
     pub matched: i64
-    // How many of them were changed.
+    /// How many of them were changed.
     pub modified: i64
-    // The `_id` of the document an upsert inserted, if it inserted one.
+    /// The `_id` of the document an upsert inserted, if it inserted one.
     pub upserted_id: bson.Value? = None
 }
 
-// A collection in a database.
+/// A collection in a database.
 pub struct Collection {
+    /// The client it was opened from.
     pub client: Client
+    /// The database's name.
     pub database: String
+    /// The collection's name.
     pub name: String
 
-    // `database.name`
+    /// `database.name`
     pub fn namespace(self): String {
         return "{self.database}.{self.name}"
     }
 
-    // Inserts a document and gives its `_id`. A document without one gets a new ObjectId,
-    // put first as MongoDB does; the document passed in is not changed.
+    /// Inserts a document and gives its `_id`. A document without one gets a new ObjectId,
+    /// put first as MongoDB does; the document passed in is not changed.
     pub async fn insert_one(self, doc: bson.Document): Result<bson.Value> {
         const (bytes, id) = with_id(doc)?
         await self.client.command(self.database, self.insert_command(true), "documents", bytes)?
         return id
     }
 
+    /// `insert_one` for code that is not async.
     @blocking
     pub fn insert_one_blocking(self, doc: bson.Document): Result<bson.Value> {
         const (bytes, id) = with_id(doc)?
@@ -1728,9 +1784,9 @@ pub struct Collection {
         return id
     }
 
-    // Inserts documents in order and gives their `_id`s, sending as many in each message as the
-    // server takes. With `ordered`, the first that fails stops the rest; either way an error is
-    // returned when any fails.
+    /// Inserts documents in order and gives their `_id`s, sending as many in each message as the
+    /// server takes. With `ordered`, the first that fails stops the rest; either way an error is
+    /// returned when any fails.
     pub async fn insert_many(self, docs: [bson.Document], ordered: bool = true): Result<List<bson.Value>> {
         var ids = List<bson.Value>.with_capacity(docs.len)
         var batches = List<List<u8>>.new()
@@ -1758,6 +1814,7 @@ pub struct Collection {
         return ids
     }
 
+    /// `insert_many` for code that is not async.
     @blocking
     pub fn insert_many_blocking(self, docs: [bson.Document], ordered: bool = true): Result<List<bson.Value>> {
         var ids = List<bson.Value>.with_capacity(docs.len)
@@ -1790,25 +1847,27 @@ pub struct Collection {
         return with_concern(bson.doc([("insert", bson.text(self.name)), ("ordered", bson.boolean(ordered))]), self.client.options.write_concern)
     }
 
-    // The documents matching `filter`, as a cursor that fetches more from the server as it is
-    // read: `while const doc = await cursor.next()? { ... }`, or `await cursor.to_list()`.
+    /// The documents matching `filter`, as a cursor that fetches more from the server as it is
+    /// read: `while const doc = await cursor.next()? { ... }`, or `await cursor.to_list()`.
     pub async fn find(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<Cursor> {
         const r = await self.client.command(self.database, self.find_command(filter, options, false))?
         return cursor_from(self.client, self.database, self.name, r, options.batch_size)
     }
 
+    /// `find` for code that is not async.
     @blocking
     pub fn find_blocking(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<Cursor> {
         const r = self.client.command_blocking(self.database, self.find_command(filter, options, false))?
         return cursor_from(self.client, self.database, self.name, r, options.batch_size)
     }
 
-    // The first document matching `filter`, in the order of `options.sort`.
+    /// The first document matching `filter`, in the order of `options.sort`.
     pub async fn find_one(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<bson.Document?> {
         const r = await self.client.command(self.database, self.find_command(filter, options, true))?
         return first_of(r)
     }
 
+    /// `find_one` for code that is not async.
     @blocking
     pub fn find_one_blocking(self, filter: bson.Document = bson.Document {}, options: FindOptions = FindOptions {}): Result<bson.Document?> {
         const r = self.client.command_blocking(self.database, self.find_command(filter, options, true))?
@@ -1855,37 +1914,40 @@ pub struct Collection {
         return c
     }
 
-    // Changes the first document matching `filter` with an update such as
-    // `{"$set": {"age": 37}}`. With `upsert`, inserts one when none matches.
+    /// Changes the first document matching `filter` with an update such as
+    /// `{"$set": {"age": 37}}`. With `upsert`, inserts one when none matches.
     pub async fn update_one(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = await self.client.command(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, false, true)?)?
         return update_result(r)
     }
 
+    /// `update_one` for code that is not async.
     @blocking
     pub fn update_one_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, false, true)?)?
         return update_result(r)
     }
 
-    // Changes every document matching `filter`.
+    /// Changes every document matching `filter`.
     pub async fn update_many(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = await self.client.command(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, true, true)?)?
         return update_result(r)
     }
 
+    /// `update_many` for code that is not async.
     @blocking
     pub fn update_many_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, update, upsert, true, true)?)?
         return update_result(r)
     }
 
-    // Replaces the first document matching `filter` with `replacement`, keeping its `_id`.
+    /// Replaces the first document matching `filter` with `replacement`, keeping its `_id`.
     pub async fn replace_one(self, filter: bson.Document, replacement: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = await self.client.command(self.database, self.update_command(), "updates", update_bytes(filter, replacement, upsert, false, false)?)?
         return update_result(r)
     }
 
+    /// `replace_one` for code that is not async.
     @blocking
     pub fn replace_one_blocking(self, filter: bson.Document, replacement: bson.Document, upsert: bool = false): Result<UpdateResult> {
         const r = self.client.command_blocking(self.database, self.update_command(), "updates", update_bytes(filter, replacement, upsert, false, false)?)?
@@ -1896,24 +1958,26 @@ pub struct Collection {
         return with_concern(bson.doc([("update", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.options.write_concern)
     }
 
-    // Deletes the first document matching `filter`; gives how many were deleted.
+    /// Deletes the first document matching `filter`; gives how many were deleted.
     pub async fn delete_one(self, filter: bson.Document): Result<i64> {
         const r = await self.client.command(self.database, self.delete_command(), "deletes", delete_bytes(filter, 1)?)?
         return r.int("n") ?? 0
     }
 
+    /// `delete_one` for code that is not async.
     @blocking
     pub fn delete_one_blocking(self, filter: bson.Document): Result<i64> {
         const r = self.client.command_blocking(self.database, self.delete_command(), "deletes", delete_bytes(filter, 1)?)?
         return r.int("n") ?? 0
     }
 
-    // Deletes every document matching `filter`; gives how many were deleted.
+    /// Deletes every document matching `filter`; gives how many were deleted.
     pub async fn delete_many(self, filter: bson.Document): Result<i64> {
         const r = await self.client.command(self.database, self.delete_command(), "deletes", delete_bytes(filter, 0)?)?
         return r.int("n") ?? 0
     }
 
+    /// `delete_many` for code that is not async.
     @blocking
     pub fn delete_many_blocking(self, filter: bson.Document): Result<i64> {
         const r = self.client.command_blocking(self.database, self.delete_command(), "deletes", delete_bytes(filter, 0)?)?
@@ -1924,14 +1988,15 @@ pub struct Collection {
         return with_concern(bson.doc([("delete", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.options.write_concern)
     }
 
-    // Updates the first document matching `filter` and gives it as it was before, or after with
-    // `return_new`; `None` when none matched and nothing was upserted.
+    /// Updates the first document matching `filter` and gives it as it was before, or after with
+    /// `return_new`; `None` when none matched and nothing was upserted.
     pub async fn find_one_and_update(self, filter: bson.Document, update: bson.Document, upsert: bool = false, return_new: bool = false): Result<bson.Document?> {
         check_update(update)?
         const r = await self.client.command(self.database, self.modify_command(filter, update, false, upsert, return_new))?
         return r.doc("value")
     }
 
+    /// `find_one_and_update` for code that is not async.
     @blocking
     pub fn find_one_and_update_blocking(self, filter: bson.Document, update: bson.Document, upsert: bool = false, return_new: bool = false): Result<bson.Document?> {
         check_update(update)?
@@ -1939,12 +2004,13 @@ pub struct Collection {
         return r.doc("value")
     }
 
-    // Deletes the first document matching `filter` and gives it.
+    /// Deletes the first document matching `filter` and gives it.
     pub async fn find_one_and_delete(self, filter: bson.Document): Result<bson.Document?> {
         const r = await self.client.command(self.database, self.modify_command(filter, bson.Document {}, true, false, false))?
         return r.doc("value")
     }
 
+    /// `find_one_and_delete` for code that is not async.
     @blocking
     pub fn find_one_and_delete_blocking(self, filter: bson.Document): Result<bson.Document?> {
         const r = self.client.command_blocking(self.database, self.modify_command(filter, bson.Document {}, true, false, false))?
@@ -1963,13 +2029,14 @@ pub struct Collection {
         return with_concern(cmd, self.client.options.write_concern)
     }
 
-    // How many documents match `filter`, skipping `skip` and counting at most `limit` (0 for
-    // all). It runs an aggregation, so it counts exactly.
+    /// How many documents match `filter`, skipping `skip` and counting at most `limit` (0 for
+    /// all). It runs an aggregation, so it counts exactly.
     pub async fn count_documents(self, filter: bson.Document = bson.Document {}, skip: i64 = 0, limit: i64 = 0): Result<i64> {
         const r = await self.client.command(self.database, self.count_command(filter, skip, limit))?
         return count_of(r)
     }
 
+    /// `count_documents` for code that is not async.
     @blocking
     pub fn count_documents_blocking(self, filter: bson.Document = bson.Document {}, skip: i64 = 0, limit: i64 = 0): Result<i64> {
         const r = self.client.command_blocking(self.database, self.count_command(filter, skip, limit))?
@@ -1989,25 +2056,27 @@ pub struct Collection {
         return self.read_preference(bson.doc([("aggregate", bson.text(self.name)), ("pipeline", bson.Value.Array(pipeline)), ("cursor", bson.object([]))]))
     }
 
-    // The number of documents, from the collection's metadata: fast, but not exact after an
-    // unclean shutdown.
+    /// The number of documents, from the collection's metadata: fast, but not exact after an
+    /// unclean shutdown.
     pub async fn estimated_document_count(self): Result<i64> {
         const r = await self.client.command(self.database, self.read_preference(bson.doc([("count", bson.text(self.name))])))?
         return r.int("n") ?? 0
     }
 
+    /// `estimated_document_count` for code that is not async.
     @blocking
     pub fn estimated_document_count_blocking(self): Result<i64> {
         const r = self.client.command_blocking(self.database, self.read_preference(bson.doc([("count", bson.text(self.name))])))?
         return r.int("n") ?? 0
     }
 
-    // The different values of `field` in the documents matching `filter`.
+    /// The different values of `field` in the documents matching `filter`.
     pub async fn distinct(self, field: str, filter: bson.Document = bson.Document {}): Result<List<bson.Value>> {
         const r = await self.client.command(self.database, self.distinct_command(field, filter))?
         return r.array("values") ?? List<bson.Value>.new()
     }
 
+    /// `distinct` for code that is not async.
     @blocking
     pub fn distinct_blocking(self, field: str, filter: bson.Document = bson.Document {}): Result<List<bson.Value>> {
         const r = self.client.command_blocking(self.database, self.distinct_command(field, filter))?
@@ -2018,12 +2087,13 @@ pub struct Collection {
         return self.read_preference(bson.doc([("distinct", bson.text(self.name)), ("key", bson.text(field)), ("query", bson.Value.Doc(filter.copy()))]))
     }
 
-    // Runs an aggregation pipeline and gives a cursor over its results.
+    /// Runs an aggregation pipeline and gives a cursor over its results.
     pub async fn aggregate(self, pipeline: [bson.Document], options: AggregateOptions = AggregateOptions {}): Result<Cursor> {
         const r = await self.client.command(self.database, self.aggregate_command(pipeline, options))?
         return cursor_from(self.client, self.database, self.name, r, options.batch_size)
     }
 
+    /// `aggregate` for code that is not async.
     @blocking
     pub fn aggregate_blocking(self, pipeline: [bson.Document], options: AggregateOptions = AggregateOptions {}): Result<Cursor> {
         const r = self.client.command_blocking(self.database, self.aggregate_command(pipeline, options))?
@@ -2049,13 +2119,14 @@ pub struct Collection {
         return self.read_preference(cmd)
     }
 
-    // Makes an index on `keys`, such as `{"age": 1}` or `{"title": "text"}`, and gives its name.
+    /// Makes an index on `keys`, such as `{"age": 1}` or `{"title": "text"}`, and gives its name.
     pub async fn create_index(self, keys: bson.Document, options: IndexOptions = IndexOptions {}): Result<String> {
         const name = index_name(keys, options)
         await self.client.command(self.database, self.index_command(keys, options, name))?
         return name
     }
 
+    /// `create_index` for code that is not async.
     @blocking
     pub fn create_index_blocking(self, keys: bson.Document, options: IndexOptions = IndexOptions {}): Result<String> {
         const name = index_name(keys, options)
@@ -2077,22 +2148,25 @@ pub struct Collection {
         return with_concern(bson.doc([("createIndexes", bson.text(self.name)), ("indexes", bson.array([bson.Value.Doc(index)]))]), self.client.options.write_concern)
     }
 
+    /// Removes the index called `name`.
     pub async fn drop_index(self, name: str): Result<void> {
         await self.client.command(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
     }
 
+    /// `drop_index` for code that is not async.
     @blocking
     pub fn drop_index_blocking(self, name: str): Result<void> {
         self.client.command_blocking(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
     }
 
-    // The indexes' descriptions: `v`, `key`, `name` and their options.
+    /// The indexes' descriptions: `v`, `key`, `name` and their options.
     pub async fn list_indexes(self): Result<List<bson.Document>> {
         const r = await self.client.command(self.database, bson.doc([("listIndexes", bson.text(self.name)), ("cursor", bson.object([]))]))?
         const cursor = cursor_from(self.client, self.database, self.name, r, 0)?
         return await cursor.to_list()
     }
 
+    /// `list_indexes` for code that is not async.
     @blocking
     pub fn list_indexes_blocking(self): Result<List<bson.Document>> {
         const r = self.client.command_blocking(self.database, bson.doc([("listIndexes", bson.text(self.name)), ("cursor", bson.object([]))]))?
@@ -2100,12 +2174,13 @@ pub struct Collection {
         return cursor.to_list_blocking()
     }
 
-    // Drops the collection and its indexes; a collection that is not there is fine.
+    /// Drops the collection and its indexes; a collection that is not there is fine.
     pub async fn drop_collection(self): Result<void> {
         const r = await self.client.command(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
         return drop_result(r)
     }
 
+    /// `drop_collection` for code that is not async.
     @blocking
     pub fn drop_collection_blocking(self): Result<void> {
         const r = self.client.command_blocking(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
@@ -2121,8 +2196,8 @@ fn drop_result(own r: Result<bson.Document>): Result<void> {
     }
 }
 
-// The BSON bytes of a document, with a new ObjectId `_id` put first when it has none, and the
-// `_id`.
+/// The BSON bytes of a document, with a new ObjectId `_id` put first when it has none, and the
+/// `_id`.
 fn with_id(d: bson.Document): Result<(List<u8>, bson.Value)> {
     const bytes = bson.encode(d)?
     if const id = d.get("_id") {
@@ -2198,8 +2273,8 @@ fn first_of(own r: bson.Document): bson.Document? {
     return docs.pop()
 }
 
-// Takes the documents of a cursor's batch out of a reply, last first, so that `pop` gives them
-// in order.
+/// Takes the documents of a cursor's batch out of a reply, last first, so that `pop` gives them
+/// in order.
 fn batch_of(mut reply: bson.Document, name: str): List<bson.Document> {
     var out = List<bson.Document>.new()
     match reply.remove("cursor") {
@@ -2241,12 +2316,12 @@ fn index_name(keys: bson.Document, o: IndexOptions): String {
 
 struct CursorState {
     id: i64 = 0
-    // The documents fetched and not yet given, last first.
+    /// The documents fetched and not yet given, last first.
     batch: List<bson.Document> = List<bson.Document>.new()
 }
 
-// The results of a query, fetched from the server in batches as they are read. Read it to the
-// end, or close it, so the server can let go of it. Copies share their place.
+/// The results of a query, fetched from the server in batches as they are read. Read it to the
+/// end, or close it, so the server can let go of it. Copies share their place.
 pub struct Cursor {
     client: Client
     database: String
@@ -2254,7 +2329,7 @@ pub struct Cursor {
     batch_size: i64
     state: Mutex<CursorState>
 
-    // The next document, fetching another batch when this one is used up; `None` at the end.
+    /// The next document, fetching another batch when this one is used up; `None` at the end.
     pub async fn next(self): Result<bson.Document?> {
         while true {
             if const d = self.state.lock().batch.pop() {
@@ -2270,6 +2345,7 @@ pub struct Cursor {
         return None
     }
 
+    /// `next` for code that is not async.
     @blocking
     pub fn next_blocking(self): Result<bson.Document?> {
         while true {
@@ -2286,7 +2362,7 @@ pub struct Cursor {
         return None
     }
 
-    // Every document left.
+    /// Every document left.
     pub async fn to_list(self): Result<List<bson.Document>> {
         var out = List<bson.Document>.new()
         while const d = await self.next()? {
@@ -2295,6 +2371,7 @@ pub struct Cursor {
         return out
     }
 
+    /// `to_list` for code that is not async.
     @blocking
     pub fn to_list_blocking(self): Result<List<bson.Document>> {
         var out = List<bson.Document>.new()
@@ -2304,14 +2381,14 @@ pub struct Cursor {
         return out
     }
 
-    // Whether the server has more documents than those already fetched.
+    /// Whether the server has more documents than those already fetched.
     pub fn has_more(self): bool {
         const id = self.state.lock().id
         return id != 0 || self.state.lock().batch.len > 0
     }
 
-    // Tells the server the cursor is no longer needed. A cursor read to the end is closed
-    // already.
+    /// Tells the server the cursor is no longer needed. A cursor read to the end is closed
+    /// already.
     pub async fn close(own self): Result<void> {
         const id = self.state.lock().id
         self.state.lock().id = 0
@@ -2321,6 +2398,7 @@ pub struct Cursor {
         }
     }
 
+    /// `close` for code that is not async.
     @blocking
     pub fn close_blocking(own self): Result<void> {
         const id = self.state.lock().id

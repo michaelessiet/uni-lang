@@ -207,11 +207,12 @@ const cases = [
     },
     {
         name: 'comments',
-        src: ['/// Adds two numbers.', 'const x = 1 // the "answer" {x}'],
+        src: ['/// Adds two numbers.', 'const x = 1 // the "answer" {x}', '//! The module.'],
         checks: [
             ['///', ['comment.line.documentation', 'punctuation.definition.comment']],
             ['Adds two numbers.', ['comment.line.documentation']],
             ['the "answer" {x}', ['comment.line.double-slash'], ['string']],
+            ['//!', ['comment.line.documentation', 'punctuation.definition.comment']],
         ],
     },
     {

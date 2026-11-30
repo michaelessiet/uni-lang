@@ -1,8 +1,14 @@
-// Compressing and decompressing bytes as gzip, zlib or raw deflate, all at once or a piece at a
-// time. It uses the system's zlib, loaded when it is first needed, so programs need no zlib to
-// build and run without one until they compress something.
-//
-// `level` goes from 0 (no compression, fastest) to 9 (smallest); 6 is zlib's usual balance.
+//! Compressing and decompressing bytes as gzip, zlib or raw deflate, all at once or a piece at a
+//! time. It uses the system's zlib, loaded when it is first needed, so programs need no zlib to
+//! build and run without one until they compress something.
+//!
+//! `level` goes from 0 (no compression, fastest) to 9 (smallest); 6 is zlib's usual balance.
+//!
+//! ```uni
+//! const data = "hello hello hello hello".bytes().to_list()
+//! const packed = compress.gzip(data)?
+//! assert compress.gzip_decode(packed)? == data
+//! ```
 import sys
 
 const DEFLATE = 0
@@ -17,55 +23,58 @@ fn all_at_once(compress: bool, format: i64, level: i64, data: [u8]): Result<List
     return out
 }
 
-// Data in the gzip format, as `.gz` files and HTTP's `content-encoding: gzip` use.
+/// Data in the gzip format, as `.gz` files and HTTP's `content-encoding: gzip` use.
 pub fn gzip(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, GZIP, level, data)
 }
 
-// The data inside gzip, including several gzip members one after another.
+/// The data inside gzip, including several gzip members one after another.
 pub fn gzip_decode(data: [u8]): Result<List<u8>> {
     return all_at_once(false, GZIP, 0, data)
 }
 
-// Data in the zlib format (RFC 1950), as PNG and HTTP's `content-encoding: deflate` use.
+/// Data in the zlib format (RFC 1950), as PNG and HTTP's `content-encoding: deflate` use.
 pub fn zlib(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, ZLIB, level, data)
 }
 
+/// The data inside the zlib format.
 pub fn zlib_decode(data: [u8]): Result<List<u8>> {
     return all_at_once(false, ZLIB, 0, data)
 }
 
-// Raw deflate (RFC 1951), with no header or checksum, as zip files use.
+/// Raw deflate (RFC 1951), with no header or checksum, as zip files use.
 pub fn deflate(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, DEFLATE, level, data)
 }
 
+/// The data inside raw deflate.
 pub fn deflate_decode(data: [u8]): Result<List<u8>> {
     return all_at_once(false, DEFLATE, 0, data)
 }
 
-// The data inside gzip or zlib, whichever it is.
+/// The data inside gzip or zlib, whichever it is.
 pub fn decode(data: [u8]): Result<List<u8>> {
     return all_at_once(false, EITHER, 0, data)
 }
 
-// Compresses a piece at a time: each `write` gives the compressed bytes ready so far, and
-// `finish` the rest. `finish` and `close` take the encoder; its stream is freed then, or when
-// the encoder is dropped.
+/// Compresses a piece at a time: each `write` gives the compressed bytes ready so far, and
+/// `finish` the rest. `finish` and `close` take the encoder; its stream is freed then, or when
+/// the encoder is dropped.
 pub struct Encoder {
     handle: i64
 
+    /// Compresses `data`, giving the compressed bytes ready so far; often none.
     pub fn write(self, data: [u8]): Result<List<u8>> {
         return sys.zlib_feed(self.handle, data, false)
     }
 
-    // The last compressed bytes.
+    /// The last compressed bytes.
     pub fn finish(own self): Result<List<u8>> {
         return sys.zlib_feed(self.handle, List<u8>.new(), true)
     }
 
-    // Ends the stream without finishing it; dropping the encoder does the same.
+    /// Ends the stream without finishing it; dropping the encoder does the same.
     pub fn close(own self) {}
 
     fn drop(mut self) {
@@ -73,22 +82,23 @@ pub struct Encoder {
     }
 }
 
-// Decompresses a piece at a time: each `write` gives the bytes ready so far. `finish` checks
-// that the data was complete. `finish` and `close` take the decoder; its stream is freed then,
-// or when the decoder is dropped.
+/// Decompresses a piece at a time: each `write` gives the bytes ready so far. `finish` checks
+/// that the data was complete. `finish` and `close` take the decoder; its stream is freed then,
+/// or when the decoder is dropped.
 pub struct Decoder {
     handle: i64
 
+    /// Decompresses `data`, giving the bytes ready so far.
     pub fn write(self, data: [u8]): Result<List<u8>> {
         return sys.zlib_feed(self.handle, data, false)
     }
 
-    // Anything left, or an error if the data ended too soon.
+    /// Anything left, or an error if the data ended too soon.
     pub fn finish(own self): Result<List<u8>> {
         return sys.zlib_feed(self.handle, List<u8>.new(), true)
     }
 
-    // Ends the stream without finishing it; dropping the decoder does the same.
+    /// Ends the stream without finishing it; dropping the decoder does the same.
     pub fn close(own self) {}
 
     fn drop(mut self) {
@@ -96,31 +106,37 @@ pub struct Decoder {
     }
 }
 
+/// An `Encoder` that writes gzip.
 pub fn gzip_encoder(level: i64 = 6): Result<Encoder> {
     return Encoder { handle: sys.zlib_new(true, GZIP, level)? }
 }
 
+/// An `Encoder` that writes zlib.
 pub fn zlib_encoder(level: i64 = 6): Result<Encoder> {
     return Encoder { handle: sys.zlib_new(true, ZLIB, level)? }
 }
 
+/// An `Encoder` that writes raw deflate.
 pub fn deflate_encoder(level: i64 = 6): Result<Encoder> {
     return Encoder { handle: sys.zlib_new(true, DEFLATE, level)? }
 }
 
+/// A `Decoder` that reads gzip.
 pub fn gzip_decoder(): Result<Decoder> {
     return Decoder { handle: sys.zlib_new(false, GZIP, 0)? }
 }
 
+/// A `Decoder` that reads zlib.
 pub fn zlib_decoder(): Result<Decoder> {
     return Decoder { handle: sys.zlib_new(false, ZLIB, 0)? }
 }
 
+/// A `Decoder` that reads raw deflate.
 pub fn deflate_decoder(): Result<Decoder> {
     return Decoder { handle: sys.zlib_new(false, DEFLATE, 0)? }
 }
 
-// A decoder for gzip or zlib, whichever the data turns out to be.
+/// A decoder for gzip or zlib, whichever the data turns out to be.
 pub fn decoder(): Result<Decoder> {
     return Decoder { handle: sys.zlib_new(false, EITHER, 0)? }
 }

@@ -572,6 +572,7 @@ fn main() {
 Comments
 ================================================================================
 
+//! A module.
 /// Adds numbers.
 fn add() {} // trailing
 // plain
@@ -579,6 +580,7 @@ fn add() {} // trailing
 --------------------------------------------------------------------------------
 
 (source_file
+  (doc_comment)
   (doc_comment)
   (function_declaration
     (identifier)

@@ -42,6 +42,7 @@ builds with every check on. The suites:
 | `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
 | `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_MYSQL_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, `UNI_TEST_MONGODB_URL`, ...; `compiler/tests/databases/postgres_setup.sh` and `mysql_setup.sh` make PostgreSQL and MySQL servers); skipped otherwise |
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
+| `tests/tooling.rs` | Documentation comments through `uni fmt` and the language server, the pages `uni doc` writes, doc tests, `uni test --jobs`, `@serial`, `--timeout`, `--format json` and `junit`, `--list`, `--fail-fast`, `--coverage` (skipped without gcc and gcov), `uni bench`, and the standard library's own doc tests |
 | `tests/build.rs` | Builds to ship: `--sanitize` finding a use after free, `--static`, `--target` (its errors, and an aarch64 build run under qemu where `aarch64-linux-gnu-gcc` is installed), reproducible release builds, `--profile` symbols, `--strip` and `[build]` in `uni.toml`; each part skipped where its tools are missing |
 
 `tests/examples.rs` holds most of the tests:
@@ -260,6 +261,8 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves
 | `diag.rs` | The error format of SPEC.md section 18, as text and as JSON |
 | `explain.rs` | The `uni explain` entries, one per error code |
 | `fmt.rs` | `uni fmt`: the canonical layout, worked out from tokens so comments and line breaks are kept |
+| `testrun.rs` | `uni test` and `uni bench`: each test in a process of its own, several at a time, results in order; doc tests, timeouts, JSON and JUnit output, coverage through gcov |
+| `doc.rs` | `uni doc`: HTML pages from documentation comments, with a small Markdown renderer and a search index |
 | `lsp.rs` | `uni lsp`, the language server, with `lsp/nav.rs` (type definition, implementation, call hierarchy, selection ranges, code lenses, semantic tokens, range formatting), `index.rs` (what the checker knows about each position) and `json.rs`. `bench/lsp/` measures it on a large project |
 | `dev.rs` | `uni run --watch` and `uni dev` |
 | `cache.rs` | The build cache, keyed by a hash of everything that went into an executable |
@@ -293,6 +296,12 @@ completion list it.
 A new module written in Uni goes in `compiler/std/NAME.uni`, in `STD_SOURCES` in
 `modules.rs` and in `STD_MODULES` in `lsp.rs`, with a page in `docs/std/`. Its source must
 be in the `uni fmt` layout.
+
+Every `pub` item of a standard library module has a `///` comment, and the module a `//!`
+comment at the top: editors show them, and `uni doc --std -o DIR` makes pages of them. An
+example in a comment is a ```` ```uni ```` block, which `uni test --std` runs (and
+`standard_library_doc_tests` in `tests/tooling.rs`); mark one that needs the network or
+another program ```` ```uni,no_run ````.
 
 ## Writing style
 

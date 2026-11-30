@@ -64,7 +64,7 @@ syn match uniCharacter "'\%([^'\\]\|\\\%(u{\x*}\|.\)\)'" contains=uniEscape
 
 syn keyword uniTodo contained TODO FIXME XXX NOTE
 syn match uniComment "//.*$" contains=uniTodo,@Spell
-syn match uniDocComment "///.*$" contains=uniTodo,@Spell
+syn match uniDocComment "//[/!].*$" contains=uniTodo,@Spell
 
 syn region uniBlock start="{" end="}" transparent fold
 

@@ -9,6 +9,9 @@ type PResult<T> = Result<T, Diagnostic>;
 
 pub struct Parser<'a> {
     src: &'a str,
+    /// Where the file being parsed starts in `src`: documentation comments are not looked
+    /// for before it.
+    lo: usize,
     toks: Vec<Token>,
     pos: usize,
     no_struct: bool,
@@ -54,11 +57,44 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
             }
         }
     };
-    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
-    let program = p.program().unwrap_or(Program { items: vec![], public: vec![] });
+    let mut p = Parser { src, lo, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
+    let mut program = p.program().unwrap_or(Program { items: vec![], public: vec![], doc: None });
+    program.doc = module_doc(src, lo, hi);
     errors.extend(p.errors);
     crate::diag::normalize(&mut errors);
     (program, errors)
+}
+
+/// The text of a documentation line: `/// text` or `//! text` without the marker and the
+/// one space after it. None for any other line, `////` included.
+pub fn doc_line<'s>(line: &'s str, marker: &str) -> Option<&'s str> {
+    let rest = line.trim_start().strip_prefix(marker)?;
+    if rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.trim_end_matches(['\r', '\n']);
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// The `//!` lines at the top of the file at `src[lo..hi]`, before anything but blank lines
+/// and other comments.
+fn module_doc(src: &str, lo: usize, hi: usize) -> Option<Doc> {
+    let mut lines = vec![];
+    let (mut first, mut last) = (None, lo);
+    let mut at = lo;
+    for line in src[lo..hi].split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(text) = doc_line(line, "//!") {
+            lines.push(text.to_string());
+            first.get_or_insert(at + line.find("//!").unwrap_or(0));
+            last = at + line.trim_end().len();
+        } else if !(t.is_empty() || t.starts_with("//")) {
+            break;
+        }
+        at += line.len();
+    }
+    let lo = first?;
+    Some(Doc { text: lines.join("\n"), span: Span::new(lo, last) })
 }
 
 fn is_type_name(s: &str) -> bool {
@@ -207,7 +243,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(Program { items, public })
+        Ok(Program { items, public, doc: None })
     }
 
     /// Whether the token at `i` is the first thing on its line, with no indentation.
@@ -292,26 +328,69 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn attrs(&mut self) -> PResult<Vec<Ident>> {
+    /// The `///` lines right above the token at `self.pos`, which must be the first on its
+    /// line. A blank line or another comment between them and the declaration ends them.
+    fn doc_here(&self) -> Option<Doc> {
+        let at = self.toks[self.pos].span.lo as usize;
+        if at < self.lo || at > self.src.len() {
+            return None;
+        }
+        let start = self.src[self.lo..at].rfind('\n').map(|n| self.lo + n + 1).unwrap_or(self.lo);
+        if !self.src[start..at].trim().is_empty() {
+            return None;
+        }
+        let mut lines = vec![];
+        let mut end = start;
+        let mut lo = None;
+        while end > self.lo {
+            let line_start = self.src[self.lo..end - 1].rfind('\n').map(|n| self.lo + n + 1).unwrap_or(self.lo);
+            let line = &self.src[line_start..end - 1];
+            let Some(text) = doc_line(line, "///") else { break };
+            lines.push(text.to_string());
+            lo = Some(line_start + line.find("///").unwrap_or(0));
+            end = line_start;
+        }
+        let lo = lo?;
+        lines.reverse();
+        let hi = start.saturating_sub(1).max(lo);
+        Some(Doc { text: lines.join("\n"), span: Span::new(lo, hi) })
+    }
+
+    /// `@name` or `@name(argument)` attributes, each followed by any line breaks.
+    fn attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut attrs = vec![];
         while self.at(&Tok::At) {
             let at = self.advance().span;
-            let mut name = self.ident()?;
-            name.span = at.to(name.span);
-            attrs.push(name);
+            let name = self.ident()?;
+            let mut arg = None;
+            let mut span = at.to(name.span);
+            if self.at(&Tok::LParen) && self.span().lo == name.span.hi {
+                self.advance();
+                let lo = self.span().lo as usize;
+                while !self.at(&Tok::RParen) && !self.at(&Tok::Newline) && !self.at(&Tok::Eof) {
+                    self.advance();
+                }
+                let hi = self.span().lo as usize;
+                arg = Some(self.src[lo..hi].trim().to_string());
+                span = at.to(self.expect(Tok::RParen)?);
+            }
+            attrs.push(Attr { name: name.name, span, arg });
             self.skip_newlines();
         }
         Ok(attrs)
     }
 
     fn item(&mut self) -> PResult<(Item, bool)> {
+        let doc = self.doc_here();
         let attrs = self.attrs()?;
         let is_pub = self.eat(&Tok::Pub);
         let attrs = if is_pub && attrs.is_empty() { self.attrs()? } else { attrs };
-        self.item_body(attrs).map(|i| (i, is_pub))
+        let mut item = self.item_body(attrs)?;
+        item.set_doc(doc);
+        Ok((item, is_pub))
     }
 
-    fn item_body(&mut self, attrs: Vec<Ident>) -> PResult<Item> {
+    fn item_body(&mut self, attrs: Vec<Attr>) -> PResult<Item> {
         match self.peek().clone() {
             Tok::Fn | Tok::Unsafe | Tok::Async => Ok(Item::Fn(self.fn_decl(attrs)?)),
             Tok::Struct => Ok(Item::Struct(self.struct_decl()?)),
@@ -322,7 +401,7 @@ impl<'a> Parser<'a> {
                 let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
                 self.expect(Tok::Eq)?;
                 let value = self.expr()?;
-                Ok(Item::Const(ConstDecl { name, ty, value }))
+                Ok(Item::Const(ConstDecl { name, ty, value, doc: None }))
             }
             Tok::Test => {
                 let lo = self.advance().span;
@@ -348,7 +427,7 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.error_expected("the test's name as a string")),
                 };
                 let body = self.block()?;
-                Ok(Item::Test(TestDecl { name, span: lo.to(self.prev_span()), body }))
+                Ok(Item::Test(TestDecl { name, span: lo.to(self.prev_span()), body, attrs }))
             }
             Tok::Import => {
                 let lo = self.advance().span;
@@ -428,14 +507,17 @@ impl<'a> Parser<'a> {
                     if self.eat(&Tok::RBrace) {
                         break;
                     }
+                    let doc = self.doc_here();
                     let attrs = self.attrs()?;
                     self.member_fn = true;
-                    methods.push(self.fn_decl_body(attrs, false)?);
+                    let mut m = self.fn_decl_body(attrs, false)?;
+                    m.doc = doc;
+                    methods.push(m);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
                 }
-                Ok(Item::Interface(InterfaceDecl { name, generics, methods }))
+                Ok(Item::Interface(InterfaceDecl { name, generics, methods, doc: None }))
             }
             Tok::Type => {
                 self.advance();
@@ -443,7 +525,7 @@ impl<'a> Parser<'a> {
                 let generics = self.generics()?;
                 self.expect(Tok::Eq)?;
                 let ty = self.ty()?;
-                Ok(Item::Alias(AliasDecl { name, generics, ty }))
+                Ok(Item::Alias(AliasDecl { name, generics, ty, doc: None }))
             }
             Tok::Extern => {
                 let lo = self.advance().span;
@@ -479,12 +561,12 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    fn fn_decl(&mut self, attrs: Vec<Ident>) -> PResult<FnDecl> {
+    fn fn_decl(&mut self, attrs: Vec<Attr>) -> PResult<FnDecl> {
         self.fn_decl_body(attrs, true)
     }
 
     /// A function, or with `body` false an interface method signature.
-    fn fn_decl_body(&mut self, attrs: Vec<Ident>, with_body: bool) -> PResult<FnDecl> {
+    fn fn_decl_body(&mut self, attrs: Vec<Attr>, with_body: bool) -> PResult<FnDecl> {
         let lo = self.span();
         let is_unsafe = self.eat(&Tok::Unsafe);
         let is_async = self.eat(&Tok::Async);
@@ -512,7 +594,7 @@ impl<'a> Parser<'a> {
             ret = Some(self.ty()?);
         }
         let body = if with_body { self.block()? } else { Block { stmts: vec![], span: self.prev_span() } };
-        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, public: false, span: lo.to(self.prev_span()) })
+        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, public: false, span: lo.to(self.prev_span()), doc: None })
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -559,7 +641,7 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
         let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
-        Ok(Field { name, ty, default, public: false })
+        Ok(Field { name, ty, default, public: false, doc: None })
     }
 
     fn struct_decl(&mut self) -> PResult<StructDecl> {
@@ -576,6 +658,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let start = self.pos;
+            let doc = self.doc_here();
             let member = (|| -> PResult<()> {
                 // `pub name: T` is a public field; `pub: T` a field named `pub`.
                 let public_field = self.at(&Tok::Pub) && !self.at_member_colon() && self.at_pub_field();
@@ -585,6 +668,7 @@ impl<'a> Parser<'a> {
                     self.member_fn = true;
                     let mut f = self.fn_decl(attrs)?;
                     f.public = public;
+                    f.doc = doc.clone();
                     methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
@@ -593,6 +677,7 @@ impl<'a> Parser<'a> {
                     let public = self.eat(&Tok::Pub);
                     let mut f = self.field()?;
                     f.public = public;
+                    f.doc = doc.clone();
                     fields.push(f);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
@@ -611,7 +696,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(StructDecl { name, generics, implements, fields, methods })
+        Ok(StructDecl { name, generics, implements, fields, methods, doc: None })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -628,6 +713,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let start = self.pos;
+            let doc = self.doc_here();
             let member = (|| -> PResult<()> {
                 if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
                     let attrs = self.attrs()?;
@@ -635,6 +721,7 @@ impl<'a> Parser<'a> {
                     self.member_fn = true;
                     let mut f = self.fn_decl(attrs)?;
                     f.public = public;
+                    f.doc = doc.clone();
                     methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
@@ -652,7 +739,7 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(Tok::RParen)?;
                 }
-                variants.push(Variant { name: vname, fields });
+                variants.push(Variant { name: vname, fields, doc: doc.clone() });
                 if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
                 }
@@ -669,7 +756,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(EnumDecl { name, generics, implements, variants, methods })
+        Ok(EnumDecl { name, generics, implements, variants, methods, doc: None })
     }
 
     // ---------- types ----------
@@ -1575,7 +1662,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None };
+                            let mut sub = Parser { src: self.src, lo: 0, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));

@@ -1,19 +1,27 @@
-// Regular expressions, matched in time linear in the length of the text.
-//
-// A pattern is compiled once into a small program. Matching runs it as a Pike VM, which
-// follows every way the pattern could match at the same time, so no pattern and no text can
-// make it slow: there is no backtracking. Matches are leftmost-first, as in Perl, Python and
-// JavaScript: alternatives are tried in order, and greedy quantifiers prefer more.
-//
-// Text is UTF-8: `.` and classes match whole characters. `\d`, `\w`, `\s` and `\b` are ASCII.
+//! Regular expressions, matched in time linear in the length of the text.
+//!
+//! A pattern is compiled once into a small program. Matching runs it as a Pike VM, which
+//! follows every way the pattern could match at the same time, so no pattern and no text can
+//! make it slow: there is no backtracking. Matches are leftmost-first, as in Perl, Python and
+//! JavaScript: alternatives are tried in order, and greedy quantifiers prefer more.
+//!
+//! Text is UTF-8: `.` and classes match whole characters. `\d`, `\w`, `\s` and `\b` are ASCII.
+//!
+//! ```uni
+//! const re = regex.compile("(?<year>\\d\{4\})-(?<month>\\d\{2\})")?
+//! const m = re.find("released 2024-03, updated 2025-01")!
+//! assert m.named("year")! == "2024"
+//! assert re.count("2024-03 2025-01") == 2
+//! assert re.replace("on 2024-03", "$2/$1") == "on 03/2024"
+//! ```
 
-// The most a counted repetition such as `a{2,5}` may ask for.
+/// The most a counted repetition such as `a{2,5}` may ask for.
 const MAX_REPEAT = 1000
 
-// The most instructions a compiled pattern may have.
+/// The most instructions a compiled pattern may have.
 const MAX_PROGRAM = 100000
 
-// Kinds of `Assert`.
+/// Kinds of `Assert`.
 const AT_START = 0
 const AT_END = 1
 const AT_LINE_START = 2
@@ -21,73 +29,73 @@ const AT_LINE_END = 3
 const AT_WORD = 4
 const AT_NOT_WORD = 5
 
-// One step of a compiled pattern.
+/// One step of a compiled pattern.
 enum Inst {
-    // One character.
+    /// One character.
     Char(c: u32)
-    // A character in `classes[index]`.
+    /// A character in `classes[index]`.
     Class(index: i64)
-    // Any character; `newline` says whether `\n` is one.
+    /// Any character; `newline` says whether `\n` is one.
     Any(newline: bool)
-    // Go on at both `first` and `second`, preferring `first`.
+    /// Go on at both `first` and `second`, preferring `first`.
     Split(first: i64, second: i64)
     Jump(to: i64)
-    // Records the position in capture slot `slot`.
+    /// Records the position in capture slot `slot`.
     Save(slot: i64)
-    // Goes on only where the position is what `kind` asks for.
+    /// Goes on only where the position is what `kind` asks for.
     Assert(kind: i64)
     Match
 }
 
-// The parsed pattern, as a tree of nodes that refer to each other by index.
+/// The parsed pattern, as a tree of nodes that refer to each other by index.
 enum Node {
     Empty
     Char(c: u32)
     Class(index: i64)
     Any(newline: bool)
     Assert(kind: i64)
-    // `index` is the capture group's number, or -1 for `(?: )`.
+    /// `index` is the capture group's number, or -1 for `(?: )`.
     Group(child: i64, index: i64)
     Concat(items: List<i64>)
     Alt(items: List<i64>)
-    // `max` is -1 for no limit.
+    /// `max` is -1 for no limit.
     Repeat(child: i64, min: i64, max: i64, greedy: bool)
 }
 
-// What an escape such as `\n` or `\d` stands for.
+/// What an escape such as `\n` or `\d` stands for.
 enum Escape {
     Char(c: u32)
     Class(ranges: List<(u32, u32)>)
     Assert(kind: i64)
 }
 
-// A compiled regular expression. Compile it once with `regex.compile` and use it many times;
-// it can be shared between threads.
+/// A compiled regular expression. Compile it once with `regex.compile` and use it many times;
+/// it can be shared between threads.
 pub struct Regex implements Display {
     source: String
     prog: List<Inst>
-    // Character classes as sorted ranges of code points that do not overlap.
+    /// Character classes as sorted ranges of code points that do not overlap.
     classes: List<List<(u32, u32)>>
-    // The name of each group, "" when it has none; group 0 is the whole match.
+    /// The name of each group, "" when it has none; group 0 is the whole match.
     names: List<String>
-    // Text every match starts with, used to skip ahead.
+    /// Text every match starts with, used to skip ahead.
     prefix: String
-    // Whether every match must start where the search starts.
+    /// Whether every match must start where the search starts.
     anchored: bool
 
-    // Whether the pattern matches anywhere in `text`.
+    /// Whether the pattern matches anywhere in `text`.
     pub fn is_match(self, text: str): bool {
         var caps = List<i64>.new()
         return self.search(text, 0, 0, mut caps)
     }
 
-    // The first match in `text`, if there is one.
+    /// The first match in `text`, if there is one.
     pub fn find(self, text: str): Match? {
         return self.find_at(text, 0)
     }
 
-    // The first match that starts at byte `start` or later. `^` and `\b` still see the text
-    // before `start`.
+    /// The first match that starts at byte `start` or later. `^` and `\b` still see the text
+    /// before `start`.
     pub fn find_at(self, text: str, start: i64): Match? {
         if start < 0 || start > text.len {
             return None
@@ -99,8 +107,8 @@ pub struct Regex implements Display {
         return self.make_match(text, caps)
     }
 
-    // Every match, from left to right, that does not overlap the one before. An empty match
-    // right where the previous one ended is skipped.
+    /// Every match, from left to right, that does not overlap the one before. An empty match
+    /// right where the previous one ended is skipped.
     pub fn find_all(self, text: str): List<Match> {
         var out = List<Match>.new()
         var pos = 0
@@ -133,24 +141,24 @@ pub struct Regex implements Display {
         return out
     }
 
-    // The number of matches `find_all` gives.
+    /// The number of matches `find_all` gives.
     pub fn count(self, text: str): i64 {
         return self.find_all(text).len
     }
 
-    // `text` with every match replaced by `with`, as `str.replace` replaces every
-    // occurrence. In `with`, `$0` is the whole match, `$1` or `${1}` a group, `${name}` a
-    // named group and `$$` a dollar sign. A group that did not take part gives nothing.
+    /// `text` with every match replaced by `with`, as `str.replace` replaces every
+    /// occurrence. In `with`, `$0` is the whole match, `$1` or `${1}` a group, `${name}` a
+    /// named group and `$$` a dollar sign. A group that did not take part gives nothing.
     pub fn replace(self, text: str, with: str): String {
         return self.replace_some(text, with, -1)
     }
 
-    // `text` with the first match replaced by `with`, which may refer to groups as in `replace`.
+    /// `text` with the first match replaced by `with`, which may refer to groups as in `replace`.
     pub fn replace_first(self, text: str, with: str): String {
         return self.replace_some(text, with, 1)
     }
 
-    // `text` with every match replaced by what `f` returns for it.
+    /// `text` with every match replaced by what `f` returns for it.
     pub fn replace_with(self, text: str, f: fn(Match): String): String {
         var out = String.new()
         var last = 0
@@ -163,7 +171,7 @@ pub struct Regex implements Display {
         return out
     }
 
-    // The pieces of `text` between matches, including empty ones, as `str.split` gives them.
+    /// The pieces of `text` between matches, including empty ones, as `str.split` gives them.
     pub fn split(self, text: str): List<String> {
         var out = List<String>.new()
         var last = 0
@@ -175,17 +183,17 @@ pub struct Regex implements Display {
         return out
     }
 
-    // The pattern as it was written.
+    /// The pattern as it was written.
     pub fn pattern(self): str {
         return self.source
     }
 
-    // The number of capture groups, not counting the whole match.
+    /// The number of capture groups, not counting the whole match.
     pub fn group_count(self): i64 {
         return self.names.len - 1
     }
 
-    // The number of the group with this name.
+    /// The number of the group with this name.
     pub fn group_index(self, name: str): i64? {
         for i, n in self.names {
             if i > 0 && n == name {
@@ -195,6 +203,7 @@ pub struct Regex implements Display {
         return None
     }
 
+    /// The pattern it was compiled from.
     pub fn display(self): String {
         return self.source.copy()
     }
@@ -241,8 +250,8 @@ pub struct Regex implements Display {
         return Match { groups: groups, spans: spans, by_name: by_name }
     }
 
-    // Runs the program from `start`. With `ncap` slots, fills `caps` with the leftmost-first
-    // match's positions; with none, stops at the first match found.
+    /// Runs the program from `start`. With `ncap` slots, fills `caps` with the leftmost-first
+    /// match's positions; with none, stops at the first match found.
     fn search(self, text: str, start: i64, ncap: i64, mut caps: List<i64>): bool {
         const n = self.prog.len
         var cur = List<i64>.with_capacity(n)
@@ -325,25 +334,25 @@ pub struct Regex implements Display {
     }
 }
 
-// A match: where it is in the text, and what each group matched.
+/// A match: where it is in the text, and what each group matched.
 pub struct Match implements Display {
-    // The text of each group; group 0 is the whole match.
+    /// The text of each group; group 0 is the whole match.
     groups: List<String?>
-    // The start and end of each group, -1 for a group that did not take part.
+    /// The start and end of each group, -1 for a group that did not take part.
     spans: List<i64>
     by_name: Map<String, i64>
 
-    // The byte offset where the match starts.
+    /// The byte offset where the match starts.
     pub fn start(self): i64 {
         return self.spans[0]
     }
 
-    // The byte offset just after the match.
+    /// The byte offset just after the match.
     pub fn end(self): i64 {
         return self.spans[1]
     }
 
-    // The matched text.
+    /// The matched text.
     pub fn text(self): str {
         return match self.groups[0] {
             Some(t) => t,
@@ -351,8 +360,8 @@ pub struct Match implements Display {
         }
     }
 
-    // What group `i` matched; group 0 is the whole match. `None` for a group that did not
-    // take part, or that the pattern does not have.
+    /// What group `i` matched; group 0 is the whole match. `None` for a group that did not
+    /// take part, or that the pattern does not have.
     pub fn group(self, i: i64): String? {
         if i < 0 || i >= self.groups.len {
             return None
@@ -360,7 +369,7 @@ pub struct Match implements Display {
         return self.groups[i].copy()
     }
 
-    // What the group with this name matched.
+    /// What the group with this name matched.
     pub fn named(self, name: str): String? {
         return match self.by_name.get(name) {
             Some(i) => self.group(i),
@@ -368,7 +377,7 @@ pub struct Match implements Display {
         }
     }
 
-    // Where group `i` starts and ends.
+    /// Where group `i` starts and ends.
     pub fn span(self, i: i64): (i64, i64)? {
         if i < 0 || i >= self.groups.len || self.spans[i * 2] < 0 {
             return None
@@ -376,18 +385,19 @@ pub struct Match implements Display {
         return (self.spans[i * 2], self.spans[i * 2 + 1])
     }
 
-    // The number of groups, counting the whole match as group 0.
+    /// The number of groups, counting the whole match as group 0.
     pub fn len(self): i64 {
         return self.groups.len
     }
 
+    /// `Match(4..11, "2024-03")`: where the match is and its text.
     pub fn display(self): String {
         return "Match({self.start()}..{self.end()}, \"{self.text()}\")"
     }
 }
 
-// Compiles a pattern. `ignore_case` is the same as starting the pattern with `(?i)`.
-// The error gives the byte offset in the pattern where the problem is.
+/// Compiles a pattern. `ignore_case` is the same as starting the pattern with `(?i)`.
+/// The error gives the byte offset in the pattern where the problem is.
 pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex> {
     var p = Parser { ignore_case: ignore_case }
     p.names.push("".copy())
@@ -429,8 +439,8 @@ pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex> {
     return Regex { source: pattern.copy(), prog: prog, classes: p.classes, names: p.names, prefix: prefix, anchored: anchored }
 }
 
-// `text` with every character that means something in a pattern escaped, so that it matches
-// itself.
+/// `text` with every character that means something in a pattern escaped, so that it matches
+/// itself.
 pub fn escape(text: str): String {
     var out = String.new()
     for c in text.chars() {
@@ -465,7 +475,7 @@ struct Parser {
         return self.add(Node.Class(self.classes.len - 1))
     }
 
-    // One character, matched in either case when the pattern ignores case.
+    /// One character, matched in either case when the pattern ignores case.
     fn add_char(mut self, c: u32): i64 {
         if self.ignore_case {
             var r = List<(u32, u32)>.new()
@@ -478,7 +488,7 @@ struct Parser {
         return self.add(Node.Char(c))
     }
 
-    // `a|b|c`
+    /// `a|b|c`
     fn alternation(mut self, p: str): Result<i64> {
         var items = List<i64>.new()
         items.push(self.concat(p)?)
@@ -492,7 +502,7 @@ struct Parser {
         return self.add(Node.Alt(items))
     }
 
-    // Items one after another, up to `|`, `)` or the end.
+    /// Items one after another, up to `|`, `)` or the end.
     fn concat(mut self, p: str): Result<i64> {
         var items = List<i64>.new()
         while self.pos < p.len && p[self.pos] != '|' && p[self.pos] != ')' {
@@ -512,8 +522,8 @@ struct Parser {
         return self.add(Node.Concat(items))
     }
 
-    // The quantifiers after an atom: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, each optionally
-    // followed by `?` to make it lazy.
+    /// The quantifiers after an atom: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, each optionally
+    /// followed by `?` to make it lazy.
     fn repeat(mut self, p: str, atom: i64): Result<i64> {
         var node = atom
         var counted = false
@@ -586,7 +596,7 @@ struct Parser {
         return n
     }
 
-    // One item; -1 for a group that only sets flags.
+    /// One item; -1 for a group that only sets flags.
     fn atom(mut self, p: str): Result<i64> {
         const at = self.pos
         const c = p[at]
@@ -626,7 +636,7 @@ struct Parser {
         return self.add_char(ch)
     }
 
-    // `( )`, `(?: )`, `(?<name> )`, `(?P<name> )`, `(?i)` and `(?i: )`.
+    /// `( )`, `(?: )`, `(?<name> )`, `(?P<name> )`, `(?i)` and `(?i: )`.
     fn group(mut self, p: str): Result<i64> {
         const at = self.pos
         self.pos += 1
@@ -718,7 +728,7 @@ struct Parser {
         return self.add(Node.Group(inner, index))
     }
 
-    // The ranges of a class such as `[a-z_]` or `[^0-9]`; `pos` is just after the `[`.
+    /// The ranges of a class such as `[a-z_]` or `[^0-9]`; `pos` is just after the `[`.
     fn class(mut self, p: str, at: i64): Result<List<(u32, u32)>> {
         var ranges = List<(u32, u32)>.new()
         var negate = false
@@ -789,7 +799,7 @@ struct Parser {
         return r
     }
 
-    // An escape, from its `\`. In a class, `\b` is a backspace.
+    /// An escape, from its `\`. In a class, `\b` is a backspace.
     fn escape(mut self, p: str, in_class: bool): Result<Escape> {
         const at = self.pos
         if at + 1 >= p.len {
@@ -883,7 +893,7 @@ struct Parser {
 
 // ---------- compiling ----------
 
-// Writes the instructions for node `i`.
+/// Writes the instructions for node `i`.
 fn emit(nodes: [Node], mut prog: List<Inst>, i: i64) {
     if prog.len > MAX_PROGRAM {
         return
@@ -965,9 +975,9 @@ fn emit(nodes: [Node], mut prog: List<Inst>, i: i64) {
 
 // ---------- matching ----------
 
-// Adds the thread at `pc` to a list, following jumps, splits, saves and assertions to the
-// instructions that read a character. `seen` keeps a thread from being added twice in one
-// step, which also ends loops that match nothing. `work` holds the thread's capture slots.
+/// Adds the thread at `pc` to a list, following jumps, splits, saves and assertions to the
+/// instructions that read a character. `seen` keeps a thread from being added twice in one
+/// step, which also ends loops that match nothing. `work` holds the thread's capture slots.
 fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut caps: List<i64>, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut work: List<i64>, ncap: i64, pc0: i64, at: i64) {
     // Entries are pairs: (-1, pc) explores `pc`; (slot, value) puts a slot back.
     stack.clear()
@@ -1056,7 +1066,7 @@ fn in_class(ranges: [(u32, u32)], c: u32): bool {
 
 // ---------- replacing ----------
 
-// Writes `with` for match `m`, putting in the groups it refers to.
+/// Writes `with` for match `m`, putting in the groups it refers to.
 fn expand(m: Match, with: str, mut out: String) {
     var i = 0
     var run = 0
@@ -1104,7 +1114,7 @@ fn expand(m: Match, with: str, mut out: String) {
 
 // ---------- characters ----------
 
-// The character at byte `pos` and its length in bytes.
+/// The character at byte `pos` and its length in bytes.
 fn decode(t: str, pos: i64): (u32, i64) {
     const b0 = t[pos] as u32
     if b0 < 0x80 {
@@ -1141,7 +1151,7 @@ fn hex_value(b: u8): i64 {
     return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
 }
 
-// Sorts ranges and joins those that overlap or touch.
+/// Sorts ranges and joins those that overlap or touch.
 fn normalize(own ranges: List<(u32, u32)>): List<(u32, u32)> {
     var r = ranges
     r.sort()
@@ -1158,7 +1168,7 @@ fn normalize(own ranges: List<(u32, u32)>): List<(u32, u32)> {
     return out
 }
 
-// Every character not in `ranges`.
+/// Every character not in `ranges`.
 fn complement(own ranges: List<(u32, u32)>): List<(u32, u32)> {
     const r = normalize(ranges)
     var out = List<(u32, u32)>.new()
@@ -1175,7 +1185,7 @@ fn complement(own ranges: List<(u32, u32)>): List<(u32, u32)> {
     return out
 }
 
-// The ranges with the other case of each letter added: ASCII, Latin-1, Greek and Cyrillic.
+/// The ranges with the other case of each letter added: ASCII, Latin-1, Greek and Cyrillic.
 fn fold_case(own ranges: List<(u32, u32)>): List<(u32, u32)> {
     // Upper-case blocks and how far below them the lower-case letters are.
     const blocks: [(u32, u32, u32); 7] = [(0x41, 0x5A, 32), (0xC0, 0xD6, 32), (0xD8, 0xDE, 32), (0x391, 0x3A1, 32), (0x3A3, 0x3AB, 32), (0x410, 0x42F, 32), (0x400, 0x40F, 80)]

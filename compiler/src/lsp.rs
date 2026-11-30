@@ -129,7 +129,8 @@ impl Analysis {
         Some(obj([("uri", uri.into()), ("range", self.range(span))]))
     }
 
-    /// The comment lines right above a declaration.
+    /// The comment lines right above a declaration: its `///` documentation comment, or
+    /// else the plain `//` comment there.
     fn doc_comment(&self, decl: Span) -> String {
         let (f, line, _) = self.position(decl.lo);
         let text = self.file_text(f);
@@ -137,8 +138,14 @@ impl Analysis {
         let mut out = vec![];
         let mut i = line;
         while i > 0 {
-            let l = lines.get(i - 1).map(|l| l.trim()).unwrap_or("");
-            if let Some(c) = l.strip_prefix("//") {
+            let raw = lines.get(i - 1).copied().unwrap_or("");
+            let l = raw.trim();
+            if let Some(c) = crate::parser::doc_line(raw, "///") {
+                out.push(c.to_string());
+                i -= 1;
+            } else if l.starts_with("///") {
+                break;
+            } else if let Some(c) = l.strip_prefix("//") {
                 out.push(c.trim().to_string());
                 i -= 1;
             } else if l.starts_with('@') {
@@ -298,7 +305,7 @@ const BUILTINS: &[(&str, &str)] = &[
 const TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "Error", "Arena",
 ];
-const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "dev"];
+const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "dev", "bench"];
 
 const TOKEN_TYPES: &[&str] = &["variable", "parameter", "function", "method", "struct", "enum", "enumMember", "property", "interface", "typeParameter", "namespace"];
 
@@ -361,6 +368,9 @@ fn member_item(m: &Member) -> Json {
         let holes: Vec<String> = params.iter().enumerate().map(|(i, p)| format!("${{{}:{}}}", i + 1, p)).collect();
         item.push(("insertText".to_string(), format!("{}({})", m.name, holes.join(", ")).into()));
         item.push(("insertTextFormat".to_string(), 2i64.into()));
+    }
+    if let Some(doc) = m.doc.as_ref().filter(|d| !d.is_empty()) {
+        item.push(("documentation".to_string(), obj([("kind", "markdown".into()), ("value", doc.as_str().into())])));
     }
     Json::Obj(item)
 }

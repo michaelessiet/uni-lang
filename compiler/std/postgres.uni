@@ -1,88 +1,98 @@
-// PostgreSQL databases, over the network with the server's own protocol (version 3), written
-// in Uni over `net`: no libpq. Values reach SQL only through `$1`, `$2` placeholders, sent apart
-// from the statement.
-//
-// A `Database` is a pool of connections that opens them as needed, up to
-// `Config.max_connections`, so several tasks can run statements at once. In async code every
-// operation is a task that waits on the event loop; each has a `_blocking` version for code
-// that is not async.
-//
-// The values, rows and transactions are those of `sql`, and `Database` implements
-// `sql.Database`. (`sql` is imported as `common` because statements are called `sql` here.)
+//! PostgreSQL databases, over the network with the server's own protocol (version 3), written
+//! in Uni over `net`: no libpq. Values reach SQL only through `$1`, `$2` placeholders, sent apart
+//! from the statement.
+//!
+//! A `Database` is a pool of connections that opens them as needed, up to
+//! `Config.max_connections`, so several tasks can run statements at once. In async code every
+//! operation is a task that waits on the event loop; each has a `_blocking` version for code
+//! that is not async.
+//!
+//! The values, rows and transactions are those of `sql`, and `Database` implements
+//! `sql.Database`. (`sql` is imported as `common` because statements are called `sql` here.)
 import crypto
 import encoding
 import net
 import sql as common
 
-// A value in a column, or one bound to a placeholder.
+/// A value in a column, or one bound to a placeholder.
 pub type Value = common.Value
 
-// A row of a query's result; see `sql.Row`.
+/// A row of a query's result; see `sql.Row`.
 pub type Row = common.Row
 
-// What a statement changed: `c.count()`. PostgreSQL does not tell the id of a new row; write
-// `insert ... returning id` and `query` it.
+/// What a statement changed: `c.count()`. PostgreSQL does not tell the id of a new row; write
+/// `insert ... returning id` and `query` it.
 pub type Changes = common.Changes
 
-// A transaction in progress, given to the body of `db.transaction`.
+/// A transaction in progress, given to the body of `db.transaction`.
 pub type Tx = common.Tx
 
+/// An integer value, for a placeholder.
 pub fn int(n: i64): Value {
     return Value.Int(n)
 }
 
+/// A floating-point value, for a placeholder.
 pub fn real(x: f64): Value {
     return Value.Real(x)
 }
 
+/// A text value, for a placeholder.
 pub fn text(s: str): Value {
     return Value.Text(s.copy())
 }
 
+/// A value of bytes, for a placeholder.
 pub fn blob(bytes: [u8]): Value {
     return Value.Blob(bytes.iter().to_list())
 }
 
+/// A boolean value, for a placeholder.
 pub fn boolean(b: bool): Value {
     return Value.Bool(b)
 }
 
 // ---------- configuration ----------
 
-// Where the server is, how to sign in, and the pool's limits. `postgres.config(text)` reads one
-// from a URL or from `key=value` words; a literal may give only the fields it needs.
+/// Where the server is, how to sign in, and the pool's limits. `postgres.config(text)` reads one
+/// from a URL or from `key=value` words; a literal may give only the fields it needs.
 pub struct Config implements Display {
+    /// The server's host name or address.
     pub host: String = "localhost"
+    /// The server's port.
     pub port: i64 = 5432
+    /// The user to sign in as.
     pub user: String = "postgres"
+    /// The password; empty for none.
     pub password: String = ""
-    // The database; empty for the one named like the user.
+    /// The database; empty for the one named like the user.
     pub database: String = ""
-    // `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, as in libpq.
+    /// `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, as in libpq.
     pub sslmode: String = "prefer"
+    /// The name the server shows for the connections, in `pg_stat_activity`.
     pub application_name: String = ""
-    // How long connecting and signing in may take; 0 for no limit.
+    /// How long connecting and signing in may take; 0 for no limit.
     pub connect_timeout_ms: i64 = 10000
-    // How long each read or write may wait once connected; 0 for no limit. The server's own
-    // `statement_timeout` setting limits how long a statement runs.
+    /// How long each read or write may wait once connected; 0 for no limit. The server's own
+    /// `statement_timeout` setting limits how long a statement runs.
     pub timeout_ms: i64 = 0
-    // The most connections the pool keeps open at once.
+    /// The most connections the pool keeps open at once.
     pub max_connections: i64 = 10
-    // Settings sent when connecting, such as `search_path`, `TimeZone` or `statement_timeout`.
+    /// Settings sent when connecting, such as `search_path`, `TimeZone` or `statement_timeout`.
     pub settings: Map<String, String> = Map<String, String>.new()
 
-    // `postgres://user@host:5432/database?sslmode=prefer`, without the password.
+    /// `postgres://user@host:5432/database?sslmode=prefer`, without the password.
     pub fn display(self): String {
         const host = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
         return "postgres://{encode(self.user)}@{host}:{self.port}/{encode(self.database)}?sslmode={self.sslmode}"
     }
 }
 
-// Reads a connection URL, `postgres://user:password@host:5432/database?sslmode=require`
-// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
-// Besides `sslmode`, `application_name` and `connect_timeout` (in seconds, as in libpq), the
-// options may be `connect_timeout_ms`, `timeout_ms` and `max_connections`; any other name is
-// a setting sent to the server.
+/// Reads a connection URL, `postgres://user:password@host:5432/database?sslmode=require`
+/// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
+/// Besides `sslmode`, `application_name` and `connect_timeout` (in seconds, as in libpq), the
+/// options may be `connect_timeout_ms`, `timeout_ms` and `max_connections`; any other name is
+/// a setting sent to the server.
 pub fn config(text: str): Result<Config> {
     var c = Config {}
     const t = text.trim()
@@ -209,7 +219,7 @@ fn number(key: str, value: str): Result<i64> {
     return n
 }
 
-// libpq's `key=value` words; a value may be in single quotes, with `\'` and `\\`.
+/// libpq's `key=value` words; a value may be in single quotes, with `\'` and `\\`.
 fn words(t: str): Result<List<(String, String)>> {
     var out: List<(String, String)> = []
     var i = 0
@@ -277,7 +287,7 @@ fn last_index(s: str, what: str): i64? {
     return found
 }
 
-// `%xx` escapes, as URLs write them.
+/// `%xx` escapes, as URLs write them.
 fn decode(s: str): Result<String> {
     if !s.contains("%") {
         return s.copy()
@@ -314,18 +324,28 @@ fn encode(s: str): String {
 
 // ---------- opening ----------
 
-// Reads `url` with `postgres.config` and opens a pool on it; see `open`.
+/// Reads `url` with `postgres.config` and opens a pool on it; see `open`.
 pub async fn connect(url: str): Result<Database> {
     return await open(config(url)?)
 }
 
+/// `connect` for code that is not async.
+///
+/// ```uni,no_run
+/// const db = postgres.connect_blocking("postgres://app:secret@localhost/shop")?
+/// const rows = db.query_blocking("select name from products where price < $1", [postgres.int(10)])?
+/// for row in rows {
+///     print(row.text("name"))
+/// }
+/// db.close_blocking()
+/// ```
 @blocking
 pub fn connect_blocking(url: str): Result<Database> {
     return open_blocking(config(url)?)
 }
 
-// A pool of connections to the server `c` names. One connection is opened at once, so a
-// wrong address or password is an error here; the others are opened as they are needed.
+/// A pool of connections to the server `c` names. One connection is opened at once, so a
+/// wrong address or password is an error here; the others are opened as they are needed.
 pub async fn open(c: Config): Result<Database> {
     const db = pool(c)?
     const conn = await open_conn(c)?
@@ -333,6 +353,7 @@ pub async fn open(c: Config): Result<Database> {
     return db
 }
 
+/// `open` for code that is not async.
 @blocking
 pub fn open_blocking(c: Config): Result<Database> {
     const db = pool(c)?
@@ -358,25 +379,25 @@ fn pool(c: Config): Result<Database> {
 // ---------- the pool ----------
 
 struct Pool {
-    // One value for each connection that may be open: taken while a connection is in use.
+    /// One value for each connection that may be open: taken while a connection is in use.
     permits: Channel<bool>
-    // Open connections nobody is using.
+    /// Open connections nobody is using.
     idle: Mutex<List<Conn>>
     closed: Mutex<bool>
 }
 
-// A pool of connections to one database. Copies refer to the same pool; close it when done.
+/// A pool of connections to one database. Copies refer to the same pool; close it when done.
 pub struct Database implements common.Database, common.Executor {
     cfg: Config
     pool: Pool
 
-    // The settings the pool connects with.
+    /// The settings the pool connects with.
     pub fn config(self): Config {
         return self.cfg.copy()
     }
 
-    // Runs `sql` with `params` bound to its `$1`, `$2` placeholders. Without `params`, `sql`
-    // may hold several statements separated by `;`, such as a schema, which run in turn.
+    /// Runs `sql` with `params` bound to its `$1`, `$2` placeholders. Without `params`, `sql`
+    /// may hold several statements separated by `;`, such as a schema, which run in turn.
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
         while true {
@@ -393,7 +414,7 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
-    // The rows of one statement.
+    /// The rows of one statement.
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
         while true {
@@ -409,10 +430,10 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
-    // Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
-    // back when it returns an error. Gives back what `body` returns. When a statement in it
-    // failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
-    // error too. Inside, use `tx`.
+    /// Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
+    /// back when it returns an error. Gives back what `body` returns. When a statement in it
+    /// failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
+    /// error too. Inside, use `tx`.
     pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
         const (c, _) = await self.acquire()?
         defer self.release(c)
@@ -429,8 +450,8 @@ pub struct Database implements common.Database, common.Executor {
         return result
     }
 
-    // Waits for the next notification on `channel` (PostgreSQL's `LISTEN` and `NOTIFY`), on a
-    // connection of its own, outside the pool.
+    /// Waits for the next notification on `channel` (PostgreSQL's `LISTEN` and `NOTIFY`), on a
+    /// connection of its own, outside the pool.
     pub async fn listen(self, channel: str): Result<Listener> {
         if self.pool.closed.lock() {
             return error("the database is closed")
@@ -441,19 +462,20 @@ pub struct Database implements common.Database, common.Executor {
         return l
     }
 
-    // Sends `payload` to those listening on `channel`.
+    /// Sends `payload` to those listening on `channel`.
     pub async fn notify(self, channel: str, payload: str = ""): Result<void> {
         await self.exec("select pg_notify($1, $2)", [text(channel), text(payload)])?
     }
 
-    // Closes the connections; those in use close when their statement ends. Using the
-    // database afterwards is an error.
+    /// Closes the connections; those in use close when their statement ends. Using the
+    /// database afterwards is an error.
     pub async fn close(own self) {
         for c in self.shut() {
             await c.terminate()
         }
     }
 
+    /// `exec` for code that is not async.
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
@@ -470,6 +492,7 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
+    /// `query` for code that is not async.
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
@@ -486,6 +509,7 @@ pub struct Database implements common.Database, common.Executor {
         return error("unreachable")
     }
 
+    /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
         const (c, _) = self.acquire_blocking()?
@@ -503,6 +527,7 @@ pub struct Database implements common.Database, common.Executor {
         return result
     }
 
+    /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<Listener> {
         if self.pool.closed.lock() {
@@ -514,11 +539,13 @@ pub struct Database implements common.Database, common.Executor {
         return l
     }
 
+    /// `notify` for code that is not async.
     @blocking
     pub fn notify_blocking(self, channel: str, payload: str = ""): Result<void> {
         self.exec_blocking("select pg_notify($1, $2)", [text(channel), text(payload)])?
     }
 
+    /// `close` for code that is not async.
     @blocking
     pub fn close_blocking(own self) {
         for c in self.shut() {
@@ -526,7 +553,7 @@ pub struct Database implements common.Database, common.Executor {
         }
     }
 
-    // Marks the pool closed and gives the connections nobody uses.
+    /// Marks the pool closed and gives the connections nobody uses.
     fn shut(self): List<Conn> {
         self.pool.closed.lock() = true
         var conns: List<Conn> = []
@@ -540,8 +567,8 @@ pub struct Database implements common.Database, common.Executor {
         return conns
     }
 
-    // A connection to use, and whether it was kept from before. The permit goes back when no
-    // connection is handed out, a cancelled task's too.
+    /// A connection to use, and whether it was kept from before. The permit goes back when no
+    /// connection is handed out, a cancelled task's too.
     async fn acquire(self): Result<(Conn, bool)> {
         if self.pool.closed.lock() {
             return error("the database is closed")
@@ -588,7 +615,7 @@ pub struct Database implements common.Database, common.Executor {
         return (opened.ok()!, false)
     }
 
-    // Gives a connection back: kept for later if it is in a clean state, else closed.
+    /// Gives a connection back: kept for later if it is in a clean state, else closed.
     fn release(self, c: Conn) {
         if self.pool.closed.lock() || !c.reusable() {
             c.net.copy().close()
@@ -599,7 +626,7 @@ pub struct Database implements common.Database, common.Executor {
     }
 }
 
-// The connection a transaction runs its statements on.
+/// The connection a transaction runs its statements on.
 struct TxConn implements common.Executor {
     conn: Conn
 
@@ -624,19 +651,21 @@ struct TxConn implements common.Executor {
 
 // ---------- notifications ----------
 
-// What `NOTIFY` sent.
+/// What `NOTIFY` sent.
 pub struct Notification {
+    /// The channel it was sent on.
     pub channel: String
+    /// What was sent with it; empty for nothing.
     pub payload: String
-    // The server process that sent it.
+    /// The server process that sent it.
     pub pid: i64
 }
 
-// A connection that listens for notifications. Close it when done.
+/// A connection that listens for notifications. Close it when done.
 pub struct Listener {
     conn: Conn
 
-    // The next notification, waiting for one to arrive; `None` once the listener is closed.
+    /// The next notification, waiting for one to arrive; `None` once the listener is closed.
     pub async fn receive(self): Result<Notification?> {
         while true {
             if self.conn.state.lock().notes.len > 0 {
@@ -655,15 +684,17 @@ pub struct Listener {
         return Ok(None)
     }
 
-    // Listens on another channel too.
+    /// Listens on another channel too.
     pub async fn listen(self, channel: str): Result<void> {
         await self.conn.exec("listen {quote_name(channel)}", [])?
     }
 
+    /// Stops listening on a channel.
     pub async fn unlisten(self, channel: str): Result<void> {
         await self.conn.exec("unlisten {quote_name(channel)}", [])?
     }
 
+    /// `receive` for code that is not async.
     @blocking
     pub fn receive_blocking(self): Result<Notification?> {
         while true {
@@ -683,62 +714,64 @@ pub struct Listener {
         return Ok(None)
     }
 
+    /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<void> {
         self.conn.exec_blocking("listen {quote_name(channel)}", [])?
     }
 
+    /// `unlisten` for code that is not async.
     @blocking
     pub fn unlisten_blocking(self, channel: str): Result<void> {
         self.conn.exec_blocking("unlisten {quote_name(channel)}", [])?
     }
 
-    // Stops listening. A `receive` waiting then ends with an error, and later ones give `None`.
+    /// Stops listening. A `receive` waiting then ends with an error, and later ones give `None`.
     pub fn close(own self) {
         self.conn.state.lock().closed = true
         self.conn.net.copy().close()
     }
 }
 
-// `"name"`, with quotes doubled, as SQL writes a name.
+/// `"name"`, with quotes doubled, as SQL writes a name.
 fn quote_name(name: str): String {
     return "\"{name.replace("\"", "\"\"")}\""
 }
 
 // ---------- one connection ----------
 
-// Bytes read from the server and not used yet.
+/// Bytes read from the server and not used yet.
 struct Inbox {
     data: List<u8> = List<u8>.new()
     pos: i64 = 0
 }
 
 struct State {
-    // What the server reported with `ParameterStatus`, such as `server_version`.
+    /// What the server reported with `ParameterStatus`, such as `server_version`.
     params: Map<String, String> = Map<String, String>.new()
     pid: i64 = 0
-    // `I` idle, `T` in a transaction, `E` in a failed transaction.
+    /// `I` idle, `T` in a transaction, `E` in a failed transaction.
     status: u8 = 'I'
-    // An exchange started and has not finished, so where the protocol stands is unknown.
+    /// An exchange started and has not finished, so where the protocol stands is unknown.
     busy: bool = false
-    // Whether anything arrived during the last exchange.
+    /// Whether anything arrived during the last exchange.
     heard: bool = false
     closed: bool = false
     notes: List<Notification> = []
 }
 
-// One message from the server: its type byte and its body.
+/// One message from the server: its type byte and its body.
 struct Msg {
     kind: u8
     body: List<u8>
 }
 
-// One connection, signed in. Copies refer to the same connection.
+/// One connection, signed in. Copies refer to the same connection.
 struct Conn {
     net: net.Conn
     inbox: Mutex<Inbox>
     state: Mutex<State>
-    // Holds one value while no exchange runs on the connection.
+    /// Holds one value while no exchange runs on the connection.
     gate: Channel<bool>
 
     fn reusable(self): bool {
@@ -751,7 +784,7 @@ struct Conn {
         return !self.state.lock().heard
     }
 
-    // The next whole message, reading as needed.
+    /// The next whole message, reading as needed.
     async fn next(self): Result<Msg> {
         while true {
             if const m = take(mut self.inbox.lock()) {
@@ -783,7 +816,7 @@ struct Conn {
         return error("unreachable")
     }
 
-    // Sends `request` and reads the answers up to the server's `ReadyForQuery`.
+    /// Sends `request` and reads the answers up to the server's `ReadyForQuery`.
     async fn round(self, request: [u8], sql: str, keep: bool): Result<Outcome> {
         if !(await self.gate.receive() ?? false) {
             return error("the connection is closed")
@@ -844,7 +877,7 @@ struct Conn {
         return o.rows
     }
 
-    // The command tag of the last statement, as `COMMIT` or `ROLLBACK`.
+    /// The command tag of the last statement, as `COMMIT` or `ROLLBACK`.
     async fn simple_tag(self, sql: str): Result<String> {
         const o = await self.round(simple(sql), sql, false)?
         if const e = o.error {
@@ -878,7 +911,7 @@ struct Conn {
         return o.tag.copy()
     }
 
-    // Says goodbye and closes the connection.
+    /// Says goodbye and closes the connection.
     async fn terminate(self) {
         _ = await self.net.write_bytes(message('X', []))
         self.state.lock().closed = true
@@ -892,8 +925,8 @@ struct Conn {
         self.net.copy().close()
     }
 
-    // A message that may come at any time: a notice, a changed setting, a notification, or an
-    // error that ends the connection.
+    /// A message that may come at any time: a notice, a changed setting, a notification, or an
+    /// error that ends the connection.
     fn background(self, own m: Msg): Result<void> {
         var b = Body { data: m.body }
         match m.kind {
@@ -916,7 +949,7 @@ struct Conn {
     }
 }
 
-// Takes one whole message from what has arrived, if there is one.
+/// Takes one whole message from what has arrived, if there is one.
 fn take(mut inbox: Inbox): Msg? {
     const p = inbox.pos
     if inbox.data.len - p < 5 {
@@ -948,7 +981,7 @@ fn be32(d: [u8], at: i64): i64 {
     return if v >= 2147483648 { v - 4294967296 } else { v }
 }
 
-// What an exchange gave back.
+/// What an exchange gave back.
 struct Outcome {
     sql: String
     keep: bool
@@ -958,7 +991,7 @@ struct Outcome {
     count: i64 = 0
     tag: String = ""
     error: Error? = None
-    // The server waits for `COPY ... FROM STDIN` data, which is not supported.
+    /// The server waits for `COPY ... FROM STDIN` data, which is not supported.
     copy_in: bool = false
     done: bool = false
 
@@ -1039,7 +1072,7 @@ fn min(a: i64, b: i64): i64 {
     return if a < b { a } else { b }
 }
 
-// How many rows a command tag says changed: `INSERT 0 5`, `UPDATE 3`, `DELETE 1`.
+/// How many rows a command tag says changed: `INSERT 0 5`, `UPDATE 3`, `DELETE 1`.
 fn changed(tag: str): i64 {
     const verb = tag[0..(tag.find(" ") ?? tag.len)]
     if verb != "INSERT" && verb != "UPDATE" && verb != "DELETE" && verb != "MERGE" && verb != "COPY" {
@@ -1052,7 +1085,7 @@ fn changed(tag: str): i64 {
     return i64.parse(last) ?? 0
 }
 
-// The start of a statement, for messages.
+/// The start of a statement, for messages.
 fn shown(sql: str): String {
     const s = sql.trim()
     if s.len <= 60 {
@@ -1065,8 +1098,8 @@ fn shown(sql: str): String {
     return "{s[0..end]}..."
 }
 
-// An `ErrorResponse`: `relation "nobody" does not exist (SQLSTATE 42P01, at character 15)`,
-// then the server's detail and hint.
+/// An `ErrorResponse`: `relation "nobody" does not exist (SQLSTATE 42P01, at character 15)`,
+/// then the server's detail and hint.
 fn server_error(prefix: str, mut b: Body): Error {
     var fields = Map<u8, String>.new()
     while b.pos < b.data.len {
@@ -1091,8 +1124,8 @@ fn server_error(prefix: str, mut b: Body): Error {
     return error(out)
 }
 
-// The five-character SQLSTATE code of an error from the server, as `23505` for a unique
-// constraint broken, or `None` for an error that did not come from it.
+/// The five-character SQLSTATE code of an error from the server, as `23505` for a unique
+/// constraint broken, or `None` for an error that did not come from it.
 pub fn sqlstate(e: Error): String? {
     const at = e.message.find("(SQLSTATE ")?
     const start = at + 10
@@ -1102,7 +1135,7 @@ pub fn sqlstate(e: Error): String? {
     return Some(e.message[start..start + 5].copy())
 }
 
-// Reads the fields of a message body.
+/// Reads the fields of a message body.
 struct Body {
     data: List<u8>
     pos: i64 = 0
@@ -1131,7 +1164,7 @@ struct Body {
         self.pos += n
     }
 
-    // Text up to a 0 byte.
+    /// Text up to a 0 byte.
     fn cstr(mut self): String {
         var end = self.pos
         while end < self.data.len && self.data[end] != 0 {
@@ -1154,7 +1187,7 @@ struct Body {
 
 // ---------- values ----------
 
-// A column in PostgreSQL's text form, by the type's OID.
+/// A column in PostgreSQL's text form, by the type's OID.
 fn decode_text(oid: i64, b: [u8]): Value {
     return match oid {
         // bool
@@ -1182,7 +1215,7 @@ fn float_of(s: str): f64 {
     }
 }
 
-// `\x0a1b` (hex), or the older escape form with `\ooo` and `\\`.
+/// `\x0a1b` (hex), or the older escape form with `\ooo` and `\\`.
 fn bytea(b: [u8]): List<u8> {
     if b.len >= 2 && b[0] == '\\' && b[1] == 'x' {
         return encoding.hex_decode(String.from_utf8_lossy(b[2..b.len])) ?? b.iter().to_list()
@@ -1204,9 +1237,9 @@ fn bytea(b: [u8]): List<u8> {
     return out
 }
 
-// A value's type OID, format and bytes for `Bind`: integers as `int8`, reals as `float8`,
-// booleans as `bool`, blobs as `bytea` in binary, and text with no type, for the server to
-// read as the column or operator needs.
+/// A value's type OID, format and bytes for `Bind`: integers as `int8`, reals as `float8`,
+/// booleans as `bool`, blobs as `bytea` in binary, and text with no type, for the server to
+/// read as the column or operator needs.
 fn param_oid(v: Value): i64 {
     return match v {
         Bool(_) => 16,
@@ -1257,7 +1290,7 @@ fn put_cstr(mut out: List<u8>, s: str) {
     out.push(0)
 }
 
-// A message: its type, its length, and its body.
+/// A message: its type, its length, and its body.
 fn message(kind: u8, body: [u8]): List<u8> {
     var out: List<u8> = [kind]
     put_i32(mut out, body.len + 4)
@@ -1265,15 +1298,15 @@ fn message(kind: u8, body: [u8]): List<u8> {
     return out
 }
 
-// `Query`: the simple protocol, which runs every statement in `sql` in turn.
+/// `Query`: the simple protocol, which runs every statement in `sql` in turn.
 fn simple(sql: str): List<u8> {
     var b = List<u8>.new()
     put_cstr(mut b, sql)
     return message('Q', b)
 }
 
-// `Parse`, `Bind`, `Describe` when rows are wanted, `Execute` and `Sync`: one statement with its
-// values sent apart from it.
+/// `Parse`, `Bind`, `Describe` when rows are wanted, `Execute` and `Sync`: one statement with its
+/// values sent apart from it.
 fn extended(sql: str, params: [Value], describe: bool): List<u8> {
     var parse = List<u8>.new()
     put_cstr(mut parse, "")
@@ -1320,7 +1353,7 @@ fn copy_fail(): List<u8> {
     return message('f', b)
 }
 
-// `SSLRequest`: asks whether the server speaks TLS.
+/// `SSLRequest`: asks whether the server speaks TLS.
 fn ssl_request(): List<u8> {
     var out = List<u8>.new()
     put_i32(mut out, 8)
@@ -1328,7 +1361,7 @@ fn ssl_request(): List<u8> {
     return out
 }
 
-// The `StartupMessage`: protocol 3.0, the user, the database and the settings.
+/// The `StartupMessage`: protocol 3.0, the user, the database and the settings.
 fn startup(c: Config): List<u8> {
     var b = List<u8>.new()
     put_i32(mut b, 196608)
@@ -1369,7 +1402,7 @@ fn new_conn(n: net.Conn): Conn {
     return Conn { net: n.copy(), inbox: Mutex.new(Inbox {}), state: Mutex.new(State {}), gate: gate }
 }
 
-// Whether `sslmode` asks for TLS, insists on it, and checks the certificate.
+/// Whether `sslmode` asks for TLS, insists on it, and checks the certificate.
 fn tls_wanted(c: Config): (bool, bool, bool) {
     return match c.sslmode {
         "disable" => (false, false, false),
@@ -1472,7 +1505,7 @@ fn open_conn_blocking(c: Config): Result<Conn> {
     return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
 }
 
-// Signing in: answers each message of the server's until it is ready for queries.
+/// Signing in: answers each message of the server's until it is ready for queries.
 struct Login {
     user: String
     password: String
@@ -1484,7 +1517,7 @@ struct Login {
         return error("cannot sign in to PostgreSQL at {self.place} as \"{self.user}\": {why}")
     }
 
-    // What to send back; nothing when there is nothing to say.
+    /// What to send back; nothing when there is nothing to say.
     fn step(mut self, own m: Msg, c: Conn): Result<List<u8>> {
         var b = Body { data: m.body }
         match m.kind {
@@ -1587,7 +1620,7 @@ struct Login {
     }
 }
 
-// `md5` and the hex MD5 of the hex MD5 of the password and user, then the salt.
+/// `md5` and the hex MD5 of the hex MD5 of the password and user, then the salt.
 fn md5_password(user: str, password: str, salt: [u8]): String {
     const inner = encoding.hex(crypto.md5("{password}{user}".bytes().to_list()))
     var second = inner.bytes().to_list()
@@ -1597,9 +1630,9 @@ fn md5_password(user: str, password: str, salt: [u8]): String {
 
 // ---------- SCRAM-SHA-256 ----------
 
-// The client's side of a SCRAM-SHA-256 login (RFC 5802 and RFC 7677), as PostgreSQL uses it:
-// `client_first`, then `client_final` given the server's first message, then `verify` given its
-// last, which proves the server knew the password too. Without channel binding.
+/// The client's side of a SCRAM-SHA-256 login (RFC 5802 and RFC 7677), as PostgreSQL uses it:
+/// `client_first`, then `client_final` given the server's first message, then `verify` given its
+/// last, which proves the server knew the password too. Without channel binding.
 pub struct Scram {
     user: String = ""
     password: String = ""
@@ -1607,21 +1640,21 @@ pub struct Scram {
     bare: String = ""
     expected: List<u8> = []
 
-    // A login for `user` (`n=` in the first message) with `password`, prepared as SASLprep
-    // says (spaces and characters that mean nothing are mapped; there is no Unicode
-    // normalization). The nonce is random unless given.
+    /// A login for `user` (`n=` in the first message) with `password`, prepared as SASLprep
+    /// says (spaces and characters that mean nothing are mapped; there is no Unicode
+    /// normalization). The nonce is random unless given.
     pub fn new(user: str, password: str, nonce: str = ""): Scram {
         const n = if nonce.is_empty() { encoding.base64(crypto.random_bytes(18)) } else { nonce.copy() }
         return Scram { user: user.replace("=", "=3D").replace(",", "=2C"), password: saslprep(password), nonce: n }
     }
 
-    // `n,,n=user,r=nonce`
+    /// `n,,n=user,r=nonce`
     pub fn client_first(mut self): String {
         self.bare = "n={self.user},r={self.nonce}"
         return "n,,{self.bare}"
     }
 
-    // `c=biws,r=nonce,p=proof`, answering the server's `r=nonce,s=salt,i=iterations`.
+    /// `c=biws,r=nonce,p=proof`, answering the server's `r=nonce,s=salt,i=iterations`.
     pub fn client_final(mut self, server_first: str): Result<String> {
         var r = ""
         var s = ""
@@ -1663,7 +1696,7 @@ pub struct Scram {
         return "{without_proof},p={encoding.base64(proof)}"
     }
 
-    // Checks the server's `v=signature`; `e=reason` is the server refusing.
+    /// Checks the server's `v=signature`; `e=reason` is the server refusing.
     pub fn verify(self, server_final: str): Result<void> {
         if server_final.starts_with("e=") {
             return error("the server refused the SCRAM login: {server_final[2..server_final.len]}")
@@ -1679,8 +1712,8 @@ pub struct Scram {
     }
 }
 
-// SASLprep (RFC 4013) as far as it goes without Unicode tables: spaces of other kinds become
-// a plain space, and characters that mean nothing are dropped. Other text is kept as it is.
+/// SASLprep (RFC 4013) as far as it goes without Unicode tables: spaces of other kinds become
+/// a plain space, and characters that mean nothing are dropped. Other text is kept as it is.
 fn saslprep(password: str): String {
     var ascii = true
     for b in password.bytes() {

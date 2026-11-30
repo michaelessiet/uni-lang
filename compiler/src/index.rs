@@ -43,6 +43,8 @@ pub struct Member {
     pub detail: String,
     /// For a function: its parameters' names, to fill in as a snippet.
     pub params: Option<Vec<String>>,
+    /// Its documentation comment, as Markdown.
+    pub doc: Option<String>,
 }
 
 /// A place where a name follows a dot, with what could stand there.

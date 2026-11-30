@@ -7,6 +7,7 @@ mod cimport;
 mod codegen;
 mod dev;
 mod diag;
+mod doc;
 mod exhaust;
 mod explain;
 mod fmt;
@@ -23,6 +24,7 @@ mod parser;
 mod pkg;
 mod sha256;
 mod source;
+mod testrun;
 mod toml;
 mod toolchain;
 mod typeargs;
@@ -75,7 +77,9 @@ fn main() {
         "run" => cmd_run(rest),
         "build" => cmd_build(rest),
         "check" => cmd_check(rest),
-        "test" => cmd_test(rest),
+        "test" => testrun::cmd_test(rest),
+        "bench" => testrun::cmd_bench(rest),
+        "doc" => doc::cmd_doc(rest),
         "--version" | "version" => {
             println!("uni {}", env!("CARGO_PKG_VERSION"));
             0
@@ -523,7 +527,7 @@ fn c_compiler() -> String {
     "cc".to_string()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct BuildOptions {
     release: bool,
     cpu_native: bool,
@@ -960,149 +964,13 @@ fn cmd_run(args: &[String]) -> i32 {
     }
 }
 
-fn cmd_test(args: &[String]) -> i32 {
-    let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned();
-    let paths = positional(args, &["--filter", "--sanitize"]);
-    let files = uni_files(&paths);
-    let single = paths.len() == 1 && !Path::new(&paths[0]).is_dir();
-    let mut opts = BuildOptions { test: true, ..Default::default() };
-    if let Err(e) = test_build_options(args, &mut opts) {
-        ui::error(&e);
-        return 2;
-    }
-    // For people: a tick or a cross per test with its time, and a summary. Otherwise the plain
-    // lines the specification gives.
-    let pretty = ui::fancy(ui::Stream::Out);
-    let p = ui::Paint::of(ui::Stream::Out);
-    let started = std::time::Instant::now();
-    if single && !pretty {
-        let src = load(&files[0].0);
-        return match build(&src, &opts) {
-            Some(a) => run_tests(&a.exe, filter.as_deref(), TestStyle::Direct).2,
-            None => 1,
-        };
-    }
-    // Every file with tests, each built as the start of a program.
-    let (mut passed, mut failed, mut broken, mut count) = (0, 0, 0, 0);
-    for (file, root) in files {
-        // Files whose tests the filter leaves out are not built or counted.
-        let wanted = |l: &str| l.starts_with("test \"") && filter.as_deref().map(|f| l.contains(f)).unwrap_or(true);
-        let has_tests = std::fs::read_to_string(&file).map(|t| t.lines().any(wanted)).unwrap_or(false);
-        if !has_tests && !single {
-            continue;
-        }
-        count += 1;
-        if pretty {
-            println!("{}", p.bold(&file));
-        } else {
-            println!("{}", file);
-        }
-        let src = load_in(&file, root.as_deref());
-        let Some(a) = build(&src, &opts) else {
-            broken += 1;
-            continue;
-        };
-        let (ok, bad, _) = run_tests(&a.exe, filter.as_deref(), if pretty { TestStyle::Pretty } else { TestStyle::Quiet });
-        passed += ok;
-        failed += bad;
-    }
-    let files = if count == 1 { "1 file".to_string() } else { format!("{} files", count) };
-    if pretty {
-        let mut parts = vec![if passed > 0 { p.bold_green(&format!("{} passed", passed)) } else { p.dim("0 passed") }];
-        parts.push(if failed > 0 { p.bold_red(&format!("{} failed", failed)) } else { p.dim("0 failed") });
-        if broken > 0 {
-            parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "file"))));
-        }
-        println!("\n {}  {}", parts.join("  "), p.dim(&format!("{} · {}", files, ui::duration(started.elapsed()))));
-    } else if broken > 0 {
-        println!("{} passed, {} failed, {} file{} did not build (in {})", passed, failed, broken, if broken == 1 { "" } else { "s" }, files);
-    } else {
-        println!("{} passed, {} failed (in {})", passed, failed, files);
-    }
-    if failed > 0 || broken > 0 {
-        1
-    } else {
-        0
-    }
-}
-
-/// The build options `uni test` takes (`--sanitize`), with the C compiler they need and the
-/// sanitizers' settings for the test programs.
-fn test_build_options(args: &[String], opts: &mut BuildOptions) -> Result<(), String> {
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--filter" {
-            i += 1;
-        } else if args[i].starts_with('-') {
-            opts.read_flag(args, &mut i, "test")?;
-        }
-        i += 1;
-    }
+/// Chooses the C compiler that the build options of `uni test` and `uni bench` need
+/// (`--sanitize`, read by `testrun.rs`), and sets the sanitizers' settings for the programs
+/// they run.
+fn test_build_options(opts: &mut BuildOptions) -> Result<(), String> {
     opts.resolve()?;
     toolchain::set_sanitizer_env(&opts.sanitize);
     Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum TestStyle {
-    /// The test program writes straight to the terminal or pipe, its own total included.
-    Direct,
-    /// Its lines are passed on without the total, so one total can cover several files.
-    Quiet,
-    /// Its lines are shown again for people: `✓ name  1.2ms`.
-    Pretty,
-}
-
-/// Runs a test binary. Returns the passed and failed counts and the exit status.
-fn run_tests(exe: &Path, filter: Option<&str>, style: TestStyle) -> (usize, usize, i32) {
-    use std::io::BufRead;
-    let mut cmd = Command::new(exe);
-    if let Some(f) = filter {
-        cmd.env("UNI_TEST_FILTER", f);
-    }
-    if style == TestStyle::Direct {
-        return match cmd.status() {
-            Ok(s) => (0, 0, s.code().unwrap_or(101)),
-            Err(e) => {
-                ui::error(&format!("cannot run {}: {}", exe.display(), e));
-                (0, 0, 2)
-            }
-        };
-    }
-    if style == TestStyle::Pretty {
-        cmd.env("UNI_TEST_TIMES", "1");
-    }
-    cmd.stdout(std::process::Stdio::piped());
-    let Ok(mut child) = cmd.spawn() else { return (0, 0, 2) };
-    let p = ui::Paint::of(ui::Stream::Out);
-    let (mut passed, mut failed) = (0, 0);
-    // Lines are shown as they arrive, so a slow test is seen while it runs.
-    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
-        let result = line.strip_prefix("ok      ").map(|r| (true, r)).or_else(|| line.strip_prefix("FAILED  ").map(|r| (false, r)));
-        match result {
-            Some((ok, _)) if ok => passed += 1,
-            Some(_) => failed += 1,
-            None if line.ends_with(" failed") && line.contains(" passed, ") => continue,
-            None => {}
-        }
-        match (style, result) {
-            (TestStyle::Pretty, Some((ok, rest))) => {
-                let (name, micros) = match rest.rsplit_once('\t') {
-                    Some((n, t)) => (n, t.parse::<u64>().ok()),
-                    None => (rest, None),
-                };
-                let time = micros.map(|us| p.dim(&format!("  {}", ui::duration(std::time::Duration::from_micros(us))))).unwrap_or_default();
-                if ok {
-                    println!("  {} {}{}", p.bold_green("✓"), name, time);
-                } else {
-                    println!("  {} {}{}", p.bold_red("✗"), p.red(name), time);
-                }
-            }
-            _ => println!("{}", line),
-        }
-    }
-    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(101);
-    (passed, failed, code)
 }
 
 fn cmd_build(args: &[String]) -> i32 {

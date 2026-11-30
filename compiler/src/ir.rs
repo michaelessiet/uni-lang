@@ -226,6 +226,8 @@ pub enum Builtin {
     NowMs,
     /// `dev.keep(value)` and `dev.checkpoint()`: for `uni dev`, and nothing otherwise.
     DevKeep,
+    /// `bench.keep(value)`: the value, kept from the optimizer.
+    BenchKeep,
     DevCheckpoint,
     TaskCancel,
     TaskIsDone,
@@ -669,6 +671,8 @@ pub struct Program {
     pub enums: Vec<EnumDef>,
     pub fns: Vec<Function>,
     pub tests: Vec<FnId>,
+    /// `@bench` functions of the entry file, run by `uni bench`.
+    pub benches: Vec<FnId>,
     pub main: Option<FnId>,
     pub interfaces: Vec<IfaceDef>,
     pub param_names: Vec<String>,

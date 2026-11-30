@@ -1,13 +1,33 @@
-// HTTP/1.1 over TCP, and over TLS for `https`.
-//
-// The server answers each connection in a task of its own, keeps connections alive between
-// requests, limits sizes and times, and routes requests to async handlers through a `Router`
-// with path parameters, middleware, static files, CORS and WebSockets. The client reuses
-// connections, follows redirects, uses proxies, has time limits, and decompresses responses
-// sent with `content-encoding: gzip` or `deflate`.
-//
-// In async code the functions return tasks to `await`; each has a `_blocking` version for code
-// that is not async. Header names are kept in lower case.
+//! HTTP/1.1 over TCP, and over TLS for `https`.
+//!
+//! The server answers each connection in a task of its own, keeps connections alive between
+//! requests, limits sizes and times, and routes requests to async handlers through a `Router`
+//! with path parameters, middleware, static files, CORS and WebSockets. The client reuses
+//! connections, follows redirects, uses proxies, has time limits, and decompresses responses
+//! sent with `content-encoding: gzip` or `deflate`.
+//!
+//! In async code the functions return tasks to `await`; each has a `_blocking` version for code
+//! that is not async. Header names are kept in lower case.
+//!
+//! ```uni
+//! import http
+//!
+//! async fn hello(req: http.Request): http.Response {
+//!     const name = req.query("name") ?? "world"
+//!     return http.text(200, "hello, {name}")
+//! }
+//!
+//! async fn main(): Result<void> {
+//!     var r = http.Router {}
+//!     r.get("/hello", hello)
+//!     const server = http.listen(0)?          // port 0: any free port
+//!     const serving = server.serve(r)
+//!     const res = await http.get("http://127.0.0.1:{server.port()}/hello?name=Ada")?
+//!     assert res.text() == "hello, Ada"
+//!     server.stop()
+//!     await serving?
+//! }
+//! ```
 import compress
 import crypto
 import date
@@ -19,29 +39,34 @@ import os
 import random
 import time
 
-// What answers a request.
+/// What answers a request.
 pub type Handler = fn(Request): Task<Response>
 
-// What runs around the handler: it may answer by itself, or pass the request on with
-// `await next.run(req)`, and change what comes back.
+/// What runs around the handler: it may answer by itself, or pass the request on with
+/// `await next.run(req)`, and change what comes back.
 pub type Middleware = fn(Request, Next): Task<Response>
 
+/// A request, as a handler gets it or as the client sends it.
 pub struct Request {
+    /// `GET`, `POST` and so on, in upper case.
     pub method: String
-    // The path with its query, as in `/search?q=uni`.
+    /// The path with its query, as in `/search?q=uni`.
     pub target: String
+    /// `HTTP/1.1` or `HTTP/1.0`.
     pub version: String = "HTTP/1.1"
+    /// Headers by name, in lower case; `header` reads one.
     pub headers: Map<String, String> = Map<String, String>.new()
+    /// The body as it arrived; `text`, `json`, `form` and `multipart` read it.
     pub body: List<u8> = List<u8>.new()
-    // The parts of the path a route named, as `id` in `/users/:id`.
+    /// The parts of the path a route named, as `id` in `/users/:id`.
     pub params: Map<String, String> = Map<String, String>.new()
 
-    // A header by name, in any case.
+    /// A header by name, in any case.
     pub fn header(self, name: str): String? {
         return self.headers.get(name.to_lower()).copy()
     }
 
-    // The path without the query.
+    /// The path without the query.
     pub fn path(self): str {
         return match self.target.find("?") {
             Some(i) => self.target[0..i],
@@ -49,17 +74,17 @@ pub struct Request {
         }
     }
 
-    // A path parameter, as `id` for the route `/users/:id`.
+    /// A path parameter, as `id` for the route `/users/:id`.
     pub fn param(self, name: str): String? {
         return self.params.get(name).copy()
     }
 
-    // A query parameter, decoded: `q` in `/search?q=hello%20uni`.
+    /// A query parameter, decoded: `q` in `/search?q=hello%20uni`.
     pub fn query(self, name: str): String? {
         return self.queries().get(name).copy()
     }
 
-    // Every query parameter; the last one wins when a name repeats.
+    /// Every query parameter; the last one wins when a name repeats.
     pub fn queries(self): Map<String, String> {
         const q = match self.target.find("?") {
             Some(i) => self.target[i + 1..self.target.len],
@@ -68,21 +93,22 @@ pub struct Request {
         return parse_form(q)
     }
 
-    // The body as text; bytes that are not UTF-8 become U+FFFD.
+    /// The body as text; bytes that are not UTF-8 become U+FFFD.
     pub fn text(self): String {
         return String.from_utf8_lossy(self.body)
     }
 
+    /// The body read as JSON.
     pub fn json(self): Result<json.Value> {
         return json.parse(String.from_utf8(self.body)?)
     }
 
-    // The fields of an `application/x-www-form-urlencoded` body.
+    /// The fields of an `application/x-www-form-urlencoded` body.
     pub fn form(self): Map<String, String> {
         return parse_form(String.from_utf8_lossy(self.body))
     }
 
-    // The parts of a `multipart/form-data` body, as an upload form sends.
+    /// The parts of a `multipart/form-data` body, as an upload form sends.
     pub fn multipart(self): Result<List<Part>> {
         const ct = self.header("content-type") ?? "".copy()
         const at = ct.find("boundary=") ?? -1
@@ -99,11 +125,12 @@ pub struct Request {
         return parse_multipart(self.body, boundary)
     }
 
-    // A cookie the client sent.
+    /// A cookie the client sent.
     pub fn cookie(self, name: str): String? {
         return self.cookies().get(name).copy()
     }
 
+    /// Every cookie the client sent, by name.
     pub fn cookies(self): Map<String, String> {
         var out = Map<String, String>.new()
         if const header = self.headers.get("cookie") {
@@ -118,7 +145,7 @@ pub struct Request {
         return out
     }
 
-    // Whether the client asked to keep the connection open after this request.
+    /// Whether the client asked to keep the connection open after this request.
     pub fn keep_alive(self): bool {
         const c = (self.header("connection") ?? "".copy()).to_lower()
         if self.version == "HTTP/1.0" {
@@ -128,41 +155,53 @@ pub struct Request {
     }
 }
 
-// One part of a multipart body: a form field, or a file with its name.
+/// One part of a multipart body: a form field, or a file with its name.
 pub struct Part {
+    /// The form field's name.
     pub name: String
+    /// The file's name, for a file; `None` for other fields.
     pub filename: String?
+    /// The part's content type; `text/plain` when it gives none.
     pub content_type: String
+    /// The part's own headers, by name in lower case.
     pub headers: Map<String, String>
+    /// The part's contents.
     pub data: List<u8>
 
+    /// The contents as text; bytes that are not UTF-8 become U+FFFD.
     pub fn text(self): String {
         return String.from_utf8_lossy(self.data)
     }
 }
 
+/// A response: what a handler returns, or what the client got. `http.text`, `http.json` and
+/// the functions beside them make one.
 pub struct Response implements Display {
+    /// The status code, as 200 or 404.
     pub status: i64
+    /// Headers by name, in lower case; `set_header` and `header` keep to that.
     pub headers: Map<String, String> = Map<String, String>.new()
+    /// The body; `text` and `json` read it.
     pub body: List<u8> = List<u8>.new()
-    // `set-cookie` lines; there may be several.
+    /// `set-cookie` lines; there may be several.
     pub cookies: List<String> = List<String>.new()
-    // When set, the server sends the body as these pieces arrive, until the channel closes.
+    /// When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
-    // Set by a WebSocket route: the index of its handler.
+    /// Set by a WebSocket route: the index of its handler.
     upgrade: i64 = -1
 
-    // A header by name, in any case.
+    /// A header by name, in any case.
     pub fn header(self, name: str): String? {
         return self.headers.get(name.to_lower()).copy()
     }
 
+    /// Sets a header, replacing one of the same name in any case.
     pub fn set_header(mut self, name: str, value: str) {
         self.headers[name.to_lower()] = value.copy()
     }
 
-    // Adds a `set-cookie` header. A `max_age` of 0 or more sets how many seconds it lasts;
-    // 0 deletes the cookie.
+    /// Adds a `set-cookie` header. A `max_age` of 0 or more sets how many seconds it lasts;
+    /// 0 deletes the cookie.
     pub fn set_cookie(mut self, name: str, value: str, max_age: i64 = -1, path: str = "/", http_only: bool = true, secure: bool = false, same_site: str = "Lax") {
         var c = "{name}={value}; Path={path}"
         if max_age >= 0 {
@@ -180,44 +219,56 @@ pub struct Response implements Display {
         self.cookies.push(c)
     }
 
-    // Whether the status is 2xx.
+    /// Whether the status is 2xx.
     pub fn ok(self): bool {
         return self.status >= 200 && self.status < 300
     }
 
-    // The body as text; bytes that are not UTF-8 become U+FFFD.
+    /// The body as text; bytes that are not UTF-8 become U+FFFD.
     pub fn text(self): String {
         return String.from_utf8_lossy(self.body)
     }
 
+    /// The body read as JSON.
     pub fn json(self): Result<json.Value> {
         return json.parse(String.from_utf8(self.body)?)
     }
 
+    /// The status, its reason and the size of the body: `404 Not Found (9 bytes)`.
     pub fn display(self): String {
         return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
     }
 }
 
-// A response with a text body and a content type.
+/// A response with a text body and a content type.
 pub fn respond(status: i64, body: str, content_type: str = "text/plain; charset=utf-8"): Response {
     var r = Response { status: status, body: body.bytes().to_list() }
     r.headers["content-type"] = content_type.copy()
     return r
 }
 
+/// A plain text response.
+///
+/// ```uni
+/// const r = http.text(200, "hello")
+/// assert r.header("content-type")! == "text/plain; charset=utf-8"
+/// assert r.text() == "hello"
+/// ```
 pub fn text(status: i64, body: str): Response {
     return respond(status, body)
 }
 
+/// An HTML response.
 pub fn html(status: i64, body: str): Response {
     return respond(status, body, "text/html; charset=utf-8")
 }
 
+/// A JSON response.
 pub fn json(status: i64, value: json.Value): Response {
     return respond(status, value.to_json(), "application/json")
 }
 
+/// A response with a body of bytes.
 pub fn bytes(status: i64, data: [u8], content_type: str = "application/octet-stream"): Response {
     var r = Response { status: status }
     r.body.extend(data)
@@ -225,32 +276,33 @@ pub fn bytes(status: i64, data: [u8], content_type: str = "application/octet-str
     return r
 }
 
-// A response with no body.
+/// A response with no body.
 pub fn empty(status: i64): Response {
     return Response { status: status }
 }
 
+/// A redirect to `location`: 302 unless `status` says otherwise (301, 303, 307 or 308).
 pub fn redirect(location: str, status: i64 = 302): Response {
     var r = Response { status: status }
     r.headers["location"] = location.copy()
     return r
 }
 
-// A response whose body is sent in pieces as they are sent to `chunks`, until it is closed.
+/// A response whose body is sent in pieces as they are sent to `chunks`, until it is closed.
 pub fn stream(status: i64, content_type: str, chunks: Channel<String>): Response {
     var r = Response { status: status, stream: Some(chunks) }
     r.headers["content-type"] = content_type.copy()
     return r
 }
 
-// Server-sent events: send each event, made with `http.event`, to `events`.
+/// Server-sent events: send each event, made with `http.event`, to `events`.
 pub fn event_stream(events: Channel<String>): Response {
     var r = stream(200, "text/event-stream", events)
     r.headers["cache-control"] = "no-cache".copy()
     return r
 }
 
-// One server-sent event.
+/// One server-sent event.
 pub fn event(data: str, name: str = "", id: str = ""): String {
     var out = String.new()
     if id.len > 0 {
@@ -282,9 +334,9 @@ struct Static {
     dir: String
 }
 
-// Sends requests to handlers by method and path. Patterns are paths whose parts may be
-// `:name`, which matches one part, or `*name` at the end, which matches the rest:
-// `/users/:id`, `/files/*path`. A path that matches with another method gets 405.
+/// Sends requests to handlers by method and path. Patterns are paths whose parts may be
+/// `:name`, which matches one part, or `*name` at the end, which matches the rest:
+/// `/users/:id`, `/files/*path`. A path that matches with another method gets 405.
 pub struct Router {
     routes: List<Route> = List<Route>.new()
     sockets: List<SocketRoute> = List<SocketRoute>.new()
@@ -293,69 +345,76 @@ pub struct Router {
     fallback: Handler? = None
     cors_origin: String = ""
 
+    /// Sends requests with `method` whose path matches `pattern` to `handler`.
     pub fn route(mut self, method: str, pattern: str, own handler: Handler) {
         self.routes.push(Route { method: method.to_upper(), parts: split_path(pattern), handler: handler })
     }
 
+    /// A route for `GET` requests.
     pub fn get(mut self, pattern: str, own handler: Handler) {
         self.route("GET", pattern, handler)
     }
 
+    /// A route for `POST` requests.
     pub fn post(mut self, pattern: str, own handler: Handler) {
         self.route("POST", pattern, handler)
     }
 
+    /// A route for `PUT` requests.
     pub fn put(mut self, pattern: str, own handler: Handler) {
         self.route("PUT", pattern, handler)
     }
 
+    /// A route for `PATCH` requests.
     pub fn patch(mut self, pattern: str, own handler: Handler) {
         self.route("PATCH", pattern, handler)
     }
 
+    /// A route for `DELETE` requests.
     pub fn delete(mut self, pattern: str, own handler: Handler) {
         self.route("DELETE", pattern, handler)
     }
 
-    // Any method.
+    /// Any method.
     pub fn any(mut self, pattern: str, own handler: Handler) {
         self.route("*", pattern, handler)
     }
 
-    // A WebSocket endpoint: `handler` gets the connection once the handshake is done.
+    /// A WebSocket endpoint: `handler` gets the connection once the handshake is done.
     pub fn websocket(mut self, pattern: str, own handler: fn(WebSocket): Task<void>) {
         self.sockets.push(SocketRoute { parts: split_path(pattern), handler: handler })
     }
 
-    // Middleware runs in the order it is added, around every request.
+    /// Middleware runs in the order it is added, around every request.
     pub fn use(mut self, own m: Middleware) {
         self.middleware.push(m)
     }
 
-    // Serves the files under `dir` for paths under `prefix`, as `/assets/app.js` from
-    // `public/app.js`. A folder serves its `index.html`.
+    /// Serves the files under `dir` for paths under `prefix`, as `/assets/app.js` from
+    /// `public/app.js`. A folder serves its `index.html`.
     pub fn static_files(mut self, prefix: str, dir: str) {
         const p = if prefix.ends_with("/") { prefix[0..prefix.len - 1] } else { prefix }
         self.statics.push(Static { prefix: p.copy(), dir: dir.copy() })
     }
 
-    // Answers requests that match no route; by default they get 404.
+    /// Answers requests that match no route; by default they get 404.
     pub fn otherwise(mut self, own handler: Handler) {
         self.fallback = Some(handler)
     }
 
-    // Lets pages from `origin` ("*" for any) call this server: answers preflight requests and
-    // adds `access-control-allow-origin` to every response.
+    /// Lets pages from `origin` ("*" for any) call this server: answers preflight requests and
+    /// adds `access-control-allow-origin` to every response.
     pub fn cors(mut self, origin: str) {
         self.cors_origin = origin.copy()
     }
 }
 
-// The rest of the middleware chain, and then the route.
+/// The rest of the middleware chain, and then the route.
 pub struct Next {
     router: shared Router
     index: i64
 
+    /// Passes the request on to the next middleware, or to its route after the last.
     pub async fn run(self, req: Request): Response {
         if self.index < self.router.middleware.len {
             const m = self.router.middleware[self.index]
@@ -375,7 +434,7 @@ fn split_path(pattern: str): List<String> {
     return out
 }
 
-// The parameters a pattern takes from a path, if it matches.
+/// The parameters a pattern takes from a path, if it matches.
 fn match_path(parts: [String], path: str): Map<String, String>? {
     const segs = split_path(path)
     var params = Map<String, String>.new()
@@ -462,7 +521,7 @@ async fn route_request(r: shared Router, req: Request): Response {
     return text(404, "not found\n")
 }
 
-// A file under `dir`; `..` and hidden names are refused.
+/// A file under `dir`; `..` and hidden names are refused.
 async fn static_file(dir: str, rel: str): Response {
     for part in rel.split("/") {
         if part == ".." || part.starts_with(".") || part.contains("\\") || part.contains_char(0 as char) {
@@ -489,7 +548,7 @@ async fn static_file(dir: str, rel: str): Response {
     }
 }
 
-// The content type for a file name, by its extension.
+/// The content type for a file name, by its extension.
 pub fn content_type_for(name: str): str {
     var ext = ""
     var i = name.len - 1
@@ -535,21 +594,21 @@ pub fn content_type_for(name: str): str {
     }
 }
 
-// Limits a server keeps to. Times are in milliseconds.
+/// Limits a server keeps to. Times are in milliseconds.
 pub struct Config {
-    // The largest request body; larger ones get 413.
+    /// The largest request body; larger ones get 413.
     pub max_body: i64 = 10485760
-    // The largest request line and headers; larger ones get 431.
+    /// The largest request line and headers; larger ones get 431.
     pub max_header: i64 = 65536
-    // How long a client may take to send a request once it has started.
+    /// How long a client may take to send a request once it has started.
     pub request_timeout_ms: i64 = 30000
-    // How long a connection may wait idle for its next request.
+    /// How long a connection may wait idle for its next request.
     pub idle_timeout_ms: i64 = 60000
-    // How long a response may take to be written.
+    /// How long a response may take to be written.
     pub write_timeout_ms: i64 = 30000
-    // Connections served at once; more wait to be accepted.
+    /// Connections served at once; more wait to be accepted.
     pub max_connections: i64 = 1024
-    // Writes one line per request to standard output.
+    /// Writes one line per request to standard output.
     pub log: bool = false
 }
 
@@ -558,17 +617,18 @@ struct State {
     open: i64 = 0
 }
 
-// A server: `serve` answers every connection in a task of its own.
+/// A server: `serve` answers every connection in a task of its own.
 pub struct Server {
     listener: net.Listener
     config: Config
     state: Mutex<State>
 
+    /// The port the server listens on, which `listen(0)` chose.
     pub fn port(self): i64 {
         return self.listener.port
     }
 
-    // Routes requests through `router` until `stop` is called.
+    /// Routes requests through `router` until `stop` is called.
     pub async fn serve(self, own router: Router): Result<void> {
         const r = shared router
         var open: List<Task<void>> = []
@@ -598,19 +658,19 @@ pub struct Server {
         self.listener.close()
     }
 
-    // Answers every request with `handler` until `stop` is called.
+    /// Answers every request with `handler` until `stop` is called.
     pub async fn run(self, own handler: Handler): Result<void> {
         var r = Router {}
         r.otherwise(handler)
         return await self.serve(r)
     }
 
-    // Stops accepting connections; `serve` returns once the open ones have finished.
+    /// Stops accepting connections; `serve` returns once the open ones have finished.
     pub fn stop(self) {
         self.state.lock().stopping = true
     }
 
-    // Waits for one connection, answers its requests, and returns when it closes.
+    /// Waits for one connection, answers its requests, and returns when it closes.
     pub async fn handle_one(self, own handler: Handler): Result<void> {
         const conn = await self.listener.accept()?
         var r = Router {}
@@ -619,7 +679,7 @@ pub struct Server {
         await connection(self, shared r, conn)
     }
 
-    // Answers one connection on this thread with a handler that is not async.
+    /// Answers one connection on this thread with a handler that is not async.
     @blocking
     pub fn handle_one_blocking(self, handler: fn(Request): Response): Result<void> {
         const conn = self.listener.accept_blocking()?.with_timeout(self.config.request_timeout_ms)
@@ -675,7 +735,7 @@ pub struct Server {
         conn.close()
     }
 
-    // Answers connections one at a time on this thread until `stop` is called.
+    /// Answers connections one at a time on this thread until `stop` is called.
     @blocking
     pub fn run_blocking(self, handler: fn(Request): Response): Result<void> {
         while !self.state.lock().stopping {
@@ -683,28 +743,28 @@ pub struct Server {
         }
     }
 
-    // Closes the listening socket at once, for every copy of the server.
+    /// Closes the listening socket at once, for every copy of the server.
     pub fn close(own self) {
         self.listener.close()
     }
 }
 
-// Listens on `port` of every address; port 0 picks a free port.
+/// Listens on `port` of every address; port 0 picks a free port.
 pub fn listen(port: i64, config: Config = Config {}): Result<Server> {
     const l = net.listen("", port)?
     return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
-// Listens for `https` with a certificate chain and its private key, as PEM files.
+/// Listens for `https` with a certificate chain and its private key, as PEM files.
 pub fn listen_tls(port: i64, cert_file: str, key_file: str, config: Config = Config {}): Result<Server> {
     const l = net.listen_tls("", port, cert_file, key_file)?
     return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
-// What reading a request found so far.
+/// What reading a request found so far.
 enum Parse {
     More
-    // The headers asked for `100 Continue` before the body.
+    /// The headers asked for `100 Continue` before the body.
     Continue
     Done(req: Request, used: i64)
     Bad(status: i64, why: String)
@@ -724,7 +784,7 @@ fn drop_front(b: [u8], n: i64): List<u8> {
     return out
 }
 
-// One connection: requests one after another, while the client keeps it open.
+/// One connection: requests one after another, while the client keeps it open.
 async fn connection(server: Server, r: shared Router, base: net.Conn) {
     const cfg = server.config
     const conn = base.with_timeout(cfg.write_timeout_ms)
@@ -810,7 +870,7 @@ async fn connection(server: Server, r: shared Router, base: net.Conn) {
     server.state.lock().open -= 1
 }
 
-// Writes a response; whether it all went out.
+/// Writes a response; whether it all went out.
 async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
     if (await conn.write(response_head(res, head_only, keep))).is_error() {
         return false
@@ -851,7 +911,7 @@ fn hex_of(n: i64): String {
     return String.from_utf8_lossy(rev)
 }
 
-// The status line and headers, ending in the blank line.
+/// The status line and headers, ending in the blank line.
 fn response_head(r: Response, head_only: bool, keep: bool): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
     for name, value in r.headers {
@@ -875,7 +935,7 @@ fn response_head(r: Response, head_only: bool, keep: bool): String {
 const DAYS: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-// `Sun, 06 Nov 1994 08:49:37 GMT`
+/// `Sun, 06 Nov 1994 08:49:37 GMT`
 pub fn http_date(unix_ms: i64): String {
     const d = date.from_unix_ms(unix_ms)
     const w = match d.weekday() {
@@ -894,7 +954,7 @@ fn two(n: i64): String {
     return if n < 10 { "0{n}" } else { "{n}" }
 }
 
-// A whole request, once `buf` holds one.
+/// A whole request, once `buf` holds one.
 fn parse_request(buf: [u8], max_header: i64, max_body: i64): Parse {
     const end = header_end(buf) ?? -1
     if end < 0 {
@@ -951,7 +1011,7 @@ fn parse_request(buf: [u8], max_header: i64, max_body: i64): Parse {
     return Parse.Done(req, used)
 }
 
-// A chunked body from the start of `b`, with the bytes it took; `None` while incomplete.
+/// A chunked body from the start of `b`, with the bytes it took; `None` while incomplete.
 fn dechunk_prefix(b: [u8], max: i64): Result<(List<u8>, i64)?> {
     var out = List<u8>.new()
     var i = 0
@@ -1016,7 +1076,7 @@ fn find_crlf(b: [u8], from: i64): i64? {
     return None
 }
 
-// `a=1&b=two%20words` as a map.
+/// `a=1&b=two%20words` as a map.
 fn parse_form(q: str): Map<String, String> {
     var out = Map<String, String>.new()
     for pair in q.split("&") {
@@ -1044,7 +1104,7 @@ fn index_of(b: [u8], pat: [u8], from: i64): i64? {
     return None
 }
 
-// A header parameter, as `name` in `form-data; name="field"; filename="a.txt"`.
+/// A header parameter, as `name` in `form-data; name="field"; filename="a.txt"`.
 fn header_param(value: str, key: str): String? {
     for item in value.split(";") {
         const p = item.trim()
@@ -1104,10 +1164,14 @@ fn parse_multipart(body: [u8], boundary: str): Result<List<Part>> {
 
 // ---------- WebSockets (RFC 6455) ----------
 
+/// A WebSocket message.
 pub enum Message implements Display {
+    /// A text message.
     Text(text: String)
+    /// A binary message.
     Binary(data: List<u8>)
 
+    /// The text of a text message, or the size of a binary one.
     pub fn display(self): String {
         return match self {
             Text(t) => t.copy(),
@@ -1118,24 +1182,24 @@ pub enum Message implements Display {
 
 struct SocketState {
     buf: List<u8> = List<u8>.new()
-    // A message that arrives in several frames.
+    /// A message that arrives in several frames.
     parts: List<u8> = List<u8>.new()
     parts_text: bool = false
     closed: bool = false
     close_sent: bool = false
 }
 
-// A WebSocket connection. Copies refer to the same connection, so one task may receive
-// while others send.
+/// A WebSocket connection. Copies refer to the same connection, so one task may receive
+/// while others send.
 pub struct WebSocket {
     conn: net.Conn
-    // Clients mask what they send; servers do not.
+    /// Clients mask what they send; servers do not.
     client: bool
     state: Mutex<SocketState>
-    // The largest message accepted.
+    /// The largest message accepted.
     pub max_message: i64 = 16777216
 
-    // The next message; `None` once the connection has closed. Pings are answered.
+    /// The next message; `None` once the connection has closed. Pings are answered.
     pub async fn receive(self): Result<Message?> {
         const reader = self.conn.with_timeout(0)
         while true {
@@ -1203,20 +1267,23 @@ pub struct WebSocket {
         return Ok(None)
     }
 
+    /// Sends a text message.
     pub fn send(self, text: str): Task<Result<void>> {
         return self.conn.write_bytes(frame_bytes(1, text.bytes().to_list(), self.client))
     }
 
+    /// Sends a binary message.
     pub fn send_bytes(self, data: [u8]): Task<Result<void>> {
         return self.conn.write_bytes(frame_bytes(2, data, self.client))
     }
 
+    /// Sends a ping; the other side answers with a pong, which `receive` takes care of.
     pub fn ping(self): Task<Result<void>> {
         return self.conn.write_bytes(frame_bytes(9, List<u8>.new(), self.client))
     }
 
-    // Starts the closing handshake, for every copy; `receive` gives `None` once the other side
-    // agrees. The connection itself closes then, or when the last copy is dropped.
+    /// Starts the closing handshake, for every copy; `receive` gives `None` once the other side
+    /// agrees. The connection itself closes then, or when the last copy is dropped.
     pub async fn close(own self, code: i64 = 1000): Result<void> {
         if self.state.lock().close_sent {
             return
@@ -1234,7 +1301,7 @@ struct Frame {
     used: i64
 }
 
-// One frame from the start of `b`; `None` while it has not all arrived.
+/// One frame from the start of `b`; `None` while it has not all arrived.
 fn read_frame(b: [u8], masked: bool, max: i64): Result<Frame?> {
     if b.len < 2 {
         return Ok(None)
@@ -1322,7 +1389,7 @@ fn ws_accept_key(key: str): String {
     return encoding.base64(crypto.sha1("{key}{WS_GUID}".bytes().to_list()))
 }
 
-// The server's side of the handshake.
+/// The server's side of the handshake.
 async fn accept_websocket(conn: net.Conn, req: Request): Result<WebSocket> {
     const key = req.header("sec-websocket-key") ?? "".copy()
     if key.len == 0 || req.header("sec-websocket-version") != Some("13".copy()) {
@@ -1339,7 +1406,7 @@ async fn accept_websocket(conn: net.Conn, req: Request): Result<WebSocket> {
     return WebSocket { conn: conn.with_timeout(30000), client: false, state: Mutex.new(SocketState {}) }
 }
 
-// Opens a WebSocket to a `ws://` or `wss://` URL.
+/// Opens a WebSocket to a `ws://` or `wss://` URL.
 pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
     const secure = url.starts_with("wss://")
     if !secure && !url.starts_with("ws://") {
@@ -1377,29 +1444,32 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
 
 // ---------- the client ----------
 
-// Makes requests. It keeps connections open for later requests to the same server, follows
-// redirects, and gives each connect, read and write at most `timeout_ms`.
+/// Makes requests. It keeps connections open for later requests to the same server, follows
+/// redirects, and gives each connect, read and write at most `timeout_ms`.
 pub struct Client {
+    /// How long each connect, read and write may take, in milliseconds.
     pub timeout_ms: i64 = 30000
-    // How many redirects to follow; 0 returns the redirect itself.
+    /// How many redirects to follow; 0 returns the redirect itself.
     pub max_redirects: i64 = 5
-    // Sent with every request.
+    /// Sent with every request.
     pub headers: Map<String, String> = Map<String, String>.new()
-    // Whether to keep connections open for later requests.
+    /// Whether to keep connections open for later requests.
     pub keep_alive: bool = true
     pool: Mutex<Map<String, List<net.Conn>>> = Mutex.new(Map<String, List<net.Conn>>.new())
 
+    /// A `GET` request, following redirects.
     pub async fn get(self, url: str): Result<Response> {
         return await self.send("GET", url, Map<String, String>.new(), List<u8>.new())
     }
 
+    /// A `POST` request with `body`, as JSON unless `content_type` says otherwise.
     pub async fn post(self, url: str, body: str, content_type: str = "application/json"): Result<Response> {
         var h = Map<String, String>.new()
         h["content-type"] = content_type.copy()
         return await self.send("POST", url, h, body.bytes().to_list())
     }
 
-    // Any request, following redirects.
+    /// Any request, following redirects.
     pub async fn send(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
         var m = method.to_upper()
         var target = url.copy()
@@ -1422,8 +1492,8 @@ pub struct Client {
         return error("unreachable")
     }
 
-    // One request, without following redirects. A connection kept from before may have been
-    // closed by the server; then the request is tried once more on a new one.
+    /// One request, without following redirects. A connection kept from before may have been
+    /// closed by the server; then the request is tried once more on a new one.
     async fn once(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
         const u = parse_url(url)?
         const proxy = proxy_for(u)
@@ -1477,11 +1547,13 @@ pub struct Client {
         return error("unreachable")
     }
 
+    /// `get` for code that is not async.
     @blocking
     pub fn get_blocking(self, url: str): Result<Response> {
         return self.send_blocking("GET", url, Map<String, String>.new(), List<u8>.new())
     }
 
+    /// `post` for code that is not async.
     @blocking
     pub fn post_blocking(self, url: str, body: str, content_type: str = "application/json"): Result<Response> {
         var h = Map<String, String>.new()
@@ -1489,6 +1561,7 @@ pub struct Client {
         return self.send_blocking("POST", url, h, body.bytes().to_list())
     }
 
+    /// `send` for code that is not async.
     @blocking
     pub fn send_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
         var m = method.to_upper()
@@ -1565,8 +1638,8 @@ pub struct Client {
         return error("unreachable")
     }
 
-    // Closes the connections kept for later requests, for every copy of the client. Those
-    // left are closed when the last copy is dropped.
+    /// Closes the connections kept for later requests, for every copy of the client. Those
+    /// left are closed when the last copy is dropped.
     pub fn close(own self) {
         const pool = self.pool.lock().copy()
         self.pool.lock().clear()
@@ -1578,33 +1651,52 @@ pub struct Client {
     }
 }
 
-// A client that closes each connection after its response, as the functions below use.
+/// A client that closes each connection after its response, as the functions below use.
 fn one_shot(): Client {
     return Client { keep_alive: false }
 }
 
+/// A `GET` request on a connection of its own; a `Client` keeps connections for later requests.
+///
+/// ```uni,no_run
+/// async fn main(): Result<void> {
+///     const res = await http.get("https://example.com/")?
+///     print("{res.status}: {res.text().len} characters")
+/// }
+/// ```
 pub async fn get(url: str): Result<Response> {
     return await one_shot().get(url)
 }
 
+/// A `POST` request on a connection of its own, with `body` as JSON unless `content_type`
+/// says otherwise.
 pub async fn post(url: str, body: str, content_type: str = "application/json"): Result<Response> {
     return await one_shot().post(url, body, content_type)
 }
 
+/// Any request on a connection of its own.
 pub async fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
     return await one_shot().send(method, url, headers, body.bytes().to_list())
 }
 
+/// `get` for code that is not async.
+///
+/// ```uni,no_run
+/// const res = http.get_blocking("https://example.com/")?
+/// print(res.status)
+/// ```
 @blocking
 pub fn get_blocking(url: str): Result<Response> {
     return one_shot().get_blocking(url)
 }
 
+/// `post` for code that is not async.
 @blocking
 pub fn post_blocking(url: str, body: str, content_type: str = "application/json"): Result<Response> {
     return one_shot().post_blocking(url, body, content_type)
 }
 
+/// `send` for code that is not async.
 @blocking
 pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
     return one_shot().send_blocking(method, url, headers, body.bytes().to_list())
@@ -1614,7 +1706,7 @@ fn is_redirect(status: i64): bool {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
 
-// Where a redirect leads: an absolute URL, or a path on the same server.
+/// Where a redirect leads: an absolute URL, or a path on the same server.
 fn resolve(base: str, location: str): Result<String> {
     if location.starts_with("http://") || location.starts_with("https://") {
         return location.copy()
@@ -1645,7 +1737,7 @@ fn pool_key(u: Url): String {
     return "{scheme}://{u.host}:{u.port}"
 }
 
-// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
+/// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
 fn request_bytes(method: str, u: Url, proxy: Proxy?, defaults: Map<String, String>, headers: Map<String, String>, body: [u8], keep: bool): List<u8> {
     const target = if proxy != None && !u.tls { "http://{u.host_header}{u.target}" } else { u.target.copy() }
     var head = "{method} {target} HTTP/1.1\r\nhost: {u.host_header}\r\n"
@@ -1677,7 +1769,7 @@ fn request_bytes(method: str, u: Url, proxy: Proxy?, defaults: Map<String, Strin
 
 // ---------- shared helpers ----------
 
-// The usual text for a status code.
+/// The usual text for a status code.
 pub fn reason(status: i64): str {
     return match status {
         100 => "Continue",
@@ -1724,7 +1816,7 @@ pub fn reason(status: i64): str {
     }
 }
 
-// `%41` and `+` in a query back to text.
+/// `%41` and `+` in a query back to text.
 pub fn decode(text: str): String {
     var out = List<u8>.new()
     var i = 0
@@ -1744,7 +1836,7 @@ pub fn decode(text: str): String {
     return String.from_utf8(out) ?? text.copy()
 }
 
-// Text made safe for a query: everything but letters, digits and `-_.~` as `%XX`.
+/// Text made safe for a query: everything but letters, digits and `-_.~` as `%XX`.
 pub fn encode(text: str): String {
     const digits = "0123456789ABCDEF"
     var out = String.new()
@@ -1795,7 +1887,7 @@ fn parse_url(url: str): Result<Url> {
 
 // Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
 
-// A proxy from `https_proxy` or `http_proxy` (either case), unless `no_proxy` lists the host.
+/// A proxy from `https_proxy` or `http_proxy` (either case), unless `no_proxy` lists the host.
 struct Proxy {
     host: String
     port: i64
@@ -1821,7 +1913,7 @@ fn proxy_for(u: Url): Proxy? {
     return None
 }
 
-// `http://user:secret@host:port/` as a host and port.
+/// `http://user:secret@host:port/` as a host and port.
 fn parse_proxy(text: str): Proxy? {
     const start = if text.starts_with("http://") { 7 } else { 0 }
     const after_user = match text.find("@") {
@@ -1839,8 +1931,8 @@ fn parse_proxy(text: str): Proxy? {
     return Proxy { host: host.copy(), port: port }
 }
 
-// Whether `no_proxy` names the host: `*`, the host itself, or a domain it is in. This
-// computer is never reached through a proxy.
+/// Whether `no_proxy` names the host: `*`, the host itself, or a domain it is in. This
+/// computer is never reached through a proxy.
 fn bypass(host: str): bool {
     if host == "localhost" || host.starts_with("127.") || host == "::1" || host == "[::1]" {
         return true
@@ -1870,7 +1962,7 @@ fn tunnel_request(u: Url): String {
     return "CONNECT {u.host}:{u.port} HTTP/1.1\r\nhost: {u.host}:{u.port}\r\n\r\n"
 }
 
-// The proxy's answer to `CONNECT`, once its headers have arrived.
+/// The proxy's answer to `CONNECT`, once its headers have arrived.
 fn tunnel_answer(u: Url, buf: [u8]): Result<bool> {
     const end = header_end(buf) ?? -1
     if end < 0 {
@@ -1933,7 +2025,7 @@ fn open_blocking(u: Url, proxy: Proxy?, timeout_ms: i64): Result<net.Conn> {
     return net.connect_blocking(u.host, u.port, timeout_ms)
 }
 
-// Where the blank line after the headers starts, if it has arrived.
+/// Where the blank line after the headers starts, if it has arrived.
 fn header_end(b: [u8]): i64? {
     var i = 0
     while i + 3 < b.len {
@@ -1945,7 +2037,7 @@ fn header_end(b: [u8]): i64? {
     return None
 }
 
-// Header lines after the first, into `headers`; the first line is returned.
+/// Header lines after the first, into `headers`; the first line is returned.
 fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
     const nl = text.find("\r\n") ?? text.len
     const rest = if nl < text.len { text[nl + 2..text.len] } else { "" }
@@ -1968,8 +2060,8 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
     return text[0..nl].copy()
 }
 
-// Whether `b` holds a whole response: its headers, and then as many bytes as `content-length`
-// says, or every chunk. A response with neither ends when the connection does.
+/// Whether `b` holds a whole response: its headers, and then as many bytes as `content-length`
+/// says, or every chunk. A response with neither ends when the connection does.
 fn response_done(b: [u8], head_only: bool): bool {
     const end = header_end(b) ?? -1
     if end < 0 {
@@ -2039,7 +2131,7 @@ fn hex(c: u8): i64 {
     return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
 }
 
-// The body of a `transfer-encoding: chunked` response.
+/// The body of a `transfer-encoding: chunked` response.
 fn dechunk(b: [u8]): Result<List<u8>> {
     var out = List<u8>.new()
     var i = 0

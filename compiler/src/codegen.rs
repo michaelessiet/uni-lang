@@ -2909,6 +2909,9 @@ impl<'a> Gen<'a> {
             for t in self.p.tests.clone() {
                 self.need(t);
             }
+            for b in self.p.benches.clone() {
+                self.need(b);
+            }
         } else if let Some(m) = self.p.main {
             self.need(m);
         }
@@ -3293,19 +3296,29 @@ impl<'a> Gen<'a> {
             s.push_str("    /*body*/\n");
         }
         if self.opts.test {
-            // `uni test --filter TEXT` runs only the tests whose names contain TEXT.
-            s.push_str("    int passed = 0, failed = 0;\n    const char *uni_filter = getenv(\"UNI_TEST_FILTER\");\n");
-            for &t in &self.p.tests {
+            // `uni test --filter TEXT` runs only the tests whose names contain TEXT;
+            // `UNI_TEST_ONLY=N` runs only the Nth test, and says nothing but its exit status,
+            // for `uni test`, which runs each test in a process of its own.
+            s.push_str("    int passed = 0, failed = 0;\n    const char *uni_filter = getenv(\"UNI_TEST_FILTER\");\n    const char *uni_only_s = getenv(\"UNI_TEST_ONLY\");\n    int uni_only = uni_only_s ? atoi(uni_only_s) : -1;\n    if (uni_only >= 0) uni_test_quiet = 1;\n");
+            // `uni bench`: every `@bench` function, timed, instead of the tests.
+            s.push_str("    if (getenv(\"UNI_BENCH\")) {\n");
+            for &b in &self.p.benches {
+                let f = &self.p.fns[b];
+                let name = c_string(f.name.as_bytes());
+                s.push_str(&format!("        if (!uni_filter || strstr({}, uni_filter)) uni_bench_run({}, {});\n", name, name, f.c_name));
+            }
+            s.push_str("        return 0;\n    }\n");
+            for (n, &t) in self.p.tests.iter().enumerate() {
                 let f = &self.p.fns[t];
                 let name = c_string(f.is_test.clone().unwrap_or_default().as_bytes());
-                s.push_str(&format!("    if (!uni_filter || strstr({}, uni_filter))\n", name));
+                s.push_str(&format!("    if (uni_only >= 0 ? uni_only == {} : (!uni_filter || strstr({}, uni_filter)))\n", n, name));
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
                     "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
                     rt, f.c_name, name, name, name
                 ));
             }
-            s.push_str("    printf(\"%d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n");
+            s.push_str("    if (!uni_test_quiet) printf(\"%d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n");
             return s;
         }
         let main = self.p.main.expect("main checked");
@@ -6630,6 +6643,12 @@ impl<'a> Gen<'a> {
             Builtin::NowMs => "uni_now_ms()".into(),
             // `dev.keep(value)`: after a restart by `uni dev`, the state the last version
             // handed over is put into the value. Otherwise it is the value.
+            Builtin::BenchKeep => {
+                let t = args[0].expr.ty.clone();
+                let ct = self.c_type(&t);
+                let k = self.fresh_name("kept");
+                format!("({{ {} {} = {}; __asm__ volatile(\"\" : : \"r\"(&{}) : \"memory\"); {}; }})", ct, k, arg(self, 0), k, k)
+            }
             Builtin::DevKeep => {
                 let v = arg(self, 0);
                 if !self.opts.dev {

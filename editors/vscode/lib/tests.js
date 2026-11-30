@@ -61,7 +61,7 @@ function parseTestOutput(stdout) {
         } else if (line.startsWith('FAILED  ')) {
             results.push({ name: line.slice(8), passed: false, file });
         } else {
-            const total = /^(\d+) passed, (\d+) failed(?:, (\d+) files? did not build)?(?: \(in \d+ files?\))?$/.exec(line);
+            const total = /^(\d+) passed, (\d+) failed(?:, \d+ ignored)?(?:, (\d+) files? did not build)?(?: \(in \d+ files?\))?$/.exec(line);
             if (total) {
                 summary = { passed: Number(total[1]), failed: Number(total[2]), broken: Number(total[3] || 0) };
             } else if (line.endsWith('.uni') && !line.includes('\t')) {

@@ -1,15 +1,31 @@
-// Dates and times on the proleptic Gregorian calendar, to the millisecond.
+//! Dates and times on the proleptic Gregorian calendar, to the millisecond.
+//!
+//! ```uni
+//! const d = date.parse("2024-03-09T14:05:00Z")?
+//! assert d.weekday() == date.Weekday.Saturday
+//! assert d.add_days(1).date_text() == "2024-03-10"
+//! assert date.days_in_month(2024, 2) == 29
+//! ```
 import sys
 
+/// A day of the week. Printing one writes its English name.
 pub enum Weekday implements Display {
+    /// Monday.
     Monday
+    /// Tuesday.
     Tuesday
+    /// Wednesday.
     Wednesday
+    /// Thursday.
     Thursday
+    /// Friday.
     Friday
+    /// Saturday.
     Saturday
+    /// Sunday.
     Sunday
 
+    /// The day's English name, as `Monday`.
     pub fn display(self): String {
         return match self {
             Monday => "Monday",
@@ -23,24 +39,33 @@ pub enum Weekday implements Display {
     }
 }
 
-// A moment as a calendar shows it: in UTC, or at `offset_min` minutes east of UTC.
+/// A moment as a calendar shows it: in UTC, or at `offset_min` minutes east of UTC.
 pub struct DateTime implements Display {
+    /// The year; years before 1 are 0, -1 and so on.
     pub year: i64
+    /// The month, from 1 for January to 12.
     pub month: i64
+    /// The day of the month, from 1.
     pub day: i64
+    /// The hour, from 0 to 23.
     pub hour: i64 = 0
+    /// The minute, from 0 to 59.
     pub minute: i64 = 0
+    /// The second, from 0 to 59.
     pub second: i64 = 0
+    /// The millisecond, from 0 to 999.
     pub ms: i64 = 0
+    /// Minutes east of UTC the other fields are given in; 0 for UTC.
     pub offset_min: i64 = 0
 
-    // Milliseconds since 1970-01-01T00:00:00Z.
+    /// Milliseconds since 1970-01-01T00:00:00Z.
     pub fn unix_ms(self): i64 {
         const days = days_from_civil(self.year, self.month, self.day)
         const secs = days * 86400 + self.hour * 3600 + self.minute * 60 + self.second - self.offset_min * 60
         return secs * 1000 + self.ms
     }
 
+    /// The day of the week.
     pub fn weekday(self): Weekday {
         const days = days_from_civil(self.year, self.month, self.day)
         return match floor_mod(days + 3, 7) {
@@ -54,25 +79,27 @@ pub struct DateTime implements Display {
         }
     }
 
-    // The day of the year, from 1.
+    /// The day of the year, from 1.
     pub fn day_of_year(self): i64 {
         return days_from_civil(self.year, self.month, self.day) - days_from_civil(self.year, 1, 1) + 1
     }
 
+    /// The moment `ms` milliseconds later (earlier when negative), at the same offset.
     pub fn add_ms(self, ms: i64): DateTime {
         return at_offset(self.unix_ms() + ms, self.offset_min)
     }
 
+    /// The moment `days` days of 24 hours later (earlier when negative), at the same offset.
     pub fn add_days(self, days: i64): DateTime {
         return self.add_ms(days * 86400000)
     }
 
-    // The same moment in UTC.
+    /// The same moment in UTC.
     pub fn to_utc(self): DateTime {
         return at_offset(self.unix_ms(), 0)
     }
 
-    // ISO 8601, as in `2024-03-09T14:05:00.250Z` or `2024-03-09T15:05:00+01:00`.
+    /// ISO 8601, as in `2024-03-09T14:05:00.250Z` or `2024-03-09T15:05:00+01:00`.
     pub fn to_iso(self): String {
         var s = "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}T{pad(self.hour, 2)}:{pad(self.minute, 2)}:{pad(self.second, 2)}"
         if self.ms != 0 {
@@ -88,37 +115,43 @@ pub struct DateTime implements Display {
         return s
     }
 
-    // `YYYY-MM-DD`
+    /// `YYYY-MM-DD`
     pub fn date_text(self): String {
         return "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}"
     }
 
+    /// ISO 8601, as `to_iso` gives.
     pub fn display(self): String {
         return self.to_iso()
     }
 }
 
-// The current moment in UTC.
+/// The current moment in UTC.
 pub fn now(): DateTime {
     return from_unix_ms(sys.unix_ms())
 }
 
-// The current moment in the computer's time zone.
+/// The current moment in the computer's time zone.
 pub fn now_local(): DateTime {
     const ms = sys.unix_ms()
     return at_offset(ms, sys.utc_offset_min(ms))
 }
 
-// Milliseconds since 1970-01-01T00:00:00Z, now.
+/// Milliseconds since 1970-01-01T00:00:00Z, now.
 pub fn unix_ms(): i64 {
     return sys.unix_ms()
 }
 
+/// The moment `ms` milliseconds after 1970-01-01T00:00:00Z, in UTC.
+///
+/// ```uni
+/// assert date.from_unix_ms(0).to_iso() == "1970-01-01T00:00:00Z"
+/// ```
 pub fn from_unix_ms(ms: i64): DateTime {
     return at_offset(ms, 0)
 }
 
-// A moment at `offset_min` minutes east of UTC.
+/// A moment at `offset_min` minutes east of UTC.
 pub fn at_offset(unix_ms: i64, offset_min: i64): DateTime {
     const local = unix_ms + offset_min * 60000
     const days = floor_div(local, 86400000)
@@ -136,7 +169,7 @@ pub fn at_offset(unix_ms: i64, offset_min: i64): DateTime {
     }
 }
 
-// A calendar date at midnight UTC; an error if there is no such day.
+/// A calendar date at midnight UTC; an error if there is no such day.
 pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime> {
     if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
         return error("there is no date {year}-{pad(month, 2)}-{pad(day, 2)}")
@@ -144,9 +177,9 @@ pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime> {
     return DateTime { year: year, month: month, day: day }
 }
 
-// Reads ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional
-// `.250` milliseconds (more digits are dropped) and `Z`, `+01:00`, `+0100` or `+01`. A space
-// may stand for the `T`, as databases write it. A time without a zone is taken as UTC.
+/// Reads ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional
+/// `.250` milliseconds (more digits are dropped) and `Z`, `+01:00`, `+0100` or `+01`. A space
+/// may stand for the `T`, as databases write it. A time without a zone is taken as UTC.
 pub fn parse(text: str): Result<DateTime> {
     const t = text.trim()
     const bad = "invalid date: \"{t}\""
@@ -204,10 +237,12 @@ pub fn parse(text: str): Result<DateTime> {
     return error(bad)
 }
 
+/// Whether February of `year` has 29 days.
 pub fn is_leap_year(year: i64): bool {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
+/// How many days the month has, from 28 to 31.
 pub fn days_in_month(year: i64, month: i64): i64 {
     return match month {
         2 => if is_leap_year(year) { 29 } else { 28 },
@@ -216,7 +251,7 @@ pub fn days_in_month(year: i64, month: i64): i64 {
     }
 }
 
-// Days since 1970-01-01 (after Howard Hinnant's `days_from_civil`).
+/// Days since 1970-01-01 (after Howard Hinnant's `days_from_civil`).
 fn days_from_civil(year: i64, month: i64, day: i64): i64 {
     const y = if month <= 2 { year - 1 } else { year }
     const era = floor_div(y, 400)
@@ -249,7 +284,7 @@ fn floor_mod(a: i64, b: i64): i64 {
     return a - floor_div(a, b) * b
 }
 
-// The number written in `n` decimal digits at `start`, if they are all digits.
+/// The number written in `n` decimal digits at `start`, if they are all digits.
 fn digits(t: str, start: i64, n: i64): i64? {
     if start + n > t.len {
         return None

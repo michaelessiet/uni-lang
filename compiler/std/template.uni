@@ -1,35 +1,43 @@
-// Text and HTML templates over `json` values.
-//
-// `{{name}}` puts in a value, found by a dotted path such as `user.name` or `items.0`, and
-// escaped for HTML unless the template was compiled with `html: false`. `{{{name}}}` and
-// `{{& name}}` put it in as it is. `{{#if path}} {{else}} {{/if}}`, `{{#unless path}}` and
-// `{{#each path}} {{else}} {{/each}}` are the blocks, and `{{! ... }}` is a comment. A block
-// tag or comment alone on its line takes the whole line with it.
-//
-// A template is compiled once and rendered many times. Errors name the line.
+//! Text and HTML templates over `json` values.
+//!
+//! `{{name}}` puts in a value, found by a dotted path such as `user.name` or `items.0`, and
+//! escaped for HTML unless the template was compiled with `html: false`. `{{{name}}}` and
+//! `{{& name}}` put it in as it is. `{{#if path}} {{else}} {{/if}}`, `{{#unless path}}` and
+//! `{{#each path}} {{else}} {{/each}}` are the blocks, and `{{! ... }}` is a comment. A block
+//! tag or comment alone on its line takes the whole line with it.
+//!
+//! A template is compiled once and rendered many times. Errors name the line.
+//!
+//! ```uni
+//! import json
+//!
+//! var data = json.object()
+//! data.set("name", json.text("<Ada>"))
+//! assert template.render("Hello, \{\{name\}\}!", data)? == "Hello, &lt;Ada&gt;!"
+//! ```
 import json
 
-// A piece of a compiled template.
+/// A piece of a compiled template.
 enum Node {
     Text(text: String)
     Value(path: List<String>, raw: bool, line: i64)
-    // `{{#if}}`, or `{{#unless}}` with `negate`.
+    /// `{{#if}}`, or `{{#unless}}` with `negate`.
     If(path: List<String>, negate: bool, then: List<Node>, otherwise: List<Node>)
     Each(path: List<String>, body: List<Node>, otherwise: List<Node>, line: i64)
 }
 
-// What the template text is read into before blocks are matched up.
+/// What the template text is read into before blocks are matched up.
 struct Token {
-    // "text", "value", "raw", "open", "close", "else" or "comment".
+    /// "text", "value", "raw", "open", "close", "else" or "comment".
     kind: String
-    // The text, the path, or for "open" the block's name.
+    /// The text, the path, or for "open" the block's name.
     text: String
-    // For "open", the path after the block's name.
+    /// For "open", the path after the block's name.
     arg: String = "".copy()
     line: i64 = 0
 }
 
-// The element a `{{#each}}` is on, for looking names up.
+/// The element a `{{#each}}` is on, for looking names up.
 struct Frame {
     value: json.Value
     index: i64
@@ -37,12 +45,13 @@ struct Frame {
     key: String? = None
 }
 
+/// A compiled template; `render` fills it in.
 pub struct Template {
     nodes: List<Node>
     html: bool
 
-    // Renders the template with `data`, usually a `json` object. An error names the line
-    // of a value that is not in the data, or that cannot be shown.
+    /// Renders the template with `data`, usually a `json` object. An error names the line
+    /// of a value that is not in the data, or that cannot be shown.
     pub fn render(self, data: json.Value): Result<String> {
         var out = String.new()
         var frames = List<Frame>.new()
@@ -51,7 +60,7 @@ pub struct Template {
     }
 }
 
-// Compiles a template. With `html` (the default), values are escaped for HTML.
+/// Compiles a template. With `html` (the default), values are escaped for HTML.
 pub fn compile(text: str, html: bool = true): Result<Template> {
     var tokens = tokenize(text)?
     standalone(mut tokens)
@@ -60,12 +69,12 @@ pub fn compile(text: str, html: bool = true): Result<Template> {
     return Template { nodes: nodes, html: html }
 }
 
-// Compiles and renders in one step.
+/// Compiles and renders in one step.
 pub fn render(text: str, data: json.Value, html: bool = true): Result<String> {
     return compile(text, html: html)?.render(data)
 }
 
-// Text with `&`, `<`, `>`, `"` and `'` replaced, so that it shows as itself in HTML.
+/// Text with `&`, `<`, `>`, `"` and `'` replaced, so that it shows as itself in HTML.
 pub fn escape_html(text: str): String {
     var out = String.new()
     push_escaped(mut out, text)
@@ -138,7 +147,7 @@ fn tokenize(t: str): Result<List<Token>> {
     return tokens
 }
 
-// What is between `{{` and `}}`.
+/// What is between `{{` and `}}`.
 fn tag(inner: str, line: i64): Result<Token> {
     const s = inner.trim()
     if s.starts_with("!") {
@@ -172,7 +181,7 @@ fn tag(inner: str, line: i64): Result<Token> {
     return Token { kind: "value".copy(), text: check_path(s, line)?, line: line }
 }
 
-// A path is names joined by dots, `this`, `.`, or `@index`, `@first`, `@last` and `@key`.
+/// A path is names joined by dots, `this`, `.`, or `@index`, `@first`, `@last` and `@key`.
 fn check_path(s: str, line: i64): Result<String> {
     if s.is_empty() {
         return error("line {line}: a tag needs a name, as in `\{\{name\}\}`")
@@ -204,9 +213,9 @@ fn count_lines(s: str): i64 {
     return n
 }
 
-// Removes the line of a block tag or comment that stands alone on it: the spaces before it
-// and the line break after it. Which tags stand alone is decided on the text as written, then
-// each text keeps the part between what the tags on either side of it remove.
+/// Removes the line of a block tag or comment that stands alone on it: the spaces before it
+/// and the line break after it. Which tags stand alone is decided on the text as written, then
+/// each text keeps the part between what the tags on either side of it remove.
 fn standalone(mut tokens: List<Token>) {
     var keep_from = List<i64>.new()
     var keep_to = List<i64>.new()
@@ -277,8 +286,8 @@ fn standalone(mut tokens: List<Token>) {
     }
 }
 
-// The nodes up to the `{{/name}}` or `{{else}}` that ends the block opened by `name` on
-// `line`; at the top level, `name` is "" and they go to the end.
+/// The nodes up to the `{{/name}}` or `{{else}}` that ends the block opened by `name` on
+/// `line`; at the top level, `name` is "" and they go to the end.
 fn parse_nodes(tokens: [Token], mut i: i64, name: str, line: i64): Result<List<Node>> {
     var nodes = List<Node>.new()
     while i < tokens.len {
@@ -436,8 +445,8 @@ fn show_path(path: [String]): String {
     return path.join(".")
 }
 
-// The value at `path`: its first name is looked up in the innermost `{{#each}}` element
-// that has it, and then in the data.
+/// The value at `path`: its first name is looked up in the innermost `{{#each}}` element
+/// that has it, and then in the data.
 fn find(root: json.Value, frames: [Frame], path: [String]): json.Value? {
     const top = frames.len - 1
     if path.len == 0 {
@@ -490,7 +499,7 @@ fn lookup(v: json.Value, path: [String], i: i64): json.Value? {
     }
 }
 
-// `null`, `false`, `0`, `""` and empty lists and objects are false.
+/// `null`, `false`, `0`, `""` and empty lists and objects are false.
 fn truthy(v: json.Value): bool {
     return match v {
         Null => false,
