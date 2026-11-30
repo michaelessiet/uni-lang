@@ -352,20 +352,33 @@ pub fn decode(data: [u8]): Result<Reply> {
 }
 
 /// Reads replies from bytes that arrive in pieces: `feed` what was read, then take whole
-/// replies with `next` until it gives `None`.
+/// replies with `next` until it gives `None`. A reply that arrives in many pieces is checked
+/// once: `next` goes on from where the last call stopped, so the work is linear in its size.
 pub struct Decoder {
     buf: List<u8> = List<u8>.new()
     at: i64 = 0
+    /// Where the next element of the reply being checked starts; everything before it, from
+    /// `at`, has been checked.
+    pos: i64 = 0
+    /// Where to go on looking for the end of an element's first line, so a long line that
+    /// arrives in pieces is searched once.
+    search: i64 = 0
+    /// For each array, map or set the reply is inside, how many elements it still needs.
+    open: List<i64> = List<i64>.new()
 
     /// Adds bytes that arrived.
     pub fn feed(mut self, data: [u8]) {
         if self.at == self.buf.len {
             self.buf.clear()
             self.at = 0
+            self.pos = 0
+            self.search = 0
         } else if self.at > 65536 && self.at * 2 > self.buf.len {
             var rest = List<u8>.new()
             rest.extend(self.buf[self.at..self.buf.len])
             self.buf = rest
+            self.pos -= self.at
+            self.search = if self.search > self.at { self.search - self.at } else { 0 }
             self.at = 0
         }
         self.buf.extend(data)
@@ -374,15 +387,19 @@ pub struct Decoder {
     /// The next whole reply, or `None` until more bytes arrive. An error means the bytes are
     /// not the protocol; the connection cannot be used after that.
     pub fn next(mut self): Result<Reply?> {
-        const end = scan(self.buf, self.at, 0)?
-        if end < 0 {
+        if self.pos < self.at {
+            self.pos = self.at
+        }
+        if !(self.advance()?) {
             return Ok(None)
         }
         const built = build(self.buf, self.at)
-        self.at = end
+        self.at = self.pos
+        self.search = 0
         if self.at == self.buf.len {
             self.buf.clear()
             self.at = 0
+            self.pos = 0
         }
         return Some(built.0)
     }
@@ -391,6 +408,120 @@ pub struct Decoder {
     pub fn pending(self): i64 {
         return self.buf.len - self.at
     }
+
+    /// Checks elements from `pos` on; true once the reply that starts at `at` is whole, with
+    /// `pos` just after it.
+    fn advance(mut self): Result<bool> {
+        while true {
+            const end = self.element()?
+            if end < 0 {
+                return false
+            }
+            self.pos = end
+            // A whole element: it may finish the arrays it is the last element of.
+            while self.open.len > 0 {
+                const top = self.open.len - 1
+                self.open[top] -= 1
+                if self.open[top] > 0 {
+                    break
+                }
+                _ = self.open.pop()
+            }
+            if self.open.len == 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The element at `pos`: where it ends if it is whole and holds no others; -1 while it has
+    /// not all arrived, or after opening an array, with `pos` moved inside it, until its first
+    /// element has arrived.
+    fn element(mut self): Result<i64> {
+        while true {
+            const at = self.pos
+            if self.open.len > MAX_DEPTH {
+                return error("a Redis reply is nested too deeply")
+            }
+            if at >= self.buf.len {
+                return -1
+            }
+            const e = find_crlf(self.buf, if self.search > at + 1 { self.search } else { at + 1 })
+            if e < 0 {
+                // Next time, look again only from the last byte, which may be a `\r`.
+                self.search = if self.buf.len - 1 > at + 1 { self.buf.len - 1 } else { at + 1 }
+                return -1
+            }
+            self.search = 0
+            const t = self.buf[at]
+            const next = e + 2
+            if t == '*' || t == '~' || t == '>' || t == '%' || t == '|' {
+                const n = parse_int(self.buf, at + 1, e)?
+                if n == -1 && t == '*' {
+                    return next
+                }
+                // Each element takes at least three bytes, so no reply has this many.
+                if n < 0 || n > 4611686018427387903 {
+                    return error("a Redis reply holds a bad length")
+                }
+                // Attributes come before the reply they describe, which follows as one more
+                // element.
+                const count = if t == '%' { n * 2 } else if t == '|' { n * 2 + 1 } else { n }
+                if count == 0 {
+                    return next
+                }
+                self.open.push(count)
+                self.pos = next
+                continue
+            }
+            return scalar_end(self.buf, at, e)
+        }
+        return -1
+    }
+}
+
+/// Where the element at `at` that holds no others ends, given the end of its first line `e`;
+/// -1 while a bulk string has not all arrived.
+fn scalar_end(b: [u8], at: i64, e: i64): Result<i64> {
+    const t = b[at]
+    const next = e + 2
+    if t == '+' || t == '-' || t == '(' || t == '_' {
+        return next
+    }
+    if t == ':' {
+        parse_int(b, at + 1, e)?
+        return next
+    }
+    if t == '#' {
+        if e != at + 2 || (b[at + 1] != 't' && b[at + 1] != 'f') {
+            return error("a Redis reply holds a bad boolean")
+        }
+        return next
+    }
+    if t == ',' {
+        parse_double(b, at + 1, e)?
+        return next
+    }
+    if t == '$' || t == '!' || t == '=' {
+        const n = parse_int(b, at + 1, e)?
+        if n == -1 && t == '$' {
+            return next
+        }
+        if n < 0 || n > MAX_BULK {
+            return error("a Redis reply holds a bad length")
+        }
+        if b.len < next + n + 2 {
+            return -1
+        }
+        if b[next + n] != '\r' || b[next + n + 1] != '\n' {
+            return error("a Redis bulk string does not end where its length says")
+        }
+        return next + n + 2
+    }
+    if t >= 33 && t < 127 {
+        return error("not a Redis reply: it starts with `{t as char}`")
+    }
+    return error("not a Redis reply: it starts with the byte {t}")
 }
 
 fn find_crlf(b: [u8], from: i64): i64 {
@@ -461,89 +592,7 @@ fn double_text(x: f64): String {
     return "{x}"
 }
 
-/// Where the reply that starts at `at` ends, or -1 while it has not all arrived. It checks the
-/// reply without building it, so a large reply that arrives in many pieces is built once.
-fn scan(b: [u8], at: i64, depth: i64): Result<i64> {
-    if depth > MAX_DEPTH {
-        return error("a Redis reply is nested too deeply")
-    }
-    if at >= b.len {
-        return -1
-    }
-    const e = find_crlf(b, at + 1)
-    if e < 0 {
-        return -1
-    }
-    const t = b[at]
-    const next = e + 2
-    if t == '+' || t == '-' || t == '(' {
-        return next
-    }
-    if t == ':' {
-        parse_int(b, at + 1, e)?
-        return next
-    }
-    if t == '_' {
-        return next
-    }
-    if t == '#' {
-        if e != at + 2 || (b[at + 1] != 't' && b[at + 1] != 'f') {
-            return error("a Redis reply holds a bad boolean")
-        }
-        return next
-    }
-    if t == ',' {
-        parse_double(b, at + 1, e)?
-        return next
-    }
-    if t == '$' || t == '!' || t == '=' {
-        const n = parse_int(b, at + 1, e)?
-        if n == -1 && t == '$' {
-            return next
-        }
-        if n < 0 || n > MAX_BULK {
-            return error("a Redis reply holds a bad length")
-        }
-        if b.len < next + n + 2 {
-            return -1
-        }
-        if b[next + n] != '\r' || b[next + n + 1] != '\n' {
-            return error("a Redis bulk string does not end where its length says")
-        }
-        return next + n + 2
-    }
-    if t == '*' || t == '~' || t == '>' || t == '%' || t == '|' {
-        const n = parse_int(b, at + 1, e)?
-        if n == -1 && t == '*' {
-            return next
-        }
-        // Each element takes at least three bytes, so no reply has this many.
-        if n < 0 || n > 4611686018427387903 {
-            return error("a Redis reply holds a bad length")
-        }
-        const count = if t == '%' || t == '|' { n * 2 } else { n }
-        var pos = next
-        var i = 0
-        while i < count {
-            pos = scan(b, pos, depth + 1)?
-            if pos < 0 {
-                return -1
-            }
-            i += 1
-        }
-        if t == '|' {
-            // Attributes come before the reply they describe, which follows.
-            return scan(b, pos, depth + 1)
-        }
-        return pos
-    }
-    if t >= 33 && t < 127 {
-        return error("not a Redis reply: it starts with `{t as char}`")
-    }
-    return error("not a Redis reply: it starts with the byte {t}")
-}
-
-/// Builds the reply that starts at `at`, which `scan` has checked; gives where it ends.
+/// Builds the reply that starts at `at`, which a `Decoder` has checked; gives where it ends.
 fn build(b: [u8], at: i64): (Reply, i64) {
     const t = b[at]
     const e = find_crlf(b, at + 1)
