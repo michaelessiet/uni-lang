@@ -1153,9 +1153,11 @@ interface Store {
 - Built-in interfaces: `Eq`, `Ord`, `Hash` and `Display`. `Eq`, `Ord` and
   `Hash` are provided automatically for types whose parts have them (section
   6 says how values compare), and `Display` replaces how a value prints
-  (section 13). Iterators are the built-in chains of section 13; a type of
-  your own does not implement one, and `implements` names only interfaces
-  declared with `interface` or `Display` (E0111). <!--§11/builtin-interfaces-->
+  (section 13). <!--§11/builtin-interfaces-->
+- **[later]** `Iterator<T>`, so that a type of your own can be looped over
+  and chained like the built-in iterators of section 13, and generic
+  interfaces (`interface Source<T>`). Both are designed but not built: the
+  compiler refuses them with E0900. <!--§11/iterator-later-->
 - A `Box<any I>` can be copied, which copies the value inside into a new box, so
   a value that holds a closure or a task cannot be boxed as `any I` (E0138),
   nor one whose type has `drop` and no `copy` (E0311). <!--§11/box-any-copy-->
@@ -1358,13 +1360,13 @@ as one more kind of source. <!--info-->
 
 **Printing.** `print(value)` writes any value and a newline to standard
 output through C stdio; `eprint` writes to standard error. Passing an
-interpolated string directly to `print` does not allocate.
+interpolated string directly to `print` does not allocate. <!--§13/print-->
 
-| Value | Printed as |
+| Value | Printed as <!--§13/printed-as--> |
 |---|---|
 | Integers | `42` |
 | Floats | Shortest text that reads back exactly, always with a decimal point: `5.0`, `0.1`. Magnitudes below `1e-5` or from `1e16` up use an exponent: `1e-9` |
-| `bool`, `char` | `true`, `a` |
+| `bool`, `char` | `true`, `a`; a `char` inside another value is quoted: `'a'` |
 | `str`, `String` | The text itself; quoted when nested inside another value |
 | Arrays, lists | `[1, 2, 3]` |
 | Maps, sets | `{"ben": 28, "cy": 45}`, `{1, 2}` |
@@ -1372,11 +1374,13 @@ interpolated string directly to `print` does not allocate.
 | Optionals | `Some(3)`, `None` |
 | Structs | `Point { x: 3.0, y: 4.0 }` |
 | Enums | `North`, `Circle(1.0)` |
+| Results | `Ok(2)`, `Err(Error { message: "no" })` |
+| Boxes and handles | The value they hold |
 
 Implement `Display` to replace the default. Its one method is
 `fn display(self): String`, and it is used by `print`, interpolation (with
 padding, as in `"{m:<10}"`), and when the value is inside a list, map,
-optional or another value being printed:
+optional or another value being printed: <!--§13/display-->
 
 ```uni
 struct Money implements Display {
@@ -1391,21 +1395,21 @@ print([Money { cents: 5 }, Money { cents: 1205 }])   // [$0.05, $12.05]
 ```
 
 **Strings.** Text is UTF-8. `.len` is the length in bytes, slicing uses byte
-offsets, and `text[i]` is the byte (`u8`) at offset `i`.
+offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 
-| On `str` and `String` | |
+| On `str` and `String` | <!--§13/string-methods--> |
 |---|---|
 | `len`, `is_empty()` | |
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
 | `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
-| `to_upper()`, `to_lower()`, `copy()` | Return a new `String` |
+| `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
 | `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 `String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
-A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`.
+A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§13/string-type-->
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
 `List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
@@ -1416,13 +1420,13 @@ order they were in. `first` and `last` give an optional view of an
 element, and also work on arrays and slices. A fixed array also has `contains`,
 and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
-removes every element for which the closure returns `false`.
+removes every element for which the closure returns `false`. <!--§13/lists-->
 
 **Maps and sets.** `Map<K, V>.new()` and the literal
 `Map<String, i64> { "ana": 31, "ben": 27 }`; `Set<T>.new()` and
-`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing.
+`Set<i64> { 1, 2 }`. Both keep insertion order, for iteration and printing. <!--§13/maps-sets-->
 
-| Operation | Meaning |
+| Operation | Meaning <!--§13/map-ops--> |
 |---|---|
 | `map[key] = value` | Insert or replace |
 | `map[key]` | The value; stops the program if the key is missing (every build) |
@@ -1439,35 +1443,35 @@ with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
 copy the key only when they insert. Keys and set elements need `==` and a
 hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
 optionals, structs and enums made of them (E0130 otherwise). Maps and sets
-cannot be compared with `==`.
+cannot be compared with `==`. <!--§13/keys-->
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
 over with `for`. Chains compile to plain loops. `to_list()` makes a list that
 owns its elements: values that still belong to what is iterated are copied, so
 `map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
-views such as the pieces of `text.split(",")` stay views.
+views such as the pieces of `text.split(",")` stay views. <!--§13/iterators-->
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
 `lines()` splits at `\n`, drops a `\r` before it, and gives no last empty
 line for text that ends with `\n`. `chars()` decodes UTF-8 into `char`
-values.
+values. <!--§13/split-lines-->
 
 **Files, input and other programs.** Everything that waits on the operating
 system is `@blocking` (section 21), except the `process` functions without
 `_blocking`, which are async; everything that can fail returns a `Result`
 whose message names the operation, the path and the reason:
-`cannot read "notes.txt": No such file or directory`. Paths are `str`.
+`cannot read "notes.txt": No such file or directory`. Paths are `str`. <!--§13/os-io-->
 
-| `io` | |
+| `io` | <!--§13/io--> |
 |---|---|
 | `io.read_line(): String?` | The next line of standard input without its line ending; `None` at the end. `@blocking` |
 | `io.read_all(): String` | The rest of standard input. `@blocking` |
 | `io.write(text)`, `io.ewrite(text)` | Text to standard output or error, without a newline |
 | `io.flush()` | Writes out what standard output has buffered |
 
-| `fs` (all `@blocking`) | |
+| `fs` (all `@blocking`) | <!--§13/fs--> |
 |---|---|
 | `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
 | `fs.read_bytes(path): Result<List<u8>>` | |
@@ -1477,7 +1481,7 @@ whose message names the operation, the path and the reason:
 | `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
 | `fs.remove(path)`, `fs.rename(from, to)` | `Result<void>`; `remove` takes a file or an empty directory |
 
-| `os` | |
+| `os` | <!--§13/os--> |
 |---|---|
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
@@ -1485,7 +1489,7 @@ whose message names the operation, the path and the reason:
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
-| `process` | |
+| `process` | <!--§13/process--> |
 |---|---|
 | `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it. `@blocking` |
 | `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0. `@blocking` |
@@ -1502,28 +1506,28 @@ whose message names the operation, the path and the reason:
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
-| `dev` | |
+| `dev` | <!--§13/dev--> |
 |---|---|
 | `dev.keep(value): T` | `value`; under `uni dev`, the state kept from before `main` was started again (section 19) |
 | `dev.checkpoint()`, `dev.checkpoint(mut state)` | Does nothing; under `uni dev`, a point where changed code may be taken, and the state to keep |
 
 `result ?? fallback` on a `Result<void>` runs `fallback` when there is an
-error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`.
+error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!--§13/result-coalesce-->
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson` and `mongodb` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
-versions for a `main` that is not async, tests and worker threads.
+versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
 
-| `random` | |
+| `random` | <!--§13/random--> |
 |---|---|
 | `random.int(lo, hi)`, `random.float()`, `random.coin()` | From the operating system's randomness: an integer in `lo..hi`, a float in `[0, 1)`, a `bool` |
 | `random.shuffle(mut items)` | Puts a list in a random order |
 | `random.seeded(seed)`, `random.new()` | A `Rng` with the same methods (`int`, `float`, `coin`, `next_u64`), reproducible from its seed |
 
-| `date` | |
+| `date` | <!--§13/date--> |
 |---|---|
 | `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
 | `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
@@ -1533,20 +1537,20 @@ versions for a `main` that is not async, tests and worker threads.
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
 
-| `encoding` | |
+| `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
 | `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
-| `crypto` | |
+| `crypto` | <!--§13/crypto--> |
 |---|---|
 | `crypto.sha256(bytes)`, `crypto.sha1(bytes)` | Digests as `List<u8>`; SHA-1 only for protocols that need it |
 | `crypto.hmac_sha256(key, bytes)` | A message authentication code, as for signing cookies or JWTs |
 | `crypto.random_bytes(n)` | From the operating system's cryptographic generator |
 | `crypto.equal(a, b)` | Compares in time that does not depend on where they differ |
 
-| `compress` | |
+| `compress` | <!--§13/compress--> |
 |---|---|
 | `compress.gzip(data, level)`, `compress.zlib(data, level)`, `compress.deflate(data, level)` | `Result<List<u8>>`; `level` from 0 (none) to 9 (smallest), 6 if left out |
 | `compress.gzip_decode(data)`, `zlib_decode(data)`, `deflate_decode(data)`, `decode(data)` | The original bytes; `decode` takes gzip or zlib. Several gzip members one after another are read as one |
@@ -1556,12 +1560,12 @@ versions for a `main` that is not async, tests and worker threads.
 
 Compression uses the system's zlib, loaded when it is first needed like
 OpenSSL (`libz.so.1`, or `/usr/lib/libz.1.dylib` on macOS; `UNI_LIBZ` names
-another file).
+another file). <!--§13/zlib-->
 
 `String.from_utf8_lossy(bytes)` reads bytes as text, putting U+FFFD where
-they are not UTF-8; `text.bytes().to_list()` goes the other way.
+they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-lossy-->
 
-| `json` | |
+| `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
 | `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
@@ -1570,7 +1574,7 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 | `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
-| `regex` | |
+| `regex` | <!--§13/regex--> |
 |---|---|
 | `regex.compile(pattern, ignore_case): Result<Regex>` | Classes, `\d \w \s \b`, anchors, groups (`(?: )`, `(?<name> )`), `\|`, greedy and lazy quantifiers, flags `(?ims)`. Matching is linear in the text (a Pike VM); errors give the byte offset |
 | `re.is_match(text)`, `re.find(text): Match?`, `re.find_at(text, start)`, `re.find_all(text)`, `re.count(text)` | Leftmost-first matches, as in Perl |
@@ -1578,28 +1582,28 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way.
 | `m.start()`, `m.end()`, `m.text()`, `m.group(i)`, `m.named(name)`, `m.span(i)` | A `Match` owns copies of its groups |
 | `regex.escape(text)` | A pattern that matches `text` itself |
 
-| `args` | |
+| `args` | <!--§13/args--> |
 |---|---|
 | `args.parser(name, about): Parser` | `p.flag(name, short, help)`, `p.option(name, short, help, default, required, many, value_name, choices)`, `p.positional(name, help, required, many, default)`, `p.command(sub)` |
 | `p.parse(argv): Result<Args>`, `p.parse_or_exit(argv)`, `p.help()` | `argv` as `os.args()` gives it; `parse_or_exit` prints the help or the error and exits |
 | `a.flag(name)`, `a.count(name)`, `a.get(name)`, `a.all(name)`, `a.int(name)`, `a.command()`, `a.help()` | Values by name; a name never declared is a panic |
 
-| `log` | |
+| `log` | <!--§13/log--> |
 |---|---|
 | `log.new(level, json, time)`, `log.from_env()`, `log.memory()` | A `Logger` writing to standard error; set from `UNI_LOG` and `UNI_LOG_FORMAT`; keeping lines for tests |
 | `l.debug(msg, fields)`, `l.info`, `l.warn`, `l.error`, `l.log(level, msg, fields)` | `fields` are `[(str, str)]`; lines are text with `key=value` or JSON |
 | `l.with(fields)`, `l.enabled(level)`, `l.set_level(level)`, `l.lines()` | Copies share where lines go, from any thread |
 
-| `template` | |
+| `template` | <!--§13/template--> |
 |---|---|
 | `template.compile(text, html): Result<Template>`, `t.render(data: json.Value): Result<String>` | `{{path}}` escaped for HTML, `{{{path}}}` raw, `{{#if}}`, `{{#unless}}`, `{{#each}}` with `{{else}}`, `{{! }}`; errors name the line |
 
 In `net` and `http`, functions without `_blocking` are for async code and
 return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.
 Times are in milliseconds; a time limit of 0 means none. An operation that runs
-out of time fails with an error that `net.is_timeout(e)` recognizes.
+out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/net-async-->
 
-| `net` (TCP and TLS) | |
+| `net` (TCP and TLS) | <!--§13/net--> |
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
@@ -1613,10 +1617,10 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
 programs need no TLS library to build and run without one until they use TLS.
 On macOS it is found where Homebrew or MacPorts install it; `UNI_LIBSSL` and
-`UNI_LIBCRYPTO` name the library files otherwise.
+`UNI_LIBCRYPTO` name the library files otherwise. <!--§13/openssl-->
 
 **HTTP servers.** Handlers are async functions:
-`type Handler = fn(Request): Task<Response>`.
+`type Handler = fn(Request): Task<Response>`. <!--§13/http-handlers-->
 
 ```uni
 import http
@@ -1644,7 +1648,7 @@ async fn main(): Result<void> {
 }
 ```
 
-| `http` server | |
+| `http` server | <!--§13/http-server--> |
 |---|---|
 | `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
 | `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then they finish what they are doing and `serve` returns |
@@ -1665,11 +1669,11 @@ async fn main(): Result<void> {
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding.
+answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
 
-**HTTP clients.**
+**HTTP clients.** <!--info-->
 
-| `http` client | |
+| `http` client | <!--§13/http-client--> |
 |---|---|
 | `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
 | `Client { timeout_ms, max_redirects, headers, keep_alive }` | Reuses connections to a server for later requests; defaults: 30 s per connect, read and write, 5 redirects, keep-alive on. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
@@ -1683,7 +1687,7 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, and that header and `content-length` removed. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer.
+for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On
@@ -1691,7 +1695,7 @@ macOS the system's own library is used; `UNI_LIBSQLITE3` names the file
 otherwise. Values reach SQL only through `?` placeholders. Each database is
 one connection: in async code its statements run on a worker thread, one at
 a time, in the order they were asked for. See
-[docs/std/sqlite.md](docs/std/sqlite.md).
+[docs/std/sqlite.md](docs/std/sqlite.md). <!--§13/sqlite-intro-->
 
 ```uni
 import sqlite
@@ -1707,7 +1711,7 @@ async fn main(): Result<void> {
 }
 ```
 
-| `sqlite` | |
+| `sqlite` | <!--§13/sqlite--> |
 |---|---|
 | `sqlite.open(path)`, `sqlite.open_blocking(path)` | `Result<Database>`; the file is created when missing, and `":memory:"` is a database in memory |
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
@@ -1726,9 +1730,9 @@ interfaces `Database` and `Executor`, with async `exec`, `query`,
 `Row`, `Changes` and `Tx` are these types, and `sqlite.Database` implements
 the interfaces. Placeholders stay each database's own (`?`, `$1`);
 `sql.numbered(text)` turns `?` into `$1`, `$2`. See
-[docs/std/sql.md](docs/std/sql.md).
+[docs/std/sql.md](docs/std/sql.md). <!--§13/sql-intro-->
 
-| `sql` | |
+| `sql` | <!--§13/sql--> |
 |---|---|
 | `enum Value { Null, Bool, Int, Real, Text, Blob }`; `sql.int(n)`, `real`, `text`, `blob`, `boolean`, `datetime(d)`, `json(v)`, `optional(v)` | `v.as_bool()`, `as_int()`, ...; dates, decimals and JSON are text |
 | `row.bool(name)`, `int`, `real`, `text`, `blob`, `is_null`, `datetime`, `json`; the same ending in `_at(i)` | `datetime` and `json` give a `Result` |
@@ -1740,9 +1744,9 @@ the interfaces. Placeholders stay each database's own (`?`, `$1`);
 `sslmode`, values bound to `$1`, `$2` and sent apart from the statement.
 A `Database` is a pool that opens connections as needed, up to
 `max_connections`, and implements `sql.Database`. See
-[docs/std/postgres.md](docs/std/postgres.md).
+[docs/std/postgres.md](docs/std/postgres.md). <!--§13/postgres-intro-->
 
-| `postgres` | |
+| `postgres` | <!--§13/postgres--> |
 |---|---|
 | `postgres.connect(url)`, `postgres.open(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
 | `Config { host, port, user, password, database, sslmode, application_name, connect_timeout_ms, timeout_ms, max_connections, settings }` | `postgres.config(text)` reads one |
@@ -1755,9 +1759,9 @@ client library, to MySQL 5.7 and later and MariaDB: `mysql_native_password`,
 `caching_sha2_password` (the password over TLS, or encrypted with the server's RSA key
 without it), `sha256_password` and auth switches; TLS by `ssl-mode`. Values bound to `?`
 go in the binary protocol, apart from the statement. A `Database` is a pool, up to
-`max_connections`, and implements `sql.Database`. See [docs/std/mysql.md](docs/std/mysql.md).
+`max_connections`, and implements `sql.Database`. See [docs/std/mysql.md](docs/std/mysql.md). <!--§13/mysql-intro-->
 
-| `mysql` | |
+| `mysql` | <!--§13/mysql--> |
 |---|---|
 | `mysql.open(url)`, `mysql.connect(config)` and their `_blocking` versions | `Result<Database>`; `mysql://user:pw@host:3306/db?ssl-mode=verify-identity&ssl-ca=ca.pem&timeout=5000` |
 | `Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms, max_connections }`, `mysql.parse_url(url)` | `SslMode { Disabled, Preferred, Required, VerifyCa, VerifyIdentity }` |
@@ -1767,9 +1771,9 @@ go in the binary protocol, apart from the statement. A `Database` is a pool, up 
 **Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
 over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so
 tasks may share one. An error reply becomes the command's error, with the server's message.
-See [docs/std/redis.md](docs/std/redis.md).
+See [docs/std/redis.md](docs/std/redis.md). <!--§13/redis-intro-->
 
-| `redis` | |
+| `redis` | <!--§13/redis--> |
 |---|---|
 | `redis.connect(url)`, `redis.open(config)`, and `_blocking` | `Result<Client>`; `redis://user:pass@host:6379/2`, `rediss://` for TLS; `Config { host, port, tls, username, password, db, name, protocol, timeout_ms, max_connections }` |
 | `r.cmd(args)`, `r.run(redis.command(args).arg_bytes(data))` | `Result<Reply>`, for any command; `enum Reply { Simple, Error, Int, Bulk, Nil, Array, Double, Bool, Big, Map, Set, Push }` |
@@ -1782,9 +1786,9 @@ See [docs/std/redis.md](docs/std/redis.md).
 `import mongodb` is a client for MongoDB 3.6 and later over `net`: OP_MSG, SCRAM-SHA-256 and
 SCRAM-SHA-1 logins, TLS, and a pool of connections to a standalone server or a replica set's
 primary. An error the server reports keeps its message and code. See
-[docs/std/bson.md](docs/std/bson.md) and [docs/std/mongodb.md](docs/std/mongodb.md).
+[docs/std/bson.md](docs/std/bson.md) and [docs/std/mongodb.md](docs/std/mongodb.md). <!--§13/mongodb-intro-->
 
-| `bson` and `mongodb` | |
+| `bson` and `mongodb` | <!--§13/mongodb--> |
 |---|---|
 | `bson.doc([(name, value), ...])`, `bson.document().with(name, value)`, `bson.text(s)`, `bson.int(n)`, `bson.object(fields)`, `bson.array(items)`, ... | Building; `enum Value` has a variant for each BSON type |
 | `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
@@ -1811,30 +1815,30 @@ fn sum_squares(n: i64): i64 {
 }
 ```
 
-Inside an `unsafe { }` block or an `unsafe fn` you may additionally:
+Inside an `unsafe { }` block or an `unsafe fn` you may additionally: <!--§14/unsafe-ops-->
 
 - use raw pointers: `&x` takes an address, `p.*` dereferences, `p[i]` indexes,
-  `p.field` reads through the pointer, `null` is the empty pointer;
-- call `alloc<T>(count)` and `free(pointer)`;
+  `p.field` reads through the pointer, `null` is the empty pointer; <!--§14/pointers-->
+- call `alloc<T>(count)` and `free(pointer)`; <!--§14/alloc-free-->
 - use `Arena`: `Arena.new(bytes)`, `arena.alloc<T>(count)` and
-  `arena.release()`, which frees everything at once;
-- call C functions and `extern` functions;
+  `arena.release()`, which frees everything at once; <!--§14/arena-ops-->
+- call C functions and `extern` functions; <!--§14/c-calls-->
 - cast between pointer types, and between pointers and `u64` or `i64`, with
-  `as`.
+  `as`. <!--§14/casts-->
 
 Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
 an `unsafe` block (E0602); the operations above outside one are E0601. Pointer
-types, `null` and comparing pointers need no `unsafe`.
+types, `null` and comparing pointers need no `unsafe`. <!--§14/unchecked-->
 
 - `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
   (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
-  free what you stored with `free`, or by hand for owned fields.
-- `p.field` and `p.method()` reach the value behind a pointer to a struct.
+  free what you stored with `free`, or by hand for owned fields. <!--§14/alloc-->
+- `p.field` and `p.method()` reach the value behind a pointer to a struct. <!--§14/through-pointer-->
 - `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
-  from it and adds blocks as needed. Nothing is freed before `release()`.
-- A pointer prints as its address (`0x...`), or `null`.
+  from it and adds blocks as needed. Nothing is freed before `release()`. <!--§14/arena-->
+- A pointer prints as its address (`0x...`), or `null`. <!--§14/pointer-print-->
 
-**C headers.**
+**C headers.** <!--info-->
 
 ```uni
 import c "sqlite3.h" link "sqlite3"
@@ -1853,31 +1857,32 @@ fn open_db(path: str): Result<*c.sqlite3> {
 
 - `import c "header.h"` makes the header's functions, structs, enums and
   constant macros available under `c.`. Several headers share the `c`
-  namespace unless renamed with `as`.
+  namespace unless renamed with `as`. <!--§14/import-c-->
 - The generated C includes the header directly, so calls cost nothing.
-  Signatures are read from the C compiler's own parse of the header.
+  Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
   `*void`, enums are `i32`, and C structs keep their layout. A C struct is
   named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
   `size_of<c.name>` work because C knows its size (E0606 for a struct by
   value). A name whose type Uni cannot express, such as a function pointer
-  or `long double`, is E0603 where it is used.
+  or `long double`, is E0603 where it is used. <!--§14/mapping-->
 - Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
   variadic function such as `printf` are passed as they are: numbers, `bool`
-  and pointers.
+  and pointers. <!--§14/void-pointer-->
 - Calling a C function requires `unsafe`. Reading a constant from a header,
-  such as `c.INT_MAX`, does not.
+  such as `c.INT_MAX`, does not. <!--§14/c-unsafe-->
 - Function-like macros are not imported. Declare what you need by hand:
   `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
-  numbers, `bool` and pointers (E0605), and needs `unsafe` to call.
+  numbers, `bool` and pointers (E0605), and needs `unsafe` to call. <!--§14/extern-->
 - Headers are found beside the source file and on the C compiler's search
-  path (`-I` flags in `UNI_CFLAGS` are honoured).
-- `@export fn` gives a Uni function a C symbol so C can call it.
+  path (`-I` flags in `UNI_CFLAGS` are honoured). <!--§14/header-search-->
+- **[later]** `@export fn` gives a Uni function a C symbol so C can call it.
+  It is not built yet: the compiler refuses it with E0900. <!--§14/export-->
 
-**Attributes.**
+**Attributes.** <!--info-->
 
-| Attribute | Effect |
+| Attribute | Effect <!--§14/attributes--> |
 |---|---|
 | `@reorder` | Lets the compiler reorder floating-point arithmetic in this function, which enables vectorising sums. Results may differ in the last digits |
 | `@inline`, `@noinline` | Inlining hints |
@@ -1890,7 +1895,7 @@ fn open_db(path: str): Result<*c.sqlite3> {
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are
-numbers and fixed strings, a named one written `name: value` as in a call.
+numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
@@ -1899,16 +1904,16 @@ where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
 declares an item never warn, and neither do warnings in the standard library
-(section 18).
+(section 18). <!--§14/experimental-std-->
 
 ## 15. Debug and release builds [core]
 
 Uni treats the following as bugs. A debug build stops with a message naming
 the file, line and values involved. A release build does not check the first
 five, and their behaviour is undefined, exactly as in C. It does check the
-last, which would otherwise let safe code read freed memory.
+last, which would otherwise let safe code read freed memory. <!--§15/bugs-->
 
-| Bug | Debug build | Release build |
+| Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
 | Index or slice out of bounds | Trap | Unchecked |
 | Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
@@ -1919,12 +1924,12 @@ last, which would otherwise let safe code read freed memory.
 | Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
-mutation of `const` data are compile errors in both builds.
+mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
 
 **`shared mut` and views.** The compiler follows one handle at a time, so it
 cannot see an object changed through one handle while something made through
 another still uses it. The program checks it as it runs, in every build. The
-object keeps two kinds of counters for the places inside it:
+object keeps two kinds of counters for the places inside it: <!--§15/shared-mut-checks-->
 
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
@@ -1936,7 +1941,7 @@ object keeps two kinds of counters for the places inside it:
   uses when it runs. A mutable view (a `mut`
   name, a `for mut` element, a `mut` binding) takes the counters again after
   each change made through it. The program stops with
-  "a `shared mut` value was changed while a view of it was still in use".
+  "a `shared mut` value was changed while a view of it was still in use". <!--§15/changes-->
 - **Calls.** While a call runs, what it was given of the object, to read or as
   `mut`, is counted as held: by a function, a method, a builtin such as `push`
   or `contains`, a function value or an interface method alike, and so is a
@@ -1944,17 +1949,17 @@ object keeps two kinds of counters for the places inside it:
   While an operand of a comparison, or a part of a tuple or list, is worked
   out, what the earlier ones point into is held the same way. A change to
   something held stops the program where the change is made, with "a `shared
-  mut` value was changed while a call was using it".
+  mut` value was changed while a call was using it". <!--§15/calls-->
 - **Handles inside objects.** A view made through a handle kept in another
   `shared mut` object, as in `outer.inner.items[0]`, depends on the place that
   holds the handle too, since replacing it may free the object; a `var` view
   as much as a `const` one, and a view into a `shared` object whose handle is
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
-  has been worked out.
+  has been worked out. <!--§15/handles-inside-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
-through one handle is never stopped through two.
+through one handle is never stopped through two. <!--§15/places-->
 
 A release build keeps these checks and leaves out each one that cannot fail.
 The compiler works out what each function may change, through any handle,
@@ -1966,20 +1971,20 @@ can change what is held. A function value, an interface method, C and an
 kept. A counter that no remaining check reads is left out, with its updates,
 so an object whose views never need checking is as small as it would be in C,
 and a change to it costs nothing. Leaving out a check that cannot fail changes
-nothing a program does.
+nothing a program does. <!--§15/release-checks-->
 
 `uni build --release --checked` (and `uni run --release --checked`) makes an
-optimised program that keeps every check in the table above.
+optimised program that keeps every check in the table above. <!--§15/checked-->
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
-the optimised program.
+the optimised program. <!--§15/modes-->
 
 ## 16. Cost table
 
 Every construct and what it costs in a release build. Anything not listed
-costs what the equivalent C costs.
+costs what the equivalent C costs. <!--§16/costs-intro-->
 
-| Construct | Time | Memory |
+| Construct | Time | Memory <!--§16/costs--> |
 |---|---|---|
 | Plain values, structs, fixed arrays, tuples | None | None |
 | Function calls, methods, generics | None | One compiled copy per type used |
@@ -2003,15 +2008,15 @@ costs what the equivalent C costs.
 The compiler emits C for the whole program and hands it to the system C
 compiler: one C file for a release build, and for a debug build the same C in
 one file per source file, each compiled only when its C changes
-(compiler/README.md, "How a program is built").
+(compiler/README.md, "How a program is built"). <!--§17/whole-program-->
 
-| Uni | C |
+| Uni | C <!--§17/types--> |
 |---|---|
 | `i64`, `f32`, `bool` | `int64_t`, `float`, `bool` |
 | `struct` | `struct` with the same field order |
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
-| Read-only parameter | By value when small, otherwise `const T *` |
+| Read-only parameter | By value when small, otherwise a pointer the function only reads |
 | `mut` parameter | `T *restrict` |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
@@ -2019,19 +2024,20 @@ one file per source file, each compiled only when its C changes
 | `for i in a..b` | `for (int64_t i = a; i < b; i++)` |
 | End of an owner's scope | A call to `free`, or to the type's generated drop function, which starts with the type's `drop` |
 | Struct or enum with `drop` | One more field, `bool uni_live`: set by a literal, cleared by a move and by the drop |
-| `shared T` | Pointer to `struct { intptr_t count; T value; }` |
-| `x?` | `if (r.tag != OK) return ...;` |
+| `shared T` | Pointer to `struct { int64_t strong; T value; }` |
+| `x?` | `if (r.is_err) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
 | `@reorder` function | The same function with floating-point reordering enabled for its body only |
 
-Release builds compile with full optimisation and link-time optimisation.
+Release builds compile with full optimisation (`-O3`), and since a release
+build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
 6 promises. Debug builds add the checks in section 15 and line information
-that maps back to `.uni` files.
+that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
 written in both C and Uni, both are built with the same optimisation flags,
-and the script fails if the Uni version is slower or uses more memory.
+and the script fails if the Uni version is slower or uses more memory. <!--§17/parity-->
 
 ## 18. Diagnostics [core]
 

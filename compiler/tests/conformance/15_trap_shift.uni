@@ -1,0 +1,9 @@
+// §15/traps: a debug build stops on a shift by the width of the type or more.
+// exit: 101
+fn main() {
+    const x: u8 = 1
+    var n: u8 = 7
+    print(x << n)
+    n += 1
+    print(x << n)
+}

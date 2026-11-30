@@ -107,8 +107,9 @@ fn tests(dir: &Path) -> Vec<String> {
         .filter_map(|e| {
             let p = e.path();
             let n = p.file_name()?.to_str()?.to_string();
+            // A folder without a `main.uni` (`c/`) holds files other tests use.
             if p.is_dir() {
-                Some(n)
+                p.join("main.uni").is_file().then_some(n)
             } else {
                 n.strip_suffix(".uni").map(|s| s.to_string())
             }
@@ -165,6 +166,57 @@ fn keywords_are_the_listed_ones() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What Uni becomes in C (SPEC.md sections 16 and 17), on the release C of
+/// `conformance/c/layout.uni` and the sizes it prints:
+///
+/// - §17/types: `i64` is `int64_t`, a struct keeps its field order, a plain enum is a C `enum`
+///   (§9.2/layout), an enum with payloads a tag and a union, a small read-only parameter is
+///   passed by value and a large one by pointer, a `mut` one as `T *restrict`, `str` and `[T]`
+///   are a pointer and a length, `String` and `List<T>` add a capacity, a generic function is one
+///   `static` function per instantiation, `for i in a..b` is C's loop, a type with `drop` has a
+///   `bool uni_live` (§10.7/c-flag), `shared T` points at a count and the value, `x?` tests and
+///   returns, `List.filled` with zeros asks for zeroed memory, and `@reorder` enables reordering
+///   for one function.
+/// - §17/release-flags: release builds use `-O3` and `-ffp-contract=off`, so floating point is
+///   never fused (§6/float-exact).
+/// - §16/costs: a view is a pointer and a length, an optional of a pointer-like type costs no
+///   tag (§9.3/nullable), a `mut` name is a pointer (§10.3/mut-cost).
+#[test]
+fn generated_c() {
+    let file = "compiler/tests/conformance/c/layout.uni";
+    let tmp = root().join(format!("compiler/target/tmp/generated-c-{}.c", std::process::id()));
+    let o = uni(&["build", "--release", "--emit-c", file, "-o", tmp.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let c = std::fs::read_to_string(&tmp).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    let order = |a: &str, b: &str| c.find(a).zip(c.find(b)).map(|(x, y)| x < y).unwrap_or(false);
+    let checks: Vec<(&str, bool)> = vec![
+        ("struct field order", order("    int64_t zeta;", "    float alpha;")),
+        ("plain enum", c.contains("typedef enum Direction { Direction_North, Direction_South } Direction;")),
+        ("tagged union", c.contains(".tag = Shape_Circle, .u.Circle =")),
+        ("small read-only by value", c.contains("static int64_t fn_read_small(Point p_);")),
+        ("large read-only by pointer", c.contains("static int64_t fn_read_big(Big *b_);")),
+        ("mut as restrict", c.contains("static void fn_change(Big *restrict b_);")),
+        ("views", c.contains("static int64_t fn_length(uni_str s_, uni_Slice_i64 xs_);") && c.contains("typedef struct uni_str {\n    const uint8_t *ptr;\n    int64_t len;\n} uni_str;")),
+        ("String", c.contains("    int64_t len;\n    int64_t cap;\n} uni_String;")),
+        ("one static function per instantiation", c.contains("static int64_t fn_ident__i64(int64_t x_);") && c.contains("static uni_str fn_ident__str(uni_str x_);")),
+        ("range loop", c.contains("for (int64_t i_ = INT64_C(0), _end1 = INT64_C(10); i_ < _end1; i_++) {")),
+        ("drop flag", c.contains("bool uni_live;") && c.contains(".fd = INT64_C(3), .uni_live = true")),
+        ("shared", c.contains("struct uni_Rc_Point { int64_t strong; Point value; };")),
+        ("try", c.contains("if (__builtin_expect(_r1.is_err, 0)) {")),
+        ("zeroed list", c.contains("uni_List_i64_zeroed(INT64_C(1000))") && c.contains("uni_alloc_zeroed(")),
+        ("reorder", c.contains("static UNI_REORDER_ATTR double fn_total(")),
+    ];
+    let failed: Vec<&str> = checks.iter().filter(|(_, ok)| !ok).map(|(n, _)| *n).collect();
+    assert!(failed.is_empty(), "not in the generated C: {:?}", failed);
+    let main = std::fs::read_to_string(root().join("compiler/src/main.rs")).unwrap();
+    assert!(main.contains("flags.extend([\"-O3\".into(), \"-ffp-contract=off\".into()]);"), "release flags");
+    let run = uni(&["run", file]);
+    let out = String::from_utf8_lossy(&run.stdout);
+    // str, [i64], String, List, Box<Point>?, shared Point?; then Direction, Point, i64?, Handle.
+    assert!(out.contains("\n16 16 24 24 8 8\n4 16 16 16\n"), "{}", out);
 }
 
 /// Every fix an error of the suite offers, applied to its file, gives a program that compiles.

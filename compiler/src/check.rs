@@ -1772,6 +1772,8 @@ impl<'a> Checker<'a> {
                             ids.push((i, n.span));
                         }
                     }
+                    // Designed in SPEC.md section 11, not built yet.
+                    ast::TypeExpr::Named { name, .. } if name.name == "Iterator" => self.err(unsupported("the `Iterator` interface", name.span)),
                     other => self.err(Diagnostic::new("E0111", "expected the name of an interface", other.span(), "not an interface")),
                 }
             }
@@ -2104,7 +2106,10 @@ impl<'a> Checker<'a> {
                 // Checked with those of other declarations, in `check_stability_attrs`.
                 continue;
             }
-            if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
+            if a.name == "export" {
+                // Designed in SPEC.md section 14, not built yet.
+                self.err(unsupported("`@export`", a.span));
+            } else if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
                 let msg = if a.name == "export" {
                     format!("the `@{}` attribute is not supported by this compiler yet", a.name)
                 } else {

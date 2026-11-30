@@ -1,0 +1,147 @@
+// §13/print: `print` writes any value and a newline to standard output, `eprint` to standard
+// error.
+// §13/printed-as: integers, floats (shortest text that reads back, always with a point, an
+// exponent below 1e-5 and from 1e16), `bool`, `char`, text (quoted when nested), arrays and lists,
+// maps and sets, tuples, optionals, results, structs and enums; a box or handle as its value.
+// §13/display: `Display` replaces the default in `print`, interpolation (with padding) and inside
+// other printed values.
+// §13/strings: text is UTF-8; `.len` is bytes, slicing uses byte offsets, `text[i]` is a `u8`.
+// §13/string-methods: the methods of `str` and `String`; `T.parse(text)` with its messages.
+// §13/string-type: `String.new()`, `push`, `push_char`, `clear`, `from_utf8`, and `join`.
+// §13/lists: the methods of lists; `sort` and `sort_by` are stable; `first` and `last` give
+// optional views, on arrays and slices too; fixed arrays have `contains`, `sort`, `sort_by`,
+// `reverse` and `swap`.
+// §13/maps-sets: maps and sets keep insertion order.
+// §13/map-ops: the operations on maps and sets.
+// §13/keys: lookups take the borrowed form of the key; keys need `==` and a hash.
+// §13/iterators: `iter`, `map`, `filter`, `enumerate` and the finishers `count`, `sum`, `any`,
+// `all`, `to_list`; `to_list` copies values that belong to what is iterated.
+// §13/split-lines: `split` keeps empty pieces, `lines` drops a `\r` and gives no last empty line,
+// `chars` decodes UTF-8.
+// §13/result-coalesce: `result ?? fallback` on a `Result<void>` runs the fallback on an error.
+// §13/utf8-lossy: `String.from_utf8_lossy` puts U+FFFD where bytes are not UTF-8.
+
+struct Point {
+    x: f64
+    y: f64
+}
+
+enum Shape {
+    Circle(r: f64)
+    North
+}
+
+struct Money implements Display {
+    cents: i64
+
+    fn display(self): String {
+        const pad = if self.cents % 100 < 10 { "0" } else { "" }
+        return "${self.cents / 100}.{pad}{self.cents % 100}"
+    }
+}
+
+fn fails(): Result<void> {
+    return error("no")
+}
+
+fn main() {
+    print(42)
+    const floats = [5.0, 0.1, 1e-9, 1e16, 123456.5, 0.00001, -2.5]
+    print(floats)
+    print("{true} {'a'}")
+    print("text")
+    print(["a", "b"])
+    print([1, 2, 3])
+    print(Map<str, i64> { "ben": 28, "cy": 45 })
+    print(Set<i64> { 1, 2 })
+    print((1, "a"))
+    const some: i64? = Some(3)
+    const none: i64? = None
+    print("{some} {none}")
+    const ok: Result<i64> = 2
+    print(ok)
+    print(Point { x: 3.0, y: 4.0 })
+    print("{Shape.North} {Shape.Circle(1.0)}")
+    print(Box.new(Point { x: 1.0, y: 2.0 }))
+    print(shared Point { x: 5.0, y: 6.0 })
+    print([Money { cents: 5 }, Money { cents: 1205 }])
+    print("[{Money { cents: 7 }:<8}] [{Money { cents: 7 }:8}]")
+    eprint("to standard error")
+    // Strings.
+    const text = "héllo"
+    print("{text.len} {text[0]} {text[0..1]} {text.is_empty()}")
+    print("{"  pad ".trim()} {text.starts_with("hé")} {text.ends_with("lo")} {text.contains("ll")}")
+    print("{text.contains_char('é')} {text.find("l")} {text.find("z")}")
+    print("{text.to_upper()} {"ABC".to_lower()} {"a-b".replace("-", "+")} {"ab".repeat(3)}")
+    print("{i64.parse("42")} {u8.parse("300").is_error()} {f64.parse("2.5")}")
+    print("{i64.parse("x").err()} {f64.parse("y").err()}")
+    var s = String.new()
+    s.push("ab")
+    s.push_char('c')
+    print(s)
+    s.clear()
+    print("[{s}]")
+    print("{String.from_utf8([104, 105])} {String.from_utf8([255]).is_error()}")
+    print(String.from_utf8_lossy([104, 255, 105]))
+    print("{["a", "b"].join(", ")} {"x".bytes().to_list()}")
+    // Lists.
+    var items = List<i64>.with_capacity(4)
+    items.push(3)
+    items.push(1)
+    items.push(2)
+    items.insert(0, 9)
+    print("{items} {items.len} {items[1]} {items.pop()} {items.remove(0)}")
+    items.swap(0, 1)
+    print("{items} {items.contains(3)} {items.first()} {items.last()}")
+    items.reverse()
+    print(items)
+    items.extend([5, 4])
+    items.sort()
+    print(items)
+    items.retain((n) => n % 2 == 1)
+    print(items)
+    items.clear()
+    print("{items} {List<str>.filled("z", 3)}")
+    var pairs: List<(i64, str)> = [(2, "a"), (1, "b"), (2, "c"), (1, "d")]
+    pairs.sort_by((p, q) => p.0 < q.0)
+    print(pairs)
+    var arr = [3, 1, 2]
+    arr.sort()
+    arr.swap(0, 2)
+    print("{arr} {arr.contains(2)} {arr.first()} {[1, 2][0..1].last()}")
+    arr.sort_by((a, b) => a > b)
+    arr.reverse()
+    print(arr)
+    // Maps and sets.
+    var ages = Map<String, i64>.new()
+    ages["cy"] = 45
+    ages["ana"] = 31
+    ages["ben"] = 27
+    ages["ana"] = 32
+    const who: str = "ben"
+    print("{ages} {ages["cy"]} {ages.get(who)} {ages.get("dan")} {ages.contains("ana")} {ages.len}")
+    mut slot = ages.get_or_insert("dan", 0)
+    slot += 5
+    print("{ages.remove("cy")} {ages.remove("cy")} {ages}")
+    print("{ages.keys().to_list()} {ages.values().to_list()} {ages.entries().to_list()}")
+    var seen = Set<str>.new()
+    print("{seen.insert("x")} {seen.insert("x")} {seen.contains("x")} {seen.remove("x")} {seen.remove("x")} {seen.len}")
+    seen.insert("b")
+    seen.insert("a")
+    print(seen.iter().to_list())
+    ages.clear()
+    print(ages.len)
+    // Iterators.
+    const nums = [1, 2, 3, 4]
+    print(nums.iter().map((n) => n * 2).filter((n) => n > 2).to_list())
+    print("{nums.iter().count()} {nums.iter().sum()} {nums.iter().any((n) => n > 3)} {nums.iter().all((n) => n > 3)}")
+    for (i, n) in nums.iter().enumerate() {
+        if i == 3 {
+            print("{i}: {n}")
+        }
+    }
+    print("a,,b".split(",").to_list())
+    print("one\r\ntwo\n".lines().to_list())
+    print("hé".chars().to_list())
+    fails() ?? print("fallback ran")
+}

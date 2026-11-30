@@ -186,3 +186,85 @@
 §12.1/cache compiler/tests/examples.rs
 §12.1/fetch compiler/tests/examples.rs
 §12.1/commands compiler/tests/examples.rs compiler/tests/stability.rs
+
+# 13. Strings, collections and printing
+§13/print examples/01_hello.uni compiler/tests/programs/formatting.uni
+§13/printed-as compiler/tests/programs/formatting.uni compiler/tests/programs/display.uni
+§13/display compiler/tests/programs/display.uni compiler/tests/errors/display_missing_method.uni
+§13/strings examples/10_strings.uni compiler/tests/programs/text.uni compiler/tests/errors/for_over_text.uni
+§13/string-methods compiler/tests/programs/text_methods.uni compiler/tests/programs/text.uni
+§13/lists compiler/tests/programs/collections.uni compiler/tests/programs/array_methods.uni examples/09_collections.uni
+§13/maps-sets compiler/tests/programs/collections.uni examples/09_collections.uni compiler/tests/errors/set_with_values.uni
+§13/map-ops compiler/tests/programs/collections.uni compiler/tests/errors/view_map_slot_cleared.uni compiler/tests/examples.rs
+§13/keys compiler/tests/errors/map_float_key.uni
+§13/iterators compiler/tests/programs/enumerate_owned.uni compiler/tests/errors/unfinished_iterator.uni compiler/tests/errors/to_list_of_closures.uni explain:E0135
+§13/split-lines compiler/tests/programs/text_methods.uni compiler/tests/examples.rs
+§13/os-io examples/22_files.uni compiler/tests/errors/fs_needs_blocking.uni compiler/tests/errors/unknown_fs_function.uni
+§13/io compiler/tests/examples.rs
+§13/fs examples/22_files.uni compiler/tests/programs/sort_format.uni
+§13/process compiler/tests/programs/std_process.uni
+§13/dev compiler/tests/reload.rs examples/26_live_reload.uni
+§13/uni-modules compiler/tests/errors/import_sys.uni compiler/tests/tooling.rs
+§13/random compiler/tests/programs/std_random.uni
+§13/date compiler/tests/programs/std_date.uni
+§13/encoding compiler/tests/programs/std_crypto.uni
+§13/crypto compiler/tests/programs/std_crypto.uni
+§13/compress compiler/tests/programs/std_compress.uni
+§13/zlib compiler/tests/programs/std_compress.uni compiler/tests/programs/http_gzip.uni
+§13/json compiler/tests/programs/std_json.uni
+§13/regex compiler/tests/programs/std_regex.uni compiler/tests/warnings/number_interpolation.uni
+§13/args compiler/tests/programs/std_args.uni compiler/tests/examples.rs
+§13/log compiler/tests/programs/std_log.uni compiler/tests/examples.rs
+§13/template compiler/tests/programs/std_template.uni
+§13/net-async compiler/tests/programs/net_async.uni compiler/tests/programs/net_timeouts.uni compiler/tests/programs/std_net.uni
+§13/net compiler/tests/programs/std_net.uni compiler/tests/programs/net_async.uni compiler/tests/programs/net_tls_verify.uni
+§13/openssl compiler/tests/programs/net_tls_verify.uni compiler/tests/build.rs
+§13/http-handlers compiler/tests/programs/http_server.uni compiler/tests/programs/http_async.uni examples/24_notes_service
+§13/http-server compiler/tests/programs/http_server.uni compiler/tests/programs/std_http.uni compiler/tests/programs/websocket.uni
+§13/http-keepalive compiler/tests/programs/std_http.uni compiler/tests/programs/http_async.uni
+§13/http-client compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni compiler/tests/programs/websocket.uni
+§13/http-redirects compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni
+§13/sqlite-intro compiler/tests/programs/std_sqlite.uni compiler/tests/programs/sqlite_cancelled_transaction.uni
+§13/sqlite compiler/tests/programs/std_sqlite.uni
+§13/sql-intro compiler/tests/programs/std_sql.uni
+§13/sql compiler/tests/programs/std_sql.uni
+§13/postgres-intro compiler/tests/programs/std_postgres.uni compiler/tests/databases.rs
+§13/postgres compiler/tests/programs/std_postgres.uni compiler/tests/databases.rs
+§13/mysql-intro compiler/tests/programs/std_mysql.uni compiler/tests/databases.rs
+§13/mysql compiler/tests/programs/std_mysql.uni compiler/tests/databases.rs
+§13/redis-intro compiler/tests/programs/redis_protocol.uni compiler/tests/databases.rs
+§13/redis compiler/tests/programs/redis_protocol.uni compiler/tests/databases.rs
+§13/mongodb-intro compiler/tests/programs/mongodb_protocol.uni compiler/tests/programs/mongodb_fake_server.uni compiler/tests/programs/bson_values.uni
+§13/mongodb compiler/tests/programs/mongodb_protocol.uni compiler/tests/programs/bson_values.uni compiler/tests/databases.rs
+
+# 14. Unsafe code and C interop
+§14/unchecked compiler/tests/errors/call_unsafe_fn.uni compiler/tests/errors/deref_outside_unsafe.uni compiler/tests/errors/c_call_outside_unsafe.uni explain:E0601 explain:E0602
+§14/alloc examples/16_unsafe.uni compiler/tests/programs/unsafe_defer.uni
+§14/import-c compiler/tests/programs/c_headers.uni examples/17_c_interop.uni compiler/tests/errors/c_unknown_name.uni explain:E0603 explain:E0604
+§14/header-direct compiler/tests/programs/c_headers.uni
+§14/mapping compiler/tests/programs/c_headers.uni compiler/tests/errors/c_struct_by_value.uni explain:E0606
+§14/void-pointer compiler/tests/programs/c_headers.uni
+§14/c-unsafe compiler/tests/errors/c_call_outside_unsafe.uni compiler/tests/programs/c_headers.uni
+§14/extern compiler/tests/errors/extern_string_param.uni explain:E0605
+§14/header-search compiler/tests/programs/c_headers.uni examples/17_c_interop.uni
+§14/attributes examples/18_reorder.uni compiler/tests/stability/deprecated compiler/tests/stability/experimental compiler/tests/tooling.rs explain:E0006
+§14/attribute-args compiler/tests/errors/deprecated_without_message.uni compiler/tests/errors/deprecated_replace_unknown.uni compiler/tests/tooling.rs explain:E0006
+§14/experimental-std compiler/tests/stability/experimental compiler/tests/stability/experimental_accepted compiler/tests/stability/experimental_feature
+
+# 15. Debug and release builds
+§15/bugs compiler/tests/examples.rs
+§15/traps compiler/tests/examples.rs
+§15/compile-errors examples/errors/use_after_move.uni examples/errors/missing_match_case.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni
+§15/shared-mut-checks compiler/tests/examples.rs compiler/tests/programs/shared_mut_views.uni compiler/tests/programs/shared_mut_nested.uni
+§15/changes compiler/tests/examples.rs
+§15/calls compiler/tests/examples.rs
+§15/handles-inside compiler/tests/examples.rs compiler/tests/programs/shared_mut_nested.uni
+§15/places compiler/tests/programs/shared_mut_views.uni compiler/tests/examples.rs
+§15/release-checks compiler/tests/examples.rs bench/run.py
+§15/modes compiler/tests/examples.rs
+
+# 16. Cost table, 17. How Uni becomes C
+§16/costs-intro compiler/tests/conformance.rs bench/run.py
+§16/costs compiler/tests/conformance.rs bench/run.py compiler/tests/units.rs
+§17/whole-program compiler/tests/units.rs compiler/tests/conformance.rs
+§17/parity bench/run.py

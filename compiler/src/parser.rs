@@ -365,7 +365,12 @@ impl<'a> Parser<'a> {
         let mut attrs = vec![];
         while self.at(&Tok::At) {
             let at = self.advance().span;
-            let name = self.ident()?;
+            // `@export`: `export` is a keyword elsewhere (another spelling of `pub`).
+            let name = if self.at(&Tok::Pub) && self.src.get(self.span().lo as usize..self.span().hi as usize) == Some("export") {
+                Ident { name: "export".into(), span: self.advance().span }
+            } else {
+                self.ident()?
+            };
             let mut arg = None;
             let mut span = at.to(name.span);
             let mut args = None;

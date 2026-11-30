@@ -1,4 +1,4 @@
-// §11/builtin-interfaces: iterators are built in; a type of your own cannot implement one.
+// §11/iterator-later: `Iterator<T>` for types of your own is designed but not built yet: E0900.
 struct Countdown implements Iterator<i64> {
     n: i64
 }

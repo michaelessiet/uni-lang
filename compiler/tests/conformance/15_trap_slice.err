@@ -1,0 +1,2 @@
+panic: slice 1..4 is out of bounds for length 3
+  --> compiler/tests/conformance/15_trap_slice.uni:8:11
