@@ -1,4 +1,5 @@
 // The `signal` module: listening in async code and on a thread, `try_next`, `ignore`.
+// §13/signal
 @experimental import signal
 import time
 
