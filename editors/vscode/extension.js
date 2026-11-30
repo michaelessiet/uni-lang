@@ -12,7 +12,9 @@ const { discoverTests, joinResults } = require('./lib/tests');
 
 const EXPLAIN_SCHEME = 'uni-explain';
 const ERROR_CODE = /^E\d{4}$/;
-const DEBUG_EXTENSIONS = { 'lldb-dap': 'llvm-vs-code-extensions.lldb-dap', lldb: 'vadimcn.vscode-lldb' };
+// The debugger extensions a `uni` launch configuration can hand over to, in the order they are
+// tried: CodeLLDB, LLDB DAP, then the C/C++ extension's gdb.
+const DEBUG_EXTENSIONS = { lldb: 'vadimcn.vscode-lldb', 'lldb-dap': 'llvm-vs-code-extensions.lldb-dap', cppdbg: 'ms-vscode.cpptools' };
 
 let client;
 let clientChannel;
@@ -147,6 +149,10 @@ async function startClient() {
             fileEvents: [vscode.workspace.createFileSystemWatcher('**/*.uni'), vscode.workspace.createFileSystemWatcher('**/uni.toml')],
         },
         outputChannel: clientChannel,
+        middleware: {
+            // The server puts Run and Debug above `fn main` and each test; `uni.codeLens` hides them.
+            provideCodeLenses: (document, token, next) => (vscode.workspace.getConfiguration('uni', document.uri).get('codeLens') === false ? [] : next(document, token)),
+        },
     };
     // The id `uni` makes the client read the `uni.trace.server` setting.
     const started = new LanguageClient('uni', 'Uni Language Server', serverOptions, clientOptions);
@@ -191,7 +197,10 @@ function activeUniDocument() {
     return editor.document;
 }
 
+// The document a command is about: the one it names (a Uri, or a URI as text from a code lens
+// of the language server), else the active editor's.
 async function documentFor(uri) {
+    if (typeof uri === 'string' && uri !== '') uri = vscode.Uri.parse(uri);
     if (uri instanceof vscode.Uri) return vscode.workspace.openTextDocument(uri);
     return activeUniDocument();
 }
@@ -211,7 +220,7 @@ function uniTask(uni, definition, scope, name, cwd) {
     return task;
 }
 
-async function runInTerminal(command, uri) {
+async function runInTerminal(command, uri, testName) {
     const document = await documentFor(uri);
     if (!document) return;
     const uni = requireUni();
@@ -219,7 +228,11 @@ async function runInTerminal(command, uri) {
     if (document.isDirty && !(await document.save())) return;
     const file = document.uri.fsPath;
     const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-    const task = uniTask(uni, { type: 'uni', command, args: [file] }, folder || vscode.TaskScope.Workspace, `${command} ${path.basename(file)}`, folderOf(document.uri));
+    // One test: `--filter` keeps every test whose name contains the text.
+    const one = typeof testName === 'string';
+    const args = one ? [file, '--filter', testName] : [file];
+    const name = one ? `test "${testName}"` : `${command} ${path.basename(file)}`;
+    const task = uniTask(uni, { type: 'uni', command, args }, folder || vscode.TaskScope.Workspace, name, folderOf(document.uri));
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true, focus: command === 'run' };
     await vscode.tasks.executeTask(task);
 }
@@ -230,7 +243,7 @@ const DEFAULT_TASKS = [
     { name: 'build debug', definition: { type: 'uni', command: 'build', args: ['-g', '-o', '${fileDirname}/${fileBasenameNoExtension}', '${file}'] } },
     { name: 'build release', definition: { type: 'uni', command: 'build', args: ['--release', '-o', '${fileDirname}/${fileBasenameNoExtension}', '${file}'] } },
     { name: 'check', definition: { type: 'uni', command: 'check', args: [] } },
-    { name: 'test', definition: { type: 'uni', command: 'test', args: ['.'] } },
+    { name: 'Run tests', definition: { type: 'uni', command: 'test', args: ['.'] } },
 ];
 
 const taskProvider = {
@@ -258,24 +271,56 @@ const taskProvider = {
 // ---------------------------------------------------------------------------------------
 // Debugging: build with `uni build -g`, then hand over to lldb-dap or CodeLLDB
 
+// The debugger extension to hand over to: the one asked for if it is installed, else the
+// first installed of CodeLLDB, LLDB DAP and the C/C++ extension (with gdb).
 function debugAdapter(wanted) {
-    const first = wanted || vscode.workspace.getConfiguration('uni').get('debug.adapter') || 'lldb-dap';
-    const other = first === 'lldb' ? 'lldb-dap' : 'lldb';
+    const first = wanted || vscode.workspace.getConfiguration('uni').get('debug.adapter') || 'lldb';
     if (vscode.extensions.getExtension(DEBUG_EXTENSIONS[first])) return first;
-    if (!wanted && vscode.extensions.getExtension(DEBUG_EXTENSIONS[other])) return other;
-    return undefined;
+    if (wanted) return undefined;
+    return Object.keys(DEBUG_EXTENSIONS).find((a) => vscode.extensions.getExtension(DEBUG_EXTENSIONS[a]));
 }
 
-// The script `uni debugger` writes, which shows strings, lists, maps and optionals as values.
-function lldbFormatters() {
+// The scripts `uni debugger` writes, which show strings, lists, maps, optionals and the
+// variables of async functions as values. Written on first use if they are missing.
+async function debuggerScripts(uni) {
     const home = process.env.UNI_HOME || path.join(os.homedir(), '.uni');
-    const script = path.join(home, 'debug', 'uni_lldb.py');
-    return fs.existsSync(script) ? script : undefined;
+    const scripts = { lldb: path.join(home, 'debug', 'uni_lldb.py'), gdb: path.join(home, 'debug', 'uni_gdb.py') };
+    if (!fs.existsSync(scripts.lldb) || !fs.existsSync(scripts.gdb)) await runUni(uni, ['debugger']);
+    return { lldb: fs.existsSync(scripts.lldb) ? scripts.lldb : undefined, gdb: fs.existsSync(scripts.gdb) ? scripts.gdb : undefined };
+}
+
+// The launch configuration for the debugger extension, for a program built with `-g`. Its
+// `#line` directives name each `.uni` file by its full path (the standard library's copies
+// are in ~/.uni/debug), so breakpoints set in the editor need no source map.
+function adapterConfig(adapter, exe, config, cwd, scripts) {
+    const env = config.env || {};
+    const base = { name: config.name || `Uni: ${path.basename(exe)}`, request: 'launch', program: exe, args: config.args || [], cwd };
+    if (adapter === 'cppdbg') {
+        const setupCommands = [{ description: 'Pretty printing', text: '-enable-pretty-printing', ignoreFailures: true }];
+        if (scripts.gdb) setupCommands.push({ description: 'Uni values', text: `source ${scripts.gdb}`, ignoreFailures: true });
+        return {
+            ...base,
+            type: 'cppdbg',
+            MIMode: 'gdb',
+            environment: Object.keys(env).map((k) => ({ name: k, value: env[k] })),
+            stopAtEntry: config.stopOnEntry === true,
+            setupCommands,
+        };
+    }
+    const resolved = {
+        ...base,
+        type: adapter,
+        // lldb-dap takes NAME=value strings; CodeLLDB takes an object.
+        env: adapter === 'lldb-dap' ? Object.keys(env).map((k) => `${k}=${env[k]}`) : env,
+        stopOnEntry: config.stopOnEntry === true,
+    };
+    if (scripts.lldb) resolved.initCommands = [`command script import "${scripts.lldb}"`];
+    return resolved;
 }
 
 const debugProvider = {
-    // A launch configuration of type `uni` names a source file. This builds it and returns
-    // the configuration for the real debugger.
+    // A launch configuration of type `uni` names a source file, and with `test` the name of one
+    // of its tests. This builds it and returns the configuration for the real debugger.
     async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
         let program = config.program;
         if (!program) {
@@ -288,10 +333,10 @@ const debugProvider = {
         const adapter = debugAdapter(config.adapter);
         if (!adapter) {
             const choice = await vscode.window.showErrorMessage(
-                'Debugging Uni needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap) or CodeLLDB (vadimcn.vscode-lldb).',
-                'Find LLDB DAP'
+                'Debugging Uni needs CodeLLDB (vadimcn.vscode-lldb), LLDB DAP (llvm-vs-code-extensions.lldb-dap) or the C/C++ extension (ms-vscode.cpptools) with gdb.',
+                'Find CodeLLDB'
             );
-            if (choice) vscode.commands.executeCommand('workbench.extensions.search', DEBUG_EXTENSIONS['lldb-dap']);
+            if (choice) vscode.commands.executeCommand('workbench.extensions.search', DEBUG_EXTENSIONS.lldb);
             return undefined;
         }
 
@@ -299,48 +344,38 @@ const debugProvider = {
         const cwd = config.cwd || (folder ? folder.uri.fsPath : path.dirname(program));
         const outDir = path.join(extensionContext.globalStorageUri.fsPath, 'debug');
         fs.mkdirSync(outDir, { recursive: true });
-        const stem = path.basename(program).replace(/\.uni$/, '') || 'program';
+        const test = typeof config.test === 'string' ? config.test : undefined;
+        const stem = (path.basename(program).replace(/\.uni$/, '') || 'program') + (test !== undefined ? '.test' : '');
         const exe = path.join(outDir, stem + (process.platform === 'win32' ? '.exe' : ''));
-        const built = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `uni build -g ${path.basename(program)}` }, () =>
-            runUni(uni, ['build', '-g', '-o', exe, program], { cwd })
-        );
+        const args = ['build', '-g', ...(test !== undefined ? ['--test'] : []), '-o', exe, program];
+        const built = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `uni ${args.join(' ')}` }, () => runUni(uni, args, { cwd }));
         if (built.code !== 0) {
-            output.appendLine(`$ uni build -g -o ${exe} ${program}`);
+            output.appendLine(`$ uni ${args.join(' ')}`);
             output.append(built.stdout + built.stderr);
             output.show(true);
             vscode.window.showErrorMessage('uni build -g failed; see the Uni output.');
             return undefined;
         }
-
-        const env = config.env || {};
-        const resolved = {
-            type: adapter,
-            request: 'launch',
-            name: config.name || `Uni: ${stem}`,
-            program: exe,
-            args: config.args || [],
-            cwd,
-            // lldb-dap takes NAME=value strings; CodeLLDB takes an object.
-            env: adapter === 'lldb-dap' ? Object.keys(env).map((k) => `${k}=${env[k]}`) : env,
-            stopOnEntry: config.stopOnEntry === true,
-        };
-        const formatters = lldbFormatters();
-        if (formatters) resolved.initCommands = [`command script import "${formatters}"`];
-        return resolved;
+        // The test program runs the tests whose name contains UNI_TEST_FILTER.
+        const env = test !== undefined ? { ...(config.env || {}), UNI_TEST_FILTER: test } : config.env;
+        return adapterConfig(adapter, exe, { ...config, env }, cwd, await debuggerScripts(uni));
     },
 };
 
-async function debugFile(uri) {
+async function debugFile(uri, testName) {
     const document = await documentFor(uri);
     if (!document) return;
     const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-    await vscode.debug.startDebugging(folder, {
+    const one = typeof testName === 'string';
+    const config = {
         type: 'uni',
         request: 'launch',
-        name: `Uni: ${path.basename(document.uri.fsPath)}`,
+        name: one ? `Uni: test "${testName}"` : `Uni: ${path.basename(document.uri.fsPath)}`,
         program: document.uri.fsPath,
         cwd: folderOf(document.uri),
-    });
+    };
+    if (one) config.test = testName;
+    await vscode.debug.startDebugging(folder, config);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -460,26 +495,6 @@ async function applySafeFixes() {
     change.set(document.uri, edits);
     await vscode.workspace.applyEdit(change);
 }
-
-// ---------------------------------------------------------------------------------------
-// Run | Debug above `fn main`
-
-const MAIN_PATTERN = /^(?:(?:pub|export)[ \t]+)?(?:async[ \t]+)?fn[ \t]+main[ \t]*\(/;
-
-const codeLensProvider = {
-    provideCodeLenses(document) {
-        if (!vscode.workspace.getConfiguration('uni', document.uri).get('codeLens')) return [];
-        for (let line = 0; line < document.lineCount; line++) {
-            if (!MAIN_PATTERN.test(document.lineAt(line).text)) continue;
-            const range = new vscode.Range(line, 0, line, 0);
-            return [
-                new vscode.CodeLens(range, { title: '$(play) Run', command: 'uni.run', arguments: [document.uri] }),
-                new vscode.CodeLens(range, { title: '$(debug-alt) Debug', command: 'uni.debug', arguments: [document.uri] }),
-            ];
-        }
-        return [];
-    },
-};
 
 // ---------------------------------------------------------------------------------------
 // The test explorer: `test "name" { }` blocks, run with `uni test`
@@ -656,7 +671,20 @@ function setUpTests(context) {
         return message;
     };
 
+    // Debugging a test builds the file's test program with `-g` and stops at breakpoints in it;
+    // a file asked for as a whole runs all of its tests.
+    const debugHandler = async (request) => {
+        const items = request.include || [];
+        const first = items[0];
+        if (!first) {
+            vscode.window.showInformationMessage('Choose a test or a file to debug.');
+            return;
+        }
+        await debugFile(first.uri, first.parent ? first.label : '');
+    };
+
     context.subscriptions.push(controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, runHandler, true));
+    context.subscriptions.push(controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, debugHandler, true));
     return controller;
 }
 
@@ -676,13 +704,15 @@ function activate(context) {
         statusItem,
         vscode.commands.registerCommand('uni.run', (uri) => runInTerminal('run', uri)),
         vscode.commands.registerCommand('uni.test', (uri) => runInTerminal('test', uri)),
-        vscode.commands.registerCommand('uni.debug', debugFile),
+        vscode.commands.registerCommand('uni.debug', (uri) => debugFile(uri)),
+        // The language server's code lenses above each test give its file and its name.
+        vscode.commands.registerCommand('uni.runTest', (uri, name) => runInTerminal('test', uri, name)),
+        vscode.commands.registerCommand('uni.debugTest', (uri, name) => debugFile(uri, name)),
         vscode.commands.registerCommand('uni.explain', explain),
         vscode.commands.registerCommand('uni.applySafeFixes', applySafeFixes),
         vscode.commands.registerCommand('uni.restartServer', restartClient),
         vscode.workspace.registerTextDocumentContentProvider(EXPLAIN_SCHEME, explainProvider),
         vscode.languages.registerCodeActionsProvider(selector, explainActions, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
-        vscode.languages.registerCodeLensProvider(selector, codeLensProvider),
         vscode.tasks.registerTaskProvider('uni', taskProvider),
         vscode.debug.registerDebugConfigurationProvider('uni', debugProvider),
         vscode.workspace.onWillSaveTextDocument((event) => {

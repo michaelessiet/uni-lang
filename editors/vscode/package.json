@@ -1,7 +1,7 @@
 {
   "name": "uni-lang",
   "displayName": "Uni",
-  "description": "Uni language support: highlighting, the uni lsp language server, run, test and debug.",
+  "description": "Uni language support: highlighting, the uni lsp language server, run, test and debug, with code lenses for main and each test.",
   "version": "0.1.0",
   "publisher": "uni-lang",
   "engines": {
@@ -120,21 +120,23 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "markdownDescription": "Show `Run` and `Debug` above `fn main`."
+          "markdownDescription": "Show `Run` and `Debug` above `fn main`, and `Run test` and `Debug test` above each test. The language server puts them there."
         },
         "uni.debug.adapter": {
           "type": "string",
           "enum": [
+            "lldb",
             "lldb-dap",
-            "lldb"
+            "cppdbg"
           ],
           "enumDescriptions": [
+            "CodeLLDB (vadimcn.vscode-lldb)",
             "The LLDB DAP extension (llvm-vs-code-extensions.lldb-dap)",
-            "CodeLLDB (vadimcn.vscode-lldb)"
+            "The C/C++ extension (ms-vscode.cpptools) with gdb"
           ],
-          "default": "lldb-dap",
+          "default": "lldb",
           "scope": "window",
-          "markdownDescription": "The debugger extension that `Uni: Debug File` and `uni` launch configurations start."
+          "markdownDescription": "The debugger extension that `Uni: Debug File`, `Debug test` and `uni` launch configurations start. When it is not installed, the first installed of these is used."
         }
       }
     },
@@ -165,6 +167,16 @@
         "title": "Debug File",
         "category": "Uni",
         "icon": "$(debug-alt)"
+      },
+      {
+        "command": "uni.runTest",
+        "title": "Run Test",
+        "category": "Uni"
+      },
+      {
+        "command": "uni.debugTest",
+        "title": "Debug Test",
+        "category": "Uni"
       },
       {
         "command": "uni.explain",
@@ -199,6 +211,14 @@
         {
           "command": "uni.applySafeFixes",
           "when": "editorLangId == uni"
+        },
+        {
+          "command": "uni.runTest",
+          "when": "false"
+        },
+        {
+          "command": "uni.debugTest",
+          "when": "false"
         }
       ],
       "editor/title/run": [
@@ -261,8 +281,9 @@
               "adapter": {
                 "type": "string",
                 "enum": [
+                  "lldb",
                   "lldb-dap",
-                  "lldb"
+                  "cppdbg"
                 ],
                 "description": "The debugger extension to use. The default is the `uni.debug.adapter` setting."
               },
@@ -270,6 +291,10 @@
                 "type": "boolean",
                 "description": "Stop at the start of the program.",
                 "default": false
+              },
+              "test": {
+                "type": "string",
+                "description": "Debug the tests of `program` whose name contains this text, instead of `main`. An empty text runs every test."
               }
             }
           }
@@ -298,6 +323,18 @@
             }
           },
           {
+            "label": "Uni: Debug a Test",
+            "description": "Build the tests of the open Uni file with `uni build -g --test` and debug the ones whose name contains `test`.",
+            "body": {
+              "type": "uni",
+              "request": "launch",
+              "name": "Uni: debug a test",
+              "program": "^\"\\${file}\"",
+              "test": "",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
             "label": "Uni: Debug with lldb-dap",
             "description": "Build the open Uni file with the `uni: build debug` task, then launch it through the LLDB DAP extension.",
             "body": {
@@ -321,6 +358,26 @@
               "args": [],
               "cwd": "^\"\\${workspaceFolder}\"",
               "preLaunchTask": "uni: build debug"
+            }
+          },
+          {
+            "label": "Uni: Debug with gdb (C/C++ extension)",
+            "description": "Build the open Uni file with the `uni: build debug` task, then launch it with gdb through the C/C++ extension.",
+            "body": {
+              "type": "cppdbg",
+              "request": "launch",
+              "name": "Uni: debug (gdb)",
+              "program": "^\"\\${fileDirname}/\\${fileBasenameNoExtension}\"",
+              "args": [],
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "MIMode": "gdb",
+              "preLaunchTask": "uni: build debug",
+              "setupCommands": [
+                {
+                  "text": "-enable-pretty-printing",
+                  "ignoreFailures": true
+                }
+              ]
             }
           }
         ]

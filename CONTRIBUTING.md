@@ -162,6 +162,7 @@ cd editors/textmate && npm ci && npm test
 cd editors/vscode && npm ci && npm test
 cd editors/pygments && pip install . && python -m unittest discover -s tests
 cd editors/vim && sh test/run.sh
+cd editors/neovim && nvim --headless -u NONE -l test/lsp.lua
 ```
 
 The others (Shiki, CodeMirror, Monaco, Ace, highlight.js, Prism, Rouge, Sublime, Kate,

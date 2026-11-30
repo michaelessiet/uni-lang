@@ -266,7 +266,7 @@ function create(options = {}) {
         },
         tests: { createTestController },
     };
-    return { vscode, log };
+    return { vscode, log, settings };
 }
 
 module.exports = { create };

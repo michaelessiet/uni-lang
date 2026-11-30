@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `Run test` and `Debug test` above each test, and `Run` and `Debug` above `fn main`, from
+  the language server's code lenses.
+- Debugging a test: a launch configuration with `"test"`, the lens, or the test explorer's
+  Debug profile.
+- Debugging falls back to gdb through the C/C++ extension when neither CodeLLDB nor LLDB DAP
+  is installed. CodeLLDB is now the default. The `uni debugger` scripts are written if
+  missing and loaded in each.
+- The `uni: Run tests` task.
+- The language server's new features: type definition, implementation, highlights, call
+  hierarchy, smart selection, formatting a selection.
+
 ## 0.1.0
 
 The first version.
