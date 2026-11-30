@@ -1,5 +1,7 @@
 //! Exhaustiveness of `match`: finds a value no arm handles, if there is one.
 
+use std::collections::HashMap;
+
 use crate::ir::Pat;
 use crate::types::Ty;
 
@@ -53,7 +55,7 @@ impl Witness {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Ctor {
     Variant(usize, usize),
     Some,
@@ -141,16 +143,29 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
         return if rows.is_empty() { Some(vec![]) } else { None };
     }
     let t = &tys[0];
-    let heads: Vec<Ctor> = rows.iter().filter_map(|r| head(&r[0])).collect();
-    let default = || -> Vec<Vec<Pat>> { rows.iter().filter(|r| head(&r[0]).is_none()).map(|r| r[1..].to_vec()).collect() };
+    // The rows by the constructor they start with, and those that start with a wildcard, so
+    // that each constructor of a large enum looks only at its own rows.
+    let mut by_head: HashMap<Ctor, Vec<usize>> = HashMap::new();
+    let mut wild: Vec<usize> = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        match head(&r[0]) {
+            Some(c) => by_head.entry(c).or_default().push(i),
+            None => wild.push(i),
+        }
+    }
+    let default = || -> Vec<Vec<Pat>> { wild.iter().map(|&i| rows[i][1..].to_vec()).collect() };
     match all_ctors(t, info) {
         Some(all) => {
-            let complete = all.iter().all(|c| heads.contains(c));
+            let complete = all.iter().all(|c| by_head.contains_key(c));
             if complete {
                 for c in &all {
                     let sub = sub_types(c, t, info);
                     let n = sub.len();
-                    let spec: Vec<Vec<Pat>> = rows.iter().filter_map(|r| specialize(r, c, n)).collect();
+                    // The rows of `c` and the wildcard rows, in their order.
+                    let mut which: Vec<usize> = by_head.get(c).map(|v| v.clone()).unwrap_or_default();
+                    which.extend_from_slice(&wild);
+                    which.sort_unstable();
+                    let spec: Vec<Vec<Pat>> = which.iter().filter_map(|&i| specialize(&rows[i], c, n)).collect();
                     let mut ts = sub;
                     ts.extend_from_slice(&tys[1..]);
                     if let Some(w) = useful(&spec, &ts, info) {
@@ -163,7 +178,7 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
                 None
             } else {
                 let w = useful(&default(), &tys[1..], info)?;
-                let missing = all.iter().find(|c| !heads.contains(c)).unwrap();
+                let missing = all.iter().find(|c| !by_head.contains_key(c)).unwrap();
                 let n = sub_types(missing, t, info).len();
                 let mut out = vec![build(missing, vec![Witness::Wild; n])];
                 out.extend(w);
