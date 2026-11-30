@@ -263,6 +263,9 @@ pub struct Checker<'a> {
     pub index: Option<std::rc::Rc<std::cell::RefCell<crate::index::Index>>>,
     /// Uses of declared names, resolved into the index once everything is declared.
     index_refs: Vec<(Sym, Span)>,
+    /// What may follow a dot after a value of each type, as seen from each module: worked out
+    /// once per type rather than at every dot.
+    index_members: HashMap<(Ty, usize), std::sync::Arc<Vec<Member>>>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
     /// The files this file imports as modules, by the name used here. A function may share
@@ -797,6 +800,7 @@ impl<'a> Checker<'a> {
         Checker {
             index: None,
             index_refs: vec![],
+            index_members: HashMap::new(),
             src,
             diags: vec![],
             warnings: vec![],
@@ -3046,7 +3050,7 @@ impl<'a> Checker<'a> {
             let l = &mut locals[p];
             l.by_ref = match l.kind {
                 LocalKind::Param(ParamMode::Mut) => true,
-                LocalKind::Param(ParamMode::Read) => !is_extern && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes()),
+                LocalKind::Param(ParamMode::Read) => !is_extern && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes(&l.ty)),
                 _ => false,
             };
         }
@@ -3070,11 +3074,32 @@ impl<'a> Checker<'a> {
         });
     }
 
-    fn structs_sizes(&self) -> crate::codegen::Layouts {
-        crate::codegen::Layouts {
-            structs: self.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
-            enums: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
+    /// The layouts `codegen::size_align` needs for a value of type `t`: those of the structs
+    /// and enums it holds by value. Describing every type for each parameter made checking a
+    /// large program slow.
+    fn structs_sizes(&self, t: &Ty) -> crate::codegen::Layouts {
+        let mut l = crate::codegen::Layouts { structs: vec![vec![]; self.structs.len()], enums: vec![vec![]; self.enums.len()] };
+        let (mut seen_s, mut seen_e) = (vec![false; self.structs.len()], vec![false; self.enums.len()]);
+        let mut todo = vec![t.clone()];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Struct(i) if !seen_s[i] => {
+                    seen_s[i] = true;
+                    l.structs[i] = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
+                    todo.extend(l.structs[i].iter().cloned());
+                }
+                Ty::Enum(i) if !seen_e[i] => {
+                    seen_e[i] = true;
+                    l.enums[i] = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
+                    todo.extend(l.enums[i].iter().flatten().cloned());
+                }
+                Ty::Option(a) | Ty::Array(a, _) => todo.push(*a),
+                Ty::Result(a, b) => todo.extend([*a, *b]),
+                Ty::Tuple(ts) => todo.extend(ts),
+                _ => {}
+            }
         }
+        l
     }
 
     fn block(&mut self, b: &ast::Block) -> ir::Block {
@@ -6415,9 +6440,25 @@ impl<'a> Checker<'a> {
     fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
         // A guarded arm may not run, so it covers nothing.
         let rows: Vec<ir::Pat> = arms.iter().filter(|a| a.guard.is_none()).flat_map(|a| a.pats.iter().cloned()).collect();
+        // Only the enums the matched type can hold are described: a program has many enums
+        // and many `match`es, and describing all of them for each made checking slow.
+        let mut reach = vec![false; self.enums.len()];
+        let mut todo = vec![sty.clone()];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Enum(e) if !reach[e] => {
+                    reach[e] = true;
+                    todo.extend(self.enums[e].variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())));
+                }
+                Ty::Option(a) => todo.push(*a),
+                Ty::Result(a, b) => todo.extend([*a, *b]),
+                Ty::Tuple(ts) => todo.extend(ts),
+                _ => {}
+            }
+        }
         let layouts = exhaust::TypeInfo {
-            enum_variants: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
-            enum_names: self.enums.iter().map(|e| e.variants.iter().map(|v| v.name.clone()).collect()).collect(),
+            enum_variants: self.enums.iter().zip(&reach).map(|(e, r)| if *r { e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect() } else { vec![] }).collect(),
+            enum_names: self.enums.iter().zip(&reach).map(|(e, r)| if *r { e.variants.iter().map(|v| v.name.clone()).collect() } else { vec![] }).collect(),
         };
         if let Some(w) = exhaust::missing(&rows, sty, &layouts) {
             let shown_ty = self.show(sty);
@@ -7277,7 +7318,7 @@ impl<'a> Checker<'a> {
         }
         for &p in &pids {
             let l = &mut locals[p];
-            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes());
+            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes(&l.ty));
         }
         self.fns[fid].ret = ret.clone();
         self.out[fid] = Some(ir::Function {
@@ -10599,7 +10640,15 @@ impl<'a> Checker<'a> {
     /// A name after a dot that follows a value: record what could stand there.
     fn index_dot(&mut self, name: &ast::Ident, t: &Ty) {
         let Some(ix) = self.index.clone() else { return };
-        let members = self.members_of(t);
+        let key = (t.clone(), self.cur_module);
+        let members = match self.index_members.get(&key) {
+            Some(m) => m.clone(),
+            None => {
+                let m = std::sync::Arc::new(self.members_of(t));
+                self.index_members.insert(key, m.clone());
+                m
+            }
+        };
         ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
     }
 
@@ -10644,7 +10693,7 @@ impl<'a> Checker<'a> {
         } else {
             return;
         }
-        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
+        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members: std::sync::Arc::new(members) });
     }
 
     /// The locals of a function or closure that has just been checked.
@@ -10766,11 +10815,18 @@ impl<'a> Checker<'a> {
             Sym::Variant(e, v) => Sym::Variant(c.enums[e].template.as_ref().map(|t| t.0).unwrap_or(e), v),
             other => other,
         };
+        // A name used many times is described once.
+        let mut described: HashMap<Sym, Option<(Span, IxKind, String)>> = HashMap::new();
         for (s, span) in std::mem::take(&mut self.index_refs) {
-            let Some((_, kind, hover)) = describe(self, s) else { continue };
-            let Some((decl, _, _)) = describe(self, home(self, s)) else { continue };
-            if decl != Span::default() {
-                out.uses.push(crate::index::Use { span, decl, kind, hover, mutable: false });
+            for k in [s, home(self, s)] {
+                if !described.contains_key(&k) {
+                    described.insert(k, describe(self, k));
+                }
+            }
+            let Some((_, kind, hover)) = &described[&s] else { continue };
+            let Some((decl, _, _)) = &described[&home(self, s)] else { continue };
+            if *decl != Span::default() {
+                out.uses.push(crate::index::Use { span, decl: *decl, kind: *kind, hover: hover.clone(), mutable: false });
             }
         }
         out.uses.sort_by_key(|u| (u.span.lo, u.span.hi));

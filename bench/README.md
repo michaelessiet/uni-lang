@@ -11,6 +11,8 @@ python3 bench/run.py --runs 3 --only fib,trees
 For a larger, everyday workload (text, files, parsing, hash maps, sorting,
 threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 
+For the language server on a large project, see [lsp/](#the-language-server) below.
+
 ## What is measured
 
 Five kernels, each written in C, C++, Rust, hand-written ARM64 assembly and
@@ -92,3 +94,34 @@ and rustc 1.95. Median of 7 runs, in seconds; full data in `baseline.json`.
 
 The `dot` row is why `@reorder` exists: the assembly version sums in a
 different order, which a C compiler may not do on its own.
+
+## The language server
+
+`lsp/gen_project.py` writes a project of 50 modules and about 50,000 lines that
+import one another, and `lsp/measure.py` drives `uni lsp` on it as an editor
+does: it changes a line of one module, then times the errors for the change,
+hover and completion asked right after a change, and completion after a burst
+of keystrokes.
+
+```
+python3 bench/lsp/gen_project.py /tmp/big
+python3 bench/lsp/measure.py /tmp/big --rounds 20
+```
+
+On a Linux x86-64 machine (medians):
+
+| | Before | After |
+|---|---|---|
+| Errors after an edit | 1112 ms | 229 ms |
+| Hover after an edit | 1108 ms | 184 ms |
+| Completion after `x.` | 2162 ms | 150 ms |
+| Completion after 10 keystrokes | 1076 ms | 142 ms |
+| Hover, nothing changed | 0.6 ms | 0.7 ms |
+
+"After" is: no description of every struct and enum for each parameter and
+`match` (which also made `uni check` faster), what may follow a dot worked out
+once per type, unchanged files not parsed again, old analyses freed on another
+thread, completion after a dot read from the existing analysis, and requests
+the editor cancels left unanswered. "Errors after an edit" includes a 50 ms
+pause the server waits for typing to stop.
+

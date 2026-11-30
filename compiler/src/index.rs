@@ -50,7 +50,8 @@ pub struct Member {
 pub struct Dot {
     /// Where the name after the dot starts.
     pub at: u32,
-    pub members: Vec<Member>,
+    /// Shared by every dot after a value of one type.
+    pub members: std::sync::Arc<Vec<Member>>,
 }
 
 /// A local variable or parameter, for completion inside its function.

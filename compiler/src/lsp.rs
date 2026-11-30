@@ -44,9 +44,32 @@ struct Analysis {
     paths: Vec<Option<PathBuf>>,
     /// Where each line of each file starts, as offsets into the combined text.
     lines: Vec<Vec<usize>>,
+    /// Whether each file parsed without errors, so its tree can be reused.
+    clean: Vec<bool>,
 }
 
 impl Analysis {
+    /// Hands the parsed files without errors to the next load of the program
+    /// (`modules::REUSE`), and returns what is left, to be freed.
+    fn donate(mut self) -> Analysis {
+        let mods = std::mem::take(&mut self.mods);
+        modules::REUSE.with(|r| {
+            let mut r = r.borrow_mut();
+            r.clear();
+            for m in mods {
+                let Some(first) = m.ast.items.first() else { continue };
+                let f = self.src.file_index(item_start(first));
+                if !self.clean.get(f).copied().unwrap_or(false) {
+                    continue;
+                }
+                let file = &self.src.files[f];
+                let text = self.src.text[file.base..file.base + file.len].to_string();
+                r.insert(file.path.clone(), modules::Parsed { base: file.base, text, ast: m.ast });
+            }
+        });
+        self
+    }
+
     fn file_of(&self, path: &Path) -> Option<usize> {
         self.paths.iter().position(|p| p.as_deref() == Some(path))
     }
@@ -125,6 +148,20 @@ impl Analysis {
     }
 }
 
+/// Where an item starts, near enough to tell its file.
+fn item_start(item: &ast::Item) -> u32 {
+    match item {
+        ast::Item::Fn(d) => d.name.span.lo,
+        ast::Item::Struct(d) => d.name.span.lo,
+        ast::Item::Enum(d) => d.name.span.lo,
+        ast::Item::Const(d) => d.name.span.lo,
+        ast::Item::Test(t) => t.span.lo,
+        ast::Item::Import(i) => i.span.lo,
+        ast::Item::Interface(d) => d.name.span.lo,
+        ast::Item::Alias(d) => d.name.span.lo,
+    }
+}
+
 pub fn path_to_uri(p: &Path) -> String {
     let mut s = String::from("file://");
     for b in p.to_string_lossy().bytes() {
@@ -168,6 +205,9 @@ struct Server {
     /// The files each entry last sent errors for, so they can be cleared.
     published: HashMap<PathBuf, HashSet<String>>,
     std_dir: PathBuf,
+    /// Analyses no longer needed go to a thread that frees them: freeing a large program's
+    /// trees and index takes a while, and nothing waits for it.
+    dropper: std::sync::mpsc::Sender<Analysis>,
 }
 
 fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
@@ -176,6 +216,11 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
     let packages = crate::pkg::prepare(&project, true).unwrap_or_default();
     let test_mode = !text.contains("fn main(");
     let (src, mods, load_diags) = modules::load(&entry.to_string_lossy(), text, None, &packages);
+    let mut clean = vec![true; src.files.len()];
+    for d in &load_diags {
+        let f = src.file_index(d.span.lo);
+        clean[f] = false;
+    }
     let index = Rc::new(std::cell::RefCell::new(Index::default()));
     // The checker runs even when the file does not parse, for hover and completion in the
     // parts that did; a failure inside it must not take the server down.
@@ -222,7 +267,7 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
             starts
         })
         .collect();
-    Some(Analysis { src, mods, diags, index, paths, lines })
+    Some(Analysis { src, mods, diags, index, paths, lines, clean })
 }
 
 const KEYWORDS: &[&str] = &[
@@ -335,6 +380,14 @@ impl Server {
             }
         }
         modules::OVERLAY.with(|o| *o.borrow_mut() = self.docs.clone());
+        // The files that did not change are not parsed again: the last analysis of this
+        // program gives them up, and the rest of it is freed on another thread.
+        if let Some((_, old)) = self.cache.remove(entry) {
+            if let Ok(old) = Rc::try_unwrap(old) {
+                let rest = old.donate();
+                let _ = self.dropper.send(rest);
+            }
+        }
         let a = Rc::new(analyze(entry, &self.std_dir)?);
         self.cache.insert(entry.to_path_buf(), (self.generation, a.clone()));
         Some(a)
@@ -388,6 +441,12 @@ impl Server {
             o.push(("relatedInformation".to_string(), related.into()));
         }
         Json::Obj(o)
+    }
+
+    fn publish_safely(&mut self, file: &Path) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.publish(file))).is_err() {
+            eprintln!("uni lsp: could not send the errors of {}", file.display());
+        }
     }
 
     /// Sends the errors of the program `file` belongs to, for each of its files.
@@ -563,22 +622,28 @@ impl Server {
             if let Some(items) = exact(&a) {
                 return items.into();
             }
+            // With nothing typed after the dot, the name on the next line reads as the one
+            // after it: what may follow is the same.
+            let next = start + text[start..file.base + file.len].len() - text[start..file.base + file.len].trim_start().len();
+            if next > start && text[start..next].contains('\n') && !text[start..offset as usize].contains('\n') {
+                if let Some(d) = a.index.dots.iter().rev().find(|d| d.at as usize == next) {
+                    return d.members.iter().map(member_item).collect::<Vec<_>>().into();
+                }
+            }
             // With nothing after the dot yet, the line does not parse as it stands (the next
             // line reads as its continuation). The program is checked once more with a name
             // put in after the dot, and the answer is read from that.
+            // This check is not kept: the cached analysis stays that of the real text.
             let Some(path) = a.paths[f].clone() else { return Json::Arr(vec![]) };
             let at = offset as usize - file.base;
-            let original = self.docs.get(&path).cloned();
             let mut patched = a.file_text(f).to_string();
             patched.insert_str(at, "x\n");
-            self.docs.insert(path.clone(), patched);
-            self.generation += 1;
-            let items = self.analysis(&path).and_then(|(b, _)| exact(&b)).unwrap_or_default();
-            match original {
-                Some(t) => self.docs.insert(path, t),
-                None => self.docs.remove(&path),
-            };
-            self.generation += 1;
+            let mut docs = self.docs.clone();
+            docs.insert(path.clone(), patched);
+            modules::OVERLAY.with(|o| *o.borrow_mut() = docs);
+            let entry = self.entry_of.get(&path).cloned().unwrap_or(path);
+            let items = analyze(&entry, &self.std_dir).and_then(|b| exact(&b)).unwrap_or_default();
+            modules::OVERLAY.with(|o| *o.borrow_mut() = self.docs.clone());
             return items.into();
         }
         let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0).max(file.base);
@@ -989,12 +1054,20 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     // Messages are read on their own thread, so that a burst of edits can be taken in
-    // before anything is checked: only the newest text matters.
+    // before anything is checked: only the newest text matters. A request the editor cancels
+    // is noted at once, so that it is not worked on when its turn comes.
     let (tx, rx) = std::sync::mpsc::channel::<Json>();
+    let cancelled: std::sync::Arc<std::sync::Mutex<HashSet<String>>> = Default::default();
+    let noted = cancelled.clone();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut input = std::io::BufReader::new(stdin.lock());
         while let Some(m) = read_message(&mut input) {
+            if m.get("method").str() == Some("$/cancelRequest") {
+                if let Ok(mut c) = noted.lock() {
+                    c.insert(m.get("params").get("id").text());
+                }
+            }
             if tx.send(m).is_err() {
                 break;
             }
@@ -1003,7 +1076,9 @@ pub fn run(args: &[String]) -> i32 {
     // Panics are caught where the checker runs; their text would otherwise fill the log.
     std::panic::set_hook(Box::new(|info| eprintln!("uni lsp: internal error: {}", info)));
     let std_dir = std::env::temp_dir().join(format!("uni-std-{}", env!("CARGO_PKG_VERSION")));
-    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir };
+    let (dropper, dropped) = std::sync::mpsc::channel::<Analysis>();
+    std::thread::spawn(move || while dropped.recv().is_ok() {});
+    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir, dropper };
     let mut pending: Vec<PathBuf> = vec![];
     loop {
         let msg = if pending.is_empty() {
@@ -1012,12 +1087,13 @@ pub fn run(args: &[String]) -> i32 {
                 Err(_) => return 0,
             }
         } else {
-            match rx.try_recv() {
+            // Errors wait until typing pauses for a moment: checking a large program between
+            // two keystrokes would only delay the check of the second.
+            match rx.recv_timeout(DEBOUNCE) {
                 Ok(m) => m,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    // Nothing more is waiting: check what changed and send its errors.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     for p in std::mem::take(&mut pending) {
-                        server.publish(&p);
+                        server.publish_safely(&p);
                     }
                     continue;
                 }
@@ -1025,10 +1101,15 @@ pub fn run(args: &[String]) -> i32 {
             }
         };
         let method = msg.get("method").str().unwrap_or("").to_string();
+        let id = msg.get("id").clone();
+        if !id.is_null() && cancelled.lock().map(|mut c| c.remove(&id.text())).unwrap_or(false) {
+            server.fail(&id, -32800, "cancelled");
+            continue;
+        }
         // A request is answered from the newest text, whose errors go out first.
-        if !msg.get("id").is_null() && !pending.is_empty() {
+        if !id.is_null() && !pending.is_empty() {
             for p in std::mem::take(&mut pending) {
-                server.publish(&p);
+                server.publish_safely(&p);
             }
         }
         if matches!(method.as_str(), "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave") {
@@ -1038,8 +1119,20 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
         }
-        if !server.handle(&msg) {
-            return 0;
+        // A mistake in answering one message must not stop the server: the editor would lose
+        // every feature until it is restarted.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.handle(&msg))) {
+            Ok(true) => {}
+            Ok(false) => return 0,
+            Err(_) => {
+                if !id.is_null() {
+                    server.fail(&id, -32603, &format!("uni lsp failed to answer `{}`", method));
+                }
+            }
         }
     }
 }
+
+/// How long typing must pause before the errors of a change are worked out, when no request
+/// asks for them sooner.
+const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(50);
