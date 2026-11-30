@@ -1,14 +1,17 @@
 # Uni Language Specification
 
-Version 0.1 (draft). This file is the single reference for the language. It is
-kept short enough to be given to a model as context in full.
+Version 0.1. This file is the single reference for the language. It is
+kept short enough to be given to a model as context in full. What it promises
+not to change, and how it changes, is in [docs/stability.md](docs/stability.md).
 
 Each section carries a status tag:
 
 - **[core]** built in the minimal compiler and core-language milestones.
 - **[std]** standard library surface, built with the standard library milestone.
 - **[later]** designed here, scheduled after the standard library.
-- **[draft]** direction agreed, details still open.
+- **[draft]** direction agreed, details still open. No section is a draft
+  now: directions not yet decided are proposals in
+  [docs/proposals/](docs/proposals/), outside this specification.
 
 ## 1. Design rules
 
@@ -30,6 +33,10 @@ These rules decide every other question in this document.
 5. **Errors that fix themselves.** Every compiler error names one problem,
    points at every relevant location, and carries an exact edit when one
    exists (section 18).
+6. **Stable once written.** A program that compiles without warnings keeps
+   compiling, and doing the same, with later compilers. A change that would
+   break it waits for a new edition (section 12.1), and anything retired is
+   deprecated first, with a warning and a `uni fix` (docs/stability.md).
 
 ## 2. A quick tour
 
@@ -2038,7 +2045,7 @@ Code ranges:
 | `E04xx` | Patterns and control flow |
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
-| `E07xx` | Async and UI rules |
+| `E07xx` | Async rules |
 | `W0xxx` | Warnings |
 
 **Warnings.** A warning has a `W` code and the same parts as an error, with
@@ -2530,8 +2537,7 @@ is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
 that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
 cannot be `@blocking` or call a blocking function (E0703), since waiting would
 stop every other task; run such work with `spawn`, whose closures may block.
-Blocking functions cannot be called where waiting is forbidden, such as UI
-drawing code (section 22).
+Blocking functions cannot be called where waiting is forbidden.
 
 **The `time` module.**
 
@@ -2541,46 +2547,12 @@ drawing code (section 22).
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
 | `time.now_ms(): i64` | Milliseconds on a monotonic clock |
 
-## 22. User interfaces [draft]
+## 22. User interfaces
 
-```uni
-import ui
-
-struct Counter {
-    count: i64
-}
-
-fn view(mut state: Counter) {
-    ui.column(spacing: 12) {
-        ui.text("Count: {state.count}")
-        ui.row {
-            if ui.button("-") { state.count -= 1 }
-            if ui.button("+") { state.count += 1 }
-        }
-    }
-}
-
-fn main() {
-    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
-}
-```
-
-- Uni draws its own widgets on a thin per-platform layer, in this order:
-  macOS, Windows and Linux; then iOS and Android; then the web.
-- The application owns one state value. `view` runs when input arrives or
-  state changes, and describes the whole interface. Widgets that react, such
-  as buttons, return whether they were activated, so no callbacks are stored.
-- Frames are driven by the display's refresh signal with no fixed cap. Frame
-  data is allocated from a per-frame arena. An idle application does no work.
-- `view` functions cannot call `@blocking` functions (compile error).
-- Every built-in widget reports its role, label and state to the platform's
-  accessibility interface. Widgets with no text, such as icon buttons and
-  images, require a `label` or `description` argument (compile error
-  otherwise). Items in a dynamic list take a `key` so they keep their identity
-  between frames.
-
-Open: whether widgets are module functions (as above) or methods on a context
-value, the layout model, theming, and animation.
+Not part of this specification. A `ui` module that draws its own widgets
+from one state value and a `view` function is a future direction, described
+in [docs/proposals/ui.md](docs/proposals/ui.md); it will come back here when
+its open questions are decided, without breaking anything written before.
 
 ## 23. Grammar summary [core]
 
@@ -2661,4 +2633,9 @@ interpolation = "{" expr [ ":" format ] "}"
 
 ## 24. Open questions
 
-- Everything marked [draft] above.
+None in this specification. Each question it used to list is decided, and the
+decision recorded in [docs/decisions/](docs/decisions/README.md); user
+interfaces, the one direction still open, are a proposal outside it
+([docs/proposals/ui.md](docs/proposals/ui.md)). A new question is raised as an
+issue or a proposal, not here, so that every section of this document says
+what Uni does.

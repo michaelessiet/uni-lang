@@ -116,6 +116,11 @@ and `bench/uni/bench.uni`:
   `uni.lock` records every visited version's commit and file hash, so a second
   resolution needs neither the network nor git's tags. `toml.rs` reads the
   subset of TOML these files use and `sha256.rs` hashes package files.
+- Editions and version requirements (`edition = "2026"`, `uni = ">=0.1"` in
+  `uni.toml`, `edition.rs`), read with every package's manifest; each module
+  carries its package's edition and features to the checker. `@deprecated`
+  and `@experimental` (`check/stability.rs`) warn at uses in other files
+  (W0002, W0003), with `uni fix` writing a deprecated item's `replace`.
 - The `io`, `fs` and `os` modules (`runtime_std.h`, included only in programs
   that use them), on POSIX: files with `stdio`, directories with `dirent`.
   Each runtime function reports success and writes its value and error
@@ -208,7 +213,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 |---|---|
 | E0001 | Syntax error |
 | E0003 | A name is in the wrong case (safe fix: rename every use) |
-| E0006 | Unknown or unsupported attribute |
+| E0006 | Unknown or unsupported attribute, or one with the wrong arguments |
 | E0101 | Type mismatch |
 | E0102 | Wrong number of arguments or pattern fields |
 | E0103 | Unknown field, method, variant or parameter |
