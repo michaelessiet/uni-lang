@@ -42,7 +42,23 @@ fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
     ((size + align - 1) / align * align, align)
 }
 
-pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
+/// The field types of structs and enums, which sizes are worked out from: all of them
+/// (`Layouts`), or only those a size needs (the checker's).
+pub trait FieldTypes {
+    fn struct_fields(&self, id: usize) -> &[Ty];
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>];
+}
+
+impl FieldTypes for Layouts {
+    fn struct_fields(&self, id: usize) -> &[Ty] {
+        &self.structs[id]
+    }
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>] {
+        &self.enums[id]
+    }
+}
+
+pub fn size_align<L: FieldTypes>(t: &Ty, l: &L) -> (u64, u64) {
     match t {
         Ty::Int(k) => ((k.bits() / 8) as u64, (k.bits() / 8) as u64),
         Ty::F32 | Ty::Char => (4, 4),
@@ -78,9 +94,9 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
             let (s, a) = size_align(e, l);
             (s * n, a)
         }
-        Ty::Struct(id) => struct_layout(&l.structs[*id].iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
+        Ty::Struct(id) => struct_layout(&l.struct_fields(*id).iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
         Ty::Enum(id) => {
-            let vs = &l.enums[*id];
+            let vs = l.enum_variants(*id);
             if vs.iter().all(|v| v.is_empty()) {
                 return (4, 4);
             }
@@ -112,7 +128,7 @@ fn std_copy(name: &str, text: &str) -> Option<String> {
 }
 
 /// Read-only parameters are passed by value when small, otherwise by pointer.
-pub fn pass_by_value(t: &Ty, l: &Layouts) -> bool {
+pub fn pass_by_value<L: FieldTypes>(t: &Ty, l: &L) -> bool {
     size_align(t, l).0 <= 16
 }
 

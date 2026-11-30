@@ -3176,21 +3176,22 @@ impl<'a> Checker<'a> {
     /// The layouts `codegen::size_align` needs for a value of type `t`: those of the structs
     /// and enums it holds by value. Describing every type for each parameter made checking a
     /// large program slow.
-    fn structs_sizes(&self, t: &Ty) -> crate::codegen::Layouts {
-        let mut l = crate::codegen::Layouts { structs: vec![vec![]; self.structs.len()], enums: vec![vec![]; self.enums.len()] };
-        let (mut seen_s, mut seen_e) = (vec![false; self.structs.len()], vec![false; self.enums.len()]);
+    fn structs_sizes(&self, t: &Ty) -> SomeLayouts {
+        // Kept by number rather than in vectors as long as the program's lists of types:
+        // making those for each parameter was the most of checking a large program.
+        let mut l = SomeLayouts::default();
         let mut todo = vec![t.clone()];
         while let Some(t) = todo.pop() {
             match t {
-                Ty::Struct(i) if !seen_s[i] => {
-                    seen_s[i] = true;
-                    l.structs[i] = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
-                    todo.extend(l.structs[i].iter().cloned());
+                Ty::Struct(i) if !l.structs.contains_key(&i) => {
+                    let fields: Vec<Ty> = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
+                    todo.extend(fields.iter().cloned());
+                    l.structs.insert(i, fields);
                 }
-                Ty::Enum(i) if !seen_e[i] => {
-                    seen_e[i] = true;
-                    l.enums[i] = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
-                    todo.extend(l.enums[i].iter().flatten().cloned());
+                Ty::Enum(i) if !l.enums.contains_key(&i) => {
+                    let variants: Vec<Vec<Ty>> = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
+                    todo.extend(variants.iter().flatten().cloned());
+                    l.enums.insert(i, variants);
                 }
                 Ty::Option(a) | Ty::Array(a, _) => todo.push(*a),
                 Ty::Result(a, b) => todo.extend([*a, *b]),
@@ -3213,8 +3214,10 @@ impl<'a> Checker<'a> {
                 }
             }
         };
-        let fields_of = |l: &crate::codegen::Layouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.structs[i].clone() } else { l.enums[i].iter().flatten().cloned().collect() } };
-        let nodes: Vec<(bool, usize)> = seen_s.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (true, i)).chain(seen_e.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (false, i))).collect();
+        use crate::codegen::FieldTypes;
+        let fields_of = |l: &SomeLayouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.struct_fields(i).to_vec() } else { l.enum_variants(i).iter().flatten().cloned().collect() } };
+        let mut nodes: Vec<(bool, usize)> = l.structs.keys().map(|&i| (true, i)).chain(l.enums.keys().map(|&i| (false, i))).collect();
+        nodes.sort_by_key(|&(s, i)| (!s, i));
         for node in nodes {
             let mut seen = HashSet::new();
             let mut todo = vec![];
@@ -3235,9 +3238,9 @@ impl<'a> Checker<'a> {
             }
             if cyclic {
                 if node.0 {
-                    l.structs[node.1] = vec![];
+                    l.structs.insert(node.1, vec![]);
                 } else {
-                    l.enums[node.1] = vec![];
+                    l.enums.insert(node.1, vec![]);
                 }
             }
         }
@@ -9958,6 +9961,23 @@ impl<'a> Checker<'a> {
 }
 
 // ---------- helpers ----------
+
+/// The field types of the structs and enums one size needs (`Checker::structs_sizes`); the
+/// others have none.
+#[derive(Default)]
+struct SomeLayouts {
+    structs: HashMap<usize, Vec<Ty>>,
+    enums: HashMap<usize, Vec<Vec<Ty>>>,
+}
+
+impl crate::codegen::FieldTypes for SomeLayouts {
+    fn struct_fields(&self, id: usize) -> &[Ty] {
+        self.structs.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>] {
+        self.enums.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+}
 
 fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
     for scope in c.scopes.iter().rev() {
