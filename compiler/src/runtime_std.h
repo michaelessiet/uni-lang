@@ -1714,6 +1714,8 @@ typedef struct uni_zstream {
     int format;   /* 0 raw deflate, 1 zlib, 2 gzip, 3 gzip or zlib (decompressing only) */
     bool ended;   /* decompressing: the end of the data was reached */
     bool trailing; /* decompressing: something that is not another gzip member followed the end */
+    int64_t limit; /* decompressing: the most bytes it may give in all, or 0 for no limit */
+    int64_t given; /* decompressing: the bytes it has given so far */
 } uni_zstream;
 
 /* Streams are reached through numbers that are never given out twice, so a stream used after
@@ -1819,7 +1821,18 @@ static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *
         s->z.next_out = buf;
         s->z.avail_out = sizeof buf;
         int r = s->compress ? uni_z.deflate(&s->z, flush) : uni_z.inflate(&s->z, 0);
-        uni_string_push_bytes(&o, buf, (int64_t)(sizeof buf - s->z.avail_out));
+        int64_t made = (int64_t)(sizeof buf - s->z.avail_out);
+        if (!s->compress && s->limit > 0 && made > s->limit - s->given) {
+            /* Checked before the bytes are kept, so a small input that would decompress to far
+               more (a "zip bomb") stops here with at most the limit held. */
+            uni_string_drop(&o);
+            char why[96];
+            snprintf(why, sizeof why, "it decompresses to more than %lld bytes, the limit", (long long)s->limit);
+            *err = uni_z_error(s, why);
+            return false;
+        }
+        s->given += made;
+        uni_string_push_bytes(&o, buf, made);
         if (r == 1 /* Z_STREAM_END */) {
             if (s->compress) break;
             s->ended = true;
@@ -1841,6 +1854,12 @@ static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *
     }
     *out = o;
     return true;
+}
+
+/* Sets the most bytes a decompressing stream may give, over all its pieces; 0 for no limit. */
+static void uni_sys_zlib_limit(int64_t h, int64_t max) {
+    uni_zstream *s = uni_z_find(h, false);
+    if (s) s->limit = max > 0 ? max : 0;
 }
 
 static void uni_sys_zlib_end(int64_t h) {

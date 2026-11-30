@@ -44,17 +44,32 @@ balance.
 | Function | |
 |---|---|
 | `compress.gzip(data, level): Result<List<u8>>` | `data` in the gzip format |
-| `compress.gzip_decode(data): Result<List<u8>>` | The bytes inside gzip. Several gzip members one after another, as `cat a.gz b.gz` makes, are read as one |
+| `compress.gzip_decode(data, max_output): Result<List<u8>>` | The bytes inside gzip. Several gzip members one after another, as `cat a.gz b.gz` makes, are read as one |
 | `compress.zlib(data, level): Result<List<u8>>` | `data` in the zlib format |
-| `compress.zlib_decode(data): Result<List<u8>>` | The bytes inside zlib |
+| `compress.zlib_decode(data, max_output): Result<List<u8>>` | The bytes inside zlib |
 | `compress.deflate(data, level): Result<List<u8>>` | `data` as raw deflate, with no header or checksum |
-| `compress.deflate_decode(data): Result<List<u8>>` | The bytes inside raw deflate |
-| `compress.decode(data): Result<List<u8>>` | The bytes inside gzip or zlib, whichever `data` is |
+| `compress.deflate_decode(data, max_output): Result<List<u8>>` | The bytes inside raw deflate |
+| `compress.decode(data, max_output): Result<List<u8>>` | The bytes inside gzip or zlib, whichever `data` is |
 | `compress.gzip_encoder(level)`, `compress.zlib_encoder(level)`, `compress.deflate_encoder(level)` | A `Result<Encoder>` |
-| `compress.gzip_decoder()`, `compress.zlib_decoder()`, `compress.deflate_decoder()` | A `Result<Decoder>` |
-| `compress.decoder()` | A `Result<Decoder>` for gzip or zlib, whichever the data turns out to be |
+| `compress.gzip_decoder(max_output)`, `compress.zlib_decoder(max_output)`, `compress.deflate_decoder(max_output)` | A `Result<Decoder>` |
+| `compress.decoder(max_output)` | A `Result<Decoder>` for gzip or zlib, whichever the data turns out to be |
 
 Bytes after the end of the compressed data are ignored, except further gzip members.
+
+### The output limit
+
+Every function and decoder that decompresses takes `max_output`, the most bytes it may give:
+`compress.MAX_OUTPUT`, 256 MiB, when left out. Data that would decompress to more fails with an
+error instead, before more than the limit is held in memory, so a few kilobytes made to expand
+to gigabytes (a "zip bomb") cannot use up a server's memory. A decoder counts every piece it
+gives. `max_output: 0` turns the limit off, for data from a source you trust.
+
+```uni
+match compress.gzip_decode(upload, max_output: 10485760) {   // 10 MiB
+    Ok(data) => save(data),
+    Err(e) => print(e.message),   // cannot decompress gzip data: it decompresses to more than 10485760 bytes, the limit
+}
+```
 
 ## Encoder and Decoder
 
@@ -75,9 +90,12 @@ stream is moved, never copied.
 - `cannot decompress gzip data: incorrect header check`, and other reasons zlib gives, when
   the data is not in the format asked for or is damaged.
 - `cannot decompress gzip data: the data ends too soon`, when the data stops before its end.
+- `cannot decompress gzip data: it decompresses to more than N bytes, the limit`, when the
+  output would pass `max_output`.
 
 ## In `http`
 
 The `http` client decompresses a response sent with `content-encoding: gzip` or `deflate`,
-and removes that header and `content-length`. It does not ask for compression itself; send
-`accept-encoding: gzip` in the request's headers to ask for it.
+and removes that header and `content-length`. The decompressed body is held to the client's
+`max_body` (64 MiB unless set), like a body that was not compressed. It does not ask for
+compression itself; send `accept-encoding: gzip` in the request's headers to ask for it.

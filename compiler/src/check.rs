@@ -801,6 +801,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "zlib_new") => (F::SysZlibNew, vec![Ty::Bool, I64, I64], res(I64), false),
         ("sys", "zlib_feed") => (F::SysZlibFeed, vec![I64, bytes, Ty::Bool], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), false),
         ("sys", "zlib_end") => (F::SysZlibEnd, vec![I64], Ty::Void, false),
+        ("sys", "zlib_limit") => (F::SysZlibLimit, vec![I64, I64], Ty::Void, false),
         _ => return None,
     })
 }
