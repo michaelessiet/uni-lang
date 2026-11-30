@@ -27,7 +27,9 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable |
 | `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
 | `uni check [PATHS] [--json]` | Report errors without building (SPEC.md section 18) |
-| `uni test [PATHS] [--filter TEXT]` | Build the `test` blocks in debug mode and run them |
+| `uni test [PATHS] [--filter TEXT] [--jobs N] [--timeout SECS] [--format json\|junit] [--list] [--fail-fast] [--coverage]` | Build the `test` blocks and doc tests in debug mode and run each test in a process of its own, several at a time (`testrun.rs`, SPEC.md section 20) |
+| `uni bench [PATHS]` | Build the `@bench` functions in release mode and time them (`testrun.rs`) |
+| `uni doc [PATH] [-o DIR] [--std]` | Write HTML documentation from `///` and `//!` comments (`doc.rs`) |
 | `uni fmt [PATHS] [--check]` | Rewrite files in the canonical format (`fmt.rs`) |
 | `uni fix [PATHS]` | Apply every safe fix, in every file it touches, until none is left |
 | `uni explain [CODE]` | Describe an error code (`explain.rs`), or list every code |
@@ -438,6 +440,9 @@ Generated code follows the rules that make C parity possible:
 - `tests/errors/*.uni` against their `.expected` text, with their fixes applied
   as for `examples/errors/`;
 - each debug-build trap.
+
+`tests/tooling.rs` covers documentation comments, `uni doc`, doc tests, the test runner's
+options, coverage and `uni bench`.
 
 `tests/units.rs` checks debug builds in parts: a multi-file program is built, one file is
 edited, and the build log (`UNI_BUILD_LOG=1`) must show that only that file's C was

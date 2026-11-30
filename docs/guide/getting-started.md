@@ -52,7 +52,9 @@ it again without changes compiles nothing.
 | `uni run --watch FILE` | The same, and again every time a file of the program changes |
 | `uni dev FILE` | Run, and put changed code into the running program without losing its state ([live reload](../live-reload.md)) |
 | `uni build FILE` | Build an executable named after the file. `--release` optimises it, `-o PATH` names it |
-| `uni test [PATHS]` | Run the `test` blocks |
+| `uni test [PATHS]` | Run the `test` blocks and the examples in doc comments |
+| `uni bench [PATHS]` | Time the `@bench` functions in a release build |
+| `uni doc [PATH]` | Write HTML documentation from the `///` comments, in `doc/` |
 | `uni check [PATHS]` | Report errors without building; `--json` for tools |
 | `uni fmt [PATHS]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [PATHS]` | Apply every fix the compiler marks as safe |
@@ -775,6 +777,32 @@ ok      parsing can fail
 
 Tests sit next to the code they test, in any file. `uni test --filter clamp` runs only the
 tests whose names contain `clamp`.
+
+Each test runs in a process of its own, several at a time, and the results come in the
+order the tests are written. A test that must not run beside others is `@serial`; one that
+may hang gets `@timeout(5)`, or every test a limit with `--timeout 5`. `--format junit` is
+for CI, `--coverage` shows which lines the tests ran, and `--list` and `--fail-fast` do
+what they say.
+
+Documentation comments start with `///` above a declaration, or `//!` at the top of a
+file. They are Markdown, `uni doc` makes web pages of them, editors show them on hover,
+and their `uni` code blocks run as tests:
+
+```uni
+/// Keeps `x` between `lo` and `hi`.
+///
+/// ```uni
+/// assert clamp.clamp(42, 0, 10) == 10
+/// ```
+pub fn clamp(x: i64, lo: i64, hi: i64): i64 {
+    return if x < lo { lo } else if x > hi { hi } else { x }
+}
+```
+
+A function marked `@bench` is a benchmark: `uni bench` builds the file with `--release`,
+calls it many times and prints the median time per call. Pass what it works on through
+`bench.keep(...)` (with `import bench`) so the optimizer cannot work it out in advance or
+leave it out.
 
 ### 13. C
 

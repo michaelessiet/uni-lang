@@ -80,8 +80,28 @@ fn main(): Result<void> {
 ## 3. Lexical structure [core]
 
 - Source files are UTF-8 and end in `.uni`.
-- Comments: `//` to end of line. `///` is a documentation comment attached to
-  the next item. There are no block comments.
+- Comments: `//` to end of line. There are no block comments.
+- Documentation comments: `///` lines right above a declaration document it;
+  `//!` lines at the top of a file, before anything but blank lines and other
+  comments, document the module. A blank line or a plain comment between the
+  `///` lines and the declaration ends them, and `////` is a plain comment.
+  Functions, structs, fields, enums, variants, interfaces and their methods,
+  constants and type aliases take them. Their text, without the marker and one
+  space after it, is Markdown: `uni doc` renders it, the language server shows
+  it, and its ```` ```uni ```` blocks are doc tests (section 20).
+
+```uni
+//! Shapes on a plane.
+
+/// The area of a circle of radius `r`.
+///
+/// ```uni
+/// assert shapes.area(1.0) > 3.14
+/// ```
+pub fn area(r: f64): f64 {
+    return 3.14159 * r * r
+}
+```
 - **Statements end at a newline.** There are no semicolons. A statement
   continues onto the next line only when:
   1. it is inside an unclosed `(` or `[`; or
@@ -1621,6 +1641,10 @@ fn open_db(path: str): Result<*c.sqlite3> {
 | `@inline`, `@noinline` | Inlining hints |
 | `@export` | Expose the function to C |
 | `@blocking` | Marks a function that may wait on I/O (section 21) |
+| `@bench` | A benchmark for `uni bench`: a function with no parameters that returns nothing (section 20) |
+
+A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
+other attribute, on a function or a test, is E0006.
 
 ## 15. Debug and release builds [core]
 
@@ -1869,7 +1893,9 @@ The first codes, each with a worked example in `examples/errors/`:
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
 | `uni check [paths] [--json]` | Report errors and warnings without building |
-| `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
+| `uni test [paths] [options]` | Run `test` blocks and doc tests (section 20): `--filter TEXT`, `--jobs N`, `--timeout SECS`, `--format text\|json\|junit`, `--list`, `--fail-fast`, `--coverage`, `--coverage-out FILE`, `--std` |
+| `uni bench [paths] [--filter text] [--format json]` | Time the `@bench` functions in a release build (section 20) |
+| `uni doc [path] [-o dir] [--std]` | Write HTML documentation for the public items of a file or folder, or of the standard library |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |
 | `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
@@ -1954,9 +1980,9 @@ file, or else the file alone), reads the editor's unsaved text in place of
 the files on disk, and checks the program as `uni check` does. It gives
 errors as you type, with related places; formatting; each error's fixes as
 code actions, the safe ones marked preferred; hover with the type and the
-comment above the declaration; go to definition, into the standard library
+documentation comment of the declaration (or the plain comment above it); go to definition, into the standard library
 too; references and rename across files; completion after a dot, of names in
-scope and of module paths after `import`; signature help; document and
+scope and of module paths after `import`, each with its documentation comment; signature help; document and
 workspace symbols; inlay hints for types that were worked out; semantic
 tokens; and folding. `editors/` holds the extensions and grammars for
 editors and highlighters, and `uni lsp --help` says how to start it from any
@@ -2036,6 +2062,79 @@ ok      clamp keeps values in range
 FAILED  parse_port rejects bad input
 1 passed, 1 failed
 ```
+
+**Running.** Each file is built once, as a debug build, and each of its tests
+runs in a process of its own, so a test that crashes or hangs fails alone.
+Tests run several at a time: `--jobs N`, the number of processors by default.
+Results are printed in the order the tests are written, whatever order they
+finish in, each after what its test wrote, so the output is the same on every
+run. On a terminal a failing test's output is shown under its name, in one
+block. `--fail-fast` stops at the first failure in that order.
+
+```uni
+@serial                     // runs with no other test running
+test "writes the shared file" { ... }
+
+@timeout(5)                 // fails if it runs for more than 5 seconds
+test "answers quickly" { ... }
+```
+
+`--timeout SECS` gives every test without `@timeout` a limit; a test that
+reaches its limit is stopped and reported as failed, with its name. With no
+limit a test may run for ever.
+
+`--list` prints the tests, `FILE: NAME` for several files, without building
+anything. `--format json` prints one JSON object per line for each test
+(`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout` or `ignored`,
+`duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`.
+`--format junit` prints JUnit XML, a `testsuite` per file, for CI systems.
+
+**Doc tests.** Each ```` ```uni ```` block in a documentation comment
+(section 3) is a test named `doc NAME (line N)`, where `NAME` is what the
+comment documents (`area`, `Shape.area`, or `module`) and `N` the line of the
+opening fence. A block without `fn main` is the body of a `test`, so it may use
+`assert` and `?`; one with `fn main` is a program, which passes when it exits
+with status 0. Its `import` lines may be anywhere in the block, and the module
+the comment is in is imported when the block uses it by name, so blocks are
+written as the module's users write code: `shapes.area(1.0)`. Only `pub` items
+can be used. Each line of a block keeps its line in the file, so errors and
+failures name the file and line of the comment. ```` ```uni,ignore ```` is not
+built and is reported as ignored; ```` ```uni,no_run ```` is built but not run.
+Blocks marked with another language, or none, are not tests. `uni test --std`
+runs the standard library's doc tests.
+
+**Coverage.** `uni test --coverage` builds with gcc's `--coverage` and
+reports, after the results, the share of each file's statements that the
+tests ran, from `gcov`. `--coverage-out FILE` also writes the counts as an
+lcov file, which editors and CI services read. Without gcc and gcov (or the C
+compiler in `UNI_CC` and the `gcov` in `UNI_GCOV`) it stops with an error that
+says which is missing.
+
+**Benchmarks.** `uni bench` builds each file that has `@bench` functions as a
+release build and times them, one at a time. Each is called in batches whose
+size is doubled until a batch takes a twentieth of a second, then timed batch
+by batch for a second (`UNI_BENCH_MS` changes this), and the median time per
+call is reported with the median absolute deviation and the fastest and
+slowest batch:
+
+```uni
+import bench
+
+@bench
+fn sort_small() {
+    var xs = bench.keep([5, 3, 8, 1])   // not known in advance, so not sorted at compile time
+    xs.sort()
+    _ = bench.keep(xs)                  // used, so the sorting is not left out
+}
+```
+
+```
+bench   sort_small                             3.7 ns/call  ± 0.0 ns  (3.6 ns .. 4.6 ns, 9880270 × 28)
+```
+
+`bench.keep(value)` gives back `value`, after telling the C compiler that
+anything may read or change it; `import bench` brings it in. A file's `@bench`
+functions do not run in `uni test`.
 
 ## 21. Async and threads [core]
 
@@ -2295,9 +2394,9 @@ field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
 interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 alias        = "type" TYPE_NAME [ generics ] "=" type
-test         = "test" STRING block
+test         = { attribute } "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
-attribute    = "@" NAME
+attribute    = "@" NAME [ "(" NUMBER ")" ]
 
 type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]
