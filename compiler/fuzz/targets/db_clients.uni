@@ -21,7 +21,8 @@ fn turns(data: [u8]): List<List<u8>> {
     var out = List<List<u8>>.new()
     var from = 0
     var i = 0
-    while i + mark.len <= data.len {
+    // At most 32 turns, each of which may wait for the client: the rest go with the last.
+    while i + mark.len <= data.len && out.len < 31 {
         if data[i..i + mark.len] == mark[0..mark.len] {
             out.push(data[from..i].copy())
             i += mark.len
