@@ -2525,7 +2525,7 @@ had already finished, it takes that value first and stops at its next
 In the same way, a value that reached `ch.receive()` but was never awaited,
 because the receiving task was cancelled or the task dropped, goes back to
 the channel ahead of the others. A spawned closure cannot be interrupted; its
-result is thrown away when it arrives. A timer simply stops counting.
+result is thrown away when it arrives. A timer stops counting and is freed at once.
 Cleanup that must happen when a task is cancelled, such as giving a
 connection back to a pool or rolling a transaction back, goes in a
 `defer`. <!--§21/cancellation-->
@@ -2584,10 +2584,11 @@ async, a `test` or a worker thread can collect spawned work. It is
 `@blocking`; in an async function write `await` instead (E0703). <!--§21/wait-->
 
 **Network I/O.** Sockets never block the event loop: `net` and `http`
-operations in async code are tasks that wait in the loop's `poll()` along with
-timers, and many connections proceed at once on the one thread. Looking up a
-host name runs on a worker thread. Pipes to child processes wait in the same
-`poll()`, and so does waiting for a child to end on Linux; elsewhere a worker
+operations in async code are tasks that wait in the event loop along with
+timers (in `epoll` on Linux, `poll()` elsewhere), and many connections proceed
+at once on the one thread. Looking up a host name runs on a worker thread.
+Pipes to child processes wait in the same loop, and so does waiting for a child
+to end on Linux; elsewhere a worker
 thread waits. Each operation has a `_blocking` version for
 code that is not async. <!--§21/network-->
 

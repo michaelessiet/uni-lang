@@ -447,10 +447,9 @@ Still to do:
   edit's cost.
 - **Exits in ordinary functions repeat their cleanup**, as async functions did: code size
   grows with exits × variables. Shared cleanup labels would shrink the C further.
-- A benchmark of the notes service in release builds (requests per second, memory per
-  connection), kept in `bench/` beside the C-parity gate.
-- The event loop waits with `poll()`, which is O(connections) per wakeup. Use `epoll` on
-  Linux and `kqueue` on macOS once the benchmark shows it matters.
+- The event loop waits with `poll()` on macOS, which is O(connections) per wakeup; Linux
+  uses `epoll` since the load tests in `bench/load/` (see [performance.md](performance.md))
+  showed it mattered. `kqueue` would do the same on macOS.
 
 ### Done when
 

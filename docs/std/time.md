@@ -56,4 +56,4 @@ fn main() {
 
 Under `uni dev`, `time.sleep_blocking` is also a point where changed code is taken in.
 
-Nothing here fails. A cancelled `time.sleep` simply stops counting.
+Nothing here fails. A cancelled `time.sleep` stops counting and is freed at once, so racing work against a long timer and cancelling the timer costs nothing afterwards.

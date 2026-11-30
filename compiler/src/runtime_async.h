@@ -8,6 +8,10 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#define UNI_EPOLL 1
+#endif
 
 typedef struct uni_task uni_task;
 struct uni_task {
@@ -20,6 +24,7 @@ struct uni_task {
     uni_task *next;                /* ready queue, job queue or completion list */
     int64_t deadline;              /* timers: milliseconds on the monotonic clock */
     int64_t seq;                   /* timers: first in, first out among equal deadlines */
+    int64_t heap_at;               /* timers: index in `uni_timers` while waiting */
     void *aux;                     /* channel receives: the channel */
     void (*on_cancel)(uni_task *); /* tasks that wait outside the event loop */
     void (*on_release)(uni_task *);/* runs when the last reference goes, before the task is freed */
@@ -40,6 +45,7 @@ UNI_GLOBAL uni_task **uni_timers;
 UNI_GLOBAL int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
 UNI_GLOBAL int64_t uni_jobs_pending;
 UNI_GLOBAL int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
+UNI_GLOBAL int64_t uni_tasks_live;    /* atomic: tasks allocated and not yet freed */
 /* Detached tasks that have not finished, so that they are cancelled when `main` ends. */
 UNI_GLOBAL uni_task **uni_detached;
 UNI_GLOBAL int64_t uni_detached_count, uni_detached_cap;
@@ -107,6 +113,7 @@ static uni_task *uni_pop_ready(void) {
 static void uni_task_release(uni_task *t) {
     if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         if (t->on_release) t->on_release(t);
+        __atomic_sub_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
         free(t);
     }
 }
@@ -153,6 +160,7 @@ static void uni_task_finish(uni_task *t) {
 /* A new task. An async function's frame starts in the ready queue. */
 static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
     uni_task *t = (uni_task *)uni_alloc_zeroed(1, size);
+    __atomic_add_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
     t->poll = poll;
     t->refs = 2;
     if (poll) uni_ready(t);
@@ -194,7 +202,7 @@ static void uni_task_step(uni_task *t) {
 
 /* Cancellation: an async function runs once more, stopping at the `await` where it waits and
  * freeing what it holds, at once when it is waiting, so the task it waits for is cleaned up
- * before the task that waits for it; a timer stops counting when it fires; a worker job
+ * before the task that waits for it; a timer stops counting at once; a worker job
  * cannot be interrupted, so its result is thrown away when it arrives. */
 static void uni_task_cancel(uni_task *t) {
     if (t->done || t->cancelled) return;
@@ -222,37 +230,67 @@ static void uni_task_drop(uni_task **p) {
 
 /* ---------- timers ---------- */
 
+/* A binary heap ordered by deadline. Each timer knows its index, so a cancelled timer leaves the
+ * heap at once instead of staying until its deadline: a server that races every request against
+ * a 30 s timer would otherwise hold 30 s worth of dead timers. */
 static bool uni_timer_before(uni_task *a, uni_task *b) {
     return a->deadline < b->deadline || (a->deadline == b->deadline && a->seq < b->seq);
 }
 
-static void uni_timer_push(uni_task *t) {
-    if (uni_timer_count == uni_timer_cap) uni_grow((void **)&uni_timers, &uni_timer_cap, uni_timer_count + 1, sizeof *uni_timers);
-    int64_t i = uni_timer_count++;
+static void uni_timer_set(int64_t i, uni_task *t) {
     uni_timers[i] = t;
-    while (i > 0 && uni_timer_before(uni_timers[i], uni_timers[(i - 1) / 2])) {
-        uni_task *x = uni_timers[i];
-        uni_timers[i] = uni_timers[(i - 1) / 2];
-        uni_timers[(i - 1) / 2] = x;
+    t->heap_at = i;
+}
+
+static void uni_timer_up(int64_t i) {
+    uni_task *t = uni_timers[i];
+    while (i > 0 && uni_timer_before(t, uni_timers[(i - 1) / 2])) {
+        uni_timer_set(i, uni_timers[(i - 1) / 2]);
         i = (i - 1) / 2;
     }
+    uni_timer_set(i, t);
+}
+
+static void uni_timer_down(int64_t i) {
+    uni_task *t = uni_timers[i];
+    for (;;) {
+        int64_t l = 2 * i + 1, r = l + 1, m = l;
+        if (l >= uni_timer_count) break;
+        if (r < uni_timer_count && uni_timer_before(uni_timers[r], uni_timers[l])) m = r;
+        if (!uni_timer_before(uni_timers[m], t)) break;
+        uni_timer_set(i, uni_timers[m]);
+        i = m;
+    }
+    uni_timer_set(i, t);
+}
+
+static void uni_timer_push(uni_task *t) {
+    if (uni_timer_count == uni_timer_cap) uni_grow((void **)&uni_timers, &uni_timer_cap, uni_timer_count + 1, sizeof *uni_timers);
+    uni_timer_set(uni_timer_count++, t);
+    uni_timer_up(uni_timer_count - 1);
+}
+
+/* Takes the timer at index `i` out of the heap. */
+static void uni_timer_remove(int64_t i) {
+    uni_task *t = uni_timers[i];
+    uni_task *last = uni_timers[--uni_timer_count];
+    t->heap_at = -1;
+    if (i == uni_timer_count) return;
+    uni_timer_set(i, last);
+    if (i > 0 && uni_timer_before(last, uni_timers[(i - 1) / 2])) uni_timer_up(i);
+    else uni_timer_down(i);
 }
 
 static uni_task *uni_timer_pop(void) {
     uni_task *top = uni_timers[0];
-    uni_timers[0] = uni_timers[--uni_timer_count];
-    int64_t i = 0;
-    for (;;) {
-        int64_t l = 2 * i + 1, r = l + 1, m = i;
-        if (l < uni_timer_count && uni_timer_before(uni_timers[l], uni_timers[m])) m = l;
-        if (r < uni_timer_count && uni_timer_before(uni_timers[r], uni_timers[m])) m = r;
-        if (m == i) break;
-        uni_task *x = uni_timers[i];
-        uni_timers[i] = uni_timers[m];
-        uni_timers[m] = x;
-        i = m;
-    }
+    uni_timer_remove(0);
     return top;
+}
+
+/* A cancelled timer stops counting now. */
+static void uni_timer_cancel(uni_task *t) {
+    if (t->heap_at >= 0) uni_timer_remove(t->heap_at);
+    uni_task_finish(t);
 }
 
 /* `time.sleep(ms)`: a task that finishes after `ms` milliseconds. */
@@ -260,6 +298,7 @@ static uni_task *uni_sleep(int64_t ms) {
     uni_task *t = uni_task_new(sizeof(uni_task), NULL);
     t->deadline = uni_now_ms() + (ms > 0 ? ms : 0);
     t->seq = uni_timer_seq++;
+    t->on_cancel = uni_timer_cancel;
     uni_timer_push(t);
     return t;
 }
@@ -418,10 +457,129 @@ struct uni_io {
     void (*expire)(uni_io *);      /* finishes it with a timeout error */
     int64_t deadline;              /* on the monotonic clock in milliseconds; 0 for none */
     int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
+    int64_t dl_at;                 /* index in `uni_io_deadlines`, or -1 */
+    uni_io *fd_next;               /* the other operations waiting on the same descriptor */
+    int watched_fd;                /* the descriptor it waits on in `uni_fdws`, or -1; `fd` may change */
 };
 
 UNI_GLOBAL uni_io **uni_io_waiting;
 UNI_GLOBAL int64_t uni_io_count, uni_io_cap;
+/* The waiting operations that have a deadline, as a heap ordered by it. */
+UNI_GLOBAL uni_io **uni_io_deadlines;
+UNI_GLOBAL int64_t uni_io_dl_count, uni_io_dl_cap;
+
+static void uni_io_dl_set(int64_t i, uni_io *io) {
+    uni_io_deadlines[i] = io;
+    io->dl_at = i;
+}
+
+static void uni_io_dl_up(int64_t i) {
+    uni_io *io = uni_io_deadlines[i];
+    while (i > 0 && io->deadline < uni_io_deadlines[(i - 1) / 2]->deadline) {
+        uni_io_dl_set(i, uni_io_deadlines[(i - 1) / 2]);
+        i = (i - 1) / 2;
+    }
+    uni_io_dl_set(i, io);
+}
+
+static void uni_io_dl_down(int64_t i) {
+    uni_io *io = uni_io_deadlines[i];
+    for (;;) {
+        int64_t l = 2 * i + 1, r = l + 1, m = l;
+        if (l >= uni_io_dl_count) break;
+        if (r < uni_io_dl_count && uni_io_deadlines[r]->deadline < uni_io_deadlines[l]->deadline) m = r;
+        if (uni_io_deadlines[m]->deadline >= io->deadline) break;
+        uni_io_dl_set(i, uni_io_deadlines[m]);
+        i = m;
+    }
+    uni_io_dl_set(i, io);
+}
+
+static void uni_io_dl_remove(uni_io *io) {
+    int64_t i = io->dl_at;
+    if (i < 0) return;
+    io->dl_at = -1;
+    uni_io *last = uni_io_deadlines[--uni_io_dl_count];
+    if (i == uni_io_dl_count) return;
+    uni_io_dl_set(i, last);
+    if (i > 0 && last->deadline < uni_io_deadlines[(i - 1) / 2]->deadline) uni_io_dl_up(i);
+    else uni_io_dl_down(i);
+}
+
+#ifdef UNI_EPOLL
+/* With epoll, the loop does not hand the kernel every waiting descriptor on each turn. Each
+ * descriptor is registered once, for the events its operations wait for, and stays registered
+ * after they finish: a connection that reads, writes and reads again changes nothing. A
+ * registration is narrowed only when it reports an event nobody waits for. */
+typedef struct {
+    uni_io *head;      /* operations waiting on the descriptor */
+    uint32_t mask;     /* the events it is registered for; 0 when it is not */
+} uni_fdw;
+
+UNI_GLOBAL int uni_epfd UNI_INIT(-1);
+UNI_GLOBAL uni_fdw *uni_fdws;
+UNI_GLOBAL int64_t uni_fdws_cap;
+
+static uint32_t uni_fd_wanted(uni_fdw *w) {
+    uint32_t m = 0;
+    for (uni_io *x = w->head; x; x = x->fd_next) m |= (uint32_t)x->events;
+    return m & (EPOLLIN | EPOLLOUT | EPOLLPRI);
+}
+
+static void uni_fd_register(int fd, uni_fdw *w, uint32_t mask) {
+    if (mask == w->mask) return;
+    struct epoll_event ev = {0};
+    ev.events = mask;
+    ev.data.fd = fd;
+    if (mask == 0) {
+        epoll_ctl(uni_epfd, EPOLL_CTL_DEL, fd, &ev);
+    } else if (w->mask == 0) {
+        if (epoll_ctl(uni_epfd, EPOLL_CTL_ADD, fd, &ev) != 0 && errno == EEXIST) epoll_ctl(uni_epfd, EPOLL_CTL_MOD, fd, &ev);
+    } else if (epoll_ctl(uni_epfd, EPOLL_CTL_MOD, fd, &ev) != 0 && errno == ENOENT) {
+        epoll_ctl(uni_epfd, EPOLL_CTL_ADD, fd, &ev);
+    }
+    w->mask = mask;
+}
+
+static void uni_fd_watch(uni_io *io) {
+    int fd = io->fd;
+    if (fd < 0 || uni_epfd < 0) return;
+    if (fd >= uni_fdws_cap) {
+        int64_t old = uni_fdws_cap;
+        uni_grow((void **)&uni_fdws, &uni_fdws_cap, fd + 1, sizeof *uni_fdws);
+        memset(uni_fdws + old, 0, (size_t)(uni_fdws_cap - old) * sizeof *uni_fdws);
+    }
+    uni_fdw *w = &uni_fdws[fd];
+    io->fd_next = w->head;
+    io->watched_fd = fd;
+    w->head = io;
+    uint32_t want = uni_fd_wanted(w);
+    if (want & ~w->mask) uni_fd_register(fd, w, w->mask | want);
+}
+
+static void uni_fd_unwatch(uni_io *io) {
+    int fd = io->watched_fd;
+    io->watched_fd = -1;
+    if (fd < 0 || fd >= uni_fdws_cap) return;
+    for (uni_io **p = &uni_fdws[fd].head; *p; p = &(*p)->fd_next) {
+        if (*p == io) {
+            *p = io->fd_next;
+            break;
+        }
+    }
+    io->fd_next = NULL;
+}
+#endif
+
+/* A descriptor is about to be closed: closing removes it from epoll, so the next descriptor
+ * with its number starts unregistered. */
+static void uni_fd_closing(int fd) {
+#ifdef UNI_EPOLL
+    if (fd >= 0 && fd < uni_fdws_cap) uni_fdws[fd].mask = 0;
+#else
+    (void)fd;
+#endif
+}
 
 static void uni_io_unlist(uni_io *io) {
     if (io->slot < 0) return;
@@ -429,6 +587,10 @@ static void uni_io_unlist(uni_io *io) {
     uni_io_waiting[io->slot] = last;
     last->slot = io->slot;
     io->slot = -1;
+    uni_io_dl_remove(io);
+#ifdef UNI_EPOLL
+    uni_fd_unwatch(io);
+#endif
 }
 
 static void uni_io_cancel(uni_task *t) {
@@ -441,6 +603,8 @@ static void uni_io_cancel(uni_task *t) {
 /* Starts an operation from async code: finished at once if it can be, else woken by the loop. */
 static uni_task *uni_io_start(uni_io *io) {
     io->slot = -1;
+    io->dl_at = -1;
+    io->watched_fd = -1;
     io->hdr.on_cancel = uni_io_cancel;
     if (io->attempt(io)) {
         uni_task_finish(&io->hdr);
@@ -449,6 +613,14 @@ static uni_task *uni_io_start(uni_io *io) {
     if (uni_io_count == uni_io_cap) uni_grow((void **)&uni_io_waiting, &uni_io_cap, uni_io_count + 1, sizeof *uni_io_waiting);
     io->slot = uni_io_count;
     uni_io_waiting[uni_io_count++] = io;
+    if (io->deadline) {
+        if (uni_io_dl_count == uni_io_dl_cap) uni_grow((void **)&uni_io_deadlines, &uni_io_dl_cap, uni_io_dl_count + 1, sizeof *uni_io_deadlines);
+        uni_io_dl_set(uni_io_dl_count++, io);
+        uni_io_dl_up(uni_io_dl_count - 1);
+    }
+#ifdef UNI_EPOLL
+    uni_fd_watch(io);
+#endif
     return &io->hdr;
 }
 
@@ -471,16 +643,61 @@ static void uni_io_block(uni_io *io) {
 
 /* The milliseconds until the first operation's deadline, or -1. */
 static int uni_io_next_deadline(void) {
-    int64_t first = 0;
-    for (int64_t i = 0; i < uni_io_count; i++) {
-        int64_t d = uni_io_waiting[i]->deadline;
-        if (d && (!first || d < first)) first = d;
-    }
-    if (!first) return -1;
-    int64_t left = first - uni_now_ms();
+    if (!uni_io_dl_count) return -1;
+    int64_t left = uni_io_deadlines[0]->deadline - uni_now_ms();
     return left <= 0 ? 0 : (int)(left > 1000000 ? 1000000 : left);
 }
 
+/* Operations whose deadline has passed fail with a timeout. */
+static void uni_io_expire_due(void) {
+    if (!uni_io_dl_count) return;
+    int64_t now = uni_now_ms();
+    while (uni_io_dl_count && uni_io_deadlines[0]->deadline <= now) {
+        uni_io *io = uni_io_deadlines[0];
+        uni_io_unlist(io);
+        io->expire(io);
+        uni_task_finish(&io->hdr);
+    }
+}
+
+static void uni_wake_drain(void) {
+    char buf[64];
+    while (read(uni_wake_fds[0], buf, sizeof buf) > 0) {}
+}
+
+#ifdef UNI_EPOLL
+/* Sleeps until a socket is ready, another thread wakes the loop, a deadline passes or
+ * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. */
+static void uni_io_wait(int timeout_ms) {
+    int dl = uni_io_next_deadline();
+    if (dl >= 0 && (timeout_ms < 0 || dl < timeout_ms)) timeout_ms = dl;
+    struct epoll_event evs[256];
+    int got = epoll_wait(uni_epfd, evs, 256, timeout_ms);
+    for (int i = 0; i < got; i++) {
+        int fd = evs[i].data.fd;
+        uint32_t rev = evs[i].events;
+        if (fd == uni_wake_fds[0]) {
+            uni_wake_drain();
+            continue;
+        }
+        if (fd < 0 || fd >= uni_fdws_cap) continue;
+        uni_fdw *w = &uni_fdws[fd];
+        uint32_t wanted = uni_fd_wanted(w);
+        /* Finishing an operation only takes it off the list; the one after it stays valid. */
+        for (uni_io *io = w->head, *next; io; io = next) {
+            next = io->fd_next;
+            if ((rev & ((uint32_t)io->events | EPOLLERR | EPOLLHUP)) && io->attempt(io)) {
+                uni_io_unlist(io);
+                uni_task_finish(&io->hdr);
+            }
+        }
+        uint32_t now_wanted = uni_fd_wanted(w);
+        if (wanted == 0 || (rev & ~wanted & (EPOLLIN | EPOLLOUT | EPOLLPRI))) uni_fd_register(fd, w, now_wanted);
+        else if (now_wanted & ~w->mask) uni_fd_register(fd, w, w->mask | now_wanted);
+    }
+    uni_io_expire_due();
+}
+#else
 /* Sleeps until a socket is ready, another thread wakes the loop, a deadline passes or
  * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. */
 UNI_GLOBAL struct pollfd *uni_io_fds;
@@ -502,10 +719,7 @@ static void uni_io_wait(int timeout_ms) {
     int64_t listed = uni_io_count;
     int got = poll(fds, (nfds_t)n, timeout_ms);
     if (got > 0) {
-        if (fds[0].revents) {
-            char buf[64];
-            while (read(uni_wake_fds[0], buf, sizeof buf) > 0) {}
-        }
+        if (fds[0].revents) uni_wake_drain();
         /* Finishing an operation only takes it off the list, so the snapshot stays valid. */
         for (int64_t i = 0; i < listed; i++) {
             uni_io *io = snap[i];
@@ -515,17 +729,30 @@ static void uni_io_wait(int timeout_ms) {
             }
         }
     }
-    int64_t now = uni_now_ms();
-    for (int64_t i = 0; i < uni_io_count;) {
-        uni_io *io = uni_io_waiting[i];
-        if (io->deadline && io->deadline <= now) {
-            uni_io_unlist(io);
-            io->expire(io);
-            uni_task_finish(&io->hdr);
-        } else {
-            i++;
-        }
-    }
+    uni_io_expire_due();
+}
+#endif
+
+/* With `UNI_RUNTIME_STATS=FILE` in the environment, the event loop writes what it holds to
+ * FILE about once a second, replacing what was there: for watching a long-running program for
+ * leaks (bench/load/soak.py reads it). */
+UNI_GLOBAL char *uni_stats_path;
+UNI_GLOBAL int64_t uni_stats_next;
+
+static void uni_stats_write(int64_t now) {
+    uni_stats_next = now + 1000;
+    int64_t ready = 0;
+    for (uni_task *t = uni_ready_head; t; t = t->next) ready++;
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s.tmp", uni_stats_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "tasks=%lld timers=%lld io=%lld io_deadlines=%lld ready=%lld jobs=%lld wakes=%lld detached=%lld\n",
+            (long long)__atomic_load_n(&uni_tasks_live, __ATOMIC_RELAXED), (long long)uni_timer_count, (long long)uni_io_count,
+            (long long)uni_io_dl_count, (long long)ready, (long long)uni_jobs_pending,
+            (long long)__atomic_load_n(&uni_wakes_pending, __ATOMIC_RELAXED), (long long)uni_detached_count);
+    fclose(f);
+    rename(tmp, uni_stats_path);
 }
 
 /* ---------- the event loop ---------- */
@@ -546,6 +773,11 @@ UNI_UNUSED static void uni_dev_loop_reset(void) {
     uni_wake_fds[0] = -1;
     if (r >= 0) close(r);
     if (w >= 0) close(w);
+#ifdef UNI_EPOLL
+    if (uni_epfd >= 0) close(uni_epfd);
+    uni_epfd = -1;
+    if (uni_fdws) memset(uni_fdws, 0, (size_t)uni_fdws_cap * sizeof *uni_fdws);
+#endif
 }
 #endif
 
@@ -558,6 +790,23 @@ static void uni_run(uni_task *main_task) {
         }
         uni_wake_fds[0] = p[0];
         __atomic_store_n(&uni_wake_fds[1], p[1], __ATOMIC_RELEASE);
+    }
+#ifdef UNI_EPOLL
+    uni_epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (uni_epfd < 0) {
+        fputs("panic: cannot start the event loop (epoll_create1)\n", stderr);
+        exit(101);
+    }
+    if (uni_wake_fds[0] >= 0) {
+        struct epoll_event ev = {0};
+        ev.events = EPOLLIN;
+        ev.data.fd = uni_wake_fds[0];
+        epoll_ctl(uni_epfd, EPOLL_CTL_ADD, uni_wake_fds[0], &ev);
+    }
+#endif
+    {
+        const char *sp = getenv("UNI_RUNTIME_STATS");
+        if (sp && *sp) uni_stats_path = strdup(sp);
     }
     for (;;) {
         uni_task *t = uni_pop_ready();
@@ -573,6 +822,7 @@ static void uni_run(uni_task *main_task) {
         }
         if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
         int64_t now = uni_now_ms();
+        if (uni_stats_path && now >= uni_stats_next) uni_stats_write(now);
         while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
         if (uni_ready_head || main_task->done) continue;
         if (!uni_timer_count && !uni_jobs_pending && !uni_io_count && !__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) {
@@ -595,6 +845,7 @@ static void uni_run(uni_task *main_task) {
         if (uni_ready_head) continue;
         if (timeout < 0 || timeout > 40) timeout = 40;
 #endif
+        if (uni_stats_path && (timeout < 0 || timeout > 1000)) timeout = 1000;
         uni_io_wait(timeout);
     }
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();

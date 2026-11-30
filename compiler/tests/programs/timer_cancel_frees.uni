@@ -1,0 +1,15 @@
+// A cancelled `time.sleep` is freed at once. Racing work against a long timer and cancelling
+// the timer, as a time limit does, used to leave the timer in the event loop until its deadline:
+// a server that limits each request to 30 s held 30 s worth of dead timers.
+import os
+import time
+
+async fn main() {
+    const before = os.peak_memory()
+    for i in 0..200000 {
+        const t = time.sleep(3600000)
+        t.cancel()
+    }
+    const grew = os.peak_memory() - before
+    print("memory held by 200000 cancelled timers is small: {grew < 8000000}")
+}

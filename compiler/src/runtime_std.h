@@ -15,6 +15,12 @@
 
 extern char **environ;
 
+/* Every descriptor the runtime closes goes through here, so that the event loop forgets it. */
+static int uni_close(int fd) {
+    uni_fd_closing(fd);
+    return close(fd);
+}
+
 typedef struct uni_Strings {
     uni_String *ptr;
     int64_t len;
@@ -318,13 +324,13 @@ static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *
     }
     pid_t pid;
     if (!uni_spawn(program, args, fds[1], &pid, err)) {
-        close(fds[0]);
-        close(fds[1]);
+        uni_close(fds[0]);
+        uni_close(fds[1]);
         return false;
     }
-    close(fds[1]);
+    uni_close(fds[1]);
     uni_read_fd(fds[0], out);
-    close(fds[0]);
+    uni_close(fds[0]);
     int64_t status = uni_wait(pid);
     if (status != 0) {
         uni_string_drop(out);
@@ -340,6 +346,7 @@ static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *
 }
 
 /* ---------- `sys`: what the standard library's Uni modules ask of the operating system ---------- */
+
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -387,7 +394,7 @@ static uint64_t uni_sys_random_u64(void) {
     if (!uni_rng_seeded) {
         int fd = open("/dev/urandom", O_RDONLY);
         bool ok = fd >= 0 && read(fd, s, sizeof uni_rng_state) == (ssize_t)sizeof uni_rng_state;
-        if (fd >= 0) close(fd);
+        if (fd >= 0) uni_close(fd);
         if (!ok) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
@@ -425,7 +432,7 @@ static uni_String uni_sys_secure_random(int64_t n) {
         }
         got += r;
     }
-    if (fd >= 0) close(fd);
+    if (fd >= 0) uni_close(fd);
 #endif
     if (got < n) {
         fputs("panic: the operating system gave no random bytes\n", stderr);
@@ -772,21 +779,43 @@ static int uni_ssl_wants(uni_netop *op, int r) {
     return 1;
 }
 
+#define UNI_READ_SCRATCH 65536
+UNI_GLOBAL _Thread_local uint8_t uni_read_scratch[UNI_READ_SCRATCH];
+
+/* The `n` bytes a read got, as its value. */
+static void uni_netop_took(uni_netop *op, uint8_t *from, int64_t n) {
+    if (from != op->val.ptr && n > 0) {
+        op->val.ptr = (uint8_t *)uni_alloc((size_t)n);
+        op->val.cap = n;
+        memcpy(op->val.ptr, from, (size_t)n);
+    }
+    op->val.len = n;
+}
+
 static int uni_netop_attempt(uni_io *io) {
     uni_netop *op = (uni_netop *)io;
     char buf[256];
     switch (op->kind) {
     case UNI_OP_READ: {
-        if (!op->val.ptr) {
-            op->val.ptr = (uint8_t *)uni_alloc((size_t)op->max);
-            op->val.cap = op->max;
+        /* A read of up to 64 KiB goes into this thread's scratch buffer, and only what arrived is
+         * copied out: a connection waiting for its next request holds no buffer, and the
+         * allocator is not asked for 64 KiB at a time. */
+        uint8_t *buf_in;
+        if (op->max <= UNI_READ_SCRATCH) {
+            buf_in = uni_read_scratch;
+        } else {
+            if (!op->val.ptr) {
+                op->val.ptr = (uint8_t *)uni_alloc((size_t)op->max);
+                op->val.cap = op->max;
+            }
+            buf_in = op->val.ptr;
         }
         int max = op->max > (1 << 30) ? (1 << 30) : (int)op->max;
         if (op->ssl) {
             uni_ssl.ERR_clear_error();
-            int n = UNI_SSL_GUARDED(uni_ssl.SSL_read(op->ssl, op->val.ptr, max));
+            int n = UNI_SSL_GUARDED(uni_ssl.SSL_read(op->ssl, buf_in, max));
             if (n > 0) {
-                op->val.len = n;
+                uni_netop_took(op, buf_in, n);
                 return uni_netop_done(op, true);
             }
             if (uni_ssl_wants(op, n)) return 0;
@@ -794,13 +823,13 @@ static int uni_netop_attempt(uni_io *io) {
             if (e == 6 /* ZERO_RETURN */ || (e == 5 /* SYSCALL */ && errno == 0)) return uni_netop_done(op, true);
             return uni_netop_fail(op, "read from the connection", e == 5 ? strerror(errno) : uni_ssl_reason(NULL, buf, sizeof buf));
         }
-        ssize_t n = op->pipe ? read(op->io.fd, op->val.ptr, (size_t)max) : recv(op->io.fd, op->val.ptr, (size_t)max, 0);
+        ssize_t n = op->pipe ? read(op->io.fd, buf_in, (size_t)max) : recv(op->io.fd, buf_in, (size_t)max, 0);
         if (n < 0 && errno == ENOTSOCK) {
             op->pipe = true;
-            n = read(op->io.fd, op->val.ptr, (size_t)max);
+            n = read(op->io.fd, buf_in, (size_t)max);
         }
         if (n >= 0) {
-            op->val.len = n;
+            uni_netop_took(op, buf_in, n);
             return uni_netop_done(op, true);
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
@@ -1121,7 +1150,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
         } else {
             int64_t left = deadline ? deadline - uni_now_ms() : -1;
             if (deadline && left <= 0) {
-                close(fd);
+                uni_close(fd);
                 fd = -1;
                 code = ETIMEDOUT;
                 break;
@@ -1152,7 +1181,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
             }
         }
         code = errno;
-        close(fd);
+        uni_close(fd);
         fd = -1;
     }
     freeaddrinfo(res);
@@ -1176,7 +1205,7 @@ static void uni_netop_connect_run(uni_task *t) {
 
 static void uni_netop_connect_drop(uni_task *t) {
     uni_netop *op = (uni_netop *)t;
-    if (t->cancelled && op->ok) close((int)op->ival);
+    if (t->cancelled && op->ok) uni_close((int)op->ival);
 }
 
 static uni_task *uni_netop_connect(uni_netop *op, uni_str host, int64_t port, int64_t timeout_ms) {
@@ -1215,7 +1244,7 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
         UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
         uni_ssl.SSL_free((void *)(intptr_t)tls);
     }
-    if (fd >= 0) close((int)fd);
+    if (fd >= 0) uni_close((int)fd);
 }
 
 /* Ends a connection, or stops a listening socket, for every handle to it: a waiting read or
@@ -1349,7 +1378,7 @@ static int uni_fd_keep(int fd) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     if (fd >= 3) return fd;
     int n = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-    close(fd);
+    uni_close(fd);
     return n;
 }
 
@@ -1502,7 +1531,7 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             code = errno;
             ok = false;
         } else {
-            close(report[1]);
+            uni_close(report[1]);
             report[1] = -1;
             ssize_t got;
             while ((got = read(report[0], stage, sizeof stage)) < 0 && errno == EINTR) {}
@@ -1515,11 +1544,11 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
         }
     }
     for (int i = 0; i < 2; i++)
-        if (report[i] >= 0) close(report[i]);
+        if (report[i] >= 0) uni_close(report[i]);
     for (int i = 0; i < 3; i++) {
-        if (child_fd[i] >= 0) close(child_fd[i]);
+        if (child_fd[i] >= 0) uni_close(child_fd[i]);
         if (!ok && ours[i] >= 0) {
-            close(ours[i]);
+            uni_close(ours[i]);
             ours[i] = -1;
         }
         if (ours[i] >= 0) {
@@ -1605,14 +1634,14 @@ static int uni_procwait_attempt(uni_io *io) {
         op->io.events = POLLIN;
         return 0;
     }
-    close(op->io.fd);
+    uni_close(op->io.fd);
     op->io.fd = -1;
     if (r < 0) op->err = uni_proc_error("wait for", op->pid, code);
     return uni_netop_done(op, r > 0);
 }
 
 static void uni_procwait_cleanup(uni_io *io) {
-    if (io->fd >= 0) close(io->fd);
+    if (io->fd >= 0) uni_close(io->fd);
     io->fd = -1;
 }
 
@@ -1656,7 +1685,7 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     int64_t sent = 0;
     int code = 0;
     if (fds[0] >= 0 && data.len == 0) {
-        close(fds[0]);
+        uni_close(fds[0]);
         fds[0] = -1;
     }
     uint8_t buf[65536];
@@ -1673,7 +1702,7 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
             if (w > 0) sent += w;
             /* A child that stops reading its input is not an error. */
             if ((w < 0 && errno != EAGAIN && errno != EINTR) || sent == data.len) {
-                close(fds[0]);
+                uni_close(fds[0]);
                 fds[0] = -1;
             }
         }
@@ -1684,13 +1713,13 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
                 uni_string_push_bytes(i == 1 ? &c->out : &c->err, buf, r);
             } else if (r == 0 || (errno != EAGAIN && errno != EINTR)) {
                 if (r < 0) code = errno;
-                close(fds[i]);
+                uni_close(fds[i]);
                 fds[i] = -1;
             }
         }
     }
     for (int i = 0; i < 3; i++)
-        if (fds[i] >= 0) close(fds[i]);
+        if (fds[i] >= 0) uni_close(fds[i]);
     if (code) {
         uni_string_drop(&c->out);
         uni_string_drop(&c->err);
@@ -1909,7 +1938,7 @@ static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_Str
     } else {
         int fd = mkstemp(t);
         ok = fd >= 0;
-        if (ok) close(fd);
+        if (ok) uni_close(fd);
     }
     if (!ok) {
         *err = uni_io_error(dir ? "make a temporary directory at" : "make a temporary file at", prefix, errno);
@@ -2035,8 +2064,8 @@ static void uni_sys_signal_close(int64_t rfd, int64_t wfd) {
         if (had && !left) signal(s, SIG_DFL);
     }
     pthread_mutex_unlock(&uni_sig_mu);
-    if (rfd >= 0) close((int)rfd);
-    if (wfd >= 0) close((int)wfd);
+    if (rfd >= 0) uni_close((int)rfd);
+    if (wfd >= 0) uni_close((int)wfd);
 }
 
 /* The next signal waiting at a listener, or 0; does not wait. */
