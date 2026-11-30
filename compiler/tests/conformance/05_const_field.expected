@@ -1,0 +1,8 @@
+error[E0201]: cannot modify `o` because it is declared `const`
+   --> compiler/tests/conformance/05_const_field.uni:12:5
+    |
+ 11 |     const o = Outer { inner: Inner { n: 1 } }
+    |     ----- declared immutable here
+ 12 |     o.inner.n = 2
+    |     ^^^^^^^^^ assignment here
+fix: change `const` to `var` on line 11

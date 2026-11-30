@@ -1,0 +1,5 @@
+error[E0001]: expected `)`, found `=`
+  --> compiler/tests/conformance/06_assignment_not_expression.uni:4:18
+   |
+ 4 |     const y = (x = 2)
+   |                  ^ expected `)` here

@@ -1,0 +1,5 @@
+error[E0105]: `LIMIT + 10` does not fit in `u8`
+  --> compiler/tests/conformance/06_constant_overflow.uni:5:19
+   |
+ 5 |     const n: u8 = LIMIT + 10
+   |                   ^^^^^^^^^^ this is 260, and `u8` holds 0 to 255

@@ -1,0 +1,87 @@
+// §3/files: source files are UTF-8 and end in `.uni`; text and comments may hold any character: é, 😀.
+// §3/comments: `//` runs to the end of the line.
+// §3/newlines: a statement ends at a newline, and continues only inside an unclosed `(` or
+// `[`, after a line that ends with a binary operator, `=`, `,`, `.`, `:` or `=>`, or before a
+// line that starts with `.`, `??`, `&&` or `||`.
+// §3/entries: inside `{ }` of a struct literal, a map or set literal, an enum body or a
+// `match`, entries are separated by a newline or a comma.
+// §3/keyword-members: a keyword may name a method, a field or a part of a variant.
+
+struct Token {
+    type: String
+    any: bool
+
+    fn match(self): str {
+        return self.type
+    }
+}
+
+enum Shape {
+    Square(type: i64), Dot
+    Line
+}
+
+fn total(a: i64, b: i64, c: i64): i64 {
+    return a + b + c
+}
+
+fn main() {
+    // A call spread over lines inside parentheses.
+    const sum = total(
+        1,
+        2,
+        3
+    )
+    print(sum)
+    const list = [
+        1, 2,
+        3
+    ]
+    print(list)
+    // A trailing binary operator, `=`, `:` and `=>` carry on.
+    const a = 1 +
+        2 *
+        3
+    const b =
+        a
+    const odd = list.iter().filter((n) =>
+            n % 2 == 1).count()
+    print("{a} {b} {odd}")
+    // A line starting with `.`, `??`, `&&` or `||` continues the one before.
+    const text = "  padded  "
+        .trim()
+    const missing: i64? = None
+    const got = missing
+        ?? 7
+    const both = true
+        && false
+    const either = false
+        || true
+    print("{text} {got} {both} {either}")
+    // Entries on lines of their own, or after commas.
+    const t = Token {
+        type: "name"
+        any: false
+    }
+    const u = Token { type: "op", any: true }
+    print("{t.match()} {u.match()} {t.any} {u.any}")
+    const ages = Map<str, i64> {
+        "ana": 31
+        "ben": 27, "cy": 45
+    }
+    const seen = Set<i64> {
+        1
+        2, 3
+    }
+    print(ages)
+    print(seen)
+    const shapes = [Shape.Square(2), Shape.Dot, Shape.Line]
+    for s in shapes {
+        const name = match s {
+            Square(n) => "square {n}"
+            Dot => "dot", Line => "line"
+        }
+        print(name)
+    }
+    print("é😀")
+}

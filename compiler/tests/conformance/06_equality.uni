@@ -1,0 +1,51 @@
+// §6/equality: `==` and `!=` compare structurally: numbers by value (floats as IEEE, so NaN
+// is not equal to itself and `0.0 == -0.0`), text byte by byte, arrays, lists, slices and tuples
+// element by element, structs field by field (private fields too), enums by variant and payload,
+// optionals and `Result`s by side and value, a `Box` or a `shared` handle by the value it holds
+// (`same(a, b)` asks whether two handles are one object). Pointers compare by address.
+// §6/ordering: `<`, `<=`, `>` and `>=` need `Ord`: numbers, `bool` (`false < true`), `char`,
+// text (byte by byte), and lists, arrays, slices, tuples, optionals (`None` first), boxes and
+// handles of ordered types, structs in the order their fields are declared and enums in the
+// order their variants are declared, then by payload.
+
+struct Point {
+    y: i64
+    x: i64
+}
+
+enum Shape {
+    Square(side: i64)
+    Dot
+}
+
+fn main() {
+    const nan = 0.0 / 0.0
+    print("{nan == nan} {nan != nan} {0.0 == -0.0} {1 == 1} {'a' == 'a'}")
+    const owned: String = "ab".copy()
+    print("{owned == "ab"} {"ab" != "abc"}")
+    const l1: List<i64> = [1, 2]
+    const l2: List<i64> = [1, 2]
+    print("{l1 == l2} {[1, 2] == [1, 2]} {l1[0..1] == l2[0..1]} {l1 == [1, 2]} {(1, "a") == (1, "a")}")
+    print("{Point { y: 1, x: 2 } == Point { y: 1, x: 2 }} {Point { y: 1, x: 2 } != Point { y: 1, x: 3 }}")
+    print("{Shape.Square(1) == Shape.Square(1)} {Shape.Square(1) == Shape.Dot}")
+    const some: i64? = Some(1)
+    const r1: Result<i64> = 1
+    const r2: Result<i64> = 1
+    print("{some == Some(1)} {some == None} {some != None} {r1 == r2}")
+    print("{Box.new(3) == Box.new(3)}")
+    const a = shared Point { y: 1, x: 1 }
+    const b = shared Point { y: 1, x: 1 }
+    const c = a
+    print("{a == b} {same(a, b)} {same(a, c)}")
+    const p: *i64 = null
+    print(p == null)
+    // Ordering.
+    print("{false < true} {'a' < 'b'} {"B" < "a"} {"é" > "z"} {1.5 <= 1.5}")
+    const short: List<i64> = [1, 2]
+    const long: List<i64> = [1, 2, 0]
+    print("{[1, 2] < [1, 3]} {short < long} {(2, 0) > (1, 9)}")
+    const none: i64? = None
+    print("{none < Some(0)} {Some(1) < Some(2)} {Box.new(1) < Box.new(2)}")
+    print("{Point { y: 1, x: 9 } < Point { y: 2, x: 0 }}")
+    print("{Shape.Square(5) < Shape.Dot} {Shape.Square(1) < Shape.Square(2)}")
+}

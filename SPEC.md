@@ -79,8 +79,10 @@ fn main(): Result<void> {
 
 ## 3. Lexical structure [core]
 
-- Source files are UTF-8 and end in `.uni`.
-- Comments: `//` to end of line. There are no block comments.
+- Source files are UTF-8 and end in `.uni`. <!--§3/files-->
+- Comments: `//` to end of line. There are no block comments. <!--§3/comments-->
+- Names are made of ASCII letters, digits and `_`, and do not start with a
+  digit. Other characters may appear in strings, characters and comments. <!--§3/identifiers-->
 - Documentation comments: `///` lines right above a declaration document it;
   `//!` lines at the top of a file, before anything but blank lines and other
   comments, document the module. A blank line or a plain comment between the
@@ -88,7 +90,7 @@ fn main(): Result<void> {
   Functions, structs, fields, enums, variants, interfaces and their methods,
   constants and type aliases take them. Their text, without the marker and one
   space after it, is Markdown: `uni doc` renders it, the language server shows
-  it, and its ```` ```uni ```` blocks are doc tests (section 20).
+  it, and its ```` ```uni ```` blocks are doc tests (section 20). <!--§3/doc-comments-->
 
 ```uni
 //! Shapes on a plane.
@@ -105,17 +107,20 @@ pub fn area(r: f64): f64 {
 - **Statements end at a newline.** There are no semicolons. A statement
   continues onto the next line only when:
   1. it is inside an unclosed `(` or `[`; or
-  2. the line ends with a binary operator, `=`, `,`, `.`, `:` or `=>`; or
-  3. the next line starts with `.`, `??`, `&&` or `||`.
-- Inside `{ }` of a struct literal, map literal, enum body or `match`, entries
-  are separated by a newline or a comma.
+  2. the line ends with a binary operator other than `>` and `>>` (a type
+     such as `List<T>` may end a line), or with `=`, `,`, `.`, `:` or `=>`; or
+  3. the next line starts with `.`, `??`, `&&` or `||`. <!--§3/newlines-->
+- Inside `{ }` of a struct literal, map or set literal, enum body or `match`,
+  entries are separated by a newline or a comma. <!--§3/entries-->
 - **Names are checked by the compiler.** Types, enum variants and interfaces
   are `PascalCase`. Top-level constants are `UPPER_SNAKE_CASE`. Everything
-  else is `snake_case`. A wrong case is an error with an automatic fix.
+  else is `snake_case`. A wrong case is an error with an automatic fix. <!--§3/names-->
 - A name cannot be declared twice in one scope, and a local cannot shadow
-  another local of the same function. `_` discards a value.
+  another local of the same function that is still in scope; once a block
+  ends, its names may be used again. A local may take the name of a
+  top-level item, which it hides until its block ends. `_` discards a value. <!--§3/declared-once-->
 
-Keywords:
+Keywords: <!--§3/keywords-->
 
 ```
 any as assert async await break const continue defer else enum export extern
@@ -126,33 +131,38 @@ self shared struct test true type unsafe var void weak while
 A keyword can still be the name of a method, a field or a part of an enum
 variant, because those are only ever written after a dot or before a colon:
 `fn any(self, ...)`, `token.type`, `Token { type: "name" }`. Variables,
-parameters and functions outside a type cannot be named with a keyword.
+parameters and functions outside a type cannot be named with a keyword. <!--§3/keyword-members-->
 
-Literals:
+Literals: <!--info-->
 
 | Kind | Examples | Notes |
 |---|---|---|
-| Integer | `42`, `1_000_000`, `0xFF`, `0b1010` | Type comes from context, otherwise `i64` |
-| Float | `3.14`, `1e-9`, `2.0` | Type comes from context, otherwise `f64` |
-| Bool | `true`, `false` | |
-| Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` |
-| String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace |
-| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation |
-| C string | `c"hello"` | NUL-terminated `*u8`, for C interop |
+| Integer | `42`, `1_000_000`, `0xFF`, `0o17`, `0b1010` | Type comes from context, otherwise `i64`. `_` between digits is ignored <!--§3/int-literal--> |
+| Float | `3.14`, `1e-9`, `2.0` | Type comes from context, otherwise `f64`. A literal too large for its type, such as `1e400`, is an error (E0105), not infinity <!--§3/float-literal--> |
+| Bool | `true`, `false` | <!--§3/bool-literal--> |
+| Char | `'a'`, `'\n'`, `'é'` | A Unicode scalar value, 32 bits. An ASCII literal is a `u8` where the context asks for one: `text[i] == ' '` <!--§3/char-literal--> |
+| String | `"hello {name}"` | Interpolation with `{expr}` or `{expr:format}`; `\{` is a literal brace <!--§3/string-literal--> |
+| Multi-line string | `"""` on its own line, as below | The same escapes and interpolation <!--§3/multiline-string--> |
+| C string | `c"hello"` | NUL-terminated `*u8`, for C interop; no interpolation <!--§3/c-string--> |
+
+Escapes are the same in strings and characters: `\n`, `\t`, `\r`, `\0`,
+`\\`, `\"`, `\'`, `\{`, `\}`, and `\u{1F600}` for any Unicode scalar value
+in hexadecimal. Any other `\` is an error that lists them. <!--§3/escapes-->
 
 An interpolated expression may be any expression, braces included:
-`"{if ok { "yes" } else { "no" }}"`. An interpolation of a number alone,
+`"{if ok { "yes" } else { "no" }}"`. <!--§3/interpolation--> An interpolation of a number alone,
 as in `"\\d{4}"`, is warning W0001 (section 18): it writes `4` and drops
 the braces, which a regular expression or template meant to keep; write
-`\{4\}` for the braces. Format specs: `.N` fixed
+`\{4\}` for the braces. <!--§3/w0001--> Format specs: `.N` fixed
 decimals, `N` or `>N` minimum width (right-aligned), `<N` left-aligned, `0N`
-zero-padded, `x` hexadecimal. Fixed decimals round to the nearest, as C's
-`printf` does.
+zero-padded, `x` hexadecimal. They combine in that order, as in `{x:<8.2}`
+and `{n:08x}`. Fixed decimals round to the nearest, as C's
+`printf` does. <!--§3/format-spec-->
 
 A multi-line string starts with `"""` at the end of a line and ends with
 `"""` on a line of its own. Its text is the lines in between. The indentation
 of the closing line is removed from every line, so the text can be indented
-with the code around it, and the last line break is not part of it:
+with the code around it, and the last line break is not part of it: <!--§3/multiline-layout-->
 
 ```uni
 fn usage(name: str): String {
@@ -168,11 +178,11 @@ Here the text starts with `usage` and ends with `nothing`. Every line must
 start with the closing line's indentation, except lines of only spaces, which
 become empty lines. Inside, `"` and `""` need no escape, and `\"""` writes
 three quotes. Escapes and interpolation work as in other strings; an
-interpolation stays on one line. C strings are written on one line.
+interpolation stays on one line. C strings are written on one line. <!--§3/multiline-indent-->
 
 ## 4. Types [core]
 
-| Type | Meaning |
+| Type | Meaning <!--§4/types--> |
 |---|---|
 | `i8 i16 i32 i64`, `u8 u16 u32 u64` | Integers. Lengths and indexes are always `i64` |
 | `f32 f64` | IEEE floats |
@@ -193,35 +203,41 @@ interpolation stays on one line. C strings are written on one line.
 
 `type Name = Other` declares an alias: the two names are the same type, and the
 alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
-and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
+and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`. <!--§4/alias-->
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
 error. With no context, integers are `i64`, floats are `f64`, strings are `str`
 and `[a, b, c]` is a fixed array. A string literal may become a `String` and a
 list literal may become a `List<T>` when the context asks for one; a `String`
-made from a literal points at static data and does not allocate.
+made from a literal points at static data and does not allocate. <!--§4/literal-typing-->
 A `match` arm or an `if` branch made only of number literals, as `(6 & 15) * 2`
 or `if c { 1 } else { 2 }`, takes its type from the other arms or branches:
 in `match x { 0 => (6 & 15) * 2, _ => small }` with `small` a `u8`, both
-arms are `u8`.
+arms are `u8`. <!--§4/literal-arms-->
 
 **Conversions.** There are no implicit numeric conversions. `value as T`
-converts between numeric types, and between integers and `char`. These are
-the only implicit conversions:
+converts between numeric types, and between integers and `char`; nothing else
+(`true as i64` is E0104). A float becomes an integer by truncating toward
+zero, and an integer becomes a float rounded to the nearest. A value the
+target type cannot hold (`300 as u8`, `-1 as u64`, a float out of range or
+NaN, a number that is not a Unicode scalar value as `char`) is a bug
+(section 15), and an error when the value is a constant. <!--§4/as-->
+
+These are the only implicit conversions: <!--info-->
 
 - an owner to its borrowed form when passed to a function (`String` to `str`,
   `List<T>` or `[T; N]` to `[T]`, `Box<T>`, `shared T` or `shared mut T` to
   `T`), and a list, array or slice of `String` to `[str]` (or of `List<T>` to
   `[[T]]`). A `String` and a `str` are laid out differently, so for the last
   the call gets an array of the elements' views, made when the argument is
-  worked out and freed when the statement ends;
-- a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`;
-- `Box<T>` to `Box<any I>` when `T` implements `I`.
+  worked out and freed when the statement ends; <!--§4/implicit-->
+- a `T` to `T?` or `Result<T>`, and an error value to `Result<T, E>`; <!--§4/implicit-optional-->
+- `Box<T>` to `Box<any I>` when `T` implements `I`. <!--§4/implicit-any-->
 
 **Plain types** are numbers, `bool`, `char`, raw pointers, and structs, enums,
 tuples and fixed arrays made only of plain types. Plain values are copied on
-assignment, exactly as in C.
+assignment, exactly as in C. <!--§4/plain-types-->
 
 ## 5. Bindings [core]
 
@@ -236,24 +252,30 @@ mut first = lists[0]        // a name for a place, changed in place (section 10.
 - `const` is **deep**: nothing reachable through a `const` binding can be
   modified. You cannot push onto a `const` list or assign a field of a `const`
   struct. The only exceptions are `shared mut` handles and raw pointers, whose
-  mutability is part of their type.
-- `var` allows reassignment and modification.
+  mutability is part of their type. <!--§5/const-deep-->
+- `var` allows reassignment and modification. <!--§5/var-->
 - `mut` names a place that already exists (a variable, a field, an element or a
   map entry) so that it can be changed where it is: `first.push(x)` changes
-  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3).
-- `let` does not exist.
-- Top-level bindings must be `const` with a value known at compile time.
-  There are no mutable globals. A constant is a number, `bool`, `char` or
-  text, or a tuple or fixed array of these:
-  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array made only of
-  literals, a constant's or one written in a function, is static data, so a
-  slice of it may be returned: `fn names(): [str] { return NAMES }`.
+  `lists[0]`, and `first = []` replaces it. It is a mutable view (section 10.3). <!--§5/mut-->
+- `let` does not exist; writing it is an error that offers `const` and `var`. <!--§5/let-->
+- Top-level bindings must be `const` with a value known at compile time
+  (E0120). There are no mutable globals. A constant is a number, `bool`,
+  `char` or `str`, or a tuple or fixed array of these, and may be worked out
+  from literals and other constants with operators and `as`:
+  `const NAMES: [str; 3] = ["ana", "ben", "cy"]`. An array literal made only
+  of literals, a constant's or one written directly where a slice is
+  expected, is static data, so a slice of it may be returned:
+  `fn names(): [str] { return NAMES }`, `return [1.0, 2.0]`. A local variable
+  holding an array is the function's own value, whose slice cannot be
+  returned (E0304). <!--§5/top-level-->
 
 ## 6. Expressions and operators [core]
 
-Precedence, highest first:
+Precedence, highest first. Binary operators of one level group to the left,
+`a - b - c` being `(a - b) - c`, except `??`, which groups to the right:
+`a ?? b ?? c` is `a ?? (b ?? c)`. <!--info-->
 
-| Level | Operators |
+| Level | Operators <!--§6/precedence--> |
 |---|---|
 | 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` |
 | 2 | unary `-x`, `!x`, `~x`, `&x` (address-of, `unsafe` only) |
@@ -270,28 +292,53 @@ Precedence, highest first:
 | 13 | `\|\|` |
 | 14 | `??` (default for `None` or an error) |
 
-- Integer `/` truncates toward zero and `%` is the remainder, as in C.
+- Integer `/` truncates toward zero and `%` is the remainder, as in C. <!--§6/int-div-->
 - `+%`, `-%` and `*%` wrap on overflow. The plain operators treat overflow as a
-  bug (section 15), and so do `MIN / -1` and `MIN % -1` of a signed type.
+  bug (section 15), and so do `MIN / -1` and `MIN % -1` of a signed type. <!--§6/wrapping-->
 - `<<` keeps the bits that fit: `-1 << 3` is `-8`, and bits shifted past the
-  top are lost. A shift by a negative amount or by the type's width or more
-  is a bug.
+  top are lost. `>>` of a signed value copies its sign bit (`-16 >> 2` is
+  `-4`); of an unsigned one it shifts in zeros. The amount may be of any
+  integer type. A shift by a negative amount or by the type's width or more
+  is a bug. <!--§6/shifts-->
+- Arithmetic whose operands are all constants (literals and top-level
+  constants) is worked out by the compiler, and an overflow, a division by
+  zero or a shift out of range in it is an error (E0105), not a bug at run
+  time: `const LIMIT: u8 = 250 + 10` does not compile. <!--§6/constant-folding-->
 - Floating-point arithmetic is evaluated exactly as written: operations are
   never reordered or fused. `@reorder` (section 14) lifts this for one
-  function.
+  function. <!--§6/float-exact-->
+- Operands, arguments and the parts of a tuple or list literal are worked out
+  from left to right. The fields of a struct literal and arguments passed by
+  name are worked out in the order the type declares its fields and the
+  function its parameters, whatever order they are written in. `&&`, `||`
+  and `??` work out their right side only when it is needed. <!--§6/evaluation-order-->
 - `==` and `!=` compare structurally and work on any type whose parts are
-  comparable. `<` and friends require the `Ord` interface.
+  comparable: numbers by value (floats as IEEE, so a NaN is not equal to
+  itself and `0.0 == -0.0`), text byte by byte, arrays, lists, slices and
+  tuples element by element, structs field by field (private fields too),
+  enums by variant and then payload, optionals and `Result`s by side and
+  value, and a `Box` or a `shared` handle by the value it holds (`same(a, b)`
+  asks whether two handles are one object). Raw pointers compare by address.
+  Functions, tasks, maps, sets, `any I`, `weak` handles, mutexes and channels
+  cannot be compared (E0104). <!--§6/equality-->
+- `<` and friends require the `Ord` interface: numbers, `bool` (`false <
+  true`), `char`, text (byte by byte), and lists, arrays, slices and tuples
+  (element by element, a shorter prefix first), optionals (`None` first),
+  boxes and handles of ordered types; a struct compares its fields in the
+  order they are declared, and an enum its variants in the order they are
+  declared, then their payloads. `Result` is not ordered. <!--§6/ordering-->
 - `await` (section 21) applies to the calls, fields and indexing after it, and
-  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
-- Strings are built with interpolation, not `+`.
+  `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`. <!--§6/await-precedence-->
+- Strings are built with interpolation, not `+`. <!--§6/strings-->
 - `if` and `match` can be used as expressions. Each branch is then a single
   expression: `const sign = if n < 0 { -1 } else { 1 }`. So can `if const`,
   with the name bound in its first branch:
-  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`.
+  `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`. <!--§6/if-match-values-->
 - Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
   statement, not an expression. There is no `++`. The value is worked out
-  before the place it is assigned to, so `lists[0][1] = refill(mut lists)`
-  writes into the list as `refill` left it.
+  before the place it is assigned to, the index or key of the place included,
+  so `lists[0][1] = refill(mut lists)` writes into the list as `refill` left
+  it. <!--§6/assignment-->
 
 ## 7. Statements and control flow [core]
 

@@ -1,0 +1,10 @@
+// §5/top-level: a top-level constant is known at compile time, not worked out by a call.
+fn seed(): i64 {
+    return 1
+}
+
+const SEED = seed()
+
+fn main() {
+    print(SEED)
+}

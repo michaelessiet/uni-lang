@@ -1,0 +1,7 @@
+error[E0112]: `twice` is declared twice
+  --> compiler/tests/conformance/03_declared_twice.uni:6:4
+   |
+ 2 | fn twice(): i64 {
+   |    ----- first declared here
+ 6 | fn twice(): i64 {
+   |    ^^^^^ declared again here

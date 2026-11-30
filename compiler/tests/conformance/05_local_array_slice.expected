@@ -1,0 +1,7 @@
+error[E0304]: cannot return a view of `xs`, which is freed when `pair` returns
+  --> compiler/tests/conformance/05_local_array_slice.uni:5:12
+   |
+ 4 |     const xs = [1, 2]
+   |           -- owned by this function
+ 5 |     return xs
+   |            ^^ this refers to a local value

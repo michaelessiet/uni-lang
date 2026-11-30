@@ -1,0 +1,5 @@
+error[E0120]: a top-level constant must be known at compile time
+  --> compiler/tests/conformance/05_constant_struct.uni:7:16
+   |
+ 7 | const ORIGIN = Point { x: 0 }
+   |                ^^^^^^^^^^^^^^ this is a `Point`; a constant is a number, `bool`, `char`, `str`, or a tuple or fixed array of these

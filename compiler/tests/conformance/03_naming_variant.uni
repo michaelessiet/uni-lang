@@ -1,0 +1,9 @@
+// §3/names: an enum variant is PascalCase.
+enum Light {
+    red
+    Green
+}
+
+fn main() {
+    print(Light.red)
+}

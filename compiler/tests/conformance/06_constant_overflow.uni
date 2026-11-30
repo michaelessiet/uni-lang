@@ -1,0 +1,7 @@
+// §6/constant-folding: arithmetic on constants that overflows is an error, not a trap.
+const LIMIT: u8 = 250
+
+fn main() {
+    const n: u8 = LIMIT + 10
+    print(n)
+}

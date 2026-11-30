@@ -1,0 +1,4 @@
+// §3/identifiers: names are ASCII letters, digits and `_`, not starting with a digit.
+fn main() {
+    const café = 1
+}

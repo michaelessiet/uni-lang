@@ -2925,12 +2925,20 @@ impl<'a> Checker<'a> {
         };
         self.cur = saved;
         if !is_const_expr(&value) {
-            self.err(Diagnostic::new(
-                "E0120",
-                "a top-level constant must be known at compile time",
-                decl.value.span,
-                "this value is computed when the program runs",
-            ));
+            fn constant_type(t: &Ty) -> bool {
+                match t {
+                    Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Str | Ty::Poison => true,
+                    Ty::Tuple(ts) => ts.iter().all(constant_type),
+                    Ty::Array(e, _) => constant_type(e),
+                    _ => false,
+                }
+            }
+            let label = if constant_type(&value.ty) {
+                "this value is computed when the program runs".to_string()
+            } else {
+                format!("this is {} `{}`; a constant is a number, `bool`, `char`, `str`, or a tuple or fixed array of these", article(&self.show(&value.ty)), self.show(&value.ty))
+            };
+            self.err(Diagnostic::new("E0120", "a top-level constant must be known at compile time", decl.value.span, label));
         }
         self.consts[i].value = Some(value);
         self.consts[i].state = 2;
@@ -4759,6 +4767,17 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let clean: String = text.chars().filter(|c| *c != '_').collect();
+                // A literal that does not fit is refused (SPEC.md section 3), not made infinite.
+                let fits = match ty {
+                    Ty::F32 => clean.parse::<f32>().map(|v| v.is_finite()).unwrap_or(false),
+                    _ => clean.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false),
+                };
+                if !fits {
+                    let name = if ty == Ty::F32 { "f32" } else { "f64" };
+                    let max = if ty == Ty::F32 { "3.4e38" } else { "1.8e308" };
+                    self.err(Diagnostic::new("E0105", format!("`{}` does not fit in `{}`", text, name), span, format!("`{}` holds numbers up to about {}", name, max)));
+                    return ir::Expr::poison(span);
+                }
                 self.mk(K::Float(clean), ty, span)
             }
             ast::ExprKind::Bool(b) => self.mk(K::Bool(*b), Ty::Bool, span),
@@ -5838,6 +5857,15 @@ impl<'a> Checker<'a> {
                     };
                     self.err(Diagnostic::new("E0104", format!("`{}` cannot be used on `{}`", op.text(), shown), span, hint));
                     return ir::Expr::poison(span);
+                }
+                // Arithmetic on constants is worked out now, and a bug in it is an error rather
+                // than a trap (SPEC.md section 6).
+                if let (Ty::Int(k), Some(x), Some(y)) = (&t, const_int(&a), const_int(&b)) {
+                    if let Err(problem) = fold_int(op, x, y, *k) {
+                        let text = self.text(span).to_string();
+                        self.err(Diagnostic::new("E0105", format!("`{}` {}", text, problem.0), span, problem.1));
+                        return ir::Expr::poison(span);
+                    }
                 }
                 let rt = if op.is_comparison() { Ty::Bool } else { t };
                 self.mk(K::Binary(op, Box::new(a), Box::new(b)), rt, span)
@@ -10272,6 +10300,57 @@ pub fn is_static_data(e: &ir::Expr) -> bool {
         K::Unary(UnOp::Neg, x) => matches!(x.kind, K::Int(_) | K::Float(_)),
         K::Tuple(items) | K::Array(items) => items.iter().all(is_static_data),
         _ => false,
+    }
+}
+
+/// The value of an integer expression made only of literals and constants, if it is one.
+fn const_int(e: &ir::Expr) -> Option<i128> {
+    let Ty::Int(k) = e.ty else { return None };
+    match &e.kind {
+        K::Int(n) => Some(*n),
+        K::Unary(UnOp::Neg, x) => const_int(x).map(|v| -v).filter(|v| *v >= k.min() && *v <= k.max()),
+        K::Unary(UnOp::BitNot, x) => const_int(x).map(|v| if k.signed() { !v } else { k.max() - v }),
+        K::Binary(op, a, b) => fold_int(*op, const_int(a)?, const_int(b)?, k).ok().flatten(),
+        _ => None,
+    }
+}
+
+/// `x op y` on constants of type `k`: its value (none for an operation not worked out here),
+/// or what is wrong with it: the rest of the message and a label.
+fn fold_int(op: BinOp, x: i128, y: i128, k: IntKind) -> Result<Option<i128>, (String, String)> {
+    let wrap = |v: i128| -> i128 {
+        let m = 1i128 << k.bits();
+        let mut r = v.rem_euclid(m);
+        if k.signed() && r > k.max() {
+            r -= m;
+        }
+        r
+    };
+    let overflow = |v: Option<i128>| match v {
+        Some(v) if v >= k.min() && v <= k.max() => Ok(Some(v)),
+        Some(v) => Err((format!("does not fit in `{}`", k.name()), format!("this is {}, and `{}` holds {} to {}", v, k.name(), k.min(), k.max()))),
+        None => Err((format!("does not fit in `{}`", k.name()), format!("`{}` holds {} to {}", k.name(), k.min(), k.max()))),
+    };
+    let width = k.bits() as i128;
+    match op {
+        BinOp::Add => overflow(x.checked_add(y)),
+        BinOp::Sub => overflow(x.checked_sub(y)),
+        BinOp::Mul => overflow(x.checked_mul(y)),
+        BinOp::Div | BinOp::Rem if y == 0 => Err(("divides by zero".to_string(), "the divisor is 0".to_string())),
+        // Truncating division and its remainder, as in C.
+        BinOp::Div => overflow(Some(x / y)),
+        BinOp::Rem if x == k.min() && y == -1 && k.signed() => overflow(None),
+        BinOp::Rem => Ok(Some(x % y)),
+        BinOp::Shl | BinOp::Shr if y < 0 || y >= width => Err((format!("shifts by {}", y), format!("a shift of `{}` is by 0 to {}", k.name(), width - 1))),
+        BinOp::Shl => Ok(Some(wrap(x << y))),
+        BinOp::Shr => Ok(Some(x >> y)),
+        BinOp::AddWrap => Ok(Some(wrap(x + y))),
+        BinOp::SubWrap => Ok(Some(wrap(x - y))),
+        BinOp::MulWrap => Ok(x.checked_mul(y).map(wrap)),
+        BinOp::BitAnd => Ok(Some(x & y)),
+        BinOp::BitOr => Ok(Some(x | y)),
+        BinOp::BitXor => Ok(Some(x ^ y)),
+        _ => Ok(None),
     }
 }
 

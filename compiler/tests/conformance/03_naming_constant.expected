@@ -1,0 +1,6 @@
+error[E0003]: constant names use `UPPER_SNAKE_CASE`
+  --> compiler/tests/conformance/03_naming_constant.uni:4:7
+   |
+ 4 | const limit = 3
+   |       ^^^^^ found `limit`
+fix: rename `limit` to `LIMIT` (2 places)

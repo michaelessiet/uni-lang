@@ -1,0 +1,9 @@
+// §3/declared-once: a local cannot shadow another local of the same function, even in an
+// inner block.
+fn main() {
+    const x = 1
+    if x > 0 {
+        const x = 2
+        print(x)
+    }
+}

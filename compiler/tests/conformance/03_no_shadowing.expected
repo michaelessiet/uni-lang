@@ -1,0 +1,7 @@
+error[E0112]: `x` is already declared in this function
+  --> compiler/tests/conformance/03_no_shadowing.uni:6:15
+   |
+ 4 |     const x = 1
+   |           - first declared here
+ 6 |         const x = 2
+   |               ^ declared again here

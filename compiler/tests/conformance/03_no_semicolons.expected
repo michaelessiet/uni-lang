@@ -1,0 +1,6 @@
+error[E0001]: Uni statements end at a newline, not `;`
+  --> compiler/tests/conformance/03_no_semicolons.uni:3:16
+   |
+ 3 |     const a = 1;
+   |                ^ remove this `;`
+fix: remove the `;`

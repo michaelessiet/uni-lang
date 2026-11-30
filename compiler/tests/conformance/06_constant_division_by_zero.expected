@@ -1,0 +1,5 @@
+error[E0105]: `10 / 0` divides by zero
+  --> compiler/tests/conformance/06_constant_division_by_zero.uni:3:11
+   |
+ 3 |     print(10 / 0)
+   |           ^^^^^^ the divisor is 0

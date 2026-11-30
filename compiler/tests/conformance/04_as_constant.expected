@@ -1,0 +1,5 @@
+error[E0105]: `300` does not fit in `u8`
+  --> compiler/tests/conformance/04_as_constant.uni:3:11
+   |
+ 3 |     print(300 as u8)
+   |           ^^^^^^^^^ `u8` holds 0 to 255

@@ -1,0 +1,5 @@
+error[E0001]: unexpected character `é`
+  --> compiler/tests/conformance/03_ascii_names.uni:3:14
+   |
+ 3 |     const café = 1
+   |              ^ names are made of ASCII letters, digits and `_`
