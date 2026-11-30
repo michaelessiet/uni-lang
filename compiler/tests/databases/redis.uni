@@ -260,7 +260,7 @@ async fn pool(url: str, protocol: i64): Result<void> {
     const slow = await q.cmd(["BLPOP", "nothing-here", "2"])
     print("timed out: {redis.is_timeout(slow.err()!)}")
     print(await q.incr("together")?)
-    q.close()
+    q.copy().close()
     print((await q.get("together")).err()?.message)
     // A task cancelled while it waits gives its connection back, closed, and the pool opens
     // another.
@@ -333,9 +333,10 @@ async fn pubsub(r: redis.Client): Result<void> {
     // Closing while a task waits gives that task `None`.
     const w = wait_for(sub)
     await time.sleep(20)
+    const other = sub.copy()
     sub.close()
     print(await w?)
-    print(await sub.next()?)
+    print(await other.next()?)
 }
 
 // The blocking versions, on a worker thread.
@@ -373,8 +374,9 @@ fn blocking(cfg: redis.Config): Result<void> {
     sub.subscribe_blocking(["uni-test:blocking"])?
     print(r.publish_blocking("uni-test:blocking", "hi")?)
     print(sub.next_blocking(5000)?)
+    const other = sub.copy()
     sub.close()
-    print(sub.next_blocking()?)
+    print(other.next_blocking()?)
     r.close()
 }
 

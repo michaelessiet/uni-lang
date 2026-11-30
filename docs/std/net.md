@@ -78,12 +78,12 @@ fn fetch(port: i64): Result<String> {
 | Async | Blocking | Does |
 |---|---|---|
 | `l.accept(timeout_ms = 0): Task<Result<Conn>>` | `l.accept_blocking(timeout_ms = 0)` | The next connection; with a limit above 0, an error when none arrives in time |
-| `l.close()` | | Stops listening |
+| `l.close()` | | Stops listening now, for every copy: a waiting `accept` ends with an error. It takes `l` |
 | `l.port` | | The port it listens on, a field; useful after port 0 |
 
 ## `Conn`
 
-One end of a connection. Copies refer to the same connection. Close it when done.
+One end of a connection. Copies refer to the same connection.
 
 | Async | Blocking | Does |
 |---|---|---|
@@ -93,9 +93,23 @@ One end of a connection. Copies refer to the same connection. Close it when done
 | `c.write(text): Task<Result<void>>` | `c.write_blocking(text)` | Writes all of the text |
 | `c.write_bytes(data): Task<Result<void>>` | `c.write_bytes_blocking(data)` | Writes all of the bytes |
 | `c.finish_writing()` | | Tells the other side nothing more will be written; reading still works |
-| `c.close()` | | Closes the connection |
+| `c.close()` | | Ends the connection now, for every copy: the other side sees the end and waiting reads finish. It takes `c` |
 | `c.with_timeout(ms): Conn` | | The same connection, with a limit on each read and write |
 | `c.timeout_ms` | | The current limit, a field; 0 for none |
+
+## Closing
+
+A `Conn` or `Listener` is a handle: copies, such as the one an async function keeps of its
+argument, refer to the same socket, which is freed (and its TLS state with it) when the last
+copy is dropped. So a connection needs no `close` to be released; `close` ends it at once,
+for every copy, which is what a peer waiting for the end needs. `close` takes the value, so
+using it afterwards is a compile error (E0301); to close a connection reached through a field
+or a parameter, close a copy, `self.conn.copy().close()`. `defer conn.close()` closes it as
+the block ends.
+
+Being handles that own a socket, a `Conn` and a `Listener` are moved, not copied, by `const
+b = a` or by capturing them in a closure given to `spawn`; write `.copy()` for a second
+handle. `start_tls` takes the plain connection and gives it back with TLS.
 
 ## TLS
 

@@ -26,6 +26,13 @@ struct Moved {
 }
 
 pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+    uncopyable_by(p, t, seen, true)
+}
+
+/// Whether a value of `t` holds a closure or a task, or with `drops`, a value of a type with
+/// `drop` and no `copy`.
+pub(crate) fn uncopyable_by(p: &Program, t: &Ty, seen: &mut Vec<usize>, drops: bool) -> bool {
+    let uncopyable = |p: &Program, t: &Ty, seen: &mut Vec<usize>| uncopyable_by(p, t, seen, drops);
     match t {
         Ty::Fn(..) | Ty::Task(_) => true,
         Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => uncopyable(p, e, seen),
@@ -36,14 +43,22 @@ pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
                 return false;
             }
             seen.push(*id);
-            p.structs[*id].fields.iter().any(|f| uncopyable(p, &f.ty, seen))
+            let s = &p.structs[*id];
+            if drops && s.has_drop() {
+                return !s.methods.contains_key("copy");
+            }
+            s.fields.iter().any(|f| uncopyable(p, &f.ty, seen))
         }
         Ty::Enum(id) => {
             if seen.contains(&(usize::MAX - id)) {
                 return false;
             }
             seen.push(usize::MAX - id);
-            p.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
+            let e = &p.enums[*id];
+            if drops && e.has_drop() {
+                return !e.methods.contains_key("copy");
+            }
+            e.variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
         }
         _ => false,
     }
@@ -147,7 +162,7 @@ struct Mc<'a> {
     into_shared: Vec<bool>,
     /// For each block being checked, innermost last: the views its `defer`s use, which must
     /// still be good when the block exits.
-    defers: Vec<Vec<(Vec<LocalId>, Span)>>,
+    defers: Vec<Vec<(Vec<LocalId>, Span, ir::Expr)>>,
     /// For each loop being checked: how many blocks were open when it started.
     loop_defers: Vec<usize>,
     /// The uses being checked are those of deferred expressions, as the block exits.
@@ -358,12 +373,16 @@ impl<'a> Mc<'a> {
         }
         let mine = self.defers.pop().unwrap_or_default();
         self.run_defers(&mine, st);
+        // What the deferred expressions move is moved now, as the block ends.
+        if !st.dead {
+            self.deferred_moves(&mine, st);
+        }
     }
 
     /// The block exits: its deferred expressions use their views now.
-    fn run_defers(&mut self, list: &[(Vec<LocalId>, Span)], st: &State) {
+    fn run_defers(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &State) {
         let was = std::mem::replace(&mut self.exiting, true);
-        for (ids, at) in list.iter().rev() {
+        for (ids, at, _) in list.iter().rev() {
             for id in ids {
                 self.use_view(*id, *at, st);
             }
@@ -371,11 +390,31 @@ impl<'a> Mc<'a> {
         self.exiting = was;
     }
 
+    /// The deferred expressions run as their block ends: they may not use what was moved since
+    /// they were written, and what they move is moved from then on. Each problem is reported
+    /// once, however many ways out of the block there are.
+    fn deferred_moves(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &mut State) {
+        let (was_defer, was_exiting) = (std::mem::replace(&mut self.in_defer, true), std::mem::replace(&mut self.exiting, true));
+        let before = self.diags.len();
+        for (_, _, e) in list.iter().rev() {
+            self.expr(e, st);
+        }
+        let mut fresh = self.diags.split_off(before);
+        fresh.retain(|d| !self.diags.iter().any(|o| o.code == d.code && o.span == d.span));
+        self.diags.extend(fresh);
+        self.in_defer = was_defer;
+        self.exiting = was_exiting;
+    }
+
     /// Leaving the blocks from `from` outwards, by `return`, `?`, `break` or `continue`.
     fn exit_blocks(&mut self, from: usize, st: &State) {
         let open: Vec<_> = self.defers[from.min(self.defers.len())..].iter().rev().cloned().collect();
+        let mut after = st.clone();
         for list in open {
-            self.run_defers(&list, st);
+            self.run_defers(&list, &after);
+            if !after.dead {
+                self.deferred_moves(&list, &mut after);
+            }
         }
     }
 
@@ -1146,9 +1185,11 @@ impl<'a> Mc<'a> {
             ir::Stmt::Block(b) => self.block(b, st),
             // Checked where it is written: it may only use what is still there then. What it
             // changes is changed when the block ends, after every view made in it.
+            // What it moves is moved when the block ends, so it is checked here on a copy of
+            // the state.
             ir::Stmt::Defer(e) => {
                 let was = std::mem::replace(&mut self.in_defer, true);
-                self.expr(e, st);
+                self.expr(e, &mut st.clone());
                 self.in_defer = was;
                 let mut views = vec![];
                 let mut probe = e.clone();
@@ -1164,7 +1205,7 @@ impl<'a> Mc<'a> {
                     l.kind == LocalKind::View || is_view_type(&l.ty) || (l.by_ref && l.mutable && matches!(l.kind, LocalKind::Owning))
                 });
                 if let Some(top) = self.defers.last_mut() {
-                    top.push((views, e.span));
+                    top.push((views, e.span, e.clone()));
                 }
             }
             ir::Stmt::Match(m) => self.match_(m, st),

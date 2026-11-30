@@ -21,7 +21,7 @@ async fn main(): Result<void> {
     const ws = await http.websocket("ws://127.0.0.1:{server.port()}/ws")?
     await ws.send("hello")?
     print(await ws.receive())
-    await ws.close()?
+    await ws.copy().close()?
     print(await ws.receive())
     server.stop()
     await running?

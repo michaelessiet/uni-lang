@@ -30,5 +30,5 @@ fn main(): Result<void> {
     conn.finish_writing()
     print(conn.read_text_blocking()?)
     conn.close()
-    l.close()
+    // The listener went to the worker, and closes when the worker is done with it.
 }

@@ -1,0 +1,86 @@
+// An interface method may take `own self`: through `any I` the value leaves its box, and
+// through a type parameter it moves as in a direct call.
+interface Closer {
+    fn name(self): String
+    fn close(own self): String
+    async fn close_later(own self): String
+}
+
+struct Res {
+    path: String
+
+    fn drop(mut self) {
+        print("drop {self.path}")
+    }
+}
+
+// Copies share the file, which is dropped with the last of them. (A type with `drop` cannot be
+// boxed as `any I` itself, since the box can be copied.)
+struct File implements Closer {
+    res: shared Res
+
+    pub fn name(self): String {
+        return self.res.path.copy()
+    }
+
+    pub fn close(own self): String {
+        return "closed {self.res.path}"
+    }
+
+    pub async fn close_later(own self): String {
+        return "closed {self.res.path} later"
+    }
+}
+
+// Has `drop` itself: used through a type parameter.
+struct Lock implements Closer {
+    n: i64
+
+    pub fn name(self): String {
+        return "lock {self.n}"
+    }
+
+    pub fn close(own self): String {
+        return "unlocked {self.n}"
+    }
+
+    pub async fn close_later(own self): String {
+        return "unlocked {self.n} later"
+    }
+
+    fn drop(mut self) {
+        print("drop lock {self.n}")
+    }
+}
+
+fn file(path: str): File {
+    return File { res: shared Res { path: path.copy() } }
+}
+
+fn shut<T: Closer>(own c: T): String {
+    return c.close()
+}
+
+async fn shut_later<T: Closer>(own c: T): String {
+    return await c.close_later()
+}
+
+async fn main() {
+    const a: Box<any Closer> = Box.new(file("a.txt"))
+    print(a.name())
+    print(a.close())
+    print("after a")
+    const c: Box<any Closer> = Box.new(file("c.txt"))
+    const c2 = c.copy()
+    print(await c.close_later())
+    print("c still open: {c2.name()}")
+    print(c2.close())
+    print("after c")
+    print(shut(Lock { n: 1 }))
+    print("after lock 1")
+    print(await shut_later(Lock { n: 2 }))
+    print("after lock 2")
+    const d: Box<any Closer> = Box.new(file("d.txt"))
+    const l = Lock { n: 3 }
+    print("end of main")
+}

@@ -1,0 +1,196 @@
+# Building and shipping
+
+`uni build` turns a program into one executable. This page covers the options for the
+builds you test with and the builds you ship: sanitizers, profiling, static executables,
+other machines, stripped and reproducible builds, and the `[build]` table of `uni.toml`.
+
+| Option | Does | Commands |
+|---|---|---|
+| `--release` | Optimise, without the debug checks | `build`, `run` |
+| `--checked` | With `--release`: optimise and keep every debug check | `build`, `run` |
+| `--sanitize=LIST` | Build with the C compiler's sanitizers: `address`, `undefined`, `thread`, `leak` | `build`, `run`, `test` |
+| `--profile`, `-p` | A release build that profilers can read ([Profiling](profiling.md)) | `build`, `run` |
+| `--static` | An executable that needs no shared libraries (Linux) | `build` |
+| `--target TRIPLE` | An executable for another machine | `build` |
+| `--strip` | Leave the symbols out | `build` |
+| `--cpu native` | Use every instruction this machine's processor has | `build` |
+| `-g` | Debug information for lldb and gdb | `build` |
+| `--emit-c` | Write the generated C instead of building | `build` |
+
+A release build says where it put the executable and how large it is, on a terminal and
+through a pipe alike:
+
+```
+$ uni build --release --static server.uni -o dist/server
+built dist/server (release, static, 588 KB)
+```
+
+## Sanitizers
+
+The C compiler's sanitizers find what Uni's own checks cannot see: memory misused inside
+`unsafe` blocks and C libraries, and data races between threads.
+
+```
+uni run --sanitize=address,undefined app.uni     # use after free, overflows, leaks, undefined behaviour
+uni test --sanitize=address,undefined            # the tests, the same way
+uni run --sanitize=thread server.uni             # data races
+uni build --sanitize=address app.uni -o app-asan # an executable to run elsewhere on this machine
+```
+
+```uni
+fn main() {
+    unsafe {
+        const p = alloc<i64>(4)
+        free(p)
+        print(p[0])
+    }
+}
+```
+
+```
+$ uni run --sanitize=address uaf.uni
+==6381==ERROR: AddressSanitizer: heap-use-after-free on address 0x503000000040 ...
+READ of size 8 at 0x503000000040 thread T0
+    #0 0x560d5054822a in fn_main /home/ana/uaf.uni:5
+```
+
+- `address` (AddressSanitizer) includes the leak checker on Linux; `leak` is the leak
+  checker alone. `thread` cannot be combined with either.
+- Reports name Uni lines: a sanitized build carries the same line information as `-g`.
+- `uni run` and `uni test` stop the program at the first report (`halt_on_error=1` in
+  `ASAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS`). Options you set in those variables
+  yourself are added after, so they win.
+- The C compiler is chosen for you: `UNI_CC` if set, otherwise the first of clang and gcc
+  that can build and run a program with the sanitizers. Some systems install clang without
+  its sanitizer libraries (on Debian and Ubuntu they are in `libclang-rt-N-dev`); then gcc
+  is used, and if neither can, the error names the library each one lacks.
+- A sanitized build cannot also be `--static` or `--target`.
+
+## Static executables
+
+`uni build --static` makes an executable that runs on any Linux of the same processor,
+whatever its C library: copy it into a `FROM scratch` container or onto a bare server.
+
+- With **musl** installed (`musl-gcc`, from the `musl-tools` package on Debian and Ubuntu,
+  or `zig`), the program is linked against musl. This is the build to ship.
+- Without it, the program is linked statically against **glibc**, with a warning. Such an
+  executable still needs the system's glibc to look up host names, and may not run on a
+  Linux with another glibc.
+- macOS has no fully static executables, so `--static` is refused there.
+
+A static executable cannot load shared libraries, and the standard library loads three
+with `dlopen`: OpenSSL for TLS (`net`, `http`, and the database clients' TLS), libsqlite3
+for `sqlite`, and zlib for `compress` (and `http`'s gzip). Uni does not refuse to build
+such a program, since many use those modules without the part that needs the library (an
+HTTP server behind a proxy that does TLS, for example). Instead:
+
+- the build warns, naming what the imported modules would load:
+  `warning: a static executable cannot load shared libraries, so TLS (OpenSSL) and compression (zlib) will give an error if the program uses them`;
+- when the program does use one, the operation returns an `Err` that says so: `TLS needs
+  OpenSSL, which a static executable cannot load; build the program without --static to
+  use TLS`.
+
+## Other machines
+
+`uni build --target TRIPLE` builds for another processor or system. The triples are the
+usual ones; `unknown`, `pc` and `apple` may be left out.
+
+| Triple | Executable |
+|---|---|
+| `x86_64-linux-gnu`, `aarch64-linux-gnu`, `riscv64-linux-gnu` | Linux with glibc |
+| `x86_64-linux-musl`, `aarch64-linux-musl` | Linux, static, with musl (`--static` is implied) |
+| `x86_64-apple-darwin`, `aarch64-apple-darwin` | macOS |
+
+The C compiler is found in this order:
+
+1. `UNI_CC`, used as it is: set it to a cross compiler with its own flags in `UNI_CFLAGS`.
+2. `zig cc -target ...`, when `zig` is installed. Zig brings the C library of every target
+   above, so nothing else is needed.
+3. `clang --target=TRIPLE --sysroot=$UNI_SYSROOT`, when `UNI_SYSROOT` names the target's
+   system root (its `usr/include` and `usr/lib`), linking with `lld` when it is installed.
+4. `musl-gcc`, for musl on this machine's processor.
+5. A cross gcc named after the triple: `aarch64-linux-gnu-gcc` (the
+   `gcc-aarch64-linux-gnu` package on Debian and Ubuntu), `aarch64-linux-musl-gcc`.
+
+Before the program is compiled, the chosen compiler builds a small C program; if that
+fails, the error names the compiler and what it lacks. With no compiler at all:
+
+```
+$ uni build --target riscv64-linux-gnu app.uni
+uni: no C compiler for riscv64-linux-gnu was found: install zig, which brings the C libraries
+of every target, or install a cross compiler named `riscv64-linux-gnu-gcc` (the
+gcc-riscv64-linux-gnu package on Debian and Ubuntu), or set UNI_SYSROOT to the target's
+system root for clang, or set UNI_CC to a C compiler for it
+```
+
+A program for another machine can be tried here with qemu:
+
+```
+uni build --release --target aarch64-linux-gnu app.uni
+qemu-aarch64 -L /usr/aarch64-linux-gnu ./app
+```
+
+**What is supported.** The runtime is written for POSIX systems and has code for Linux and
+macOS only, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`), 32-bit
+processors, Android, iOS and the BSDs are refused with a message saying so, rather than
+with errors from the C compiler. On Windows, build for Linux and run the program under WSL.
+
+| Target | Checked |
+|---|---|
+| Linux x86_64 (glibc, musl, static) | Built and run in the tests |
+| Linux aarch64 (glibc) | Built with `aarch64-linux-gnu-gcc` and run under qemu in the tests, where installed |
+| Linux riscv64, aarch64 musl | Should work with zig or a cross gcc; not run in the tests |
+| macOS x86_64 and aarch64 | Built natively in CI; cross builds from Linux need zig or a macOS SDK as `UNI_SYSROOT`, and are not tested |
+
+`--sanitize` cannot be combined with `--target`; `uni run` and `uni test` do not take
+`--target`, since what they build runs on this machine.
+
+## Stripped and reproducible builds
+
+`--strip` leaves the symbol table out (`-s`), which makes the executable smaller and
+leaves panics' messages as they are: Uni's messages carry their source positions without
+symbols.
+
+A release build is **reproducible**: the same source, options and C compiler give the same
+bytes, from any folder and on any day. Nothing in it names the machine it was built on:
+
+- no time is embedded;
+- the folder the build ran in becomes `.` in debug information and `#line` paths
+  (`-ffile-prefix-map`), and the compiler's scratch folder too, so `--profile` and
+  `--release -g` builds are reproducible as well;
+- the source paths that panics print are the ones given on the command line, and an
+  absolute path inside the current folder is made relative to it.
+
+Debug builds keep full paths, so debuggers find the files from anywhere. On macOS a
+`--profile` or `-g` build is not byte for byte the same twice: Apple's linker records the
+temporary folder of the object files that `dsymutil` reads. Plain release builds are.
+
+## Defaults in `uni.toml`
+
+A project can give `uni build` its options in a `[build]` table:
+
+```toml
+[package]
+name = "server"
+version = "1.0.0"
+
+[build]
+release = true
+static = true
+strip = true
+# target = "aarch64-linux-gnu"
+# sanitize = "address,undefined"
+# profile = true
+# checked = true
+# cpu = "native"
+```
+
+`uni build` in the project (or on a file in it) uses them; options on the command line add
+to them, and its `--target` and `--sanitize` replace the table's. `uni run` and `uni test`
+do not read the table.
+
+## Reading the C
+
+`uni build --emit-c FILE` writes the generated C to `FILE.c` (`-o PATH` names it, `-o -`
+prints it) and builds nothing. It takes `--release`, `--checked` and `-g` (with `-g` the C
+carries `#line` marks that name the Uni lines). The C is the same for every target.

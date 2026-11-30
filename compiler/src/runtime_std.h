@@ -524,6 +524,11 @@ UNI_GLOBAL struct uni_ssl_api {
 UNI_GLOBAL pthread_once_t uni_ssl_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_ssl_load_once(void) {
+#ifdef UNI_STATIC
+    /* `uni build --static`: a static executable cannot load shared libraries. */
+    uni_ssl.problem = "TLS needs OpenSSL, which a static executable cannot load; build the program without --static to use TLS";
+    return;
+#endif
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
      * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
     const char *names[] = {getenv("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
@@ -1139,6 +1144,14 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
     if (fd >= 0) close((int)fd);
 }
 
+/* Ends a connection, or stops a listening socket, for every handle to it: a waiting read or
+ * accept wakes up, and the other side sees the end. The descriptor stays open, so it cannot be
+ * reused while something still holds it; `uni_sys_close` frees it. */
+static void uni_sys_shutdown(int64_t fd, int64_t tls) {
+    if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+    if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
+}
+
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
     if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
     else shutdown((int)fd, SHUT_WR);
@@ -1663,6 +1676,10 @@ UNI_GLOBAL struct uni_z_api {
 UNI_GLOBAL pthread_once_t uni_z_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_z_load_once(void) {
+#ifdef UNI_STATIC
+    uni_z.problem = "compression needs zlib, which a static executable cannot load; build the program without --static to use it";
+    return;
+#endif
     /* Linux, then macOS, whose own zlib may be loaded. */
     const char *names[] = {getenv("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
     void *h = NULL;
@@ -1865,6 +1882,10 @@ UNI_GLOBAL struct uni_sqlite_api {
 UNI_GLOBAL pthread_once_t uni_sqlite_once UNI_INIT(PTHREAD_ONCE_INIT);
 
 static void uni_sqlite_load_once(void) {
+#ifdef UNI_STATIC
+    uni_sqlite.problem = "SQLite needs libsqlite3, which a static executable cannot load; build the program without --static to use it";
+    return;
+#endif
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
      * and MacPorts. */
     const char *names[] = {getenv("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",

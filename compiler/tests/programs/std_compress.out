@@ -8,7 +8,6 @@ level 0 is larger: true
 empty: 0
 one two
 50 lines, last: line 49
-Err(Error { message: "cannot use a compression stream after `finish` or `close`" })
 Err(Error { message: "cannot decompress gzip data: incorrect header check" })
 Err(Error { message: "cannot decompress zlib data: incorrect header check" })
 Err(Error { message: "cannot decompress gzip data: the data ends too soon" })

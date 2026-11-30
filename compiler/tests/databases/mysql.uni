@@ -216,8 +216,9 @@ async fn main(): Result<void> {
     print(await count_notes(db.copy())?)
 
     _ = await db.exec("drop table uni_types; drop table uni_notes")?
+    const other = db.copy()
     await db.close()
-    show_error(await db.query("select 1"))
+    show_error(await other.query("select 1"))
 }
 
 // Written for any database.

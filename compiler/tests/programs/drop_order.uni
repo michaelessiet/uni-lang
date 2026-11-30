@@ -1,0 +1,115 @@
+// `drop` runs once, when the value's owner ends, before its fields are dropped.
+struct Noisy {
+    name: String
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+struct Pair {
+    first: Noisy
+    second: Noisy
+    tag: String
+
+    fn drop(mut self) {
+        print("drop pair {self.tag}: {self.first.name} and {self.second.name} still here")
+    }
+}
+
+// Holds values with `drop` but has none of its own: its fields are dropped in order.
+struct Holder {
+    a: Noisy
+    count: i64
+    b: Noisy
+}
+
+fn noisy(name: str): Noisy {
+    return Noisy { name: name.copy() }
+}
+
+fn scope_end() {
+    const a = noisy("a")
+    const b = noisy("b")
+    print("end of scope")
+}
+
+fn early(stop: bool): i64 {
+    const a = noisy("early a")
+    if stop {
+        return 1
+    }
+    const b = noisy("early b")
+    return 2
+}
+
+fn parse(text: str): Result<i64> {
+    const guard = noisy("guard")
+    const n = i64.parse(text)?
+    print("parsed {n}")
+    return n
+}
+
+fn keep_both(own n: Noisy, k: i64): i64 {
+    print("kept {n.name} with {k}")
+    return k
+}
+
+// The value moved into the call waits for the `?` after it, so an error drops it here.
+fn move_then_try(own n: Noisy, text: str): Result<i64> {
+    return keep_both(n, i64.parse(text)?)
+}
+
+fn take(own n: Noisy) {
+    print("took {n.name}")
+}
+
+fn give(): Noisy {
+    const n = noisy("given")
+    return n
+}
+
+fn nested() {
+    const p = Pair { first: noisy("one"), second: noisy("two"), tag: "p" }
+    const h = Holder { a: noisy("ha"), count: 1, b: noisy("hb") }
+}
+
+fn main() {
+    scope_end()
+    print("returned {early(true)}")
+    print("returned {early(false)}")
+    print(parse("12"))
+    print(parse("x").is_error())
+    print(move_then_try(noisy("first"), "5"))
+    print(move_then_try(noisy("second"), "five").is_error())
+
+    print("-- assignment")
+    var v = noisy("old")
+    v = noisy("new")
+    print("assigned")
+
+    print("-- moves")
+    const m = noisy("moved")
+    take(m)
+    const g = give()
+    print("got {g.name}")
+    const kept = noisy("kept")
+    const other = kept
+    print("other is {other.name}")
+
+    print("-- loop and break")
+    for i in 0..3 {
+        const each = noisy("loop {i}")
+        if i == 1 {
+            break
+        }
+    }
+
+    print("-- temporaries")
+    print(noisy("temp").name.len)
+    _ = noisy("discarded")
+
+    print("-- nested")
+    nested()
+    print("end of main")
+}

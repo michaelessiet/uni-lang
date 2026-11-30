@@ -42,15 +42,19 @@ its code, and the right one must compile and be canonically formatted.
 
 Debug builds use `-O0` (and `-g` with `uni build -g`) and contain the checks of SPEC.md section 15. Release
 builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
-reference; `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
+reference, and `-ffile-prefix-map` so they hold no path of the machine;
+`--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
 
 The C compiler is `$UNI_CC` if set, otherwise the first of `clang`, `cc` and
-`gcc` that runs. `$UNI_CFLAGS` adds flags (programs are always built with `-pthread`), which is how the compiler's own
-output is checked with sanitizers:
+`gcc` that runs. `$UNI_CFLAGS` adds flags (programs are always built with
+`-pthread`). `--sanitize`, `--static` and `--target` choose another compiler
+when the usual one cannot do it (`src/toolchain.rs`, and
+[docs/guide/building.md](../docs/guide/building.md)). The compiler's own output
+is checked with sanitizers this way:
 
 ```
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" uni run examples/11_ownership.uni
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" uni run examples/21_async.uni
+uni run --sanitize=address,undefined examples/11_ownership.uni
+uni run --sanitize=thread examples/21_async.uni
 ```
 
 ## What it supports
@@ -187,7 +191,8 @@ Known gaps in checking:
 - A `var` view made through a handle kept in another `shared mut` object is
   checked against the object it points into, not against the place holding the
   handle (section 15).
-- Closures cannot be copied (E0138).
+- Closures cannot be copied (E0138), nor values whose type has `drop` and no `copy`
+  (E0311), so neither can be boxed as `any I`, whose box can be copied.
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a
@@ -236,6 +241,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
 | E0138 | Copying a value that holds a closure, or boxing one as `any I` |
+| E0141 | A `drop` method that is not `fn drop(mut self)`, or a `copy` of a type with `drop` that is not `fn copy(self): T` |
 | E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
 | E0158 | One mutex locked twice in one statement |
@@ -260,6 +266,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0305 | A view variable given an owned value, or assigned a temporary |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
+| E0310 | Moving a field or a `match` binding out of a value whose type has `drop` |
+| E0311 | Copying a value whose type has `drop` and no `copy`, or that holds one |
 | E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
 | E0316 | A type that cannot be copied given to generic code that copies values of it |
 | E0401 | `match` does not cover a case (suggestion: an arm for each missing case) |

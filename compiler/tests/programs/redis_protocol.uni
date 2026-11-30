@@ -264,7 +264,7 @@ async fn client(): Result<void> {
     print("{redis.is_timeout(e)} {e.message.replace("{l.port}", "PORT")}")
     await time.sleep(250)
     print(await r.ping())
-    r.close()
+    r.copy().close()
     print(await r.ping())
     await server?
     l.close()

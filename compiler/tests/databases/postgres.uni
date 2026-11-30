@@ -51,8 +51,9 @@ fn blocking(db: postgres.Database): Result<void> {
     print("blocking, given back: {age}")
     const other = postgres.connect_blocking(os.env("UNI_TEST_POSTGRES_URL") ?? "")?
     print("blocking connect: {other.query_blocking("select 1 as one")?[0]}")
+    const again = other.copy()
     other.close_blocking()
-    print("blocking, closed: {other.query_blocking("select 1")}")
+    print("blocking, closed: {again.query_blocking("select 1")}")
 }
 
 async fn main(): Result<void> {
@@ -173,8 +174,9 @@ async fn main(): Result<void> {
     const n1 = (await l.receive()?)!
     const n2 = (await l.receive()?)!
     print("notified: {n1.channel} {n1.payload}, {n2.payload}")
+    const other = l.copy()
     l.close()
-    print("listener closed: {await l.receive()}")
+    print("listener closed: {await other.receive()}")
 
     // Time limits: a read that waits too long, and the server's statement_timeout.
     const quick = await postgres.connect("{url}{sep}timeout_ms=200&statement_timeout=5000")?
@@ -196,8 +198,9 @@ async fn main(): Result<void> {
     print("unknown setting: {postgres.sqlstate(unknown.err()!)} {unknown.err()!.message.ends_with("unrecognized configuration parameter \"no_such_setting\" (SQLSTATE 42704)")}")
 
     await db.exec("drop table uni_test_people")?
+    const again = db.copy()
     await db.close()
-    print("closed: {await db.query("select 1")}")
-    await db.close()
+    print("closed: {await again.query("select 1")}")
+    await again.close()
     print("closed twice is fine")
 }

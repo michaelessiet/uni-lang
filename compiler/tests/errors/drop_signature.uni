@@ -1,0 +1,13 @@
+// `drop` takes the value as `mut self`, and nothing else.
+struct File {
+    fd: i64
+
+    fn drop(self) {
+        print("closing {self.fd}")
+    }
+}
+
+fn main() {
+    const f = File { fd: 3 }
+    print(f.fd)
+}

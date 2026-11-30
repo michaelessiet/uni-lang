@@ -1,0 +1,18 @@
+a.txt
+drop a.txt
+closed a.txt
+after a
+closed c.txt later
+c still open: c.txt
+drop c.txt
+closed c.txt
+after c
+drop lock 1
+unlocked 1
+after lock 1
+drop lock 2
+unlocked 2 later
+after lock 2
+end of main
+drop lock 3
+drop d.txt

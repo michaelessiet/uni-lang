@@ -85,17 +85,18 @@ A stream set with `stdin`, `stdout` or `stderr` is used by every way of running.
 | `c.kill()` | Stops it at once with `SIGKILL`. Nothing happens if it has already ended |
 | `c.signal(number)` | Sends a signal by number, such as 15 for `SIGTERM` |
 | `c.output(): Task<Result<Output>>`, `c.output_blocking()` | Closes standard input, reads what is left of standard output and error, and waits |
-| `Pipe` | This program's end of a pipe to a child. Copies refer to the same pipe |
+| `Pipe` | This program's end of a pipe to a child. Copies refer to the same pipe, which is closed when the last copy is dropped |
 | `p.read(max): Task<Result<List<u8>>>`, `p.read_blocking(max)` | Up to `max` bytes (64 KB if left out) as they arrive; an empty list once the child has closed its end |
 | `p.read_all()`, `p.read_text()` and their `_blocking` versions | Everything until the child closes its end, usually when it exits |
 | `p.write(text)`, `p.write_bytes(data)` and their `_blocking` versions | Writes to the child's standard input |
-| `p.close()` | Closes this end. Closing `stdin` tells the child its input has ended. Needs the child in a `var` |
+| `p.close()` | Closes this end now, for every copy. Closing `stdin` tells the child its input has ended. Unlike other `close` methods it takes `mut self`, not `own self`: a pipe is a field of its `Child`, which stays usable. Needs the child in a `var` |
 | `p.is_open()` | Whether the pipe is there and not closed |
 | `p.timeout_ms`, `p.with_timeout(ms)` | How long each read or write may wait; 0, the default, for no limit |
 
 Wait for every child that was spawned, or it stays in the system's process table until this
-program ends. Close the pipes of a `Child` when done with them. `output` closes the pipes it
-used.
+program ends. A child's pipes are closed when the last copy of each is dropped, or by `close`;
+close `stdin` before waiting for a child that reads its input to the end, since a copy that is
+still held (by a task writing to it, say) keeps it open. `output` closes the pipes it used.
 
 ## Errors
 

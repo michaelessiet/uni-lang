@@ -448,7 +448,7 @@ pub struct Database implements common.Database, common.Executor {
 
     // Closes the connections; those in use close when their statement ends. Using the
     // database afterwards is an error.
-    pub async fn close(self) {
+    pub async fn close(own self) {
         for c in self.shut() {
             await c.terminate()
         }
@@ -520,7 +520,7 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    pub fn close_blocking(self) {
+    pub fn close_blocking(own self) {
         for c in self.shut() {
             c.terminate_blocking()
         }
@@ -591,7 +591,7 @@ pub struct Database implements common.Database, common.Executor {
     // Gives a connection back: kept for later if it is in a clean state, else closed.
     fn release(self, c: Conn) {
         if self.pool.closed.lock() || !c.reusable() {
-            c.net.close()
+            c.net.copy().close()
         } else {
             self.pool.idle.lock().push(c.copy())
         }
@@ -694,9 +694,9 @@ pub struct Listener {
     }
 
     // Stops listening. A `receive` waiting then ends with an error, and later ones give `None`.
-    pub fn close(self) {
+    pub fn close(own self) {
         self.conn.state.lock().closed = true
-        self.conn.net.close()
+        self.conn.net.copy().close()
     }
 }
 
@@ -889,7 +889,7 @@ struct Conn {
     fn terminate_blocking(self) {
         _ = self.net.write_bytes_blocking(message('X', []))
         self.state.lock().closed = true
-        self.net.close()
+        self.net.copy().close()
     }
 
     // A message that may come at any time: a notice, a changed setting, a notification, or an
@@ -1021,7 +1021,7 @@ struct Outcome {
                 if self.error == None {
                     self.error = Some(error("cannot run \"{shown(self.sql)}\": the server sent a message of unknown type {other}"))
                 }
-                c.net.close()
+                c.net.copy().close()
                 self.done = true
             }
         }
@@ -1366,7 +1366,7 @@ fn place(c: Config): String {
 fn new_conn(n: net.Conn): Conn {
     const gate = Channel<bool>.new()
     gate.send(true)
-    return Conn { net: n, inbox: Mutex.new(Inbox {}), state: Mutex.new(State {}), gate: gate }
+    return Conn { net: n.copy(), inbox: Mutex.new(Inbox {}), state: Mutex.new(State {}), gate: gate }
 }
 
 // Whether `sslmode` asks for TLS, insists on it, and checks the certificate.
@@ -1380,11 +1380,9 @@ fn tls_wanted(c: Config): (bool, bool, bool) {
 }
 
 async fn open_conn(c: Config): Result<Conn> {
+    // On every way out but success, a cancelled task's too, the connection is dropped, which
+    // closes it.
     var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
-    // The connection is closed on every way out but success, a cancelled task's too; a failed
-    // TLS handshake has closed it already.
-    var keep = false
-    defer close_unless(n, keep)
     const (ask, must, verify) = tls_wanted(c)
     if ask {
         const sent = await n.write_bytes(ssl_request())
@@ -1394,9 +1392,7 @@ async fn open_conn(c: Config): Result<Conn> {
             return Err(answer.err()!)
         }
         if yes {
-            const secured = await net.start_tls(n, c.host, verify)
-            keep = secured.is_error()
-            n = secured?
+            n = (await net.start_tls(n, c.host, verify))?
         } else if must {
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
         }
@@ -1424,14 +1420,7 @@ async fn open_conn(c: Config): Result<Conn> {
             }
         }
     }
-    keep = true
     return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
-}
-
-fn close_unless(n: net.Conn, keep: bool) {
-    if !keep {
-        n.close()
-    }
 }
 
 @blocking

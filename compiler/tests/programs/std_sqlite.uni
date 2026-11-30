@@ -40,8 +40,9 @@ fn blocking(path: str): Result<void> {
     for row in db.query_blocking("select id, line from log order by id")? {
         print("  {row.int("id")} {row.text("line")}")
     }
+    const other = db.copy()
     db.close_blocking()
-    print("blocking, closed: {db.exec_blocking("select 1")}")
+    print("blocking, closed: {other.exec_blocking("select 1")}")
 }
 
 async fn main(): Result<void> {
@@ -145,10 +146,12 @@ async fn main(): Result<void> {
     print(await db.query("  -- nothing\n"))
     print(await db.exec("select * from people where name = 'a long statement that does not fit in one message' and nothing"))
 
+    // `close` takes `db`; a copy refers to the same database, closed for it too.
+    const other = db.copy()
     await db.close()
-    print("closed: {await db.query("select 1")}")
+    print("closed: {await other.query("select 1")}")
     print("closed twice is fine")
-    await db.close()
+    await other.close()
 
     // A database in a file keeps what was written.
     const dir = os.env("TMPDIR") ?? "/tmp".copy()

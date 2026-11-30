@@ -1,0 +1,25 @@
+-- finishes
+held 1
+drop 2
+drop 1
+-- cancelled
+drop 11
+drop 10
+after cancel
+-- dropped task
+drop 21
+drop 20
+-- shared
+two handles: 2
+replaced one
+drop 31
+drop 30
+-- copy
+copy ticket 1
+drop ticket 101
+task got 101
+copy ticket 2
+end
+drop ticket 102
+drop ticket 2
+drop ticket 1

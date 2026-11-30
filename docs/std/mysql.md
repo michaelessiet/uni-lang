@@ -113,7 +113,7 @@ Copies of a `Database` share the pool. Close it when done.
 | `db.transaction<T>(body)` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns: `T` is told by its `return`, `void` when it returns nothing, and may be written out, as in `db.transaction<i64>(...)` |
 | `db.ping()` | Checks that the server answers |
 | `db.server_version()` | As `8.0.36` or `10.11.6-MariaDB`, from the first login |
-| `db.close()` | Closes the connections; those in use close when their statement ends. From then on every operation gives an error. Closing twice is harmless |
+| `db.close()` | Closes the connections, saying goodbye; those in use close when their statement ends. From then on every operation on a copy gives an error, and closing a copy again is harmless. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped, without a goodbye to the server |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `ping_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
 
 A connection that waited in the pool for more than ten seconds is checked with a ping before it

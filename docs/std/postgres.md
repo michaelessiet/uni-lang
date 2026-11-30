@@ -141,7 +141,7 @@ A pool of connections. Copies refer to the same pool. Close it when done.
 | `db.transaction<T>(body)` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns. If a statement in it failed, PostgreSQL has rolled it back even when `body` returns `Ok`, and `transaction` gives an error |
 | `db.listen(channel): Task<Result<Listener>>` | Waits for `NOTIFY` on `channel`, on a connection of its own outside the pool |
 | `db.notify(channel, payload = "")` | Sends a notification |
-| `db.close()` | Closes the connections; those in use close when their statement ends. Afterwards every operation is an error |
+| `db.close()` | Closes the connections, saying goodbye; those in use close when their statement ends. Afterwards every operation on a copy is an error. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped, without a goodbye to the server |
 | `db.config(): Config` | The settings of the pool |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
 
@@ -161,7 +161,7 @@ inside a transaction by a plain `db.exec("begin")` is closed, not kept for other
 |---|---|
 | `l.receive(): Task<Result<Notification?>>` | The next notification, waiting for it; `None` once the listener is closed |
 | `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops |
-| `l.close()` | Closes its connection |
+| `l.close()` | Closes its connection now, for every copy; it takes `l`. A listener that is dropped is closed with its last copy |
 | `l.receive_blocking()`, `listen_blocking`, `unlisten_blocking` | On this thread |
 | `Notification { channel, payload, pid }` | What `NOTIFY` sent, and the server process that sent it |
 
