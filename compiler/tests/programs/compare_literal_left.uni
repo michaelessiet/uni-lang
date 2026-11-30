@@ -1,0 +1,12 @@
+// A tuple or list literal compared with a value takes its types from the value, on either
+// side of `==`. Found by uni-fuzz.
+fn main() {
+    const t: (u8, u8) = (1, 2)
+    print((1, 2) == t)
+    print(t != (1, 3))
+    const s: (String, i64) = ("x".copy(), 0)
+    print(("x", 0) == s)
+    print(s == ("x", 0))
+    const l: List<String> = ["a".copy(), "b".copy()]
+    print(["a", "b"] == l)
+}

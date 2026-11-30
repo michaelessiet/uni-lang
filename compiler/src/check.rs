@@ -569,6 +569,15 @@ fn is_literal(e: &ast::Expr) -> bool {
     }
 }
 
+/// A tuple or list written out, whose elements' types can come from what it is compared with.
+fn is_compound_literal(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Tuple(_) | ast::ExprKind::List(_) => true,
+        ast::ExprKind::Paren(x) => is_compound_literal(x),
+        _ => false,
+    }
+}
+
 fn is_untyped_literal(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Int(_) | ast::ExprKind::Float(_) | ast::ExprKind::Null => true,
@@ -4630,7 +4639,10 @@ impl<'a> Checker<'a> {
 
     /// Checks two operands that must have the same type, letting a literal take the other side's type.
     fn unify_pair(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>) -> (ir::Expr, ir::Expr) {
-        if is_untyped_literal(l) && !is_untyped_literal(r) {
+        // A literal takes its type from the other side, whichever side it is on: `1 == x`,
+        // and `(1, "a") == pair` with `pair: (u8, String)`.
+        let literal = |e: &ast::Expr| is_untyped_literal(e) || is_compound_literal(e);
+        if literal(l) && !literal(r) {
             let re = self.expr(r, exp);
             let le = self.expr(l, Some(&re.ty.clone()));
             (le, re)
