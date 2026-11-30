@@ -187,7 +187,8 @@ Known gaps in checking:
 - A `var` view made through a handle kept in another `shared mut` object is
   checked against the object it points into, not against the place holding the
   handle (section 15).
-- Closures cannot be copied (E0138).
+- Closures cannot be copied (E0138), nor values whose type has `drop` and no `copy`
+  (E0311), so neither can be boxed as `any I`, whose box can be copied.
 - Inside a generic function a type parameter may stand for an owned type, so it
   follows the rules for owned values: a read-only `T` parameter is returned with
   `.copy()`, and using a moved `T` is an error even if every caller passes a

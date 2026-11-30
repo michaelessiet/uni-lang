@@ -50,6 +50,16 @@ fn parse(text: str): Result<i64> {
     return n
 }
 
+fn keep_both(own n: Noisy, k: i64): i64 {
+    print("kept {n.name} with {k}")
+    return k
+}
+
+// The value moved into the call waits for the `?` after it, so an error drops it here.
+fn move_then_try(own n: Noisy, text: str): Result<i64> {
+    return keep_both(n, i64.parse(text)?)
+}
+
 fn take(own n: Noisy) {
     print("took {n.name}")
 }
@@ -70,6 +80,8 @@ fn main() {
     print("returned {early(false)}")
     print(parse("12"))
     print(parse("x").is_error())
+    print(move_then_try(noisy("first"), "5"))
+    print(move_then_try(noisy("second"), "five").is_error())
 
     print("-- assignment")
     var v = noisy("old")

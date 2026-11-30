@@ -1139,6 +1139,14 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
     if (fd >= 0) close((int)fd);
 }
 
+/* Ends a connection, or stops a listening socket, for every handle to it: a waiting read or
+ * accept wakes up, and the other side sees the end. The descriptor stays open, so it cannot be
+ * reused while something still holds it; `uni_sys_close` frees it. */
+static void uni_sys_shutdown(int64_t fd, int64_t tls) {
+    if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+    if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
+}
+
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
     if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
     else shutdown((int)fd, SHUT_WR);

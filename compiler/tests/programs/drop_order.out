@@ -11,6 +11,11 @@ drop guard
 Ok(12)
 drop guard
 true
+kept first with 5
+drop first
+Ok(5)
+drop second
+true
 -- assignment
 drop old
 assigned

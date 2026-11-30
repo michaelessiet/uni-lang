@@ -173,6 +173,8 @@ struct Ctx {
     fn_name: String,
     loops: u32,
     local_refs: Vec<Vec<Span>>,
+    /// Locals a `defer` uses: they are used when the block ends, after any use written later.
+    deferred: Vec<usize>,
     c_names: HashSet<String>,
     /// For a closure: (local of the enclosing function, local here, held by pointer).
     captures: Vec<(usize, usize, bool)>,
@@ -222,6 +224,7 @@ impl Ctx {
             fn_name: String::new(),
             loops: 0,
             local_refs: vec![],
+            deferred: vec![],
             c_names: HashSet::new(),
             captures: vec![],
             closure_owned: false,
@@ -719,6 +722,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone(), I64], res(Ty::Void), true),
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
+        ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
@@ -1045,6 +1049,7 @@ impl<'a> Checker<'a> {
                             None => (p.1, p.2.clone()),
                         }).collect(),
                         ret: if m.is_async { Ty::Task(Box::new(m.ret.clone())) } else { m.ret.clone() },
+                        self_mode: m.self_mode,
                     })
                     .collect(),
             })
@@ -1376,11 +1381,7 @@ impl<'a> Checker<'a> {
                 }
                 let mut params = m.params.iter();
                 let self_mode = match params.next() {
-                    Some(p) if p.is_self && p.mode != ParamMode::Own => p.mode,
-                    Some(p) if p.is_self => {
-                        self.err(unsupported("`own self` in interface methods", p.span));
-                        ParamMode::Read
-                    }
+                    Some(p) if p.is_self => p.mode,
                     _ => {
                         self.err(Diagnostic::new("E0134", format!("interface methods take `self` first; `{}` does not", m.name.name), m.name.span, "add `self` as the first parameter"));
                         ParamMode::Read
@@ -2186,6 +2187,8 @@ impl<'a> Checker<'a> {
         let problem = if name == "drop" {
             if m.is_async {
                 Some("it cannot be `async`: it runs where the value's owner ends, without waiting")
+            } else if m.attrs.iter().any(|a| a.name == "blocking") {
+                Some("it cannot be `@blocking`: it may run in async code, where waiting would stop every task")
             } else if !m.generics.is_empty() {
                 Some("it takes no type parameters")
             } else if self_mode != Some(ParamMode::Mut) {
@@ -3017,7 +3020,8 @@ impl<'a> Checker<'a> {
         let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
         self.cur.unsafe_ok = self.fns[fid].is_unsafe;
-        self.cur.blocking = if is_async {
+        // `drop` may run in async code, wherever a value ends, so it cannot wait either.
+        self.cur.blocking = if is_async || (name == "drop" && self.fns[fid].owner.is_some()) {
             Blocking::Async
         } else if self.fns[fid].blocking || test_name.is_some() || (name == "main" && self.fns[fid].owner.is_none() && test_name.is_none()) {
             Blocking::Allowed
@@ -3075,7 +3079,7 @@ impl<'a> Checker<'a> {
             params.push(id);
         }
         let mut block = self.block(body);
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         if is_async {
             self.lift_awaits(&mut block);
         }
@@ -3186,6 +3190,14 @@ impl<'a> Checker<'a> {
                 if self.cur.is_async && has_await(&e) {
                     self.err(Diagnostic::new("E0707", "`await` cannot be used in `defer`", *span, "the deferred code also runs when the task is cancelled"));
                 }
+                let mut probe = e.clone();
+                let mut used = vec![];
+                ir::walk_expr_mut(&mut probe, &mut |x| {
+                    if let K::Local(id) = x.kind {
+                        used.push(id);
+                    }
+                });
+                self.cur.deferred.extend(used);
                 out.push(ir::Stmt::Defer(e));
             }
             ast::Stmt::Let { kw, is_var, binding, ty, value } => self.let_stmt(*kw, *is_var, binding, ty.as_ref(), value, out),
@@ -7418,7 +7430,7 @@ impl<'a> Checker<'a> {
             self.settle_errors(&mut block);
         }
         self.cur_ret_ref = saved_ref;
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         self.lift_awaits(&mut block);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
         self.index_ctx(&ctx);
@@ -7615,7 +7627,7 @@ impl<'a> Checker<'a> {
             self.settle_errors(&mut block);
         }
         self.cur_ret_ref = saved_ref;
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
         self.index_ctx(&ctx);
         let ret = ctx.ret.clone();
@@ -8268,8 +8280,10 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", mname), span, "make the calling function `async fn` and `await` the result"));
         }
         // The task of an async method keeps a copy of its receiver. Through `any I` the method
-        // table makes that copy, as only it knows the type.
-        let recv = if is_async && !dynamic && !recv.ty.is_poison() {
+        // table makes that copy, as only it knows the type. `own self` takes the value itself.
+        let recv = if self_mode == ParamMode::Own {
+            ir::Arg { expr: self.consume(recv), mode: ParamMode::Own }
+        } else if is_async && !dynamic && !recv.ty.is_poison() {
             let t = recv.ty.clone();
             let rspan = recv.span;
             ir::Arg { expr: self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, rspan), mode: ParamMode::Own }
@@ -9945,13 +9959,13 @@ pub fn place_root(e: &ir::Expr) -> Option<usize> {
 /// Whether a place reaches its data through a `shared` handle, and if so whether it is `shared mut`.
 /// A handle copied from a variable that is never mentioned again is moved instead, so the
 /// count does not change (SPEC.md section 10.5).
-fn last_use_moves(b: &mut ir::Block, refs: &[Vec<Span>]) {
+fn last_use_moves(b: &mut ir::Block, refs: &[Vec<Span>], deferred: &[usize]) {
     ir::walk_block_mut(b, &mut |e| {
         if let K::HandleCopy(inner, may_move) = &mut e.kind {
             if *may_move {
                 if let K::Local(id) = inner.kind {
                     let after = e.span.hi;
-                    let later = refs.get(id).map(|r| r.iter().any(|s| s.lo >= after)).unwrap_or(true);
+                    let later = deferred.contains(&id) || refs.get(id).map(|r| r.iter().any(|s| s.lo >= after)).unwrap_or(true);
                     if !later {
                         let inner = std::mem::replace(inner, Box::new(ir::Expr::poison(e.span)));
                         e.kind = K::Move(inner);

@@ -1759,6 +1759,7 @@ impl<'a> Gen<'a> {
             }
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
+            F::SysShutdown => format!("uni_sys_shutdown({}, {})", a[0], a[1]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsConnectUnverified => result(Some("int64_t"), false, format!("uni_sys_tls_connect_unverified({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
@@ -2694,8 +2695,16 @@ impl<'a> Gen<'a> {
             let rt = self.c_type(&m.ret);
             let mut ps = vec!["void *self".to_string()];
             let self_by_ref = f.params.first().map(|&p| f.locals[p].by_ref).unwrap_or(false);
-            // An async method's task keeps a copy of the value it is called on.
-            let recv = if f.is_async && !self_by_ref { self.copy_expr(t, &format!("(*({} *)self)", ct)) } else { format!("(*({} *)self)", ct) };
+            let self_own = m.self_mode == ParamMode::Own;
+            // An async method's task keeps a copy of the value it is called on. With `own self`
+            // the method takes the value, and the box it was in is freed.
+            let recv = if self_own {
+                format!("({{ {} v = *({} *)self; free(self); v; }})", ct, ct)
+            } else if f.is_async && !self_by_ref {
+                self.copy_expr(t, &format!("(*({} *)self)", ct))
+            } else {
+                format!("(*({} *)self)", ct)
+            };
             let f = &self.p.fns[fid];
             let mut call_args = vec![if self_by_ref { format!("({} *)self", ct) } else { recv }];
             for (k, (mode, pt)) in m.params.iter().enumerate() {
@@ -2729,8 +2738,10 @@ impl<'a> Gen<'a> {
         let given: Vec<(&ir::Expr, ParamMode)> = if matches!(ret, Ty::Task(_)) { vec![] } else { args.iter().map(|a| (&a.expr, a.mode)).collect() };
         let (before, mut after, region) = self.call_guards(&given, span);
         self.note(|r| r.any = true);
-        let mut recv = vec![self.borrow(&args[0].expr)];
-        after.push_str(&self.late_holds(&given[..given.len().min(1)], &mut recv, region));
+        let mut recv = vec![if args[0].mode == ParamMode::Own { self.expr(&args[0].expr) } else { self.borrow(&args[0].expr) }];
+        if args[0].mode != ParamMode::Own {
+            after.push_str(&self.late_holds(&given[..given.len().min(1)], &mut recv, region));
+        }
         let mut pre = format!("{}{} {} = {}; ", before, bt, d, recv[0]);
         let mut vals = vec![format!("{}.data", d)];
         for a in &args[1..] {
@@ -5256,10 +5267,18 @@ impl<'a> Gen<'a> {
     /// arguments and operands unspecified, so when two or more have side effects they are
     /// evaluated into temporaries first, in source order.
     fn operands(&mut self, items: &[(&ir::Expr, Pass)]) -> (String, Vec<String>) {
-        let hoist = items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
+        // A value moved out of a variable before an operand that may leave (`?`, `return`)
+        // would be lost if that operand left: the move waits until the others have their
+        // values, so the variable still holds it and is dropped on the way out.
+        let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && items[k + 1..].iter().any(|(e, _)| may_leave(e)));
+        let hoist = moves_wait || items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
         for (k, (e, p)) in items.iter().enumerate() {
+            if moves_wait && *p == Pass::Value && matches!(e.kind, K::Move(_)) {
+                out.push(self.expr(e));
+                continue;
+            }
             // A new owned value waiting for the operands after it is held in a statement
             // temporary, so that a `?` or `return` in a later operand drops it. Using it
             // takes it out of the temporary.

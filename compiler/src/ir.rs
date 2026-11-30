@@ -327,6 +327,7 @@ pub enum StdFn {
     SysWriteBytes,
     SysClose,
     SysShutdownWrite,
+    SysShutdown,
     SysTlsConnect,
     SysTlsConnectUnverified,
     SysTlsServer,
@@ -589,6 +590,8 @@ pub struct IfaceMethod {
     pub name: String,
     pub params: Vec<(ParamMode, Ty)>,
     pub ret: Ty,
+    /// How the method takes `self`; with `own self`, the value leaves its box.
+    pub self_mode: ParamMode,
 }
 
 #[derive(Clone, Debug)]
