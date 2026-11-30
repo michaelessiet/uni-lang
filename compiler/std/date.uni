@@ -1103,7 +1103,12 @@ pub fn zone_from_tzif(name: str, data: [u8]): Result<Zone> {
     const chars = p + typecnt * 6
     for i in 0..typecnt {
         const q = p + i * 6
-        z.offsets.push(signed(be(data, q, 4), 4))
+        const off = signed(be(data, q, 4), 4)
+        // RFC 8536 keeps offsets within -24:59:59 and +25:59:59.
+        if off < -89999 || off > 93599 {
+            return error(bad)
+        }
+        z.offsets.push(off)
         z.summer.push(data[q + 4] != 0)
         const ai = data[q + 5] as i64
         if ai >= charcnt {
@@ -1188,7 +1193,7 @@ fn parse_rule(text: str): Result<Rule> {
         return error(bad)
     }
     const (std_west, n2) = rule_offset(text, n1)
-    if n2 == n1 {
+    if n2 == n1 || std_west > 89999 || std_west < -89999 {
         return error(bad)
     }
     i = n2
@@ -1206,7 +1211,7 @@ fn parse_rule(text: str): Result<Rule> {
     i = n3
     if i < text.len && text[i] != ',' {
         const (dst_west, n4) = rule_offset(text, i)
-        if n4 == i {
+        if n4 == i || dst_west > 89999 || dst_west < -89999 {
             return error(bad)
         }
         r.dst_off = -dst_west

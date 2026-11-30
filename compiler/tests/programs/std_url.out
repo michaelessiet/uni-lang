@@ -15,6 +15,7 @@ http://x/café -> http||None|x|None|/caf%C3%A9|| => http://x/caf%C3%A9
 a:b -> a||None||None|b|| => a:b
  -> ||None||None||| => 
 //host -> ||None|host|None||| => //host
+file:rds&x=3///etc/passwd -> file||None||None|rds&x=3///etc/passwd|| => file:rds&x=3///etc/passwd
 g:h => g:h
 g => http://a/b/c/g
 ./g => http://a/b/c/g

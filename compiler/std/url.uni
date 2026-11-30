@@ -177,7 +177,7 @@ pub struct Url implements Display {
     }
 
     fn has_authority(self): bool {
-        return self.host.len > 0 || self.username.len > 0 || self.password != None || self.port != None || self.scheme == "file"
+        return self.host.len > 0 || self.username.len > 0 || self.password != None || self.port != None || (self.scheme == "file" && self.path.starts_with("/"))
     }
 }
 
@@ -403,7 +403,9 @@ fn encode_set(text: str, set: i64): String {
             out.push(text[from..i])
             const hi = (c / 16) as i64
             const lo = (c % 16) as i64
-            out.push("%{digits[hi..hi + 1]}{digits[lo..lo + 1]}")
+            out.push("%")
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
             from = i + 1
         }
     }

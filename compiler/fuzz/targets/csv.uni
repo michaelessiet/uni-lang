@@ -45,6 +45,9 @@ fn one(data: [u8]) {
     // deep or long runs, so that a debug build with sanitizers answers in time.
     const small = t.len <= 65536
     for k, o in kinds {
+        if !small && k > 0 {
+            break
+        }
         match csv.parse(t, o) {
             Ok(rows) => {
                 if !small {

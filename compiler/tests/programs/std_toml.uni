@@ -83,4 +83,6 @@ fn main(): Result<void> {
     show("[x]\ny.z=1\n[x.y]")
     show("[a]\n[a.b]\n[a.b.c]\n[a.b.d]\n")
     show("k = \"a\u{1}\"")
+    // A tab in a string, as itself (found by uni-fuzz: it hung).
+    show("k = \"a\tb\"\nm = \"\"\"\tc\"\"\"")
 }

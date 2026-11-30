@@ -71,3 +71,4 @@ error: invalid TOML on line 1: arrays and tables are nested too deeply
 error: invalid TOML on line 3: the table "y" is defined twice
 { a = { b = { c = {}, d = {} } } }
 error: invalid TOML on line 1: a control character in a string
+{ k = "a\tb", m = "\tc" }

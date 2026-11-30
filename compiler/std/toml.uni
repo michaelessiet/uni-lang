@@ -610,7 +610,7 @@ struct Parser {
                 return self.fail("a control character in a string")
             }
             const start = self.at
-            while !self.done() && self.peek() != '"' && self.peek() != '\\' && self.peek() >= 32 && self.peek() != 127 {
+            while !self.done() && self.peek() != '"' && self.peek() != '\\' && (self.peek() >= 32 || self.peek() == '\t') && self.peek() != 127 {
                 self.at += 1
             }
             out.push(self.src[start..self.at])
@@ -704,7 +704,7 @@ struct Parser {
             }
             const start = self.at
             self.at += 1
-            while !self.done() && self.peek() != '"' && self.peek() != '\\' && self.peek() >= 32 && self.peek() != 127 {
+            while !self.done() && self.peek() != '"' && self.peek() != '\\' && (self.peek() >= 32 || self.peek() == '\t') && self.peek() != 127 {
                 self.at += 1
             }
             out.push(self.src[start..self.at])

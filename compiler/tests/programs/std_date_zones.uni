@@ -50,6 +50,7 @@ fn main(): Result<void> {
     print(date.zone_from_posix("x", "EST5EDT")?.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms()))
     print(date.zone_from_posix("x", "IST-2IDT,M3.4.4/26,M10.5.0")?.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms()))
     print(date.zone_from_posix("x", "bad").is_error())
+    print(date.zone_from_posix("x", "<+99>-99").is_error())
     print(date.zone("Nowhere/City").is_error())
     print(date.zone("../etc/passwd").is_error())
     print(date.utc_zone().at(0))

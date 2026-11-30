@@ -12,6 +12,13 @@ fn one(data: [u8]) {
     const (first, second) = fuzzlib.split(data)
     const t = fuzzlib.text(first)
     const r = fuzzlib.text(second)
+    // The largest inputs, there to find deep or long runs, are only read, so that a debug build
+    // with sanitizers answers in time.
+    if data.len > 65536 {
+        _ = url.parse(t)
+        _ = url.decode(t)
+        return
+    }
     match url.parse(t) {
         Ok(u) => {
             const s = u.display()

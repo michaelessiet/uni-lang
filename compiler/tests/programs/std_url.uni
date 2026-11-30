@@ -27,6 +27,8 @@ fn main(): Result<void> {
     show("a:b")
     show("")
     show("//host")
+    // `file:` with a relative path keeps it relative (found by uni-fuzz).
+    show("file:rds&x=3///etc/passwd")
     const base = url.parse("http://a/b/c/d;p?q")?
     const refs = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./", "..", "../", "../g", "../..", "../../", "../../g", "../../../g", "../../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x", "g?y/../x", "g#s/./x", "g#s/../x"]
     for r in refs {
