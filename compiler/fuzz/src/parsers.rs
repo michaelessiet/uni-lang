@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// Inputs per process before it is restarted, so that leaks show and state does not build up.
 const SESSION: usize = 400;
+/// The longest a process of one target runs before the next target's turn.
+const SESSION_TIME: Duration = Duration::from_secs(30);
 /// The largest input a mutation makes, but for the ones that blow up nesting or repeats.
 const MAX_LEN: usize = 1 << 16;
 const HUGE_LEN: usize = 1 << 20;
@@ -566,6 +568,8 @@ fn mutate(rng: &mut Rng, base: &[u8], t: &Target) -> Vec<u8> {
 struct Stats {
     inputs: AtomicU64,
     processes: AtomicU64,
+    /// Inputs and time by target.
+    by_target: Mutex<BTreeMap<String, (u64, Duration)>>,
 }
 
 struct Found {
@@ -626,7 +630,15 @@ fn session(
         }
         stats.inputs.fetch_add(1, Ordering::Relaxed);
         let p = proc.as_mut().unwrap();
-        match p.feed(&input, t.timeout) {
+        let began = Instant::now();
+        let verdict = p.feed(&input, t.timeout);
+        {
+            let mut by = stats.by_target.lock().unwrap();
+            let e = by.entry(t.name.clone()).or_insert((0, Duration::ZERO));
+            e.0 += 1;
+            e.1 += began.elapsed();
+        }
+        match verdict {
             Verdict::Ok => fed.push(input),
             Verdict::Bad(mut kind, mut key, mut report) => {
                 proc = None;
@@ -803,8 +815,10 @@ pub fn run(args: &Args, replay_only: bool) -> i32 {
                     // Each session mutates seeds and, now and then, its own recent mutants.
                     let mut recent: Vec<Vec<u8>> = vec![];
                     let mut count = 0;
+                    // A slow target gets as much time as a fast one, not as many inputs.
+                    let session_start = Instant::now();
                     let mut it = std::iter::from_fn(|| {
-                        if count >= SESSION || fuzz_start.elapsed() >= limit {
+                        if count >= SESSION || fuzz_start.elapsed() >= limit || session_start.elapsed() > SESSION_TIME {
                             return None;
                         }
                         count += 1;
@@ -843,6 +857,9 @@ pub fn run(args: &Args, replay_only: bool) -> i32 {
         seen.len(),
         start.elapsed()
     );
+    for (name, (n, time)) in stats.by_target.lock().unwrap().iter() {
+        eprintln!("  {:<12} {:>8} inputs, {:>7.1} per second", name, n, *n as f64 / time.as_secs_f64().max(0.001));
+    }
     for f in seen.values() {
         eprintln!("  {} [{} {}] {}\n    {}", f.kind, f.target, f.mode, f.key, f.file.display());
     }
