@@ -3,23 +3,37 @@
 // for code that is not async, such as a plain `main` or a worker thread.
 import sys
 
-// One end of a connection. Close it when done; copies refer to the same connection.
-pub struct Conn {
+// A connected socket, with its TLS session if it has one. Copies of a `Conn` share one, which
+// is freed when the last of them is dropped.
+struct Socket {
     fd: i64
     // The TLS session, or 0.
     tls: i64 = 0
+    // For a TLS session started on a connection that was open before: that connection, which
+    // frees the descriptor after the session.
+    under: shared Socket? = None
+
+    fn drop(mut self) {
+        sys.close(if self.under == None { self.fd } else { -1 }, self.tls)
+    }
+}
+
+// One end of a connection. Copies refer to the same connection, which is closed when the last
+// of them is dropped, or for all of them by `close`.
+pub struct Conn {
+    sock: shared Socket
     // How long each read or write may wait, in milliseconds; 0 for no limit. An operation that
     // waits longer fails with an error that `net.is_timeout` recognizes.
     timeout_ms: i64 = 0
 
     // The same connection with another time limit.
     pub fn with_timeout(self, ms: i64): Conn {
-        return Conn { fd: self.fd, tls: self.tls, timeout_ms: ms }
+        return Conn { sock: self.sock, timeout_ms: ms }
     }
 
     // Up to `max` bytes as they arrive; an empty list once the other side has finished.
     pub fn read(self, max: i64 = 65536): Task<Result<List<u8>>> {
-        return sys.read_async(self.fd, self.tls, max, self.timeout_ms)
+        return sys.read_async(self.sock.fd, self.sock.tls, max, self.timeout_ms)
     }
 
     // Everything until the other side finishes.
@@ -41,23 +55,23 @@ pub struct Conn {
     }
 
     pub fn write(self, text: str): Task<Result<void>> {
-        return sys.write_async(self.fd, self.tls, text, self.timeout_ms)
+        return sys.write_async(self.sock.fd, self.sock.tls, text, self.timeout_ms)
     }
 
     pub fn write_bytes(self, data: [u8]): Task<Result<void>> {
-        return sys.write_bytes_async(self.fd, self.tls, data, self.timeout_ms)
+        return sys.write_bytes_async(self.sock.fd, self.sock.tls, data, self.timeout_ms)
     }
 
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {
-        return sys.read(self.fd, self.tls, max, self.timeout_ms)
+        return sys.read(self.sock.fd, self.sock.tls, max, self.timeout_ms)
     }
 
     @blocking
     pub fn read_all_blocking(self): Result<List<u8>> {
         var all = List<u8>.new()
         while true {
-            const part = sys.read(self.fd, self.tls, 65536, self.timeout_ms)?
+            const part = sys.read(self.sock.fd, self.sock.tls, 65536, self.timeout_ms)?
             if part.len == 0 {
                 break
             }
@@ -74,144 +88,159 @@ pub struct Conn {
 
     @blocking
     pub fn write_blocking(self, text: str): Result<void> {
-        return sys.write(self.fd, self.tls, text, self.timeout_ms)
+        return sys.write(self.sock.fd, self.sock.tls, text, self.timeout_ms)
     }
 
     @blocking
     pub fn write_bytes_blocking(self, data: [u8]): Result<void> {
-        return sys.write_bytes(self.fd, self.tls, data, self.timeout_ms)
+        return sys.write_bytes(self.sock.fd, self.sock.tls, data, self.timeout_ms)
     }
 
     // Tells the other side nothing more will be written; reading still works.
     pub fn finish_writing(self) {
-        sys.shutdown_write(self.fd, self.tls)
+        sys.shutdown_write(self.sock.fd, self.sock.tls)
     }
 
-    pub fn close(self) {
-        sys.close(self.fd, self.tls)
+    // Ends the connection now, for every copy: the other side sees the end, and reads waiting
+    // on it finish. The socket is freed when the last copy is dropped, so dropping one without
+    // `close` is enough when nothing else holds it.
+    pub fn close(own self) {
+        sys.shutdown(self.sock.fd, self.sock.tls)
     }
 }
 
-// A socket that waits for connections; with a certificate, the connections use TLS.
-pub struct Listener {
+fn conn(fd: i64, tls: i64 = 0): Conn {
+    return Conn { sock: shared Socket { fd: fd, tls: tls } }
+}
+
+// A listening socket, with its TLS server context if it has one.
+struct Bound {
     fd: i64
-    // The port it listens on; useful after `listen(host, 0)` picked a free one.
-    pub port: i64
     // The TLS server context, or 0.
     tls: i64 = 0
 
-    // The next connection; with a `timeout_ms` above 0, an error when none arrives in time.
-    pub async fn accept(self, timeout_ms: i64 = 0): Result<Conn> {
-        const fd = await sys.accept_async(self.fd, timeout_ms)?
-        if self.tls == 0 {
-            return Conn { fd: fd }
-        }
-        const s = await sys.tls_accept_async(self.tls, fd, 30000)
-        if s.is_error() {
-            sys.close(fd, 0)
-        }
-        return Conn { fd: fd, tls: s? }
-    }
-
-    @blocking
-    pub fn accept_blocking(self, timeout_ms: i64 = 0): Result<Conn> {
-        const fd = sys.tcp_accept(self.fd, timeout_ms)?
-        if self.tls == 0 {
-            return Conn { fd: fd }
-        }
-        const s = sys.tls_accept(self.tls, fd, 30000)
-        if s.is_error() {
-            sys.close(fd, 0)
-        }
-        return Conn { fd: fd, tls: s? }
-    }
-
-    pub fn close(self) {
+    fn drop(mut self) {
         sys.close(self.fd, 0)
         sys.tls_server_free(self.tls)
     }
 }
 
+// A socket that waits for connections; with a certificate, the connections use TLS. Copies
+// refer to the same socket, which is closed when the last of them is dropped, or for all of
+// them by `close`.
+pub struct Listener {
+    sock: shared Bound
+    // The port it listens on; useful after `listen(host, 0)` picked a free one.
+    pub port: i64
+
+    // The next connection; with a `timeout_ms` above 0, an error when none arrives in time.
+    pub async fn accept(self, timeout_ms: i64 = 0): Result<Conn> {
+        const c = conn(await sys.accept_async(self.sock.fd, timeout_ms)?)
+        if self.sock.tls == 0 {
+            return c
+        }
+        const tls = await sys.tls_accept_async(self.sock.tls, c.sock.fd, 30000)?
+        return tls_on(c, tls)
+    }
+
+    @blocking
+    pub fn accept_blocking(self, timeout_ms: i64 = 0): Result<Conn> {
+        const c = conn(sys.tcp_accept(self.sock.fd, timeout_ms)?)
+        if self.sock.tls == 0 {
+            return c
+        }
+        const tls = sys.tls_accept(self.sock.tls, c.sock.fd, 30000)?
+        return tls_on(c, tls)
+    }
+
+    // Stops listening now, for every copy: an `accept` waiting on it ends with an error. The
+    // socket is freed when the last copy is dropped.
+    pub fn close(own self) {
+        sys.shutdown(self.sock.fd, 0)
+    }
+}
+
+// The connection `c` with TLS session `tls` on top of it.
+fn tls_on(own c: Conn, tls: i64): Conn {
+    const fd = c.sock.fd
+    const ms = c.timeout_ms
+    return Conn { sock: shared Socket { fd: fd, tls: tls, under: Some(c.sock) }, timeout_ms: ms }
+}
+
 // Connects to `host` (a name or an address) on `port`. Looking up the name runs on a worker
 // thread, so other tasks go on meanwhile.
 pub async fn connect(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
-    const fd = await sys.connect_async(host, port, timeout_ms)?
-    return Conn { fd: fd }
+    return conn(await sys.connect_async(host, port, timeout_ms)?)
 }
 
 // Connects and starts TLS, checking that the server's certificate is valid for `host`.
 pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
-    const fd = await sys.connect_async(host, port, timeout_ms)?
-    const s = await sys.tls_connect_async(fd, host, timeout_ms)
-    if s.is_error() {
-        sys.close(fd, 0)
-    }
-    return Conn { fd: fd, tls: s? }
+    const c = conn(await sys.connect_async(host, port, timeout_ms)?)
+    const tls = await sys.tls_connect_async(c.sock.fd, host, timeout_ms)?
+    return tls_on(c, tls)
 }
 
 // Starts TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's
-// request for TLS. With `verify` false the server's certificate is not checked: the connection
-// is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must
-// be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
+// request for TLS, and gives the connection back with TLS; it takes `conn`, which is closed if
+// TLS fails. With `verify` false the server's certificate is not checked: the connection is
+// encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be
+// signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
 // certificates to trust instead of the system's.
-pub async fn start_tls(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+pub async fn start_tls(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const fd = conn.sock.fd
     const s = if !verify {
-        await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms)
+        await sys.tls_connect_unverified_async(fd, host, conn.timeout_ms)
     } else if any_host || ca_file.len > 0 {
-        await sys.tls_connect_checked_async(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+        await sys.tls_connect_checked_async(fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
     } else {
-        await sys.tls_connect_async(conn.fd, host, conn.timeout_ms)
+        await sys.tls_connect_async(fd, host, conn.timeout_ms)
     }
-    if s.is_error() {
-        conn.close()
-    }
-    return Conn { fd: conn.fd, tls: s?, timeout_ms: conn.timeout_ms }
+    // (`s?` first: as an argument after `conn`, an error would leave `conn` behind.)
+    const tls = s?
+    return tls_on(conn, tls)
 }
 
 @blocking
-pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+pub fn start_tls_blocking(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+    const fd = conn.sock.fd
     const s = if !verify {
-        sys.tls_connect_unverified(conn.fd, host, conn.timeout_ms)
+        sys.tls_connect_unverified(fd, host, conn.timeout_ms)
     } else if any_host || ca_file.len > 0 {
-        sys.tls_connect_checked(conn.fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+        sys.tls_connect_checked(fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
     } else {
-        sys.tls_connect(conn.fd, host, conn.timeout_ms)
+        sys.tls_connect(fd, host, conn.timeout_ms)
     }
-    if s.is_error() {
-        conn.close()
-    }
-    return Conn { fd: conn.fd, tls: s?, timeout_ms: conn.timeout_ms }
+    // (`s?` first: as an argument after `conn`, an error would leave `conn` behind.)
+    const tls = s?
+    return tls_on(conn, tls)
 }
 
 @blocking
 pub fn connect_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
-    const fd = sys.tcp_connect(host, port, timeout_ms)?
-    return Conn { fd: fd }
+    return conn(sys.tcp_connect(host, port, timeout_ms)?)
 }
 
 @blocking
 pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
-    const fd = sys.tcp_connect(host, port, timeout_ms)?
-    const s = sys.tls_connect(fd, host, timeout_ms)
-    if s.is_error() {
-        sys.close(fd, 0)
-    }
-    return Conn { fd: fd, tls: s? }
+    const c = conn(sys.tcp_connect(host, port, timeout_ms)?)
+    const tls = sys.tls_connect(c.sock.fd, host, timeout_ms)?
+    return tls_on(c, tls)
 }
 
 // Listens on `port` of `host` ("" for every address, "127.0.0.1" for this computer only).
 // Port 0 picks a free port.
 pub fn listen(host: str, port: i64): Result<Listener> {
     const fd = sys.tcp_listen(host, port)?
-    return Listener { fd: fd, port: sys.local_port(fd) }
+    return Listener { sock: shared Bound { fd: fd }, port: sys.local_port(fd) }
 }
 
 // Like `listen`, with connections that use TLS, given a certificate chain and its private key
 // as PEM files.
 pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<Listener> {
-    const ctx = sys.tls_server(cert_file, key_file)?
-    const fd = sys.tcp_listen(host, port)?
-    return Listener { fd: fd, port: sys.local_port(fd), tls: ctx }
+    var b = Bound { fd: -1, tls: sys.tls_server(cert_file, key_file)? }
+    b.fd = sys.tcp_listen(host, port)?
+    const port_used = sys.local_port(b.fd)
+    return Listener { sock: shared b, port: port_used }
 }
 
 // Whether an error is an operation that ran out of time.

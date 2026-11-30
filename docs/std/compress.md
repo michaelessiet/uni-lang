@@ -58,14 +58,15 @@ Bytes after the end of the compressed data are ignored, except further gzip memb
 
 ## Encoder and Decoder
 
-Both have the same methods. A stream holds memory outside Uni's values: call `finish` or
-`close` once done with it. Copies refer to the same stream.
+Both have the same methods. A stream holds zlib's memory, which is freed when the stream is
+dropped. `finish` and `close` take the stream, so it cannot be used after them (E0301). A
+stream is moved, never copied.
 
 | Method | |
 |---|---|
 | `s.write(data): Result<List<u8>>` | Takes the next piece and gives the bytes ready so far, which may be none |
-| `s.finish(): Result<List<u8>>` | The last bytes. The stream is then closed. A decoder's `finish` fails if the data ended too soon |
-| `s.close()` | Closes the stream without finishing it |
+| `s.finish(): Result<List<u8>>` | The last bytes; it takes the stream. A decoder's `finish` fails if the data ended too soon |
+| `s.close()` | Ends the stream without finishing it, as dropping it does; it takes the stream |
 
 ## Errors
 
@@ -74,7 +75,6 @@ Both have the same methods. A stream holds memory outside Uni's values: call `fi
 - `cannot decompress gzip data: incorrect header check`, and other reasons zlib gives, when
   the data is not in the format asked for or is damaged.
 - `cannot decompress gzip data: the data ends too soon`, when the data stops before its end.
-- `cannot use a compression stream after finish or close`.
 
 ## In `http`
 

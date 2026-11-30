@@ -14,7 +14,7 @@ async fn main(): Result<void> {
     const client = await mongodb.connect("mongodb://root:example@127.0.0.1:27017/shop?authSource=admin")?
     defer client.close()
     const people = client.default_database().collection("people")
-    await people.drop()?
+    await people.drop_collection()?
 
     _ = await people.insert_many([bson.doc([("name", bson.text("Ada")), ("age", bson.int(36))]), bson.doc([("name", bson.text("Grace")), ("age", bson.int(45))])])?
     await people.update_one(bson.doc([("name", bson.text("Ada"))]), bson.doc([("$inc", bson.object([("age", bson.int(1))]))]))?
@@ -109,7 +109,7 @@ Copies share the pool. Close it when done.
 |---|---|---|
 | `c.database(name): Database`, `c.default_database()` | | `default_database` is the URL's database, or `test` |
 | `c.list_database_names()` | `_blocking` | |
-| `c.close()` | | Closes the pooled connections; later operations are errors |
+| `c.close()` | | Closes the pooled connections; later operations on a copy are errors. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped |
 | `c.server(): Host?` | | The server in use |
 | `c.options: shared Options` | | What the URL said; `print(c)` hides the password |
 
@@ -122,7 +122,7 @@ Copies share the pool. Close it when done.
 | `db.list_collections(filter = {}): Result<List<Document>>` | `_blocking` | The collections' descriptions |
 | `db.list_collection_names(): Result<List<String>>` | `_blocking` | Sorted |
 | `db.create_collection(name, options = {})` | `_blocking` | Options as `create` takes them: `capped`, `size`, `validator`, ... |
-| `db.drop()` | `_blocking` | Drops the database |
+| `db.drop_database()` | `_blocking` | Drops the database (not `drop`, which runs when a value is dropped) |
 | `db.name`, `db.client` | | Fields |
 
 ## `Collection`
@@ -149,7 +149,7 @@ server: `bson.doc([("age", bson.object([("$gt", bson.int(30))]))])`. Each method
 | `aggregate(pipeline, options = AggregateOptions {}): Result<Cursor>` | `AggregateOptions { batch_size, max_time_ms, allow_disk_use }` |
 | `create_index(keys, options = IndexOptions {}): Result<String>` | The name; `IndexOptions { name, unique, sparse, expire_after_seconds }`. Without a name, one is made from the keys: `age_1_name_-1` |
 | `drop_index(name)`, `list_indexes(): Result<List<Document>>` | |
-| `drop()` | Drops the collection; one that is not there is fine |
+| `drop_collection()` | Drops the collection; one that is not there is fine |
 | `namespace(): String`, `database`, `name`, `client` | `"database.name"`, and fields |
 
 `UpdateResult { matched, modified, upserted_id: bson.Value? }`.
@@ -162,10 +162,10 @@ A cursor holds the documents of one reply and fetches the next with `getMore` as
 |---|---|---|
 | `cur.next(): Task<Result<bson.Document?>>` | `next_blocking` | `while const d = await cur.next()? { ... }`; `None` at the end |
 | `cur.to_list(): Task<Result<List<Document>>>` | `to_list_blocking` | Every document left |
-| `cur.close()` | `close_blocking` | Tells the server to let go of it (`killCursors`); a cursor read to the end needs none |
+| `cur.close()` | `close_blocking` | Tells the server to let go of it (`killCursors`); a cursor read to the end needs none. It takes `cur` |
 | `cur.has_more(): bool` | | Whether documents are left, here or on the server |
 
-Read a cursor to the end or close it; otherwise the server keeps it for ten minutes.
+Read a cursor to the end or close it; otherwise the server keeps it for ten minutes. Dropping a cursor cannot tell the server, since a drop does not wait on the network.
 
 ## Errors
 

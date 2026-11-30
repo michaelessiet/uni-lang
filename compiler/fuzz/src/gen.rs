@@ -149,6 +149,8 @@ struct SDef {
     methods: Vec<String>,
     /// A `fn bump(mut self, k: i64)` method that changes an `i64` field.
     bump: Option<String>,
+    /// Declares `drop`, and the `copy` that lets the generator copy it as before.
+    drop: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +252,8 @@ pub struct Features {
     pub spawn: bool,
     pub mutex: bool,
     pub two_locks: bool,
+    /// Structs with `drop` (and `copy`).
+    pub drops: bool,
     /// The program ends with a bug a debug build must stop at.
     pub trap: bool,
 }
@@ -274,6 +278,7 @@ pub const FEATURE_NAMES: &[&str] = &[
     "spawn",
     "mutex",
     "two_locks",
+    "drops",
     "trap",
 ];
 
@@ -299,6 +304,7 @@ impl Features {
             spawn: rng.pct(50),
             mutex: rng.pct(30),
             two_locks: rng.pct(5),
+            drops: rng.pct(40),
             trap: rng.pct(8),
         }
     }
@@ -324,6 +330,7 @@ impl Features {
             "spawn" => &mut self.spawn,
             "mutex" => &mut self.mutex,
             "two_locks" => &mut self.two_locks,
+            "drops" => &mut self.drops,
             "trap" => &mut self.trap,
             _ => return false,
         };
@@ -3786,10 +3793,12 @@ impl Gen {
                 scorer,
                 methods: vec![],
                 bump: Some("bump".to_string()),
+                drop: self.feat.drops && self.rng.pct(50),
             });
+            // A struct with `drop` is owned, whatever its fields.
             let plain = {
                 let s = &self.structs[i as usize];
-                s.fields.iter().all(|f| self.is_plain(&f.ty))
+                !s.drop && s.fields.iter().all(|f| self.is_plain(&f.ty))
             };
             self.structs[i as usize].plain = plain;
             self.has_scorer |= scorer;
@@ -3865,6 +3874,17 @@ impl Gen {
             if s.display {
                 let parts: Vec<String> = s.fields.iter().map(|f| format!("{{self.{}}}", f.name)).collect();
                 let _ = writeln!(body, "\n    fn display(self): String {{\n        return \"<{}>\"\n    }}", parts.join("|"));
+            }
+            // `drop` changes the value it ends, and `copy` builds a new one field by field, so
+            // the struct can still be copied wherever the generator copies values.
+            if s.drop {
+                let _ = writeln!(body, "\n    fn drop(mut self) {{\n        self.n = self.n ^ 1\n    }}");
+                let parts: Vec<String> = s
+                    .fields
+                    .iter()
+                    .map(|f| if self.is_plain(&f.ty) { format!("{}: self.{}", f.name, f.name) } else { format!("{}: self.{}.copy()", f.name, f.name) })
+                    .collect();
+                let _ = writeln!(body, "\n    fn copy(self): {} {{\n        return {} {{ {} }}\n    }}", s.name, s.name, parts.join(", "));
             }
             body.push_str("}\n\n");
             self.out.push_str(&body);

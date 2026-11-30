@@ -136,7 +136,11 @@ pub fn check(p: &Program, copied: &[Vec<bool>], names: &Names) -> Vec<Diagnostic
                         "E0316",
                         format!("`{}` copies values of `{}`, so `{}` cannot be `{}`", gname, pname, pname, shown),
                         s.span,
-                        format!("`{}` is `{}` here, which holds a closure or a task and cannot be copied", pname, shown),
+                        if crate::moves::uncopyable_by(p, copied_part(need, t), &mut vec![], false) {
+                            format!("`{}` is `{}` here, which holds a closure or a task and cannot be copied", pname, shown)
+                        } else {
+                            format!("`{}` is `{}` here, which has `drop` and cannot be copied", pname, shown)
+                        },
                     ),
                 };
                 out.push(d.related(why.span, why.text.clone()));

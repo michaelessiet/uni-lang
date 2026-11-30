@@ -285,7 +285,7 @@ fn extended(mut w: Wire, first: u8, body: [u8]): Result<void> {
 fn serve(l: net.Listener, scenarios: [String]): Result<void> {
     for scenario in scenarios {
         const conn = l.accept_blocking(10000)?.with_timeout(10000)
-        var w = Wire { conn: conn }
+        var w = Wire { conn: conn.copy() }
         var start = w.startup()?
         if be32(start, 0) == 80877103 {
             print("server: SSLRequest, answered N")
@@ -448,9 +448,9 @@ async fn main(): Result<void> {
 
     const l = net.listen("127.0.0.1", 0)?
     const scenarios: List<String> = ["md5", "no tls", "cleartext", "scram", "scram, bad server", "refused", "kerberos", "hang up", "md5"]
+    const port = l.port
     const server = spawn(() => serve(l, scenarios))
-    const done = await client(l.port)
+    const done = await client(port)
     print(await server)
     print(done)
-    l.close()
 }

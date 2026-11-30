@@ -46,7 +46,6 @@ fn main(): Result<void> {
     unpacked.extend(dec.finish()?)
     const lines = String.from_utf8(unpacked)?
     print("{lines.lines().count()} lines, last: {lines.trim().lines().to_list()[49]}")
-    print(enc.write([1, 2, 3]))
 
     // Errors.
     print(compress.gzip_decode("not gzip".bytes().to_list()))

@@ -142,8 +142,8 @@ pub struct Command {
     // program feeds the next. The pipe moves to the new program and is closed here; a pipe
     // that is not open gives empty input.
     pub fn stdin_from(own self, mut pipe: Pipe): Command {
-        self.in_mode = if pipe.fd >= 0 { pipe.fd } else { NULL }
-        pipe.fd = -1
+        const fd = pipe.take_fd()
+        self.in_mode = if fd >= 0 { fd } else { NULL }
         return self
     }
 
@@ -165,8 +165,8 @@ pub struct Command {
         const out = await child.stdout.read_all()
         const err = await err_task
         await feeding
-        sys.close(child.stdout.fd, 0)
-        sys.close(child.stderr.fd, 0)
+        child.stdout.shut()
+        child.stderr.shut()
         const status = await child.wait()?
         return Output { status: status, stdout: out?, stderr: err? }
     }
@@ -174,7 +174,7 @@ pub struct Command {
     @blocking
     pub fn output_blocking(self): Result<Output> {
         const child = self.start(NULL, PIPED, PIPED, false)?
-        const h = sys.proc_collect(child.stdin.fd, self.input, child.stdout.fd, child.stderr.fd)?
+        const h = sys.proc_collect(child.stdin.take_fd(), self.input, child.stdout.take_fd(), child.stderr.take_fd())?
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
         const status = child.wait_blocking()?
@@ -192,8 +192,8 @@ pub struct Command {
     @blocking
     pub fn status_blocking(self): Result<Status> {
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
-        if child.stdin.fd >= 0 {
-            const h = sys.proc_collect(child.stdin.fd, self.input, -1, -1)?
+        if child.stdin.is_open() {
+            const h = sys.proc_collect(child.stdin.take_fd(), self.input, -1, -1)?
             _ = sys.proc_take(h, 1)
             _ = sys.proc_take(h, 2)
         }
@@ -216,19 +216,19 @@ pub struct Command {
             e = NULL
         }
         const ids = sys.proc_spawn(self.program, self.args, self.dir, self.env_changes, self.env_cleared, i, o, e)?
-        return Child { pid: ids[0], stdin: Pipe { fd: ids[1], which: 0 }, stdout: Pipe { fd: ids[2], which: 1 }, stderr: Pipe { fd: ids[3], which: 2 } }
+        return Child { pid: ids[0], stdin: pipe(ids[1], 0), stdout: pipe(ids[2], 1), stderr: pipe(ids[3], 2) }
     }
 }
 
 // Writes the input and closes the pipe. A program that stops reading is not an error.
 async fn feed(pipe: Pipe, data: [u8]) {
-    if pipe.fd < 0 {
+    if !pipe.is_open() {
         return
     }
     if data.len > 0 {
         _ = await pipe.write_bytes(data)
     }
-    sys.close(pipe.fd, 0)
+    pipe.shut()
 }
 
 // How a program ended. `print(s)` shows `exit status 3` or `killed by signal 9`.
@@ -276,7 +276,8 @@ pub struct Output {
 }
 
 // A program that was started and may still run. Its pipes are open where `Stdio.Piped` asked
-// for them. Wait for it once it is done with, or it stays in the system's process table.
+// for them, and are closed when the last copy of each is dropped. Wait for it once it is done
+// with, or it stays in the system's process table.
 pub struct Child {
     // The operating system's number for the process.
     pub pid: i64
@@ -316,23 +317,22 @@ pub struct Child {
         return sys.proc_kill(self.pid, number)
     }
 
-    // Closes standard input, reads what is left of standard output and error, and waits.
+    // Closes standard input, reads what is left of standard output and error, and waits. The
+    // pipes are closed at the end.
     pub async fn output(self): Result<Output> {
-        if self.stdin.fd >= 0 {
-            sys.close(self.stdin.fd, 0)
-        }
+        self.stdin.shut()
         const err_task = self.stderr.read_all()
         const out = await self.stdout.read_all()
         const err = await err_task
-        sys.close(self.stdout.fd, 0)
-        sys.close(self.stderr.fd, 0)
+        self.stdout.shut()
+        self.stderr.shut()
         const status = await self.wait()?
         return Output { status: status, stdout: out?, stderr: err? }
     }
 
     @blocking
     pub fn output_blocking(self): Result<Output> {
-        const h = sys.proc_collect(self.stdin.fd, List<u8>.new(), self.stdout.fd, self.stderr.fd)?
+        const h = sys.proc_collect(self.stdin.take_fd(), List<u8>.new(), self.stdout.take_fd(), self.stderr.take_fd())?
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
         const status = self.wait_blocking()?
@@ -340,10 +340,24 @@ pub struct Child {
     }
 }
 
-// This program's end of a pipe to a child: its standard input, output or error. Copies refer
-// to the same pipe.
-pub struct Pipe {
+// The descriptor of a pipe, shared by the copies of a `Pipe`: closed by `close`, or when the
+// last copy is dropped.
+struct PipeFd {
+    // -1 once closed, or when there is no pipe.
     fd: i64 = -1
+
+    fn drop(mut self) {
+        if self.fd >= 0 {
+            sys.close(self.fd, 0)
+        }
+    }
+}
+
+// This program's end of a pipe to a child: its standard input, output or error. Copies refer
+// to the same pipe, which is closed by `close`, for all of them, or when the last copy is
+// dropped.
+pub struct Pipe {
+    end: Mutex<PipeFd>
     // 0, 1 or 2: which of the child's streams, for messages.
     which: i64 = 0
     // How long each read or write may wait, in milliseconds; 0 for no limit.
@@ -351,29 +365,29 @@ pub struct Pipe {
 
     // Whether the pipe is there and not closed here.
     pub fn is_open(self): bool {
-        return self.fd >= 0
+        return self.fd() >= 0
     }
 
     // The same pipe with another time limit.
     pub fn with_timeout(self, ms: i64): Pipe {
-        return Pipe { fd: self.fd, which: self.which, timeout_ms: ms }
+        return Pipe { end: self.end, which: self.which, timeout_ms: ms }
     }
 
     // Up to `max` bytes as they arrive; an empty list once the child has closed its end.
     pub async fn read(self, max: i64 = 65536): Result<List<u8>> {
         self.check()?
-        return await sys.read_async(self.fd, 0, max, self.timeout_ms)
+        return await sys.read_async(self.fd(), 0, max, self.timeout_ms)
     }
 
     // Everything until the child closes its end, usually when it exits; nothing if there is no
     // pipe.
     pub async fn read_all(self): Result<List<u8>> {
         var all = List<u8>.new()
-        if self.fd < 0 {
+        if self.fd() < 0 {
             return all
         }
         while true {
-            const part = await sys.read_async(self.fd, 0, 65536, self.timeout_ms)?
+            const part = await sys.read_async(self.fd(), 0, 65536, self.timeout_ms)?
             if part.len == 0 {
                 break
             }
@@ -389,28 +403,28 @@ pub struct Pipe {
 
     pub async fn write(self, text: str): Result<void> {
         self.check()?
-        return await sys.write_async(self.fd, 0, text, self.timeout_ms)
+        return await sys.write_async(self.fd(), 0, text, self.timeout_ms)
     }
 
     pub async fn write_bytes(self, data: [u8]): Result<void> {
         self.check()?
-        return await sys.write_bytes_async(self.fd, 0, data, self.timeout_ms)
+        return await sys.write_bytes_async(self.fd(), 0, data, self.timeout_ms)
     }
 
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {
         self.check()?
-        return sys.read(self.fd, 0, max, self.timeout_ms)
+        return sys.read(self.fd(), 0, max, self.timeout_ms)
     }
 
     @blocking
     pub fn read_all_blocking(self): Result<List<u8>> {
         var all = List<u8>.new()
-        if self.fd < 0 {
+        if self.fd() < 0 {
             return all
         }
         while true {
-            const part = sys.read(self.fd, 0, 65536, self.timeout_ms)?
+            const part = sys.read(self.fd(), 0, 65536, self.timeout_ms)?
             if part.len == 0 {
                 break
             }
@@ -428,27 +442,47 @@ pub struct Pipe {
     @blocking
     pub fn write_blocking(self, text: str): Result<void> {
         self.check()?
-        return sys.write(self.fd, 0, text, self.timeout_ms)
+        return sys.write(self.fd(), 0, text, self.timeout_ms)
     }
 
     @blocking
     pub fn write_bytes_blocking(self, data: [u8]): Result<void> {
         self.check()?
-        return sys.write_bytes(self.fd, 0, data, self.timeout_ms)
+        return sys.write_bytes(self.fd(), 0, data, self.timeout_ms)
     }
 
-    // Closes this end. Closing a child's standard input tells it the input has ended.
+    // Closes this end now, for every copy. Closing a child's standard input tells it the input
+    // has ended. The pipe stays, not open, so that the `Child` it belongs to can still be used.
     pub fn close(mut self) {
-        if self.fd >= 0 {
-            sys.close(self.fd, 0)
+        self.shut()
+    }
+
+    fn shut(self) {
+        const fd = self.take_fd()
+        if fd >= 0 {
+            sys.close(fd, 0)
         }
-        self.fd = -1
+    }
+
+    fn fd(self): i64 {
+        return self.end.lock().fd
+    }
+
+    // The descriptor, for a function that closes it; the pipe is then not open.
+    fn take_fd(self): i64 {
+        const fd = self.end.lock().fd
+        self.end.lock().fd = -1
+        return fd
     }
 
     fn check(self): Result<void> {
-        if self.fd < 0 {
+        if self.fd() < 0 {
             const name = if self.which == 0 { "input" } else if self.which == 1 { "output" } else { "error" }
             return error("the child's standard {name} is not a pipe here; ask for one with `Stdio.Piped`")
         }
     }
+}
+
+fn pipe(fd: i64, which: i64): Pipe {
+    return Pipe { end: Mutex.new(PipeFd { fd: fd }), which: which }
 }

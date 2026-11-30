@@ -327,6 +327,7 @@ pub enum StdFn {
     SysWriteBytes,
     SysClose,
     SysShutdownWrite,
+    SysShutdown,
     SysTlsConnect,
     SysTlsConnectUnverified,
     SysTlsServer,
@@ -567,9 +568,17 @@ pub struct StructDef {
     /// `implements Display`: printed with its `display` method, found by monomorphization.
     pub display: bool,
     pub display_fn: Option<FnId>,
+    /// `fn drop(mut self)` and, with it, `fn copy(self)`: found by monomorphization.
+    pub drop_fn: Option<FnId>,
+    pub copy_fn: Option<FnId>,
 }
 
 impl StructDef {
+    /// Declares `drop`: an owned type, whatever its fields, that runs it when it is dropped.
+    pub fn has_drop(&self) -> bool {
+        self.methods.contains_key("drop")
+    }
+
     /// Whether this struct has unresolved type parameters and is never emitted.
     pub fn is_abstract(&self) -> bool {
         self.fields.iter().any(|f| f.ty.has_params()) || self.template.as_ref().map(|(_, a)| a.iter().any(|t| t.has_params())).unwrap_or(false)
@@ -581,6 +590,8 @@ pub struct IfaceMethod {
     pub name: String,
     pub params: Vec<(ParamMode, Ty)>,
     pub ret: Ty,
+    /// How the method takes `self`; with `own self`, the value leaves its box.
+    pub self_mode: ParamMode,
 }
 
 #[derive(Clone, Debug)]
@@ -607,11 +618,17 @@ pub struct EnumDef {
     pub methods: std::collections::HashMap<String, FnId>,
     pub display: bool,
     pub display_fn: Option<FnId>,
+    pub drop_fn: Option<FnId>,
+    pub copy_fn: Option<FnId>,
 }
 
 impl EnumDef {
+    /// A C `enum`: no variant holds a value, and there is no `drop` to run.
     pub fn is_plain(&self) -> bool {
-        self.variants.iter().all(|v| v.fields.is_empty())
+        self.variants.iter().all(|v| v.fields.is_empty()) && !self.has_drop()
+    }
+    pub fn has_drop(&self) -> bool {
+        self.methods.contains_key("drop")
     }
     /// A generic enum's template, or an instance whose arguments are still parameters.
     pub fn is_abstract(&self) -> bool {
