@@ -23,7 +23,8 @@ fn one(data: [u8]) {
             }
             match redis.decode(r.to_resp()) {
                 Ok(again) => {
-                    if again != r {
+                    // As bytes: a NaN is not equal to itself.
+                    if again.to_resp() != r.to_resp() {
                         panic("FUZZ: a reply changed in a round trip: {r} became {again}")
                     }
                 }

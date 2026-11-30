@@ -38,11 +38,21 @@ fn is_stop(b: [u8]): bool {
     return b.len >= 5 && b[0] == 255 && b[1] == 'S' && b[2] == 'T' && b[3] == 'O' && b[4] == 'P'
 }
 
-// What the client sends next: a first piece, then whatever follows it closely.
-async fn hear(conn: net.Conn): List<u8> {
-    var got = await conn.read() ?? List<u8>.new()
-    if got.len == 0 {
-        return got
+// What the client sends next: a first piece, then whatever follows it closely. `None` once
+// it has closed the connection; nothing when it says nothing for a while, as when it waits
+// for the rest of a message the input cut short.
+async fn hear(conn: net.Conn): List<u8>? {
+    var got = List<u8>.new()
+    match await conn.with_timeout(300).read() {
+        Ok(part) => {
+            if part.len == 0 {
+                return None
+            }
+            got.extend(part)
+        }
+        Err(_) => {
+            return Some(got)
+        }
     }
     const quick = conn.with_timeout(20)
     while true {
@@ -52,7 +62,7 @@ async fn hear(conn: net.Conn): List<u8> {
         }
         got.extend(more)
     }
-    return got
+    return Some(got)
 }
 
 // Answers each connection with the server's turns, one each time the client has said
@@ -70,10 +80,11 @@ async fn fake(l: net.Listener, data: [u8], server_first: bool): Result<void> {
             k = 1
         }
         while k < parts.len {
-            const said = await hear(conn)
-            if said.len == 0 {
+            const heard = await hear(conn)
+            if heard == None {
                 break
             }
+            const said = heard ?? List<u8>.new()
             if is_stop(said) {
                 stopping = true
                 break
