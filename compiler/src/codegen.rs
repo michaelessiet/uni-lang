@@ -1620,7 +1620,7 @@ impl<'a> Gen<'a> {
                     b.push_str(&w(")"));
                 }
                 Ty::Struct(id) => {
-                    let s = g.p.structs[*id].clone();
+                    let s = &g.p.structs[*id];
                     if s.fields.is_empty() {
                         b.push_str(&w(&s.name));
                     } else {
@@ -2128,7 +2128,7 @@ impl<'a> Gen<'a> {
 
     /// `fty` is the value's type: an async function's task keeps copies of what it is given.
     fn fn_wrapper(&mut self, fid: usize, fty: &Ty) -> String {
-        let f = self.p.fns[fid].clone();
+        let f = &self.p.fns[fid];
         let name = format!("uni_fnval_{}", f.c_name);
         let Ty::Fn(pts, _) = fty else { unreachable!() };
         let rt = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
@@ -2820,7 +2820,7 @@ impl<'a> Gen<'a> {
                             }
                         }
                         Ty::Struct(id) => {
-                            for f in g.p.structs[*id].fields.clone() {
+                            for f in &g.p.structs[*id].fields {
                                 let n = field_name(&f.name);
                                 body.push_str(&field(g, &f.ty, format!("a.{}", n), format!("b.{}", n)));
                             }
@@ -3206,7 +3206,7 @@ impl<'a> Gen<'a> {
         let structs: Vec<usize> = (0..self.p.structs.len()).filter(|i| !self.p.structs[*i].is_abstract() && self.p.structs[*i].tparams.is_empty()).collect();
         let mut rows = vec![];
         for &i in &structs {
-            let st = self.p.structs[i].clone();
+            let st = &self.p.structs[i];
             if !self.user_done.contains(&Ty::Struct(i)) {
                 continue;
             }
@@ -4610,7 +4610,7 @@ impl<'a> Gen<'a> {
             }
             Pat::Variant { enum_id, index, args } => {
                 let eid = if let Ty::Enum(id) = t { *id } else { *enum_id };
-                let e = self.p.enums[eid].clone();
+                let e = &self.p.enums[eid];
                 let vd = &e.variants[*index];
                 for (a, f) in args.iter().zip(vd.fields.iter()) {
                     self.pat_binds(a, &format!("{}.u.{}.{}", v, vd.name, field_name(&f.name)), &f.ty, out);
@@ -5674,7 +5674,7 @@ impl<'a> Gen<'a> {
             }
             K::StructLit(sid, vals) => {
                 let ct = self.c_type(&e.ty);
-                let s = self.p.structs[*sid].clone();
+                let s = &self.p.structs[*sid];
                 let live = if s.has_drop() { vec![".uni_live = true".to_string()] } else { vec![] };
                 if s.fields.is_empty() {
                     if !live.is_empty() {
@@ -5689,7 +5689,7 @@ impl<'a> Gen<'a> {
                 wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
             }
             K::Variant(eid, vi, vals) => {
-                let en = self.p.enums[*eid].clone();
+                let en = &self.p.enums[*eid];
                 let vname = &en.variants[*vi].name;
                 if en.is_plain() {
                     return format!("{}_{}", en.name, vname);
