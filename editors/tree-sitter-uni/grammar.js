@@ -692,7 +692,7 @@ export default grammar({
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 
-    doc_comment: _ => token(prec(1, seq('///', /[^\n]*/))),
+    doc_comment: _ => token(prec(1, seq(choice('///', '//!'), /[^\n]*/))),
 
     comment: _ => token(seq('//', /[^\n]*/)),
   },

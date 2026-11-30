@@ -94,6 +94,7 @@
       <context name="Code" attribute="Normal Text" lineEndContext="#stay">
         <DetectSpaces/>
         <StringDetect attribute="Documentation" context="DocComment" String="///"/>
+        <StringDetect attribute="Documentation" context="DocComment" String="//!"/>
         <Detect2Chars attribute="Comment" context="Comment" char="/" char1="/"/>
         <RegExpr attribute="String" context="CString" String="\bc&quot;"/>
         <StringDetect attribute="String" context="MultiLineString" String="&quot;&quot;&quot;"/>
