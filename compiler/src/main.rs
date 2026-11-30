@@ -339,8 +339,9 @@ fn cmd_check(args: &[String]) -> i32 {
                 continue;
             }
         }
-        let l = load_in(file, root.as_deref());
+        let l = Freed::new(load_in(file, root.as_deref()));
         let (program, diags) = checked(&l, true);
+        let program = program.map(Freed::new);
         for d in &diags {
             if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
                 continue;
