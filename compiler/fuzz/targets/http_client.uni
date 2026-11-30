@@ -98,23 +98,33 @@ async fn one(l: net.Listener, data: [u8]): Result<void> {
                 while left > 0 {
                     left -= 1
                     match await ws.receive() {
-                        Ok(Some(Text(t))) => fuzzlib.check_text("websocket text", t),
-                        Ok(Some(m)) => _ = m.display(),
-                        _ => {
+                        Ok(Some(Text(t))) => {
+                            fuzzlib.note("websocket text {t.len}")
+                            fuzzlib.check_text("websocket text", t)
+                        }
+                        Ok(Some(m)) => fuzzlib.note("websocket {m.display()}"),
+                        other => {
+                            fuzzlib.note("websocket end {other.is_error()}")
                             break
                         }
                     }
                 }
                 _ = await ws.close()
             }
-            Err(_) => {}
+            Err(e) => fuzzlib.note("websocket error: {e.message}"),
         }
     } else {
         const client = http.Client { timeout_ms: 3000, max_redirects: 0, keep_alive: false }
         const method = if mode == 0 { "GET" } else if mode == 1 { "POST" } else { "HEAD" }
         match await client.send(method, url, Map<String, String>.new(), "body".bytes().to_list()) {
-            Ok(res) => look(res),
-            Err(e) => fuzzlib.check_text("error", e.message),
+            Ok(res) => {
+                fuzzlib.note("{res.status} {res.body.len} bytes")
+                look(res)
+            }
+            Err(e) => {
+                fuzzlib.note("error: {e.message}")
+                fuzzlib.check_text("error", e.message)
+            }
         }
     }
     _ = await server

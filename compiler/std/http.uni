@@ -2038,6 +2038,24 @@ fn header_end(b: [u8]): i64? {
     return None
 }
 
+/// Where the final response starts in `b`: after the informational answers a server may send
+/// first, as `100 Continue` and `103 Early Hints`, but not `101 Switching Protocols`.
+fn interim_end(b: [u8]): i64 {
+    var at = 0
+    while true {
+        const rest = b[at..b.len]
+        if rest.len < 12 || rest[0] != 'H' || rest[8] != ' ' || rest[9] != '1' || (rest[10] == '0' && rest[11] == '1') {
+            return at
+        }
+        const end = header_end(rest) ?? -1
+        if end < 0 {
+            return at
+        }
+        at += end + 4
+    }
+    return at
+}
+
 /// Header lines after the first, into `headers`; the first line is returned.
 fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
     const nl = text.find("\r\n") ?? text.len
@@ -2063,7 +2081,8 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
 
 /// Whether `b` holds a whole response: its headers, and then as many bytes as `content-length`
 /// says, or every chunk. A response with neither ends when the connection does.
-fn response_done(b: [u8], head_only: bool): bool {
+fn response_done(all: [u8], head_only: bool): bool {
+    const b = all[interim_end(all)..all.len]
     const end = header_end(b) ?? -1
     if end < 0 {
         return false
@@ -2086,7 +2105,8 @@ fn response_done(b: [u8], head_only: bool): bool {
     return false
 }
 
-fn parse_response(b: [u8], head_only: bool): Result<Response> {
+fn parse_response(all: [u8], head_only: bool): Result<Response> {
+    const b = all[interim_end(all)..all.len]
     const end = header_end(b) ?? -1
     if end < 0 {
         return error("the server's response ended before its headers did")

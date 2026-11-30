@@ -88,6 +88,8 @@ async fn main(): Result<void> {
     print(await fetch(l, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nfffffffffffffffff1\r\nab\r\n0\r\n\r\n"))
     print(await fetch(l, "HTTP/1.1 200 OK\r\ncontent-length: -5\r\n\r\nhello"))
     print(await fetch(l, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"))
+    // Informational answers before the response: the client skips them.
+    print(await fetch(l, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"))
     l.close()
 
     // A multipart body that ends right after a boundary.
