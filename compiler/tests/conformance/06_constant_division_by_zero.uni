@@ -1,0 +1,4 @@
+// §6/constant-folding: dividing a constant by the constant zero is an error.
+fn main() {
+    print(10 / 0)
+}

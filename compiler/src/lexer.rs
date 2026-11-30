@@ -574,6 +574,10 @@ impl<'a> Lexer<'a> {
                 Some('=') => two(self, Tok::CaretEq),
                 _ => Tok::Caret,
             },
+            // Names are ASCII (SPEC.md section 3): other letters belong in strings and comments.
+            other if other.is_alphanumeric() => {
+                return Err(self.err(lo, self.pos, &format!("unexpected character `{}`", other), "names are made of ASCII letters, digits and `_`"));
+            }
             other => {
                 return Err(self.err(lo, self.pos, &format!("unexpected character `{}`", other), "not part of Uni's syntax"));
             }

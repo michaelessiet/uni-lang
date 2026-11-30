@@ -1,0 +1,37 @@
+a
+b
+c
+6
+named a
+named b
+1
+x
+y
+z
+7
+t1
+t2
+l1
+l2
+field a
+field b
+(1, 2) [1, 2] 2
+left
+right
+true
+and
+false
+or
+true
+1
+value
+index
+value
+index
+value
+key
+value
+row
+column
+[1, 2] {1: 3} [[4]]
+[[7, 5, 9]]

@@ -1,0 +1,67 @@
+// §7/defer: `defer expr` runs `expr` whenever the enclosing block exits: at its end, on
+// `return`, `break`, `continue` and `?`. Deferred expressions and the drops of the block's values
+// run in reverse order of declaration, after a `return` value has been computed. What a deferred
+// expression moves is moved when it runs, so the value stays usable until the block ends.
+
+struct Noisy {
+    name: String
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+struct Conn {
+    id: i64
+
+    fn close(own self) {
+        print("close {self.id}")
+    }
+}
+
+fn fail(n: i64): Result<i64> {
+    if n < 0 {
+        return error("negative")
+    }
+    return n
+}
+
+fn early(n: i64): Result<i64> {
+    defer print("defer in early")
+    const v = fail(n)?
+    return v
+}
+
+fn value(): i64 {
+    var x = 1
+    defer print("defer sees x = {x}")
+    x = 2
+    return x * 10
+}
+
+fn main() {
+    if true {
+        defer print("first defer, runs last")
+        const a = Noisy { name: "a".copy() }
+        defer print("second defer")
+        const b = Noisy { name: "b".copy() }
+        print("end of block")
+    }
+    print(value())
+    for i in 0..3 {
+        defer print("pass {i} ends")
+        if i == 0 {
+            continue
+        }
+        if i == 1 {
+            break
+        }
+    }
+    print(early(1).is_ok())
+    print(early(-1).is_ok())
+    if true {
+        const c = Conn { id: 7 }
+        defer c.close()
+        print("still open: {c.id}")
+    }
+}

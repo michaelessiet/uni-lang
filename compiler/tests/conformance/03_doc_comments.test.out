@@ -1,0 +1,6 @@
+compiler/tests/conformance/03_doc_comments/shapes.uni
+ok      a test block
+ok      doc module (line 7)
+ok      doc twice (line 13)
+ok      doc Point.x (line 53)
+4 passed, 0 failed (in 1 file)

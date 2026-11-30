@@ -1,0 +1,24 @@
+// §6/float-exact: floating-point arithmetic is evaluated exactly as written, never reordered or
+// fused, in a release build too: `a * a - p` is 0 when `p` is `a * a` rounded, where a fused
+// multiply-add would give the rounding error, and `(big + one) - big` is not reassociated.
+// uni: run --release
+@experimental import bench
+
+fn residue(a: f64, p: f64): f64 {
+    return a * a - p
+}
+
+fn main() {
+    const a = bench.keep(1.0 + 1.0 / 134217728.0)
+    const p = bench.keep(a * a)
+    print(residue(a, p))
+    const big = bench.keep(1e16)
+    const one = bench.keep(1.0)
+    print((big + one) - big)
+    print(0.1 + 0.2)
+    var sum = 0.0
+    for i in 0..10 {
+        sum += bench.keep(0.1)
+    }
+    print(sum)
+}

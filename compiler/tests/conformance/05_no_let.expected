@@ -1,0 +1,8 @@
+error[E0001]: Uni has no `let`: a binding is `const`, or `var` when it changes
+  --> compiler/tests/conformance/05_no_let.uni:3:5
+   |
+ 3 |     let x = 1
+   |     ^^^ write `const` or `var` here
+suggestions (choose one):
+  1. write `const`
+  2. write `var`

@@ -1,0 +1,4 @@
+// §4/as: `as` converts only numbers and characters; a `bool` is not a number.
+fn main() {
+    print(true as i64)
+}

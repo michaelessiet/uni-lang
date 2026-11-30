@@ -1,0 +1,9 @@
+// §4/implicit: a `str` does not become a `String` by itself: that would allocate.
+fn keep(own text: String): String {
+    return text
+}
+
+fn main() {
+    const view: str = "abc"
+    print(keep(view))
+}

@@ -1,0 +1,5 @@
+error[E0006]: unknown attribute `@fast`
+  --> compiler/tests/conformance/14_unknown_attribute.uni:2:1
+   |
+ 2 | @fast
+   | ^^^^^ attributes are `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`, `@deprecated("...")` and `@experimental`

@@ -1,0 +1,7 @@
+error[E0106]: missing field `x` in `Point`
+  --> compiler/tests/conformance/09_missing_field.uni:8:15
+   |
+ 2 | struct Point {
+   |        ----- declared here
+ 8 |     const p = Point { y: 1 }
+   |               ^^^^^^^^^^^^^^ every field without a default must be given

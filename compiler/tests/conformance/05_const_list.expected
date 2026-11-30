@@ -1,0 +1,8 @@
+error[E0201]: cannot modify `xs` because it is declared `const`
+  --> compiler/tests/conformance/05_const_list.uni:4:5
+   |
+ 3 |     const xs: List<i64> = [1]
+   |     ----- declared immutable here
+ 4 |     xs.push(2)
+   |     ^^ `push` modifies it here
+fix: change `const` to `var` on line 3

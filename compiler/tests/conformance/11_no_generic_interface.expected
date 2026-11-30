@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support generic interfaces yet
+  --> compiler/tests/conformance/11_no_generic_interface.uni:2:11
+   |
+ 2 | interface Source<T> {
+   |           ^^^^^^ not supported yet

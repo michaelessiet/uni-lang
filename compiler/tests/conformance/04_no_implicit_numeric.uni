@@ -1,0 +1,6 @@
+// §4/as: there are no implicit numeric conversions; an `i32` is not an `i64` without `as`.
+fn main() {
+    const x: i32 = 5
+    const y: i64 = x
+    print(y)
+}

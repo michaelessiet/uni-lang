@@ -1,0 +1,5 @@
+error[E0104]: `==` cannot be used on `fn(i64): i64`
+  --> compiler/tests/conformance/06_equality_functions.uni:5:11
+   |
+ 5 |     print(f == g)
+   |           ^^^^^^ `fn(i64): i64` does not support `==`

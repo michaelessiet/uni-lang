@@ -1,0 +1,265 @@
+// §23/program: imports, then items. Each production of the grammar summary is used below, at
+// the comment that names it.
+// §23/import: a plain import, a renamed one, names in braces, and (shapes.uni) more.
+import util.text
+import util.text as words
+import util.text.{shout, Tone as Mood}
+@experimental import bench
+
+// §23/item §23/visibility §23/const
+pub const LIMIT: i64 = 3
+export const NAMES = ["a", "b"]
+
+// §23/attribute §23/attr_arg
+@deprecated("use twice", replace: "twice")
+fn double(n: i64): i64 {
+    return n * 2
+}
+
+// §23/function §23/param §23/return_type §23/generics §23/generic
+@inline
+fn twice<T: Ord + Eq>(own x: T, own y: T): T {
+    return if x > y { x } else { y }
+}
+
+fn first(items: [i64]): &i64 {
+    return items[0]
+}
+
+unsafe fn raw(p: *i64): i64 {
+    return p.*
+}
+
+async fn later(n: i64): i64 {
+    return n
+}
+
+// §23/struct §23/implements §23/field
+pub struct Point implements Shape, Display {
+    pub x: i64
+    y: i64 = 0
+
+    fn area(self): f64 {
+        return 0.0
+    }
+
+    pub fn display(self): String {
+        return "({self.x}, {self.y})"
+    }
+
+    fn reset(mut self) {
+        self.x = 0
+    }
+}
+
+// §23/enum §23/variant
+enum Tree<T> {
+    Leaf, Node(value: T, left: Box<Tree<T>>, right: Box<Tree<T>>)
+
+    fn is_leaf(self): bool {
+        return match self {
+            Leaf => true
+            _ => false
+        }
+    }
+}
+
+// §23/interface §23/signature
+interface Shape {
+    fn area(self): f64
+}
+
+interface Store {
+    async fn load(self, key: str): Result<String>
+    @blocking
+    fn load_blocking(self, key: str): Result<String>
+}
+
+// §23/alias
+type Grid<T> = List<List<T>>
+
+// §23/extern
+extern fn abs(n: i32): i32
+
+// §23/type §23/type_atom
+struct Types {
+    a: i64?
+    b: List<i64>
+    c: [i64; 2]
+    d: (i64, String)
+    e: fn(i64, i64): i64
+    f: shared Point
+    g: shared mut Point
+    h: weak Point
+    i: *u8
+    j: Box<any Shape>
+    k: text.Tone
+}
+
+fn void_fn(): void {
+    print("void")
+}
+
+fn slice_sum(xs: [i64]): i64 {
+    var t = 0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+// §23/test
+@serial
+@timeout(5)
+test "a test with attributes" {
+    assert LIMIT == 3
+}
+
+// §23/block §23/statement §23/condition §23/binding §23/place §23/assign_op
+fn statements(): Result<i64> {
+    const (a, b) = (1, 2)
+    var c: i64 = a + b
+    var lists: List<List<i64>> = [[1], [2]]
+    mut slot = lists[0]
+    slot.push(3)
+    c += 1
+    c -= 1
+    c *= 2
+    c /= 2
+    c %= 100
+    c &= 0xFF
+    c |= 1
+    c ^= 0
+    c <<= 1
+    c >>= 1
+    lists[1][0] = c
+    _ = later
+    if c > 10 {
+        c = 10
+    } else if c > 5 {
+        c = 5
+    } else {
+        c += 0
+    }
+    while c < 3 {
+        c += 1
+    }
+    while const v = lists.pop() {
+        c += v.len
+    }
+    for i in 0..2 {
+        c += i
+    }
+    for mut x in lists {
+        x.push(0)
+    }
+    for i, n in NAMES {
+        c += i
+    }
+    const maybe: i64? = Some(1)
+    if const m = maybe {
+        c += m
+    }
+    match maybe {
+        Some(1) | Some(2) => c += 1
+        Some(n) if n > 5 => return n
+        Some(_) => {}
+        None => {}
+    }
+    defer print("deferred")
+    assert c >= 0
+    unsafe {
+        var z = 4
+        c += raw(&z)
+        c += abs(-1) as i64
+    }
+    return c
+}
+
+// §23/arm §23/arm_body §23/pattern
+fn patterns(t: (i64, char, str, bool), xs: [i64]): i64 {
+    var total = 0
+    for x in xs {
+        match x {
+            -1 => continue
+            0 => break
+            _ => total += x
+        }
+    }
+    var pt = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))
+    match pt {
+        Node(mut v, _, _) => v += 1
+        Leaf => {}
+    }
+    return match t {
+        (1, 'a', "s", true) => total
+        (n, _, _, false) => n
+        _ => {
+            const k = 7
+            k
+        }
+    }
+}
+
+// §23/expr §23/binary_op §23/operand §23/postfix §23/primary §23/field_init
+// §23/closure_param §23/argument §23/literal §23/path
+fn expressions(): String {
+    const n = -(1 + 2) * 3 as i64 % 5
+    const b = !true || ~0 == -1 && 1 << 2 > 3
+    const opt: Point? = Some(Point { x: 1, y: 2 })
+    const chained = opt?.x ?? 0
+    const unwrapped = opt!.x
+    const tuple = (1, "two")
+    const second = tuple.1
+    const list = [1, 2, 3]
+    const sliced = list[0..2]
+    const point = Point { x: 3, y: 4 }
+    const map = Map<str, i64> { "a": 1, "b": 2 }
+    const set = Set<i64> { 1
+        2 }
+    const pick = if b { 1 } else if n > 0 { 2 } else { 3 }
+    const shape = match pick {
+        1 => "one"
+        _ => "other"
+    }
+    const add = (x: i64, y: i64) => x + y
+    const run = async (x: i64) => await later(x)
+    const handle = shared Point { x: 5, y: 6 }
+    const counter = shared mut Point { x: 0, y: 0 }
+    const back = weak handle
+    const boxed = Box.new(9)
+    const nothing: *u8 = null
+    const literals = (1_000, 0xFF, 1.5e3, 'c', c"text", true, false, nothing == null)
+    const called = twice<i64>(1, y: 2)
+    var items: List<i64> = []
+    items.push(1)
+    const total = slice_sum(items)
+    const grouped = (n + 1) * 2
+    const from_module = text.shout("x")
+    return "{n} {b} {chained} {unwrapped} {second} {sliced} {point} {map} {set} {shape} {add(1, 2)} {handle.x} {counter.x} {back.get() != None} {boxed.*} {literals.0} {called} {total} {grouped} {from_module} {words.shout("y")} {shout("z")} {Mood.Calm}"
+}
+
+// §23/STRING §23/interpolation §23/format
+fn strings(name: str): String {
+    const multi = """
+        hello {name}
+        """
+    return "{multi} [{3.14159:.2}] [{7:<3}] [{7:>3}] [{7:03}] [{255:x}] \{braces\}"
+}
+
+fn main() {
+    print(double(2))
+    print(twice(3, 1))
+    print(first([4]))
+    print(statements())
+    print(patterns((1, 'a', "s", true), [1, -1, 2, 0, 5]))
+    print(expressions())
+    print(strings("you"))
+    void_fn()
+    var p = Point { x: 1 }
+    p.reset()
+    print("{p} {Tree<i64>.Leaf.is_leaf()} {bench.keep(1)}")
+    var g: Grid<i64> = [[1]]
+    g[0].push(2)
+    print(g)
+}

@@ -1,0 +1,5 @@
+error[E0112]: `Mutex` is a built-in name and cannot be declared again
+  --> compiler/tests/conformance/12_prelude_mutex.uni:2:8
+   |
+ 2 | struct Mutex {
+   |        ^^^^^ choose another name

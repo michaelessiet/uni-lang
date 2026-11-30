@@ -1,0 +1,15 @@
+end of block
+drop b
+second defer
+drop a
+first defer, runs last
+defer sees x = 2
+20
+pass 0 ends
+pass 1 ends
+defer in early
+true
+defer in early
+false
+still open: 7
+close 7

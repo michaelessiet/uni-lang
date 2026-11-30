@@ -1,0 +1,10 @@
+// §9.1/structs: a literal must name every field that has no default.
+struct Point {
+    x: i64
+    y: i64 = 0
+}
+
+fn main() {
+    const p = Point { y: 1 }
+    print(p)
+}

@@ -1,0 +1,5 @@
+error[E0104]: `+` cannot be used on `str`
+  --> compiler/tests/conformance/06_no_string_plus.uni:4:11
+   |
+ 4 |     print(a + "y")
+   |           ^^^^^^^ build text with interpolation: "{a}{b}"

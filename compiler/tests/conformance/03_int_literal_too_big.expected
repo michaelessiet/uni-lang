@@ -1,0 +1,5 @@
+error[E0105]: `9223372036854775808` does not fit in `i64`
+  --> compiler/tests/conformance/03_int_literal_too_big.uni:3:11
+   |
+ 3 |     print(9223372036854775808)
+   |           ^^^^^^^^^^^^^^^^^^^ `i64` holds -9223372036854775808 to 9223372036854775807

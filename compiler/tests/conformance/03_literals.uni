@@ -1,0 +1,54 @@
+// §3/int-literal: integers are written in decimal, hexadecimal (`0x`), octal (`0o`) or binary
+// (`0b`), with `_` between digits ignored; the type comes from the context, otherwise `i64`.
+// §3/float-literal: floats have a fraction or an exponent; the type comes from the context,
+// otherwise `f64`.
+// §3/bool-literal: `true` and `false`.
+// §3/char-literal: a character is a Unicode scalar value of 32 bits; an ASCII character is a
+// `u8` where the context asks for one.
+// §3/escapes: the escapes are `\n \t \r \0 \\ \" \' \{ \}` and `\u{HEX}`, in strings and
+// characters alike.
+// §3/string-literal: interpolation with `{expr}` and `{expr:format}`; `\{` is a literal brace.
+// §3/interpolation: an interpolated expression may be any expression, braces included.
+// §3/format-spec: `.N` fixed decimals rounded as C's `printf` does, `N` or `>N` minimum width
+// right-aligned, `<N` left-aligned, `0N` zero-padded, `x` hexadecimal, and combinations.
+
+fn main() {
+    print(42)
+    print(1_000_000)
+    print(0xFF)
+    print(0o17)
+    print(0b1010)
+    print(0xff_ff)
+    const small: u8 = 200
+    const neg: i8 = -128
+    const wide: u64 = 18446744073709551615
+    print("{small} {neg} {wide}")
+    print(3.14)
+    print(1e-9)
+    print(2.0)
+    print(2.5E3)
+    const f: f32 = 0.5
+    print(f)
+    print(true)
+    print(false)
+    print('a')
+    print('é')
+    print('😀' as u32)
+    const text = "a b"
+    print(text[1] == ' ')
+    const byte: u8 = 'A'
+    print(byte)
+    print("tab[\t] quote[\"] apostrophe['] backslash[\\] braces[\{\}]")
+    print("e-acute[\u{e9}] smile[\u{1F600}]")
+    print('\n' as u32)
+    print('\'' as u32)
+    print('\0' as u32)
+    print('\u{41}')
+    print("crlf[\r]".len)
+    const name = "Ada"
+    const n = 3
+    print("hello {name}, {n + 1} {if n > 2 { "big" } else { "small" }}")
+    print("{[1, 2].len} {Map<str, i64> { "k": 1 }}")
+    print("[{3.14159:.2}] [{42:5}] [{42:<5}] [{42:>5}] [{42:05}] [{255:x}]")
+    print("[{"ab":4}] [{"ab":<4}] [{2.5:8.1}] [{255:08x}] [{-5:04}] [{2.5:.0}] [{3.5:.0}]")
+}

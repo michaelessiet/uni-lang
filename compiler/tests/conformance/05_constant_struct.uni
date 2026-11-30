@@ -1,0 +1,11 @@
+// §5/top-level: a constant is a number, `bool`, `char`, `str`, or a tuple or fixed array
+// of these; not a struct.
+struct Point {
+    x: i64
+}
+
+const ORIGIN = Point { x: 0 }
+
+fn main() {
+    print(ORIGIN)
+}

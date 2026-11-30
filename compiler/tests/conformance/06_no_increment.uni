@@ -1,0 +1,6 @@
+// §6/assignment: there is no `++`.
+fn main() {
+    var x = 1
+    x++
+    print(x)
+}

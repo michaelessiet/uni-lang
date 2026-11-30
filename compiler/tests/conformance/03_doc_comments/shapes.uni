@@ -1,0 +1,61 @@
+// §3/doc-comments: `///` lines right above a declaration document it, and `//!` lines at the
+// top of a file document the module. A blank line or a plain comment between the `///` lines
+// and the declaration ends them, and `////` is a plain comment. Their ```uni blocks are doc
+// tests, so only the comments that document something give tests here.
+//! The module, with a doc test of its own.
+//!
+//! ```uni
+//! assert 1 + 1 == 2
+//! ```
+
+/// Twice `n`.
+///
+/// ```uni
+/// assert shapes.twice(2) == 4
+/// ```
+pub fn twice(n: i64): i64 {
+    return n * 2
+}
+
+/// Not attached: a blank line follows.
+///
+/// ```uni
+/// assert false
+/// ```
+
+pub fn thrice(n: i64): i64 {
+    return n * 3
+}
+
+//// A plain comment, not documentation.
+////
+//// ```uni
+//// assert false
+//// ```
+pub fn half(n: i64): i64 {
+    return n / 2
+}
+
+/// Not attached either: a plain comment comes between.
+///
+/// ```uni
+/// assert false
+/// ```
+// The plain comment.
+pub fn none(): i64 {
+    return 0
+}
+
+/// A point.
+pub struct Point {
+    /// Across.
+    ///
+    /// ```uni
+    /// assert shapes.Point { x: 1 }.x == 1
+    /// ```
+    pub x: i64
+}
+
+test "a test block" {
+    assert thrice(1) + half(4) + none() == 5
+}

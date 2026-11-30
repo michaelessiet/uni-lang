@@ -1,0 +1,34 @@
+// §3/declared-once: once a block ends its names may be declared again, and a local may take
+// the name of a top-level item, which it hides until its block ends. `_` discards a value.
+
+const LIMIT = 10
+
+fn step(): i64 {
+    return 1
+}
+
+fn pair(): (i64, i64) {
+    return (1, 2)
+}
+
+fn main() {
+    for i in 0..2 {
+        const x = i * 10
+        print(x)
+    }
+    if true {
+        const x = "again"
+        print(x)
+    }
+    const x = 5.0
+    print(x)
+    print(step())
+    if true {
+        const step = 7
+        print(step)
+    }
+    print(step())
+    _ = pair()
+    const (_, second) = pair()
+    print(second + LIMIT)
+}

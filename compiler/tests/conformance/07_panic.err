@@ -1,0 +1,2 @@
+panic: stopped here
+  --> compiler/tests/conformance/07_panic.uni:7:5

@@ -1,0 +1,57 @@
+// §6/evaluation-order: operands, arguments and the parts of a tuple or list are worked out
+// from left to right; the fields of a struct literal and arguments passed by name in the order
+// the type declares its fields and the function its parameters. `&&`, `||` and `??` work out
+// their right side only when it is needed.
+// §6/assignment: assignment is a statement, not an expression. The value is worked out before
+// the place it is assigned to, the index or key of the place included, so
+// `lists[0][1] = refill(mut lists)` writes into the list as `refill` left it.
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+fn say(s: str, n: i64): i64 {
+    print(s)
+    return n
+}
+
+fn three(a: i64, b: i64, c: i64): i64 {
+    return a + b + c
+}
+
+fn refill(mut lists: List<List<i64>>): i64 {
+    lists[0] = [7, 8, 9]
+    return 5
+}
+
+fn two(a: i64, b: i64 = 0): i64 {
+    return a - b
+}
+
+fn main() {
+    print(three(say("a", 1), say("b", 2), say("c", 3)))
+    print(two(b: say("named b", 1), a: say("named a", 2)))
+    print(say("x", 1) + say("y", 2) * say("z", 3))
+    const t = (say("t1", 1), say("t2", 2))
+    const l = [say("l1", 1), say("l2", 2)]
+    const p = Pair { b: say("field b", 1), a: say("field a", 2) }
+    print("{t} {l} {p.a}")
+    print(say("left", 1) == say("right", 1))
+    print(say("and", 0) > 5 && say("not run", 0) > 0)
+    print(say("or", 9) > 5 || say("not run", 0) > 0)
+    const found: i64? = Some(1)
+    print(found ?? say("not run", 0))
+    // The value before the place.
+    var items = [0, 0]
+    items[say("index", 0)] = say("value", 1)
+    items[say("index", 1)] += say("value", 2)
+    var map = Map<i64, i64>.new()
+    map[say("key", 1)] = say("value", 3)
+    var grid: List<List<i64>> = [[0]]
+    grid[say("row", 0)][say("column", 0)] = say("value", 4)
+    print("{items} {map} {grid}")
+    var lists: List<List<i64>> = [[1, 2]]
+    lists[0][1] = refill(mut lists)
+    print(lists)
+}

@@ -1,0 +1,5 @@
+error[E0110]: unknown name `label`
+  --> compiler/tests/conformance/08_default_names_parameter.uni:3:33
+   |
+ 3 | fn pad(label: str, width: i64 = label.len) {
+   |                                 ^^^^^ not declared in this scope

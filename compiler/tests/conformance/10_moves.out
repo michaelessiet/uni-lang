@@ -1,0 +1,18 @@
+scope ends
+drop second
+drop first
+now owned by moved
+[[1, 2]] [[1, 2, 3]]
+1 2 1
+v1 v2
+took left
+drop left
+drop right
+temporary
+arm owns matched
+drop matched
+end of main
+drop temporary
+drop v1
+drop v2
+drop moved

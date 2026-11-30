@@ -236,6 +236,66 @@ fixed, each with a regression test, and the example no longer works around them.
     `drop` runs once on `?`, `return`, `break`, `continue`, a cancelled task and a value
     moved in one branch; and moving part of a value with `drop` is E0310.
 
+20. **SPEC.md and the compiler agree, rule by rule.** Every rule of sections 3 to 21 and every
+    production of section 23 carries an anchor (`<!--§6/int-div-->`), and
+    `compiler/tests/spec_coverage.rs` fails when one has no test: 432 rules, 305 of them
+    covered by tests that already existed and the rest by a new conformance suite,
+    `compiler/tests/conformance/`. Writing it found these differences, decided as follows
+    (the compiler changed unless it says SPEC.md):
+
+    - A map or set literal may put its entries on lines of their own, as section 3 said; the
+      parser refused it.
+    - `a ?? b ?? c` groups to the right, as in other languages; it grouped to the left, so the
+      chain never type-checked. The tree-sitter grammar groups it the same way.
+    - `map[key] = value` works out the value before the key, as every other assignment works
+      out its value before its place (section 6); and a value made before a place whose index
+      used `?` leaked when the `?` returned (LeakSanitizer).
+    - A range never wraps around: `250..=255` of `u8` looped for ever, and `(0..255).step(10)`
+      wrapped past the end. The loop now leaves before the step when there is no next pass;
+      the test of an end at the type's largest value does not change in the loop, so the C
+      compiler makes a copy without it, and the sieve benchmark stays at 0.96x the
+      instructions of C.
+    - Arithmetic on constants that overflows, divides by zero or shifts out of range is E0105
+      at compile time, not a trap; so is a float literal too large for its type, which was
+      infinity.
+    - A large plain struct passed read-only beside a `mut` argument it came from was passed
+      as a pointer into it, so a debug build saw the function's own changes and a release
+      build, told the pointers did not alias, gave another answer. Plain values are copied
+      in every mode (section 8.1): such an argument is now copied when the arguments are
+      worked out. An `own` plain argument beside a `mut` one is allowed for the same reason.
+    - A generic struct literal takes its type arguments from its fields, as a generic enum's
+      variant does from its payloads.
+    - `Mutex` and `Channel` are prelude names: a struct named `Mutex` silently hid the real one.
+    - `@export` was a syntax error (`export` is a keyword) and `implements Iterator<T>` said
+      Iterator was no interface. Both are designed and not built: they are E0900 now, as
+      compiler/README.md says, and SPEC.md marks them **[later]**, with generic interfaces and
+      the other forms section 23 takes but the compiler does not build yet.
+    - SPEC.md: section 17 promised link-time optimisation, which no build used (a release
+      build is one C file, so the C compiler sees all of it anyway), and gave C that the
+      compiler does not write for `shared` handles, `?` and large read-only parameters.
+    - SPEC.md: the fields of a struct literal and arguments passed by name are worked out in
+      the order of the declaration, as the compiler did, not as written. Written order would
+      read better; it would need the move checker and code generation to agree on a new
+      order, and is left for later.
+    - SPEC.md: one error per problem, for an operand already reported (comparing arrays of
+      two lengths gave two errors). Better errors for `let`, a top-level `var`, `x++`, a
+      struct literal in the header of an `if`, a variant written with its type in a pattern,
+      a letter that is not ASCII in a name, and a struct as a constant.
+
+    SPEC.md now also says what was left open: names are ASCII, the escapes, octal literals,
+    `_` in numbers, how format specs combine, that `>` does not continue a line, shadowing
+    after a block, float-to-integer `as`, what a constant may hold, associativity, the sign
+    of `>>`, what `==` and `<` mean for each type, the order operands are worked out in,
+    that a default cannot name another parameter, that `return` is not allowed in a closure
+    given to an iterator method, how results, boxes and characters print, and that
+    `to_upper` changes ASCII letters only. Section 23 gained the productions it used without
+    defining (`signature`, `place`, `assign_op`, `field_init`, `closure_param`, `literal`,
+    `path`, `format`, and the operators' `operand` and `postfix`), negative and `mut`
+    patterns. `editors/tree-sitter-uni/test/parse-generated.sh` parses programs from
+    `uni-fuzz gen` with both parsers: 300 seeds agree, and seed 144 found that comparing a
+    box of an owned value with an `if` of boxes is refused (E0303), which is left to the
+    work on boxes in operators.
+
 ### Still open
 
 Nothing from the last round.

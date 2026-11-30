@@ -1,0 +1,5 @@
+error[E0105]: `1e400` does not fit in `f64`
+  --> compiler/tests/conformance/03_float_literal_too_big.uni:3:15
+   |
+ 3 |     const x = 1e400
+   |               ^^^^^ `f64` holds numbers up to about 1.8e308

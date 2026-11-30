@@ -1,0 +1,25 @@
+// §13/os: `os.args()` gives the arguments with the program's name first, `os.env` a variable,
+// `os.cwd` the current directory, `os.peak_memory` the most memory held, and `os.exit(code)` ends
+// the program at once with that status, after writing out buffered output, without running
+// `defer` or dropping values.
+// exit: 3
+import os
+
+struct Noisy {
+    name: String
+
+    fn drop(mut self) {
+        print("never dropped")
+    }
+}
+
+fn main() {
+    print(os.args().len)
+    print(os.env("UNI_CONFORMANCE_UNSET_VARIABLE"))
+    print(os.cwd().is_ok())
+    print(os.peak_memory() > 0)
+    const n = Noisy { name: "kept".copy() }
+    defer print("never deferred")
+    print("before exit")
+    os.exit(3)
+}

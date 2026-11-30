@@ -1,0 +1,118 @@
+// §4/types: the built-in types of the table: integers of 8 to 64 bits, signed and unsigned
+// (lengths and indexes are `i64`), IEEE floats, `bool`, `char`, `void`, `String` and its view
+// `str`, fixed arrays `[T; N]` and their view `[T]`, `List`, `Map` and `Set`, `Box<T>` (whose
+// fields and methods are reached through it, and which converts to `T` where one is wanted),
+// tuples with fields `.0` and `.1`, optionals, `Result`, function types, handles, `any I` and
+// raw pointers.
+// §4/alias: `type Name = Other` names the same type, usable anywhere the type is, literals and
+// static calls included; an alias may take type parameters.
+// §4/plain-types: plain values (numbers, `bool`, `char`, pointers, and structs, enums, tuples and
+// fixed arrays of them) are copied on assignment.
+
+interface Named {
+    fn name(self): String
+}
+
+struct Point implements Named {
+    x: i64
+    y: i64
+
+    fn sum(self): i64 {
+        return self.x + self.y
+    }
+
+    fn name(self): String {
+        return "point"
+    }
+}
+
+enum Tree {
+    Leaf
+    Node(value: i64, left: Box<Tree>, right: Box<Tree>)
+}
+
+type Scores = Map<String, i64>
+type Pair<T> = (T, T)
+type Points = List<Point>
+
+fn depth(t: Tree): i64 {
+    return match t {
+        Leaf => 0
+        Node(_, l, r) => {
+            const a = depth(l)
+            const b = depth(r)
+            1 + (if a > b { a } else { b })
+        }
+    }
+}
+
+fn swap<T>(p: Pair<T>): Pair<T> {
+    return (p.1.copy(), p.0.copy())
+}
+
+fn takes_point(p: Point): i64 {
+    return p.x
+}
+
+fn apply(f: fn(i64, i64): i64, a: i64, b: i64): i64 {
+    return f(a, b)
+}
+
+fn main() {
+    const a: i8 = -8
+    const b: i16 = 1000
+    const c: i32 = 100000
+    const d: i64 = 10000000000
+    const e: u8 = 255
+    const f: u16 = 65535
+    const g: u32 = 4000000000
+    const h: u64 = 18000000000000000000
+    print("{a} {b} {c} {d} {e} {f} {g} {h}")
+    const x: f32 = 1.5
+    const y: f64 = 0.1
+    print("{x} {y} {true} {'z'}")
+    const text: String = "owned".copy()
+    const view: str = text
+    print("{view} {text.len}")
+    const arr: [i64; 3] = [1, 2, 3]
+    const slice: [i64] = arr[0..2]
+    print("{arr} {slice} {arr.len}")
+    var list: List<i64> = [4]
+    list.push(5)
+    const set = Set<i64> { 1 }
+    const map = Map<str, bool> { "k": true }
+    print("{list} {set} {map}")
+    const t = Tree.Node(1, Box.new(Tree.Node(2, Box.new(Tree.Leaf), Box.new(Tree.Leaf))), Box.new(Tree.Leaf))
+    print(depth(t))
+    const boxed = Box.new(Point { x: 3, y: 4 })
+    const p: Point = boxed
+    print("{boxed.x} {boxed.sum()} {takes_point(boxed)} {p}")
+    const pair = (1, "a")
+    print("{pair.0} {pair.1}")
+    const maybe: i64? = Some(1)
+    const ok: Result<i64> = 2
+    print("{maybe} {ok.is_ok()}")
+    print(apply((m, n) => m * n, 6, 7))
+    const handle = shared Point { x: 1, y: 1 }
+    const any_named: Box<any Named> = Box.new(Point { x: 0, y: 0 })
+    print("{handle.sum()} {any_named.name()}")
+    const nothing: *i64 = null
+    print(nothing == null)
+    // Aliases.
+    var scores = Scores { "ana": 1 }
+    scores["ben"] = 2
+    const empty = Scores.new()
+    print("{scores} {empty.len}")
+    print(swap((1, 2)))
+    const ps: Points = [Point { x: 1, y: 2 }]
+    print(ps.len)
+    // Plain values are copied.
+    var q = Point { x: 1, y: 2 }
+    const r = q
+    q.x = 10
+    print("{q.x} {r.x}")
+    var grid: [[i64; 2]; 2] = [[1, 2], [3, 4]]
+    const row = grid[0]
+    grid[0][0] = 9
+    print("{row} {grid}")
+}

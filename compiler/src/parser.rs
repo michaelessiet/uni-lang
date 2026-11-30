@@ -365,7 +365,12 @@ impl<'a> Parser<'a> {
         let mut attrs = vec![];
         while self.at(&Tok::At) {
             let at = self.advance().span;
-            let name = self.ident()?;
+            // `@export`: `export` is a keyword elsewhere (another spelling of `pub`).
+            let name = if self.at(&Tok::Pub) && self.src.get(self.span().lo as usize..self.span().hi as usize) == Some("export") {
+                Ident { name: "export".into(), span: self.advance().span }
+            } else {
+                self.ident()?
+            };
             let mut arg = None;
             let mut span = at.to(name.span);
             let mut args = None;
@@ -540,6 +545,12 @@ impl<'a> Parser<'a> {
                 f.is_extern = true;
                 f.span = lo.to(f.span);
                 Ok(Item::Fn(f))
+            }
+            // There are no mutable globals (SPEC.md section 5).
+            Tok::Var => {
+                let at = self.span();
+                Err(Diagnostic::new("E0001", "a top-level binding cannot be `var`: there are no mutable globals", at, "only `const` is allowed here")
+                    .suggestion("make it a constant: change `var` to `const`", vec![crate::diag::edit(at, "const")]))
             }
             _ => Err(self.error_expected("a declaration (`fn`, `struct`, `enum`, `const`, `import` or `test`)")),
         }
@@ -978,6 +989,13 @@ impl<'a> Parser<'a> {
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let lo = self.span();
+        // `let x = ...` from other languages (SPEC.md section 5: `let` does not exist).
+        if matches!(self.peek(), Tok::Ident(w) if w == "let") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            let at = self.span();
+            return Err(Diagnostic::new("E0001", "Uni has no `let`: a binding is `const`, or `var` when it changes", at, "write `const` or `var` here")
+                .suggestion("write `const`", vec![crate::diag::edit(at, "const")])
+                .suggestion("write `var`", vec![crate::diag::edit(at, "var")]));
+        }
         match self.peek().clone() {
             Tok::Const | Tok::Var => {
                 let is_var = self.at(&Tok::Var);
@@ -1181,6 +1199,12 @@ impl<'a> Parser<'a> {
             Tok::Ident(n) if n == "_" => Ok(Pattern::Wild(self.advance().span)),
             Tok::Ident(n) if is_type_name(&n) => {
                 let name = self.ident()?;
+                // `Shape.Circle(r)`: the type is known in a pattern (SPEC.md section 9.2).
+                if self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(v) if is_type_name(v)) {
+                    let dot = self.span();
+                    return Err(Diagnostic::new("E0001", "a pattern names a variant without its type", name.span.to(dot), "write the variant's name alone")
+                        .fix(format!("remove `{}.`", name.name), vec![crate::diag::edit(name.span.to(dot), "")]));
+                }
                 let args = if self.eat(&Tok::LParen) {
                     let mut args = vec![];
                     while !self.at(&Tok::RParen) {
@@ -1259,8 +1283,8 @@ impl<'a> Parser<'a> {
     // ---------- expressions ----------
 
     pub fn expr(&mut self) -> PResult<Expr> {
-        let mut l = self.or()?;
-        while self.at(&Tok::QQ) {
+        let l = self.or()?;
+        if self.at(&Tok::QQ) {
             self.advance();
             // `opt ?? return 0`: the right side may leave instead of giving a value.
             let r = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
@@ -1268,9 +1292,10 @@ impl<'a> Parser<'a> {
                 let s = self.jump()?;
                 Expr { kind: ExprKind::Jump(Box::new(s)), span: lo.to(self.prev_span()) }
             } else {
-                self.or()?
+                // `??` groups to the right: `a ?? b ?? c` is `a ?? (b ?? c)` (SPEC.md section 6).
+                self.expr()?
             };
-            l = bin(BinOp::Coalesce, l, r);
+            return Ok(bin(BinOp::Coalesce, l, r));
         }
         Ok(l)
     }
@@ -1721,6 +1746,30 @@ impl<'a> Parser<'a> {
                 if is_type_name(&name.name) && self.at(&Tok::LBrace) && !self.no_struct {
                     return self.struct_lit(e);
                 }
+                // `if Point { x: 1 } == p {`: in a header, `{` opens the body (SPEC.md section 7).
+                if is_type_name(&name.name) && self.at(&Tok::LBrace) && self.no_struct && matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Colon) {
+                    let mut depth = 0;
+                    let mut close = None;
+                    for t in &self.toks[self.pos..] {
+                        match t.tok {
+                            Tok::LBrace => depth += 1,
+                            Tok::RBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(t.span);
+                                    break;
+                                }
+                            }
+                            Tok::Eof => break,
+                            _ => {}
+                        }
+                    }
+                    let mut d = Diagnostic::new("E0001", "a struct literal in the header of `if`, `while`, `for` or `match` goes in parentheses", lo.to(self.span()), "here `{` would open the body");
+                    if let Some(close) = close {
+                        d = d.fix("put the literal in parentheses", vec![crate::diag::edit(Span::new(lo.lo as usize, lo.lo as usize), "("), crate::diag::edit(Span::new(close.hi as usize, close.hi as usize), ")")]);
+                    }
+                    return Err(d);
+                }
                 return Ok(e);
             }
             // `async (req) => { ... }`
@@ -1780,6 +1829,13 @@ impl<'a> Parser<'a> {
                 let m = self.match_expr()?;
                 ExprKind::Match(Box::new(m))
             }
+            // `x++` and `x--` from other languages (SPEC.md section 6: there is no `++`).
+            Tok::Plus | Tok::Minus if self.pos > 0 && self.toks[self.pos - 1].tok == *self.peek() && self.toks[self.pos - 1].span.hi == self.span().lo => {
+                let op = if self.at(&Tok::Plus) { "+" } else { "-" };
+                let both = self.toks[self.pos - 1].span.to(self.span());
+                return Err(Diagnostic::new("E0001", format!("Uni has no `{}{}`", op, op), both, format!("write ` {}= 1`", op))
+                    .fix(format!("write ` {}= 1`", op), vec![crate::diag::edit(both, format!(" {}= 1", op))]));
+            }
             _ => return Err(self.error_expected("an expression")),
         };
         Ok(Expr { kind, span: lo.to(self.prev_span()) })
@@ -1821,7 +1877,7 @@ impl<'a> Parser<'a> {
             let key = self.expr()?;
             let value = if self.eat(&Tok::Colon) { Some(self.expr()?) } else { None };
             entries.push((key, value));
-            self.skip_newlines();
+            // Entries are separated by a comma or a newline (SPEC.md section 3).
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
             }

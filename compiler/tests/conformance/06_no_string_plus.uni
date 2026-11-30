@@ -1,0 +1,5 @@
+// §6/strings: text is not built with `+`; the error says to use interpolation.
+fn main() {
+    const a = "x"
+    print(a + "y")
+}

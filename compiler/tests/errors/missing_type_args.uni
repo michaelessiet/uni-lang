@@ -1,8 +1,8 @@
 struct Pair<A, B> {
     first: A
-    second: B
+    second: List<B>
 }
 
 fn main() {
-    const p = Pair { first: 1, second: 2 }
+    const p = Pair { first: 1, second: [] }
 }

@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support nested tuple bindings yet
+  --> compiler/tests/conformance/23_not_yet_nested_binding.uni:3:15
+   |
+ 3 |     const (a, (b, c)) = (1, (2, 3))
+   |               ^^^^^^ not supported yet

@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support returned mutable views (`&mut T`) yet
+  --> compiler/tests/conformance/23_not_yet_mut_return.uni:2:33
+   |
+ 2 | fn first(mut items: List<i64>): &mut i64 {
+   |                                 ^ not supported yet

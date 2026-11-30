@@ -1,0 +1,57 @@
+// §14/unsafe-ops: inside `unsafe` code may take addresses with `&x`, dereference with `p.*`,
+// index with `p[i]`, read fields through a pointer, call `alloc`, `free`, `Arena`, C and `extern`
+// functions, and cast between pointers and to and from `u64` or `i64` with `as`.
+// §14/unchecked: pointer types, `null` and comparing pointers need no `unsafe`; calling an
+// `unsafe fn` needs an `unsafe` block.
+// §14/alloc: `alloc<T>(count)` gives memory that `free` gives back; `p.field` and `p.method()`
+// reach the value behind a pointer to a struct.
+// §14/arena: `Arena.new(bytes)`, `arena.alloc<T>(count)` and `arena.release()`.
+// §14/pointer-print: a pointer prints as its address, or `null`.
+// §14/pointers §14/alloc-free §14/arena-ops §14/casts §14/through-pointer §14/void-pointer
+// §14/c-calls §14/extern: each of the above, and an `extern fn` called in `unsafe`.
+
+struct Cell {
+    value: i64
+
+    fn doubled(self): i64 {
+        return self.value * 2
+    }
+}
+
+extern fn abs(n: i32): i32
+
+unsafe fn first(p: *i64): i64 {
+    return p[0]
+}
+
+fn main() {
+    var x: i64 = 5
+    const empty: *i64 = null
+    print(empty)
+    print(empty == null)
+    unsafe {
+        const p = &x
+        p.* = 6
+        print("{x} {p.*} {p != null}")
+        const as_int = p as u64
+        const back = as_int as *i64
+        print(back.* + first(back))
+        const cells = alloc<Cell>(3)
+        defer free(cells)
+        for i in 0..3 {
+            cells[i] = Cell { value: i * 10 }
+        }
+        print("{cells[2].value} {cells[1].doubled()}")
+        var arena = Arena.new(64)
+        const nums = arena.alloc<i64>(100)
+        for i in 0..100 {
+            nums[i] = i
+        }
+        print(nums[99])
+        arena.release()
+        print(abs(-7))
+        const raw: *void = p
+        print(raw != null)
+        print("{p}".starts_with("0x"))
+    }
+}

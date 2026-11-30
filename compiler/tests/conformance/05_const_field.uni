@@ -1,0 +1,14 @@
+// §5/const-deep: a field of a `const` struct cannot be assigned, however deep.
+struct Inner {
+    n: i64
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn main() {
+    const o = Outer { inner: Inner { n: 1 } }
+    o.inner.n = 2
+    print(o.inner.n)
+}

@@ -1,0 +1,6 @@
+// §6/constant-folding: a constant shift by the width of the type or more is an error.
+const ONE: u8 = 1
+
+fn main() {
+    print(ONE << 8)
+}
