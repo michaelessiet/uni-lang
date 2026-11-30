@@ -8,4 +8,4 @@ total 6
 failed: negative item -5
 monitor beat 1
 monitor beat 2
-waited at least 250 ms: true
+waited at least 200 ms: true
