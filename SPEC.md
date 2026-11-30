@@ -805,7 +805,11 @@ print(first)                        // E0308 if this line is added
   still be good then: `const first = names[0]`, `defer print(first)`, then
   `names.clear()` is E0308.
 - A function returning a view is taken to view every argument it got by view,
-  so `const top = longest(names)` freezes `names` while `top` is used.
+  so `const top = longest(names)` freezes `names` while `top` is used. It
+  cannot return a view reached through a `shared mut` handle (E0317), as in
+  `return self.bag.items[0]` with `bag` a `shared mut Bag`: another handle
+  could change that object while the caller uses the view. It returns a copy,
+  or the handle, through which the caller's view is checked (section 15).
 
 To keep data across a change, copy it: `const first = names[0].copy()`.
 
@@ -1777,7 +1781,8 @@ object keeps two kinds of counters for the places inside it:
   where the view is next used and before each element. Within a statement, a
   view used after something that may change the object (a call, a builtin, an
   interpolation, a step of an iterator chain) is checked again where it is
-  used, and so is the element a step is given. A mutable view (a `mut`
+  used, and so is the element a step is given; a `defer` checks the views it
+  uses when it runs. A mutable view (a `mut`
   name, a `for mut` element, a `mut` binding) takes the counters again after
   each change made through it. The program stops with
   "a `shared mut` value was changed while a view of it was still in use".
@@ -1792,7 +1797,8 @@ object keeps two kinds of counters for the places inside it:
 - **Handles inside objects.** A view made through a handle kept in another
   `shared mut` object, as in `outer.inner.items[0]`, depends on the place that
   holds the handle too, since replacing it may free the object; a `var` view
-  as much as a `const` one. A handle worked out by a call or an index, as in
+  as much as a `const` one, and a view into a `shared` object whose handle is
+  kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
   has been worked out.
 

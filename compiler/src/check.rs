@@ -4265,6 +4265,7 @@ impl<'a> Checker<'a> {
             ViewSource::Owner(i) => 2 + *i,
             ViewSource::Temp => usize::MAX,
             ViewSource::Locked => usize::MAX - 1,
+            ViewSource::SharedMut => usize::MAX - 2,
         });
         out.dedup();
         out
@@ -4297,6 +4298,10 @@ impl<'a> Checker<'a> {
                     out.push(ViewSource::Temp);
                     self.collect_sources(b, out);
                 }
+            }
+            K::Coerce(Coerce::SharedDeref, b) if matches!(b.ty, Ty::Shared(_, true)) => {
+                out.push(ViewSource::SharedMut);
+                self.collect_sources(b, out);
             }
             K::Field(b, _)
             | K::TupleField(b, _)
@@ -4417,6 +4422,15 @@ impl<'a> Checker<'a> {
                         "cannot return a view of a temporary value",
                         e.span,
                         format!("this value is freed when `{}` returns", fname),
+                    ));
+                    return;
+                }
+                ViewSource::SharedMut => {
+                    self.err(Diagnostic::new(
+                        "E0317",
+                        format!("`{}` cannot return a view into a `shared mut` object", fname),
+                        e.span,
+                        "another handle may change the object while the caller uses the view; return a copy",
                     ));
                     return;
                 }

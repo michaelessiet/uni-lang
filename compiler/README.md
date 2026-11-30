@@ -269,6 +269,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0311 | Copying a value whose type has `drop` and no `copy`, or that holds one |
 | E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
 | E0316 | A type that cannot be copied given to generic code that copies values of it |
+| E0317 | A returned view into a `shared mut` object |
 | E0401 | `match` does not cover a case |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
