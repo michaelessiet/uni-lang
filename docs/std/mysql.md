@@ -1,5 +1,10 @@
 # `mysql`: MySQL and MariaDB databases
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change
+> in a minor release. Importing it warns (W0003) unless the import is written
+> `@experimental import mysql` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 `import mysql` connects to MySQL (5.7 and later, 8.0 and 8.4) and MariaDB (10 and later) over
 the network, runs SQL, and reads the rows back as typed values. The client protocol is written
 in Uni ([`compiler/std/mysql.uni`](../../compiler/std/mysql.uni)) over [`net`](net.md), so no
@@ -9,7 +14,7 @@ Values reach SQL only through `?` placeholders. A statement with values is prepa
 server and the values are sent apart from it, so they are never pasted into SQL text.
 
 ```uni
-import mysql
+@experimental import mysql
 
 async fn main(): Result<void> {
     const db = await mysql.open("mysql://uni:secret@127.0.0.1:3306/shop")?

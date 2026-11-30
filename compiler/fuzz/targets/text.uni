@@ -1,15 +1,15 @@
 // The small text parsers: date.parse, base64 and hex, URL decoding, and the database URLs
 // (redis, mysql, postgres, mongodb).
 // dict: T Z : - + . % %zz %00 %ff @ // :// / ? & = [ ] [::1] redis:// rediss:// mysql:// postgres:// postgresql:// mongodb:// mongodb+srv:// host= port= user= sslmode= dbname= ?protocol= &timeout_ms= ssl-mode= authSource= replicaSet= ==
-import bson
+@experimental import bson
 import date
 import encoding
 import fuzzlib
 import http
-import mongodb
-import mysql
-import postgres
-import redis
+@experimental import mongodb
+@experimental import mysql
+@experimental import postgres
+@experimental import redis
 
 fn one(data: [u8]) {
     const t = fuzzlib.text(data)

@@ -5,7 +5,7 @@
 // (`rediss://localhost:port`); their parts are skipped without them. Each part runs over RESP2
 // and RESP3, and prints the same either way.
 import os
-import redis
+@experimental import redis
 import time
 
 fn config(url: str, protocol: i64): Result<redis.Config> {

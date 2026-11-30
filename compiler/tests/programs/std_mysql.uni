@@ -6,7 +6,7 @@
 // order. RSA is checked by decrypting with the `openssl` command.
 import encoding
 import fs
-import mysql
+@experimental import mysql
 import net
 import process
 

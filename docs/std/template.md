@@ -1,5 +1,10 @@
 # `template`: text and HTML templates
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change
+> in a minor release. Importing it warns (W0003) unless the import is written
+> `@experimental import template` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 `import template`
 
 Fills a template with data from a `json.Value`: the values a program has read with
@@ -10,7 +15,7 @@ rendered as often as needed; errors name the line.
 ```uni
 import fs
 import json
-import template
+@experimental import template
 
 fn main(): Result<void> {
     const page = template.compile(fs.read_text("page.html")?)?

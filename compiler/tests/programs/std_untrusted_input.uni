@@ -5,10 +5,10 @@ import args
 import compress
 import http
 import net
-import postgres
-import redis
+@experimental import postgres
+@experimental import redis
 import regex
-import template
+@experimental import template
 
 // An error's message, or the value.
 fn shown<T: Display>(r: Result<T>): String {
