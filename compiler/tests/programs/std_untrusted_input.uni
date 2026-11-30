@@ -2,6 +2,7 @@
 // (`uni-fuzz parsers`): each gives an error or a value, never a crash. A debug build stopped
 // at most of them; a release build read past the end of a buffer.
 import args
+import compress
 import http
 import net
 import postgres
@@ -91,6 +92,19 @@ async fn main(): Result<void> {
     // Informational answers before the response: the client skips them.
     print(await fetch(l, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"))
     l.close()
+
+    // A gzip member, bytes that are not gzip, then another member: what follows the first
+    // member's end is left alone, whether it comes all at once or in another piece.
+    var data = compress.gzip("one".bytes().to_list())?
+    data.extend([0 as u8, 0, 0])
+    const cut = data.len
+    data.extend(compress.gzip("two".bytes().to_list())?)
+    print(String.from_utf8_lossy(compress.gzip_decode(data)?))
+    const d = compress.gzip_decoder()?
+    var pieces = d.write(data[0..cut])?
+    pieces.extend(d.write(data[cut..data.len])?)
+    pieces.extend(d.finish()?)
+    print(String.from_utf8_lossy(pieces))
 
     // A multipart body that ends right after a boundary.
     const req = http.Request { method: "POST", target: "/", headers: Map<String, String>.new(), body: bytes("--XyZ") }

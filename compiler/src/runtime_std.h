@@ -1713,6 +1713,7 @@ typedef struct uni_zstream {
     bool compress;
     int format;   /* 0 raw deflate, 1 zlib, 2 gzip, 3 gzip or zlib (decompressing only) */
     bool ended;   /* decompressing: the end of the data was reached */
+    bool trailing; /* decompressing: something that is not another gzip member followed the end */
 } uni_zstream;
 
 /* Streams are reached through numbers that are never given out twice, so a stream used after
@@ -1803,8 +1804,14 @@ static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *
             left -= part;
         }
         if (!s->compress && s->ended) {
-            /* Another gzip member may follow; anything else after the end is left alone. */
-            if (s->z.avail_in == 0 || s->format < 2 || s->z.next_in[0] != 0x1f) break;
+            /* Another gzip member may follow; anything else after the end is left alone, and so
+               is everything after that, whichever piece it comes in. */
+            if (s->trailing) break;
+            if (s->z.avail_in == 0 && left == 0) break;
+            if (s->z.avail_in == 0 || s->format < 2 || s->z.next_in[0] != 0x1f) {
+                s->trailing = true;
+                break;
+            }
             uni_z.inflateReset(&s->z);
             s->ended = false;
         }
