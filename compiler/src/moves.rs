@@ -117,6 +117,13 @@ impl<T: Clone + PartialEq> Locals<T> {
         self.len
     }
 
+    /// Sets a value, leaving its chunk shared when the value is already that.
+    fn set(&mut self, i: usize, value: T) {
+        if self[i] != value {
+            self[i] = value;
+        }
+    }
+
     /// Each pair of values of `a` and `b` combined by `f`, which must give `x` for `f(x, x)`:
     /// a chunk the two share is kept as it is.
     fn zip_with(a: &Locals<T>, b: &Locals<T>, f: impl Fn(&T, &T) -> T) -> Locals<T> {
@@ -746,8 +753,9 @@ impl<'a> Mc<'a> {
         if st.dead {
             return;
         }
-        st.stale[local] = None;
-        st.moved[local].clear();
+        // Set only where they change, so that the state stays shared with others (`Locals`).
+        st.stale.set(local, None);
+        st.moved.set(local, vec![]);
         let l = &self.f.locals[local];
         let points = l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]));
         let mut r = if points { self.refs_of(from, st, true) } else { Refs::default() };
@@ -757,8 +765,8 @@ impl<'a> Mc<'a> {
                 b.deep = element;
             }
         }
-        st.borrows[local] = r.borrows;
-        st.via[local] = r.via;
+        st.borrows.set(local, r.borrows);
+        st.via.set(local, r.via);
         if self.exclusive(local) {
             self.into_shared[local] = from.iter().any(|e| self.reaches_shared(e));
         }

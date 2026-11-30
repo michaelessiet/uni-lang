@@ -176,6 +176,8 @@ struct Ctx {
     /// Locals a `defer` uses: they are used when the block ends, after any use written later.
     deferred: Vec<usize>,
     c_names: HashSet<String>,
+    /// For each base of C names, the number to try next (`unique_c_name`).
+    c_name_next: HashMap<String, u32>,
     /// For a closure: (local of the enclosing function, local here, held by pointer).
     captures: Vec<(usize, usize, bool)>,
     /// An owned closure copies what it captures; a borrowed one refers to it.
@@ -226,6 +228,7 @@ impl Ctx {
             local_refs: vec![],
             deferred: vec![],
             c_names: HashSet::new(),
+            c_name_next: HashMap::new(),
             captures: vec![],
             closure_owned: false,
             no_return: None,
@@ -2937,13 +2940,7 @@ impl<'a> Checker<'a> {
         // `_0` is a name, but `0_` is not one in C.
         let trimmed = name.trim_start_matches('_');
         let base = if trimmed.starts_with(|c: char| c.is_ascii_digit()) { format!("v{}_", trimmed) } else { format!("{}_", trimmed) };
-        let mut c_name = base.clone();
-        let mut n = 2;
-        while self.cur.c_names.contains(&c_name) {
-            c_name = format!("{}{}", base, n);
-            n += 1;
-        }
-        self.cur.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(&mut self.cur, base.clone(), &base);
         let id = self.cur.locals.len();
         self.cur.locals.push(ir::Local { name: name.to_string(), ty, c_name, kind, mutable, by_ref: false, decl, kw, sources: vec![] });
         self.cur.local_refs.push(vec![]);
@@ -2985,13 +2982,7 @@ impl<'a> Checker<'a> {
         }
         let by_ref = !c.closure_owned;
         let base = format!("{}_", p.name.trim_start_matches('_'));
-        let mut c_name = base.clone();
-        let mut k = 2;
-        while c.c_names.contains(&c_name) {
-            c_name = format!("{}{}", base, k);
-            k += 1;
-        }
-        c.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(c, base.clone(), &base);
         let id = c.locals.len();
         let sources = if by_ref { p.sources.clone() } else { vec![ViewSource::Owner(id)] };
         c.locals.push(ir::Local {
@@ -3980,13 +3971,7 @@ impl<'a> Checker<'a> {
 
     /// A local the compiler introduces, invisible to the program.
     fn hidden_local(&mut self, hint: &str, ty: Ty, kind: LocalKind, mutable: bool, span: Span) -> usize {
-        let mut c_name = format!("_{}", hint);
-        let mut n = 2;
-        while self.cur.c_names.contains(&c_name) {
-            c_name = format!("_{}{}", hint, n);
-            n += 1;
-        }
-        self.cur.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(&mut self.cur, format!("_{}", hint), &format!("_{}", hint));
         let id = self.cur.locals.len();
         self.cur.locals.push(ir::Local { name: "_".into(), ty, c_name, kind, mutable, by_ref: false, decl: span, kw: None, sources: vec![] });
         self.cur.local_refs.push(vec![]);
@@ -9977,6 +9962,25 @@ impl crate::codegen::FieldTypes for SomeLayouts {
     fn enum_variants(&self, id: usize) -> &[Vec<Ty>] {
         self.enums.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
     }
+}
+
+/// `first` if no local of the function has that C name yet, otherwise `base` followed by the
+/// first number from 2 that gives a new one. The numbers tried are remembered: trying them
+/// all again made a function with many locals of the same name quadratic.
+fn unique_c_name(c: &mut Ctx, first: String, base: &str) -> String {
+    let mut c_name = first;
+    if c.c_names.contains(&c_name) {
+        let next = c.c_name_next.entry(base.to_string()).or_insert(2);
+        loop {
+            c_name = format!("{}{}", base, next);
+            *next += 1;
+            if !c.c_names.contains(&c_name) {
+                break;
+            }
+        }
+    }
+    c.c_names.insert(c_name.clone());
+    c_name
 }
 
 fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
