@@ -4791,9 +4791,13 @@ impl<'a> Checker<'a> {
             (le, re)
         } else {
             let le = self.expr(l, exp);
+            let was_box = matches!(&le.ty, Ty::Boxed(i) if !matches!(**i, Ty::Any(_)));
             let le = if unbox { self.unbox(le) } else { le };
             let lt = le.ty.clone();
-            let re = self.expr(r, Some(&lt));
+            // After a box, only a literal takes its type from the left. Anything else is
+            // checked on its own: an `if` or `match` that gives boxes must not be asked for the
+            // values inside them, which would take each out of a temporary box.
+            let re = if unbox && was_box && !literal(r) { self.expr(r, None) } else { self.expr(r, Some(&lt)) };
             let re = if unbox { self.unbox(re) } else { re };
             (le, re)
         }
