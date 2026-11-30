@@ -85,4 +85,7 @@ fn main(): Result<void> {
     show("k = \"a\u{1}\"")
     // A tab in a string, as itself (found by uni-fuzz: it hung).
     show("k = \"a\tb\"\nm = \"\"\"\tc\"\"\"")
+    // Headers and dotted keys count toward the nesting limit (found by uni-fuzz: the stack ran out).
+    show("[{"a.".repeat(200)}a]")
+    show("x = \{ {"b.".repeat(200)}b = 1 \}")
 }

@@ -224,6 +224,8 @@ const MAX_DEPTH: i64 = 128
 /// found again from a header and changed, then turned into values at the end.
 struct Node {
     kind: i64
+    // How many tables and arrays it is inside, so that building values cannot run out of stack.
+    depth: i64 = 0
     value: Value = Value.Bool(false)
     keys: Map<String, i64> = Map<String, i64>.new()
     items: List<i64> = List<i64>.new()
@@ -331,7 +333,7 @@ struct Parser {
                 self.header()?
             } else {
                 const node = self.current
-                self.key_value(node, 0)?
+                self.key_value(node)?
             }
             self.end_line()?
         }
@@ -366,12 +368,12 @@ struct Parser {
                 if self.nodes[n].kind != TABLES {
                     return self.fail("\"{last}\" is already defined as something other than an array of tables")
                 }
-                const item = self.add(Node { kind: TABLE, explicit: true })
+                const item = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? })
                 self.nodes[n].items.push(item)
                 self.current = item
             } else {
-                const item = self.add(Node { kind: TABLE, explicit: true })
-                var arr = Node { kind: TABLES }
+                const item = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? + 1 })
+                var arr = Node { kind: TABLES, depth: self.child_depth(t)? }
                 arr.items.push(item)
                 const a = self.add(arr)
                 self.nodes[t].keys[last] = a
@@ -387,7 +389,7 @@ struct Parser {
             self.current = n
             return
         }
-        const n = self.add(Node { kind: TABLE, explicit: true })
+        const n = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? })
         self.nodes[t].keys[last] = n
         self.current = n
     }
@@ -405,9 +407,18 @@ struct Parser {
             }
             return self.fail("\"{key}\" is not a table")
         }
-        const made = self.add(Node { kind: TABLE })
+        const made = self.add(Node { kind: TABLE, depth: self.child_depth(t)? })
         self.nodes[t].keys[key] = made
         return made
+    }
+
+    /// The depth of a new node inside node `t`; an error past the limit.
+    fn child_depth(self, t: i64): Result<i64> {
+        const d = self.nodes[t].depth + 1
+        if d > MAX_DEPTH {
+            return self.fail("arrays and tables are nested too deeply")
+        }
+        return d
     }
 
     fn add(mut self, own n: Node): i64 {
@@ -416,7 +427,7 @@ struct Parser {
     }
 
     /// `a.b.c = value` into table `t`.
-    fn key_value(mut self, t: i64, depth: i64): Result<void> {
+    fn key_value(mut self, t: i64): Result<void> {
         const keys = self.key()?
         self.skip_ws()
         if self.peek() != '=' {
@@ -433,7 +444,7 @@ struct Parser {
                 }
                 into = n
             } else {
-                const made = self.add(Node { kind: TABLE, dotted: true })
+                const made = self.add(Node { kind: TABLE, dotted: true, depth: self.child_depth(into)? })
                 self.nodes[into].keys[key] = made
                 into = made
             }
@@ -442,7 +453,7 @@ struct Parser {
         if self.nodes[into].keys.contains(last) {
             return self.fail("the key \"{last}\" is defined twice")
         }
-        const v = self.value(depth)?
+        const v = self.value(self.child_depth(into)?)?
         self.nodes[into].keys[last] = v
     }
 
@@ -497,7 +508,7 @@ struct Parser {
         }
         if c == '[' {
             self.at += 1
-            var arr = Node { kind: ARRAY, frozen: true }
+            var arr = Node { kind: ARRAY, frozen: true, depth: depth }
             while true {
                 self.skip_blank()?
                 if self.peek() == ']' {
@@ -519,13 +530,13 @@ struct Parser {
         }
         if c == '{' {
             self.at += 1
-            const t = self.add(Node { kind: TABLE })
+            const t = self.add(Node { kind: TABLE, depth: depth })
             self.skip_ws()
             if self.peek() == '}' {
                 self.at += 1
             } else {
                 while true {
-                    self.key_value(t, depth + 1)?
+                    self.key_value(t)?
                     self.skip_ws()
                     if self.peek() == ',' {
                         self.at += 1

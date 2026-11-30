@@ -80,5 +80,5 @@ Dates and times are kept as RFC 3339 text with `T` and `Z` in upper case:
 Everything TOML 1.0 forbids is an error: a key or table defined twice, a table header for a
 table made by dotted keys or inline, adding to an inline table or an array, integers that do not
 fit in `i64`, leading zeros, `_` not between digits, invalid escapes, control characters,
-dates that do not exist. Arrays and inline tables may nest 128 deep. Errors name the line:
+dates that do not exist. Tables and arrays may nest 128 deep, headers and dotted keys included. Errors name the line:
 `invalid TOML on line 7: the key "port" is defined twice`.
