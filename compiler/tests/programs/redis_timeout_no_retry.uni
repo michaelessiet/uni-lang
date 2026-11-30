@@ -1,0 +1,65 @@
+// A Redis command that runs out of time is not sent again on another kept connection: the
+// server may still be running it, and a second INCR would count twice. (The pool used to try
+// every kept connection in turn, so a 100 ms limit took 400 ms and ran the command four times.)
+import net
+@experimental import redis
+import time
+
+// Answers PING; never answers GET, but counts it.
+async fn serve(conn: net.Conn, gets: Mutex<i64>) {
+    while true {
+        const part = await conn.read() ?? return
+        if part.len == 0 {
+            return
+        }
+        const text = String.from_utf8_lossy(part)
+        if text.contains("PING") {
+            _ = await conn.write("+PONG\r\n")
+        } else if text.contains("GET") {
+            gets.lock() += 1
+        }
+    }
+}
+
+async fn fake(l: net.Listener, gets: Mutex<i64>) {
+    var open: List<Task<void>> = []
+    while true {
+        match await l.accept(2000) {
+            Ok(conn) => open.push(serve(conn, gets)),
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+async fn ping(r: redis.Client): bool {
+    return (await r.ping()).is_ok()
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const gets = Mutex.new(0)
+    const server = fake(l, gets)
+    var cfg = redis.parse_url("redis://127.0.0.1:{l.port}")?
+    cfg.timeout_ms = 100
+    cfg.max_connections = 4
+    const r = await redis.open(cfg)?
+    // Four connections at once, all kept afterwards.
+    var pings: List<Task<bool>> = []
+    for i in 0..4 {
+        pings.push(ping(r.copy()))
+    }
+    while const p = pings.pop() {
+        print("ping: {await p}")
+    }
+    const started = time.now_ms()
+    const got = await r.get("k")
+    const took = time.now_ms() - started
+    print("timed out: {redis.is_timeout(got.err()!)}")
+    print("within the limit: {took < 300}")
+    print("GETs the server saw: {gets.lock()}")
+    r.close()
+    l.copy().close()
+    server.cancel()
+}

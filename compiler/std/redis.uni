@@ -1567,7 +1567,9 @@ pub struct Client {
             defer self.give(link, healthy)
             const t = await talk(self.config, link.conn!, req, n, limit)
             if const e = t.failure {
-                if link.used && !t.received && tries < self.size {
+                // A kept connection the server had closed goes, and another is tried; not after
+                // a time limit, when the server may still be running the command.
+                if link.used && !t.received && !net.is_timeout(e) && tries < self.size {
                     tries += 1
                     continue
                 }
@@ -1588,7 +1590,9 @@ pub struct Client {
             defer self.give(link, healthy)
             const t = talk_blocking(self.config, link.conn!, req, n, limit)
             if const e = t.failure {
-                if link.used && !t.received && tries < self.size {
+                // A kept connection the server had closed goes, and another is tried; not after
+                // a time limit, when the server may still be running the command.
+                if link.used && !t.received && !net.is_timeout(e) && tries < self.size {
                     tries += 1
                     continue
                 }
