@@ -275,6 +275,9 @@ pub struct Checker<'a> {
     /// What may follow a dot after a value of each type, as seen from each module: worked out
     /// once per type rather than at every dot.
     index_members: HashMap<(Ty, usize), std::sync::Arc<Vec<Member>>>,
+    /// The same after a module or a type: (0 a module, 1 a built-in module, 2 an enum, 3 a
+    /// struct; which one; the module looking).
+    index_static_members: HashMap<(u8, usize, usize), std::sync::Arc<Vec<Member>>>,
     /// Calls of interface methods through a type parameter or `any`: (interface, method, name).
     index_iface_refs: Vec<(usize, usize, Span)>,
     globals: HashMap<String, Sym>,
@@ -813,6 +816,7 @@ impl<'a> Checker<'a> {
             index: None,
             index_refs: vec![],
             index_members: HashMap::new(),
+            index_static_members: HashMap::new(),
             index_iface_refs: vec![],
             src,
             diags: vec![],
@@ -11091,6 +11095,27 @@ impl<'a> Checker<'a> {
         if ix.borrow().dots.iter().rev().take(4).any(|d| d.at == name.span.lo) {
             return;
         }
+        // Worked out once for each module or type: a large program calls `module.f(...)` often.
+        let key = if let Some(m) = self.imported_module(base) {
+            (0, m)
+        } else if let ast::ExprKind::Name(n) = &base.kind {
+            if self.lookup_local(&n.name).is_some() {
+                return;
+            }
+            match (STD_MODULES.iter().position(|m| *m == n.name), self.globals.get(&n.name).copied()) {
+                (Some(i), _) => (1, i),
+                (None, Some(Sym::Enum(e))) => (2, e),
+                (None, Some(Sym::Struct(sid))) => (3, sid),
+                _ => return,
+            }
+        } else {
+            return;
+        };
+        let key = (key.0, key.1, self.cur_module);
+        if let Some(m) = self.index_static_members.get(&key) {
+            ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members: m.clone() });
+            return;
+        }
         let mut members = vec![];
         if let Some(m) = self.imported_module(base) {
             let mut items: Vec<(&String, &(Sym, bool, Span))> = self.own_items[m].iter().filter(|(_, v)| v.1).collect();
@@ -11125,7 +11150,9 @@ impl<'a> Checker<'a> {
         } else {
             return;
         }
-        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members: std::sync::Arc::new(members) });
+        let members = std::sync::Arc::new(members);
+        self.index_static_members.insert(key, members.clone());
+        ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
     }
 
     /// The locals of a function or closure that has just been checked.

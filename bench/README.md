@@ -108,19 +108,20 @@ python3 bench/lsp/gen_project.py /tmp/big
 python3 bench/lsp/measure.py /tmp/big --rounds 20
 ```
 
-On a Linux x86-64 machine (medians):
+On a shared Linux x86-64 machine, medians of two runs of each, measured one after the other
+(the machine's speed varied between the runs by about a third):
 
 | | Before | After |
 |---|---|---|
-| Errors after an edit | 1112 ms | 229 ms |
-| Hover after an edit | 1108 ms | 184 ms |
-| Completion after `x.` | 2162 ms | 150 ms |
-| Completion after 10 keystrokes | 1076 ms | 142 ms |
+| Errors after an edit | 1112, 1505 ms | 229, 316 ms |
+| Hover after an edit | 1108, 1450 ms | 184, 244 ms |
+| Completion after `x.` | 2162, 2768 ms | 150, 202 ms |
+| Completion after 10 keystrokes | 1076, 1471 ms | 142, 195 ms |
 | Hover, nothing changed | 0.6 ms | 0.7 ms |
 
 "After" is: no description of every struct and enum for each parameter and
 `match` (which also made `uni check` faster), what may follow a dot worked out
-once per type, unchanged files not parsed again, old analyses freed on another
+once per type and per module, unchanged files not parsed again, old analyses freed on another
 thread, completion after a dot read from the existing analysis, and requests
 the editor cancels left unanswered. "Errors after an edit" includes a 50 ms
 pause the server waits for typing to stop.
