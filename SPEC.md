@@ -1384,7 +1384,7 @@ versions for a `main` that is not async, tests and worker threads.
 | `compress.gzip_decode(data)`, `zlib_decode(data)`, `deflate_decode(data)`, `decode(data)` | The original bytes; `decode` takes gzip or zlib. Several gzip members one after another are read as one |
 | `compress.gzip_encoder(level)`, `zlib_encoder`, `deflate_encoder` | `Result<Encoder>`, for data that arrives in pieces |
 | `compress.gzip_decoder()`, `zlib_decoder`, `deflate_decoder`, `decoder` | `Result<Decoder>` |
-| `e.write(data)`, `e.finish()`, `e.close()` | The bytes ready so far; the rest, after which the stream is closed; closing without finishing. A decoder's `finish` fails if the data ended too soon |
+| `e.write(data)`, `e.finish()`, `e.close()` | The bytes ready so far; the rest; ending without finishing. `finish` and `close` take the stream, which is also freed when dropped. A decoder's `finish` fails if the data ended too soon |
 
 Compression uses the system's zlib, loaded when it is first needed like
 OpenSSL (`libz.so.1`, or `/usr/lib/libz.1.dylib` on macOS; `UNI_LIBZ` names
@@ -1435,11 +1435,11 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
-| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>` |
+| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>`; `close` takes `l` and stops listening for every copy |
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
-| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
-| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
+| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
@@ -1545,7 +1545,7 @@ async fn main(): Result<void> {
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
 | `db.query(sql, params)` | `Result<List<Row>>`, from one statement |
 | `db.transaction<T>(body)` | `body: fn(Tx): Task<Result<T>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; gives back what `body` returns; other statements wait for it |
-| `db.close()` | After the statements asked for before it; then every use is an error |
+| `db.close()` | After the statements asked for before it; it takes `db`, and every use of a copy afterwards is an error. Without it the connection closes with the last copy |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
 | `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
 | `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
@@ -1622,7 +1622,7 @@ primary. An error the server reports keeps its message and code. See
 | `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
 | `bson.encode(d)`, `bson.decode(bytes)`, `bson.parse_json(text)`, `d.to_json()`, `d.to_ext_json(canonical)`, `bson.object_id()` | Bytes, Extended JSON, new ObjectIds; decoding checks every length and string |
 | `mongodb.connect(url)`, `connect_blocking` | `Result<Client>`; `mongodb://user:pw@host:27017/db?authSource=admin&tls=true` |
-| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop()` | |
+| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop_database()` | |
 | `c.insert_one`, `insert_many`, `find(filter, FindOptions { sort, projection, skip, limit, batch_size, max_time_ms })`, `find_one`, `update_one`, `update_many`, `replace_one`, `delete_one`, `delete_many`, `count_documents`, `distinct`, `aggregate`, `create_index`, `drop_index`, `list_indexes`, `drop`, and `_blocking` versions | A `Cursor` fetches more with `getMore`: `while const d = await cur.next()? { }`, or `to_list()` |
 | `mongodb.error_code(e)`, `mongodb.is_duplicate_key(e)` | The server's code from an error |
 
