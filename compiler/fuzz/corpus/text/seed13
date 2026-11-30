@@ -1,0 +1,1 @@
+host=localhost port=5432 user=me password='a b\' c' dbname=x sslmode=disable

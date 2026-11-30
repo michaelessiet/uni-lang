@@ -4,6 +4,7 @@
 
 mod gen;
 mod harness;
+mod parsers;
 mod reduce;
 mod rng;
 
@@ -20,6 +21,9 @@ fn usage() -> ! {
   uni-fuzz front [--seeds A..B] [--time SECS]    only the front-end fuzzing (broken source)
   uni-fuzz reduce FILE [--kind KIND] [-o OUT]    shrink a failing program, keeping its failure
   uni-fuzz features                              list the feature names
+  uni-fuzz parsers [TARGET,...] [--time SECS] [--jobs N] [--replay] [--modes debug,release]
+                                                 fuzz the standard library's parsers (fuzz/targets)
+  uni-fuzz parser-one TARGET FILE                run one input through a parser target
 
 options:
   --uni PATH     the compiler (default: compiler/target/release/uni, or $UNI)
@@ -44,6 +48,30 @@ pub struct Args {
     pub opts: gen::Options,
     pub kind: Option<String>,
     pub output: Option<PathBuf>,
+    pub replay: bool,
+    pub parser_modes: Vec<String>,
+}
+
+impl Args {
+    /// Arguments with nothing set but the compiler, for helper threads.
+    pub fn with_uni(uni: PathBuf) -> Args {
+        Args {
+            rest: vec![],
+            seeds: None,
+            time: None,
+            jobs: 1,
+            quick: false,
+            front: false,
+            sanitize: true,
+            out: PathBuf::new(),
+            uni,
+            opts: gen::Options { without: vec![], with: vec![] },
+            kind: None,
+            output: None,
+            replay: false,
+            parser_modes: vec![],
+        }
+    }
 }
 
 fn default_uni() -> PathBuf {
@@ -71,6 +99,8 @@ fn parse_args() -> (String, Args) {
         opts: gen::Options { without: vec![], with: vec![] },
         kind: None,
         output: None,
+        replay: false,
+        parser_modes: vec![],
     };
     while let Some(x) = it.next() {
         let mut val = || it.next().unwrap_or_else(|| usage());
@@ -90,6 +120,8 @@ fn parse_args() -> (String, Args) {
             "--with" => a.opts.with.push(val()),
             "--without" => a.opts.without.push(val()),
             "--kind" => a.kind = Some(val()),
+            "--replay" => a.replay = true,
+            "--modes" => a.parser_modes = val().split(',').map(|x| x.to_string()).collect(),
             "-o" => a.output = Some(PathBuf::from(val())),
             "-h" | "--help" => usage(),
             _ if x.starts_with('-') => usage(),
@@ -134,6 +166,8 @@ fn main() {
             let file = args.rest.first().cloned().unwrap_or_else(|| usage());
             std::process::exit(reduce::run(&args, &PathBuf::from(file)));
         }
+        "parsers" => std::process::exit(parsers::run(&args, args.replay)),
+        "parser-one" => std::process::exit(parsers::one(&args)),
         _ => usage(),
     }
 }

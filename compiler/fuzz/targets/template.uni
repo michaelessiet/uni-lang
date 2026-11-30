@@ -1,0 +1,34 @@
+// template.compile on any text, rendered with the JSON after a zero byte. The first byte's
+// low bit turns off HTML escaping.
+// dict: {{ }} {{{ }}} {{& {{# {{/ {{! {{else}} #if #unless #each /if /unless /each @index @key @first @last this . .. \n
+import fuzzlib
+import json
+import template
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const html = data[0] & 1 == 0
+    const (t, d) = fuzzlib.split(data[1..data.len])
+    const text = fuzzlib.text(t)
+    const value = json.parse(fuzzlib.text(d)) ?? json.object()
+    match template.compile(text, html: html) {
+        Ok(tpl) => {
+            match tpl.render(value) {
+                Ok(s) => fuzzlib.check_text("render", s),
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    fuzzlib.check_text("escape_html", template.escape_html(text))
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

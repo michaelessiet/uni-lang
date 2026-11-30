@@ -742,6 +742,8 @@ pub fn run(args: &Args, start: Instant) -> i32 {
             opts: gen::Options { without: args.opts.without.clone(), with: args.opts.with.clone() },
             kind: None,
             output: None,
+            replay: false,
+            parser_modes: vec![],
         };
         handles.push(std::thread::spawn(move || {
             let mut done = 0u64;
@@ -833,6 +835,8 @@ pub fn front_only(args: &Args, start: Instant) -> i32 {
         opts: gen::Options { without: args.opts.without.clone(), with: args.opts.with.clone() },
         kind: None,
         output: None,
+        replay: false,
+        parser_modes: vec![],
     };
     // Front-end only: no differential builds.
     run_front(&a, start)

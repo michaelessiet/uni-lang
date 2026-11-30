@@ -70,6 +70,21 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: compiler/fuzz
         run: cargo build --release && ./target/release/uni-fuzz run --seeds 0..120 --jobs 2 --quick --front
+      # The standard library's parsers of untrusted input (CONTRIBUTING.md, "Fuzzing"): every
+      # input in compiler/fuzz/corpus, the regressions among them, then a minute of mutated
+      # ones, through each target in compiler/fuzz/targets built with ASan and UBSan, in debug
+      # and with --release. A new failure names the target, and the input is kept as below.
+      - name: Parser fuzzing (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler/fuzz
+        run: ./target/release/uni-fuzz parsers --time 60 --jobs 2
+      - name: Keep what the fuzzers found
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: compiler/fuzz/work/**/failures/
+          if-no-files-found: ignore
 
   editors:
     name: Editors and highlighters

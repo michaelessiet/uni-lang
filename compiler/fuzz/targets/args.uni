@@ -1,0 +1,71 @@
+// args: a parser with flags, options, choices, repeated values, positionals and a command,
+// given any list of arguments (the input split at zero bytes).
+// dict: -- - -v -vv -n --name --name= --level --level=info --count= --tag serve --port -- -h --help =
+import args
+import fuzzlib
+
+fn make(commands: bool): args.Parser {
+    var p = args.parser("tool", about: "Does things.")
+    p.flag("verbose", short: "v", help: "Say more")
+    p.option("name", short: "n", default: Some("anon"))
+    p.option("level", choices: ["debug", "info", "warn"])
+    p.option("tag", many: true)
+    p.option("count", value_name: "N")
+    if !commands {
+        p.positional("first", required: false, default: Some("a"))
+        p.positional("file", required: false, many: true)
+        return p
+    }
+    var serve = args.parser("serve", about: "Serves.")
+    serve.option("port", short: "p", required: true)
+    serve.flag("tls")
+    p.command(serve)
+    return p
+}
+
+fn one(data: [u8]) {
+    var argv = List<String>.new()
+    var start = 0
+    for i in 0..data.len + 1 {
+        if i == data.len || data[i] == 0 {
+            argv.push(fuzzlib.text(data[start..i]))
+            start = i + 1
+        }
+    }
+    try_parse(make(false), argv, false)
+    try_parse(make(true), argv, true)
+}
+
+fn try_parse(p: args.Parser, argv: [String], commands: bool) {
+    var list = List<str>.new()
+    for a in argv {
+        list.push(a)
+    }
+    match p.parse(list) {
+        Ok(a) => {
+            _ = a.flag("verbose")
+            _ = a.count("verbose")
+            _ = a.get("name")
+            _ = a.get("level")
+            _ = a.all("tag")
+            if !commands {
+                _ = a.all("file")
+                _ = a.get("first")
+            }
+            _ = a.int("count")
+            _ = a.command()
+            if const h = a.help() {
+                fuzzlib.check_text("help", h)
+            }
+        }
+        Err(e) => fuzzlib.check_text("error", e.message),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

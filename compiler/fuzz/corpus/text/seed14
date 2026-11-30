@@ -1,0 +1,1 @@
+mongodb://u:p@h1:27017,h2:27018/db?replicaSet=rs0&authSource=admin&tls=true&w=majority

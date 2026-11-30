@@ -1,0 +1,49 @@
+name: Fuzzing (nightly)
+
+# A longer run of both fuzzers than CI's (CONTRIBUTING.md, "Fuzzing"): random programs through
+# the compiler, and mutated input through the standard library's parsers. Each night starts
+# from new seeds. What they find is kept as an artifact: the failing program or input and a
+# report, to reduce and add as a test.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes for each fuzzer
+        default: "30"
+
+jobs:
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Build
+        run: |
+          cd compiler && cargo build --release
+          cd fuzz && cargo build --release
+      - name: Compiler
+        working-directory: compiler/fuzz
+        run: |
+          start=$(( $(date +%s) % 1000000 * 1000 ))
+          ./target/release/uni-fuzz run --seeds $start..$((start + 1000000)) --time $(( ${MINUTES:-30} * 60 )) --jobs 2 --front
+        env:
+          MINUTES: ${{ inputs.minutes }}
+      - name: Parsers
+        if: success() || failure()
+        working-directory: compiler/fuzz
+        run: ./target/release/uni-fuzz parsers --time $(( ${MINUTES:-30} * 60 )) --jobs 2
+        env:
+          MINUTES: ${{ inputs.minutes }}
+      - name: Keep what the fuzzers found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: compiler/fuzz/work/**/failures/
+          if-no-files-found: ignore

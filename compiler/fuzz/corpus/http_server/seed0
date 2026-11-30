@@ -1,0 +1,4 @@
+GET /users/42?sort=name&x=%41+b HTTP/1.1
+host: x
+cookie: c=1; theme=dark
+
