@@ -1,0 +1,23 @@
+// Writing over TLS to a client that has gone is an error, not the end of the program. OpenSSL
+// writes with `write`, which raised SIGPIPE and killed a TLS server whenever a client closed
+// its connection before reading the whole response.
+import net
+
+async fn main(): Result<void> {
+    const l = net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    const raw = await net.connect("127.0.0.1", l.port)?
+    const handshake = net.start_tls(raw, "localhost", verify: false)
+    const served = await l.accept(5000)?
+    const client = await handshake?
+    client.close()
+    var chunk = "x".repeat(65536)
+    var failed = false
+    for i in 0..200 {
+        if (await served.write(chunk)).is_error() {
+            failed = true
+            break
+        }
+    }
+    print("writing to a client that closed failed: {failed}")
+    print("still running")
+}

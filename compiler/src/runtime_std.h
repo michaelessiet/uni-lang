@@ -659,6 +659,45 @@ static void uni_sys_tls_server_free(int64_t ctx) {
     if (ctx) uni_ssl.SSL_CTX_free((void *)(intptr_t)ctx);
 }
 
+/* OpenSSL writes to the socket with `write`, which raises `SIGPIPE` when the other side has gone.
+ * Around each TLS call that may write, the signal is held back on this thread, and one it raised
+ * is taken away again, so the call fails with an error instead of ending the program. macOS
+ * marks the socket itself (`SO_NOSIGPIPE`). */
+typedef struct {
+#if !defined(SO_NOSIGPIPE)
+    sigset_t old;
+#endif
+    int unused;
+} uni_sigpipe_guard;
+
+static void uni_sigpipe_hold(uni_sigpipe_guard *g) {
+    (void)g;
+#if !defined(SO_NOSIGPIPE)
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &set, &g->old);
+#endif
+}
+
+static void uni_sigpipe_release(uni_sigpipe_guard *g) {
+    (void)g;
+#if !defined(SO_NOSIGPIPE)
+    int code = errno;
+    if (code == EPIPE && !sigismember(&g->old, SIGPIPE)) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+        struct timespec zero = {0, 0};
+        while (sigtimedwait(&set, NULL, &zero) < 0 && errno == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK, &g->old, NULL);
+    errno = code;
+#endif
+}
+
+#define UNI_SSL_GUARDED(call) ({ uni_sigpipe_guard _g; uni_sigpipe_hold(&_g); __auto_type _r = (call); uni_sigpipe_release(&_g); _r; })
+
 /* ---------- operations on sockets ---------- */
 
 /* `write` to a pipe whose reader may have gone: an error instead of `SIGPIPE`. macOS marks the
@@ -745,7 +784,7 @@ static int uni_netop_attempt(uni_io *io) {
         int max = op->max > (1 << 30) ? (1 << 30) : (int)op->max;
         if (op->ssl) {
             uni_ssl.ERR_clear_error();
-            int n = uni_ssl.SSL_read(op->ssl, op->val.ptr, max);
+            int n = UNI_SSL_GUARDED(uni_ssl.SSL_read(op->ssl, op->val.ptr, max));
             if (n > 0) {
                 op->val.len = n;
                 return uni_netop_done(op, true);
@@ -776,7 +815,7 @@ static int uni_netop_attempt(uni_io *io) {
             int chunk = left > (1 << 30) ? (1 << 30) : (int)left;
             if (op->ssl) {
                 uni_ssl.ERR_clear_error();
-                int n = uni_ssl.SSL_write(op->ssl, op->data.ptr + op->sent, chunk);
+                int n = UNI_SSL_GUARDED(uni_ssl.SSL_write(op->ssl, op->data.ptr + op->sent, chunk));
                 if (n > 0) {
                     op->sent += n;
                     continue;
@@ -819,7 +858,7 @@ static int uni_netop_attempt(uni_io *io) {
     case UNI_OP_TLS_CONNECT:
     case UNI_OP_TLS_ACCEPT: {
         uni_ssl.ERR_clear_error();
-        int r = op->kind == UNI_OP_TLS_CONNECT ? uni_ssl.SSL_connect(op->ssl) : uni_ssl.SSL_accept(op->ssl);
+        int r = UNI_SSL_GUARDED(op->kind == UNI_OP_TLS_CONNECT ? uni_ssl.SSL_connect(op->ssl) : uni_ssl.SSL_accept(op->ssl));
         if (r == 1) {
             op->ival = (int64_t)(intptr_t)op->ssl;
             op->ssl = NULL;
@@ -1173,7 +1212,7 @@ static int64_t uni_sys_local_port(int64_t fd) {
 
 static void uni_sys_close(int64_t fd, int64_t tls) {
     if (tls) {
-        uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+        UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
         uni_ssl.SSL_free((void *)(intptr_t)tls);
     }
     if (fd >= 0) close((int)fd);
@@ -1183,12 +1222,12 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
  * accept wakes up, and the other side sees the end. The descriptor stays open, so it cannot be
  * reused while something still holds it; `uni_sys_close` frees it. */
 static void uni_sys_shutdown(int64_t fd, int64_t tls) {
-    if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+    if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
     if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
 }
 
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
-    if (tls) uni_ssl.SSL_shutdown((void *)(intptr_t)tls);
+    if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
     else shutdown((int)fd, SHUT_WR);
 }
 
