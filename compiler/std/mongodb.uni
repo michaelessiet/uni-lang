@@ -706,6 +706,10 @@ pub struct Scram {
         if i < 4096 {
             return error("SCRAM login failed: the server asked for {iterations} iterations, fewer than 4096")
         }
+        // A server that asked for billions would keep the client working for hours.
+        if i > 1000000 {
+            return error("SCRAM login failed: the server asked for {i} iterations, more than 1000000")
+        }
         if salted.len > 0 {
             self.salted = List<u8>.new()
             self.salted.extend(salted)

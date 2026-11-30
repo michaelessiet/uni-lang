@@ -88,7 +88,11 @@ parameters, all optional:
 | `ssl-mode` | `disabled`, `preferred` (the default), `required`, `verify-ca` or `verify-identity`; see TLS below |
 | `ssl-ca` | A PEM file of the certificates to trust for `verify-ca` and `verify-identity` |
 | `connect-timeout` | Milliseconds that connecting, TLS and logging in may take together; 10000 if not given |
-| `timeout` | Milliseconds each read and write of a statement may wait; 0, the default, for no limit |
+| `timeout` | Milliseconds each read and write of a statement may wait; 0, the default, for no limit. Past it the connection is closed |
+| `query-timeout` | Milliseconds a statement may run; past it the client sends `KILL QUERY` (below). 0, the default, for no limit |
+| `acquire-timeout` | Milliseconds a statement may wait for a connection when all are in use; 30000 if not given, 0 for ever |
+| `idle-timeout` | Milliseconds a connection may wait unused in the pool before it is closed rather than used; 600000 (10 min) if not given |
+| `max-lifetime` | Milliseconds a connection may live; then it is closed when next given back or taken; 3600000 (1 h) if not given |
 | `max-connections` | The most connections the pool opens; 10 if not given |
 
 Names may be written with `_` for `-` and in any case. An unknown parameter is an error, so a
@@ -97,7 +101,8 @@ misspelled one does not go unnoticed.
 ## `Config`
 
 `Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms,
-max_connections }`, all `pub`, with the defaults above (`host` is `localhost`). `print(config)`
+query_timeout_ms, max_connections, acquire_timeout_ms, idle_timeout_ms, max_lifetime_ms }`, all
+`pub`, with the defaults above (`host` is `localhost`). `print(config)`
 shows it as a URL without the password. `SslMode` is `Disabled`, `Preferred`, `Required`,
 `VerifyCa` or `VerifyIdentity`, and prints as its URL name.
 
@@ -216,7 +221,15 @@ Operations give a `Result`, whose message says what failed:
   (using password: YES) (error 1045, SQLSTATE 28000)`, and the same start for TLS problems and
   plugins that are not supported.
 - `cannot connect to db.example.com:3306: Connection refused`, as from `net`.
-- An operation past its time limit ends in `timed out`, which `net.is_timeout(e)` recognizes.
+- An operation past its time limit ends in `timed out`, which `mysql.is_timeout(e)` (and
+  `net.is_timeout(e)`) recognizes.
+- **Time limits.** Every connection has TCP keep-alive, so a server that vanishes is noticed
+  within about two minutes even with no limit set. A statement past `query_timeout_ms` is
+  stopped with `KILL QUERY` and its connection id, sent from a second connection; it fails with
+  error 1317 and an error `mysql.is_timeout` recognizes, and its connection stays in the pool.
+  If it has not stopped within `connect_timeout_ms` more, the connection is closed. A
+  connection that waited over 10 s in the pool is checked with a ping before use, and one that
+  waited `idle_timeout_ms` or lived `max_lifetime_ms` is closed instead.
 - `the database is closed`, for any operation after `close`.
 - `cannot read the MySQL URL: ...`, naming what is wrong but never the password.
 

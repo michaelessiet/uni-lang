@@ -232,8 +232,8 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
                 c.application_name = value.copy()
             }
         }
-        "sslrootcert" | "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
-            return error("the option {key} is not supported; for a certificate authority of your own, name its file in SSL_CERT_FILE")
+        "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
+            return error("the option {key} is not supported: client certificates, revocation lists, password files, services and Kerberos are not")
         }
         _ => c.settings[key] = value.copy()
     }
@@ -1991,6 +1991,10 @@ pub struct Scram {
         const i = i64.parse(iterations) ?? 0
         if i < 1 {
             return error("the server's SCRAM iteration count \"{iterations}\" is not a positive number")
+        }
+        // A server that asked for billions would keep the client working for hours.
+        if i > 1000000 {
+            return error("the server's SCRAM iteration count, {i}, is more than 1000000")
         }
         const salted = crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, i, 32)
         const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())
