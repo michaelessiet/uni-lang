@@ -613,6 +613,11 @@ fn suggest(name: str, names: [String], prefix: str): String {
     var best = "".copy()
     var best_distance = 3
     for n in names {
+        // The distance is at least the difference in length; a long argument is not compared
+        // byte by byte with every name.
+        if name.len > n.len + 2 || n.len > name.len + 2 {
+            continue
+        }
         const d = distance(name, n)
         if d < best_distance && d * 3 <= n.len + 1 {
             best_distance = d
