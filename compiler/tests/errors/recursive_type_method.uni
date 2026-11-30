@@ -9,15 +9,6 @@ enum Fail implements Display {
     }
 }
 
-struct Node {
-    next: Node?
-    n: i64
-
-    fn value(self): i64 {
-        return self.n
-    }
-}
-
 fn main() {
     print(Fail.Empty)
 }

@@ -4,10 +4,3 @@ error[E0119]: `Fail` contains itself, so it has no fixed size
  4 |     Wrapped(f: Fail)
    |                ^^^^ stored inline here
 suggestion: store it on the heap: change `Fail` to `Box<Fail>`
-
-error[E0119]: `Node` contains itself, so it has no fixed size
-   --> compiler/tests/errors/recursive_type_method.uni:13:11
-    |
- 13 |     next: Node?
-    |           ^^^^^ stored inline here
-suggestion: store it on the heap: change `Node?` to `Box<Node?>`
