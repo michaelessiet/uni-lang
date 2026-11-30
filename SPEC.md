@@ -342,6 +342,8 @@ Precedence, highest first. Binary operators of one level group to the left,
 
 ## 7. Statements and control flow [core]
 
+The statements that direct control: <!--§7/forms-->
+
 ```uni
 if n % 15 == 0 {
     print("FizzBuzz")
@@ -377,14 +379,19 @@ defer file.close()              // runs when the enclosing block exits
 ```
 
 - `match` (section 9.2) is a statement or a value; an arm may carry a guard,
-  `Some(n) if n > 10 => ...`.
-- `break` and `continue` apply to the innermost loop.
+  `Some(n) if n > 10 => ...`. <!--§7/match-guard-->
+- `break` and `continue` apply to the innermost loop. <!--§7/break-continue-->
+- A range `a..b` runs from `a` up to but not including `b`, `a..=b` up to
+  and including `b`, and `.step(n)` goes by `n`, which must be positive (a
+  bug otherwise, checked in debug builds). An empty range runs no pass, and a
+  range never wraps around: `250..=255` of `u8` runs six passes. <!--§7/ranges-->
 - `return` is always explicit. A function with no return type returns `void`.
   A function returning `void` or `Result<void>` may end without a `return`.
   So may a function whose last statement is a `match` or `if`/`else` that
-  returns in every branch.
+  returns in every branch. Any other function that can reach its end is
+  E0402. <!--§7/return-->
 - In the header of `if`, `while`, `for` and `match`, a `{` always opens the
-  body. Wrap a struct literal or a trailing-block call in parentheses there.
+  body. Wrap a struct literal or a trailing-block call in parentheses there. <!--§7/header-brace-->
 - `defer expr` runs `expr` whenever the enclosing block exits: at its end,
   and on `return`, `break`, `continue` and `?` out of it, and when a task is
   cancelled. Deferred expressions and the drops of values declared in the
@@ -392,10 +399,12 @@ defer file.close()              // runs when the enclosing block exits
   computed. A deferred expression cannot use `?` (E0406) or `await`. What it
   moves is moved when it runs, so `defer conn.close()` with `close(own self)`
   leaves `conn` usable until the block ends; moving `conn` elsewhere after the
-  `defer` is E0301.
+  `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
-  checked in debug builds and in tests, and removed in release builds.
-- `panic("message")` stops the program in every build.
+  checked in debug builds and in tests, and removed in release builds,
+  condition and all. <!--§7/assert-->
+- `panic("message")` stops the program in every build, writing the message
+  and its place to standard error, with exit status 101. <!--§7/panic-->
 
 ## 8. Functions [core]
 
@@ -413,7 +422,10 @@ greet("Ada")
 greet("Grace", greeting: "Welcome")     // any argument may be passed by name
 ```
 
-Parameter and return types are always written. Local types are inferred.
+Parameter and return types are always written. Local types are inferred. <!--§8/signatures-->
+
+A parameter may have a default value, and any argument may be passed by name;
+the arguments without a name come first, in order. <!--§8/defaults-->
 
 A named function is a value of a `fn` type wherever one is expected:
 `list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
@@ -423,27 +435,29 @@ generic function takes its type arguments from the expected type
 arguments, as a call would (section 21). Extern and `@blocking` functions,
 functions with `mut` or `own` parameters or that return a view, and async
 functions with arguments they cannot copy cannot be used this way (E0139);
-wrap the call in a closure instead.
+wrap the call in a closure instead. <!--§8/fn-values-->
 
 ### 8.1 Parameter modes
 
-| Written | Meaning | At the call site |
+| Written | Meaning | At the call site <!--§8.1/modes--> |
 |---|---|---|
 | `x: T` | Read-only. The function may read `x` but not modify or keep it | `f(x)` |
 | `mut x: T` | The function may modify the caller's value in place | `f(mut x)` |
 | `own x: T` | The function takes ownership; the caller can no longer use `x` | `f(x)` |
 
 - Plain values are copied in all three modes, so `own` only matters for types
-  that own memory.
+  that own memory. The copy is made when the arguments are worked out, so a
+  plain value may be passed beside a `mut` argument it comes from:
+  `place(mut grid, grid)` gives the function the grid as it was. <!--§8.1/plain-copied-->
 - `mut` must be written at the call site so that mutation is visible to a
-  reviewer. `own` needs no marker because using the value afterwards is a
-  compile error.
-- Two `mut` arguments, or a `mut` argument and any other argument, may not
-  overlap. This is what lets the compiler tell the C compiler that pointers do
-  not alias.
+  reviewer (E0202). `own` needs no marker because using the value afterwards
+  is a compile error. <!--§8.1/call-site-->
+- Two `mut` arguments, or a `mut` argument and any other argument that is not
+  copied, may not overlap (E0208). This is what lets the compiler tell the C
+  compiler that pointers do not alias. <!--§8.1/no-overlap-->
 - Methods take `self`, `mut self` or `own self` as their first parameter. A
   method call needs no marker on the receiver; a `mut self` method requires the
-  receiver to be a `var`.
+  receiver to be a `var` (E0201). <!--§8.1/methods-->
 
 ### 8.2 Closures
 
@@ -461,26 +475,29 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   inferred from the expected function type, or written `(x: i64) => ...`. Without an
   expected type, the closure returns the type of its body or of its first `return`. A `?`
   in it makes that a `Result` with the error `?` passes on (or an optional), and a plain
-  value returned then is its success value: `(t: str) => { const n = i64.parse(t)?; return n + 1 }`
-  returns `Result<i64>`, and a body that returns nothing, `Result<void>`.
+  value returned then is its success value: `(t: str) => i64.parse(t)? + 1`
+  returns `Result<i64>`, and a body that returns nothing, `Result<void>`. <!--§8.2/syntax-->
 - A closure passed to a generic function or method is checked after the other arguments,
   with the parameter types they have told. A type parameter that appears only in the
   closure's result is told by what the closure returns: with
   `fn transaction<T>(own body: fn(Tx): Task<Result<T>>): Result<T>`,
-  `db.transaction(async (tx) => { ...; return id })` makes `T` the type of `id`. An expected
+  `db.transaction(async (tx) => { ... return id })` makes `T` the type of `id`. An expected
   `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
   returned is its success value, and a body that returns only errors or nothing makes it
   `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
-  write the type arguments out (E0107).
+  write the type arguments out (E0107). <!--§8.2/generic-inference-->
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
-  there are no other arguments. `return` is not allowed inside a trailing block.
+  there are no other arguments. `return` is not allowed inside a trailing
+  block (E0405), nor in a closure given to an iterator method such as `map`,
+  whose body becomes part of the chain's loop: there the body's last
+  expression is its value. <!--§8.2/trailing-block-->
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
-  modify the variables around it, cannot be stored, and costs nothing.
+  modify the variables around it, cannot be stored, and costs nothing. <!--§8.2/borrowed-->
 - A closure that is returned, stored in a field or a variable, or passed to an
   `own` parameter is **owned**: every variable it uses is moved (or copied, if
   plain) into it when it is made. It cannot capture views. If it captures
-  anything, it allocates once.
+  anything, it allocates once. <!--§8.2/owned-->
 - An owned closure never changes what it captured (E0209). A change would go
   to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
   change `n`. And since calling a `fn` value changes nothing, any `fn` value
@@ -490,7 +507,7 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   what it captured is hidden by its type.) State that lasts between calls is kept where its type
   says it can change: a `shared mut` value or a `Mutex` whose handle the
   closure captures, or a struct with a `mut self` method in place of the
-  closure:
+  closure: <!--§8.2/owned-no-change-->
 
   ```uni
   fn counter(): fn(): i64 {
@@ -502,22 +519,24 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   }
   ```
 - `async (params) => body` is a closure whose body may `await`; calling it
-  starts a task (section 21).
+  starts a task (section 21). <!--§8.2/async-closure-->
 
 ### 8.3 Generic calls
 
 `alloc<f32>(n)` and `List<i64>.new()` pass type arguments explicitly. `name<`
 is read as a type-argument list when its contents are types and it is followed
-by `(` or `.`.
+by `(` or `.`. <!--§8.3/explicit-->
 
 A method's own type arguments are written the same way, after its name:
 `items.iter().map<f64>(half)`, `db.transaction<i64>(body)`,
 `Holder<i64>.pair<String>(a, b)`. The type's own come from the value, or are
-written after the type. A method without type parameters takes none (E0103).
+written after the type. A method without type parameters takes none (E0103). <!--§8.3/method-type-args-->
 
 Type arguments may be left out when the arguments determine them:
 `largest(scores)`, or `Box.new(value)`, which moves `value` into a new
-`Box<T>`.
+`Box<T>`. A generic struct's literal takes them from the expected type or
+from the values of its fields: `Holder { value: 20 }` is a `Holder<i64>`.
+Where nothing tells them, they are written out (E0107). <!--§8.3/inferred-->
 
 ## 9. Structs, enums, optionals and errors [core]
 

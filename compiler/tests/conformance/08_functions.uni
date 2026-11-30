@@ -1,0 +1,111 @@
+// §8/signatures: parameter and return types are written; the types of locals are inferred.
+// §8/defaults: a parameter may have a default, and any argument may be passed by name.
+// §8/fn-values: a named function is a value of a `fn` type wherever one is expected, a generic
+// one taking its type arguments from the expected type, and an `async fn` is a value of type
+// `fn(A): Task<R>`.
+// §8.1/modes: a read-only parameter may be read; a `mut` one is changed in place, with `mut`
+// written at the call; an `own` one takes ownership.
+// §8.1/plain-copied: plain values are copied in all three modes, so a plain value may be
+// passed beside a `mut` argument it comes from: the copy is made when the arguments are worked
+// out, and the function's changes do not reach it, in debug and release builds alike.
+// §8.1/methods: methods take `self`, `mut self` or `own self`; a call needs no marker on the
+// receiver.
+import time
+
+struct Counter {
+    n: i64
+
+    fn get(self): i64 {
+        return self.n
+    }
+
+    fn bump(mut self) {
+        self.n += 1
+    }
+
+    fn finish(own self): i64 {
+        return self.n * 100
+    }
+}
+
+fn greet(name: str, greeting: str = "Hello", excited: bool = false): String {
+    const mark = if excited { "!" } else { "." }
+    return "{greeting}, {name}{mark}"
+}
+
+fn double(n: i64): i64 {
+    return n * 2
+}
+
+fn identity<T>(x: T): T {
+    return x.copy()
+}
+
+fn shorter(a: str, b: str): bool {
+    return a.len < b.len
+}
+
+async fn later(n: i64): i64 {
+    await time.sleep(1)
+    return n + 1
+}
+
+fn grow(mut items: List<i64>, n: i64) {
+    items.push(n)
+}
+
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+    e: i64
+    f: i64
+    g: i64
+    h: i64
+}
+
+fn absorb(mut p: Big, q: Big, own r: Big): i64 {
+    p.a = 5
+    return q.a + r.a
+}
+
+fn take(own items: List<i64>): i64 {
+    return items.len
+}
+
+fn scale(mut p: (i64, i64), own q: (i64, i64), r: (i64, i64)): i64 {
+    p.0 = 100
+    return p.0 + q.0 + r.0
+}
+
+async fn main() {
+    print(greet("Ada"))
+    print(greet("Grace", greeting: "Welcome"))
+    print(greet(excited: true, name: "Lin"))
+    var words: List<str> = ["ccc", "a", "bb"]
+    words.sort_by(shorter)
+    print(words)
+    print([1, 2, 3].iter().map(double).to_list())
+    const f = double
+    print(f(21))
+    const id: fn(str): str = identity
+    print(id("same"))
+    const start: fn(i64): Task<i64> = later
+    print(await start(1))
+    // Parameter modes.
+    var items: List<i64> = [1]
+    grow(mut items, 2)
+    print(items)
+    print(take(items))
+    var pair = (1, 2)
+    const n = scale(mut pair, pair, pair)
+    print("{n} {pair}")
+    var big = Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+    print(absorb(mut big, big, big))
+    print(big.a)
+    var c = Counter { n: 1 }
+    c.bump()
+    print(c.get())
+    print(c.finish())
+}

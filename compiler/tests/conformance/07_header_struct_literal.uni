@@ -1,0 +1,12 @@
+// §7/header-brace: in the header of an `if`, a `{` opens the body, so a struct literal there
+// goes in parentheses; the fix adds them.
+struct Point {
+    x: i64
+}
+
+fn main() {
+    const p = Point { x: 1 }
+    if Point { x: 1 } == p {
+        print("same")
+    }
+}

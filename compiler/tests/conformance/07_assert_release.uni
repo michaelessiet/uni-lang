@@ -1,0 +1,11 @@
+// §7/assert: a release build leaves `assert` out, condition and all.
+// uni: run --release
+fn noisy(): bool {
+    print("never runs")
+    return false
+}
+
+fn main() {
+    assert noisy()
+    print("done")
+}

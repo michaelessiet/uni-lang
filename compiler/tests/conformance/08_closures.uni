@@ -1,0 +1,100 @@
+// §8.2/syntax: `(params) => expression` or `(params) => { statements }`; parameter types come
+// from the expected function type or are written. Without an expected type a closure returns
+// the type of its body or first `return`; a `?` in it makes that a `Result` (or an optional)
+// whose plain values are the success value, and a body returning nothing is `Result<void>`.
+// §8.2/generic-inference: a closure passed to a generic function is checked after the other
+// arguments; a type parameter only in its result is told by what it returns.
+// §8.2/trailing-block: a last parameter of type `fn()` may be given as a block after the call.
+// §8.2/borrowed: a closure passed to an ordinary parameter may read and change the variables
+// around it.
+// §8.2/owned: a closure that is returned, stored or passed to `own` moves (or copies, if plain)
+// what it uses when it is made.
+// §8.2/owned-no-change: an owned closure never changes what it captured; state that lasts
+// between calls is kept in a `shared mut` value or a `Mutex`.
+
+struct Count {
+    n: i64
+}
+
+fn apply_twice(x: i64, f: fn(i64): i64): i64 {
+    return f(f(x))
+}
+
+fn repeat(times: i64, body: fn()) {
+    for _ in 0..times {
+        body()
+    }
+}
+
+fn transform<T, R>(x: T, f: fn(T): R): R {
+    return f(x)
+}
+
+fn make_adder(n: i64): fn(i64): i64 {
+    return (x) => x + n
+}
+
+fn keep(own f: fn(): String): String {
+    return f()
+}
+
+fn counter(): fn(): i64 {
+    const count = shared mut Count { n: 0 }
+    return () => {
+        count.n += 1
+        return count.n
+    }
+}
+
+fn main() {
+    print(apply_twice(3, (x) => x * x))
+    const typed = (x: i64, y: i64) => x + y
+    print(typed(2, 3))
+    const block = (s: str) => {
+        const n = s.len
+        return n * 2
+    }
+    print(block("abc"))
+    const parse = (t: str) => {
+        const n = i64.parse(t)?
+        return n + 1
+    }
+    print("{parse("41").ok()} {parse("x").is_error()}")
+    const check = (t: str) => {
+        const n = i64.parse(t)?
+        assert n > 0
+    }
+    print("{check("x").is_error()} {check("1").is_ok()}")
+    const first = (items: [i64]) => {
+        const f = items.first()?
+        return f * 10
+    }
+    print("{first([4, 5])} {first([])}")
+    // Inference through a generic call: `R` comes from what the closure returns.
+    print(transform(21, (n) => "{n * 2}"))
+    // A trailing block, and a borrowed closure that changes a variable around it.
+    var total = 0
+    repeat(3) {
+        total += 2
+    }
+    print(total)
+    var seen: List<i64> = []
+    for n in [7, 8] {
+        apply_twice(n, (x) => {
+            seen.push(x)
+            return x
+        })
+    }
+    print(seen)
+    // Owned closures copy or move what they use when they are made.
+    var base = 10
+    const add = make_adder(base)
+    base = 100
+    print(add(1))
+    const name: String = "moved".copy()
+    print(keep(() => name.copy()))
+    const next = counter()
+    next()
+    next()
+    print(next())
+}

@@ -1729,6 +1729,30 @@ impl<'a> Parser<'a> {
                 if is_type_name(&name.name) && self.at(&Tok::LBrace) && !self.no_struct {
                     return self.struct_lit(e);
                 }
+                // `if Point { x: 1 } == p {`: in a header, `{` opens the body (SPEC.md section 7).
+                if is_type_name(&name.name) && self.at(&Tok::LBrace) && self.no_struct && matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Colon) {
+                    let mut depth = 0;
+                    let mut close = None;
+                    for t in &self.toks[self.pos..] {
+                        match t.tok {
+                            Tok::LBrace => depth += 1,
+                            Tok::RBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(t.span);
+                                    break;
+                                }
+                            }
+                            Tok::Eof => break,
+                            _ => {}
+                        }
+                    }
+                    let mut d = Diagnostic::new("E0001", "a struct literal in the header of `if`, `while`, `for` or `match` goes in parentheses", lo.to(self.span()), "here `{` would open the body");
+                    if let Some(close) = close {
+                        d = d.fix("put the literal in parentheses", vec![crate::diag::edit(Span::new(lo.lo as usize, lo.lo as usize), "("), crate::diag::edit(Span::new(close.hi as usize, close.hi as usize), ")")]);
+                    }
+                    return Err(d);
+                }
                 return Ok(e);
             }
             // `async (req) => { ... }`

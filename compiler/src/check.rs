@@ -7063,9 +7063,15 @@ impl<'a> Checker<'a> {
                 return ir::Expr::poison(span);
             }
         };
-        let sid = match self.resolve_template_use(sid, exp, span) {
+        // A generic struct's type arguments come from the expected type, or else from the
+        // values of its fields, as a generic enum's do from its payloads (SPEC.md section 8.3).
+        let inferred = if self.structs[sid].tparams.is_empty() || self.struct_target_known(sid, exp) { None } else { self.infer_struct_args(sid, fields) };
+        let sid = match inferred {
             Some(s) => s,
-            None => return ir::Expr::poison(span),
+            None => match self.resolve_template_use(sid, exp, span) {
+                Some(s) => s,
+                None => return ir::Expr::poison(span),
+            },
         };
         let mut given: HashMap<String, (Span, ir::Expr)> = HashMap::new();
         for (name, value) in fields {
@@ -8246,6 +8252,50 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a generic struct named without type arguments takes them from the expected type
+    /// or from the generic code it is written in.
+    fn struct_target_known(&self, sid: usize, exp: Option<&Ty>) -> bool {
+        if let Some(Ty::Struct(e)) = exp.map(|t| match t {
+            Ty::Option(i) => &**i,
+            o => o,
+        }) {
+            if self.structs[*e].template.as_ref().map(|(t, _)| *t == sid).unwrap_or(false) {
+                return true;
+            }
+        }
+        self.structs[sid].tparams.iter().all(|p| self.generic_scope.values().any(|q| q == p))
+    }
+
+    /// The instance of a generic struct whose type arguments the values of a literal's fields
+    /// tell. Each value is looked at for its type only; the literal checks it again against the
+    /// instance's field, which reports any error once.
+    fn infer_struct_args(&mut self, sid: usize, fields: &[(ast::Ident, ast::Expr)]) -> Option<usize> {
+        let params = self.structs[sid].tparams.clone();
+        let mut subst = HashMap::new();
+        for pass in 0..2 {
+            for (name, value) in fields {
+                let Some(f) = self.structs[sid].fields.iter().find(|f| f.name == name.name) else { continue };
+                let ft = f.ty.clone();
+                // Literals are typed after the other values, with what those told.
+                if is_untyped_literal(value) != (pass == 1) {
+                    continue;
+                }
+                if pass == 1 && !matches!(&ft, Ty::Param(p) if !subst.contains_key(p)) {
+                    continue;
+                }
+                let before = self.diags.len();
+                let v = self.expr(value, None);
+                self.diags.truncate(before);
+                self.unify(&ft, &v.ty, &mut subst, &params);
+            }
+        }
+        if params.iter().any(|p| !subst.contains_key(p) || subst[p].is_poison()) {
+            return None;
+        }
+        let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
+        Some(self.instance(sid, targs, Span::default()))
+    }
+
     /// A generic struct named without type arguments takes them from the expected type.
     fn resolve_template_use(&mut self, sid: usize, exp: Option<&Ty>, span: Span) -> Option<usize> {
         if self.structs[sid].tparams.is_empty() {
@@ -8725,15 +8775,25 @@ impl<'a> Checker<'a> {
                 },
             }
         }
-        // Mutable arguments must not overlap any other argument.
+        // Mutable arguments must not overlap any other argument. A plain value is copied in
+        // every mode (SPEC.md section 8.1), so it may come from what a `mut` argument changes:
+        // the copy is made when the arguments are worked out, never a pointer into the place.
         let roots: Vec<(Option<usize>, ParamMode, Span)> = out.iter().map(|a| (place_root(&a.expr), a.mode, a.expr.span)).collect();
+        for (j, (rj, mj, _)) in roots.iter().enumerate() {
+            let copied = matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self);
+            if copied && rj.is_some() && roots.iter().any(|(r, m, _)| *m == ParamMode::Mut && r == rj) {
+                let arg = std::mem::replace(&mut out[j].expr, ir::Expr::poison(span));
+                let (t, s) = (arg.ty.clone(), arg.span);
+                out[j].expr = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: arg, mode: ParamMode::Read }]), t, s);
+            }
+        }
         for (i, (ri, mi, si)) in roots.iter().enumerate() {
             if *mi != ParamMode::Mut {
                 continue;
             }
             let Some(ri) = ri else { continue };
             for (j, (rj, mj, sj)) in roots.iter().enumerate() {
-                if i != j && *rj == Some(*ri) && !(*mj == ParamMode::Read && is_plain_copy(&out[j].expr.ty, self)) {
+                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) {
                     let name = self.cur.locals[*ri].name.clone();
                     self.err(
                         Diagnostic::new("E0208", format!("`{}` is passed as `mut` and also as another argument", name), *si, "passed as `mut` here")
