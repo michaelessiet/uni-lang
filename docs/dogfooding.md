@@ -240,6 +240,61 @@ fixed, each with a regression test, and the example no longer works around them.
 
 Nothing from the last round.
 
+### Hardening the standard library for the internet
+
+The standard library was made safe to expose to the internet and to run against real
+servers: every network wait has a time limit, every buffer a size limit, and every pool a
+bound. Each limit has a default meant for production and is listed with it on the module's
+page; [docs/std/http.md](std/http.md#running-in-production) has a "Running in production"
+section. What changed that a program may notice:
+
+**Breaking changes**
+
+- `http.Config.request_timeout_ms` is gone. `header_timeout_ms` (10 s, from a request's first
+  byte to the end of its headers) and `body_timeout_ms` (60 s, for the body) replace it.
+- The HTTP server refuses requests it used to accept: `content-length` with
+  `transfer-encoding`, more than one `content-length` (even equal ones), a length that is not
+  plain digits, a `transfer-encoding` other than `chunked` (501), obsolete line folding, header
+  names with spaces or other characters a token cannot have, more than one `host`, versions
+  other than HTTP/1.0 and 1.1 (505), chunked bodies with bare `\n` line ends, more than 100
+  headers (431) and request lines over 8 KiB (414).
+- The HTTP client stops at limits it did not have: a response body over 64 MiB, also after
+  decompression (`max_body`), headers over 64 KiB (`max_header`), and a whole request over
+  120 s (`total_timeout_ms`). It refuses to follow a redirect from `https` to `http` unless
+  `allow_downgrade` is set, and drops `authorization` and `cookie` on a redirect to another
+  server. Header names and values with line breaks are an error.
+- `compress` decompression stops with an error past `max_output` bytes, 256 MiB unless given
+  (`max_output: 0` for no limit).
+- WebSockets send a ping after 30 s of silence and close the connection after 60 s with no
+  frame at all (`ping_ms`, and the server's `ws_ping_ms`). Frames RFC 6455 forbids, such as
+  control frames over 125 bytes, end the connection.
+- Database pools wait at most 30 s for a free connection (`acquire_timeout_ms`, and
+  `waitQueueTimeoutMS` for MongoDB) and retire connections after 10 minutes unused or an hour
+  of life. A PostgreSQL or MongoDB server asking for more than 1,000,000 SCRAM iterations is
+  refused.
+- `net.Listener.accept` and `accept_blocking` take `handshake_ms`; `net.connect`'s
+  `timeout_ms` now covers the name lookup and every address together, not each address.
+- `regex`'s module comment no longer says no pattern can make it slow: `find_all` and the
+  functions built on it can be quadratic for patterns such as `x*y|x`; docs/std/regex.md gives
+  the bounds.
+
+**New**
+
+- HTTP server: `max_request_line`, `max_headers`, `max_parts`, `handler_timeout_ms` (503,
+  handler cancelled), `tls_timeout_ms` (handshakes in the connection's own task),
+  `shutdown_timeout_ms` (a graceful `stop`), `ws_max_message`, `ws_ping_ms`; a handler's
+  `connection: close` is honoured.
+- HTTP client: `connect_timeout_ms`, `tls_timeout_ms`, `max_per_host`, `max_idle_per_host`,
+  `idle_timeout_ms`, `verify`, `ca_file`, and proxy credentials from `http_proxy`.
+- `net.Listener.accept_plain` and `handshake`; TCP keep-alive on every connection (a vanished
+  peer is noticed in about two minutes); `net.Conn.timeout_ms` is public.
+- PostgreSQL `query_timeout_ms` with cancel requests and MySQL `query_timeout_ms` with
+  `KILL QUERY`, which leave the connection usable; `sslrootcert`; Redis `verify` and
+  `ca_file`; MongoDB `tlsCAFile`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`;
+  `is_timeout` in each.
+- `redis.Decoder` goes on from where it stopped, so a reply in many pieces is checked once;
+  regex groups are found in a second pass over the match only.
+
 ## The next step
 
 In order, each with the example above (or a new one) as its test.
