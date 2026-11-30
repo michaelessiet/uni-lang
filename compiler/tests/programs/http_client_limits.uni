@@ -1,0 +1,186 @@
+// The HTTP client against servers that misbehave, written with `net`: servers that never
+// answer or answer a byte at a time, gzip bombs, oversized headers and bodies, redirects that
+// leave https or change servers, a pool with every connection in use, and kept connections the
+// server has closed.
+import compress
+import http
+import net
+import time
+
+// Accepts `count` connections one after another; on each, reads requests and answers each
+// with `reply` (if `reply` is empty, never answers). With `drip`, writes the reply a byte every
+// `drip` ms. Gives how many connections it accepted.
+async fn serve(l: net.Listener, count: i64, reply: [u8], drip: i64, close_after: bool): i64 {
+    var accepted = 0
+    while accepted < count {
+        const conn = match await l.accept(3000) {
+            Ok(c) => c.with_timeout(3000),
+            Err(_) => return accepted,
+        }
+        accepted += 1
+        var seen = String.new()
+        while true {
+            match await conn.read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        break
+                    }
+                    seen.push(String.from_utf8_lossy(part))
+                }
+                Err(_) => {
+                    break
+                }
+            }
+            while seen.contains("\r\n\r\n") {
+                const at = seen.find("\r\n\r\n") ?? 0
+                seen = seen[at + 4..seen.len].copy()
+                if reply.len == 0 {
+                    continue
+                }
+                if drip > 0 {
+                    for i in 0..reply.len {
+                        if (await conn.write_bytes(reply[i..i + 1])).is_error() {
+                            break
+                        }
+                        await time.sleep(drip)
+                    }
+                } else {
+                    const w = await conn.write_bytes(reply)
+                }
+            }
+            if close_after && reply.len > 0 {
+                break
+            }
+        }
+        conn.close()
+    }
+    return accepted
+}
+
+fn bytes(text: str): List<u8> {
+    return text.bytes().to_list()
+}
+
+fn shown(r: Result<http.Response>): String {
+    return match r {
+        Ok(res) => "{res.status} {res.text().len} bytes",
+        Err(e) => "error: {e.message}",
+    }
+}
+
+async fn once(c: http.Client, reply: [u8], drip: i64): Result<String> {
+    const l = net.listen("127.0.0.1", 0)?
+    const server = serve(l, 1, reply, drip, true)
+    const got = shown(await c.get("http://127.0.0.1:{l.port}/"))
+    l.close()
+    _ = await server
+    return got
+}
+
+async fn main(): Result<void> {
+    print("-- time limits")
+    // A server that accepts but never answers: the read time limit fires.
+    print(await once(http.Client { timeout_ms: 200 }, List<u8>.new(), 0)?)
+    // One that answers a byte every 30 ms: each read is quick, but the whole takes too long.
+    const t0 = time.now_ms()
+    print(await once(http.Client { total_timeout_ms: 300 }, bytes("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{"z".repeat(50)}"), 30)?)
+    print("stopped in time: {time.now_ms() - t0 < 2000}")
+
+    print("-- sizes")
+    print(await once(http.Client { max_header: 100 }, bytes("HTTP/1.1 200 OK\r\nx-big: {"h".repeat(200)}\r\ncontent-length: 0\r\n\r\n"), 0)?)
+    print(await once(http.Client { max_body: 10 }, bytes("HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\nhello world"), 0)?)
+    print(await once(http.Client { max_body: 10 }, bytes("HTTP/1.1 200 OK\r\n\r\nhello world, until the end"), 0)?)
+    print(await once(http.Client { max_body: 10 }, bytes("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n"), 0)?)
+    print(await once(http.Client {}, bytes("HTTP/1.1 200 OK\r\ncontent-length: 5, 5\r\n\r\nhello"), 0)?)
+    print(await once(http.Client {}, bytes("HTTP/1.1 200 OK\r\ncontent-length: 5, 6\r\n\r\nhello"), 0)?)
+    print(await once(http.Client {}, bytes("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), 0)?)
+    // A gzip bomb: 32 MiB of zeros in about 32 KB.
+    var zeros = List<u8>.new()
+    for _ in 0..1048576 {
+        zeros.push(0)
+    }
+    const enc = compress.gzip_encoder(9)?
+    var bomb = List<u8>.new()
+    for _ in 0..32 {
+        bomb.extend(enc.write(zeros)?)
+    }
+    bomb.extend(enc.finish()?)
+    var reply = bytes("HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {bomb.len}\r\n\r\n")
+    reply.extend(bomb)
+    print(await once(http.Client { max_body: 1000000 }, reply, 0)?)
+    print(await once(http.Client {}, reply, 0)?)
+
+    print("-- redirects")
+    // https to http is refused.
+    const tls = http.listen_tls(0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem")?
+    var tr = http.Router {}
+    tr.get("/down", async (req) => http.redirect("http://127.0.0.1:1/plain"))
+    const tls_serving = tls.serve(tr)
+    print(shown(await http.Client {}.get("https://localhost:{tls.port()}/down")).replace("{tls.port()}", "PORT"))
+    // Another server does not get the credentials.
+    const b = http.listen(0)?
+    var br = http.Router {}
+    br.get("/who", async (req) => http.text(200, "auth={req.header("authorization") ?? "none".copy()} cookie={req.header("cookie") ?? "none".copy()} x={req.header("x-keep") ?? "none".copy()}"))
+    const b_serving = b.serve(br)
+    const a = http.listen(0)?
+    var ar = http.Router {}
+    const target = "http://127.0.0.1:{b.port()}/who"
+    ar.get("/go", async (req) => http.redirect(target))
+    ar.get("/who", async (req) => http.text(200, "auth={req.header("authorization") ?? "none".copy()}"))
+    ar.get("/here", async (req) => http.redirect("/who"))
+    const a_serving = a.serve(ar)
+    var creds = Map<String, String>.new()
+    creds["Authorization"] = "Bearer secret".copy()
+    creds["x-keep"] = "yes".copy()
+    var defaults = Map<String, String>.new()
+    defaults["cookie"] = "session=1".copy()
+    const c = http.Client { headers: defaults }
+    print((await c.send("GET", "http://127.0.0.1:{a.port()}/go", creds, List<u8>.new())?).text())
+    print((await c.send("GET", "http://127.0.0.1:{a.port()}/here", creds, List<u8>.new())?).text())
+
+    print("-- the pool")
+    // One connection allowed, held by a slow request: the next waits, past its time limit.
+    const slow_l = net.listen("127.0.0.1", 0)?
+    const slow_server = serve(slow_l, 2, bytes("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), 10, false)
+    const one = http.Client { max_per_host: 1, total_timeout_ms: 2000 }
+    const busy = one.get("http://127.0.0.1:{slow_l.port}/")
+    await time.sleep(20)
+    var quick = one.copy()
+    quick.total_timeout_ms = 100
+    print(shown(await quick.get("http://127.0.0.1:{slow_l.port}/")))
+    print(shown(await busy))
+    // Now the connection is free and kept: the next request reuses it.
+    print(shown(await one.get("http://127.0.0.1:{slow_l.port}/")))
+    one.copy().close()
+    slow_l.close()
+    print("connections: {await slow_server}")
+
+    // The server closes each kept connection after answering: the client finds it closed and
+    // opens another, without an error.
+    const closer = net.listen("127.0.0.1", 0)?
+    const closer_server = serve(closer, 3, bytes("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), 0, true)
+    const kc = http.Client {}
+    for _ in 0..3 {
+        print(shown(await kc.get("http://127.0.0.1:{closer.port}/")))
+    }
+    closer.close()
+    print("connections: {await closer_server}")
+
+    // A kept connection that waited longer than idle_timeout_ms is not used again.
+    const idler = net.listen("127.0.0.1", 0)?
+    const idler_server = serve(idler, 2, bytes("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"), 0, false)
+    const ic = http.Client { idle_timeout_ms: 100 }
+    print(shown(await ic.get("http://127.0.0.1:{idler.port}/")))
+    await time.sleep(200)
+    print(shown(await ic.get("http://127.0.0.1:{idler.port}/")))
+    ic.copy().close()
+    idler.close()
+    print("connections: {await idler_server}")
+
+    tls.stop()
+    a.stop()
+    b.stop()
+    await tls_serving?
+    await a_serving?
+    await b_serving?
+}

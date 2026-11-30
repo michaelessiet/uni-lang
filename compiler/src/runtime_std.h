@@ -1033,6 +1033,8 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
         *err = uni_net_error(what, host, port, "the port must be from 0 to 65535");
         return false;
     }
+    /* One deadline for the lookup and every address tried, not one for each. */
+    int64_t deadline = timeout_ms > 0 ? uni_now_ms() + timeout_ms : 0;
     char *h = uni_cpath(host);
     char p[16];
     snprintf(p, sizeof p, "%lld", (long long)port);
@@ -1059,11 +1061,24 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
             if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 512) == 0) break;
         } else {
+            int64_t left = deadline ? deadline - uni_now_ms() : -1;
+            if (deadline && left <= 0) {
+                close(fd);
+                fd = -1;
+                code = ETIMEDOUT;
+                break;
+            }
             int r = connect(fd, a->ai_addr, a->ai_addrlen);
             if (r != 0 && errno == EINPROGRESS) {
                 struct pollfd pf = {fd, POLLOUT, 0};
                 int ready;
-                while ((ready = poll(&pf, 1, timeout_ms > 0 ? (int)timeout_ms : -1)) < 0 && errno == EINTR) {}
+                while ((ready = poll(&pf, 1, left > 0 ? (int)(left > 2147483647 ? 2147483647 : left) : -1)) < 0 && errno == EINTR) {
+                    left = deadline ? deadline - uni_now_ms() : -1;
+                    if (deadline && left <= 0) {
+                        ready = 0;
+                        break;
+                    }
+                }
                 socklen_t n = sizeof code;
                 code = 0;
                 if (ready == 0) code = ETIMEDOUT;
