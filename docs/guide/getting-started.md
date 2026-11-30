@@ -51,7 +51,7 @@ it again without changes compiles nothing.
 | `uni run FILE [ARGS]` | Build in debug mode and run. A folder means its `main.uni` |
 | `uni run --watch FILE` | The same, and again every time a file of the program changes |
 | `uni dev FILE` | Run, and put changed code into the running program without losing its state ([live reload](../live-reload.md)) |
-| `uni build FILE` | Build an executable named after the file. `--release` optimises it, `-o PATH` names it |
+| `uni build FILE` | Build an executable named after the file. `--release` optimises it, `-o PATH` names it; `--static`, `--target`, `--profile` and `--sanitize` are in [Building and shipping](building.md) |
 | `uni test [PATHS]` | Run the `test` blocks and the examples in doc comments |
 | `uni bench [PATHS]` | Time the `@bench` functions in a release build |
 | `uni doc [PATH]` | Write HTML documentation from the `///` comments, in `doc/` |
@@ -551,6 +551,48 @@ fn main() {
 - Until the last use of `first`, `lists` is reached only through it: reading or changing
   `lists` in between is an error, because the place could move under `first`.
 
+A type that holds something outside memory, such as a file descriptor or a C handle,
+releases it in a `drop` method, which runs when the value's owner ends:
+
+```uni
+struct Lease {
+    id: i64
+
+    // Ends the lease early. It takes the lease, so it cannot be used afterwards.
+    fn release(own self) {
+        print("releasing {self.id} early")
+    }
+
+    fn drop(mut self) {
+        print("lease {self.id} given back")
+    }
+}
+
+fn main() {
+    const a = Lease { id: 1 }
+    const b = Lease { id: 2 }
+    b.release()                 // `drop` runs at the end of `release`
+    print("working with {a.id}")
+}                               // and here for `a`
+```
+
+```
+releasing 2 early
+lease 2 given back
+working with 1
+lease 1 given back
+```
+
+- `drop` runs exactly once: at the end of the scope (also on `return`, `?` and `break`),
+  when the value is replaced or removed from a collection, with the last `shared` handle,
+  or when a task holding it is cancelled. A value that moved is dropped by its new owner.
+- A type with `drop` is moved, never copied: `.copy()` is refused unless the type defines
+  `fn copy(self)` itself. To use one value from several places, put it behind `shared`.
+- A method that ends the value early, such as `close`, takes `own self` and leaves the
+  release to `drop`. Using the value after closing it is then a compile error.
+- The standard library's sockets, files of compressed data, database connections and child
+  processes work this way: closing them explicitly is optional.
+
 ### 9. Shared data
 
 When several parts of a program need the same object, `shared` counts references to it.
@@ -830,5 +872,7 @@ there too, inside `unsafe` (SPEC.md section 14).
 - [examples/](../../examples/README.md): programs that show each part of the language, up
   to an HTTP service and two terminal apps.
 - [SPEC.md](../../SPEC.md): the language in full, with the cost of every construct.
+- [Building and shipping](building.md): sanitizers, static executables, other machines,
+  reproducible builds; and [profiling](profiling.md) with perf and callgrind.
 - [Live reload](../live-reload.md) and [editor tools](../editor-tools.md).
 - [CONTRIBUTING.md](../../CONTRIBUTING.md), if you want to help.

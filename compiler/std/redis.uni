@@ -1365,7 +1365,8 @@ pub struct Client {
         }
         if slot.conn != None {
             taken = true
-            return slot
+            // A copy: the deferred call still names `slot`, though it does nothing then.
+            return slot.copy()
         }
         if self.pinned {
             return error("the connection of the transaction was lost")
@@ -1385,7 +1386,8 @@ pub struct Client {
         }
         if slot.conn != None {
             taken = true
-            return slot
+            // A copy: the deferred call still names `slot`, though it does nothing then.
+            return slot.copy()
         }
         if self.pinned {
             return error("the connection of the transaction was lost")
@@ -1406,10 +1408,10 @@ pub struct Client {
     fn give(self, link: Link, healthy: bool) {
         if const c = link.conn {
             if healthy && !self.state.lock().closed {
-                self.slots.send(Link { conn: Some(c), used: true })
+                self.slots.send(Link { conn: Some(c.copy()), used: true })
                 return
             }
-            c.close()
+            c.copy().close()
         }
         self.slots.send(Link {})
     }
@@ -1582,7 +1584,7 @@ pub struct Client {
     /// that one fails.
     fn pin(self, link: Link): Client {
         const inner = Client { config: self.config, slots: Channel<Link>.new(), pinned: true }
-        inner.slots.send(link)
+        inner.slots.send(link.copy())
         return inner
     }
 
@@ -1624,7 +1626,7 @@ pub struct Client {
     }
 
     /// Closes the connections. Commands already running finish first; later ones fail.
-    pub fn close(self) {
+    pub fn close(own self) {
         if self.pinned {
             return
         }
@@ -1632,7 +1634,7 @@ pub struct Client {
         var idle = 0
         while const link = self.slots.try_receive() {
             if const c = link.conn {
-                c.close()
+                c.copy().close()
             }
             idle += 1
         }
@@ -2143,7 +2145,7 @@ pub struct Client {
 fn new_client(cfg: shared Config, conn: net.Conn): Client {
     const size = if cfg.max_connections < 1 { 1 } else { cfg.max_connections }
     const c = Client { config: cfg, slots: Channel<Link>.new(), size: size }
-    c.slots.send(Link { conn: Some(conn) })
+    c.slots.send(Link { conn: Some(conn.copy()) })
     for _ in 1..size {
         c.slots.send(Link {})
     }
@@ -2308,7 +2310,7 @@ pub struct Subscriber {
     }
 
     /// Closes the connection. A task waiting in `next` gets `None`.
-    pub fn close(self) {
+    pub fn close(own self) {
         self.state.lock().closed = true
         if self.reader.try_receive() != None {
             self.finish()
@@ -2329,7 +2331,7 @@ pub struct Subscriber {
     fn finish(self) {
         if !self.state.lock().done {
             self.state.lock().done = true
-            self.conn.close()
+            self.conn.copy().close()
         }
     }
 
@@ -2519,7 +2521,7 @@ fn names(items: [str]): List<String> {
 }
 
 fn new_subscriber(cfg: shared Config, conn: net.Conn): Subscriber {
-    const s = Subscriber { config: cfg, conn: conn, reader: Channel<bool>.new(), writer: Channel<bool>.new(), state: Mutex.new(SubState {}) }
+    const s = Subscriber { config: cfg, conn: conn.copy(), reader: Channel<bool>.new(), writer: Channel<bool>.new(), state: Mutex.new(SubState {}) }
     s.reader.send(true)
     s.writer.send(true)
     return s

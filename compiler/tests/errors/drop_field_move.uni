@@ -1,0 +1,18 @@
+// Moving a field out of a value whose type has `drop` would leave `drop` a value with a hole.
+struct Upload {
+    name: String
+    size: i64
+
+    fn drop(mut self) {
+        print("upload {self.name} finished")
+    }
+}
+
+fn keep(own name: String) {
+    print(name)
+}
+
+fn main() {
+    const u = Upload { name: "a.txt", size: 10 }
+    keep(u.name)
+}

@@ -26,6 +26,7 @@ mod sha256;
 mod source;
 mod testrun;
 mod toml;
+mod toolchain;
 mod typeargs;
 mod types;
 mod ui;
@@ -509,6 +510,11 @@ fn cmd_explain(args: &[String]) -> i32 {
     }
 }
 
+/// The C compiler for a build: the one its options need, or the usual one.
+fn cc_of(opts: &BuildOptions) -> String {
+    opts.cc.as_ref().map(|c| c.program.clone()).unwrap_or_else(c_compiler)
+}
+
 fn c_compiler() -> String {
     if let Ok(cc) = std::env::var("UNI_CC") {
         return cc;
@@ -521,7 +527,7 @@ fn c_compiler() -> String {
     "cc".to_string()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct BuildOptions {
     release: bool,
     cpu_native: bool,
@@ -530,12 +536,96 @@ struct BuildOptions {
     debug_info: bool,
     /// `--checked`: an optimised build that keeps every check of a debug build.
     checked: bool,
+    /// `--sanitize=LIST`: the C compiler's sanitizers, in the order of `toolchain::SANITIZERS`.
+    sanitize: Vec<String>,
+    /// `--profile`: a release build that keeps frame pointers, symbols and Uni line numbers.
+    profile: bool,
+    /// `--static`: an executable that needs no shared libraries.
+    static_link: bool,
+    /// `--strip`: no symbols in the executable.
+    strip: bool,
+    /// `--target TRIPLE`: an executable for another machine.
+    target: Option<String>,
+    /// The C compiler these options need, when it is not the usual one (`toolchain::resolve`).
+    cc: Option<toolchain::Cc>,
 }
 
 impl BuildOptions {
-    /// Everything about the options that changes the executable, for the cache key.
+    /// Everything about the options that changes the executable, for the cache key. The C
+    /// compiler's flags hold the sanitizers, `--profile`, `--static`, `--strip`, the target
+    /// and `UNI_CFLAGS`.
     fn settings(&self) -> String {
-        format!("release={} checked={} native={} test={} g={} cflags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, std::env::var("UNI_CFLAGS").unwrap_or_default())
+        format!("release={} checked={} native={} test={} g={} flags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, c_flags(self).join(" "))
+    }
+
+    /// Reads an option that `uni build`, `uni run` and `uni test` share at `args[*i]`, moving
+    /// past its value. `Ok(false)` when it is not one. `--sanitize` is taken by all three,
+    /// `--profile` by `uni build` and `uni run`, and the rest by `uni build` alone.
+    fn read_flag(&mut self, args: &[String], i: &mut usize, cmd: &str) -> Result<bool, String> {
+        let a = args[*i].as_str();
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (a, None),
+        };
+        let mut value = |what: &str| -> Result<String, String> {
+            if let Some(v) = &inline {
+                return Ok(v.clone());
+            }
+            *i += 1;
+            args.get(*i).cloned().ok_or_else(|| format!("`{}` needs {}", name, what))
+        };
+        let build_only = |flag: &str| -> Result<(), String> {
+            if cmd == "build" {
+                Ok(())
+            } else {
+                Err(format!("`{}` is an option of `uni build`, not of `uni {}`", flag, cmd))
+            }
+        };
+        match name {
+            "--sanitize" => {
+                self.sanitize = toolchain::parse_sanitize(&value("a list of sanitizers, as in `--sanitize=address,undefined`")?)?;
+            }
+            "--profile" | "-p" if inline.is_none() => {
+                if cmd == "test" {
+                    return Err("`--profile` is an option of `uni build` and `uni run`, not of `uni test`".into());
+                }
+                self.profile = true;
+            }
+            "--static" if inline.is_none() => {
+                build_only(name)?;
+                self.static_link = true;
+            }
+            "--strip" if inline.is_none() => {
+                build_only(name)?;
+                self.strip = true;
+            }
+            "--target" => {
+                if cmd != "build" {
+                    return Err(format!("`--target` is an option of `uni build`: a program built for another machine cannot run here with `uni {}`", cmd));
+                }
+                self.target = Some(value("a target triple, as in `--target aarch64-linux-gnu`")?);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// What options bring with them: `--profile` is a release build with debug information,
+    /// and `--sanitize` a build whose reports name Uni lines.
+    fn implied(&mut self) {
+        if self.profile {
+            self.release = true;
+            self.debug_info = true;
+        }
+        if !self.sanitize.is_empty() {
+            self.debug_info = true;
+        }
+    }
+
+    /// Chooses the C compiler the options need.
+    fn resolve(&mut self) -> Result<(), String> {
+        self.implied();
+        toolchain::resolve(self)
     }
 }
 
@@ -560,7 +650,8 @@ impl Drop for Artifact {
 /// The C compiler's flags for a build, without its files: the same for every C file of a
 /// program and for linking them.
 fn c_flags(opts: &BuildOptions) -> Vec<String> {
-    let mut flags: Vec<String> = vec![];
+    // The arguments a chosen compiler needs first: `cc -target ...` for zig.
+    let mut flags: Vec<String> = opts.cc.as_ref().map(|c| c.args.clone()).unwrap_or_default();
     if opts.release {
         flags.extend(["-O3".into(), "-ffp-contract=off".into()]);
     } else {
@@ -569,6 +660,32 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     // Uni's own messages carry source positions already; `-g` is for stepping through the C.
     if opts.debug_info {
         flags.push("-g".into());
+    }
+    // Profilers walk the stack by frame pointers; sanitizers' reports are clearer with them.
+    if opts.profile || !opts.sanitize.is_empty() {
+        flags.push("-fno-omit-frame-pointer".into());
+        let arch = opts.target.as_deref().and_then(|t| toolchain::parse_target(t).ok()).map(|t| t.arch).unwrap_or_else(|| std::env::consts::ARCH.to_string());
+        if opts.profile && (arch == "x86_64" || arch == "aarch64") {
+            flags.push("-mno-omit-leaf-frame-pointer".into());
+        }
+    }
+    if !opts.sanitize.is_empty() {
+        flags.push(format!("-fsanitize={}", opts.sanitize.join(",")));
+    }
+    // A static executable cannot load OpenSSL, SQLite or zlib; the runtime says so when a
+    // program asks for them.
+    if opts.static_link {
+        flags.extend(["-static".into(), "-DUNI_STATIC".into()]);
+    }
+    if opts.strip {
+        flags.push("-s".into());
+    }
+    // A release build holds no path of this machine: the current folder is `.` in its debug
+    // information and `#line` paths (`-g`, `--profile`).
+    if opts.release {
+        if let Ok(cwd) = std::env::current_dir() {
+            flags.push(format!("-ffile-prefix-map={}=.", cwd.display()));
+        }
     }
     if opts.cpu_native {
         if std::env::consts::ARCH == "aarch64" {
@@ -592,7 +709,7 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
 /// On macOS the debug information is gathered into `out.dSYM` beside the executable. Clang
 /// does this itself when it compiles and links in one step; otherwise `dsymutil` does.
 fn gather_debug_info(out: &Path, opts: &BuildOptions) {
-    if opts.debug_info && cfg!(target_os = "macos") {
+    if opts.debug_info && cfg!(target_os = "macos") && toolchain::target_os(opts) == "macos" {
         let mut dsym = out.as_os_str().to_owned();
         dsym.push(".dSYM");
         if !Path::new(&dsym).exists() {
@@ -608,8 +725,12 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
         ui::error(&format!("cannot write {}: {}", c_path.display(), e));
         return false;
     }
-    let mut cmd = Command::new(c_compiler());
+    let mut cmd = Command::new(cc_of(opts));
     cmd.args(c_flags(opts));
+    // The scratch folder's name changes with each build; it is not kept in the executable.
+    if opts.release {
+        cmd.arg(format!("-ffile-prefix-map={}=.", dir.display()));
+    }
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
     let result = cmd.output();
     let ok = match result {
@@ -624,7 +745,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
             return false;
         }
         Err(e) => {
-            ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", c_compiler(), e));
+            ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", cc_of(opts), e));
             false
         }
     };
@@ -639,6 +760,20 @@ fn scratch_dir() -> PathBuf {
     dir
 }
 
+/// For `--static`: names what the program imports that loads a shared library, which a
+/// static executable cannot do.
+fn static_warning(l: &Loaded, opts: &BuildOptions) {
+    if !opts.static_link {
+        return;
+    }
+    let used: Vec<String> = l.mods.iter().filter(|m| m.root.as_os_str() == "<std>").map(|m| m.name.clone()).collect();
+    let needs = toolchain::dlopen_needs(&used);
+    if let Some((last, rest)) = needs.split_last() {
+        let list = if rest.is_empty() { last.to_string() } else { format!("{} and {}", rest.join(", "), last) };
+        ui::warning(&format!("a static executable cannot load shared libraries, so {} will give an error if the program uses {}", list, if rest.is_empty() { "it" } else { "them" }));
+    }
+}
+
 /// Builds a program, or finds it in the build cache. `None` when it has errors, which have
 /// been printed.
 fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
@@ -648,12 +783,14 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
     // executable, which the cache does not keep.
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &cc_of(opts))) } else { None };
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
+        static_warning(l, opts);
         return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
     }
     let program = front_end(l, opts.test, false)?;
+    static_warning(l, opts);
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
     let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
@@ -749,9 +886,28 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     }
     let p = ui::Paint::of(ui::Stream::Err);
     let size = std::fs::metadata(out).map(|m| ui::size(m.len())).unwrap_or_default();
-    let mode = if opts.release { "release" } else { "debug" };
+    let mut notes = vec![if opts.profile { "profile" } else if opts.release { "release" } else { "debug" }.to_string()];
+    if !opts.sanitize.is_empty() {
+        notes.push(format!("sanitize={}", opts.sanitize.join(",")));
+    }
+    if let Some(t) = opts.cc.as_ref().and_then(|c| c.target.clone()) {
+        notes.push(t);
+    }
+    if opts.static_link {
+        notes.push("static".into());
+    }
+    if opts.strip {
+        notes.push("stripped".into());
+    }
+    notes.push(size);
+    let notes = notes.join(", ");
     let what = if a.fresh { format!("{} is up to date", p.bold(&out.display().to_string())) } else { format!("Built {} in {}", p.bold(&out.display().to_string()), ui::duration(a.took)) };
-    ui::done(&format!("{} {}", what, p.dim(&format!("({}, {})", mode, size))));
+    if ui::fancy(ui::Stream::Err) {
+        ui::done(&format!("{} {}", what, p.dim(&format!("({})", notes))));
+    } else if opts.release {
+        // What is shipped is said even through a pipe: where it is and how large.
+        eprintln!("built {} ({})", out.display(), notes);
+    }
     true
 }
 
@@ -775,13 +931,25 @@ fn cmd_run(args: &[String]) -> i32 {
             "--release" => opts.release = true,
             "--checked" => opts.checked = true,
             "--watch" => watch = true,
-            other => {
-                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked` and `--watch` before the file", other));
-                return 2;
-            }
+            other => match opts.read_flag(args, &mut at, "run") {
+                Ok(true) => {}
+                Ok(false) => {
+                    ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked`, `--watch`, `--sanitize=LIST` and `--profile` before the file", other));
+                    return 2;
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    return 2;
+                }
+            },
         }
         at += 1;
     }
+    if let Err(e) = opts.resolve() {
+        ui::error(&e);
+        return 2;
+    }
+    toolchain::set_sanitizer_env(&opts.sanitize);
     let Some(file) = args.get(at) else {
         ui::error("`uni run` needs a file or folder: uni run [--release] FILE [ARGS...]");
         return 2;
@@ -796,6 +964,15 @@ fn cmd_run(args: &[String]) -> i32 {
     }
 }
 
+/// Chooses the C compiler that the build options of `uni test` and `uni bench` need
+/// (`--sanitize`, read by `testrun.rs`), and sets the sanitizers' settings for the programs
+/// they run.
+fn test_build_options(opts: &mut BuildOptions) -> Result<(), String> {
+    opts.resolve()?;
+    toolchain::set_sanitizer_env(&opts.sanitize);
+    Ok(())
+}
+
 fn cmd_build(args: &[String]) -> i32 {
     let mut file = None;
     let mut out = None;
@@ -804,6 +981,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut emit_c = false;
     let mut debug_info = false;
     let mut checked = false;
+    let mut opts = BuildOptions::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -825,10 +1003,17 @@ fn cmd_build(args: &[String]) -> i32 {
                 i += 1;
                 out = args.get(i).cloned();
             }
-            a if a.starts_with('-') => {
-                ui::error(&format!("unknown option `{}` for `uni build`; `uni help` lists the options", a));
-                return 2;
-            }
+            a if a.starts_with('-') => match opts.read_flag(args, &mut i, "build") {
+                Ok(true) => {}
+                Ok(false) => {
+                    ui::error(&format!("unknown option `{}` for `uni build`; `uni help` lists the options", a));
+                    return 2;
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    return 2;
+                }
+            },
             a => file = Some(a.to_string()),
         }
         i += 1;
@@ -837,6 +1022,28 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error("`uni build` needs a file or folder: uni build FILE [--release] [-o PATH]");
         return 2;
     };
+    // Defaults from the `[build]` table of the project's `uni.toml`; the command line adds to them.
+    let project = modules::project_root(Path::new(&entry_path(&file)), None);
+    if let Err(e) = pkg::build_defaults(&project, &mut opts) {
+        ui::error(&e);
+        return 2;
+    }
+    opts.release |= release;
+    opts.cpu_native |= cpu_native;
+    opts.debug_info |= debug_info;
+    opts.checked |= checked;
+    // `--emit-c` writes the same C for every machine, so no C compiler is chosen for it.
+    let chosen = if emit_c {
+        opts.implied();
+        Ok(())
+    } else {
+        opts.resolve()
+    };
+    if let Err(e) = chosen {
+        ui::error(&e);
+        return 2;
+    }
+    let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
     let src = load(&file);
     let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
     let stem = stem.unwrap_or_else(|| "a.out".into());
@@ -853,7 +1060,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     let out = PathBuf::from(out.unwrap_or(stem));
-    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false, debug_info, checked }) {
+    if build_to(&src, &out, &opts) {
         0
     } else {
         1

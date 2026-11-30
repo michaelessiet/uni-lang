@@ -409,7 +409,7 @@ pub interface Database {
     /// returns an error, which is then given back. A driver implements it with a generic
     /// `transaction<T>` that gives back what the body returns; here `T` is `void`.
     async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
-    async fn close(self)
+    async fn close(own self)
     @blocking
     fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
     @blocking
@@ -417,7 +417,7 @@ pub interface Database {
     @blocking
     fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void>
     @blocking
-    fn close_blocking(self)
+    fn close_blocking(own self)
 }
 
 /// A transaction in progress, given to the body of `transaction`. Its statements run inside the

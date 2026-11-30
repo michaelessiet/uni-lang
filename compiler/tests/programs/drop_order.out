@@ -1,0 +1,43 @@
+end of scope
+drop b
+drop a
+returned drop early a
+1
+returned drop early b
+drop early a
+2
+parsed 12
+drop guard
+Ok(12)
+drop guard
+true
+kept first with 5
+drop first
+Ok(5)
+drop second
+true
+-- assignment
+drop old
+assigned
+-- moves
+took moved
+drop moved
+got given
+other is kept
+-- loop and break
+drop loop 0
+drop loop 1
+-- temporaries
+4
+drop temp
+drop discarded
+-- nested
+drop ha
+drop hb
+drop pair p: one and two still here
+drop one
+drop two
+end of main
+drop kept
+drop given
+drop new

@@ -1,0 +1,6 @@
+error[E0310]: `owner` cannot be moved out of `Lease`, which has `drop`
+   --> compiler/tests/errors/drop_match_move.uni:21:29
+    |
+ 21 |         Held(owner) => keep(owner),
+    |                             ^^^^^ `drop` needs the whole `Lease` when it runs
+suggestion: move a copy: change `owner` to `owner.copy()` on line 21

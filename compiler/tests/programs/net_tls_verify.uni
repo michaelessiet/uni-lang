@@ -43,5 +43,4 @@ async fn main(): Result<void> {
     print(await attempt(port, "localhost", true, false, "compiler/tests/tls/no-such-file.pem")?)
     print(await attempt(port, "example.com", false, false, "compiler/tests/tls/no-such-file.pem")?)
     await server
-    l.close()
 }

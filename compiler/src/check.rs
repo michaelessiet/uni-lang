@@ -173,6 +173,8 @@ struct Ctx {
     fn_name: String,
     loops: u32,
     local_refs: Vec<Vec<Span>>,
+    /// Locals a `defer` uses: they are used when the block ends, after any use written later.
+    deferred: Vec<usize>,
     c_names: HashSet<String>,
     /// For a closure: (local of the enclosing function, local here, held by pointer).
     captures: Vec<(usize, usize, bool)>,
@@ -195,6 +197,10 @@ struct Ctx {
     taking: bool,
     /// Bindings of such patterns: views that may be moved out of.
     takeable: Vec<usize>,
+    /// How many variants of types with `drop` the pattern being checked is inside, and the
+    /// bindings made there, with that type: their values cannot be taken (E0310).
+    in_drop: Vec<Ty>,
+    drop_parts: Vec<(usize, Ty)>,
     is_async: bool,
     blocking: Blocking,
     /// Inside an `unsafe` block or an `unsafe fn`.
@@ -218,6 +224,7 @@ impl Ctx {
             fn_name: String::new(),
             loops: 0,
             local_refs: vec![],
+            deferred: vec![],
             c_names: HashSet::new(),
             captures: vec![],
             closure_owned: false,
@@ -229,6 +236,8 @@ impl Ctx {
             local_loops: vec![],
             taking: false,
             takeable: vec![],
+            in_drop: vec![],
+            drop_parts: vec![],
             is_async: false,
             blocking: Blocking::Allowed,
             unsafe_ok: false,
@@ -713,6 +722,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone(), I64], res(Ty::Void), true),
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
+        ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
@@ -981,6 +991,8 @@ impl<'a> Checker<'a> {
                 methods: s.methods.clone(),
                 display: false,
                 display_fn: None,
+                drop_fn: None,
+                copy_fn: None,
             })
             .collect();
         let enums = self
@@ -1001,6 +1013,8 @@ impl<'a> Checker<'a> {
                 methods: e.methods.clone(),
                 display: false,
                 display_fn: None,
+                drop_fn: None,
+                copy_fn: None,
             })
             .collect();
         let mut structs: Vec<ir::StructDef> = structs;
@@ -1035,6 +1049,7 @@ impl<'a> Checker<'a> {
                             None => (p.1, p.2.clone()),
                         }).collect(),
                         ret: if m.is_async { Ty::Task(Box::new(m.ret.clone())) } else { m.ret.clone() },
+                        self_mode: m.self_mode,
                     })
                     .collect(),
             })
@@ -1368,11 +1383,7 @@ impl<'a> Checker<'a> {
                 }
                 let mut params = m.params.iter();
                 let self_mode = match params.next() {
-                    Some(p) if p.is_self && p.mode != ParamMode::Own => p.mode,
-                    Some(p) if p.is_self => {
-                        self.err(unsupported("`own self` in interface methods", p.span));
-                        ParamMode::Read
-                    }
+                    Some(p) if p.is_self => p.mode,
                     _ => {
                         self.err(Diagnostic::new("E0134", format!("interface methods take `self` first; `{}` does not", m.name.name), m.name.span, "add `self` as the first parameter"));
                         ParamMode::Read
@@ -1491,7 +1502,7 @@ impl<'a> Checker<'a> {
             let fields = fields.into_iter().map(|(n, s, t, ts, d)| FieldInfo { name: n, span: s, ty: self.subst(&t, &map), ty_span: ts, default: d }).collect();
             variants.push(VariantInfo { name, span, fields });
         }
-        let owned = variants.iter().any(|v: &VariantInfo| v.fields.iter().any(|f| self.is_owned(&f.ty)));
+        let owned = variants.iter().any(|v: &VariantInfo| v.fields.iter().any(|f| self.is_owned(&f.ty))) || self.enums[tid].methods.contains_key("drop");
         self.enums[id].variants = variants;
         self.enums[id].owned = owned;
         self.enums[id].methods = self.enums[tid].methods.clone();
@@ -1587,7 +1598,7 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        let owned = fields.iter().any(|f| self.is_owned(&f.ty));
+        let owned = fields.iter().any(|f| self.is_owned(&f.ty)) || self.structs[tid].methods.contains_key("drop");
         self.structs[id].fields = fields;
         self.structs[id].owned = owned;
         self.structs[id].methods = self.structs[tid].methods.clone();
@@ -2121,6 +2132,7 @@ impl<'a> Checker<'a> {
             self.structs[sid].fields = fields;
             for m in &decl.methods {
                 let tname = decl.name.name.clone();
+                self.check_special_method(m, &tname, &decl.methods);
                 let fid = self.push_fn(m, Some((Ty::Struct(sid), tname)));
                 // A type may have several `from` functions, told apart by what they take.
                 let again = self.structs[sid].methods.contains_key(&m.name.name);
@@ -2167,6 +2179,7 @@ impl<'a> Checker<'a> {
             self.enums[eid].variants = variants;
             for m in &decl.methods {
                 let tname = decl.name.name.clone();
+                self.check_special_method(m, &tname, &decl.methods);
                 let fid = self.push_fn(m, Some((Ty::Enum(eid), tname)));
                 if m.name.name == "from" {
                     self.add_from((false, eid), fid);
@@ -2176,6 +2189,49 @@ impl<'a> Checker<'a> {
                 }
                 self.enums[eid].methods.insert(m.name.name.clone(), fid);
             }
+        }
+    }
+
+    /// `drop` runs when a value's owner ends, so it takes the value as `mut self` and nothing
+    /// else, gives nothing back and cannot wait or fail. A type with `drop` that can be copied
+    /// says how with `fn copy(self): T`.
+    fn check_special_method(&mut self, m: &ast::FnDecl, tname: &str, siblings: &[ast::FnDecl]) {
+        let name = m.name.name.as_str();
+        if name != "drop" && name != "copy" {
+            return;
+        }
+        let self_mode = m.params.first().filter(|p| p.is_self).map(|p| p.mode);
+        let problem = if name == "drop" {
+            if m.is_async {
+                Some("it cannot be `async`: it runs where the value's owner ends, without waiting")
+            } else if m.attrs.iter().any(|a| a.name == "blocking") {
+                Some("it cannot be `@blocking`: it may run in async code, where waiting would stop every task")
+            } else if !m.generics.is_empty() {
+                Some("it takes no type parameters")
+            } else if self_mode != Some(ParamMode::Mut) {
+                Some("it takes the value as `mut self`")
+            } else if m.params.len() > 1 {
+                Some("it takes no other parameters")
+            } else if m.ret.is_some() {
+                Some("it returns nothing and cannot fail")
+            } else {
+                None
+            }
+        } else {
+            // Only checked for types with `drop`, where the copy is called for them.
+            let has_drop = siblings.iter().any(|d| d.name.name == "drop");
+            let returns_self = matches!(&m.ret, Some(ast::TypeExpr::Named { name: n, .. }) if n.name == tname);
+            if !has_drop {
+                None
+            } else if m.is_async || !m.generics.is_empty() || self_mode != Some(ParamMode::Read) || m.params.len() > 1 || !returns_self {
+                Some("a type with `drop` is copied by `fn copy(self)` returning a new value of the type")
+            } else {
+                None
+            }
+        };
+        if let Some(why) = problem {
+            let shape = if name == "drop" { "fn drop(mut self)".to_string() } else { format!("fn copy(self): {}", tname) };
+            self.err(Diagnostic::new("E0141", format!("`{}` of `{}` must be `{}`", name, tname, shape), m.name.span, why));
         }
     }
 
@@ -2287,6 +2343,13 @@ impl<'a> Checker<'a> {
         }
         for id in 0..self.enums.len() {
             self.fill_enum_instance(id);
+        }
+        // A type with `drop` owns what it stands for, whatever its fields are.
+        for s in &mut self.structs {
+            s.owned |= s.methods.contains_key("drop");
+        }
+        for e in &mut self.enums {
+            e.owned |= e.methods.contains_key("drop");
         }
         loop {
             let mut changed = false;
@@ -2461,8 +2524,8 @@ impl<'a> Checker<'a> {
             Ty::Str => Some(Ty::String),
             // A handle is copied, not what it points at.
             Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) => Some(t.clone()),
-            Ty::Slice(e) if !is_view_type(e) && !self.contains_fn(e) => Some(Ty::List(e.clone())),
-            t if self.is_owned(t) && !is_view_type(t) && !self.contains_fn(t) && !matches!(t, Ty::Param(_) | Ty::Any(_)) => Some(t.clone()),
+            Ty::Slice(e) if !is_view_type(e) && !self.uncopyable(e) => Some(Ty::List(e.clone())),
+            t if self.is_owned(t) && !is_view_type(t) && !self.uncopyable(t) && !matches!(t, Ty::Param(_) | Ty::Any(_)) => Some(t.clone()),
             _ => None,
         }
     }
@@ -2974,7 +3037,8 @@ impl<'a> Checker<'a> {
         let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
         self.cur.unsafe_ok = self.fns[fid].is_unsafe;
-        self.cur.blocking = if is_async {
+        // `drop` may run in async code, wherever a value ends, so it cannot wait either.
+        self.cur.blocking = if is_async || (name == "drop" && self.fns[fid].owner.is_some()) {
             Blocking::Async
         } else if self.fns[fid].blocking || test_name.is_some() || (name == "main" && self.fns[fid].owner.is_none() && test_name.is_none()) {
             Blocking::Allowed
@@ -3002,12 +3066,18 @@ impl<'a> Checker<'a> {
                 self.err(Diagnostic::new("E0605", format!("an `extern fn` cannot take `{}`", shown), span, "C functions take numbers, `bool` and raw pointers, passed by value"));
             }
             // A task keeps its arguments until it finishes, after its caller may have moved on.
-            if is_async && (mode == ParamMode::Mut || (mode == ParamMode::Read && self.is_owned(&ty) && !ty.is_poison())) {
+            // (An async `drop` is E0141.)
+            let async_drop = name == "drop" && self.fns[fid].owner.is_some();
+            if is_async && !async_drop && (mode == ParamMode::Mut || (mode == ParamMode::Read && self.is_owned(&ty) && !ty.is_poison())) {
                 let shown = self.show(&ty);
                 let msg = if mode == ParamMode::Mut {
                     format!("an async function cannot take `mut {}`", pname)
                 } else {
-                    format!("an async function must own `{}`: write `own {}: {}`", pname, pname, shown)
+                    if pname == "self" {
+                        format!("an async method of `{}` must own `self`: write `own self`", shown)
+                    } else {
+                        format!("an async function must own `{}`: write `own {}: {}`", pname, pname, shown)
+                    }
                 };
                 self.err(Diagnostic::new("E0705", msg, span, "the task keeps its arguments until it finishes, after its caller has moved on"));
             }
@@ -3026,7 +3096,7 @@ impl<'a> Checker<'a> {
             params.push(id);
         }
         let mut block = self.block(body);
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         if is_async {
             self.lift_awaits(&mut block);
         }
@@ -3137,6 +3207,14 @@ impl<'a> Checker<'a> {
                 if self.cur.is_async && has_await(&e) {
                     self.err(Diagnostic::new("E0707", "`await` cannot be used in `defer`", *span, "the deferred code also runs when the task is cancelled"));
                 }
+                let mut probe = e.clone();
+                let mut used = vec![];
+                ir::walk_expr_mut(&mut probe, &mut |x| {
+                    if let K::Local(id) = x.kind {
+                        used.push(id);
+                    }
+                });
+                self.cur.deferred.extend(used);
                 out.push(ir::Stmt::Defer(e));
             }
             ast::Stmt::Let { kw, is_var, binding, ty, value } => self.let_stmt(*kw, *is_var, binding, ty.as_ref(), value, out),
@@ -4102,6 +4180,22 @@ impl<'a> Checker<'a> {
         match self.category(&e) {
             Cat::Owned => e,
             Cat::Place { root, indexed, .. } => {
+                if let Some(owner) = self.drop_owner(&e, root) {
+                    let text = self.text(e.span);
+                    let shown = self.show(&owner);
+                    let mut d = Diagnostic::new(
+                        "E0310",
+                        format!("`{}` cannot be moved out of `{}`, which has `drop`", text, shown),
+                        e.span,
+                        format!("`drop` needs the whole `{}` when it runs", shown),
+                    );
+                    if !self.uncopyable(&e.ty) {
+                        let line = self.line_of(e.span);
+                        d = d.suggestion(format!("move a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
+                    }
+                    self.err(d);
+                    return e;
+                }
                 let l = &self.cur.locals[root];
                 let movable = matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own)) || self.cur.takeable.contains(&root);
                 if movable && !indexed {
@@ -4122,7 +4216,7 @@ impl<'a> Checker<'a> {
                     };
                     let line = self.line_of(e.span);
                     let mut d = Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, why);
-                    if !self.contains_fn(&e.ty) {
+                    if !self.uncopyable(&e.ty) {
                         d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
                     }
                     self.err(d);
@@ -4133,13 +4227,31 @@ impl<'a> Checker<'a> {
                 let text = self.text(e.span);
                 let line = self.line_of(e.span);
                 let mut d = Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, "this is a view of data owned elsewhere");
-                if !self.contains_fn(&e.ty) {
+                if !self.uncopyable(&e.ty) {
                     d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
                 }
                 self.err(d);
                 e
             }
         }
+    }
+
+    /// The type with `drop` that moving the place `e` (rooted at local `root`) would take a
+    /// part out of: a field of such a value, or a binding of a `match` on one.
+    fn drop_owner(&self, e: &ir::Expr, root: usize) -> Option<Ty> {
+        let mut cur = e;
+        loop {
+            match &cur.kind {
+                K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Coerce(Coerce::BoxDeref, b) => {
+                    if matches!(cur.kind, K::Field(..)) && self.has_drop(&b.ty) {
+                        return Some(b.ty.clone());
+                    }
+                    cur = b;
+                }
+                _ => break,
+            }
+        }
+        self.cur.drop_parts.iter().find(|(id, _)| *id == root).map(|(_, t)| t.clone())
     }
 
     fn view_sources(&self, e: &ir::Expr) -> Vec<ViewSource> {
@@ -4393,14 +4505,18 @@ impl<'a> Checker<'a> {
                 if !matches!(**a, Ty::Any(_)) {
                     if self.satisfies(a, Bound::Iface(i)) {
                         // A `Box<any I>` can be copied, which copies what it holds.
-                        if self.contains_fn(a) {
+                        if self.uncopyable(a) {
                             let (tn, iname) = (self.show(a), self.ifaces[i].name.clone());
-                            self.err(Diagnostic::new(
-                                "E0138",
-                                format!("`{}` cannot be boxed as `any {}` because it holds a closure or a task", tn, iname),
-                                span,
-                                format!("a `Box<any {}>` can be copied, and what it holds cannot", iname),
-                            ));
+                            let d = match self.no_copy(a) {
+                                Some(NoCopy::Drop(d)) => Diagnostic::new("E0311", format!("`{}` cannot be boxed as `any {}` because `{}` has `drop`", tn, iname, d), span, format!("a `Box<any {}>` can be copied, and what it holds cannot", iname)),
+                                _ => Diagnostic::new(
+                                    "E0138",
+                                    format!("`{}` cannot be boxed as `any {}` because it holds a closure or a task", tn, iname),
+                                    span,
+                                    format!("a `Box<any {}>` can be copied, and what it holds cannot", iname),
+                                ),
+                            };
+                            self.err(d);
                             return ir::Expr::poison(span);
                         }
                         let x = self.consume(e);
@@ -5627,6 +5743,69 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a struct or enum declares `drop`.
+    fn has_drop(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Struct(id) => self.structs[*id].methods.contains_key("drop"),
+            Ty::Enum(id) => self.enums[*id].methods.contains_key("drop"),
+            _ => false,
+        }
+    }
+
+    /// Why a value of `t` cannot be copied, if it cannot: it holds a closure or a task, or a
+    /// value of a type with `drop` and no `copy`. A `shared` handle is copied as a handle.
+    fn no_copy(&self, t: &Ty) -> Option<NoCopy> {
+        if self.contains_fn(t) {
+            return Some(NoCopy::Fn);
+        }
+        self.drop_inside(t, &mut HashSet::new()).map(NoCopy::Drop)
+    }
+
+    fn uncopyable(&self, t: &Ty) -> bool {
+        self.no_copy(t).is_some()
+    }
+
+    /// The first type with `drop` and without `copy` that a value of `t` holds.
+    fn drop_inside(&self, t: &Ty, seen: &mut HashSet<usize>) -> Option<String> {
+        match t {
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => self.drop_inside(e, seen),
+            Ty::Result(a, b) | Ty::Map(a, b) => self.drop_inside(a, seen).or_else(|| self.drop_inside(b, seen)),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.drop_inside(t, seen)),
+            Ty::Struct(id) => {
+                if !seen.insert(*id) {
+                    return None;
+                }
+                let s = &self.structs[*id];
+                if s.methods.contains_key("drop") {
+                    return if s.methods.contains_key("copy") { None } else { Some(self.show(t)) };
+                }
+                s.fields.iter().find_map(|f| self.drop_inside(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                if !seen.insert(usize::MAX - *id) {
+                    return None;
+                }
+                let e = &self.enums[*id];
+                if e.methods.contains_key("drop") {
+                    return if e.methods.contains_key("copy") { None } else { Some(self.show(t)) };
+                }
+                e.variants.iter().find_map(|v| v.fields.iter().find_map(|f| self.drop_inside(&f.ty, seen)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The error for copying a value of `t`, which cannot be copied; `label` says where the copy
+    /// would be made.
+    fn no_copy_error(&self, t: &Ty, span: Span, label: impl Into<String>) -> Diagnostic {
+        let shown = self.show(t);
+        match self.no_copy(t) {
+            Some(NoCopy::Drop(d)) if d == shown => Diagnostic::new("E0311", format!("`{}` cannot be copied because it has `drop`", shown), span, label),
+            Some(NoCopy::Drop(d)) => Diagnostic::new("E0311", format!("`{}` cannot be copied because it holds a `{}`, which has `drop`", shown, d), span, label),
+            _ => Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), span, label),
+        }
+    }
+
     /// Asks a question about a struct or enum that may contain itself (through a `Box`): while
     /// it is being answered, the type is assumed to have the property.
     fn guarded(&self, key: (u8, usize), f: impl FnOnce() -> bool) -> bool {
@@ -5882,7 +6061,7 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         // A value that lives inside the optional is copied out, as a `match` arm would need.
-        let body = if self.is_owned(&body.ty) && self.category(&body) != Cat::Owned && !self.contains_fn(&body.ty) {
+        let body = if self.is_owned(&body.ty) && self.category(&body) != Cat::Owned && !self.uncopyable(&body.ty) {
             let t = self.owned_version(&body.ty);
             let s = body.span;
             self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: body, mode: ParamMode::Read }]), t, s)
@@ -6421,7 +6600,7 @@ impl<'a> Checker<'a> {
             let text = self.text(at);
             let line = self.line_of(at);
             let mut d = Diagnostic::new("E0140", format!("a `match` guard cannot move `{}`", text), at, "moved here; when the guard is false, the next arms still need it");
-            if !self.contains_fn(&ty) {
+            if !self.uncopyable(&ty) {
                 d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(at.hi), ".copy()")]);
             }
             self.err(d);
@@ -6492,7 +6671,10 @@ impl<'a> Checker<'a> {
             ast::Pattern::Bind(n) => {
                 let kind = if self.is_owned(ty) { LocalKind::View } else { LocalKind::Owning };
                 let id = self.new_local(&n.name, ty.clone(), kind, false, n.span, None);
-                if self.cur.taking && kind == LocalKind::View && !is_view_type(ty) {
+                if let Some(d) = self.cur.in_drop.last().cloned() {
+                    // A part of a value with `drop` stays where it is: `drop` needs all of it.
+                    self.cur.drop_parts.push((id, d));
+                } else if self.cur.taking && kind == LocalKind::View && !is_view_type(ty) {
                     // Held through a pointer, so that taking the value empties it where it is.
                     self.cur.locals[id].by_ref = true;
                     self.cur.takeable.push(id);
@@ -6570,6 +6752,10 @@ impl<'a> Checker<'a> {
                         };
                         self.add_ref(Sym::Variant(eid, vi), name.span);
                         let ftys: Vec<Ty> = self.enums[eid].variants[vi].fields.iter().map(|f| f.ty.clone()).collect();
+                        let dropped = self.has_drop(ty);
+                        if dropped {
+                            self.cur.in_drop.push(ty.clone());
+                        }
                         let sub = match args {
                             None => ftys.iter().map(|_| ir::Pat::Wild).collect(),
                             Some(a) if a.len() == ftys.len() => a.iter().zip(ftys.iter()).map(|(p, t)| self.pattern(p, t)).collect(),
@@ -6584,6 +6770,9 @@ impl<'a> Checker<'a> {
                                 ftys.iter().map(|_| ir::Pat::Wild).collect()
                             }
                         };
+                        if dropped {
+                            self.cur.in_drop.pop();
+                        }
                         ir::Pat::Variant { enum_id: eid, index: vi, args: sub }
                     }
                     _ => mismatch(self, &format!("`{}`", name.name), *span),
@@ -7258,7 +7447,7 @@ impl<'a> Checker<'a> {
             self.settle_errors(&mut block);
         }
         self.cur_ret_ref = saved_ref;
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         self.lift_awaits(&mut block);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
         self.index_ctx(&ctx);
@@ -7280,12 +7469,9 @@ impl<'a> Checker<'a> {
                         .related(decl, format!("`{}` refers to data owned elsewhere; use a `.copy()` of it instead", name)),
                 );
             } else if copied.is_none() && !is_plain_copy(&pty, self) && !pty.is_poison() {
-                let shown = self.show(&pty);
                 refused = true;
-                self.err(
-                    Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), at, format!("each task an async closure starts gets its own copy of `{}`", name))
-                        .related(decl, "declared here; put it behind `shared` to use it from the tasks"),
-                );
+                let d = self.no_copy_error(&pty, at, format!("each task an async closure starts gets its own copy of `{}`", name));
+                self.err(d.related(decl, "declared here; put it behind `shared` to use it from the tasks"));
             }
             locals[own].kind = LocalKind::Param(if copied.is_some() { ParamMode::Own } else { ParamMode::Read });
             pids.push(own);
@@ -7458,7 +7644,7 @@ impl<'a> Checker<'a> {
             self.settle_errors(&mut block);
         }
         self.cur_ret_ref = saved_ref;
-        last_use_moves(&mut block, &self.cur.local_refs);
+        last_use_moves(&mut block, &self.cur.local_refs, &self.cur.deferred);
         let ctx = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
         self.index_ctx(&ctx);
         let ret = ctx.ret.clone();
@@ -7916,14 +8102,9 @@ impl<'a> Checker<'a> {
                         // Values that point into the list being iterated cannot become a new list's owned elements.
                         let fresh = l.stages.iter().rev().find(|s| s.kind != ir::StageKind::Filter).map(|s| s.kind == ir::StageKind::Map).unwrap_or(false);
                         if self.is_owned(&cur) && !fresh {
-                            if self.contains_fn(&cur) {
-                                let shown = self.show(&cur);
-                                self.err(Diagnostic::new(
-                                    "E0138",
-                                    format!("`{}` cannot be copied because it holds a closure or a task", shown),
-                                    name.span,
-                                    "`to_list` copies the values, which still belong to what is iterated",
-                                ));
+                            if self.uncopyable(&cur) {
+                                let d = self.no_copy_error(&cur, name.span, "`to_list` copies the values, which still belong to what is iterated");
+                                self.err(d);
                                 return ir::Expr::poison(span);
                             }
                             // The values still belong to what is iterated: the new list gets copies.
@@ -8116,8 +8297,10 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", mname), span, "make the calling function `async fn` and `await` the result"));
         }
         // The task of an async method keeps a copy of its receiver. Through `any I` the method
-        // table makes that copy, as only it knows the type.
-        let recv = if is_async && !dynamic && !recv.ty.is_poison() {
+        // table makes that copy, as only it knows the type. `own self` takes the value itself.
+        let recv = if self_mode == ParamMode::Own {
+            ir::Arg { expr: self.consume(recv), mode: ParamMode::Own }
+        } else if is_async && !dynamic && !recv.ty.is_poison() {
             let t = recv.ty.clone();
             let rspan = recv.span;
             ir::Arg { expr: self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), t, rspan), mode: ParamMode::Own }
@@ -8755,9 +8938,9 @@ impl<'a> Checker<'a> {
                         }
                         let v = if elem.is_poison() { self.expr(&args[0].value, None) } else { self.expr_as(&args[0].value, &elem) };
                         let elem = v.ty.clone();
-                        if self.contains_fn(&elem) {
-                            let shown = self.show(&elem);
-                            self.err(Diagnostic::new("E0138", format!("`List.filled` copies its value, and `{}` cannot be copied", shown), args[0].value.span, "it holds a closure or a task"));
+                        if self.uncopyable(&elem) {
+                            let d = self.no_copy_error(&elem, args[0].value.span, "`List.filled` copies its value");
+                            self.err(d);
                             return ir::Expr::poison(span);
                         }
                         // An owned value is copied for every element but the last, which takes it.
@@ -9026,9 +9209,10 @@ impl<'a> Checker<'a> {
                 Ty::Shared(i, _) | Ty::Weak(i, _) => (**i).clone(),
                 _ => unreachable!(),
             };
-            if self.contains_fn(&inner) && matches!(recv.ty, Ty::Shared(..)) {
-                let shown = self.show(&recv.ty);
-                self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), name.span, "a closure's captured values cannot be copied"));
+            if self.uncopyable(&inner) && matches!(recv.ty, Ty::Shared(..)) {
+                let label = if self.contains_fn(&inner) { "a closure's captured values cannot be copied" } else { "`.copy()` of a handle copies the value it points at" };
+                let d = self.no_copy_error(&recv.ty.clone(), name.span, label);
+                self.err(d);
                 return ir::Expr::poison(span);
             }
             let t = recv.ty.clone();
@@ -9287,14 +9471,10 @@ impl<'a> Checker<'a> {
             if !args.is_empty() {
                 self.arity_error("`copy`", 0, args.len(), span);
             }
-            if self.contains_fn(&rty) {
-                let shown = self.show(&rty);
-                self.err(Diagnostic::new(
-                    "E0138",
-                    format!("`{}` cannot be copied because it holds a closure or a task", shown),
-                    name.span,
-                    "a closure's captured values cannot be copied",
-                ));
+            if self.uncopyable(&rty) {
+                let label = if self.contains_fn(&rty) { "a closure's captured values cannot be copied" } else { "it is moved, never copied; to use it from several places, put it behind `shared`" };
+                let d = self.no_copy_error(&rty, name.span, label);
+                self.err(d);
                 return ir::Expr::poison(span);
             }
             let t = match &rty {
@@ -9416,9 +9596,9 @@ impl<'a> Checker<'a> {
                     if !self.mutable_receiver(&recv, base.span, m) {
                         return ir::Expr::poison(span);
                     }
-                    if self.contains_fn(&elem) {
-                        let shown = self.show(&elem);
-                        self.err(Diagnostic::new("E0138", format!("`{}` cannot be copied because it holds a closure or a task", shown), name.span, "`extend` copies the elements"));
+                    if self.uncopyable(&elem) {
+                        let d = self.no_copy_error(&elem, name.span, "`extend` copies the elements");
+                        self.err(d);
                         return ir::Expr::poison(span);
                     }
                     let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
@@ -9497,6 +9677,11 @@ impl<'a> Checker<'a> {
                 let inner = if m == "ok" { (**a).clone() } else { (**b).clone() };
                 if inner == Ty::Void {
                     self.err(Diagnostic::new("E0103", "a `Result<void>` has no value to take", name.span, "use `is_ok()`"));
+                    return ir::Expr::poison(span);
+                }
+                if self.uncopyable(&inner) && !self.contains_fn(&inner) {
+                    let d = self.no_copy_error(&inner, name.span, format!("`{}()` gives a copy; `match` on the result instead", m));
+                    self.err(d);
                     return ir::Expr::poison(span);
                 }
                 self.push_scope();
@@ -9747,6 +9932,14 @@ fn pattern_binds(p: &ast::Pattern) -> bool {
     }
 }
 
+/// Why a value cannot be copied.
+enum NoCopy {
+    /// It holds a closure or a task.
+    Fn,
+    /// It holds a value of this type, which has `drop` and no `copy`.
+    Drop(String),
+}
+
 fn is_plain_copy(t: &Ty, c: &Checker) -> bool {
     !c.is_owned(t) && !is_view_type(t)
 }
@@ -9805,13 +9998,13 @@ pub fn place_root(e: &ir::Expr) -> Option<usize> {
 /// Whether a place reaches its data through a `shared` handle, and if so whether it is `shared mut`.
 /// A handle copied from a variable that is never mentioned again is moved instead, so the
 /// count does not change (SPEC.md section 10.5).
-fn last_use_moves(b: &mut ir::Block, refs: &[Vec<Span>]) {
+fn last_use_moves(b: &mut ir::Block, refs: &[Vec<Span>], deferred: &[usize]) {
     ir::walk_block_mut(b, &mut |e| {
         if let K::HandleCopy(inner, may_move) = &mut e.kind {
             if *may_move {
                 if let K::Local(id) = inner.kind {
                     let after = e.span.hi;
-                    let later = refs.get(id).map(|r| r.iter().any(|s| s.lo >= after)).unwrap_or(true);
+                    let later = deferred.contains(&id) || refs.get(id).map(|r| r.iter().any(|s| s.lo >= after)).unwrap_or(true);
                     if !later {
                         let inner = std::mem::replace(inner, Box::new(ir::Expr::poison(e.span)));
                         e.kind = K::Move(inner);

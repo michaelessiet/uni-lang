@@ -12,7 +12,7 @@
 //! const m = re.find("released 2024-03, updated 2025-01")!
 //! assert m.named("year")! == "2024"
 //! assert re.count("2024-03 2025-01") == 2
-//! assert re.replace("on 2024-03", "$2/$1") == "on 03/2024"
+//! assert re.replace("on 2024-03", "$month/$year") == "on 03/2024"
 //! ```
 
 /// The most a counted repetition such as `a{2,5}` may ask for.

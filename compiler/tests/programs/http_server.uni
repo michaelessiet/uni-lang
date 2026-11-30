@@ -217,7 +217,8 @@ async fn main(): Result<void> {
     print(await ws.receive())
     await ws.send_bytes([1, 2, 3])?
     print(await ws.receive())
-    await ws.close()?
+    // `close` takes `ws`; a copy shows what the connection does afterwards.
+    await ws.copy().close()?
     print(await ws.receive())
 
     client.close()

@@ -49,9 +49,24 @@ pub fn boolean(b: bool): Value {
     return Value.Int(if b { 1 } else { 0 })
 }
 
-/// An open database. Copies refer to the same connection; close it when done.
-pub struct Database implements common.Database, common.Executor {
+/// The connection itself, closed by `Database.close` or when the last copy of the database is
+/// dropped. Statements reach it through a `Mutex`, which keeps it while they run on worker
+/// threads.
+struct Connection {
+    /// 0 once closed.
     handle: i64
+
+    fn drop(mut self) {
+        if self.handle != 0 {
+            sys.sqlite_close(self.handle)
+        }
+    }
+}
+
+/// An open database. Copies refer to the same connection, which is closed by `close` or when the
+/// last copy is dropped.
+pub struct Database implements common.Database, common.Executor {
+    conn: Mutex<Connection>
     /// Holds one value while no statement runs: `true`, or `false` once the database is closed.
     gate: Channel<bool>
 
@@ -61,9 +76,10 @@ pub struct Database implements common.Database, common.Executor {
         if !(await self.gate.receive() ?? false) {
             return Err(self.closed())
         }
-        const h = self.handle
+        const conn = self.conn
         const gate = self.gate
         return await spawn(() => {
+            const h = conn.lock().handle
             const r = run_exec(h, sql, params)
             gate.send(true)
             return r
@@ -75,9 +91,10 @@ pub struct Database implements common.Database, common.Executor {
         if !(await self.gate.receive() ?? false) {
             return Err(self.closed())
         }
-        const h = self.handle
+        const conn = self.conn
         const gate = self.gate
         return await spawn(() => {
+            const h = conn.lock().handle
             const r = run_query(h, sql, params)
             gate.send(true)
             return r
@@ -94,19 +111,19 @@ pub struct Database implements common.Database, common.Executor {
         if !(await self.gate.receive() ?? false) {
             return Err(self.closed())
         }
-        const h = self.handle
+        const conn = self.conn
         const open = Mutex.new(true)
         var ended = false
-        defer abandon(h, open, self.gate, ended)
-        const begun = await spawn(() => run_open(mut open.lock(), h, "begin", []))
+        defer abandon(self.conn, open, self.gate, ended)
+        const begun = await spawn(() => run_open(mut open.lock(), conn, "begin", []))
         if const e = begun.err() {
             ended = true
             self.gate.send(true)
             return Err(e.copy())
         }
-        const result = await body(common.Tx.new(Box.new(TxConn { handle: h, open: open })))
+        const result = await body(common.Tx.new(Box.new(TxConn { conn: self.conn, open: open })))
         const commit = result.is_ok()
-        const finished = await spawn(() => finish(mut open.lock(), h, commit))
+        const finished = await spawn(() => finish(mut open.lock(), conn, commit))
         ended = true
         self.gate.send(true)
         if const e = finished.err() {
@@ -115,11 +132,11 @@ pub struct Database implements common.Database, common.Executor {
         return result
     }
 
-    /// Closes the database once the statements asked for before have run. Using it afterwards
-    /// is an error.
-    pub async fn close(self) {
+    /// Closes the database, for every copy, once the statements asked for before have run.
+    /// Using it afterwards is an error.
+    pub async fn close(own self) {
         if await self.gate.receive() ?? false {
-            sys.sqlite_close(self.handle)
+            self.shut()
         }
         self.gate.send(false)
     }
@@ -130,7 +147,8 @@ pub struct Database implements common.Database, common.Executor {
         if !(self.gate.receive_blocking() ?? false) {
             return Err(self.closed())
         }
-        const r = run_exec(self.handle, sql, params)
+        const h = self.conn.lock().handle
+        const r = run_exec(h, sql, params)
         self.gate.send(true)
         return r
     }
@@ -141,7 +159,8 @@ pub struct Database implements common.Database, common.Executor {
         if !(self.gate.receive_blocking() ?? false) {
             return Err(self.closed())
         }
-        const r = run_query(self.handle, sql, params)
+        const h = self.conn.lock().handle
+        const r = run_query(h, sql, params)
         self.gate.send(true)
         return r
     }
@@ -152,14 +171,15 @@ pub struct Database implements common.Database, common.Executor {
         if !(self.gate.receive_blocking() ?? false) {
             return Err(self.closed())
         }
-        const begun = run_exec(self.handle, "begin", [])
+        const h = self.conn.lock().handle
+        const begun = run_exec(h, "begin", [])
         if const e = begun.err() {
             self.gate.send(true)
             return Err(e.copy())
         }
         const open = Mutex.new(true)
-        const result = body(common.Tx.new(Box.new(TxConn { handle: self.handle, open: open })))
-        const ended = finish(mut open.lock(), self.handle, result.is_ok())
+        const result = body(common.Tx.new(Box.new(TxConn { conn: self.conn, open: open })))
+        const ended = finish(mut open.lock(), self.conn, result.is_ok())
         self.gate.send(true)
         if const e = ended.err() {
             return Err(e.copy())
@@ -169,11 +189,18 @@ pub struct Database implements common.Database, common.Executor {
 
     /// `close` for code that is not async.
     @blocking
-    pub fn close_blocking(self) {
+    pub fn close_blocking(own self) {
         if self.gate.receive_blocking() ?? false {
-            sys.sqlite_close(self.handle)
+            self.shut()
         }
         self.gate.send(false)
+    }
+
+    /// Closes the connection; no statement runs, and none will.
+    fn shut(self) {
+        const h = self.conn.lock().handle
+        self.conn.lock().handle = 0
+        sys.sqlite_close(h)
     }
 
     /// The gate stays shut for good.
@@ -186,65 +213,68 @@ pub struct Database implements common.Database, common.Executor {
 /// The connection a transaction runs its statements on. `open` is held while a statement runs,
 /// and is `false` once the transaction has ended.
 struct TxConn implements common.Executor {
-    handle: i64
+    conn: Mutex<Connection>
     open: Mutex<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
-        const h = self.handle
+        const conn = self.conn
         const open = self.open
-        return await spawn(() => run_open(mut open.lock(), h, sql, params))
+        return await spawn(() => run_open(mut open.lock(), conn, sql, params))
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        const h = self.handle
+        const conn = self.conn
         const open = self.open
-        return await spawn(() => query_open(mut open.lock(), h, sql, params))
+        return await spawn(() => query_open(mut open.lock(), conn, sql, params))
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
-        return run_open(mut self.open.lock(), self.handle, sql, params)
+        return run_open(mut self.open.lock(), self.conn, sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        return query_open(mut self.open.lock(), self.handle, sql, params)
+        return query_open(mut self.open.lock(), self.conn, sql, params)
     }
 }
 
 /// A statement of a transaction, unless it has ended.
 @blocking
-fn run_open(mut open: bool, h: i64, sql: str, params: [Value]): Result<Changes> {
+fn run_open(mut open: bool, conn: Mutex<Connection>, sql: str, params: [Value]): Result<Changes> {
     if !open {
         return error("the transaction has ended")
     }
+    const h = conn.lock().handle
     return run_exec(h, sql, params)
 }
 
 @blocking
-fn query_open(mut open: bool, h: i64, sql: str, params: [Value]): Result<List<Row>> {
+fn query_open(mut open: bool, conn: Mutex<Connection>, sql: str, params: [Value]): Result<List<Row>> {
     if !open {
         return error("the transaction has ended")
     }
+    const h = conn.lock().handle
     return run_query(h, sql, params)
 }
 
 /// When a transaction's task was cancelled before it ended: a job rolls it back, once the
 /// statement running has finished, and opens the database's gate.
-fn abandon(h: i64, open: Mutex<bool>, gate: Channel<bool>, ended: bool) {
+fn abandon(conn: Mutex<Connection>, open: Mutex<bool>, gate: Channel<bool>, ended: bool) {
     if ended {
         return
     }
     spawn(() => {
-        roll_back(mut open.lock(), h)
+        roll_back(mut open.lock(), conn)
         gate.send(true)
     }).detach()
 }
 
 @blocking
-fn roll_back(mut open: bool, h: i64) {
+fn roll_back(mut open: bool, conn: Mutex<Connection>) {
     if open {
         open = false
+        const h = conn.lock().handle
         _ = run_exec(h, "rollback", [])
     }
 }
@@ -259,7 +289,7 @@ pub async fn open(path: str): Result<Database> {
 
 /// `open` for code that is not async.
 ///
-/// ```uni
+/// ```uni,no_run
 /// const db = sqlite.open_blocking(":memory:")?
 /// db.exec_blocking("create table notes (id integer primary key, text text)")?
 /// db.exec_blocking("insert into notes (text) values (?)", [sqlite.text("milk")])?
@@ -275,7 +305,7 @@ pub fn open_blocking(path: str): Result<Database> {
 fn database(handle: i64): Database {
     const gate = Channel<bool>.new()
     gate.send(true)
-    return Database { handle: handle, gate: gate }
+    return Database { conn: Mutex.new(Connection { handle: handle }), gate: gate }
 }
 
 // ---------- running statements, on the thread that holds the connection ----------
@@ -442,11 +472,12 @@ fn run_query(h: i64, sql: str, params: [Value]): Result<List<Row>> {
 
 /// Ends a transaction: commits, or rolls back. A commit that fails is rolled back.
 @blocking
-fn finish(mut open: bool, h: i64, commit: bool): Result<void> {
+fn finish(mut open: bool, conn: Mutex<Connection>, commit: bool): Result<void> {
     if !open {
         return error("the transaction has ended")
     }
     open = false
+    const h = conn.lock().handle
     if commit {
         const done = run_exec(h, "commit", [])
         if const e = done.err() {

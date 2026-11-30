@@ -433,7 +433,7 @@ pub struct Database implements common.Database, common.Executor {
 
     /// Closes the connections. Those in use close when their statement ends; from then on every
     /// operation is an error. Closing twice is harmless.
-    pub async fn close(self) {
+    pub async fn close(own self) {
         const all = self.idle.lock().shut()
         for s in all {
             _ = await s.conn.write_bytes(QUIT)
@@ -487,7 +487,7 @@ pub struct Database implements common.Database, common.Executor {
 
     /// `close` for code that is not async.
     @blocking
-    pub fn close_blocking(self) {
+    pub fn close_blocking(own self) {
         const all = self.idle.lock().shut()
         for s in all {
             _ = s.conn.write_bytes_blocking(QUIT)
@@ -557,7 +557,7 @@ pub struct Database implements common.Database, common.Executor {
     /// was cancelled in the middle of a statement or a transaction.
     fn release(self, s: Session) {
         const clean = s.state.lock() == DONE
-        const back = Session { conn: s.conn, caps: s.caps, state: s.state, version: s.version.copy(), used_ms: time.now_ms() }
+        const back = Session { conn: s.conn.copy(), caps: s.caps, state: s.state, version: s.version.copy(), used_ms: time.now_ms() }
         if !clean || !self.idle.lock().keep(back) {
             s.discard()
         }
@@ -702,7 +702,7 @@ struct Session {
     fn discard(self) {
         if self.state.lock() != BROKEN {
             self.state.lock() = BROKEN
-            self.conn.close()
+            self.conn.copy().close()
         }
     }
 }
@@ -976,7 +976,7 @@ fn open_session_blocking(c: Config): Result<Session> {
 
 @blocking
 fn log_in_blocking(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
-    var conn = plain
+    var conn = plain.copy()
     var keep = false
     defer close_unless(conn, keep)
     var greeting = Greeting {}
@@ -1010,7 +1010,7 @@ fn session(conn: net.Conn, c: Config, caps: i64, hello: Hello): Session {
 
 fn close_unless(conn: net.Conn, keep: bool) {
     if !keep {
-        conn.close()
+        conn.copy().close()
     }
 }
 

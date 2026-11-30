@@ -1044,7 +1044,7 @@ pub struct Client implements Display {
 
     /// Closes the connections in the pool. Operations already running finish and close theirs;
     /// later ones are errors.
-    pub fn close(self) {
+    pub fn close(own self) {
         self.state.lock().closed = true
         while const c = self.state.lock().idle.pop() {
             c.close()
@@ -1070,9 +1070,9 @@ pub struct Client implements Display {
     fn checkin(self, conn: net.Conn, healthy: bool) {
         const closed = self.state.lock().closed
         if healthy && !closed {
-            self.state.lock().idle.push(conn)
+            self.state.lock().idle.push(conn.copy())
         } else {
-            conn.close()
+            conn.copy().close()
         }
         self.slots.send(true)
     }
@@ -1607,13 +1607,14 @@ pub struct Database {
         self.client.command_blocking(self.name, create_command(name, options, self.client.options.write_concern))?
     }
 
-    /// Drops the database and everything in it.
-    pub async fn drop(self): Result<void> {
+    /// Drops the database and everything in it. (Not `drop`, which a type with `drop` runs when
+    /// a value of it is dropped.)
+    pub async fn drop_database(self): Result<void> {
         await self.client.command(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
     }
 
     @blocking
-    pub fn drop_blocking(self): Result<void> {
+    pub fn drop_database_blocking(self): Result<void> {
         self.client.command_blocking(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
     }
 }
@@ -2100,13 +2101,13 @@ pub struct Collection {
     }
 
     /// Drops the collection and its indexes; a collection that is not there is fine.
-    pub async fn drop(self): Result<void> {
+    pub async fn drop_collection(self): Result<void> {
         const r = await self.client.command(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
         return drop_result(r)
     }
 
     @blocking
-    pub fn drop_blocking(self): Result<void> {
+    pub fn drop_collection_blocking(self): Result<void> {
         const r = self.client.command_blocking(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
         return drop_result(r)
     }
@@ -2311,7 +2312,7 @@ pub struct Cursor {
 
     /// Tells the server the cursor is no longer needed. A cursor read to the end is closed
     /// already.
-    pub async fn close(self): Result<void> {
+    pub async fn close(own self): Result<void> {
         const id = self.state.lock().id
         self.state.lock().id = 0
         self.state.lock().batch.clear()
@@ -2321,7 +2322,7 @@ pub struct Cursor {
     }
 
     @blocking
-    pub fn close_blocking(self): Result<void> {
+    pub fn close_blocking(own self): Result<void> {
         const id = self.state.lock().id
         self.state.lock().id = 0
         self.state.lock().batch.clear()

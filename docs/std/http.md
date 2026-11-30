@@ -87,7 +87,7 @@ built with `uni build --release --checked` (see [the guide](../guide/getting-sta
 | `s.port(): i64` | The port it listens on |
 | `s.handle_one(own handler): Task<Result<void>>` | Waits for one connection, answers its requests, and returns when it closes |
 | `s.handle_one_blocking(handler: fn(Request): Response)`, `s.run_blocking(handler)` | One connection, or every connection until `stop`, on this thread with a handler that is not async |
-| `s.close()` | Closes the listening socket at once |
+| `s.close()` | Closes the listening socket at once, for every copy of the server; it takes `s`. Without it, the socket closes when the last copy is dropped |
 
 ### `Config`
 
@@ -175,7 +175,7 @@ fn main(): Result<void> {
 fn serve_two(server: http.Server): Result<void> {
     server.handle_one_blocking(answer)?         // one connection each
     server.handle_one_blocking(answer)?
-    server.close()
+    // The listening socket closes when the last copy of the server is dropped.
 }
 
 fn answer(req: http.Request): http.Response {
@@ -201,7 +201,7 @@ Each gives a `Result<Response>`; `r.ok()` tells whether the status is 2xx, and `
 for later requests to the same server. Defaults: 30 s for each connect, read and write, 5
 redirects, no extra headers, keep-alive on. Its methods are `c.get(url)`,
 `c.post(url, body, content_type)`, `c.send(method, url, headers, body: [u8])`, the same
-with `_blocking`, and `c.close()`, which closes the connections it kept.
+with `_blocking`, and `c.close()`, which takes the client and closes the connections it kept, for every copy. Without it they close when the last copy of the client is dropped.
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a `GET` where HTTP
 says to. Requests go through the proxy named by `https_proxy` or `http_proxy` (either
@@ -215,7 +215,7 @@ needs OpenSSL; see [`net`](net.md#tls).
 | `http.websocket(url, timeout_ms = 30000): Task<Result<WebSocket>>` | Opens a `ws://` or `wss://` connection |
 | `ws.receive(): Task<Result<Message?>>` | The next message; `None` once the connection has closed. Pings are answered |
 | `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()` | Tasks |
-| `ws.close(code = 1000)` | Starts the closing handshake |
+| `ws.close(code = 1000)` | Starts the closing handshake, for every copy; it takes `ws`. The connection closes when the handshake ends, or when the last copy is dropped |
 | `enum Message { Text(text: String), Binary(data: List<u8>) }` | What `receive` gives |
 
 Copies of a `WebSocket` refer to the same connection, so one task may receive while others

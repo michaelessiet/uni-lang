@@ -1,0 +1,21 @@
+// `close(own self)` consumes the value, so using it afterwards is a use after move.
+struct Log {
+    path: String
+
+    fn write(self, line: str) {
+        print("{self.path}: {line}")
+    }
+
+    fn close(own self) {}
+
+    fn drop(mut self) {
+        print("closed {self.path}")
+    }
+}
+
+fn main() {
+    const log = Log { path: "app.log" }
+    log.write("one")
+    log.close()
+    log.write("two")
+}

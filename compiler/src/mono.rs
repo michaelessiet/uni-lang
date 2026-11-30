@@ -48,6 +48,21 @@ pub fn monomorphize(p: Program) -> Program {
             m.rewrite(f, &subst);
         }
         let mut added = false;
+        // `drop`, and the `copy` that goes with it, are called by the generated code.
+        for id in 0..m.p.structs.len() {
+            if m.p.structs[id].has_drop() && m.p.structs[id].drop_fn.is_none() && !m.p.structs[id].is_abstract() {
+                m.p.structs[id].drop_fn = m.method_of(&Ty::Struct(id), "drop");
+                m.p.structs[id].copy_fn = m.method_of(&Ty::Struct(id), "copy");
+                added = true;
+            }
+        }
+        for id in 0..m.p.enums.len() {
+            if m.p.enums[id].has_drop() && m.p.enums[id].drop_fn.is_none() && !m.p.enums[id].is_abstract() {
+                m.p.enums[id].drop_fn = m.method_of(&Ty::Enum(id), "drop");
+                m.p.enums[id].copy_fn = m.method_of(&Ty::Enum(id), "copy");
+                added = true;
+            }
+        }
         for id in 0..m.p.structs.len() {
             if m.p.structs[id].display && m.p.structs[id].display_fn.is_none() && !m.p.structs[id].is_abstract() {
                 let f = m.method_of(&Ty::Struct(id), "display");
@@ -223,6 +238,8 @@ impl Mono {
             methods: template.methods.clone(),
             display: template.display,
             display_fn: None,
+            drop_fn: None,
+            copy_fn: None,
         });
         let variants = template
             .variants
@@ -265,6 +282,8 @@ impl Mono {
             methods: template.methods.clone(),
             display: template.display,
             display_fn: None,
+            drop_fn: None,
+            copy_fn: None,
         });
         let fields = template.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: self.subst(&f.ty, &map) }).collect();
         self.p.structs[id].fields = fields;

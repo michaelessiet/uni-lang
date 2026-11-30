@@ -40,12 +40,14 @@ struct Options {
     std: bool,
     bench: bool,
     paths: Vec<String>,
+    /// The build options given, as `--sanitize`.
+    build: BuildOptions,
 }
 
 impl Options {
     fn parse(args: &[String], cmd: &str) -> Result<Options, String> {
         let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let mut o = Options { filter: None, jobs, timeout: None, format: Format::Text, list: false, fail_fast: false, coverage: false, coverage_out: None, std: false, bench: cmd == "bench", paths: vec![] };
+        let mut o = Options { filter: None, jobs, timeout: None, format: Format::Text, list: false, fail_fast: false, coverage: false, coverage_out: None, std: false, bench: cmd == "bench", paths: vec![], build: BuildOptions::default() };
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -81,11 +83,19 @@ impl Options {
                 }
                 "--std" if cmd == "test" => o.std = true,
                 "--bench" if cmd == "test" => o.bench = true,
-                a if a.starts_with('-') => return Err(format!("unknown option `{}` for `uni {}`; `uni help` lists the options", a, cmd)),
+                a if a.starts_with('-') => {
+                    if !o.build.read_flag(args, &mut i, cmd)? {
+                        return Err(format!("unknown option `{}` for `uni {}`; `uni help` lists the options", a, cmd));
+                    }
+                }
                 a => o.paths.push(a.to_string()),
             }
             i += 1;
         }
+        if o.bench {
+            o.build.release = true;
+        }
+        crate::test_build_options(&mut o.build)?;
         Ok(o)
     }
 }
@@ -741,7 +751,7 @@ fn run_tests(o: &Options) -> i32 {
     let mut keep: Vec<crate::Artifact> = vec![];
     let mut count = 0;
     let color = if pretty { ui::fancy(ui::Stream::Out) } else { o.format == Format::Text && ui::fancy(ui::Stream::Err) };
-    let opts = BuildOptions { test: true, ..Default::default() };
+    let opts = BuildOptions { test: true, ..o.build.clone() };
     let mut listed = vec![];
     for f in test_files(o) {
         if pr.stopped {
@@ -813,7 +823,7 @@ fn run_tests(o: &Options) -> i32 {
                 }
                 if d.has_main {
                     let l = load_virtual(&path, doc_program(n_lines, &[d], module.as_deref()), f.root.as_deref());
-                    match build_for(&l, &BuildOptions::default(), coverage.as_mut()) {
+                    match build_for(&l, &BuildOptions { test: false, ..o.build.clone() }, coverage.as_mut()) {
                         Some((exe, artifact)) => {
                             add(&mut pr, &exe, None, &d.name, false, o.timeout, !d.no_run);
                             keep.extend(artifact);
@@ -924,7 +934,7 @@ fn run_tests(o: &Options) -> i32 {
 /// Builds a program: through the build cache, or for coverage in the coverage folder.
 fn build_for(l: &Loaded, opts: &BuildOptions, coverage: Option<&mut Coverage>) -> Option<(PathBuf, Option<crate::Artifact>)> {
     match coverage {
-        Some(c) => c.build(l, opts.test).map(|exe| (exe, None)),
+        Some(c) => c.build(l, opts).map(|exe| (exe, None)),
         None => crate::build(l, opts).map(|a| (a.exe.clone(), Some(a))),
     }
 }
@@ -961,7 +971,8 @@ impl Coverage {
     }
 
     /// A debug build with `--coverage`, its counts kept beside it in the coverage folder.
-    fn build(&mut self, l: &Loaded, test: bool) -> Option<PathBuf> {
+    fn build(&mut self, l: &Loaded, opts: &BuildOptions) -> Option<PathBuf> {
+        let test = opts.test;
         let program = crate::front_end(l, test, false)?;
         let copts = crate::codegen::Options { release: false, test, lines: true, dev: false };
         let c = crate::codegen::generate(&program, &l.src, &copts);
@@ -994,8 +1005,7 @@ impl Coverage {
         for lib in &program.c_links {
             extra.push(format!("-l{}", lib));
         }
-        let opts = BuildOptions { test, ..Default::default() };
-        if crate::compile_c(&fixed, &exe, &opts, &extra) {
+        if crate::compile_c(&fixed, &exe, opts, &extra) {
             Some(exe)
         } else {
             None
@@ -1128,7 +1138,7 @@ fn per_call(ns: f64) -> String {
 fn run_benches(o: &Options) -> i32 {
     let pretty = o.format == Format::Text && ui::fancy(ui::Stream::Out);
     let p = ui::Paint::of(ui::Stream::Out);
-    let opts = BuildOptions { test: true, release: true, ..Default::default() };
+    let opts = BuildOptions { test: true, ..o.build.clone() };
     let (mut count, mut broken, mut ran) = (0, 0, 0);
     for (file, root) in crate::uni_files(&o.paths) {
         let Ok(text) = std::fs::read_to_string(crate::entry_path(&file)) else { continue };

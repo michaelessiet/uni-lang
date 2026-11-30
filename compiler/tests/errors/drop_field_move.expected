@@ -1,0 +1,6 @@
+error[E0310]: `u.name` cannot be moved out of `Upload`, which has `drop`
+   --> compiler/tests/errors/drop_field_move.uni:17:10
+    |
+ 17 |     keep(u.name)
+    |          ^^^^^^ `drop` needs the whole `Upload` when it runs
+suggestion: move a copy: change `u.name` to `u.name.copy()` on line 17

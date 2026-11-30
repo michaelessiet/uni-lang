@@ -1,0 +1,5 @@
+error[E0705]: an async function must own `c`: write `own c: Conn`
+   --> compiler/tests/errors/drop_task_copy.uni:11:16
+    |
+ 11 | async fn serve(c: Conn) {
+    |                ^ the task keeps its arguments until it finishes, after its caller has moved on

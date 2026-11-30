@@ -87,7 +87,7 @@ pub async fn run(base: str, ws_base: str): Result<void> {
 
     await live.send("ping")?
     print("live: {await live.receive()}")
-    await live.close()?
+    await live.copy().close()?
     print("live: {await live.receive()}")
     ada.close()
     bob.close()

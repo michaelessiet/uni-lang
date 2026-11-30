@@ -336,7 +336,10 @@ defer file.close()              // runs when the enclosing block exits
   and on `return`, `break`, `continue` and `?` out of it, and when a task is
   cancelled. Deferred expressions and the drops of values declared in the
   block run in reverse order of declaration, after a `return` value has been
-  computed. A deferred expression cannot use `?` (E0406) or `await`.
+  computed. A deferred expression cannot use `?` (E0406) or `await`. What it
+  moves is moved when it runs, so `defer conn.close()` with `close(own self)`
+  leaves `conn` usable until the block ends; moving `conn` elsewhere after the
+  `defer` is E0301.
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds.
 - `panic("message")` stops the program in every build.
@@ -488,7 +491,12 @@ may have the same name: `c.count` reads the field and `c.count()` calls the
 method, so a field that holds a function is then called as `(c.step)(x)`. A
 literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
-equivalent C struct.
+equivalent C struct; a struct with `drop` has one more field, a `bool` after the
+others (section 10.7).
+
+Two method names have a meaning of their own. `fn drop(mut self)` runs when a
+value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
+(section 10.7). A struct or an enum may declare them.
 
 ### 9.2 Enums and match
 
@@ -659,7 +667,7 @@ to hold data, and each states its cost.
 | Kind | Examples | Freed | Cost compared with C |
 |---|---|---|---|
 | Plain values | numbers, plain structs, fixed arrays | Never allocated | None |
-| Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, structs containing them | When the single owner goes out of scope | None |
+| Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, types with `drop`, structs containing them | When the single owner goes out of scope | None; a type's `drop` runs first |
 | Shared | `shared T`, `shared mut T` | When the last handle goes away | One counter per object, updated when a handle is copied or dropped |
 | Manual | `*T`, `Arena`, inside `unsafe` | By your code | None |
 
@@ -667,7 +675,8 @@ to hold data, and each states its cost.
 
 Every owned value has exactly one owner: a variable, a field, or a collection
 slot. When the owner goes out of scope the value is freed, in reverse order of
-declaration.
+declaration. A type that holds something outside memory, such as a socket,
+declares `drop` to release it then (section 10.7).
 
 ### 10.2 Moves
 
@@ -681,20 +690,23 @@ const b = a                 // moved: `a` is no longer usable
 const c = b.copy()          // an explicit, independent copy
 ```
 
-- `.copy()` exists on every type and makes a deep copy, of the same type: on a
+- `.copy()` exists on every type but those with `drop` and no `copy` of their
+  own, and those holding one (E0311), and makes a deep copy, of the same type: on a
   `Box<T>` it gives a new `Box<T>` holding a copy of the value. Where a `T` is
   wanted (a variable given the type, an argument), the copy of a box is of the
   value alone: `const p: Point = b.copy()`, `consume(b.copy())`.
 - Assigning a new value to a moved `var` makes it usable again.
 - A field may be moved out of a local variable; the variable as a whole is then
-  unusable and its remaining fields are freed at scope end.
+  unusable and its remaining fields are freed at scope end. Not out of a value
+  whose type has `drop`, which needs the whole value (E0310).
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
   or `swap`.
 - A value can be taken out of a temporary, which nothing else can reach.
   `opt!` on a temporary optional gives the value itself, as in
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
   the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
-  freed when the `match` ends.
+  freed when the `match` ends. Parts inside a value whose type has `drop` stay
+  where they are (E0310).
 
 ### 10.3 Views
 
@@ -878,6 +890,84 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
 
 See section 14.
 
+### 10.7 Cleanup: `drop`
+
+A struct or enum that stands for something outside memory, such as a socket,
+a C library's handle, a child process or a place in a pool, says how to release
+it with a method `drop`:
+
+```uni
+// One of a limited number of places, given back when the permit ends.
+struct Permit {
+    free: Mutex<i64>
+
+    // Gives the place back now. It takes the permit, so it cannot be used again.
+    fn release(own self) {}
+
+    fn drop(mut self) {
+        self.free.lock() += 1
+    }
+}
+
+fn take(free: Mutex<i64>): Result<Permit> {
+    if free.lock() == 0 {
+        return error("no place left")
+    }
+    free.lock() -= 1
+    return Permit { free: free }
+}
+
+fn work(free: Mutex<i64>, fail: bool): Result<void> {
+    const p = take(free)?
+    if fail {
+        return error("failed")      // `drop` runs here: the place goes back
+    }
+    p.release()                     // or here, at the end of `release`
+}
+```
+
+- **The method.** `fn drop(mut self)`: it gets the whole value, takes nothing
+  else and returns nothing (E0141). It cannot be `async`, `@blocking` or fail,
+  since it may run in async code and nothing waits for it or sees its result;
+  work that may wait or fail goes in a method callers call first, such as
+  `close`.
+- **When it runs.** Exactly once, when the value's owner ends: at the end of
+  its scope, on `return`, `?` and `break`, when it is replaced by an
+  assignment, when it is removed from a list or map or the collection is
+  dropped, when the last `shared` handle to it goes, at the end of the
+  statement for a temporary, and when a task that holds it is cancelled.
+  `drop` runs while the value is whole, and its fields are dropped after it.
+  A value that was moved is dropped by its new owner only. A panic or
+  `os.exit` ends the program without running it.
+- **Owned, never plain.** A type with `drop`, and any type that holds one in a
+  field, a variant, a list, map, optional or `Box`, is owned: assigning it,
+  passing it to `own` or returning it moves it. It is never copied: not by
+  `.copy()` (E0311), not by an async function that keeps a copy of a
+  read-only argument (E0705, write `own`), and not by boxing it as `any I`,
+  whose box can be copied. A type whose values can be duplicated says how
+  with `fn copy(self): T`, which then makes every copy. To use one value from
+  several places or tasks, put it behind `shared`: the handles are copied,
+  and `drop` runs with the last one.
+- **Whole values only.** Moving a field out of such a value, or a part a
+  `match` binds inside it, is E0310: `drop` needs all of it. Copy the part,
+  or move the whole value.
+- **Closing early.** The pattern is that `drop` does the cleanup, and a method
+  that ends the value early takes `own self`: `fn close(own self)` does what
+  must happen first (sending a goodbye, reporting an error) and leaves the
+  release to `drop`, which runs as `self` goes out of scope at the end of
+  `close`. No flag is needed to stop a second release. Since the value moved
+  into `close`, using it afterwards is a compile error (E0301), as is closing
+  it twice: a use after close cannot happen. `defer conn.close()` moves
+  `conn` when the block ends.
+- **What `drop` may do.** It runs wherever the value happens to end, so it
+  must not wait: no `await`, no blocking network I/O. Release what is held
+  (close a descriptor, free a C handle, give back a pool slot) and leave
+  polite goodbyes to `close`.
+- In C, a value of a type with `drop` carries a `bool` set by its literal and
+  cleared when it is moved (a move zeroes the source) or dropped; the
+  generated drop function runs `drop` only for a value whose flag is set.
+  Types without `drop` get no new code.
+
 ## 11. Generics and interfaces [core]
 
 ```uni
@@ -946,7 +1036,11 @@ interface Store {
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
 - A `Box<any I>` can be copied, which copies the value inside into a new box, so
-  a value that holds a closure or a task cannot be boxed as `any I` (E0138).
+  a value that holds a closure or a task cannot be boxed as `any I` (E0138),
+  nor one whose type has `drop` and no `copy` (E0311).
+- An interface method takes `self`, `mut self` or `own self`. Called through a
+  `Box<any I>`, an `own self` method takes the box: the value leaves it, and
+  the method owns it, as `sql.Database`'s `close(own self)` does.
 
 **What generic code does with a type argument.** A type parameter may stand for
 any type, but the type argument must suit what the generic code does with
@@ -1310,7 +1404,7 @@ versions for a `main` that is not async, tests and worker threads.
 | `compress.gzip_decode(data)`, `zlib_decode(data)`, `deflate_decode(data)`, `decode(data)` | The original bytes; `decode` takes gzip or zlib. Several gzip members one after another are read as one |
 | `compress.gzip_encoder(level)`, `zlib_encoder`, `deflate_encoder` | `Result<Encoder>`, for data that arrives in pieces |
 | `compress.gzip_decoder()`, `zlib_decoder`, `deflate_decoder`, `decoder` | `Result<Decoder>` |
-| `e.write(data)`, `e.finish()`, `e.close()` | The bytes ready so far; the rest, after which the stream is closed; closing without finishing. A decoder's `finish` fails if the data ended too soon |
+| `e.write(data)`, `e.finish()`, `e.close()` | The bytes ready so far; the rest; ending without finishing. `finish` and `close` take the stream, which is also freed when dropped. A decoder's `finish` fails if the data ended too soon |
 
 Compression uses the system's zlib, loaded when it is first needed like
 OpenSSL (`libz.so.1`, or `/usr/lib/libz.1.dylib` on macOS; `UNI_LIBZ` names
@@ -1361,11 +1455,11 @@ out of time fails with an error that `net.is_timeout(e)` recognizes.
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
-| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>` |
+| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>`; `close` takes `l` and stops listening for every copy |
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
-| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | |
+| `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
-| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
+| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
@@ -1471,7 +1565,7 @@ async fn main(): Result<void> {
 | `db.exec(sql, params)` | `Result<Changes>`: `c.count()` rows changed, `c.last_insert_id()`; the statements of `sql` run in turn |
 | `db.query(sql, params)` | `Result<List<Row>>`, from one statement |
 | `db.transaction<T>(body)` | `body: fn(Tx): Task<Result<T>>` gets a `Tx` with `exec` and `query`; committed on `Ok`, rolled back on an error; gives back what `body` returns; other statements wait for it |
-| `db.close()` | After the statements asked for before it; then every use is an error |
+| `db.close()` | After the statements asked for before it; it takes `db`, and every use of a copy afterwards is an error. Without it the connection closes with the last copy |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking`; `tx.exec_blocking`, `tx.query_blocking` | The same, waiting on this thread |
 | `enum Value { Null, Bool, Int, Real, Text, Blob }` (`sql.Value`, `Bool` stored as 1 or 0); `sqlite.int(n)`, `sqlite.real(x)`, `sqlite.text(s)`, `sqlite.blob(bytes)`, `sqlite.boolean(b)` | `v.is_null()`, `v.as_int()`, `as_real()`, `as_text()`, `as_blob()`; `print(v)` shows `NULL`, the number, the text or `x'..'` |
 | `row.int(name)`, `row.real(name)`, `row.text(name)`, `row.blob(name)`, `row.is_null(name)` | Converted as SQLite does: NULL is 0 or empty. Naming a column the row lacks stops the program |
@@ -1548,7 +1642,7 @@ primary. An error the server reports keeps its message and code. See
 | `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
 | `bson.encode(d)`, `bson.decode(bytes)`, `bson.parse_json(text)`, `d.to_json()`, `d.to_ext_json(canonical)`, `bson.object_id()` | Bytes, Extended JSON, new ObjectIds; decoding checks every length and string |
 | `mongodb.connect(url)`, `connect_blocking` | `Result<Client>`; `mongodb://user:pw@host:27017/db?authSource=admin&tls=true` |
-| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop()` | |
+| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop_database()` | |
 | `c.insert_one`, `insert_many`, `find(filter, FindOptions { sort, projection, skip, limit, batch_size, max_time_ms })`, `find_one`, `update_one`, `update_many`, `replace_one`, `delete_one`, `delete_many`, `count_documents`, `distinct`, `aggregate`, `create_index`, `drop_index`, `list_indexes`, `drop`, and `_blocking` versions | A `Cursor` fetches more with `getMore`: `while const d = await cur.next()? { }`, or `to_list()` |
 | `mongodb.error_code(e)`, `mongodb.is_duplicate_key(e)` | The server's code from an error |
 
@@ -1755,7 +1849,8 @@ one file per source file, each compiled only when its C changes
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
 | `for i in a..b` | `for (int64_t i = a; i < b; i++)` |
-| End of an owner's scope | A call to `free`, or to the type's generated drop function |
+| End of an owner's scope | A call to `free`, or to the type's generated drop function, which starts with the type's `drop` |
+| Struct or enum with `drop` | One more field, `bool uni_live`: set by a literal, cleared by a move and by the drop |
 | `shared T` | Pointer to `struct { intptr_t count; T value; }` |
 | `x?` | `if (r.tag != OK) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
@@ -1889,11 +1984,13 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run [--release] [--watch] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
+| `uni run [--release] [--watch] [--sanitize=list] [--profile] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
+| `uni build file.uni [--profile] [--strip] [--static] [--target triple] [--sanitize=list]` | Build to ship or to examine (below): `--profile` (`-p`) a release build for profilers, `--strip` without symbols, `--static` with no shared libraries, `--target` for another machine, `--sanitize` with the C compiler's sanitizers |
+| `uni build file.uni --emit-c [-o path]` | Write the generated C (`-o -` prints it) instead of building |
 | `uni check [paths] [--json]` | Report errors and warnings without building |
-| `uni test [paths] [options]` | Run `test` blocks and doc tests (section 20): `--filter TEXT`, `--jobs N`, `--timeout SECS`, `--format text\|json\|junit`, `--list`, `--fail-fast`, `--coverage`, `--coverage-out FILE`, `--std` |
+| `uni test [paths] [options]` | Run `test` blocks and doc tests (section 20): `--filter TEXT`, `--jobs N`, `--timeout SECS`, `--format text\|json\|junit`, `--list`, `--fail-fast`, `--coverage`, `--coverage-out FILE`, `--std`, `--sanitize=LIST` |
 | `uni bench [paths] [--filter text] [--format json]` | Time the `@bench` functions in a release build (section 20) |
 | `uni doc [path] [-o dir] [--std]` | Write HTML documentation for the public items of a file or folder, or of the standard library |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
@@ -1937,7 +2034,9 @@ show a spinner while the C compiler runs, and end with a summary: `✓ Built
 app in 0.6s (debug, 612 KB)`, `✗ 2 errors`, and for tests a line per test
 with its time. Through a pipe or into a file they print exactly the plain
 text this document gives, with no colors or extra lines, so scripts and tools
-can rely on it. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
+can rely on it. The one such line is a release build's: `built PATH (release,
+588 KB)` on standard error, with `static`, the target, `stripped` or
+`profile` in the parentheses when they apply. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
 terminal form anywhere. Programs color their own `panic:` and `error:` lines
 by the same rules.
 
@@ -1987,6 +2086,31 @@ workspace symbols; inlay hints for types that were worked out; semantic
 tokens; and folding. `editors/` holds the extensions and grammars for
 editors and highlighters, and `uni lsp --help` says how to start it from any
 other editor.
+
+**Builds to ship and to examine.** [docs/guide/building.md](docs/guide/building.md)
+and [docs/guide/profiling.md](docs/guide/profiling.md) give the details.
+
+- `--sanitize=address,undefined,thread,leak` builds with the C compiler's
+  sanitizers, choosing a C compiler that has their runtime libraries (clang,
+  then gcc) or naming the libraries missing. `thread` excludes `address` and
+  `leak`. `uni run` and `uni test` stop the program at the first report.
+- `--profile` is a release build with frame pointers and the Uni line of
+  every statement in its debug information.
+- `--static` links with musl when `musl-gcc` or `zig` is installed and
+  statically with glibc otherwise, on Linux only. Such an executable cannot
+  load OpenSSL, SQLite or zlib: the build warns when the program imports a
+  module that loads one, and using it returns an error that says so.
+- `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
+  clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
+  runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux);
+  other targets, Windows among them, are refused before any C is compiled.
+  A musl target is static.
+- `--strip` leaves out the symbols.
+- A release build holds no path of the machine that built it and no time:
+  the same source and C compiler give the same bytes from any folder.
+- The `[build]` table of `uni.toml` gives `uni build` defaults: `release`,
+  `checked`, `profile`, `static` and `strip` (booleans), `cpu = "native"`,
+  `target` and `sanitize` (strings). Options on the command line add to them.
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
@@ -2224,7 +2348,8 @@ has moved on. So an `async fn` copies its read-only arguments when it is
 called: `str` becomes a `String`, a slice `[T]` a `List<T>`, an owned value a
 copy, and a `shared` handle, `Mutex` or `Channel` another handle to the same
 object. Later changes by the caller do not reach the task. `own` parameters
-move in without a copy. An `async fn` cannot take `mut` parameters, slices of
+move in without a copy. A value that cannot be copied, such as one whose type
+has `drop` (section 10.7), is taken with `own`, or as a `shared` handle (E0705). An `async fn` cannot take `mut` parameters, slices of
 views such as `[str]`, or borrowed closures (E0705), and it cannot return a
 view.
 
