@@ -61,9 +61,9 @@ Decisions made:
   formatters, so they are not used.
 
 Not done: the error code does not link to its `uni explain` text (the VS Code extension
-offers "Explain" as an action instead); checking is not incremental, so a much larger
-program than 50,000 lines would be slow; and the examples `26_snip` and `27_lens` this document mentions were
-never merged, so the tests use the notes service.
+offers "Explain" as an action instead); checking is not incremental, so a program much
+larger than 50,000 lines would be slow; and the examples `26_snip` and `27_lens` this
+document mentions were never merged, so the tests use the notes service.
 
 ## What exists to build on
 
