@@ -44,6 +44,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("path", include_str!("../std/path.uni")),
     ("url", include_str!("../std/url.uni")),
     ("signal", include_str!("../std/signal.uni")),
+    ("csv", include_str!("../std/csv.uni")),
+    ("toml", include_str!("../std/toml.uni")),
 ];
 
 pub fn std_source(name: &str) -> Option<&'static str> {

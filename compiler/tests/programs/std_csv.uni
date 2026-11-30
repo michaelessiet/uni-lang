@@ -1,0 +1,47 @@
+import csv
+import file
+import fs
+
+fn show(text: str, o: csv.Options = csv.Options {}) {
+    match csv.parse(text, o) {
+        Ok(rows) => print(rows),
+        Err(e) => print("error: {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    show("name,langs\nAda,\"uni, c\"\n\"Grace \"\"Amazing\"\" Hopper\",cobol\n")
+    show("a,b\r\nc,d\r\n")
+    show("a,b\n\n\nc")
+    show("\"\",\"\"\n,\n")
+    show("a,\"b\nc\",d")
+    show("a,\"b")
+    show("a,\"b\"x")
+    show("a\rb,c")
+    show("a,b\r")
+    show("# comment\na,b\n#x\n", csv.Options { comment: '#' })
+    show("a\tb\t c", csv.Options { delimiter: '\t', trim_leading_space: true })
+    show("a,b\nc\n", csv.Options { same_length: true })
+    show("aaaa,bbbb\n", csv.Options { max_record: 5 })
+    var d = csv.decoder()
+    print(d.feed_text("a,\"b")?)
+    print(d.feed_text("\"\"c\",d\ne")?)
+    print(d.finish()?)
+    const t = csv.parse_table("id,name\n1,Ada\n2,Grace\n")?
+    print(t.get(1, "name"))
+    print(t.maps())
+    print(csv.format_row(["a", "b,c", "say \"hi\"", " x", ""]))
+    const rows: List<List<String>> = [["id", "note"], ["1", "line one\nline two"]]
+    print(csv.format(rows))
+    const dir = file.temp_dir()?
+    defer file.remove_all(dir) ?? print("not removed")
+    var w = csv.create("{dir}/x.csv")?
+    w.write_row(["a", "b"])?
+    w.write_row(["1", "two\nlines"])?
+    w.close()?
+    var r = csv.open("{dir}/x.csv")?
+    while const row = r.next()? {
+        print(row)
+    }
+    print(fs.read_text("{dir}/x.csv")?)
+}

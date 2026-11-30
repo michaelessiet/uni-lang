@@ -1,0 +1,5 @@
+ml = """
+Roses are red\
+   Violets are blue"""
+ml2 = '''
+raw \n here'''

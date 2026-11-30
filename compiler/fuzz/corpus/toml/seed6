@@ -1,0 +1,2 @@
+q = """Here are two quotes: "". Simple."""
+q2 = """""x"""""

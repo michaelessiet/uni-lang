@@ -1,0 +1,73 @@
+{ title = "TOML Example", owner = { name = "Tom Preston-Werner", dob = 1979-05-27T07:32:00-08:00 }, database = { enabled = true, ports = [8000, 8001, 8002], data = [["delta", "phi"], [3.14]], temp_targets = { cpu = 79.5, case = 72.0 } }, servers = { alpha = { ip = "10.0.0.1", role = "frontend" }, beta = { ip = "10.0.0.2", role = "backend" } }, products = [{ name = "Hammer", sku = 738594937 }, {}, { name = "Nail", sku = 284758393, color = "gray" }] }
+1979-05-27T07:32:00-08:00
+title = "TOML Example"
+
+[owner]
+name = "Tom Preston-Werner"
+dob = 1979-05-27T07:32:00-08:00
+
+[database]
+enabled = true
+ports = [8000, 8001, 8002]
+data = [["delta", "phi"], [3.14]]
+
+[database.temp_targets]
+cpu = 79.5
+case = 72.0
+
+[servers]
+
+[servers.alpha]
+ip = "10.0.0.1"
+role = "frontend"
+
+[servers.beta]
+ip = "10.0.0.2"
+role = "backend"
+
+[[products]]
+name = "Hammer"
+sku = 738594937
+
+[[products]]
+
+[[products]]
+name = "Nail"
+sku = 284758393
+color = "gray"
+
+true
+error: invalid TOML on line 2: the key "a" is defined twice
+error: invalid TOML on line 2: the table "a" is defined twice
+error: invalid TOML on line 2: the table "b" is defined twice
+error: invalid TOML on line 4: "c" cannot be extended with a dotted key
+{ a = { b = { c = {}, d = 2 } } }
+error: invalid TOML on line 2: "x" is not a table
+error: invalid TOML on line 2: "x" is already defined as something other than an array of tables
+{ int = 3735928559, oct = 493, bin = 13, big = 9223372036854775807, neg = -17, us = 1000 }
+error: invalid TOML on line 1: "9223372036854775808" is not a value
+error: invalid TOML on line 1: "012" is not a value
+{ f = [1.0, -0.035, 6.626e-34, 1000000.0, inf, -inf, nan, 224617.445991] }
+error: invalid TOML on line 1: "1." is not a value
+error: invalid TOML on line 1: ".5" is not a value
+error: invalid TOML on line 1: "1__0" is not a value
+{ s = "tab\there é 😀" }
+error: invalid TOML on line 1: an unknown escape in a string
+{ s = "C:\\Users\\nodejs" }
+{ ml = "Roses are red\nViolets are blue" }
+{ ml = "The quick brown fox." }
+{ ml = "raw \\n here" }
+{ q = "Here are two quotes: \"\". Simple.", q2 = "\"\"x\"\"" }
+{ d1 = 1979-05-27T07:32:00Z, d2 = 1979-05-27T00:32:00.999999, d3 = 1979-05-27, t = 07:32:00 }
+error: invalid TOML on line 1: "1979-02-30" is not a value
+{ "quoted key" = 1, lit = 2, a = { b = { c = 3 } }, "" = 4 }
+{ a = [1, 2] }
+{ a = { b = 1, c = { d = 2 } } }
+error: invalid TOML on line 1: a key was expected
+error: invalid TOML on line 1: a value was expected
+error: invalid TOML on line 1: unexpected text at the end of the line
+{ a = [{ x = 1, b = { y = 2 } }, { x = 3 }] }
+error: invalid TOML on line 1: arrays and tables are nested too deeply
+error: invalid TOML on line 3: the table "y" is defined twice
+{ a = { b = { c = {}, d = {} } } }
+error: invalid TOML on line 1: a control character in a string
