@@ -316,7 +316,10 @@ defer file.close()              // runs when the enclosing block exits
   and on `return`, `break`, `continue` and `?` out of it, and when a task is
   cancelled. Deferred expressions and the drops of values declared in the
   block run in reverse order of declaration, after a `return` value has been
-  computed. A deferred expression cannot use `?` (E0406) or `await`.
+  computed. A deferred expression cannot use `?` (E0406) or `await`. What it
+  moves is moved when it runs, so `defer conn.close()` with `close(own self)`
+  leaves `conn` usable until the block ends; moving `conn` elsewhere after the
+  `defer` is E0301.
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds.
 - `panic("message")` stops the program in every build.
@@ -468,7 +471,12 @@ may have the same name: `c.count` reads the field and `c.count()` calls the
 method, so a field that holds a function is then called as `(c.step)(x)`. A
 literal must name every field that has no default. Fields and methods marked `pub` can be used
 from other files (section 12). Structs are laid out exactly like the
-equivalent C struct.
+equivalent C struct; a struct with `drop` has one more field, a `bool` after the
+others (section 10.7).
+
+Two method names have a meaning of their own. `fn drop(mut self)` runs when a
+value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
+(section 10.7). A struct or an enum may declare them.
 
 ### 9.2 Enums and match
 
@@ -639,7 +647,7 @@ to hold data, and each states its cost.
 | Kind | Examples | Freed | Cost compared with C |
 |---|---|---|---|
 | Plain values | numbers, plain structs, fixed arrays | Never allocated | None |
-| Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, structs containing them | When the single owner goes out of scope | None |
+| Owned | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, types with `drop`, structs containing them | When the single owner goes out of scope | None; a type's `drop` runs first |
 | Shared | `shared T`, `shared mut T` | When the last handle goes away | One counter per object, updated when a handle is copied or dropped |
 | Manual | `*T`, `Arena`, inside `unsafe` | By your code | None |
 
@@ -647,7 +655,8 @@ to hold data, and each states its cost.
 
 Every owned value has exactly one owner: a variable, a field, or a collection
 slot. When the owner goes out of scope the value is freed, in reverse order of
-declaration.
+declaration. A type that holds something outside memory, such as a socket,
+declares `drop` to release it then (section 10.7).
 
 ### 10.2 Moves
 
@@ -661,20 +670,23 @@ const b = a                 // moved: `a` is no longer usable
 const c = b.copy()          // an explicit, independent copy
 ```
 
-- `.copy()` exists on every type and makes a deep copy, of the same type: on a
+- `.copy()` exists on every type but those with `drop` and no `copy` of their
+  own, and those holding one (E0311), and makes a deep copy, of the same type: on a
   `Box<T>` it gives a new `Box<T>` holding a copy of the value. Where a `T` is
   wanted (a variable given the type, an argument), the copy of a box is of the
   value alone: `const p: Point = b.copy()`, `consume(b.copy())`.
 - Assigning a new value to a moved `var` makes it usable again.
 - A field may be moved out of a local variable; the variable as a whole is then
-  unusable and its remaining fields are freed at scope end.
+  unusable and its remaining fields are freed at scope end. Not out of a value
+  whose type has `drop`, which needs the whole value (E0310).
 - A value cannot be moved out of a collection by indexing. Use `pop`, `remove`
   or `swap`.
 - A value can be taken out of a temporary, which nothing else can reach.
   `opt!` on a temporary optional gives the value itself, as in
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
   the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
-  freed when the `match` ends.
+  freed when the `match` ends. Parts inside a value whose type has `drop` stay
+  where they are (E0310).
 
 ### 10.3 Views
 
@@ -858,6 +870,84 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
 
 See section 14.
 
+### 10.7 Cleanup: `drop`
+
+A struct or enum that stands for something outside memory, such as a socket,
+a C library's handle, a child process or a place in a pool, says how to release
+it with a method `drop`:
+
+```uni
+// One of a limited number of places, given back when the permit ends.
+struct Permit {
+    free: Mutex<i64>
+
+    // Gives the place back now. It takes the permit, so it cannot be used again.
+    fn release(own self) {}
+
+    fn drop(mut self) {
+        self.free.lock() += 1
+    }
+}
+
+fn take(free: Mutex<i64>): Result<Permit> {
+    if free.lock() == 0 {
+        return error("no place left")
+    }
+    free.lock() -= 1
+    return Permit { free: free }
+}
+
+fn work(free: Mutex<i64>, fail: bool): Result<void> {
+    const p = take(free)?
+    if fail {
+        return error("failed")      // `drop` runs here: the place goes back
+    }
+    p.release()                     // or here, at the end of `release`
+}
+```
+
+- **The method.** `fn drop(mut self)`: it gets the whole value, takes nothing
+  else and returns nothing (E0141). It cannot be `async`, `@blocking` or fail,
+  since it may run in async code and nothing waits for it or sees its result;
+  work that may wait or fail goes in a method callers call first, such as
+  `close`.
+- **When it runs.** Exactly once, when the value's owner ends: at the end of
+  its scope, on `return`, `?` and `break`, when it is replaced by an
+  assignment, when it is removed from a list or map or the collection is
+  dropped, when the last `shared` handle to it goes, at the end of the
+  statement for a temporary, and when a task that holds it is cancelled.
+  `drop` runs while the value is whole, and its fields are dropped after it.
+  A value that was moved is dropped by its new owner only. A panic or
+  `os.exit` ends the program without running it.
+- **Owned, never plain.** A type with `drop`, and any type that holds one in a
+  field, a variant, a list, map, optional or `Box`, is owned: assigning it,
+  passing it to `own` or returning it moves it. It is never copied: not by
+  `.copy()` (E0311), not by an async function that keeps a copy of a
+  read-only argument (E0705, write `own`), and not by boxing it as `any I`,
+  whose box can be copied. A type whose values can be duplicated says how
+  with `fn copy(self): T`, which then makes every copy. To use one value from
+  several places or tasks, put it behind `shared`: the handles are copied,
+  and `drop` runs with the last one.
+- **Whole values only.** Moving a field out of such a value, or a part a
+  `match` binds inside it, is E0310: `drop` needs all of it. Copy the part,
+  or move the whole value.
+- **Closing early.** The pattern is that `drop` does the cleanup, and a method
+  that ends the value early takes `own self`: `fn close(own self)` does what
+  must happen first (sending a goodbye, reporting an error) and leaves the
+  release to `drop`, which runs as `self` goes out of scope at the end of
+  `close`. No flag is needed to stop a second release. Since the value moved
+  into `close`, using it afterwards is a compile error (E0301), as is closing
+  it twice: a use after close cannot happen. `defer conn.close()` moves
+  `conn` when the block ends.
+- **What `drop` may do.** It runs wherever the value happens to end, so it
+  must not wait: no `await`, no blocking network I/O. Release what is held
+  (close a descriptor, free a C handle, give back a pool slot) and leave
+  polite goodbyes to `close`.
+- In C, a value of a type with `drop` carries a `bool` set by its literal and
+  cleared when it is moved (a move zeroes the source) or dropped; the
+  generated drop function runs `drop` only for a value whose flag is set.
+  Types without `drop` get no new code.
+
 ## 11. Generics and interfaces [core]
 
 ```uni
@@ -926,7 +1016,11 @@ interface Store {
 - Built-in interfaces: `Eq`, `Ord`, `Hash`, `Display` and `Iterator<T>`. `Eq`,
   `Ord` and `Hash` are provided automatically for types whose parts have them.
 - A `Box<any I>` can be copied, which copies the value inside into a new box, so
-  a value that holds a closure or a task cannot be boxed as `any I` (E0138).
+  a value that holds a closure or a task cannot be boxed as `any I` (E0138),
+  nor one whose type has `drop` and no `copy` (E0311).
+- An interface method takes `self`, `mut self` or `own self`. Called through a
+  `Box<any I>`, an `own self` method takes the box: the value leaves it, and
+  the method owns it, as `sql.Database`'s `close(own self)` does.
 
 **What generic code does with a type argument.** A type parameter may stand for
 any type, but the type argument must suit what the generic code does with
@@ -1731,7 +1825,8 @@ one file per source file, each compiled only when its C changes
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
 | `for i in a..b` | `for (int64_t i = a; i < b; i++)` |
-| End of an owner's scope | A call to `free`, or to the type's generated drop function |
+| End of an owner's scope | A call to `free`, or to the type's generated drop function, which starts with the type's `drop` |
+| Struct or enum with `drop` | One more field, `bool uni_live`: set by a literal, cleared by a move and by the drop |
 | `shared T` | Pointer to `struct { intptr_t count; T value; }` |
 | `x?` | `if (r.tag != OK) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
@@ -2125,7 +2220,8 @@ has moved on. So an `async fn` copies its read-only arguments when it is
 called: `str` becomes a `String`, a slice `[T]` a `List<T>`, an owned value a
 copy, and a `shared` handle, `Mutex` or `Channel` another handle to the same
 object. Later changes by the caller do not reach the task. `own` parameters
-move in without a copy. An `async fn` cannot take `mut` parameters, slices of
+move in without a copy. A value that cannot be copied, such as one whose type
+has `drop` (section 10.7), is taken with `own`, or as a `shared` handle (E0705). An `async fn` cannot take `mut` parameters, slices of
 views such as `[str]`, or borrowed closures (E0705), and it cannot return a
 view.
 

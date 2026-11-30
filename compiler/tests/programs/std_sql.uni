@@ -102,6 +102,8 @@ async fn main(): Result<void> {
     })?
     print(await names(lite.copy())?)
     print(await spawn(() => blocking_side(Box.new(lite.copy()))))
+    // Closing closes the database for every copy.
+    const other = db.copy()
     await db.close()
-    print(await db.query("select 1"))
+    print(await other.query("select 1"))
 }

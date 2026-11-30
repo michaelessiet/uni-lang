@@ -683,8 +683,8 @@ pub struct Server {
         }
     }
 
-    // Closes the listening socket at once.
-    pub fn close(self) {
+    // Closes the listening socket at once, for every copy of the server.
+    pub fn close(own self) {
         self.listener.close()
     }
 }
@@ -1155,7 +1155,7 @@ pub struct WebSocket {
                             const w = await self.conn.write_bytes(frame_bytes(8, code, self.client))
                         }
                         self.state.lock().closed = true
-                        self.conn.close()
+                        self.conn.copy().close()
                         return Ok(None)
                     } else if f.opcode == 9 {
                         await self.conn.write_bytes(frame_bytes(10, f.payload, self.client))?
@@ -1168,7 +1168,7 @@ pub struct WebSocket {
                         }
                         self.state.lock().parts.extend(f.payload)
                         if self.state.lock().parts.len > self.max_message {
-                            const w = await self.close(1009)
+                            const w = await self.copy().close(1009)
                             return error("a WebSocket message is too large")
                         }
                         if f.fin {
@@ -1195,7 +1195,7 @@ pub struct WebSocket {
                     self.state.lock().buf.extend(part)
                 }
                 Err(e) => {
-                    const w = await self.close(1002)
+                    const w = await self.copy().close(1002)
                     return Err(e.copy())
                 }
             }
@@ -1215,8 +1215,9 @@ pub struct WebSocket {
         return self.conn.write_bytes(frame_bytes(9, List<u8>.new(), self.client))
     }
 
-    // Starts the closing handshake; `receive` gives `None` once the other side agrees.
-    pub async fn close(self, code: i64 = 1000): Result<void> {
+    // Starts the closing handshake, for every copy; `receive` gives `None` once the other side
+    // agrees. The connection itself closes then, or when the last copy is dropped.
+    pub async fn close(own self, code: i64 = 1000): Result<void> {
         if self.state.lock().close_sent {
             return
         }
@@ -1352,16 +1353,12 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
     const conn = (await open(u, proxy, timeout_ms)?).with_timeout(timeout_ms)
     const key = encoding.base64(crypto.random_bytes(16))
     const hello = "GET {u.target} HTTP/1.1\r\nhost: {u.host_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\nuser-agent: uni\r\n\r\n"
-    const sent = await conn.write(hello)
-    if sent.is_error() {
-        conn.close()
-    }
-    sent?
+    // On an error the connection is dropped, which closes it.
+    await conn.write(hello)?
     var buf = List<u8>.new()
     while header_end(buf) == None {
         const part = await conn.read()
         if (part.ok()?.len ?? 0) == 0 {
-            conn.close()
             return error("cannot open {url}: the server closed the connection during the handshake")
         }
         buf.extend(part ?? List<u8>.new())
@@ -1371,7 +1368,6 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
     const status_line = parse_head(String.from_utf8_lossy(buf[0..end]), mut headers)?
     const accepted = headers.get("sec-websocket-accept") ?? ""
     if !status_line.contains(" 101") || accepted != ws_accept_key(key) {
-        conn.close()
         return error("cannot open {url}: the server refused the WebSocket: {status_line}")
     }
     var state = SocketState {}
@@ -1435,11 +1431,9 @@ pub struct Client {
         const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive)
         var tries = 0
         while true {
-            const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
-            const fresh = pooled == None
-            const conn = match pooled {
-                Some(c) => c,
-                None => (await open(u, proxy, self.timeout_ms)?).with_timeout(self.timeout_ms),
+            const (conn, fresh) = match self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop() {
+                Some(c) => (c, false),
+                None => ((await open(u, proxy, self.timeout_ms)?).with_timeout(self.timeout_ms), true),
             }
             const sent = await conn.write_bytes(request)
             var buf = List<u8>.new()
@@ -1526,11 +1520,9 @@ pub struct Client {
         const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive)
         var tries = 0
         while true {
-            const pooled = self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop()
-            const fresh = pooled == None
-            const conn = match pooled {
-                Some(c) => c,
-                None => open_blocking(u, proxy, self.timeout_ms)?.with_timeout(self.timeout_ms),
+            const (conn, fresh) = match self.pool.lock().get_or_insert(key, List<net.Conn>.new()).pop() {
+                Some(c) => (c, false),
+                None => (open_blocking(u, proxy, self.timeout_ms)?.with_timeout(self.timeout_ms), true),
             }
             const sent = conn.write_bytes_blocking(request)
             var buf = List<u8>.new()
@@ -1573,16 +1565,15 @@ pub struct Client {
         return error("unreachable")
     }
 
-    // Closes the connections kept for later requests.
-    pub fn close(self) {
+    // Closes the connections kept for later requests, for every copy of the client. Those
+    // left are closed when the last copy is dropped.
+    pub fn close(own self) {
         const pool = self.pool.lock().copy()
         self.pool.lock().clear()
-        var all = List<net.Conn>.new()
         for _, conns in pool {
-            all.extend(conns)
-        }
-        for c in all {
-            c.close()
+            for c in conns {
+                c.copy().close()
+            }
         }
     }
 }

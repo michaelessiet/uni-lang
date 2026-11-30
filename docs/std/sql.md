@@ -124,7 +124,7 @@ pub interface Database {
     async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
     async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
     async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
-    async fn close(self)
+    async fn close(own self)
     @blocking
     fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
     @blocking
@@ -132,7 +132,7 @@ pub interface Database {
     @blocking
     fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void>
     @blocking
-    fn close_blocking(self)
+    fn close_blocking(own self)
 }
 ```
 
@@ -141,7 +141,7 @@ pub interface Database {
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to its placeholders. Several statements separated by `;` may run in one `exec` (SQLite always; PostgreSQL without `params`) |
 | `db.query(sql, params = [])` | The rows of one statement |
 | `db.transaction(body)` | Runs `body` with a `Tx`: committed when it returns `Ok`, rolled back when it returns an error, which `transaction` then gives back. A transaction whose task is cancelled is rolled back too, and the database's other statements go on. Through the interface the body gives back no value; the drivers' own `transaction<T>` gives back what the body returns |
-| `db.close()` | Closes the database; using it afterwards is an error |
+| `db.close()` | Closes the database, for every copy; using a copy afterwards is an error. It takes `db` (on a `Box<any sql.Database>`, the box) |
 | `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `close_blocking` | The same on this thread; `transaction_blocking` takes `body: fn(Tx): Result<void>` |
 
 An interface's methods have no type parameters, since a call through a method table could not

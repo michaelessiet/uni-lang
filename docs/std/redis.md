@@ -99,7 +99,7 @@ Copies of a `Client` refer to the same pool, so a task or a thread can be given 
 | `r.cmd(args: [str]): Task<Result<Reply>>`, `r.cmd_blocking(args)` | Runs a command of text arguments, as `["SET", "k", "v"]` |
 | `r.run(c: Command): Task<Result<Reply>>`, `r.run_blocking(c)` | Runs a command made with `redis.command`, whose arguments may be any bytes |
 | `r.ping()`, `r.ping_blocking()` | `Result<void>` |
-| `r.close()` | Closes the connections; commands already running finish first, and later ones fail |
+| `r.close()` | Closes the connections; commands already running finish first, and later ones on a copy fail. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped |
 
 Choose the database in the URL or the `Config`, not with `SELECT` through `cmd`, which would
 change one connection of the pool only.
@@ -250,7 +250,7 @@ news: bye
 | `sub.subscribe(channels: [str])`, `sub.psubscribe(patterns: [str])` | `Task<Result<void>>`: listens to channels, or to every channel that matches a pattern such as `news.*`. Returns once the server has confirmed, or, when another task is waiting in `next`, once sent |
 | `sub.unsubscribe(channels: [str])`, `sub.punsubscribe(patterns: [str])` | Stops; an empty list stops them all |
 | `sub.next(timeout_ms = 0): Task<Result<Message?>>` | The next message, waiting up to `timeout_ms` for each read (0 for no limit); `None` once the subscriber is closed or the server closed the connection. Running out of time is an error that `redis.is_timeout` recognizes, and `next` may be called again |
-| `sub.close()` | Closes the connection; a task waiting in `next` gets `None` |
+| `sub.close()` | Closes the connection, for every copy; a task waiting in `next` gets `None`. It takes `sub`; a subscriber that is dropped is closed with its last copy |
 | `sub.subscribe_blocking`, `psubscribe_blocking`, `unsubscribe_blocking`, `punsubscribe_blocking`, `next_blocking` | The same, on this thread |
 | `Message { channel, pattern, data }`, `m.text()` | `data` is `List<u8>`; `pattern` is the one it matched, for `psubscribe`, else empty. `print(m)` shows `channel: text` |
 

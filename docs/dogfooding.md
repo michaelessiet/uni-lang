@@ -170,6 +170,24 @@ fixed, each with a regression test, and the example no longer works around them.
     `.copy()` on a `Box<any I>` already did; it gave the `T` inside. Where a `T` is wanted, a
     typed variable or an argument, the copy is of the value alone: `const p: Point = b.copy()`.
     A type error about such a copy says so. `compiler/tests/programs/box_copy.uni`.
+16. **Resources are released when their owner ends.** A listener or connection that was
+    never closed kept its socket and TLS context until the process ended (LeakSanitizer
+    showed the `SSL_CTX` of `net_async` and `http_async`), and `close(self)` took a view, so
+    a value could be used, or closed again, after closing. A struct or enum may now declare
+    `fn drop(mut self)`, which runs once when the value's owner ends, through the generated
+    drop functions; such a type is moved and never copied (E0141, E0310, E0311; SPEC.md
+    section 10.7). Every resource in the standard library is released this way: `net`'s
+    sockets and TLS state, `compress` streams, SQLite connections, the pipes of child
+    processes, and through them the connections of `http`, PostgreSQL, MySQL, Redis and
+    MongoDB. Their `close` takes `own self`, so a use after close is a compile error, and
+    closing is optional. Handles that tasks share (`net.Conn`, `net.Listener`, a database)
+    hold their resource behind `shared`, so it is released with the last copy; `close`
+    still ends it for every copy at once. Interface methods may take `own self` now, as
+    `sql.Database`'s `close` does. A `defer` that moves a value moves it as the block ends.
+    Writing the tests found that a value moved into a call before an argument with `?` was
+    lost when the `?` returned, with clang, which evaluates arguments left to right; the
+    move now waits for the other arguments. `compiler/tests/programs/drop_order.uni`,
+    `drop_containers.uni`, `drop_tasks.uni` and `interface_own_self.uni`.
 
 ### Still open
 
@@ -182,8 +200,6 @@ fixed, each with a regression test, and the example no longer works around them.
   `match x { 0 => (6 & 15) * 2, _ => small_u8 }` the first arm makes it `i64`. Fixing it
   means checking the arm again once the other arms are known. (Found by `uni-fuzz`, which
   avoids the form for now.)
-- **A listener or connection that is never closed** keeps its socket and TLS context until
-  the process ends: there are no destructors for resources, only `close()`.
 
 ## The next step
 

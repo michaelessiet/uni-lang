@@ -376,7 +376,7 @@ async fn main(): Result<void> {
     const open = await people.find(bson.document(), mongodb.FindOptions { batch_size: 1 })?
     print(await open.next()?)
     print(open.has_more())
-    await open.close()?
+    await open.copy().close()?
     print(open.has_more())
     print(await open.next()?)
 

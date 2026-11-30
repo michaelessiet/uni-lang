@@ -1044,7 +1044,7 @@ pub struct Client implements Display {
 
     // Closes the connections in the pool. Operations already running finish and close theirs;
     // later ones are errors.
-    pub fn close(self) {
+    pub fn close(own self) {
         self.state.lock().closed = true
         while const c = self.state.lock().idle.pop() {
             c.close()
@@ -1070,9 +1070,9 @@ pub struct Client implements Display {
     fn checkin(self, conn: net.Conn, healthy: bool) {
         const closed = self.state.lock().closed
         if healthy && !closed {
-            self.state.lock().idle.push(conn)
+            self.state.lock().idle.push(conn.copy())
         } else {
-            conn.close()
+            conn.copy().close()
         }
         self.slots.send(true)
     }
@@ -2312,7 +2312,7 @@ pub struct Cursor {
 
     // Tells the server the cursor is no longer needed. A cursor read to the end is closed
     // already.
-    pub async fn close(self): Result<void> {
+    pub async fn close(own self): Result<void> {
         const id = self.state.lock().id
         self.state.lock().id = 0
         self.state.lock().batch.clear()
@@ -2322,7 +2322,7 @@ pub struct Cursor {
     }
 
     @blocking
-    pub fn close_blocking(self): Result<void> {
+    pub fn close_blocking(own self): Result<void> {
         const id = self.state.lock().id
         self.state.lock().id = 0
         self.state.lock().batch.clear()

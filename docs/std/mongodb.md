@@ -109,7 +109,7 @@ Copies share the pool. Close it when done.
 |---|---|---|
 | `c.database(name): Database`, `c.default_database()` | | `default_database` is the URL's database, or `test` |
 | `c.list_database_names()` | `_blocking` | |
-| `c.close()` | | Closes the pooled connections; later operations are errors |
+| `c.close()` | | Closes the pooled connections; later operations on a copy are errors. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped |
 | `c.server(): Host?` | | The server in use |
 | `c.options: shared Options` | | What the URL said; `print(c)` hides the password |
 
@@ -162,10 +162,10 @@ A cursor holds the documents of one reply and fetches the next with `getMore` as
 |---|---|---|
 | `cur.next(): Task<Result<bson.Document?>>` | `next_blocking` | `while const d = await cur.next()? { ... }`; `None` at the end |
 | `cur.to_list(): Task<Result<List<Document>>>` | `to_list_blocking` | Every document left |
-| `cur.close()` | `close_blocking` | Tells the server to let go of it (`killCursors`); a cursor read to the end needs none |
+| `cur.close()` | `close_blocking` | Tells the server to let go of it (`killCursors`); a cursor read to the end needs none. It takes `cur` |
 | `cur.has_more(): bool` | | Whether documents are left, here or on the server |
 
-Read a cursor to the end or close it; otherwise the server keeps it for ten minutes.
+Read a cursor to the end or close it; otherwise the server keeps it for ten minutes. Dropping a cursor cannot tell the server, since a drop does not wait on the network.
 
 ## Errors
 

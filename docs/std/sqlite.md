@@ -56,14 +56,15 @@ For NULL, write `sqlite.Value.Null`.
 
 ## `Database`
 
-Copies of a `Database` refer to the same connection. Close it when done.
+Copies of a `Database` refer to the same connection, which is closed by `close` or when the
+last copy is dropped.
 
 | | |
 |---|---|
 | `db.exec(sql, params = [])` | Runs `sql` with `params` bound to its placeholders, in order. Several statements separated by `;` run one after another and take the values in turn. Gives `Result<Changes>` |
 | `db.query(sql, params = [])` | The rows of one statement, as `Result<List<Row>>` |
 | `db.transaction<T>(body): Task<Result<T>>` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns. Other statements on the database wait until it has finished |
-| `db.close()` | Closes the database after the statements asked for before it; from then on every operation gives an error. Closing twice is harmless |
+| `db.close()` | Closes the database, for every copy, after the statements asked for before it; from then on every operation on a copy gives an error, and closing a copy again is harmless. It takes `db`, so `db` itself cannot be used afterwards |
 | `db.exec_blocking`, `db.query_blocking`, `db.transaction_blocking`, `db.close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
 
 `T` is told by what the body returns: `return made.last_insert_id()` makes it `i64`, and a

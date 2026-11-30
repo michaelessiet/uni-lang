@@ -549,6 +549,48 @@ fn main() {
 - Until the last use of `first`, `lists` is reached only through it: reading or changing
   `lists` in between is an error, because the place could move under `first`.
 
+A type that holds something outside memory, such as a file descriptor or a C handle,
+releases it in a `drop` method, which runs when the value's owner ends:
+
+```uni
+struct Lease {
+    id: i64
+
+    // Ends the lease early. It takes the lease, so it cannot be used afterwards.
+    fn release(own self) {
+        print("releasing {self.id} early")
+    }
+
+    fn drop(mut self) {
+        print("lease {self.id} given back")
+    }
+}
+
+fn main() {
+    const a = Lease { id: 1 }
+    const b = Lease { id: 2 }
+    b.release()                 // `drop` runs at the end of `release`
+    print("working with {a.id}")
+}                               // and here for `a`
+```
+
+```
+releasing 2 early
+lease 2 given back
+working with 1
+lease 1 given back
+```
+
+- `drop` runs exactly once: at the end of the scope (also on `return`, `?` and `break`),
+  when the value is replaced or removed from a collection, with the last `shared` handle,
+  or when a task holding it is cancelled. A value that moved is dropped by its new owner.
+- A type with `drop` is moved, never copied: `.copy()` is refused unless the type defines
+  `fn copy(self)` itself. To use one value from several places, put it behind `shared`.
+- A method that ends the value early, such as `close`, takes `own self` and leaves the
+  release to `drop`. Using the value after closing it is then a compile error.
+- The standard library's sockets, files of compressed data, database connections and child
+  processes work this way: closing them explicitly is optional.
+
 ### 9. Shared data
 
 When several parts of a program need the same object, `shared` counts references to it.

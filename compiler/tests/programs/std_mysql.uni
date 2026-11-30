@@ -255,7 +255,7 @@ fn serve_commands(mut p: Peer, deprecate: bool): Result<void> {
         const body = String.from_utf8_lossy(c[1..c.len])
         if kind == 1 {
             p.notes.push("quit")
-            p.conn.close()
+            p.conn.copy().close()
             return
         }
         if kind == 14 {
@@ -324,7 +324,7 @@ fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
         const defs: List<List<u8>> = [column("v", 3, 63, 0, 0)]
         columns(mut p, defs, deprecate)?
         p.notes.push("closing in the middle of the rows")
-        p.conn.close()
+        p.conn.copy().close()
         return error("closed")
     } else if sql == "huge" {
         const defs: List<List<u8>> = [column("v", 251, 63, 128, 0)]
@@ -493,7 +493,7 @@ fn serve(l: net.Listener): List<String> {
                 if const e = r.err() {
                     p.notes.push("stopped: {e.message}")
                 }
-                p.conn.close()
+                p.conn.copy().close()
                 notes.push("connection {i + 1}")
                 for n in p.notes {
                     notes.push("  {n}")
@@ -641,6 +641,7 @@ async fn main(): Result<void> {
     values()
     const l = net.listen("127.0.0.1", 0)?
     const base = "mysql://ana:secret@127.0.0.1:{l.port}/shop?ssl-mode=disabled&timeout=10000"
+    const port = l.port
     const server = spawn(() => serve(l))
 
     print("-- 1: mysql_native_password, EOF packets")
@@ -673,8 +674,9 @@ async fn main(): Result<void> {
         Err(e) => print(e.message),
     }
     await db.ping()?
+    const other = db.copy()
     await db.close()
-    print(await db.query("select 1"))
+    print(await other.query("select 1"))
 
     print("-- 2: caching_sha2_password, fast; OK packets end the rows")
     const db2 = await mysql.open(base)?
@@ -701,7 +703,7 @@ async fn main(): Result<void> {
     print("-- 6, 7: refused")
     for _ in 0..2 {
         if const e = (await mysql.open(base)).err() {
-            print(e.message.replace(":{l.port} ", ":PORT "))
+            print(e.message.replace(":{port} ", ":PORT "))
         }
     }
 

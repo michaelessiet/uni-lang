@@ -101,7 +101,7 @@ async fn cursors(db: mongodb.Database): Result<void> {
     print("read {all.len} in batches of 7, squares adding up to {sum}")
     const open = await c.find(bson.document(), mongodb.FindOptions { batch_size: 3 })?
     _ = await open.next()?
-    await open.close()?
+    await open.copy().close()?
     print("closed early: more {open.has_more()}")
     const limited = await (await c.find(bson.doc([("square", bson.object([("$gte", bson.int(100))]))]), mongodb.FindOptions { sort: bson.doc([("_id", bson.int(-1))]), limit: 5, batch_size: 2 })?).to_list()?
     var ids = List<i64>.new()
