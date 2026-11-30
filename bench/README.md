@@ -11,7 +11,8 @@ python3 bench/run.py --runs 3 --only fib,trees
 For a larger, everyday workload (text, files, parsing, hash maps, sorting,
 threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 
-For the language server on a large project, see [lsp/](#the-language-server) below.
+For the language server on a large project, see [lsp/](#the-language-server) below; for
+compile time and memory on large generated projects, [compile/](#compile-time).
 
 ## What is measured
 
@@ -126,3 +127,16 @@ thread, completion after a dot read from the existing analysis, and requests
 the editor cancels left unanswered. "Errors after an edit" includes a 50 ms
 pause the server waits for typing to stop.
 
+## Compile time
+
+`compile/gen.py` writes generated projects of 1,000 to 200,000 lines, and the pathological
+shapes (a 5,000-line function, deep nesting, a 2,000-variant enum, long method chains, a
+generic used with 300 types, a large constant table). `compile/measure.py` times `uni check`,
+debug builds (cold, warm, after a one-line edit) and release builds of each, with the time of
+each phase from `UNI_TIMINGS=1` and the peak memory; `compile/lsp_edit.py` times the language
+server's errors after an edit; `compile/ci_guard.py` is the check CI runs. The numbers are in
+[docs/compile-performance.md](../docs/compile-performance.md).
+
+```
+python3 bench/compile/measure.py lines50k enum2000
+```

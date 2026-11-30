@@ -385,6 +385,14 @@ build: linked 1 of 16 C files compiled, in 40ms
 `uni dev` builds are one C file each (the host, and each library of changed functions), with
 the runtime precompiled when the C compiler is clang.
 
+`UNI_TIMINGS=1` prints, as any command ends, how long each phase took (lexing, parsing,
+checking, `typeargs`, moves, monomorphization, code generation, splitting, the runtime, the
+C compiler, linking) and the compiler's peak memory (`timings.rs`). How compile time and
+memory grow with a program's size, measured on generated projects of up to 200,000 lines,
+and what was fixed to keep them in proportion, is in
+[docs/compile-performance.md](../docs/compile-performance.md); CI fails if checking or
+building a generated 50,000-line project becomes much slower (`bench/compile/ci_guard.py`).
+
 Generated code follows the rules that make C parity possible:
 
 - Plain values stay plain C values; read-only parameters up to 16 bytes go by
