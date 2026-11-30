@@ -58,7 +58,18 @@ fn write_new(path: &Path, text: &str) -> bool {
 }
 
 /// Whether the C compiler is clang, which can precompile the runtime's header.
-fn is_clang(cc: &str) -> bool {
+pub fn is_clang(cc: &str) -> bool {
+    // Asked for every build's flags: the answer for each compiler is kept.
+    static KNOWN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(vec![]);
+    if let Some(&(_, b)) = KNOWN.lock().unwrap().iter().find(|(c, _)| c == cc) {
+        return b;
+    }
+    let b = clang_by_name_or_version(cc);
+    KNOWN.lock().unwrap().push((cc.to_string(), b));
+    b
+}
+
+fn clang_by_name_or_version(cc: &str) -> bool {
     let name = Path::new(cc).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if name.starts_with("clang") {
         return true;

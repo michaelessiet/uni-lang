@@ -736,6 +736,11 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     // cache). Zeroed lists still ask for `calloc` themselves.
     flags.push("-fno-builtin-calloc".into());
     flags.extend(["-std=gnu11".into(), "-w".into(), "-pthread".into()]);
+    // Each operator and call is a pair of parentheses in the C, and clang stops at 256 of them
+    // inside each other: a long sum, or an expression nested deeply, needs more.
+    if objects::is_clang(&cc_of(opts)) {
+        flags.push("-fbracket-depth=4096".into());
+    }
     // Extra C compiler flags, for example sanitizers when testing the compiler itself.
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {
         flags.extend(extra.split_whitespace().map(|s| s.to_string()));
