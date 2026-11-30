@@ -5716,12 +5716,19 @@ impl<'a> Gen<'a> {
             K::StrLit(s) => format!("UNI_STR({}, {})", c_string(s.as_bytes()), s.len()),
             K::StringLit(s) => format!("UNI_STRING({}, {})", c_string(s.as_bytes()), s.len()),
             K::Interp(parts) => {
-                let s = self.fresh_name("s");
+                // The text so far is a statement temporary while a part may leave the
+                // statement (`?`), which then drops it. The value is taken out of it.
+                let leaves = !self.temps.is_empty() && parts.iter().any(|p| matches!(p, ir::IPart::Expr(x, _) if may_leave(x)));
+                let s = if leaves { self.add_temp(&Ty::String, true) } else { self.fresh_name("s") };
                 let o = self.fresh_name("o");
-                let mut code = format!("uni_String {} = {{0}}; uni_out {} = uni_out_string(&{}); ", s, o, s);
+                let mut code = if leaves { format!("uni_out {} = uni_out_string(&{}); ", o, s) } else { format!("uni_String {} = {{0}}; uni_out {} = uni_out_string(&{}); ", s, o, s) };
                 for p in parts {
                     code.push_str(&self.write_part(&format!("&{}", o), p));
                     code.push(' ');
+                }
+                if leaves {
+                    let r = self.fresh_name("r");
+                    return format!("({{ {}uni_String {} = {}; {} = (uni_String){{0}}; {}; }})", code, r, s, s, r);
                 }
                 format!("({{ {}{}; }})", code, s)
             }

@@ -1,0 +1,9 @@
+Ok(59)
+Err(Error { message: "failed 1" })
+drop a
+drop b 0
+Ok(1)
+drop a
+Err(Error { message: "failed 2" })
+Ok("outer inner 0 text that is long enough to be on the heap end")
+Err(Error { message: "failed 3" })
