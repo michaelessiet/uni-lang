@@ -1,5 +1,6 @@
 // Decompressing any bytes as gzip, zlib, raw deflate or either, all at once and in two pieces
-// through a decoder. The first byte says where the bytes after it are cut in two.
+// through a decoder, and with a small max_output. The first byte says where the bytes after it
+// are cut in two, and the limit.
 // dict: \x1f\x8b\x08 \x78\x9c \x78\x01 \x78\xda \x00\x00\xff\xff \x03\x00
 import compress
 import fuzzlib
@@ -35,6 +36,20 @@ fn one(data: [u8]) {
             }
         }
         Err(_) => {}
+    }
+    // The output limit: never more than it, and an error exactly when the whole is larger.
+    const limit = (data[0] as i64) * 16 + 1
+    match compress.decode(body, max_output: limit) {
+        Ok(out) => {
+            if out.len > limit {
+                panic("FUZZ: decoding gave {out.len} bytes, more than max_output {limit}")
+            }
+        }
+        Err(e) => {
+            if e.message.contains("the limit") && (whole.ok()?.len ?? limit + 1) <= limit {
+                panic("FUZZ: decoding failed for max_output {limit} where the whole fits")
+            }
+        }
     }
 }
 
