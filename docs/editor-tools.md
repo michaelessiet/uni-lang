@@ -28,7 +28,7 @@ Built, with tests in `compiler/tests/lsp.rs` and `compiler/tests/debug.rs`:
 - **Debugging**: `uni build -g`, and `uni debugger` for the lldb and gdb formatters: text,
   lists, maps, sets, optionals and the variables of async functions. `uni build -g --test`
   builds a file's tests for the debugger. The VS Code extension debugs through CodeLLDB, LLDB
-  DAP or gdb.
+  DAP or gdb, and shows the line coverage of `uni test --coverage-out`.
 
 Decisions made:
 
@@ -62,8 +62,7 @@ Decisions made:
 
 Not done: the error code does not link to its `uni explain` text (the VS Code extension
 offers "Explain" as an action instead); checking is not incremental, so a much larger
-program than 50,000 lines would be slow; coverage in the editor waits for
-`uni test --coverage`; and the examples `26_snip` and `27_lens` this document mentions were
+program than 50,000 lines would be slow; and the examples `26_snip` and `27_lens` this document mentions were
 never merged, so the tests use the notes service.
 
 ## What exists to build on

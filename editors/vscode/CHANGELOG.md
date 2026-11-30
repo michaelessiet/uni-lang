@@ -9,7 +9,8 @@
 - Debugging falls back to gdb through the C/C++ extension when neither CodeLLDB nor LLDB DAP
   is installed. CodeLLDB is now the default. The `uni debugger` scripts are written if
   missing and loaded in each.
-- The `uni: Run tests` task.
+- The `uni: Run tests` and `uni: Run tests with coverage` tasks, and a Coverage profile in the
+  test explorer that shows the lines `uni test --coverage-out` counts.
 - The language server's new features: type definition, implementation, highlights, call
   hierarchy, smart selection, formatting a selection.
 

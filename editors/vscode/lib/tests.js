@@ -122,4 +122,24 @@ function filterMatches(filter, name) {
     return name.includes(filter);
 }
 
-module.exports = { TEST_PATTERN, discoverTests, unescape, parseTestOutput, parseFailures, joinResults, filterMatches };
+// The lcov file `uni test --coverage-out FILE` writes: for each source file, the count of
+// each line that holds a statement. Paths are as `uni test` printed them, relative to the
+// folder it ran in when inside it.
+function parseLcov(text) {
+    const files = [];
+    let current;
+    for (const line of text.split('\n')) {
+        if (line.startsWith('SF:')) {
+            current = { file: line.slice(3), lines: [] };
+            files.push(current);
+        } else if (line.startsWith('DA:') && current) {
+            const [n, count] = line.slice(3).split(',').map(Number);
+            if (Number.isInteger(n) && n > 0) current.lines.push({ line: n, count: count || 0 });
+        } else if (line === 'end_of_record') {
+            current = undefined;
+        }
+    }
+    return files;
+}
+
+module.exports = { TEST_PATTERN, discoverTests, unescape, parseTestOutput, parseFailures, joinResults, filterMatches, parseLcov };

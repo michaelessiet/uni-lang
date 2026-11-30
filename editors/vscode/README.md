@@ -70,7 +70,10 @@ The Testing view lists the `test` blocks of every `.uni` file in the workspace. 
 file runs `uni test FILE`; running one test runs `uni test FILE --filter NAME`. A failed
 `assert` is shown at its line. `--filter` keeps every test whose name contains the text, so
 running `parses` also runs `parses twice`; only the test that was asked for is reported.
-The Debug profile debugs the test (or every test of a file) as `Debug test` does.
+The Debug profile debugs the test (or every test of a file) as `Debug test` does. The
+Coverage profile (VS Code 1.88 or later) runs `uni test --coverage-out FILE` and shows which
+lines ran, in the editor and the Test Coverage view; it needs gcc and gcov, as
+`uni test --coverage` does.
 
 ## Debugging
 
@@ -118,7 +121,8 @@ For CodeLLDB the type is `lldb`, and for gdb `cppdbg` with `"MIMode": "gdb"`.
 ## Tasks
 
 "Run Task" offers `uni: build debug`, `uni: build release`, `uni: check` and `uni: Run tests`
-(`uni test .`, in the Test group, so "Run Test Task" finds it).
+(`uni test .`, in the Test group, so "Run Test Task" finds it), and `uni: Run tests with
+coverage` (`uni test --coverage .`, which prints the coverage of each file).
 A task of your own, in `tasks.json`:
 
 ```json

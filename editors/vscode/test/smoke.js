@@ -283,6 +283,7 @@ test('activate() registers the commands of package.json and starts `uni lsp`', a
     assert.ok(runTests, 'the task `uni: Run tests`');
     assert.deepStrictEqual(runTests.execution.args, ['test', '.']);
     assert.strictEqual(runTests.group, 'test');
+    assert.deepStrictEqual(tasks.find((t) => t.name === 'Run tests with coverage').execution.args, ['test', '--coverage', '.']);
 
     // The server puts Run and Debug above main and each test; `uni.codeLens: false` hides them.
     const middleware = client.clientOptions.middleware.provideCodeLenses;
@@ -548,6 +549,31 @@ test('the test explorer runs files and single tests, and reports each result', a
     run = controller.runs.pop();
     assert.deepStrictEqual(outcomes(run), [['errored', 'never runs']]);
     assert.ok(/error\[E\d{4}\]/.test(run.events[1].message.message), run.events[1].message.message);
+}, true);
+
+test('the Coverage profile shows the lines `uni test --coverage-out` counts', async () => {
+    const { parseLcov } = require('../lib/tests');
+    assert.deepStrictEqual(parseLcov('TN:\nSF:a.uni\nDA:3,2\nDA:4,0\nLF:2\nLH:1\nend_of_record\n'), [{ file: 'a.uni', lines: [{ line: 3, count: 2 }, { line: 4, count: 0 }] }]);
+    const gcov = cp.spawnSync('gcov', ['--version']);
+    if (gcov.status !== 0) {
+        console.log('        (gcov is not installed: the run itself is not checked)');
+        return;
+    }
+    const example = path.join(repo, 'examples', '19_tests.uni');
+    const { log } = await activate({ settings: { 'uni.path': uni }, workspaceFolders: [repo], files: [example] });
+    const controller = log.controllers[0];
+    await controller.resolveHandler(undefined);
+    const profile = controller.profiles.find((p) => p.kind === 3);
+    assert.ok(profile && profile.loadDetailedCoverage, 'a Coverage profile');
+    const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
+    await profile.runHandler({ include: undefined, exclude: undefined }, token);
+    const run = controller.runs.pop();
+    const file = run.coverage.find((c) => c.uri.fsPath === example);
+    assert.ok(file, JSON.stringify(run.coverage.map((c) => c.uri.fsPath)) + run.output);
+    assert.ok(file.statementCoverage.covered > 0 && file.statementCoverage.covered <= file.statementCoverage.total, JSON.stringify(file.statementCoverage));
+    const lines = await profile.loadDetailedCoverage(run, file);
+    assert.strictEqual(lines.length, file.statementCoverage.total);
+    assert.ok(lines.some((l) => l.executed > 0));
 }, true);
 
 test('run, test, explain and debug call `uni` as the command line expects', async () => {

@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { LanguageClient } = require('vscode-languageclient/node');
-const { discoverTests, joinResults } = require('./lib/tests');
+const { discoverTests, joinResults, parseLcov } = require('./lib/tests');
 
 const EXPLAIN_SCHEME = 'uni-explain';
 const ERROR_CODE = /^E\d{4}$/;
@@ -244,6 +244,7 @@ const DEFAULT_TASKS = [
     { name: 'build release', definition: { type: 'uni', command: 'build', args: ['--release', '-o', '${fileDirname}/${fileBasenameNoExtension}', '${file}'] } },
     { name: 'check', definition: { type: 'uni', command: 'check', args: [] } },
     { name: 'Run tests', definition: { type: 'uni', command: 'test', args: ['.'] } },
+    { name: 'Run tests with coverage', definition: { type: 'uni', command: 'test', args: ['--coverage', '.'] } },
 ];
 
 const taskProvider = {
@@ -565,7 +566,7 @@ function setUpTests(context) {
         if (isUniFile(document)) update(document.uri, document.getText());
     }
 
-    const runHandler = async (request, token) => {
+    const runHandler = async (request, token, coverage) => {
         const run = controller.createTestRun(request);
         const excluded = new Set((request.exclude || []).map((item) => item.id));
 
@@ -600,7 +601,7 @@ function setUpTests(context) {
                     tests.forEach((test) => run.errored(test, new vscode.TestMessage(missingMessage())));
                     continue;
                 }
-                await runFile(run, uni, file, tests, token);
+                await runFile(run, uni, file, tests, token, coverage);
             }
         } finally {
             run.end();
@@ -609,16 +610,20 @@ function setUpTests(context) {
 
     // One file: `uni test FILE`, or `uni test FILE --filter NAME` for a single test. The
     // filter keeps every test whose name contains NAME, so more than one may run.
-    const runFile = async (run, uni, file, tests, token) => {
+    const runFile = async (run, uni, file, tests, token, coverage) => {
         const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === file.uri.toString());
         if (document && document.isDirty) await document.save();
 
         const args = ['test', file.uri.fsPath];
         if (tests.length === 1) args.push('--filter', tests[0].label);
+        // With coverage: `uni test --coverage-out FILE` writes the line counts as lcov.
+        const lcov = coverage ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'uni-coverage-')), 'lcov.info') : undefined;
+        if (lcov) args.push('--coverage-out', lcov);
         tests.forEach((test) => run.started(test));
         const started = Date.now();
         const cwd = folderOf(file.uri);
         const result = await runUni(uni, args, { cwd, token });
+        if (lcov) addCoverage(run, lcov, cwd);
         const elapsed = Date.now() - started;
         const text = result.stdout + result.stderr;
         if (text !== '') run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
@@ -683,7 +688,31 @@ function setUpTests(context) {
         await debugFile(first.uri, first.parent ? first.label : '');
     };
 
+    // Line coverage, shown by VS Code 1.88 and later, from the lcov file `uni test` writes.
+    const addCoverage = (run, lcov, cwd) => {
+        let text;
+        try {
+            text = fs.readFileSync(lcov, 'utf8');
+            fs.rmSync(path.dirname(lcov), { recursive: true, force: true });
+        } catch (_) {
+            return;
+        }
+        for (const f of parseLcov(text)) {
+            const uri = vscode.Uri.file(path.resolve(cwd, f.file));
+            const details = f.lines.map((l) => new vscode.StatementCoverage(l.count, new vscode.Position(l.line - 1, 0)));
+            const covered = new vscode.FileCoverage(uri, new vscode.TestCoverageCount(f.lines.filter((l) => l.count > 0).length, f.lines.length));
+            coverageDetails.set(covered, details);
+            run.addCoverage(covered);
+        }
+    };
+    const coverageDetails = new WeakMap();
+
     context.subscriptions.push(controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, runHandler, true));
+    if (vscode.TestRunProfileKind.Coverage && vscode.FileCoverage) {
+        const profile = controller.createRunProfile('Coverage', vscode.TestRunProfileKind.Coverage, (request, token) => runHandler(request, token, true), true);
+        profile.loadDetailedCoverage = async (_run, covered) => coverageDetails.get(covered) || [];
+        context.subscriptions.push(profile);
+    }
     context.subscriptions.push(controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, debugHandler, true));
     return controller;
 }
