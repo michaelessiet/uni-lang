@@ -3172,10 +3172,6 @@
             "named": true
           },
           {
-            "type": "closure_expression",
-            "named": true
-          },
-          {
             "type": "deref_expression",
             "named": true
           },
@@ -3856,10 +3852,6 @@
           },
           {
             "type": "char_literal",
-            "named": true
-          },
-          {
-            "type": "closure_expression",
             "named": true
           },
           {
@@ -4791,10 +4783,6 @@
             "named": true
           },
           {
-            "type": "closure_expression",
-            "named": true
-          },
-          {
             "type": "deref_expression",
             "named": true
           },
@@ -5434,10 +5422,6 @@
             "named": true
           },
           {
-            "type": "closure_expression",
-            "named": true
-          },
-          {
             "type": "deref_expression",
             "named": true
           },
@@ -5499,10 +5483,6 @@
           },
           {
             "type": "string_literal",
-            "named": true
-          },
-          {
-            "type": "struct_expression",
             "named": true
           },
           {
@@ -5626,10 +5606,6 @@
           },
           {
             "type": "char_literal",
-            "named": true
-          },
-          {
-            "type": "closure_expression",
             "named": true
           },
           {
@@ -8156,10 +8132,6 @@
           },
           {
             "type": "char_literal",
-            "named": true
-          },
-          {
-            "type": "closure_expression",
             "named": true
           },
           {
