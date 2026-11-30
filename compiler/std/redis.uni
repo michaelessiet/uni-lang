@@ -7,6 +7,7 @@
 //! that is not async.
 import math
 import net
+import time
 
 // ---------- replies ----------
 
@@ -758,8 +759,13 @@ pub struct Config {
     /// The server's port.
     pub port: i64 = 6379
     /// TLS, as `rediss://` asks for. The server's certificate is checked as `net.connect_tls`
-    /// does.
+    /// does, unless `verify` is false.
     pub tls: bool = false
+    /// With `tls`, whether the server's certificate must be valid for `host` and signed by a
+    /// trusted authority. False encrypts without checking, for tests only.
+    pub verify: bool = true
+    /// With `tls`, a PEM file of the certificates to trust instead of the system's.
+    pub ca_file: String = ""
     /// For an ACL user; empty for the default user.
     pub username: String = ""
     /// Empty for a server without a password.
@@ -774,11 +780,21 @@ pub struct Config {
     pub timeout_ms: i64 = 10000
     /// How many connections the client may open at once.
     pub max_connections: i64 = 10
+    /// How long a command may wait for a connection when all `max_connections` are in use;
+    /// then it fails with an error `redis.is_timeout` recognizes. 0 waits for ever.
+    pub acquire_timeout_ms: i64 = 30000
+    /// How long a connection may wait unused; after that it is closed rather than used again.
+    /// 0 for no limit.
+    pub idle_timeout_ms: i64 = 600000
+    /// How long a connection may live; after that it is closed when next taken. 0 for no
+    /// limit.
+    pub max_lifetime_ms: i64 = 3600000
 }
 
 /// A `Config` from a URL: `redis://[[user]:password@]host[:port][/db][?options]`, or
-/// `rediss://` for TLS. The options are `protocol`, `name`, `timeout_ms`, `max_connections`
-/// and `db`, as in `redis://localhost/2?protocol=3&name=worker`. The user and the password may
+/// `rediss://` for TLS. The options are `protocol`, `name`, `timeout_ms`, `max_connections`,
+/// `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms`, `db`, and for TLS `verify`
+/// (`true` or `false`) and `ca_file`, as in `redis://localhost/2?protocol=3&name=worker`. The user and the password may
 /// hold `%XX` escapes.
 pub fn parse_url(url: str): Result<Config> {
     var cfg = Config {}
@@ -868,6 +884,19 @@ pub fn parse_url(url: str): Result<Config> {
                 cfg.timeout_ms = number(value, "timeout_ms")?
             } else if key == "max_connections" {
                 cfg.max_connections = number(value, "max_connections")?
+            } else if key == "acquire_timeout_ms" {
+                cfg.acquire_timeout_ms = number(value, key)?
+            } else if key == "idle_timeout_ms" {
+                cfg.idle_timeout_ms = number(value, key)?
+            } else if key == "max_lifetime_ms" {
+                cfg.max_lifetime_ms = number(value, key)?
+            } else if key == "ca_file" {
+                cfg.ca_file = value.copy()
+            } else if key == "verify" {
+                if value != "true" && value != "false" {
+                    return error("bad Redis URL: verify is true or false, not \"{value}\"")
+                }
+                cfg.verify = value == "true"
             } else if key == "db" {
                 cfg.db = number(value, "database number")?
             } else {
@@ -991,9 +1020,26 @@ fn connect_error(cfg: Config, e: Error): Error {
     return error("cannot connect to Redis at {address(cfg)}: {e.message}")
 }
 
+/// TLS on a new connection, when the configuration asks for it.
+async fn secure(cfg: shared Config, own opened: Result<net.Conn>): Result<net.Conn> {
+    const conn = opened?
+    if !cfg.tls {
+        return conn
+    }
+    return await net.start_tls(conn.with_timeout(cfg.timeout_ms), cfg.host, cfg.verify, false, cfg.ca_file)
+}
+
+@blocking
+fn secure_blocking(cfg: shared Config, own opened: Result<net.Conn>): Result<net.Conn> {
+    const conn = opened?
+    if !cfg.tls {
+        return conn
+    }
+    return net.start_tls_blocking(conn.with_timeout(cfg.timeout_ms), cfg.host, cfg.verify, false, cfg.ca_file)
+}
+
 async fn dial(cfg: shared Config): Result<net.Conn> {
-    const pending = if cfg.tls { net.connect_tls(cfg.host, cfg.port, cfg.timeout_ms) } else { net.connect(cfg.host, cfg.port, cfg.timeout_ms) }
-    const opened = await pending
+    const opened = await secure(cfg, await net.connect(cfg.host, cfg.port, cfg.timeout_ms))
     if const e = opened.err() {
         return Err(connect_error(cfg, e))
     }
@@ -1016,7 +1062,7 @@ async fn dial(cfg: shared Config): Result<net.Conn> {
 
 @blocking
 fn dial_blocking(cfg: shared Config): Result<net.Conn> {
-    const opened = if cfg.tls { net.connect_tls_blocking(cfg.host, cfg.port, cfg.timeout_ms) } else { net.connect_blocking(cfg.host, cfg.port, cfg.timeout_ms) }
+    const opened = secure_blocking(cfg, net.connect_blocking(cfg.host, cfg.port, cfg.timeout_ms))
     if const e = opened.err() {
         return Err(connect_error(cfg, e))
     }
@@ -1401,6 +1447,9 @@ struct Link {
     conn: net.Conn? = None
     /// Whether it has served a command, so the server may have closed it since.
     used: bool = false
+    /// When the connection was opened, and when it was last put back.
+    born_ms: i64 = 0
+    since_ms: i64 = 0
 }
 
 struct PoolState {
@@ -1429,7 +1478,7 @@ pub struct Client {
     /// A link with an open connection, opening one in an empty slot. Whatever goes wrong,
     /// and when the task is cancelled, the slot goes back.
     async fn take(self): Result<Link> {
-        const slot = (await self.slots.receive()) ?? Link {}
+        const slot = self.fresh(await take_link(self.slots, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) ?? self.busy()?)
         var taken = false
         defer self.unless_taken(slot, taken)
         if self.state.lock().closed {
@@ -1445,12 +1494,12 @@ pub struct Client {
         }
         const conn = await dial(self.config)?
         taken = true
-        return Link { conn: Some(conn) }
+        return Link { conn: Some(conn), born_ms: time.now_ms() }
     }
 
     @blocking
     fn take_blocking(self): Result<Link> {
-        const slot = self.slots.receive_blocking() ?? Link {}
+        const slot = self.fresh(take_link_blocking(self.slots, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) ?? self.busy()?)
         var taken = false
         defer self.unless_taken(slot, taken)
         if self.state.lock().closed {
@@ -1466,7 +1515,27 @@ pub struct Client {
         }
         const conn = dial_blocking(self.config)?
         taken = true
-        return Link { conn: Some(conn) }
+        return Link { conn: Some(conn), born_ms: time.now_ms() }
+    }
+
+    /// The error when no connection came free within `acquire_timeout_ms`.
+    fn busy(self): Result<Link> {
+        return error("cannot get a connection to Redis at {address(self.config)}: all {self.size} are in use, and none came free within acquire_timeout_ms ({self.config.acquire_timeout_ms} ms): timed out")
+    }
+
+    /// A link whose connection has waited too long or lived too long becomes an empty slot,
+    /// its connection closed.
+    fn fresh(self, own link: Link): Link {
+        if const c = link.conn {
+            const now = time.now_ms()
+            const old = self.config.max_lifetime_ms > 0 && now - link.born_ms > self.config.max_lifetime_ms
+            const idle = self.config.idle_timeout_ms > 0 && link.since_ms > 0 && now - link.since_ms > self.config.idle_timeout_ms
+            if (old || idle) && !self.pinned {
+                c.copy().close()
+                return Link {}
+            }
+        }
+        return link
     }
 
     fn unless_taken(self, slot: Link, taken: bool) {
@@ -1480,7 +1549,7 @@ pub struct Client {
     fn give(self, link: Link, healthy: bool) {
         if const c = link.conn {
             if healthy && !self.state.lock().closed {
-                self.slots.send(Link { conn: Some(c.copy()), used: true })
+                self.slots.send(Link { conn: Some(c.copy()), used: true, born_ms: link.born_ms, since_ms: time.now_ms() })
                 return
             }
             c.copy().close()
@@ -2282,10 +2351,63 @@ pub struct Client {
     }
 }
 
+/// A link from `slots`, waiting at most `ms` (0: for ever); `None` when the time ran out. The
+/// wait is raced against a timer; a link that arrives just as the time runs out goes back.
+async fn take_link(slots: Channel<Link>, ms: i64): Link? {
+    if const l = slots.try_receive() {
+        return l.copy()
+    }
+    if ms <= 0 {
+        return (await slots.receive()) ?? Link {}
+    }
+    const got = Channel<Link?>.new()
+    const waiter = pass_link(slots, got)
+    const timer = link_timer(ms, got)
+    const first = (await got.receive()) ?? None
+    waiter.cancel()
+    timer.cancel()
+    if const l = first {
+        return l.copy()
+    }
+    while const late = got.try_receive() {
+        if const l = late {
+            slots.send(l.copy())
+        }
+    }
+    return None
+}
+
+async fn pass_link(slots: Channel<Link>, to: Channel<Link?>) {
+    to.send(Some((await slots.receive()) ?? Link {}))
+}
+
+async fn link_timer(ms: i64, to: Channel<Link?>) {
+    await time.sleep(ms)
+    to.send(None)
+}
+
+@blocking
+fn take_link_blocking(slots: Channel<Link>, ms: i64): Link? {
+    if ms <= 0 {
+        return slots.receive_blocking() ?? Link {}
+    }
+    const deadline = time.now_ms() + ms
+    while true {
+        if const l = slots.try_receive() {
+            return l.copy()
+        }
+        if time.now_ms() >= deadline {
+            return None
+        }
+        time.sleep_blocking(2)
+    }
+    return None
+}
+
 fn new_client(cfg: shared Config, conn: net.Conn): Client {
     const size = if cfg.max_connections < 1 { 1 } else { cfg.max_connections }
     const c = Client { config: cfg, slots: Channel<Link>.new(), size: size }
-    c.slots.send(Link { conn: Some(conn.copy()) })
+    c.slots.send(Link { conn: Some(conn.copy()), born_ms: time.now_ms() })
     for _ in 1..size {
         c.slots.send(Link {})
     }

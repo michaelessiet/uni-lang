@@ -280,6 +280,33 @@ async fn pool(url: str, protocol: i64): Result<void> {
     stuck.cancel()
     print(await single.incr("together")?)
     single.close()
+    // acquire_timeout_ms: the one connection waits in BLPOP, so another command gives up.
+    var starving = config(url, protocol)?
+    starving.max_connections = 1
+    starving.acquire_timeout_ms = 100
+    const lone = await redis.open(starving)?
+    const blocked = lone.blpop(["nothing-here"], 500)
+    await time.sleep(20)
+    const starved = await lone.incr("together")
+    print("starved: {redis.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("then: {(await blocked).is_ok()}")
+    lone.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for which in ["idle", "lifetime"] {
+        var short = config(url, protocol)?
+        short.max_connections = 1
+        if which == "idle" {
+            short.idle_timeout_ms = 50
+        } else {
+            short.max_lifetime_ms = 50
+        }
+        const s = await redis.open(short)?
+        const id1 = (await s.cmd(["CLIENT", "ID"])?).as_int()
+        await time.sleep(150)
+        const id2 = (await s.cmd(["CLIENT", "ID"])?).as_int()
+        print("{which}: a new connection: {id1 != id2}")
+        s.close()
+    }
     r.close()
 }
 
