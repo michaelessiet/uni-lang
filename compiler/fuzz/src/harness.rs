@@ -683,7 +683,10 @@ pub fn lsp(ctx: &Ctx, src: &str, rng: &mut Rng) -> Option<Failure> {
     }
     for i in &ids {
         if !out.stdout.contains(&format!("\"id\":{},", i)) && !out.stdout.contains(&format!("\"id\":{}}}", i)) {
-            return Some(Failure { kind: "lsp".into(), build: "lsp".into(), key: "a request got no answer".into(), detail: format!("id {}\n{}", i, out.stderr) });
+            let session = String::from_utf8_lossy(&input).to_string();
+            // As it was sent, to replay with `uni lsp < FILE`.
+            let _ = std::fs::write(ctx.dir.parent().unwrap_or(&ctx.dir).join(format!("lsp-session-{}.bin", std::process::id())), &input);
+            return Some(Failure { kind: "lsp".into(), build: "lsp".into(), key: "a request got no answer".into(), detail: format!("id {}\n{}\n--- lsp session\n{}", i, out.stderr, session) });
         }
     }
     if out.code != Some(0) {

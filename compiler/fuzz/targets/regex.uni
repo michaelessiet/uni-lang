@@ -1,5 +1,7 @@
-// regex.compile on any pattern, then every way of matching on a short text. The first byte's
-// low bit asks for ignore_case; then come the pattern, a zero byte and the text.
+// regex.compile on any pattern, then every way of matching on a short text: matching takes
+// time in proportion to the text times the pattern times its groups, so both are kept short.
+// The first byte's low bit asks for ignore_case; then come the pattern, a zero byte and the
+// text.
 // dict: ( ) (? (?: (?< (?i) [ [^ ] { , } * + ? *? +? ?? | \d \w \s \b \B \D \W \S ^ $ . \p{L} \x41 \u{1F600} \n \\ a-z $1 $\{name\} {1000} {2,} {0,1000}
 import fuzzlib
 import regex
@@ -14,8 +16,8 @@ fn one(data: [u8]) {
     // of groups is slow on any text; keep patterns short.
     const pattern = fuzzlib.text(if p.len > 1500 { p[0..1500] } else { p })
     var text = fuzzlib.text(t)
-    if t.len > 2000 {
-        text = fuzzlib.text(t[0..2000])
+    if t.len > 500 {
+        text = fuzzlib.text(t[0..500])
     }
     match regex.compile(pattern, ignore_case: ignore) {
         Ok(re) => {
@@ -45,7 +47,7 @@ fn one(data: [u8]) {
     }
     // An escaped text matches itself.
     var lit = pattern.copy()
-    if lit.len > 200 {
+    if p.len > 200 {
         lit = fuzzlib.text(p[0..200])
     }
     match regex.compile(regex.escape(lit)) {

@@ -647,7 +647,7 @@ fn session(
                     // input that finishes is only slow, one that does not is a hang.
                     if let Ok(mut p) = spawn(exe, dir) {
                         let start = Instant::now();
-                        match p.feed(&input, t.timeout * 6) {
+                        match p.feed(&input, t.timeout * 3) {
                             Verdict::Ok => {
                                 let _ = p.finish();
                                 kind = "slow".into();
