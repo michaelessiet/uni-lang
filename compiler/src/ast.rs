@@ -128,6 +128,20 @@ impl Item {
         }
     }
 
+    /// The attributes written before a declaration.
+    pub fn attrs(&self) -> &[Attr] {
+        match self {
+            Item::Fn(f) => &f.attrs,
+            Item::Struct(s) => &s.attrs,
+            Item::Enum(e) => &e.attrs,
+            Item::Const(c) => &c.attrs,
+            Item::Interface(i) => &i.attrs,
+            Item::Alias(a) => &a.attrs,
+            Item::Test(t) => &t.attrs,
+            Item::Import(i) => &i.attrs,
+        }
+    }
+
     pub fn set_doc(&mut self, doc: Option<Doc>) {
         match self {
             Item::Fn(f) => f.doc = doc,

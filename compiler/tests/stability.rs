@@ -88,3 +88,23 @@ fn new_package_names_its_edition() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "hello from tool\n", "{}", String::from_utf8_lossy(&run.stderr));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `uni doc` says under a signature that the item is deprecated or experimental, and at the
+/// top of the page of an experimental standard library module.
+#[test]
+fn doc_pages_say_what_may_change() {
+    let out = root().join("compiler/target/tmp").join(format!("uni-doc-stability-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let o = uni_in(&root(), &["doc", "-o", out.to_str().unwrap(), "compiler/tests/stability/deprecated"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let page = std::fs::read_to_string(out.join("geometry.html")).unwrap();
+    assert!(page.contains("<p class=\"note\"><strong>Deprecated:</strong> sizes are <code>f64</code> now</p>"), "{}", page);
+    assert!(page.contains("<strong>Deprecated:</strong> use <code>sides</code>"), "{}", page);
+    let _ = std::fs::remove_dir_all(&out);
+    let o = uni_in(&root(), &["doc", "--std", "-o", out.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let page = std::fs::read_to_string(out.join("mongodb.html")).unwrap();
+    assert!(page.contains("<strong>Experimental:</strong> this module may change"), "{}", &page[..page.len().min(2000)]);
+    assert!(!std::fs::read_to_string(out.join("json.html")).unwrap().contains("Experimental:"));
+    let _ = std::fs::remove_dir_all(&out);
+}

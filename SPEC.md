@@ -2241,7 +2241,7 @@ Either way `uni dev` says which happened and why, as in `restarted: the type
 of Counter.count changed from i64 to String`.
 
 ```uni
-import dev
+@experimental import dev            // an experimental module (section 14)
 
 fn main() {
     var state = dev.keep(State {})      // the state, kept across restarts of `main`
@@ -2339,7 +2339,7 @@ call is reported with the median absolute deviation and the fastest and
 slowest batch:
 
 ```uni
-import bench
+@experimental import bench
 
 @bench
 fn sort_small() {
@@ -2354,7 +2354,8 @@ bench   sort_small                             3.7 ns/call  ± 0.0 ns  (3.6 ns .
 ```
 
 `bench.keep(value)` gives back `value`, after telling the C compiler that
-anything may read or change it; `import bench` brings it in. A file's `@bench`
+anything may read or change it; `@experimental import bench` brings it in,
+since the module is experimental (section 14). A file's `@bench`
 functions do not run in `uni test`.
 
 ## 21. Async and threads [core]

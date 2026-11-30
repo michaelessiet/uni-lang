@@ -847,7 +847,7 @@ pub fn clamp(x: i64, lo: i64, hi: i64): i64 {
 
 A function marked `@bench` is a benchmark: `uni bench` builds the file with `--release`,
 calls it many times and prints the median time per call. Pass what it works on through
-`bench.keep(...)` (with `import bench`) so the optimizer cannot work it out in advance or
+`bench.keep(...)` (with `@experimental import bench`: the module is still experimental) so the optimizer cannot work it out in advance or
 leave it out.
 
 ### 13. C
