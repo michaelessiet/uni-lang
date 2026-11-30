@@ -3213,12 +3213,20 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// A source path as the program shows it in a panic. A release build holds no path of the
+    /// machine that built it, so a path inside the current folder is given from there.
+    fn shown_path(&self, path: &str) -> String {
+        let cwd = std::env::current_dir().ok().filter(|_| self.opts.release);
+        let inside = cwd.and_then(|d| std::path::Path::new(path).strip_prefix(d).ok().map(|p| p.display().to_string()));
+        c_string(inside.as_deref().unwrap_or(path).as_bytes())
+    }
+
     fn main_fn(&mut self) -> String {
-        let path = c_string(self.src.path.as_bytes());
+        let path = self.shown_path(&self.src.path);
         let mut s = String::from("int main(int argc, char **argv) {\n");
         s.push_str(&format!("    uni_init(argc, argv, {});\n", path));
         if self.src.files.len() > 1 {
-            let others: Vec<String> = self.src.files[1..].iter().map(|f| c_string(f.path.as_bytes())).collect();
+            let others: Vec<String> = self.src.files[1..].iter().map(|f| self.shown_path(&f.path)).collect();
             s.push_str(&format!("    static const char *const uni_files[] = {{ {} }};\n    uni_source_files = uni_files;\n", others.join(", ")));
         }
         if self.opts.dev {

@@ -101,6 +101,42 @@ fn parse_manifest(text: &str, dir: &Path) -> Result<Manifest, String> {
     Ok(Manifest { name, deps })
 }
 
+/// Applies the `[build]` table of the `uni.toml` in `root`, if there is one, to the options of
+/// `uni build`. What the command line gave stays: its flags add to the table's, and its
+/// `--target` and `--sanitize` replace the table's.
+pub fn build_defaults(root: &Path, opts: &mut crate::BuildOptions) -> Result<(), String> {
+    let path = root.join("uni.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let doc = toml::parse(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let Some(table) = doc.table("build") else { return Ok(()) };
+    let at = |e: String| format!("{}: [build]: {}", path.display(), e);
+    for (key, v) in table {
+        match (key.as_str(), v) {
+            ("release", Value::Bool(b)) => opts.release |= *b,
+            ("checked", Value::Bool(b)) => opts.checked |= *b,
+            ("profile", Value::Bool(b)) => opts.profile |= *b,
+            ("static", Value::Bool(b)) => opts.static_link |= *b,
+            ("strip", Value::Bool(b)) => opts.strip |= *b,
+            ("cpu", Value::Str(s)) if s == "native" => opts.cpu_native = true,
+            ("target", Value::Str(s)) => {
+                if opts.target.is_none() {
+                    opts.target = Some(s.clone());
+                }
+            }
+            ("sanitize", Value::Str(s)) => {
+                if opts.sanitize.is_empty() {
+                    opts.sanitize = crate::toolchain::parse_sanitize(s).map_err(at)?;
+                }
+            }
+            ("release" | "checked" | "profile" | "static" | "strip", _) => return Err(at(format!("`{}` is `true` or `false`", key))),
+            ("cpu", _) => return Err(at("`cpu` can only be \"native\"".into())),
+            ("target" | "sanitize", _) => return Err(at(format!("`{}` is a string, as in `{} = \"{}\"`", key, key, if key == "target" { "aarch64-linux-gnu" } else { "address,undefined" }))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes release, checked, profile, static, strip, cpu, target and sanitize", key))),
+        }
+    }
+    Ok(())
+}
+
 pub fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }

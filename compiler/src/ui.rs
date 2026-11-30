@@ -93,6 +93,16 @@ pub fn error(message: &str) {
 }
 
 /// `✓ message` on standard error, for people only.
+/// A warning that the build goes on after, on standard error.
+pub fn warning(message: &str) {
+    let p = Paint::of(Stream::Err);
+    if fancy(Stream::Err) {
+        eprintln!("{} {}", p.bold_yellow("warning:"), message);
+    } else {
+        eprintln!("uni: warning: {}", message);
+    }
+}
+
 pub fn done(message: &str) {
     if fancy(Stream::Err) {
         let p = Paint::of(Stream::Err);
@@ -212,10 +222,10 @@ pub fn help(version: &str, s: Stream) -> String {
         (
             "Run and build",
             &[
-                ("run FILE [ARGS...]", "Build and run; a folder means its main.uni", "--release  --checked  --watch (before FILE)"),
+                ("run FILE [ARGS...]", "Build and run; a folder means its main.uni", "--release  --checked  --watch  --sanitize=LIST  --profile (before FILE)"),
                 ("dev FILE [ARGS...]", "Run, and put changed code into the running program", ""),
-                ("build FILE", "Build an executable", "--release  --checked  --cpu native  -g  -o PATH  --emit-c"),
-                ("test [PATHS...]", "Run the `test` blocks of files and folders", "--filter TEXT"),
+                ("build FILE", "Build an executable", "--release  --checked  --cpu native  -g  -o PATH  --emit-c\n--profile  --strip  --static  --target TRIPLE  --sanitize=LIST"),
+                ("test [PATHS...]", "Run the `test` blocks of files and folders", "--filter TEXT  --sanitize=LIST"),
                 ("check [PATHS...]", "Report errors without building (default: this folder)", "--json"),
             ],
         ),
@@ -253,8 +263,9 @@ pub fn help(version: &str, s: Stream) -> String {
             let pad = " ".repeat(28usize.saturating_sub(cmd.len()));
             let shown = if args.is_empty() { p.bold_cyan(name) } else { format!("{} {}", p.bold_cyan(name), p.cyan(args)) };
             out.push_str(&format!("  {}{}{}\n", shown, pad, what));
-            if !opts.is_empty() {
-                out.push_str(&format!("  {}{}\n", " ".repeat(28), p.dim(opts)));
+            // A long list of options goes on over several lines.
+            for line in opts.split('\n').filter(|l| !l.is_empty()) {
+                out.push_str(&format!("  {}{}\n", " ".repeat(28), p.dim(line)));
             }
         }
     }
