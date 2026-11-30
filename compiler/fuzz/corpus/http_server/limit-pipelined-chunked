@@ -1,0 +1,13 @@
+POST / HTTP/1.1
+host: x
+transfer-encoding: chunked
+
+3;ext=1
+abc
+0
+trailer: 1
+
+GET / HTTP/1.1
+host: x
+connection: close
+

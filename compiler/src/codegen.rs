@@ -1990,6 +1990,7 @@ impl<'a> Gen<'a> {
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
             F::SysZlibEnd => format!("uni_sys_zlib_end({})", a[0]),
+            F::SysZlibLimit => format!("uni_sys_zlib_limit({}, {})", a[0], a[1]),
             F::FsIsDir => format!("uni_fs_is_dir({})", a[0]),
             F::FsListDir => result(Some("uni_Strings"), true, format!("uni_fs_list_dir({}, {}, {})", a[0], vr, er)),
             F::FsCreateDir => result(None, false, format!("uni_fs_create_dir({}, {})", a[0], er)),

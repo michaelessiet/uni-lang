@@ -361,6 +361,24 @@ static void uni_sock_setup(int fd) {
 #endif
 }
 
+/* TCP keep-alive on a connected socket: after 60 s without traffic the system sends a probe
+   every 10 s, and after 6 unanswered ones the connection fails. So a peer that vanished without
+   closing (a crashed host, a dropped route) ends a wait that has no time limit in about two
+   minutes, instead of the system's default of over two hours. */
+static void uni_sock_keepalive(int fd) {
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+#if defined(TCP_KEEPIDLE)
+    int idle = 60, intvl = 10, cnt = 6;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
+#elif defined(TCP_KEEPALIVE)
+    int idle = 60;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof idle);
+#endif
+}
+
 /* Randomness from the operating system, mixed into a per-thread generator. */
 UNI_GLOBAL _Thread_local uint64_t uni_rng_state[2];
 UNI_GLOBAL _Thread_local bool uni_rng_seeded;
@@ -788,6 +806,7 @@ static int uni_netop_attempt(uni_io *io) {
             uni_sock_setup(c);
             int one = 1;
             setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            uni_sock_keepalive(c);
             op->ival = c;
             return uni_netop_done(op, true);
         }
@@ -1033,6 +1052,8 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
         *err = uni_net_error(what, host, port, "the port must be from 0 to 65535");
         return false;
     }
+    /* One deadline for the lookup and every address tried, not one for each. */
+    int64_t deadline = timeout_ms > 0 ? uni_now_ms() + timeout_ms : 0;
     char *h = uni_cpath(host);
     char p[16];
     snprintf(p, sizeof p, "%lld", (long long)port);
@@ -1059,11 +1080,24 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
             if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 512) == 0) break;
         } else {
+            int64_t left = deadline ? deadline - uni_now_ms() : -1;
+            if (deadline && left <= 0) {
+                close(fd);
+                fd = -1;
+                code = ETIMEDOUT;
+                break;
+            }
             int r = connect(fd, a->ai_addr, a->ai_addrlen);
             if (r != 0 && errno == EINPROGRESS) {
                 struct pollfd pf = {fd, POLLOUT, 0};
                 int ready;
-                while ((ready = poll(&pf, 1, timeout_ms > 0 ? (int)timeout_ms : -1)) < 0 && errno == EINTR) {}
+                while ((ready = poll(&pf, 1, left > 0 ? (int)(left > 2147483647 ? 2147483647 : left) : -1)) < 0 && errno == EINTR) {
+                    left = deadline ? deadline - uni_now_ms() : -1;
+                    if (deadline && left <= 0) {
+                        ready = 0;
+                        break;
+                    }
+                }
                 socklen_t n = sizeof code;
                 code = 0;
                 if (ready == 0) code = ETIMEDOUT;
@@ -1074,6 +1108,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
             if (r == 0) {
                 int one = 1;
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                uni_sock_keepalive(fd);
                 break;
             }
         }
@@ -2064,6 +2099,8 @@ typedef struct uni_zstream {
     int format;   /* 0 raw deflate, 1 zlib, 2 gzip, 3 gzip or zlib (decompressing only) */
     bool ended;   /* decompressing: the end of the data was reached */
     bool trailing; /* decompressing: something that is not another gzip member followed the end */
+    int64_t limit; /* decompressing: the most bytes it may give in all, or 0 for no limit */
+    int64_t given; /* decompressing: the bytes it has given so far */
 } uni_zstream;
 
 /* Streams are reached through numbers that are never given out twice, so a stream used after
@@ -2169,7 +2206,18 @@ static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *
         s->z.next_out = buf;
         s->z.avail_out = sizeof buf;
         int r = s->compress ? uni_z.deflate(&s->z, flush) : uni_z.inflate(&s->z, 0);
-        uni_string_push_bytes(&o, buf, (int64_t)(sizeof buf - s->z.avail_out));
+        int64_t made = (int64_t)(sizeof buf - s->z.avail_out);
+        if (!s->compress && s->limit > 0 && made > s->limit - s->given) {
+            /* Checked before the bytes are kept, so a small input that would decompress to far
+               more (a "zip bomb") stops here with at most the limit held. */
+            uni_string_drop(&o);
+            char why[96];
+            snprintf(why, sizeof why, "it decompresses to more than %lld bytes, the limit", (long long)s->limit);
+            *err = uni_z_error(s, why);
+            return false;
+        }
+        s->given += made;
+        uni_string_push_bytes(&o, buf, made);
         if (r == 1 /* Z_STREAM_END */) {
             if (s->compress) break;
             s->ended = true;
@@ -2191,6 +2239,12 @@ static bool uni_sys_zlib_feed(int64_t h, uni_str data, bool finish, uni_String *
     }
     *out = o;
     return true;
+}
+
+/* Sets the most bytes a decompressing stream may give, over all its pieces; 0 for no limit. */
+static void uni_sys_zlib_limit(int64_t h, int64_t max) {
+    uni_zstream *s = uni_z_find(h, false);
+    if (s) s->limit = max > 0 ? max : 0;
 }
 
 static void uni_sys_zlib_end(int64_t h) {

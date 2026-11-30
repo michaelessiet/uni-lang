@@ -78,13 +78,24 @@ User names and passwords are percent-encoded where they hold `:`, `/`, `?`, `#`,
 | `connectTimeoutMS` | How long connecting and logging in may take; 10000 by default |
 | `socketTimeoutMS`, `timeoutMS` | How long each read and write may wait; none by default |
 | `maxPoolSize` | How many connections may be open at once; 0 means 1000 |
+| `waitQueueTimeoutMS` | How long an operation may wait for a connection when all are in use; 30000 by default, 0 for ever. Then an error `mongodb.is_timeout` recognizes |
+| `maxIdleTimeMS` | How long a connection may wait unused before it is closed rather than used; 600000 (10 min) by default, 0 for no limit |
+| `tlsCAFile` | A PEM file of the certificates to trust instead of the system's |
+| `tlsAllowInvalidCertificates`, `tlsInsecure` | `true` to accept any certificate: encrypted, but the server is not proved to be who it says. For tests only |
+| `tlsAllowInvalidHostnames` | `true` to accept a valid certificate for another host name |
 | `readPreference` | Sent as `$readPreference` with reads when not `primary`, for a direct connection to a secondary |
 | `w`, `journal`, `wTimeoutMS` | The write concern, sent with every write |
 
-Other options, such as `retryWrites` or `compressors`, are ignored. `tlsCAFile`,
-`tlsCertificateKeyFile`, `tlsInsecure`, `tlsAllowInvalidCertificates`,
-`tlsAllowInvalidHostnames`, `loadBalanced=true` and authentication mechanisms other than
-SCRAM are errors, since the client cannot do what they ask.
+Other options, such as `retryWrites` or `compressors`, are ignored. `tlsCertificateKeyFile`,
+`loadBalanced=true` and authentication mechanisms other than SCRAM are errors, since the client
+cannot do what they ask.
+
+**The pool.** A connection that waited over 10 s in the pool is checked with a `ping` before
+it is used; one that waited `maxIdleTimeMS` or lived `max_lifetime_ms` (an `Options` field, 1 h
+by default) is closed instead. A connection whose command failed on the network is closed, not
+given back. Every connection has TCP keep-alive, so a server that vanishes is noticed within
+about two minutes even with no `socketTimeoutMS`. A server that asks for more than 1,000,000
+SCRAM iterations is refused, so it cannot keep the client busy for hours.
 
 **Servers.** With one host and no `replicaSet`, or with `directConnection=true`, that server
 is used whatever it is. Otherwise the hosts are tried in order and the first that says it is
@@ -93,9 +104,10 @@ adds it to the hosts to try. The chosen server is kept for the client's life.
 
 ## TLS
 
-`tls=true` uses `net.connect_tls`: the system's OpenSSL, with the server's certificate checked
-against the system's trusted certificates, or the file named by `SSL_CERT_FILE`, and its name
-against the host. See [`net`](net.md#tls).
+`tls=true` uses the system's OpenSSL through [`net`](net.md#tls), with the server's
+certificate checked against the system's trusted certificates (or `SSL_CERT_FILE`, or
+`tlsCAFile`) and its name against the host, which is also sent in the handshake (SNI).
+`tlsAllowInvalidHostnames` and `tlsAllowInvalidCertificates` turn those checks off.
 
 ## Functions
 

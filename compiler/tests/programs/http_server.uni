@@ -141,7 +141,7 @@ async fn main(): Result<void> {
     r.websocket("/ws", echo_socket)
     r.static_files("/site", "compiler/tests/static")
     r.cors("*")
-    const server = http.listen(0, http.Config { max_body: 1000, request_timeout_ms: 300 })?
+    const server = http.listen(0, http.Config { max_body: 1000, header_timeout_ms: 300, body_timeout_ms: 300 })?
     const port = server.port()
     const base = "http://127.0.0.1:{port}"
     const running = server.serve(r)

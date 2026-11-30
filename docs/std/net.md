@@ -66,8 +66,8 @@ fn fetch(port: i64): Result<String> {
 
 | Async | Blocking | Does |
 |---|---|---|
-| `net.connect(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a worker thread |
-| `net.connect_tls(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host` |
+| `net.connect(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a worker thread. A `timeout_ms` above 0 limits the whole of it: the lookup, and every address the name gives, together |
+| `net.connect_tls(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host`, and sending `host` in the handshake (SNI). Connecting and the handshake may each take `timeout_ms` |
 | `net.start_tls(conn, host, verify = true, any_host = false, ca_file = ""): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's request for TLS. With `verify` false the certificate is not checked: the connection is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the certificates to trust instead of the system's |
 | `net.listen(host, port): Result<Listener>` | | Listens on `port` of `host`: `""` for every address, `"127.0.0.1"` for this computer only. Port 0 picks a free one |
 | `net.listen_tls(host, port, cert_file, key_file): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files |
@@ -77,7 +77,9 @@ fn fetch(port: i64): Result<String> {
 
 | Async | Blocking | Does |
 |---|---|---|
-| `l.accept(timeout_ms = 0): Task<Result<Conn>>` | `l.accept_blocking(timeout_ms = 0)` | The next connection; with a limit above 0, an error when none arrives in time |
+| `l.accept(timeout_ms = 0, handshake_ms = 30000): Task<Result<Conn>>` | `l.accept_blocking(timeout_ms = 0, handshake_ms = 30000)` | The next connection; with a limit above 0, an error when none arrives in time. With TLS, the handshake may take `handshake_ms` |
+| `l.accept_plain(timeout_ms = 0): Task<Result<Conn>>` | | The next connection before its TLS handshake |
+| `l.handshake(conn, timeout_ms = 30000): Task<Result<Conn>>` | | The TLS handshake of a connection from `accept_plain`; it takes `conn`. Without TLS it gives `conn` back. A server that accepts many clients does the handshake in each connection's own task, so that a client that never finishes its handshake holds up no other |
 | `l.close()` | | Stops listening now, for every copy: a waiting `accept` ends with an error. It takes `l` |
 | `l.port` | | The port it listens on, a field; useful after port 0 |
 
@@ -127,3 +129,8 @@ failed and the operating system's reason, as in
 `cannot connect to 127.0.0.1:1: Connection refused`. An operation that runs past its time
 limit fails with an error that `net.is_timeout` recognizes, such as
 `cannot accept a connection: timed out`.
+
+Looking up a name in code that is not async (`connect_blocking`) cannot be interrupted, so
+it takes as long as the system's resolver allows (the `timeout` and `attempts` options of
+`/etc/resolv.conf`) before `timeout_ms` is checked; in async code, `connect` stops waiting for
+it at `timeout_ms`.

@@ -188,6 +188,34 @@ async fn main(): Result<void> {
     await quick.close()
     await limited.close()
 
+    // query_timeout_ms: a cancel request stops the statement, and the connection goes on.
+    const capped = await postgres.connect("{url}{sep}query_timeout_ms=200&max_connections=1")?
+    const t0 = time.now_ms()
+    const cut = await capped.query("select pg_sleep(5)")
+    print("cancelled: {postgres.is_timeout(cut.err()!)} {postgres.sqlstate(cut.err()!)} in time: {time.now_ms() - t0 < 3000}")
+    print("same connection after: {(await capped.query("select 4 as four")?)[0]}")
+    // acquire_timeout_ms: the one connection is busy, so a second statement gives up.
+    var slow_cfg = capped.config()
+    slow_cfg.acquire_timeout_ms = 100
+    slow_cfg.query_timeout_ms = 0
+    const one = await postgres.open(slow_cfg)?
+    const busy = one.query("select pg_sleep(0.5)")
+    await time.sleep(50)
+    const starved = await one.query("select 1")
+    print("starved: {postgres.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("busy one: {(await busy).is_ok()}")
+    await one.close()
+    await capped.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for option in ["idle_timeout_ms=50", "max_lifetime_ms=50"] {
+        const short = await postgres.connect("{url}{sep}{option}&max_connections=1")?
+        const p1 = (await short.query("select pg_backend_pid() as p")?)[0].int("p")
+        await time.sleep(150)
+        const p2 = (await short.query("select pg_backend_pid() as p")?)[0].int("p")
+        print("{option}: a new connection: {p1 != p2}")
+        await short.close()
+    }
+
     // The blocking versions, here on a worker thread.
     const d2 = db.copy()
     print(await spawn(() => blocking(d2)))

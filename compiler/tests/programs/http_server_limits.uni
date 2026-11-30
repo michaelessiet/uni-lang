@@ -1,0 +1,259 @@
+// The HTTP server against clients that misbehave, written byte by byte with `net`: slow
+// headers and bodies, oversized requests, request smuggling, handlers that take too long, too
+// many connections, stopping with a request in flight, and WebSockets that break the rules.
+import http
+import net
+import time
+
+async fn hello(req: http.Request): http.Response {
+    return http.text(200, "hello {req.body.len}")
+}
+
+async fn slow(req: http.Request): http.Response {
+    await time.sleep(400)
+    return http.text(200, "slow done")
+}
+
+async fn very_slow(req: http.Request): http.Response {
+    await time.sleep(5000)
+    return http.text(200, "very slow done")
+}
+
+async fn closing(req: http.Request): http.Response {
+    var res = http.text(200, "bye")
+    res.set_header("connection", "close")
+    return res
+}
+
+async fn parts(req: http.Request): http.Response {
+    return match req.multipart() {
+        Ok(p) => http.text(200, "{p.len} parts"),
+        Err(e) => http.text(400, e.message),
+    }
+}
+
+async fn echo(ws: http.WebSocket) {
+    while true {
+        match await ws.receive() {
+            Ok(Some(m)) => {
+                const w = await ws.send("echo {m}")
+            }
+            Ok(None) => {
+                print("ws: closed")
+                return
+            }
+            Err(e) => {
+                print("ws: {e.message}")
+                return
+            }
+        }
+    }
+}
+
+// Writes `pieces` on a new connection, waiting `gap` ms between them, and gives what the server
+// answers until it closes the connection (or 3 s pass).
+async fn talk(port: i64, pieces: [String], gap: i64): String {
+    const conn = match await net.connect("127.0.0.1", port, 2000) {
+        Ok(c) => c.with_timeout(3000),
+        Err(e) => return "connect: {e.message}",
+    }
+    for p in pieces {
+        if (await conn.write(p)).is_error() {
+            break
+        }
+        if gap > 0 {
+            await time.sleep(gap)
+        }
+    }
+    var out = String.new()
+    while true {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                out.push(String.from_utf8_lossy(part))
+            }
+            Err(e) => {
+                out.push("[{e.message}]")
+                break
+            }
+        }
+    }
+    conn.close()
+    return out
+}
+
+async fn send(port: i64, text: str): String {
+    return await talk(port, [text.copy()], 0)
+}
+
+// The status lines in a server's answer, and whether it ended with the connection closed.
+fn statuses(text: str): String {
+    var out: List<String> = []
+    for piece in text.split("HTTP/1.1 ") {
+        if piece.len >= 3 && piece[0] >= '1' && piece[0] <= '5' {
+            out.push(piece.lines().to_list()[0].copy())
+        }
+    }
+    if text.contains("[") {
+        const at = text.find("[") ?? 0
+        out.push(text[at..text.len].copy())
+    }
+    return out.join(" | ")
+}
+
+fn bytes_of(text: str): List<String> {
+    var out = List<String>.new()
+    for c in text.chars() {
+        out.push("{c}")
+    }
+    return out
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.post("/", hello)
+    r.get("/", hello)
+    r.get("/slow", slow)
+    r.get("/very-slow", very_slow)
+    r.get("/closing", closing)
+    r.post("/parts", parts)
+    r.websocket("/ws", echo)
+    const cfg = http.Config {
+        max_body: 300,
+        max_header: 2000,
+        max_request_line: 200,
+        max_headers: 10,
+        max_parts: 2,
+        header_timeout_ms: 300,
+        body_timeout_ms: 300,
+        idle_timeout_ms: 300,
+        handler_timeout_ms: 1000,
+        ws_max_message: 50,
+    }
+    const server = http.listen(0, cfg)?
+    const port = server.port()
+    const serving = server.serve(r)
+
+    print("-- limits")
+    print(statuses(await send(port, "GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")))
+    print(statuses(await send(port, "GET /{"a".repeat(300)} HTTP/1.1\r\nhost: x\r\n\r\n")))
+    print(statuses(await send(port, "GET / HTTP/1.1\r\nhost: x\r\nx-big: {"b".repeat(3000)}\r\n\r\n")))
+    var many = "GET / HTTP/1.1\r\nhost: x\r\n".copy()
+    for i in 0..12 {
+        many.push("x-{i}: {i}\r\n")
+    }
+    many.push("\r\n")
+    print(statuses(await send(port, many)))
+    print(statuses(await send(port, "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 301\r\n\r\n")))
+    print(statuses(await send(port, "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n12c\r\n{"c".repeat(300)}\r\n1\r\nd\r\n0\r\n\r\n")))
+    const two_parts = "--B\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\ncontent-disposition: form-data; name=\"b\"\r\n\r\n2\r\n--B--\r\n"
+    const three_parts = "--B\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\ncontent-disposition: form-data; name=\"b\"\r\n\r\n2\r\n--B\r\ncontent-disposition: form-data; name=\"c\"\r\n\r\n3\r\n--B--\r\n"
+    for body in [two_parts, three_parts] {
+        const res = await send(port, "POST /parts HTTP/1.1\r\nhost: x\r\ncontent-type: multipart/form-data; boundary=B\r\ncontent-length: {body.len}\r\nconnection: close\r\n\r\n{body}")
+        print("{statuses(res)}: {res.lines().to_list().last() ?? ""}")
+    }
+
+    print("-- request smuggling")
+    const smuggling = [
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 3\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 3\r\ncontent-length: 3\r\n\r\nabc",
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 3, 3\r\n\r\nabc",
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: +3\r\n\r\nabc",
+        "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked, identity\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: xchunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 3\r\n folded: on\r\n\r\nabc",
+        "POST / HTTP/1.1\r\nhost: x\r\ncontent-length : 3\r\n\r\nabc",
+        "GET / HTTP/1.1\r\nhost: x\r\nhost: y\r\n\r\n",
+        "GET / HTTP/1.1\r\nhost: x\r\nx-a: b\nx-c: d\r\n\r\n",
+        "GET  / HTTP/1.1\r\nhost: x\r\n\r\n",
+        "GET / HTTP/2.0\r\nhost: x\r\n\r\n",
+        "POST / HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n3\nabc\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabcX\r\n0\r\n\r\n",
+    ]
+    for s in smuggling {
+        print(statuses(await send(port, s)))
+    }
+
+    print("-- slow clients")
+    // A byte every 50 ms: the headers take longer than 300 ms, so 408, before they end.
+    const slowloris = bytes_of("GET / HTTP/1.1\r\nhost: x\r\nx-padding: aaaaaaaaaaaaaaaaaaaa\r\n\r\n")
+    const t0 = time.now_ms()
+    print(statuses(await talk(port, slowloris, 50)))
+    print("cut off early: {time.now_ms() - t0 < 2500}")
+    // Connecting and sending nothing.
+    print("silent: [{statuses(await talk(port, [], 0))}]")
+    // Headers in time, then a body that stops.
+    print(statuses(await send(port, "POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\nabc")))
+    // A chunked body a byte at a time, quick enough.
+    print(statuses(await talk(port, bytes_of("POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\nt: 1\r\n\r\n"), 0)))
+    // Kept alive, then idle: closed after 300 ms with no answer.
+    const ka = await send(port, "GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+    print(statuses(ka))
+    // Pipelined requests on one connection.
+    print(statuses(await send(port, "GET / HTTP/1.1\r\nhost: x\r\n\r\nPOST / HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\nhiGET /closing HTTP/1.1\r\nhost: x\r\n\r\nGET / HTTP/1.1\r\nhost: x\r\n\r\n")))
+
+    print("-- handlers")
+    print(statuses(await send(port, "GET /very-slow HTTP/1.1\r\nhost: x\r\n\r\n")))
+    print(statuses(await send(port, "GET /slow HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")))
+
+    print("-- WebSockets")
+    const ws = await http.websocket("ws://127.0.0.1:{port}/ws")?
+    await ws.send("hi")?
+    print(await ws.receive())
+    await ws.send("x".repeat(60))?
+    print(await ws.receive())
+    await time.sleep(50)
+
+    print("-- too many connections")
+    server.stop()
+    await serving?
+    const small = http.listen(0, http.Config { max_connections: 1, header_timeout_ms: 400 })?
+    var r2 = http.Router {}
+    r2.get("/", hello)
+    r2.get("/slow", slow)
+    const serving2 = small.serve(r2)
+    const first = net.connect("127.0.0.1", small.port())
+    const holder = (await first)?
+    await time.sleep(50)
+    const t1 = time.now_ms()
+    // Answered only once the first connection has been closed for being idle.
+    print(statuses(await send(small.port(), "GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")))
+    print("waited for the first: {time.now_ms() - t1 >= 250}")
+    holder.close()
+    small.stop()
+    await serving2?
+
+    print("-- stopping")
+    // A request in flight when `stop` is called finishes; an idle connection is closed at once.
+    const graceful = http.listen(0)?
+    var r4 = http.Router {}
+    r4.get("/slow", slow)
+    const serving4 = graceful.serve(r4)
+    const idle = (await net.connect("127.0.0.1", graceful.port()))?
+    await time.sleep(50)
+    const in_flight = send(graceful.port(), "GET /slow HTTP/1.1\r\nhost: x\r\n\r\n")
+    await time.sleep(100)
+    graceful.stop()
+    const t2 = time.now_ms()
+    print(statuses(await in_flight))
+    await serving4?
+    print("stopped after the request: {time.now_ms() - t2 >= 200 && time.now_ms() - t2 < 2000}")
+    print("idle connection closed: {((await idle.with_timeout(1000).read()).ok()?.len ?? 0) == 0}")
+
+    // A handler that would take 5 s: `shutdown_timeout_ms` cuts it short.
+    const short = http.listen(0, http.Config { shutdown_timeout_ms: 300 })?
+    var r3 = http.Router {}
+    r3.get("/very-slow", very_slow)
+    const serving3 = short.serve(r3)
+    const stuck = send(short.port(), "GET /very-slow HTTP/1.1\r\nhost: x\r\n\r\n")
+    await time.sleep(100)
+    short.stop()
+    const t3 = time.now_ms()
+    await serving3?
+    print("gave up after the shutdown time: {time.now_ms() - t3 < 2000}")
+    print("the client saw the connection close: [{statuses(await stuck)}]")
+}

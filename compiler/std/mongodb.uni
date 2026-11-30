@@ -11,6 +11,7 @@ import net
 import crypto
 import encoding
 import sys
+import time
 
 const DRIVER_VERSION = "0.1.0"
 
@@ -48,6 +49,15 @@ pub struct Options implements Display {
     pub auth_mechanism: String = ""
     /// Whether to connect with TLS: `tls=true`, or a `mongodb+srv://` URL.
     pub tls: bool = false
+    /// A PEM file of the certificates to trust instead of the system's: `tlsCAFile`.
+    pub tls_ca_file: String = ""
+    /// Whether to accept any certificate: `tlsAllowInvalidCertificates` (or `tlsInsecure`).
+    /// The connection is encrypted but the server is not proved to be who it says; for tests
+    /// only.
+    pub tls_allow_invalid_certificates: bool = false
+    /// Whether to accept a valid certificate for another host name:
+    /// `tlsAllowInvalidHostnames`.
+    pub tls_allow_invalid_hostnames: bool = false
     /// The name the server logs for the connections: `appName`.
     pub app_name: String = ""
     /// The replica set's name: `replicaSet`.
@@ -60,6 +70,17 @@ pub struct Options implements Display {
     pub timeout_ms: i64 = 0
     /// The most connections open at once: `maxPoolSize`.
     pub max_pool_size: i64 = 100
+    /// How long an operation may wait for a connection when `max_pool_size` are in use:
+    /// `waitQueueTimeoutMS`. Then it fails with an error `mongodb.is_timeout` recognizes. 0
+    /// waits for ever.
+    pub wait_queue_timeout_ms: i64 = 30000
+    /// How long a connection may wait unused in the pool before it is closed rather than used
+    /// again: `maxIdleTimeMS`. 0 for no limit. One that waited over 10 s is checked with a
+    /// `ping` before it is used.
+    pub max_idle_time_ms: i64 = 600000
+    /// How long a connection may live; after that it is closed when next given back or taken.
+    /// 0 for no limit.
+    pub max_lifetime_ms: i64 = 3600000
     /// "" or "primary" reads from the primary; other modes are sent with read commands.
     pub read_preference: String = ""
     /// `w`, `j` and `wtimeout`, sent with every write when not empty.
@@ -85,7 +106,7 @@ pub struct Options implements Display {
 /// Reads a connection URL: `mongodb://user:pass@host:27017,host2/db?authSource=admin&tls=true`.
 /// User names and passwords must be percent-encoded where they hold `:`, `/`, `?`, `#`, `[`,
 /// `]`, `@` or `%`. Options the client does not use are ignored; those it cannot honour, such as
-/// `tlsCAFile`, are errors.
+/// `tlsCertificateKeyFile`, are errors.
 pub fn parse_url(url: str): Result<Options> {
     if url.starts_with("mongodb+srv://") {
         return error("cannot use a \"mongodb+srv://\" URL: it needs DNS SRV lookups, which this client does not make; list the hosts in a \"mongodb://\" URL instead")
@@ -187,6 +208,10 @@ pub fn parse_url(url: str): Result<Options> {
                 o.connect_timeout_ms = count(pair[0..eq], v)?
             } else if key == "sockettimeoutms" || key == "timeoutms" {
                 o.timeout_ms = count(pair[0..eq], v)?
+            } else if key == "waitqueuetimeoutms" {
+                o.wait_queue_timeout_ms = count(pair[0..eq], v)?
+            } else if key == "maxidletimems" {
+                o.max_idle_time_ms = count(pair[0..eq], v)?
             } else if key == "maxpoolsize" {
                 const n = count(pair[0..eq], v)?
                 o.max_pool_size = if n == 0 { 1000 } else { n }
@@ -204,12 +229,14 @@ pub fn parse_url(url: str): Result<Options> {
                 journal = bson.boolean(flag(pair[0..eq], v)?)
             } else if key == "wtimeoutms" {
                 wtimeout = bson.int(count(pair[0..eq], v)?)
-            } else if key == "tlscafile" || key == "tlscertificatekeyfile" {
-                return error("cannot use {pair[0..eq]}: TLS takes its trusted certificates from the system or from the file named by SSL_CERT_FILE, and client certificates are not supported")
-            } else if key == "tlsallowinvalidcertificates" || key == "tlsallowinvalidhostnames" || key == "tlsinsecure" {
-                if flag(pair[0..eq], v)? {
-                    return error("cannot use {pair[0..eq]}=true: TLS always checks the server's certificate and name")
-                }
+            } else if key == "tlscafile" {
+                o.tls_ca_file = v
+            } else if key == "tlscertificatekeyfile" {
+                return error("cannot use {pair[0..eq]}: client certificates are not supported")
+            } else if key == "tlsallowinvalidcertificates" || key == "tlsinsecure" {
+                o.tls_allow_invalid_certificates = flag(pair[0..eq], v)?
+            } else if key == "tlsallowinvalidhostnames" {
+                o.tls_allow_invalid_hostnames = flag(pair[0..eq], v)?
             } else if key == "loadbalanced" {
                 if flag(pair[0..eq], v)? {
                     return error("cannot use loadBalanced=true: load balancers are not supported")
@@ -679,6 +706,10 @@ pub struct Scram {
         if i < 4096 {
             return error("SCRAM login failed: the server asked for {iterations} iterations, fewer than 4096")
         }
+        // A server that asked for billions would keep the client working for hours.
+        if i > 1000000 {
+            return error("SCRAM login failed: the server asked for {i} iterations, more than 1000000")
+        }
         if salted.len > 0 {
             self.salted = List<u8>.new()
             self.salted.extend(salted)
@@ -1015,8 +1046,19 @@ fn command_name(cmd: bson.Document): String {
 
 // ---------- the client ----------
 
+/// A connection, with when it was opened and when it was last given back to the pool.
+struct Pooled {
+    conn: net.Conn
+    born_ms: i64
+    since_ms: i64 = 0
+}
+
+/// How long a connection may wait in the pool before it is checked with a `ping` when taken
+/// out: the server, or something between, may have closed it meanwhile.
+const IDLE_CHECK_MS = 10000
+
 struct State {
-    idle: List<net.Conn> = List<net.Conn>.new()
+    idle: List<Pooled> = List<Pooled>.new()
     next_id: i64 = 0
     /// The server chosen from the hosts in the URL, once one has answered.
     server: Host? = None
@@ -1068,8 +1110,8 @@ pub struct Client implements Display {
     /// later ones are errors.
     pub fn close(own self) {
         self.state.lock().closed = true
-        while const c = self.state.lock().idle.pop() {
-            c.close()
+        while const p = self.state.lock().idle.pop() {
+            p.conn.copy().close()
         }
     }
 
@@ -1090,15 +1132,37 @@ pub struct Client implements Display {
         self.slots.send(true)
     }
 
-    /// Gives a connection back to the pool, or closes it when it may be out of step.
-    fn checkin(self, conn: net.Conn, healthy: bool) {
+    /// Gives a connection back to the pool, or closes it when it may be out of step or has
+    /// lived too long.
+    fn checkin(self, p: Pooled, healthy: bool) {
         const closed = self.state.lock().closed
-        if healthy && !closed {
-            self.state.lock().idle.push(conn.copy())
+        const old = self.options.max_lifetime_ms > 0 && time.now_ms() - p.born_ms > self.options.max_lifetime_ms
+        if healthy && !closed && !old {
+            self.state.lock().idle.push(Pooled { conn: p.conn.copy(), born_ms: p.born_ms, since_ms: time.now_ms() })
         } else {
-            conn.copy().close()
+            p.conn.copy().close()
         }
         self.slots.send(true)
+    }
+
+    /// A kept connection that may still be used, those that may not being closed; and whether
+    /// it should be checked with a `ping` first.
+    fn kept(self): (Pooled, bool)? {
+        while const p = self.state.lock().idle.pop() {
+            const now = time.now_ms()
+            const old = self.options.max_lifetime_ms > 0 && now - p.born_ms > self.options.max_lifetime_ms
+            const idle = self.options.max_idle_time_ms > 0 && now - p.since_ms > self.options.max_idle_time_ms
+            if old || idle {
+                p.conn.copy().close()
+                continue
+            }
+            return (p.copy(), now - p.since_ms > IDLE_CHECK_MS)
+        }
+        return None
+    }
+
+    fn busy_message(self): String {
+        return "cannot get a connection to MongoDB: all {self.options.max_pool_size} are in use, and none came free within waitQueueTimeoutMS ({self.options.wait_queue_timeout_ms} ms): timed out"
     }
 
     fn request_id(self): i64 {
@@ -1235,9 +1299,8 @@ pub struct Client implements Display {
     /// to `hello`.
     async fn open(self, host: Host): Result<(net.Conn, bson.Document)> {
         const limit = self.options.connect_timeout_ms
-        const pending = if self.options.tls { net.connect_tls(host.host, host.port, limit) } else { net.connect(host.host, host.port, limit) }
-        const base = await pending?
-        const conn = base.with_timeout(limit)
+        const plain = (await net.connect(host.host, host.port, limit)?).with_timeout(limit)
+        const conn = if self.options.tls { await net.start_tls(plain, host.host, !self.options.tls_allow_invalid_certificates, self.options.tls_allow_invalid_hostnames, self.options.tls_ca_file)? } else { plain }
         var hello = await self.roundtrip(conn, "admin", self.hello_command(true), "", List<u8>.new())
         if failed_code(hello) == Some(59) {
             // Servers before 4.4.2 know only `isMaster`.
@@ -1303,29 +1366,44 @@ pub struct Client implements Display {
         return error("cannot find a MongoDB server to use: {tried.join("; ")}")
     }
 
-    async fn checkout(self): Result<net.Conn> {
+    /// A connection to use: a kept one, or a new one. The slot goes back unless a connection
+    /// leaves with it, also when the task is cancelled.
+    async fn checkout(self): Result<Pooled> {
         if self.state.lock().closed {
             return error("the MongoDB client is closed")
         }
-        _ = await self.slots.receive()
-        if const c = self.state.lock().idle.pop() {
-            return c
+        if !(await take_slot(self.slots, self.options.wait_queue_timeout_ms)) {
+            return error(self.busy_message())
         }
-        const r = await self.open_any()
-        if r.is_error() {
+        var handed = false
+        defer self.unless_handed(handed)
+        while const k = self.kept() {
+            const p = k.0.copy()
+            if !k.1 || (await self.roundtrip(p.conn, "admin", bson.doc([("ping", bson.int(1))]), "", List<u8>.new())).is_ok() {
+                handed = true
+                return p.copy()
+            }
+            p.conn.copy().close()
+        }
+        const conn = await self.open_any()?
+        handed = true
+        return Pooled { conn: conn, born_ms: time.now_ms() }
+    }
+
+    fn unless_handed(self, handed: bool) {
+        if !handed {
             self.take_slot_back()
         }
-        return r
     }
 
     /// Runs a command on `db` and gives its reply; a reply with `ok: 0`, write errors or a write
     /// concern error is an error.
     async fn command(self, db: str, own cmd: bson.Document, seq_name: str = "", seq: [u8] = []): Result<bson.Document> {
         const name = command_name(cmd)
-        const conn = await self.checkout()?
+        const p = await self.checkout()?
         var healthy = false
-        defer self.checkin(conn, healthy)
-        const reply = await self.roundtrip(conn, db, cmd, seq_name, seq)?
+        defer self.checkin(p, healthy)
+        const reply = await self.roundtrip(p.conn, db, cmd, seq_name, seq)?
         healthy = true
         return check_reply(name, reply)
     }
@@ -1382,8 +1460,8 @@ pub struct Client implements Display {
     @blocking
     fn open_blocking(self, host: Host): Result<(net.Conn, bson.Document)> {
         const limit = self.options.connect_timeout_ms
-        const base = if self.options.tls { net.connect_tls_blocking(host.host, host.port, limit)? } else { net.connect_blocking(host.host, host.port, limit)? }
-        const conn = base.with_timeout(limit)
+        const plain = net.connect_blocking(host.host, host.port, limit)?.with_timeout(limit)
+        const conn = if self.options.tls { net.start_tls_blocking(plain, host.host, !self.options.tls_allow_invalid_certificates, self.options.tls_allow_invalid_hostnames, self.options.tls_ca_file)? } else { plain }
         var hello = self.roundtrip_blocking(conn, "admin", self.hello_command(true), "", List<u8>.new())
         if failed_code(hello) == Some(59) {
             hello = self.roundtrip_blocking(conn, "admin", bson.doc([("isMaster", bson.int(1))]), "", List<u8>.new())
@@ -1449,31 +1527,100 @@ pub struct Client implements Display {
     }
 
     @blocking
-    fn checkout_blocking(self): Result<net.Conn> {
+    fn checkout_blocking(self): Result<Pooled> {
         if self.state.lock().closed {
             return error("the MongoDB client is closed")
         }
-        _ = self.slots.receive_blocking()
-        if const c = self.state.lock().idle.pop() {
-            return c
+        if !take_slot_blocking(self.slots, self.options.wait_queue_timeout_ms) {
+            return error(self.busy_message())
         }
-        const r = self.open_any_blocking()
-        if r.is_error() {
-            self.take_slot_back()
+        var handed = false
+        defer self.unless_handed(handed)
+        while const k = self.kept() {
+            const p = k.0.copy()
+            if !k.1 || self.roundtrip_blocking(p.conn, "admin", bson.doc([("ping", bson.int(1))]), "", List<u8>.new()).is_ok() {
+                handed = true
+                return p.copy()
+            }
+            p.conn.copy().close()
         }
-        return r
+        const conn = self.open_any_blocking()?
+        handed = true
+        return Pooled { conn: conn, born_ms: time.now_ms() }
     }
 
     @blocking
     fn command_blocking(self, db: str, own cmd: bson.Document, seq_name: str = "", seq: [u8] = []): Result<bson.Document> {
         const name = command_name(cmd)
-        const conn = self.checkout_blocking()?
+        const p = self.checkout_blocking()?
         var healthy = false
-        defer self.checkin(conn, healthy)
-        const reply = self.roundtrip_blocking(conn, db, cmd, seq_name, seq)?
+        defer self.checkin(p, healthy)
+        const reply = self.roundtrip_blocking(p.conn, db, cmd, seq_name, seq)?
         healthy = true
         return check_reply(name, reply)
     }
+}
+
+/// Takes a slot from `slots`, waiting at most `ms` (0: for ever); false when the time ran out.
+/// The wait is raced against a timer; a slot that arrives just as the time runs out goes back.
+async fn take_slot(slots: Channel<bool>, ms: i64): bool {
+    if slots.try_receive() != None {
+        return true
+    }
+    if ms <= 0 {
+        _ = await slots.receive()
+        return true
+    }
+    const got = Channel<bool>.new()
+    const waiter = pass_slot(slots, got)
+    const timer = slot_timer(ms, got)
+    const first = (await got.receive()) ?? false
+    waiter.cancel()
+    timer.cancel()
+    if first {
+        return true
+    }
+    while const v = got.try_receive() {
+        if v {
+            slots.send(true)
+        }
+    }
+    return false
+}
+
+async fn pass_slot(slots: Channel<bool>, to: Channel<bool>) {
+    _ = await slots.receive()
+    to.send(true)
+}
+
+async fn slot_timer(ms: i64, to: Channel<bool>) {
+    await time.sleep(ms)
+    to.send(false)
+}
+
+@blocking
+fn take_slot_blocking(slots: Channel<bool>, ms: i64): bool {
+    if ms <= 0 {
+        _ = slots.receive_blocking()
+        return true
+    }
+    const deadline = time.now_ms() + ms
+    while true {
+        if slots.try_receive() != None {
+            return true
+        }
+        if time.now_ms() >= deadline {
+            return false
+        }
+        time.sleep_blocking(2)
+    }
+    return false
+}
+
+/// Whether an error is a time limit that ran out: waiting for a connection past
+/// `waitQueueTimeoutMS`, or a read or write past `timeout_ms`.
+pub fn is_timeout(e: Error): bool {
+    return e.message.ends_with("timed out")
 }
 
 /// The code of a reply that says the command failed.

@@ -101,10 +101,25 @@ pub struct Config implements Display {
     pub ssl_ca: String = ""
     /// How long connecting, TLS and logging in may take, together.
     pub connect_timeout_ms: i64 = 10000
-    /// How long each read and write of a statement may wait; 0 for no limit.
+    /// How long each read and write of a statement may wait; 0 for no limit. Past it the
+    /// connection is closed; `query_timeout_ms` is the gentler limit.
     pub timeout_ms: i64 = 0
+    /// How long a statement may run. Past it the client sends `KILL QUERY` on a connection of
+    /// its own, the statement fails with an error `mysql.is_timeout` recognizes (error 1317),
+    /// and the connection stays usable; if the statement still has not stopped within
+    /// `connect_timeout_ms`, the connection is closed. 0 for no limit.
+    pub query_timeout_ms: i64 = 0
     /// The most connections the pool opens at once. Statements beyond them wait for one.
     pub max_connections: i64 = 10
+    /// How long a statement may wait for a connection when all `max_connections` are in use;
+    /// then it fails with an error `mysql.is_timeout` recognizes. 0 waits for ever.
+    pub acquire_timeout_ms: i64 = 30000
+    /// How long a connection may wait unused in the pool; after that it is closed rather than
+    /// used again. 0 for no limit. (One that waited over 10 s is checked with a ping first.)
+    pub idle_timeout_ms: i64 = 600000
+    /// How long a connection may live; after that it is closed when next given back or taken.
+    /// 0 for no limit.
+    pub max_lifetime_ms: i64 = 3600000
 
     /// The URL, without the password: `mysql://ana@db.example.com:3306/shop?ssl-mode=required`.
     pub fn display(self): String {
@@ -120,7 +135,8 @@ pub struct Config implements Display {
 /// Reads a URL such as `mysql://user:password@host:3306/database?ssl-mode=required`. `mariadb://`
 /// is the same. Parts written with `%XX` are decoded. The parameters are `ssl-mode` (`disabled`,
 /// `preferred`, `required`, `verify-ca` or `verify-identity`), `ssl-ca` (a file),
-/// `connect-timeout` and `timeout` (milliseconds), and `max-connections`.
+/// `connect-timeout`, `timeout`, `query-timeout`, `acquire-timeout`, `idle-timeout` and
+/// `max-lifetime` (milliseconds), and `max-connections`.
 pub fn parse_url(url: str): Result<Config> {
     const scheme = if url.starts_with("mysql://") { 8 } else if url.starts_with("mariadb://") { 10 } else { 0 }
     if scheme == 0 {
@@ -190,13 +206,21 @@ pub fn parse_url(url: str): Result<Config> {
                 c.connect_timeout_ms = number_param(key, value)?
             } else if key == "timeout" {
                 c.timeout_ms = number_param(key, value)?
+            } else if key == "query-timeout" {
+                c.query_timeout_ms = number_param(key, value)?
+            } else if key == "acquire-timeout" {
+                c.acquire_timeout_ms = number_param(key, value)?
+            } else if key == "idle-timeout" {
+                c.idle_timeout_ms = number_param(key, value)?
+            } else if key == "max-lifetime" {
+                c.max_lifetime_ms = number_param(key, value)?
             } else if key == "max-connections" {
                 c.max_connections = number_param(key, value)?
                 if c.max_connections < 1 {
                     return error("cannot read the MySQL URL: max-connections must be at least 1")
                 }
             } else {
-                return error("cannot read the MySQL URL: unknown parameter `{key}`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout and max-connections")
+                return error("cannot read the MySQL URL: unknown parameter `{key}`; the parameters are ssl-mode, ssl-ca, connect-timeout, timeout, query-timeout, acquire-timeout, idle-timeout, max-lifetime and max-connections")
             }
         }
     }
@@ -499,7 +523,9 @@ pub struct Database implements common.Database, common.Executor {
     /// The slot taken goes back unless a connection leaves with it, also when the task is
     /// cancelled.
     async fn acquire(self): Result<Session> {
-        _ = await self.slots.receive()
+        if !(await take_slot(self.slots, self.config.acquire_timeout_ms)) {
+            return error(self.busy_message())
+        }
         var handed = false
         defer self.give_back(handed)
         while true {
@@ -508,7 +534,9 @@ pub struct Database implements common.Database, common.Executor {
             }
             const kept = self.idle.lock().sessions.pop()
             if const s = kept {
-                if time.now_ms() - s.used_ms < IDLE_CHECK_MS || await still_open(s) {
+                if !self.fresh(s, true) {
+                    s.discard()
+                } else if time.now_ms() - s.used_ms < IDLE_CHECK_MS || await still_open(s) {
                     s.state.lock() = BUSY
                     handed = true
                     return s.copy()
@@ -524,7 +552,9 @@ pub struct Database implements common.Database, common.Executor {
 
     @blocking
     fn acquire_blocking(self): Result<Session> {
-        _ = self.slots.receive_blocking()
+        if !take_slot_blocking(self.slots, self.config.acquire_timeout_ms) {
+            return error(self.busy_message())
+        }
         var handed = false
         defer self.give_back(handed)
         while true {
@@ -533,7 +563,9 @@ pub struct Database implements common.Database, common.Executor {
             }
             const kept = self.idle.lock().sessions.pop()
             if const s = kept {
-                if time.now_ms() - s.used_ms < IDLE_CHECK_MS || still_open_blocking(s) {
+                if !self.fresh(s, true) {
+                    s.discard()
+                } else if time.now_ms() - s.used_ms < IDLE_CHECK_MS || still_open_blocking(s) {
                     s.state.lock() = BUSY
                     handed = true
                     return s.copy()
@@ -553,11 +585,26 @@ pub struct Database implements common.Database, common.Executor {
         }
     }
 
+    /// Whether a connection may still be used: younger than `max_lifetime_ms`, and, when it
+    /// was kept unused, not for longer than `idle_timeout_ms`.
+    fn fresh(self, s: Session, idle: bool): bool {
+        const now = time.now_ms()
+        if self.config.max_lifetime_ms > 0 && now - s.born_ms > self.config.max_lifetime_ms {
+            return false
+        }
+        return !idle || self.config.idle_timeout_ms <= 0 || now - s.used_ms <= self.config.idle_timeout_ms
+    }
+
+    fn busy_message(self): String {
+        return "cannot get a connection to MySQL at {self.config.host}:{self.config.port}: all {self.config.max_connections} are in use, and none came free within acquire_timeout_ms ({self.config.acquire_timeout_ms} ms): timed out"
+    }
+
     /// Puts a connection back when its work finished cleanly; closes it otherwise, as when a task
     /// was cancelled in the middle of a statement or a transaction.
     fn release(self, s: Session) {
-        const clean = s.state.lock() == DONE
-        const back = Session { conn: s.conn.copy(), caps: s.caps, state: s.state, version: s.version.copy(), used_ms: time.now_ms() }
+        const clean = s.state.lock() == DONE && self.fresh(s, false)
+        var back = s.copy()
+        back.used_ms = time.now_ms()
         if !clean || !self.idle.lock().keep(back) {
             s.discard()
         }
@@ -585,6 +632,68 @@ fn discard_unless(s: Session, keep: bool) {
     if !keep {
         s.discard()
     }
+}
+
+/// Takes a slot from `slots`, waiting at most `ms` (0: for ever); false when the time ran out.
+/// The wait is raced against a timer; a slot that arrives just as the time runs out goes back.
+async fn take_slot(slots: Channel<bool>, ms: i64): bool {
+    if slots.try_receive() != None {
+        return true
+    }
+    if ms <= 0 {
+        _ = await slots.receive()
+        return true
+    }
+    const got = Channel<bool>.new()
+    const waiter = pass_slot(slots, got)
+    const timer = slot_timer(ms, got)
+    const first = (await got.receive()) ?? false
+    waiter.cancel()
+    timer.cancel()
+    if first {
+        return true
+    }
+    while const v = got.try_receive() {
+        if v {
+            slots.send(true)
+        }
+    }
+    return false
+}
+
+async fn pass_slot(slots: Channel<bool>, to: Channel<bool>) {
+    _ = await slots.receive()
+    to.send(true)
+}
+
+async fn slot_timer(ms: i64, to: Channel<bool>) {
+    await time.sleep(ms)
+    to.send(false)
+}
+
+@blocking
+fn take_slot_blocking(slots: Channel<bool>, ms: i64): bool {
+    if ms <= 0 {
+        _ = slots.receive_blocking()
+        return true
+    }
+    const deadline = time.now_ms() + ms
+    while true {
+        if slots.try_receive() != None {
+            return true
+        }
+        if time.now_ms() >= deadline {
+            return false
+        }
+        time.sleep_blocking(2)
+    }
+    return false
+}
+
+/// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait
+/// for a connection past `acquire_timeout_ms`, or a read or write past `timeout_ms`.
+pub fn is_timeout(e: Error): bool {
+    return e.message.ends_with("timed out")
 }
 
 fn closed_error(): Error {
@@ -681,6 +790,13 @@ struct Session {
     version: String
     /// When it was last put back in the pool, by `time.now_ms()`.
     used_ms: i64 = 0
+    /// When it was opened.
+    born_ms: i64 = 0
+    /// The server's number for the connection, which `KILL QUERY` names.
+    id: i64 = 0
+    /// `query_timeout_ms`, and where to log in to send `KILL QUERY`.
+    query_ms: i64 = 0
+    kill: shared Config? = None
 
     fn finish(self) {
         if self.state.lock() == BUSY {
@@ -716,45 +832,137 @@ interface Exchange {
 
 /// Sends `first` as packet `seq`, then gives each packet the server sends to `talk`, sending
 /// back what it asks, until it has finished. An error means the connection cannot go on.
-async fn exchange<T: Exchange>(conn: net.Conn, own talk: T, first: List<u8>?, seq: i64): Result<T> {
+/// With `late.ms` above 0, a statement that runs longer is stopped with `KILL QUERY`.
+async fn exchange<T: Exchange>(conn: net.Conn, own talk: T, first: List<u8>?, seq: i64, late: Late = Late {}): Result<T> {
     var t = talk
     var w = Wire { seq: seq }
     if const f = first {
         await conn.write_bytes(w.frame(f))?
     }
+    var deadline = if late.ms > 0 { time.now_ms() + late.ms } else { 0 }
+    var killed = false
     while !t.finished() {
         if const p = w.take()? {
             if const reply = t.feed(p)? {
                 await conn.write_bytes(w.frame(reply))?
             }
         } else {
-            const part = await conn.read()?
-            if part.len == 0 {
-                return error("the server closed the connection")
+            const ms = wait_for(conn, deadline)
+            match await conn.with_timeout(ms).read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    w.add(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || deadline <= 0 || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                    if killed {
+                        return error("the statement ran longer than query_timeout_ms ({late.ms} ms), and KILL QUERY did not stop it: timed out")
+                    }
+                    killed = true
+                    if const c = late.kill {
+                        deadline = time.now_ms() + c.connect_timeout_ms
+                        await kill_query(c, late.id)
+                    }
+                }
             }
-            w.add(part)
         }
     }
     return t
 }
 
+/// A statement's time limit, and how to stop it.
+struct Late {
+    ms: i64 = 0
+    kill: shared Config? = None
+    id: i64 = 0
+}
+
+/// How long the next read may wait: the connection's limit, or less if `deadline` comes first.
+fn wait_for(conn: net.Conn, deadline: i64): i64 {
+    if deadline <= 0 {
+        return conn.timeout_ms
+    }
+    var left = deadline - time.now_ms()
+    if left < 1 {
+        left = 1
+    }
+    return if conn.timeout_ms > 0 && conn.timeout_ms < left { conn.timeout_ms } else { left }
+}
+
+/// Stops the statement connection `id` runs, from a connection of its own.
+async fn kill_query(c: Config, id: i64) {
+    match await open_session(c) {
+        Ok(s) => {
+            _ = await converse(s, Results { caps: s.caps }, query_command("KILL QUERY {id}"))
+            s.discard()
+        }
+        Err(_) => {}
+    }
+}
+
 @blocking
-fn exchange_blocking<T: Exchange>(conn: net.Conn, mut t: T, first: List<u8>?, seq: i64): Result<void> {
+fn kill_query_blocking(c: Config, id: i64) {
+    match open_session_blocking(c) {
+        Ok(s) => {
+            var r = Results { caps: s.caps }
+            _ = converse_blocking(s, mut r, query_command("KILL QUERY {id}"))
+            s.discard()
+        }
+        Err(_) => {}
+    }
+}
+
+/// A statement killed for running past `query_timeout_ms` gets an error that says so.
+fn timed<T>(s: Session, started: i64, own r: Result<T>): Result<T> {
+    if const e = r.err() {
+        if s.query_ms > 0 && e.message.contains("(error 1317") && time.now_ms() - started >= s.query_ms {
+            const head = e.message[0..(e.message.find(": ") ?? 0)]
+            return error("{head}: the statement ran longer than query_timeout_ms ({s.query_ms} ms) and was stopped (error 1317, SQLSTATE 70100): timed out")
+        }
+    }
+    return r
+}
+
+@blocking
+fn exchange_blocking<T: Exchange>(conn: net.Conn, mut t: T, first: List<u8>?, seq: i64, late: Late = Late {}): Result<void> {
     var w = Wire { seq: seq }
     if const f = first {
         conn.write_bytes_blocking(w.frame(f))?
     }
+    var deadline = if late.ms > 0 { time.now_ms() + late.ms } else { 0 }
+    var killed = false
     while !t.finished() {
         if const p = w.take()? {
             if const reply = t.feed(p)? {
                 conn.write_bytes_blocking(w.frame(reply))?
             }
         } else {
-            const part = conn.read_blocking()?
-            if part.len == 0 {
-                return error("the server closed the connection")
+            const ms = wait_for(conn, deadline)
+            match conn.with_timeout(ms).read_blocking() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    w.add(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || deadline <= 0 || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                    if killed {
+                        return error("the statement ran longer than query_timeout_ms ({late.ms} ms), and KILL QUERY did not stop it: timed out")
+                    }
+                    killed = true
+                    if const c = late.kill {
+                        deadline = time.now_ms() + c.connect_timeout_ms
+                        kill_query_blocking(c, late.id)
+                    }
+                }
             }
-            w.add(part)
         }
     }
 }
@@ -764,7 +972,7 @@ async fn converse<T: Exchange>(s: Session, own talk: T, command: List<u8>): Resu
     if s.broken() {
         return error("the connection to the server was lost")
     }
-    const r = await exchange(s.conn, talk, Some(command), 0)
+    const r = await exchange(s.conn, talk, Some(command), 0, Late { ms: s.query_ms, kill: s.kill.copy(), id: s.id })
     if r.is_error() {
         s.lose()
     }
@@ -776,7 +984,7 @@ fn converse_blocking<T: Exchange>(s: Session, mut talk: T, own command: List<u8>
     if s.broken() {
         return error("the connection to the server was lost")
     }
-    const r = exchange_blocking(s.conn, mut talk, Some(command), 0)
+    const r = exchange_blocking(s.conn, mut talk, Some(command), 0, Late { ms: s.query_ms, kill: s.kill.copy(), id: s.id })
     if r.is_error() {
         s.lose()
     }
@@ -812,6 +1020,11 @@ fn with_sql<T>(sql: str, own r: Result<T>): Result<T> {
 }
 
 async fn run_exec(s: Session, sql: str, params: [Value]): Result<Changes> {
+    const started = time.now_ms()
+    return timed(s, started, await run_exec_inner(s, sql, params))
+}
+
+async fn run_exec_inner(s: Session, sql: str, params: [Value]): Result<Changes> {
     if params.len == 0 {
         const r = with_sql(sql, await converse(s, Results { caps: s.caps }, query_command(sql)))?
         return r.changes(sql)
@@ -823,6 +1036,11 @@ async fn run_exec(s: Session, sql: str, params: [Value]): Result<Changes> {
 }
 
 async fn run_query(s: Session, sql: str, params: [Value]): Result<List<Row>> {
+    const started = time.now_ms()
+    return timed(s, started, await run_query_inner(s, sql, params))
+}
+
+async fn run_query_inner(s: Session, sql: str, params: [Value]): Result<List<Row>> {
     if params.len == 0 {
         const r = with_sql(sql, await converse(s, Results { caps: s.caps }, query_command(sql)))?
         return r.rows_of(sql)
@@ -855,6 +1073,12 @@ async fn ping_session(s: Session): Result<void> {
 
 @blocking
 fn run_exec_blocking(s: Session, sql: str, params: [Value]): Result<Changes> {
+    const started = time.now_ms()
+    return timed(s, started, run_exec_blocking_inner(s, sql, params))
+}
+
+@blocking
+fn run_exec_blocking_inner(s: Session, sql: str, params: [Value]): Result<Changes> {
     var r = Results { caps: s.caps, binary: params.len > 0 }
     if params.len == 0 {
         with_sql(sql, converse_blocking(s, mut r, query_command(sql)))?
@@ -869,6 +1093,12 @@ fn run_exec_blocking(s: Session, sql: str, params: [Value]): Result<Changes> {
 
 @blocking
 fn run_query_blocking(s: Session, sql: str, params: [Value]): Result<List<Row>> {
+    const started = time.now_ms()
+    return timed(s, started, run_query_blocking_inner(s, sql, params))
+}
+
+@blocking
+fn run_query_blocking_inner(s: Session, sql: str, params: [Value]): Result<List<Row>> {
     var r = Results { caps: s.caps, binary: params.len > 0 }
     if params.len == 0 {
         with_sql(sql, converse_blocking(s, mut r, query_command(sql)))?
@@ -1005,7 +1235,11 @@ fn log_in_blocking(plain: net.Conn, c: Config, deadline: i64): Result<Session> {
 }
 
 fn session(conn: net.Conn, c: Config, caps: i64, hello: Hello): Session {
-    return Session { conn: conn.with_timeout(c.timeout_ms), caps: caps, state: Mutex.new(BUSY), version: hello.version.copy(), used_ms: time.now_ms() }
+    var killer = c.copy()
+    killer.query_timeout_ms = 0
+    killer.max_connections = 1
+    const k: shared Config? = if c.query_timeout_ms > 0 { Some(shared killer) } else { None }
+    return Session { conn: conn.with_timeout(c.timeout_ms), caps: caps, state: Mutex.new(BUSY), version: hello.version.copy(), used_ms: time.now_ms(), born_ms: time.now_ms(), id: hello.id, query_ms: c.query_timeout_ms, kill: k }
 }
 
 fn close_unless(conn: net.Conn, keep: bool) {
@@ -1063,6 +1297,8 @@ const MAX_PAYLOAD = 16777215
 /// The server's first packet.
 struct Hello {
     version: String
+    /// The connection's number on the server.
+    id: i64
     caps: i64
     nonce: List<u8>
     plugin: String
@@ -1106,7 +1342,7 @@ fn parse_greeting(p: [u8]): Result<Hello> {
     if version.starts_with("5.5.5-") {
         version = version[6..version.len].copy()
     }
-    return Hello { version: version, caps: caps, nonce: nonce, plugin: plugin }
+    return Hello { version: version, id: id, caps: caps, nonce: nonce, plugin: plugin }
 }
 
 fn client_caps(server: i64, c: Config): Result<i64> {

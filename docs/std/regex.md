@@ -2,11 +2,11 @@
 
 `import regex`
 
-Compiles a pattern once and matches it against text. Matching takes time linear in the
-length of the text whatever the pattern: the compiled pattern runs as a Pike VM, which
-follows every way the pattern could match at once, with no backtracking. Matches are
-leftmost-first, as in Perl, Python and JavaScript: alternatives are tried in order, and
-greedy quantifiers prefer to take more.
+Compiles a pattern once and matches it against text. The compiled pattern runs as a Pike VM,
+which follows every way the pattern could match at once, with no backtracking, so no pattern
+can make one search take more than time linear in the text (see [How long matching
+takes](#how-long-matching-takes)). Matches are leftmost-first, as in Perl, Python and
+JavaScript: alternatives are tried in order, and greedy quantifiers prefer to take more.
 
 Text is UTF-8. `.` and classes match whole characters; offsets are in bytes, as everywhere
 else in Uni.
@@ -56,7 +56,7 @@ unescaped, as in `"\\d{4}"`, would be the pattern `\d4`; the compiler warns abou
 
 Ignoring case covers ASCII, Latin-1, Greek and Cyrillic letters. A `{` that does not start a
 repetition, as in `x{y`, is a literal brace. Look-around and back-references are not
-supported: they cannot be matched in linear time.
+supported: they cannot be matched without backtracking.
 
 ## Functions
 
@@ -119,6 +119,30 @@ invalid regex: the pattern is too large once its repetitions are written out
 
 A pattern may have at most 100,000 instructions once its repetitions are written out, so
 `(?:a{1000}){1000}` is refused rather than allowed to use a lot of memory.
+
+## How long matching takes
+
+For a text of `n` bytes and a pattern of `m` instructions once compiled (about one per
+character of the pattern, more for counted repetitions):
+
+- **`is_match`, `find`, `find_at`**: at most `n × m` steps, whatever the pattern and the text.
+  There is no backtracking, so patterns such as `(a+)+$` that take exponential time elsewhere
+  are linear here.
+- **Groups** do not multiply that. The search first finds where the match is, keeping only
+  where each thread started; then, if the pattern has groups, it runs once more over the match
+  alone to find them. In that second run threads share their group positions until one of them
+  records a new one, so it costs `k × m` for a match of `k` bytes, plus a copy of the group
+  positions each time a thread records one while others share them: `k × g × g` at worst for
+  `g` groups, when nearly every instruction is a group boundary.
+- **`find_all`, `count`, `replace`, `replace_with` and `split`** search again from the end of
+  each match. That is linear in total for almost every pattern, but where a preferred
+  alternative has to read far ahead before it fails, as `x*y` in `x*y|x` on a long run of `x`
+  with no `y`, each search reads to the end of the text again, and the total is `n × n × m`:
+  about 6 s for 20,000 bytes of `x`. RE2 and Rust's `regex` have the same bound. When the text
+  is untrusted and the pattern has this shape, limit the length of the text.
+
+A compiled pattern may have at most 100,000 instructions, and at most 1,048,576 group
+positions in all (instructions times twice the groups), so its memory stays small.
 
 ## Notes
 

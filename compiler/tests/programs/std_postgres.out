@@ -7,7 +7,7 @@ error: cannot read the PostgreSQL URL: the port "99999" is not a number from 1 t
 error: sslmode "sometimes" is not one of disable, allow, prefer, require, verify-ca, verify-full
 error: max_connections must be at least 1
 error: cannot read the PostgreSQL URL: several hosts are not supported
-error: the option sslrootcert is not supported; for a certificate authority of your own, name its file in SSL_CERT_FILE
+error: the option sslcert is not supported: client certificates, revocation lists, password files, services and Kerberos are not
 error: cannot read the connection options: the value of "password" has no closing quote
 error: cannot read the connection options: "user" has no `=`
 postgres://app@db:5432/?sslmode=prefer

@@ -401,6 +401,7 @@ pub enum StdFn {
     SysZlibNew,
     SysZlibFeed,
     SysZlibEnd,
+    SysZlibLimit,
 }
 
 #[derive(Clone, Debug)]

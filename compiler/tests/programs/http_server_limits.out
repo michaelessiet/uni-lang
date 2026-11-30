@@ -1,0 +1,50 @@
+-- limits
+200 OK
+414 URI Too Long
+431 Request Header Fields Too Large
+431 Request Header Fields Too Large
+413 Content Too Large
+413 Content Too Large
+200 OK: 2 parts
+400 Bad Request: the multipart body has more than 2 parts
+-- request smuggling
+400 Bad Request
+400 Bad Request
+400 Bad Request
+400 Bad Request
+501 Not Implemented
+400 Bad Request
+400 Bad Request
+400 Bad Request
+400 Bad Request
+400 Bad Request
+400 Bad Request
+400 Bad Request
+505 HTTP Version Not Supported
+400 Bad Request
+400 Bad Request
+400 Bad Request
+-- slow clients
+408 Request Timeout
+cut off early: true
+silent: []
+408 Request Timeout
+200 OK
+200 OK
+200 OK | 200 OK | 200 OK
+-- handlers
+503 Service Unavailable
+200 OK
+-- WebSockets
+Ok(Some(echo hi))
+ws: a WebSocket frame is too large
+Ok(None)
+-- too many connections
+200 OK
+waited for the first: true
+-- stopping
+200 OK
+stopped after the request: true
+idle connection closed: true
+gave up after the shutdown time: true
+the client saw the connection close: []

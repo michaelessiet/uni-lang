@@ -220,10 +220,10 @@
 §13/net compiler/tests/programs/std_net.uni compiler/tests/programs/net_async.uni compiler/tests/programs/net_tls_verify.uni
 §13/openssl compiler/tests/programs/net_tls_verify.uni compiler/tests/build.rs
 §13/http-handlers compiler/tests/programs/http_server.uni compiler/tests/programs/http_async.uni examples/24_notes_service
-§13/http-server compiler/tests/programs/http_server.uni compiler/tests/programs/std_http.uni compiler/tests/programs/websocket.uni
+§13/http-server compiler/tests/programs/http_server.uni compiler/tests/programs/std_http.uni compiler/tests/programs/websocket.uni compiler/tests/programs/http_server_limits.uni
 §13/http-keepalive compiler/tests/programs/std_http.uni compiler/tests/programs/http_async.uni
-§13/http-client compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni compiler/tests/programs/websocket.uni
-§13/http-redirects compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni
+§13/http-client compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni compiler/tests/programs/websocket.uni compiler/tests/programs/http_client_limits.uni
+§13/http-redirects compiler/tests/programs/std_http.uni compiler/tests/programs/http_gzip.uni compiler/tests/programs/http_client_limits.uni
 §13/sqlite-intro compiler/tests/programs/std_sqlite.uni compiler/tests/programs/sqlite_cancelled_transaction.uni
 §13/sqlite compiler/tests/programs/std_sqlite.uni
 §13/sql-intro compiler/tests/programs/std_sql.uni

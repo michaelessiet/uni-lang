@@ -72,7 +72,9 @@ works with any text, and so does a `List<String>` made at run time: `r.del(keys)
 URLs are `redis://[[user]:password@]host[:port][/db][?options]`, or `rediss://` for TLS. The
 user and password may hold `%XX` escapes, as `redis://app:p%40ss@cache:6380/2`. An IPv6
 address goes in brackets: `redis://[::1]:6379`. The options are `protocol` (2 or 3), `name`,
-`timeout_ms`, `max_connections` and `db`: `redis://localhost/2?protocol=3&name=worker`.
+`timeout_ms`, `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms`,
+`db`, and for TLS `verify` (`true` or `false`) and `ca_file`:
+`redis://localhost/2?protocol=3&name=worker`.
 
 Each new connection logs in (`AUTH`, or `HELLO 3 AUTH` for protocol 3), selects the database
 and sets its name, in one round trip.
@@ -84,6 +86,8 @@ and sets its name, in one round trip.
 | `host` | `"127.0.0.1"` | A name or an address |
 | `port` | `6379` | |
 | `tls` | `false` | TLS, as `rediss://` asks for |
+| `verify` | `true` | With TLS, whether the certificate must be valid for `host` and signed by a trusted authority |
+| `ca_file` | `""` | With TLS, a PEM file of certificates to trust instead of the system's |
 | `username` | `""` | An ACL user; empty for the default user |
 | `password` | `""` | Empty for a server without one |
 | `db` | `0` | The database number, chosen with `SELECT` |
@@ -91,6 +95,9 @@ and sets its name, in one round trip.
 | `protocol` | `2` | 2 for RESP2; 3 for RESP3, asked for with `HELLO 3` (Redis 6 or newer) |
 | `timeout_ms` | `10000` | How long a connect, and each read or write, may wait; 0 for no limit |
 | `max_connections` | `10` | How many connections the client may have open at once |
+| `acquire_timeout_ms` | `30000` | How long a command may wait for a connection when all are in use; then an error `redis.is_timeout` recognizes. 0 waits for ever |
+| `idle_timeout_ms` | `600000` (10 min) | How long a connection may wait unused before it is closed rather than used |
+| `max_lifetime_ms` | `3600000` (1 h) | How long a connection may live; then it is closed when next taken |
 
 ## `Client`
 
@@ -308,13 +315,17 @@ way, and a score an `f64`.
 
 A connection kept in the pool that the server has closed meanwhile (after its `timeout`, or a
 restart) is noticed when a command on it gets no reply at all; the command then goes on
-another connection.
+another connection. One that waited `idle_timeout_ms` or lived `max_lifetime_ms` is closed
+rather than used, and a command waits at most `acquire_timeout_ms` for a connection. Every
+connection has TCP keep-alive, so a server that vanishes is noticed within about two minutes.
 
 ## TLS
 
 `rediss://` (or `tls: true`) connects with TLS through [`net`](net.md#tls): the server's
-certificate is checked against the system's trusted ones, or the file `SSL_CERT_FILE` names,
-and must be valid for the host name. Client certificates are not supported yet.
+certificate is checked against the system's trusted ones, the file `SSL_CERT_FILE` names, or
+`ca_file`, and must be valid for the host name, which is also sent in the handshake (SNI).
+`verify: false` (`?verify=false`) encrypts without checking, for tests only. Client
+certificates are not supported yet.
 
 ## Notes
 

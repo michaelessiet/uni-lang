@@ -307,6 +307,14 @@ async fn serve_connection(s: Server, conn: net.Conn) {
                         return
                     }
                     const r = req.ok()!
+                    // Commands for testing the pool: one that takes a while, one that hangs up.
+                    const asked = r.body.fields()[0].name.copy()
+                    if asked == "slowpoke" {
+                        await time.sleep(300)
+                    } else if asked == "hangup" {
+                        conn.close()
+                        return
+                    }
                     const reply = mongodb.Message { request_id: 1, response_to: r.request_id, flags: mongodb.CHECKSUM_PRESENT, body: answer(s, r, mut login) }.to_bytes() ?? List<u8>.new()
                     _ = await conn.write_bytes(reply[0..3])
                     await time.sleep(1)
@@ -425,5 +433,28 @@ async fn main(): Result<void> {
     print(await people.count_documents())
     print(s.store.lock().seen)
     print(s.store.lock().connections <= 3)
+
+    // The pool: with its one connection busy, an operation gives up after waitQueueTimeoutMS.
+    const one = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&waitQueueTimeoutMS=100")?
+    const shop = one.database("shop")
+    const slow = shop.run_command(bson.doc([("slowpoke", bson.int(1))]))
+    await time.sleep(30)
+    const starved = await shop.run_command(bson.doc([("ping", bson.int(1))]))
+    print("starved: {mongodb.is_timeout(starved.err()!)} {starved.err()!.message.contains("waitQueueTimeoutMS")}")
+    print("the slow one answered: {(await slow).err()?.message.contains("slowpoke")}")
+    // A connection the server dropped is not given back: the next operation opens another.
+    const before = s.store.lock().connections
+    print("hung up: {(await shop.run_command(bson.doc([("hangup", bson.int(1))]))).is_error()}")
+    print(await shop.run_command(bson.doc([("ping", bson.int(1))]))?)
+    print("a new connection: {s.store.lock().connections == before + 1}")
+    one.close()
+    // maxIdleTimeMS: a connection that waited too long is replaced.
+    const idle = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&maxIdleTimeMS=50")?
+    _ = await idle.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?
+    const opened = s.store.lock().connections
+    await time.sleep(150)
+    _ = await idle.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?
+    print("replaced after idling: {s.store.lock().connections == opened + 1}")
+    idle.close()
     l.close()
 }

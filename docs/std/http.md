@@ -6,8 +6,9 @@ Uni ([`compiler/std/http.uni`](../../compiler/std/http.uni)) on [`net`](net.md).
 The server answers each connection in a task of its own, keeps connections alive between
 requests, limits sizes and times, and routes requests to async handlers through a `Router`
 with path parameters, middleware, static files, CORS and WebSockets. The client reuses
-connections, follows redirects, goes through proxies and has time limits. Header names are
-kept in lower case.
+connections, follows redirects, goes through proxies and has time and size limits. Header
+names are kept in lower case. [Running in production](#running-in-production) lists the
+limits that matter.
 
 ```uni
 import http
@@ -81,9 +82,9 @@ built with `uni build --release --checked` (see [the guide](../guide/getting-sta
 
 | Method | Does |
 |---|---|
-| `s.serve(own router): Task<Result<void>>` | Routes every connection, each in a task of its own, until `s.stop()`; then open connections finish and it returns |
+| `s.serve(own router): Task<Result<void>>` | Routes every connection, each in a task of its own, until `s.stop()`; then it shuts down gracefully (below) and returns |
 | `s.run(own handler): Task<Result<void>>` | The same with one handler for every request |
-| `s.stop()` | Stops accepting connections |
+| `s.stop()` | Stops accepting connections and starts the graceful shutdown |
 | `s.port(): i64` | The port it listens on |
 | `s.handle_one(own handler): Task<Result<void>>` | Waits for one connection, answers its requests, and returns when it closes |
 | `s.handle_one_blocking(handler: fn(Request): Response)`, `s.run_blocking(handler)` | One connection, or every connection until `stop`, on this thread with a handler that is not async |
@@ -91,15 +92,57 @@ built with `uni build --release --checked` (see [the guide](../guide/getting-sta
 
 ### `Config`
 
+Every limit has a default meant for a server open to the internet. Sizes are in bytes, times
+in milliseconds; a time of 0 turns that limit off.
+
 | Field | Default | |
 |---|---|---|
-| `max_body` | 10 MB | The largest request body; larger ones get 413 |
-| `max_header` | 64 KB | The largest request line and headers; larger ones get 431 |
-| `request_timeout_ms` | 30 s | How long a client may take to send a request once started; then 408 |
-| `idle_timeout_ms` | 60 s | How long a kept-alive connection may wait for its next request |
-| `write_timeout_ms` | 30 s | How long a response may take to be written |
-| `max_connections` | 1024 | Connections served at once; more wait to be accepted |
+| `max_body` | 10 MiB | The largest request body; larger ones get 413 before the body is read |
+| `max_header` | 64 KiB | The largest request line and headers together; larger ones get 431 |
+| `max_request_line` | 8 KiB | The longest request line; longer ones get 414 |
+| `max_headers` | 100 | The most header lines in a request; more get 431 |
+| `max_parts` | 100 | The most parts `req.multipart()` reads; more are an error |
+| `header_timeout_ms` | 10 s | How long a client may take to send a request's line and headers, from its first byte (from connecting, for the first request on a connection); then 408 and the connection closes |
+| `body_timeout_ms` | 60 s | How long a client may take to send a body once the headers have arrived; then 408 |
+| `idle_timeout_ms` | 60 s | How long a kept-alive connection may wait for its next request; then it closes |
+| `write_timeout_ms` | 30 s | How long writing a response may take; for a streamed response, each piece |
+| `handler_timeout_ms` | 0 (none) | How long a handler may take; then the client gets 503, the connection closes, and the handler's task is cancelled at the `await` it waits on, running its `defer`s |
+| `tls_timeout_ms` | 10 s | How long a new connection's TLS handshake may take. It runs in the connection's own task, so a slow handshake holds up no other connection |
+| `max_connections` | 1024 | Connections served at once. With this many open, the server stops accepting; new ones wait in the operating system's queue |
+| `shutdown_timeout_ms` | 30 s | After `stop`, how long open connections have to finish the requests they are on |
+| `ws_max_message` | 16 MiB | The largest WebSocket message; a larger one closes the connection with 1009 |
+| `ws_ping_ms` | 30 s | A WebSocket that has received nothing for this long sends a ping; with nothing at all for twice this, it closes |
 | `log` | `false` | Writes one line per request to standard output |
+
+### What the server refuses
+
+Requests are read strictly, so that a proxy in front of the server and the server itself
+cannot read one request as two ("request smuggling"). Each of these gets 400 and the
+connection closes:
+
+- `content-length` and `transfer-encoding` together, more than one `content-length` (even
+  equal ones), or a `content-length` that is not plain digits (`+5`, `5, 5`, ` 5x`);
+- a `transfer-encoding` other than exactly `chunked` (501 if it ends in `chunked`, as
+  `gzip, chunked`), or any `transfer-encoding` in an HTTP/1.0 request;
+- a header continued on the next line (obsolete line folding), a space or other character
+  that is not allowed in a header name (`content-length : 5`), a line break or NUL inside a
+  value, and more than one `host`;
+- a request line that is not `METHOD target HTTP/1.x` with single spaces, or an HTTP version
+  other than 1.0 and 1.1 (505);
+- a chunked body whose size line or chunk does not end in `\r\n` where it should.
+
+### Keep-alive and shutdown
+
+A connection carries requests one after another (pipelined ones too) until the client sends
+`connection: close`, an HTTP/1.0 client leaves out `connection: keep-alive`, a handler's
+response sets `connection: close`, a request is refused, or the connection is idle for
+`idle_timeout_ms`.
+
+`s.stop()` starts a graceful shutdown. `serve` stops accepting and closes the listening
+socket; connections waiting for their next request close at once; a connection in the
+middle of a request finishes it, answering with `connection: close`, then closes. After
+`shutdown_timeout_ms`, connections still open are closed and their tasks cancelled, and
+`serve` returns.
 
 ### `Router`
 
@@ -197,22 +240,54 @@ fn answer(req: http.Request): http.Response {
 Each gives a `Result<Response>`; `r.ok()` tells whether the status is 2xx, and `r.text()`,
 `r.json()` and `r.header(name)` read it. Header lookups ignore case.
 
-`http.Client { timeout_ms, max_redirects, headers, keep_alive }` keeps connections open
-for later requests to the same server. Defaults: 30 s for each connect, read and write, 5
-redirects, no extra headers, keep-alive on. Its methods are `c.get(url)`,
-`c.post(url, body, content_type)`, `c.send(method, url, headers, body: [u8])`, the same
-with `_blocking`, and `c.close()`, which takes the client and closes the connections it kept, for every copy. Without it they close when the last copy of the client is dropped.
+A `http.Client` keeps connections open for later requests to the same server. Its fields, all
+optional, with defaults meant for talking to servers on the internet:
+
+| Field | Default | |
+|---|---|---|
+| `timeout_ms` | 30 s | How long one read or write may wait with nothing moving |
+| `connect_timeout_ms` | 10 s | How long connecting may take, looking up the name included |
+| `tls_timeout_ms` | 10 s | How long the TLS handshake may take |
+| `total_timeout_ms` | 120 s | How long a whole request may take, redirects and waiting for a free connection included, to the last byte of the body; 0 for no limit |
+| `max_body` | 64 MiB | The largest response body, after decompression; 0 for no limit |
+| `max_header` | 64 KiB | The largest response status line and headers |
+| `max_redirects` | 5 | Redirects to follow; 0 returns the redirect itself |
+| `allow_downgrade` | `false` | Whether to follow a redirect from `https` to `http`; left false, it is an error |
+| `headers` | none | Sent with every request |
+| `keep_alive` | `true` | Whether to keep connections for later requests |
+| `max_per_host` | 64 | Connections open at once to one server; more requests wait for one, within `total_timeout_ms`; 0 for no limit |
+| `max_idle_per_host` | 8 | Unused connections kept for each server |
+| `idle_timeout_ms` | 60 s | How long a kept connection may wait unused before it is closed rather than reused |
+| `verify` | `true` | Whether to check the server's certificate for `https` |
+| `ca_file` | `""` | A PEM file of certificates to trust instead of the system's |
+
+Its methods are `c.get(url)`, `c.post(url, body, content_type)`,
+`c.send(method, url, headers, body: [u8])`, the same with `_blocking`, and `c.close()`, which
+takes the client and closes the connections it kept, for every copy. Without it they close
+when the last copy of the client is dropped. Copies share the kept connections, so to change a
+limit for one request, change a copy: `var big = client.copy()`, `big.max_body = 1 << 30`.
+
+A kept connection the server has closed is noticed when nothing comes back on it, and the
+request is sent once more on a new connection. A response whose end is not known from its
+headers (no `content-length` and not chunked) is read until the server closes, and its
+connection is not kept.
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a `GET` where HTTP
-says to. Requests go through the proxy named by `https_proxy` or `http_proxy` (either
-case), with `CONNECT` for HTTPS, except for hosts in `no_proxy` and this computer. `https`
-needs OpenSSL; see [`net`](net.md#tls).
+says to. A redirect to another server (scheme, host or port) does not carry `authorization`,
+`cookie` or `proxy-authorization`, whether given to the request or in `headers`. Requests go
+through the proxy named by `https_proxy` or `http_proxy` (either case), with `CONNECT` for
+HTTPS and `proxy-authorization` from `http://user:password@host:port`, except for hosts in
+`no_proxy` and this computer. The proxy itself is spoken to in plain HTTP. `https` needs
+OpenSSL; see [`net`](net.md#tls).
+
+Header names and values given to a request are checked: a name that is not a token, or a
+value with a line break, is an error rather than a second request.
 
 ## WebSockets
 
 | | |
 |---|---|
-| `http.websocket(url, timeout_ms = 30000): Task<Result<WebSocket>>` | Opens a `ws://` or `wss://` connection |
+| `http.websocket(url, timeout_ms = 30000): Task<Result<WebSocket>>` | Opens a `ws://` or `wss://` connection; connecting and both handshakes together may take `timeout_ms` |
 | `ws.receive(): Task<Result<Message?>>` | The next message; `None` once the connection has closed. Pings are answered |
 | `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()` | Tasks |
 | `ws.close(code = 1000)` | Starts the closing handshake, for every copy; it takes `ws`. The connection closes when the handshake ends, or when the last copy is dropped |
@@ -220,6 +295,18 @@ needs OpenSSL; see [`net`](net.md#tls).
 
 Copies of a `WebSocket` refer to the same connection, so one task may receive while others
 send. On a server, `r.websocket(pattern, h)` hands `h` the connection.
+
+A `WebSocket` has three fields that may be changed:
+
+| Field | Default | |
+|---|---|---|
+| `max_message` | 16 MiB (a server's `ws_max_message`) | The largest message, in one frame or several; a larger one closes the connection with 1009 and `receive` fails |
+| `ping_ms` | 30 s (a server's `ws_ping_ms`) | With nothing received for this long, `receive` sends a ping; with nothing at all for this long again, the connection closes and `receive` fails with an error `net.is_timeout` recognizes. 0 waits for ever |
+| `close_timeout_ms` | 5 s | After `close`, how long `receive` waits for the other side's close before closing anyway |
+
+Frames that RFC 6455 does not allow close the connection with 1002 and make `receive` fail:
+reserved bits or opcodes, control frames longer than 125 bytes or in pieces, a continuation
+with no message to continue, and a client frame without a mask (or a server frame with one).
 
 ## Helpers
 
@@ -230,9 +317,51 @@ send. On a server, `r.websocket(pattern, h)` hands `h` the connection.
 | `http.http_date(unix_ms)` | `Sun, 06 Nov 1994 08:49:37 GMT` |
 | `http.reason(status)` | The usual text for a status code, as `Not Found` |
 
+## Running in production
+
+The defaults are chosen for a server open to the internet and a client talking to servers it
+does not control; most programs need not change them. What to look at:
+
+- **Put a limit on handlers.** `handler_timeout_ms` is 0, so a handler that waits on a slow
+  database holds its connection for as long as it waits. Set it to what the slowest route
+  should ever take, such as `handler_timeout_ms: 30000`. Cleanup belongs in `defer`, which
+  runs when the handler is cancelled.
+- **Size limits to what the routes take.** `max_body` is 10 MiB for every route; a JSON API
+  wants less, an upload route more. Check sizes again in the handler when a route allows less.
+- **Slow clients** cannot hold connections: a request's headers must arrive within
+  `header_timeout_ms` (10 s) of its first byte, its body within `body_timeout_ms` (60 s), and
+  an idle connection closes after `idle_timeout_ms` (60 s). Lower them behind a load balancer
+  that buffers requests.
+- **Too many clients.** At `max_connections` (1024) the server stops accepting, and the
+  operating system queues new connections (up to 512) and then refuses them. Keep it below the
+  process's file limit (`ulimit -n`), leaving room for files and database connections.
+- **Behind a proxy**, the proxy and the server must agree where each request ends. The server
+  refuses every ambiguous request (see [What the server refuses](#what-the-server-refuses)),
+  so a proxy that passes one through gets 400 rather than a second, hidden request.
+- **Stopping.** On a signal, call `server.stop()` and `await` the `serve` task: requests in
+  flight finish for up to `shutdown_timeout_ms` (30 s). Keep it below the time the process
+  manager waits before killing the process.
+- **WebSockets** are closed when nothing arrives for twice `ws_ping_ms`, so connections to
+  clients that vanished do not pile up. Messages are at most `ws_max_message` (16 MiB); lower
+  it for chat-sized messages.
+- **The client** gives up on a request after `total_timeout_ms` (120 s) and on a silent
+  server after `timeout_ms` (30 s), reads at most 64 MiB of body (also after decompressing,
+  so a gzip bomb fails rather than filling memory), refuses redirects from `https` to `http`,
+  and keeps at most 64 connections to one server. Raise `max_body` and `total_timeout_ms`
+  together for large downloads.
+- **TLS** is checked by default. `verify: false` is for tests only; use `ca_file` for a
+  private certificate authority.
+
 ## Errors
 
 Client calls fail with the network error (see [`net`](net.md#errors)) or a message about a
 bad URL or response; a status such as 404 or 500 is not an error, so check `r.status` or
-`r.ok()`. On the server, a handler always returns a `Response`; requests that are too large
-or too slow are answered with 413, 431 or 408 before they reach it.
+`r.ok()`. On the server, a handler always returns a `Response`; requests that are too large,
+too slow or ambiguous are answered with 400, 408, 413, 414, 431, 501 or 505 before they reach
+it, and a handler that takes longer than `handler_timeout_ms` is answered with 503.
+
+Client errors about limits: `the server's response headers are larger than N bytes`,
+`the response body is larger than N bytes`, `cannot decompress gzip data: it decompresses to
+more than N bytes, the limit`, `the request took longer than its time limit: timed out`, and
+`cannot follow the redirect from A to B: it would leave https for http`. Time limits end in
+`timed out`, which `net.is_timeout` recognizes.

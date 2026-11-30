@@ -142,3 +142,5 @@ abc\                   => invalid regex at byte 3: `\` at the end of the pattern
 \xZZ                   => invalid regex at byte 0: `\x` takes two hex digits, or more in braces
 \u00e9                 => invalid regex at byte 0: write `\u{...}` with the code point in hex
 (?:a{1000}){1000}      => invalid regex: the pattern is too large once its repetitions are written out
+true
+102 groups, 10001 bytes, last group 9900 bytes

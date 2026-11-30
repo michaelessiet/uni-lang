@@ -13,6 +13,7 @@ import crypto
 import encoding
 import net
 import sql as common
+import time
 
 /// A value in a column, or one bound to a placeholder.
 pub type Value = common.Value
@@ -68,16 +69,37 @@ pub struct Config implements Display {
     /// The database; empty for the one named like the user.
     pub database: String = ""
     /// `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, as in libpq.
+    /// `verify-full` checks that the certificate is signed by a trusted authority and is for
+    /// `host`; `verify-ca` only the first. `require` encrypts without checking.
     pub sslmode: String = "prefer"
+    /// A PEM file of the certificates to trust for `verify-ca` and `verify-full`, instead of the
+    /// system's (or `SSL_CERT_FILE`).
+    pub sslrootcert: String = ""
     /// The name the server shows for the connections, in `pg_stat_activity`.
     pub application_name: String = ""
     /// How long connecting and signing in may take; 0 for no limit.
     pub connect_timeout_ms: i64 = 10000
-    /// How long each read or write may wait once connected; 0 for no limit. The server's own
-    /// `statement_timeout` setting limits how long a statement runs.
+    /// How long each read or write may wait once connected; 0 for no limit. A statement that
+    /// runs longer than this without the server sending anything fails, and its connection is
+    /// closed; `query_timeout_ms` is the gentler limit.
     pub timeout_ms: i64 = 0
+    /// How long a statement may run. Past it the client sends PostgreSQL a cancel request, the
+    /// statement fails with an error `postgres.is_timeout` recognizes (SQLSTATE 57014), and the
+    /// connection stays usable; if the server does not answer the cancel within
+    /// `connect_timeout_ms`, the connection is closed. 0 for no limit.
+    pub query_timeout_ms: i64 = 0
     /// The most connections the pool keeps open at once.
     pub max_connections: i64 = 10
+    /// How long a statement may wait for a connection when all `max_connections` are in use;
+    /// then it fails with an error `postgres.is_timeout` recognizes. 0 waits for ever.
+    pub acquire_timeout_ms: i64 = 30000
+    /// How long a connection may wait unused in the pool; after that it is closed rather than
+    /// used again. 0 for no limit.
+    pub idle_timeout_ms: i64 = 600000
+    /// How long a connection may live; after that it is closed when it is next given back or
+    /// taken, so that connections move to a server that was failed over or restarted. 0 for no
+    /// limit.
+    pub max_lifetime_ms: i64 = 3600000
     /// Settings sent when connecting, such as `search_path`, `TimeZone` or `statement_timeout`.
     pub settings: Map<String, String> = Map<String, String>.new()
 
@@ -90,9 +112,10 @@ pub struct Config implements Display {
 
 /// Reads a connection URL, `postgres://user:password@host:5432/database?sslmode=require`
 /// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
-/// Besides `sslmode`, `application_name` and `connect_timeout` (in seconds, as in libpq), the
-/// options may be `connect_timeout_ms`, `timeout_ms` and `max_connections`; any other name is
-/// a setting sent to the server.
+/// Besides `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in
+/// libpq), the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`,
+/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`; any other
+/// name is a setting sent to the server.
 pub fn config(text: str): Result<Config> {
     var c = Config {}
     const t = text.trim()
@@ -189,6 +212,11 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
         "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
         "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
         "timeout_ms" => c.timeout_ms = number(key, value)?
+        "query_timeout_ms" => c.query_timeout_ms = number(key, value)?
+        "acquire_timeout_ms" => c.acquire_timeout_ms = number(key, value)?
+        "idle_timeout_ms" => c.idle_timeout_ms = number(key, value)?
+        "max_lifetime_ms" => c.max_lifetime_ms = number(key, value)?
+        "sslrootcert" => c.sslrootcert = value.copy()
         "max_connections" => {
             c.max_connections = number(key, value)?
             if c.max_connections < 1 {
@@ -204,8 +232,8 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
                 c.application_name = value.copy()
             }
         }
-        "sslrootcert" | "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
-            return error("the option {key} is not supported; for a certificate authority of your own, name its file in SSL_CERT_FILE")
+        "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
+            return error("the option {key} is not supported: client certificates, revocation lists, password files, services and Kerberos are not")
         }
         _ => c.settings[key] = value.copy()
     }
@@ -573,13 +601,15 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        _ = await self.pool.permits.receive()
+        if !(await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms)) {
+            return error(self.busy_message())
+        }
         var handed = false
         defer self.give_back(handed)
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if const c = self.pool.idle.lock().pop() {
+        if const c = self.kept() {
             handed = true
             return (c, true)
         }
@@ -594,17 +624,47 @@ pub struct Database implements common.Database, common.Executor {
         }
     }
 
+    /// A kept connection that has not waited longer than `idle_timeout_ms` nor lived longer
+    /// than `max_lifetime_ms`; those that have are closed.
+    fn kept(self): Conn? {
+        while const c = self.pool.idle.lock().pop() {
+            if self.fresh(c, true) {
+                return c
+            }
+            c.abandon()
+        }
+        return None
+    }
+
+    /// Whether a connection may still be used: young enough, and, when `idle`, not kept unused
+    /// too long.
+    fn fresh(self, c: Conn, idle: bool): bool {
+        const now = time.now_ms()
+        const born = c.state.lock().born_ms
+        const used = c.state.lock().used_ms
+        if self.cfg.max_lifetime_ms > 0 && now - born > self.cfg.max_lifetime_ms {
+            return false
+        }
+        return !idle || self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms
+    }
+
+    fn busy_message(self): String {
+        return "cannot get a connection to PostgreSQL at {place(self.cfg)}: all {self.cfg.max_connections} are in use, and none came free within acquire_timeout_ms ({self.cfg.acquire_timeout_ms} ms): timed out"
+    }
+
     @blocking
     fn acquire_blocking(self): Result<(Conn, bool)> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        _ = self.pool.permits.receive_blocking()
+        if !take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            return error(self.busy_message())
+        }
         if self.pool.closed.lock() {
             self.pool.permits.send(true)
             return error("the database is closed")
         }
-        if const c = self.pool.idle.lock().pop() {
+        if const c = self.kept() {
             return (c, true)
         }
         const opened = open_conn_blocking(self.cfg)
@@ -617,13 +677,71 @@ pub struct Database implements common.Database, common.Executor {
 
     /// Gives a connection back: kept for later if it is in a clean state, else closed.
     fn release(self, c: Conn) {
-        if self.pool.closed.lock() || !c.reusable() {
+        if self.pool.closed.lock() || !c.reusable() || !self.fresh(c, false) {
             c.net.copy().close()
         } else {
+            c.state.lock().used_ms = time.now_ms()
             self.pool.idle.lock().push(c.copy())
         }
         self.pool.permits.send(true)
     }
+}
+
+/// Takes a permit from `permits`, waiting at most `ms` (0: for ever); false when the time ran
+/// out. The wait is raced against a timer; a permit that arrives just as the time runs out goes
+/// back.
+async fn take_permit(permits: Channel<bool>, ms: i64): bool {
+    if permits.try_receive() != None {
+        return true
+    }
+    if ms <= 0 {
+        _ = await permits.receive()
+        return true
+    }
+    const got = Channel<bool>.new()
+    const waiter = pass_permit(permits, got)
+    const timer = permit_timer(ms, got)
+    const first = (await got.receive()) ?? false
+    waiter.cancel()
+    timer.cancel()
+    if first {
+        return true
+    }
+    while const v = got.try_receive() {
+        if v {
+            permits.send(true)
+        }
+    }
+    return false
+}
+
+async fn pass_permit(permits: Channel<bool>, to: Channel<bool>) {
+    _ = await permits.receive()
+    to.send(true)
+}
+
+async fn permit_timer(ms: i64, to: Channel<bool>) {
+    await time.sleep(ms)
+    to.send(false)
+}
+
+@blocking
+fn take_permit_blocking(permits: Channel<bool>, ms: i64): bool {
+    if ms <= 0 {
+        _ = permits.receive_blocking()
+        return true
+    }
+    const deadline = time.now_ms() + ms
+    while true {
+        if permits.try_receive() != None {
+            return true
+        }
+        if time.now_ms() >= deadline {
+            return false
+        }
+        time.sleep_blocking(2)
+    }
+    return false
 }
 
 /// The connection a transaction runs its statements on.
@@ -750,6 +868,16 @@ struct State {
     /// What the server reported with `ParameterStatus`, such as `server_version`.
     params: Map<String, String> = Map<String, String>.new()
     pid: i64 = 0
+    /// The secret that goes with `pid` in a cancel request.
+    key: i64 = 0
+    /// Where to send a cancel request, and the limits that make one.
+    host: String = ""
+    port: i64 = 0
+    query_ms: i64 = 0
+    cancel_ms: i64 = 10000
+    /// When the connection was opened, and when it was last given back to the pool.
+    born_ms: i64 = 0
+    used_ms: i64 = 0
     /// `I` idle, `T` in a transaction, `E` in a failed transaction.
     status: u8 = 'I'
     /// An exchange started and has not finished, so where the protocol stands is unknown.
@@ -825,16 +953,90 @@ struct Conn {
         self.start()
         await self.net.write_bytes(request)?
         var o = Outcome { sql: sql.copy(), keep: keep }
+        const limit = self.state.lock().query_ms
+        var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
+        var cancelled = false
         while !o.done {
-            const m = await self.next()?
-            o.add(m, self)
+            const got = await self.next_until(deadline)?
+            if const m = got {
+                o.add(m.copy(), self)
+            } else if !cancelled {
+                // The statement ran past `query_timeout_ms`: ask the server to cancel it, and
+                // wait for its answer, which ends the exchange as usual.
+                cancelled = true
+                deadline = time.now_ms() + self.state.lock().cancel_ms
+                await self.cancel()
+                continue
+            } else {
+                self.abandon()
+                return error("cannot run \"{shown(sql)}\": the statement ran longer than query_timeout_ms ({limit} ms), and the server did not answer the cancel request: timed out")
+            }
             if o.copy_in {
                 o.copy_in = false
                 await self.net.write_bytes(copy_fail())?
             }
         }
         self.state.lock().busy = false
+        if cancelled {
+            o.timed_out(limit)
+        }
         return o
+    }
+
+    /// The next whole message, or `None` once `deadline` (if above 0) has passed.
+    async fn next_until(self, deadline: i64): Result<Msg?> {
+        if deadline <= 0 {
+            return Some(await self.next()?)
+        }
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return Some(m)
+            }
+            const left = deadline - time.now_ms()
+            if left <= 0 {
+                return Ok(None)
+            }
+            const ms = if self.net.timeout_ms > 0 && self.net.timeout_ms < left { self.net.timeout_ms } else { left }
+            match await self.net.with_timeout(ms).read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.state.lock().heard = true
+                    self.inbox.lock().data.extend(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// Asks the server, on a connection of its own, to cancel what this one is running.
+    async fn cancel(self) {
+        const host = self.state.lock().host.copy()
+        const port = self.state.lock().port
+        const ms = self.state.lock().cancel_ms
+        const pid = self.state.lock().pid
+        const key = self.state.lock().key
+        match await net.connect(host, port, ms) {
+            Ok(c) => {
+                _ = await c.with_timeout(ms).write_bytes(cancel_request(pid, key))
+                // The server closes the connection once it has read the request.
+                _ = await c.with_timeout(ms).read()
+                c.close()
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The connection is in an unknown state: it is closed.
+    fn abandon(self) {
+        self.state.lock().closed = true
+        self.net.copy().close()
     }
 
     @blocking
@@ -846,16 +1048,81 @@ struct Conn {
         self.start()
         self.net.write_bytes_blocking(request)?
         var o = Outcome { sql: sql.copy(), keep: keep }
+        const limit = self.state.lock().query_ms
+        var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
+        var cancelled = false
         while !o.done {
-            const m = self.next_blocking()?
-            o.add(m, self)
+            const got = self.next_until_blocking(deadline)?
+            if const m = got {
+                o.add(m.copy(), self)
+            } else if !cancelled {
+                cancelled = true
+                deadline = time.now_ms() + self.state.lock().cancel_ms
+                self.cancel_blocking()
+                continue
+            } else {
+                self.abandon()
+                return error("cannot run \"{shown(sql)}\": the statement ran longer than query_timeout_ms ({limit} ms), and the server did not answer the cancel request: timed out")
+            }
             if o.copy_in {
                 o.copy_in = false
                 self.net.write_bytes_blocking(copy_fail())?
             }
         }
         self.state.lock().busy = false
+        if cancelled {
+            o.timed_out(limit)
+        }
         return o
+    }
+
+    @blocking
+    fn next_until_blocking(self, deadline: i64): Result<Msg?> {
+        if deadline <= 0 {
+            return Some(self.next_blocking()?)
+        }
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return Some(m)
+            }
+            const left = deadline - time.now_ms()
+            if left <= 0 {
+                return Ok(None)
+            }
+            const ms = if self.net.timeout_ms > 0 && self.net.timeout_ms < left { self.net.timeout_ms } else { left }
+            match self.net.with_timeout(ms).read_blocking() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.state.lock().heard = true
+                    self.inbox.lock().data.extend(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    @blocking
+    fn cancel_blocking(self) {
+        const host = self.state.lock().host.copy()
+        const port = self.state.lock().port
+        const ms = self.state.lock().cancel_ms
+        const pid = self.state.lock().pid
+        const key = self.state.lock().key
+        match net.connect_blocking(host, port, ms) {
+            Ok(c) => {
+                _ = c.with_timeout(ms).write_bytes_blocking(cancel_request(pid, key))
+                _ = c.with_timeout(ms).read_blocking()
+                c.close()
+            }
+            Err(_) => {}
+        }
     }
 
     fn start(self) {
@@ -995,6 +1262,15 @@ struct Outcome {
     copy_in: bool = false
     done: bool = false
 
+    /// The statement was cancelled for running past `query_timeout_ms`: its error says so.
+    fn timed_out(mut self, limit: i64) {
+        if const e = self.error {
+            if e.message.contains("(SQLSTATE 57014") {
+                self.error = Some(error("cannot run \"{shown(self.sql)}\": the statement ran longer than query_timeout_ms ({limit} ms) and was cancelled (SQLSTATE 57014): timed out"))
+            }
+        }
+    }
+
     fn add(mut self, own m: Msg, c: Conn) {
         var b = Body { data: m.body }
         match m.kind {
@@ -1124,6 +1400,12 @@ fn server_error(prefix: str, mut b: Body): Error {
         out.push("{if out.ends_with(".") { " " } else { ". " }}Hint: {h}")
     }
     return error(out)
+}
+
+/// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait
+/// for a connection past `acquire_timeout_ms`, or a read or write past `timeout_ms`.
+pub fn is_timeout(e: Error): bool {
+    return e.message.ends_with("timed out")
 }
 
 /// The five-character SQLSTATE code of an error from the server, as `23505` for a unique
@@ -1360,6 +1642,16 @@ fn copy_fail(): List<u8> {
 }
 
 /// `SSLRequest`: asks whether the server speaks TLS.
+/// A `CancelRequest` for the statement the server process `pid` runs.
+fn cancel_request(pid: i64, key: i64): List<u8> {
+    var out = List<u8>.new()
+    put_i32(mut out, 16)
+    put_i32(mut out, 80877102)
+    put_i32(mut out, pid)
+    put_i32(mut out, key)
+    return out
+}
+
 fn ssl_request(): List<u8> {
     var out = List<u8>.new()
     put_i32(mut out, 8)
@@ -1402,6 +1694,16 @@ fn place(c: Config): String {
     return if c.host.contains(":") { "[{c.host}]:{c.port}" } else { "{c.host}:{c.port}" }
 }
 
+/// Notes, on a connection that has signed in, what its pool and its cancel requests need.
+fn ready(conn: Conn, c: Config) {
+    conn.state.lock().host = c.host.copy()
+    conn.state.lock().port = c.port
+    conn.state.lock().query_ms = c.query_timeout_ms
+    conn.state.lock().cancel_ms = if c.connect_timeout_ms > 0 { c.connect_timeout_ms } else { 10000 }
+    conn.state.lock().born_ms = time.now_ms()
+    conn.state.lock().used_ms = time.now_ms()
+}
+
 fn new_conn(n: net.Conn): Conn {
     const gate = Channel<bool>.new()
     gate.send(true)
@@ -1431,7 +1733,7 @@ async fn open_conn(c: Config): Result<Conn> {
             return Err(answer.err()!)
         }
         if yes {
-            n = (await net.start_tls(n, c.host, verify))?
+            n = (await net.start_tls(n, c.host, verify, c.sslmode == "verify-ca", c.sslrootcert))?
         } else if must {
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
         }
@@ -1459,6 +1761,7 @@ async fn open_conn(c: Config): Result<Conn> {
             }
         }
     }
+    ready(conn, c)
     return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
 }
 
@@ -1475,7 +1778,7 @@ fn open_conn_blocking(c: Config): Result<Conn> {
             return Err(answer.err()!)
         }
         if yes {
-            n = net.start_tls_blocking(n, c.host, verify)?
+            n = net.start_tls_blocking(n, c.host, verify, c.sslmode == "verify-ca", c.sslrootcert)?
         } else if must {
             n.close()
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
@@ -1508,6 +1811,7 @@ fn open_conn_blocking(c: Config): Result<Conn> {
             }
         }
     }
+    ready(conn, c)
     return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
 }
 
@@ -1536,6 +1840,7 @@ struct Login {
             }
             'K' => {
                 c.state.lock().pid = b.i32()
+                c.state.lock().key = b.i32()
             }
             'S' => {
                 const name = b.cstr()
@@ -1686,6 +1991,10 @@ pub struct Scram {
         const i = i64.parse(iterations) ?? 0
         if i < 1 {
             return error("the server's SCRAM iteration count \"{iterations}\" is not a positive number")
+        }
+        // A server that asked for billions would keep the client working for hours.
+        if i > 1000000 {
+            return error("the server's SCRAM iteration count, {i}, is more than 1000000")
         }
         const salted = crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, i, 32)
         const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())

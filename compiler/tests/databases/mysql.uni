@@ -177,6 +177,43 @@ async fn main(): Result<void> {
     print("{late.is_error()} {net.is_timeout(late.err()!)}")
     print((await limited.query("select 4 as n")?)[0])
     await limited.close()
+    // query_timeout_ms: KILL QUERY stops the statement, and the connection goes on.
+    var capped_cfg = mysql.parse_url(url)?
+    capped_cfg.query_timeout_ms = 300
+    capped_cfg.max_connections = 1
+    const capped = await mysql.connect(capped_cfg)?
+    const t0 = time.now_ms()
+    const cut = await capped.query("select count(*) as n from information_schema.columns a, information_schema.columns b, information_schema.columns c where sleep(0.001) = 0")
+    print("stopped: {cut.is_error()} {mysql.is_timeout(cut.err()!)} {cut.err()!.message.contains("error 1317")} in time: {time.now_ms() - t0 < 5000}")
+    print("same connection after: {(await capped.query("select 5 as n")?)[0]}")
+    // acquire_timeout_ms: the one connection is busy, so a second statement gives up.
+    var one_cfg = mysql.parse_url(url)?
+    one_cfg.max_connections = 1
+    one_cfg.acquire_timeout_ms = 100
+    const one_pool = await mysql.connect(one_cfg)?
+    const busy = one_pool.query("select sleep(0.5) as s")
+    await time.sleep(50)
+    const starved = await one_pool.query("select 1")
+    print("starved: {mysql.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("busy one: {(await busy).is_ok()}")
+    await one_pool.close()
+    await capped.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for which in ["idle", "lifetime"] {
+        var short_cfg = mysql.parse_url(url)?
+        short_cfg.max_connections = 1
+        if which == "idle" {
+            short_cfg.idle_timeout_ms = 50
+        } else {
+            short_cfg.max_lifetime_ms = 50
+        }
+        const short = await mysql.connect(short_cfg)?
+        const c1 = (await short.query("select connection_id() as c")?)[0].int("c")
+        await time.sleep(150)
+        const c2 = (await short.query("select connection_id() as c")?)[0].int("c")
+        print("{which}: a new connection: {c1 != c2}")
+        await short.close()
+    }
 
     print("-- blocking")
     const copy = url.copy()

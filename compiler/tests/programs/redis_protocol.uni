@@ -140,6 +140,43 @@ fn pieces() {
         at = end
     }
     print(n)
+    // Each `next` goes on from where the last stopped: 200,000 elements nested in arrays, and
+    // a long line, in pieces of 16 bytes and of 1 byte. Checked again from the start each
+    // time, as before, this took minutes.
+    var deep = "*2\r\n*100000\r\n".copy()
+    for i in 0..100000 {
+        deep.push(":{i}\r\n")
+    }
+    deep.push("*1\r\n*100000\r\n")
+    for i in 0..100000 {
+        deep.push("+{i}\r\n")
+    }
+    const db = bytes(deep)
+    var d3 = redis.Decoder {}
+    var whole = 0
+    at = 0
+    while at < db.len {
+        const end = if at + 16 < db.len { at + 16 } else { db.len }
+        d3.feed(db[at..end])
+        if const r = d3.next() ?? None {
+            whole += 1
+            print("nested: {r.len()} {r.at(0).len()} {r.at(1).at(0).at(99999)}")
+        }
+        at = end
+    }
+    var line = "+".copy()
+    line.push("y".repeat(200000))
+    line.push("\r\n")
+    const lb = bytes(line)
+    var d4 = redis.Decoder {}
+    for i in 0..lb.len {
+        d4.feed(lb[i..i + 1])
+        if const r = d4.next() ?? None {
+            whole += 1
+            print("line: {r.as_text()?.len ?? 0}")
+        }
+    }
+    print("{whole} whole, {d3.pending()} {d4.pending()} pending")
 }
 
 fn replies() {

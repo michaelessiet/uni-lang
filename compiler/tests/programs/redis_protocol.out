@@ -43,6 +43,9 @@ error: a Redis bulk string does not end where its length says
 2 1048576 7
 last 9999
 10000
+nested: 2 100000 99999
+line: 200000
+2 whole, 0 0 pending
 -- replies
 4
 Some("42")

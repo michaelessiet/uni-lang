@@ -65,11 +65,12 @@ host=localhost port=5432 user=app password='it\'s secret' dbname=shop sslmode=ve
 Parts of a URL may be `%`-escaped, and an IPv6 address is written in brackets,
 `postgres://app@[::1]/shop`. The port defaults to 5432, the user to `postgres`, and the
 database to the user's name. Besides `host`, `port`, `user`, `password`, `dbname`,
-`sslmode`, `application_name` and `connect_timeout` (in seconds, as in libpq), the options may
-be `connect_timeout_ms`, `timeout_ms` and `max_connections`. Any other name is a run-time
+`sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in libpq),
+the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`, `max_connections`,
+`acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`. Any other name is a run-time
 setting sent to the server when connecting, as `search_path=app`, `TimeZone=UTC` or
-`statement_timeout=5000`; the server refuses names it does not know. Options only libpq uses
-for files (`sslrootcert`, `passfile`, ...) are an error. Only TCP is supported, not Unix
+`statement_timeout=5000`; the server refuses names it does not know. Other options only libpq
+uses for files (`sslcert`, `passfile`, ...) are an error. Only TCP is supported, not Unix
 sockets, and one host.
 
 Or fill a `postgres.Config` and call `postgres.open(config)`:
@@ -82,10 +83,15 @@ Or fill a `postgres.Config` and call `postgres.open(config)`:
 | `password` | `""` | |
 | `database` | `""` | Empty for the one named like the user |
 | `sslmode` | `"prefer"` | See TLS below |
+| `sslrootcert` | `""` | A PEM file of the certificates to trust for `verify-ca` and `verify-full`, instead of the system's |
 | `application_name` | `""` | Shown in `pg_stat_activity` |
 | `connect_timeout_ms` | `10000` | How long connecting and signing in may take; 0 for no limit |
-| `timeout_ms` | `0` | How long each read or write may wait once connected; 0 for no limit |
+| `timeout_ms` | `0` | How long each read or write may wait once connected; past it the connection is closed. 0 for no limit |
+| `query_timeout_ms` | `0` | How long a statement may run; past it the client sends a cancel request (below). 0 for no limit |
 | `max_connections` | `10` | The most connections the pool holds open at once |
+| `acquire_timeout_ms` | `30000` | How long a statement may wait for a connection when all are in use; then an error `postgres.is_timeout` recognizes. 0 waits for ever |
+| `idle_timeout_ms` | `600000` (10 min) | How long a connection may wait unused in the pool before it is closed rather than used |
+| `max_lifetime_ms` | `3600000` (1 h) | How long a connection may live; then it is closed when next given back or taken |
 | `settings` | empty | `Map<String, String>` of settings sent when connecting |
 
 `connect` and `open` open one connection at once, so a wrong address or password is an error
@@ -109,11 +115,34 @@ with a decomposed accent, may be refused. Kerberos, GSSAPI and SSPI are not supp
 | `disable` | Never | |
 | `allow`, `prefer` (the default) | When the server offers it | No |
 | `require` | Always: an error if the server does not offer it | No: the connection is encrypted, but the server is not proved to be who it says |
-| `verify-ca`, `verify-full` | Always | Yes, against the system's trusted certificates or `SSL_CERT_FILE`, and the host name. `verify-ca` checks the name too |
+| `verify-ca` | Always | Signed by a trusted authority: the system's, `SSL_CERT_FILE`, or `sslrootcert` |
+| `verify-full` | Always | The same, and valid for the host name, which is also sent in the handshake (SNI) |
 
-For a server whose certificate a private authority signed, put that authority's certificate in
-a file and name it in `SSL_CERT_FILE`, then use `verify-full`. Client certificates are not
+For a server whose certificate a private authority signed, name that authority's certificate
+file in `sslrootcert` (or `SSL_CERT_FILE`), then use `verify-full`. Client certificates are not
 supported.
+
+## Time limits and the pool
+
+Every connection has TCP keep-alive, so a server that vanishes without closing the connection
+is noticed within about two minutes even with no time limit set.
+
+- **Connecting** may take `connect_timeout_ms` (10 s) for each step: connecting (the name
+  lookup included), TLS, and each round of signing in.
+- **A statement** may run `query_timeout_ms` (no limit by default). Past it the client opens a
+  second connection and sends PostgreSQL a cancel request for the statement, which then fails
+  with SQLSTATE 57014 and an error `postgres.is_timeout` recognizes; the connection stays in the
+  pool. If the server does not answer within `connect_timeout_ms`, the connection is closed.
+  The server's own `statement_timeout` setting (`?statement_timeout=5000`) does the same from
+  the server's side.
+- **Each read or write** may wait `timeout_ms` (no limit). It is the bluntest limit: a long
+  query that sends nothing for that long fails, and its connection is closed.
+- **Waiting for a connection** when all `max_connections` are in use may take
+  `acquire_timeout_ms` (30 s).
+- **Kept connections** are closed rather than used once they have waited `idle_timeout_ms`
+  (10 min) or lived `max_lifetime_ms` (1 h), so a pool follows a server that was restarted or
+  failed over. A connection is given back only in a clean state: one left inside a
+  transaction, or whose task was cancelled mid-statement, is closed.
 
 ## Async and blocking
 
@@ -217,7 +246,8 @@ cannot sign in to PostgreSQL at localhost:5432 as "app": password authentication
 cannot connect to PostgreSQL at localhost:5432: the server does not offer TLS, which sslmode=require asks for
 ```
 
-`postgres.sqlstate(e)` gives the code alone, to tell kinds of errors apart, as `"23505"`
+`postgres.is_timeout(e)` tells whether an error is a time limit that ran out (any of those
+above). `postgres.sqlstate(e)` gives the code alone, to tell kinds of errors apart, as `"23505"`
 (unique violation) or `"40001"` (serialization failure, worth running again). Network errors
 are those of `net`, and `net.is_timeout(e)` recognizes a read or write that ran past
 `timeout_ms`; the connection is then closed and the pool opens another. Notices from the

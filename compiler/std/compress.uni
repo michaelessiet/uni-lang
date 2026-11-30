@@ -4,6 +4,10 @@
 //!
 //! `level` goes from 0 (no compression, fastest) to 9 (smallest); 6 is zlib's usual balance.
 //!
+//! Decompressing stops with an error once the output would pass `max_output` bytes, 256 MiB
+//! unless said otherwise, so that a small input made to expand enormously (a "zip bomb") cannot
+//! use up memory. A `max_output` of 0 means no limit, for data from a trusted source.
+//!
 //! ```uni
 //! const data = "hello hello hello hello".bytes().to_list()
 //! const packed = compress.gzip(data)?
@@ -16,8 +20,12 @@ const ZLIB = 1
 const GZIP = 2
 const EITHER = 3
 
-fn all_at_once(compress: bool, format: i64, level: i64, data: [u8]): Result<List<u8>> {
+/// The most bytes decompressing gives unless told otherwise: 256 MiB.
+pub const MAX_OUTPUT: i64 = 268435456
+
+fn all_at_once(compress: bool, format: i64, level: i64, data: [u8], max_output: i64 = 0): Result<List<u8>> {
     const h = sys.zlib_new(compress, format, level)?
+    sys.zlib_limit(h, max_output)
     const out = sys.zlib_feed(h, data, true)
     sys.zlib_end(h)
     return out
@@ -28,9 +36,10 @@ pub fn gzip(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, GZIP, level, data)
 }
 
-/// The data inside gzip, including several gzip members one after another.
-pub fn gzip_decode(data: [u8]): Result<List<u8>> {
-    return all_at_once(false, GZIP, 0, data)
+/// The data inside gzip, including several gzip members one after another; an error once it
+/// would pass `max_output` bytes.
+pub fn gzip_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>> {
+    return all_at_once(false, GZIP, 0, data, max_output)
 }
 
 /// Data in the zlib format (RFC 1950), as PNG and HTTP's `content-encoding: deflate` use.
@@ -38,9 +47,9 @@ pub fn zlib(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, ZLIB, level, data)
 }
 
-/// The data inside the zlib format.
-pub fn zlib_decode(data: [u8]): Result<List<u8>> {
-    return all_at_once(false, ZLIB, 0, data)
+/// The data inside the zlib format, up to `max_output` bytes.
+pub fn zlib_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>> {
+    return all_at_once(false, ZLIB, 0, data, max_output)
 }
 
 /// Raw deflate (RFC 1951), with no header or checksum, as zip files use.
@@ -48,14 +57,14 @@ pub fn deflate(data: [u8], level: i64 = 6): Result<List<u8>> {
     return all_at_once(true, DEFLATE, level, data)
 }
 
-/// The data inside raw deflate.
-pub fn deflate_decode(data: [u8]): Result<List<u8>> {
-    return all_at_once(false, DEFLATE, 0, data)
+/// The data inside raw deflate, up to `max_output` bytes.
+pub fn deflate_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>> {
+    return all_at_once(false, DEFLATE, 0, data, max_output)
 }
 
-/// The data inside gzip or zlib, whichever it is.
-pub fn decode(data: [u8]): Result<List<u8>> {
-    return all_at_once(false, EITHER, 0, data)
+/// The data inside gzip or zlib, whichever it is, up to `max_output` bytes.
+pub fn decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>> {
+    return all_at_once(false, EITHER, 0, data, max_output)
 }
 
 /// Compresses a piece at a time: each `write` gives the compressed bytes ready so far, and
@@ -83,8 +92,9 @@ pub struct Encoder {
 }
 
 /// Decompresses a piece at a time: each `write` gives the bytes ready so far. `finish` checks
-/// that the data was complete. `finish` and `close` take the decoder; its stream is freed then,
-/// or when the decoder is dropped.
+/// that the data was complete. Once the bytes given in all would pass the decoder's
+/// `max_output`, `write` fails instead. `finish` and `close` take the decoder; its stream is
+/// freed then, or when the decoder is dropped.
 pub struct Decoder {
     handle: i64
 
@@ -121,22 +131,28 @@ pub fn deflate_encoder(level: i64 = 6): Result<Encoder> {
     return Encoder { handle: sys.zlib_new(true, DEFLATE, level)? }
 }
 
-/// A `Decoder` that reads gzip.
-pub fn gzip_decoder(): Result<Decoder> {
-    return Decoder { handle: sys.zlib_new(false, GZIP, 0)? }
+/// A `Decoder` that reads gzip and gives at most `max_output` bytes in all.
+pub fn gzip_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder> {
+    return limited(sys.zlib_new(false, GZIP, 0)?, max_output)
 }
 
-/// A `Decoder` that reads zlib.
-pub fn zlib_decoder(): Result<Decoder> {
-    return Decoder { handle: sys.zlib_new(false, ZLIB, 0)? }
+/// A `Decoder` that reads zlib and gives at most `max_output` bytes in all.
+pub fn zlib_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder> {
+    return limited(sys.zlib_new(false, ZLIB, 0)?, max_output)
 }
 
 /// A `Decoder` that reads raw deflate.
-pub fn deflate_decoder(): Result<Decoder> {
-    return Decoder { handle: sys.zlib_new(false, DEFLATE, 0)? }
+pub fn deflate_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder> {
+    return limited(sys.zlib_new(false, DEFLATE, 0)?, max_output)
 }
 
-/// A decoder for gzip or zlib, whichever the data turns out to be.
-pub fn decoder(): Result<Decoder> {
-    return Decoder { handle: sys.zlib_new(false, EITHER, 0)? }
+/// A decoder for gzip or zlib, whichever the data turns out to be, that gives at most
+/// `max_output` bytes in all.
+pub fn decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder> {
+    return limited(sys.zlib_new(false, EITHER, 0)?, max_output)
+}
+
+fn limited(h: i64, max_output: i64): Decoder {
+    sys.zlib_limit(h, max_output)
+    return Decoder { handle: h }
 }

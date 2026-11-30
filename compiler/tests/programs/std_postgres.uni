@@ -17,7 +17,7 @@ fn configs() {
         "postgres://h/d?sslmode=sometimes",
         "postgres://h/d?max_connections=0",
         "postgres://a,b/d",
-        "postgres://h/d?sslrootcert=ca.pem",
+        "postgres://h/d?sslcert=client.pem",
         "user=x password='unclosed",
         "user",
     ]

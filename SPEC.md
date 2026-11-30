@@ -1691,10 +1691,10 @@ async fn main(): Result<void> {
 | `http` server | <!--§13/http-server--> |
 |---|---|
 | `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
-| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then they finish what they are doing and `serve` returns |
+| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns |
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
-| `Config { max_body, max_header, request_timeout_ms, idle_timeout_ms, write_timeout_ms, max_connections, log }` | Defaults: 10 MB, 64 KB, 30 s, 60 s, 30 s, 1024, no log. Too large a body gets 413, too large headers 431, a slow request 408 |
+| `Config { max_body, max_header, max_request_line, max_headers, max_parts, header_timeout_ms, body_timeout_ms, idle_timeout_ms, write_timeout_ms, handler_timeout_ms, tls_timeout_ms, max_connections, shutdown_timeout_ms, ws_max_message, ws_ping_ms, log }` | Defaults: 10 MiB, 64 KiB, 8 KiB, 100, 100, 10 s, 60 s, 60 s, 30 s, none, 10 s, 1024, 30 s, 16 MiB, 30 s, no log. Too large a body gets 413, too large headers or too many 431, too long a request line 414, a slow request 408, a slow handler 503; ambiguous framing (`content-length` with `transfer-encoding`, repeated lengths, obsolete line folding) gets 400 |
 | `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `any`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
@@ -1716,7 +1716,7 @@ answered, and responses carry `date`, `content-length` or chunked encoding. <!--
 | `http` client | <!--§13/http-client--> |
 |---|---|
 | `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
-| `Client { timeout_ms, max_redirects, headers, keep_alive }` | Reuses connections to a server for later requests; defaults: 30 s per connect, read and write, 5 redirects, keep-alive on. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
+| `Client { timeout_ms, connect_timeout_ms, tls_timeout_ms, total_timeout_ms, max_body, max_header, max_redirects, allow_downgrade, headers, keep_alive, max_per_host, max_idle_per_host, idle_timeout_ms, verify, ca_file }` | Reuses connections to a server for later requests; defaults: 30 s per read or write, 10 s to connect, 10 s for TLS, 120 s in all, 64 MiB of body, 64 KiB of headers, 5 redirects and none from `https` to `http`, keep-alive on, 64 connections and 8 kept per server, kept for 60 s, certificates checked. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
 | `Response { status, headers, body }`, `r.ok()`, `r.header(name)`, `r.text()`, `r.json()` | Header names are lower case; lookups ignore case |
 | `http.websocket(url, timeout_ms)` | Opens a `ws://` or `wss://` WebSocket |
 | `ws.receive(): Task<Result<Message?>>`, `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()`, `ws.close(code)` | `enum Message { Text, Binary }`; `receive` answers pings and gives `None` once the connection has closed |
@@ -1724,7 +1724,7 @@ answered, and responses carry `date`, `content-length` or chunked encoding. <!--
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `GET` where HTTP says to. A body sent with `content-encoding: gzip` or
-`deflate` is decompressed, and that header and `content-length` removed. The client reads a response up to its
+`deflate` is decompressed, to at most `max_body` bytes, and that header and `content-length` removed. A redirect to another server does not carry `authorization` or `cookie`. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
 for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->

@@ -113,6 +113,10 @@ timed out: true
 Some("the Redis client is closed")
 1202
 1203
+starved: true true
+then: true
+idle: a new connection: true
+lifetime: a new connection: true
 -- pub/sub
 1
 1
@@ -281,6 +285,10 @@ timed out: true
 Some("the Redis client is closed")
 1202
 1203
+starved: true true
+then: true
+idle: a new connection: true
+lifetime: a new connection: true
 -- pub/sub
 1
 1
