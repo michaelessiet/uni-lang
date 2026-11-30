@@ -1,0 +1,84 @@
+// url.parse, resolve, queries and percent-encoding. A URL it reads must write back to text
+// that reads as the same URL, and decoding what encode gave must give the text back.
+// dict: http:// https:// file:/// mailto: // : @ [ ] [::1] %25 %20 %zz %C3%A9 ? # & = + .. . / ;
+import fuzzlib
+import url
+
+fn same_url(a: url.Url, b: url.Url): bool {
+    return a.scheme == b.scheme && a.username == b.username && a.password == b.password && a.host == b.host && a.port == b.port && a.path == b.path && a.query == b.query && a.fragment == b.fragment
+}
+
+fn one(data: [u8]) {
+    const (first, second) = fuzzlib.split(data)
+    const t = fuzzlib.text(first)
+    const r = fuzzlib.text(second)
+    match url.parse(t) {
+        Ok(u) => {
+            const s = u.display()
+            fuzzlib.check_text("url display", s)
+            match url.parse(s) {
+                Ok(v) => {
+                    if !same_url(u, v) {
+                        panic("FUZZ: url wrote {s} but read it back as {v.display()}")
+                    }
+                    if v.display() != s {
+                        panic("FUZZ: url wrote {s}, then {v.display()}")
+                    }
+                }
+                Err(e) => panic("FUZZ: url wrote {s}, which it cannot read: {e.message}"),
+            }
+            fuzzlib.check_text("host_port", u.host_port())
+            _ = u.port_or_default()
+            if const segs = u.path_segments().ok() {
+                for seg in segs {
+                    fuzzlib.check_text("segment", seg)
+                }
+            }
+            if const q = u.query_params().ok() {
+                fuzzlib.check_text("query", q.encode())
+                _ = u.with_query(q).display()
+            }
+            match u.resolve(r) {
+                Ok(w) => {
+                    const ws = w.display()
+                    fuzzlib.check_text("resolved", ws)
+                    if url.parse(ws).is_error() {
+                        panic("FUZZ: url resolved to {ws}, which it cannot read")
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    if (url.decode(url.encode(t)) ?? String.new()) != t {
+        panic("FUZZ: url.decode(url.encode(t)) is not t")
+    }
+    if (url.decode_form(url.encode_form(t)) ?? String.new()) != t {
+        panic("FUZZ: url.decode_form(url.encode_form(t)) is not t")
+    }
+    if (url.decode(url.encode_path(t)) ?? String.new()) != t {
+        panic("FUZZ: url.decode(url.encode_path(t)) is not t")
+    }
+    match url.decode(t) {
+        Ok(d) => fuzzlib.check_text("decode", d),
+        Err(_) => {}
+    }
+    match url.parse_query(t) {
+        Ok(q) => {
+            const again = url.parse_query(q.encode()) ?? panic("FUZZ: url cannot read the query it wrote")
+            if again.pairs != q.pairs {
+                panic("FUZZ: a query changed when written and read")
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

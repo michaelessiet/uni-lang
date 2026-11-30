@@ -41,6 +41,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("template", include_str!("../std/template.uni")),
     ("redis", include_str!("../std/redis.uni")),
     ("file", include_str!("../std/file.uni")),
+    ("path", include_str!("../std/path.uni")),
+    ("url", include_str!("../std/url.uni")),
     ("signal", include_str!("../std/signal.uni")),
 ];
 
