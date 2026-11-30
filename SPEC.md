@@ -285,7 +285,9 @@ Precedence, highest first:
   with the name bound in its first branch:
   `const shown = if const age = ages.get("ana") { "{age}" } else { "unknown" }`.
 - Assignment (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bitwise forms) is a
-  statement, not an expression. There is no `++`.
+  statement, not an expression. There is no `++`. The value is worked out
+  before the place it is assigned to, so `lists[0][1] = refill(mut lists)`
+  writes into the list as `refill` left it.
 
 ## 7. Statements and control flow [core]
 
@@ -1768,23 +1770,27 @@ object keeps two kinds of counters for the places inside it:
 - **Changes.** Every change to a place adds one. A view kept in a variable (a
   `var` view too, wherever it points now), a `for` loop and an iterator chain
   each remember the counters of the places they depend on, and check them
-  where the view is next used and before each element. A mutable view (a `mut`
+  where the view is next used and before each element. Within a statement, a
+  view used after something that may change the object (a call, a builtin, an
+  interpolation, a step of an iterator chain) is checked again where it is
+  used, and so is the element a step is given. A mutable view (a `mut`
   name, a `for mut` element, a `mut` binding) takes the counters again after
   each change made through it. The program stops with
   "a `shared mut` value was changed while a view of it was still in use".
 - **Calls.** While a call runs, what it was given of the object, to read or as
-  `mut`, is counted as held: by a function, a method, a function value or an
-  interface method alike, and so is a view a borrowed closure argument uses,
-  and a list during `sort_by` and `retain`. While an operand of a comparison,
-  or a part of a tuple or list, is worked out, what the earlier ones point into
-  is held the same way. A change to something held stops the program where the
-  change is made, with "a `shared mut` value was changed while a call was
-  using it".
+  `mut`, is counted as held: by a function, a method, a builtin such as `push`
+  or `contains`, a function value or an interface method alike, and so is a
+  view a borrowed closure argument uses, wherever a `var` view points then.
+  While an operand of a comparison, or a part of a tuple or list, is worked
+  out, what the earlier ones point into is held the same way. A change to
+  something held stops the program where the change is made, with "a `shared
+  mut` value was changed while a call was using it".
 - **Handles inside objects.** A view made through a handle kept in another
   `shared mut` object, as in `outer.inner.items[0]`, depends on the place that
-  holds the handle too, since replacing it may free the object. A handle
-  worked out by a call or an index, as in `bags[i].items`, is checked the
-  same way as one in a variable.
+  holds the handle too, since replacing it may free the object; a `var` view
+  as much as a `const` one. A handle worked out by a call or an index, as in
+  `bags[i].items`, is checked the same way as one in a variable, from when it
+  has been worked out.
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
 through one handle is never stopped through two.
@@ -1795,10 +1801,11 @@ following its calls. A view's check is left out when nothing that may run
 while the view is in use (its function, or the innermost loop it is made in)
 can change what it points into; a call's hold, when nothing the call may run
 can change what is held. A function value, an interface method, C and an
-`await` may run anything, and a `var` view's checks are always kept. A counter that no remaining check reads is left out,
-with its updates, so an object whose views never need checking is as small as
-it would be in C, and a change to it costs nothing. Leaving out a check that
-cannot fail changes nothing a program does.
+`await` may run anything, and a `var` view's checks and holds are always
+kept. A counter that no remaining check reads is left out, with its updates,
+so an object whose views never need checking is as small as it would be in C,
+and a change to it costs nothing. Leaving out a check that cannot fail changes
+nothing a program does.
 
 `uni build --release --checked` (and `uni run --release --checked`) makes an
 optimised program that keeps every check in the table above.

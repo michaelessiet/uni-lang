@@ -282,7 +282,7 @@ fn regression_programs() {
 #[test]
 fn sanitized_programs() {
     let mut failures = vec![];
-    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy"] {
+    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested"] {
         let rel = format!("compiler/tests/programs/{}.uni", name);
         let out = Command::new(env!("CARGO_BIN_EXE_uni"))
             .args(["run", "--sanitize=address,undefined", &rel])
@@ -332,7 +332,7 @@ fn debug_traps() {
         ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
         ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
-        ("fn main() {\n    const m = Mutex.new(1)\n    const again = m\n    m.lock() += again.lock()\n}\n", "this thread already holds this mutex", ":4:17"),
+        ("fn main() {\n    const m = Mutex.new(1)\n    const again = m\n    m.lock() += again.lock()\n}\n", "this thread already holds this mutex", ":4:5"),
         ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
         // A `shared mut` object changed through one handle while a view made through another is used.
         (
@@ -409,6 +409,54 @@ fn debug_traps() {
             "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    for mut x in a.items {\n        x.push(2)\n        b.items.clear()\n        x.push(3)\n    }\n}\n",
             "a `shared mut` value was changed while a view of it was still in use",
             ":10:9",
+        ),
+        // A `var` view made through a handle kept in another `shared mut` object depends on the place holding the handle.
+        (
+            "struct Inner {\n    name: String\n}\n\nstruct Outer {\n    inner: shared mut Inner\n}\n\nfn main() {\n    const a = shared mut Outer { inner: shared mut Inner { name: \"x\".copy() } }\n    const b = a\n    var v = a.inner.name\n    b.inner = shared mut Inner { name: \"y\".copy() }\n    print(v)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":14:5",
+        ),
+        // An operand reached through a handle worked out by an index is held while the next one runs.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const bags = [shared mut Bag { items: [\"x\".copy()], lists: [] }]\n    const b = bags[0]\n    print(bags[0].items[0] == \"{wipe(b)}\")\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        // A `var` view given to a call is held while the call runs, wherever it points now.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn show(text: str, bag: shared mut Bag) {\n    wipe(bag)\n    print(text)\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    var v = a.items[0]\n    v = a.items[1]\n    show(v, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        // What a builtin is given is held while its later arguments run.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    a.lists[0].push(wipe(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":8:5",
+        ),
+        // A view used after a call in the same statement is checked where it is used.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    const first = a.items[0]\n    print(wipe(b) + first.len)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":16:21",
+        ),
+        // So is the element a step of an iterator chain is given.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    print(a.items.iter().map((s) => wipe(b) + s.len).sum())\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":15:47",
+        ),
+        // A call is given a view through a closure and changes what it points into through a `mut` argument.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn grow(mut items: List<String>, body: fn()) {\n    items.clear()\n    body()\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    const first = a.items[0]\n    grow(mut b.items, () => print(first))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":21:14",
+        ),
+        // An assignment through a mutable view, whose value changed what the view points into.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    mut l = a.lists[0]\n    l[0] = wipe(b)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":16:10",
         ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {

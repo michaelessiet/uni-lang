@@ -240,6 +240,9 @@ struct Origin {
     /// inside a shared object, the function is held in a variable, and `ty` and `path` say
     /// nothing.
     dynamic: bool,
+    /// For a `var` view, the variable holding the function that counts a call as holding
+    /// where it points now (`call_guards`).
+    held: Option<String>,
 }
 
 /// A piece of C for the `shared mut` checks that a release build leaves out when it cannot
@@ -381,13 +384,32 @@ struct Gen<'a> {
     shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
     /// The functions that add up those counters for one changed place: (name, type, path, inside an element).
     shared_held_fns: Vec<(String, Ty, Vec<u32>, bool)>,
+    /// The functions that count a call as holding a place, for `var` views: (name, type,
+    /// index in `shared_holds`).
+    shared_hold_fns: Vec<(String, Ty, usize)>,
     /// `mut` arguments whose call checks them itself before it holds them.
     own_holds: HashSet<(u32, u32)>,
     /// Generating a tuple or list whose parts are already held (`in_order`).
     in_parts: bool,
+    /// The same for the arguments of a builtin.
+    in_builtin: bool,
+    /// The statement being generated may change a `shared mut` object between its start and
+    /// a use of a view in it (a call, a builtin, an interpolation): each use of a view kept
+    /// in a variable checks it again (`local_checks`).
+    use_checks: bool,
+    /// Code that may change such an object has run in the statement so far, as generated.
+    ran: bool,
     /// The variable each `shared mut` handle worked out by a call or an index was last kept
     /// in, by the span of the handle's expression.
     handle_vars: HashMap<(u32, u32), String>,
+    /// Parts of an operator or a tuple reached through a handle worked out by a call or an
+    /// index, by address, with the region of what runs after them (`in_order`): each is held
+    /// once it is worked out, until `late_after` runs.
+    late_parts: Vec<(usize, usize)>,
+    late_after: String,
+    /// How many places holding a handle a view in this function can depend on, the view's own
+    /// included: the length of each `var` view's chain of guards (`guard_local`).
+    handle_depth: Option<usize>,
     /// The checks that may be left out, by the number in their markers.
     sites: Vec<Site>,
     /// The functions of checks that are always kept: a `var` view's.
@@ -528,9 +550,16 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         dev_keeps: false,
         shared_holds: vec![],
         shared_held_fns: vec![],
+        shared_hold_fns: vec![],
         own_holds: HashSet::new(),
         in_parts: false,
+        in_builtin: false,
+        use_checks: false,
+        ran: false,
         handle_vars: HashMap::new(),
+        late_parts: vec![],
+        late_after: String::new(),
+        handle_depth: None,
         sites: vec![],
         kept_checks: HashSet::new(),
         regions: vec![],
@@ -2265,16 +2294,36 @@ impl<'a> Gen<'a> {
         // Debug builds: a chain over part of a `shared mut` object checks, before each
         // element, that the steps so far left it alone.
         let mut going = String::new();
-        if let Some(o) = self.shared_origin(&l.seq).filter(|o| !o.dynamic) {
+        // The places an element depends on, with the object of each kept in a variable.
+        let mut element: Vec<Origin> = vec![];
+        if let Some(o) = self.shared_origin(&l.seq) {
             let links = Self::links(&o);
             for (k, o) in links.iter().enumerate() {
+                if o.dynamic {
+                    let (decls, check) = self.dynamic_check(o, l.seq.span, false);
+                    for (ct, n, v) in decls {
+                        code.push_str(&format!("{} {} = {}; ", ct, n, v));
+                    }
+                    going.push_str(&check);
+                    element.push(o.clone());
+                    continue;
+                }
                 let f = self.shared_check_fn(o, k + 1 == links.len());
                 let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
                 code.push_str(&format!("void *{} = (void *)({}); uint32_t {} = {}({}); ", object, o.object, seen, f, object));
                 let check = format!("uni_view_check({}({}), {}, {})", f, object, seen, self.loc(l.seq.span));
                 going.push_str(&format!("{}; ", self.optional(Site::Check { region, func: f }, check)));
+                let mut link = o.clone();
+                link.object = object;
+                if k + 1 == links.len() && !link.deep {
+                    link.deep = true;
+                }
+                element.push(link);
             }
         }
+        let mut guarded: Vec<usize> = vec![];
+        let mut mapped = false;
+        let mut elem_guard: Option<(String, Option<Origin>)> = None;
         let first_value = match head {
             None => {
                 let i = self.fresh_name("i");
@@ -2301,6 +2350,12 @@ impl<'a> Gen<'a> {
                 let d = self.decl(&pt, &pl.c_name, &cur);
                 body.push_str(&d);
                 body.push(' ');
+                if !mapped {
+                    self.guard_element(p, &element, region, &mut guarded, &mut elem_guard, &mut body);
+                }
+            }
+            if stage.kind == ir::StageKind::Map {
+                mapped = true;
             }
             match stage.kind {
                 ir::StageKind::Map => {
@@ -2330,8 +2385,11 @@ impl<'a> Gen<'a> {
             let pl = self.local(p);
             let pt = self.c_type(&pl.ty);
             let d = self.decl(&pt, &pl.c_name, &cur);
-                body.push_str(&d);
-                body.push(' ');
+            body.push_str(&d);
+            body.push(' ');
+            if !mapped {
+                self.guard_element(p, &element, region, &mut guarded, &mut elem_guard, &mut body);
+            }
         }
         match sink {
             ir::SinkKind::ToList => {
@@ -2357,6 +2415,9 @@ impl<'a> Gen<'a> {
             }
         }
         body.push_str("} while (0); ");
+        for p in guarded {
+            self.origins.remove(&p);
+        }
         let temps = self.temps.pop().unwrap();
         let mut decls = String::new();
         let mut drops = String::new();
@@ -2973,6 +3034,13 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
             self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
         }
+        // And one per kind of place a `var` view given to a call may point into.
+        for (fname, ty, j) in std::mem::take(&mut self.shared_hold_fns) {
+            let rt = self.rc_type(&ty);
+            let n = sites.hold[&(ty.clone(), j)];
+            fn_protos.push_str(&format!("static void {}(void *q, int32_t d);\n", fname));
+            self.funcs.push_str(&format!("static void {}(void *q, int32_t d) {{\n    (({} *)q)->hold[{}] += (uint32_t)d;\n}}\n\n", fname, rt, n));
+        }
         while let Some(t) = self.pending_rc.pop().or_else(|| {
             // The types that waited for their definition, and the boxes they need.
             while let Some((name, t)) = self.pending_ptr.pop() {
@@ -3345,6 +3413,7 @@ impl<'a> Gen<'a> {
         self.temps = vec![];
         self.origins = HashMap::new();
         self.mut_via = HashMap::new();
+        self.handle_depth = None;
         let region = self.open_region();
         self.fn_regions.insert(fid, region);
         self.view_regions = vec![region];
@@ -3396,6 +3465,7 @@ impl<'a> Gen<'a> {
         self.temps = vec![];
         self.origins = HashMap::new();
         self.mut_via = HashMap::new();
+        self.handle_depth = None;
         let region = self.open_region();
         self.fn_regions.insert(fid, region);
         self.view_regions = vec![region];
@@ -3733,9 +3803,12 @@ impl<'a> Gen<'a> {
 
     fn stmt(&mut self, s: &Stmt) {
         let outer = self.cur_line.clone();
+        let (use_checks, ran) = (self.use_checks, self.ran);
         self.line_directive(s);
         self.stmt_inner(s);
         self.cur_line = outer;
+        self.use_checks = use_checks;
+        self.ran |= ran;
     }
 
     fn stmt_inner(&mut self, s: &Stmt) {
@@ -4147,6 +4220,43 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
+        // A value that may run code is worked out before the place, which it may change: the
+        // place is then worked out, and the views it is reached through checked, as they are
+        // after it. (C leaves the order of the two sides open.)
+        let map_put = op.is_none() && matches!(&place.kind, K::Index(m, _) if matches!(m.ty, Ty::Map(..)));
+        let reorder = !is_simple(value) && !map_put && !matches!(place.kind, K::Local(id) if !self.local(id).by_ref);
+        if reorder {
+            let target_view = op.is_none()
+                && (crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View && !(self.local(r).by_ref && self.local(r).mutable)).unwrap_or(false)
+                    || crate::check::through_pointer(place));
+            let v = if target_view { self.borrow(value) } else { self.expr(value) };
+            let (ct, t) = (self.c_type(&value.ty), self.fresh_name("v"));
+            self.line(&format!("{{ {} {} = {};", ct, t, v));
+            let mut ids = vec![];
+            let mut probe = place.clone();
+            ir::walk_expr_mut(&mut probe, &mut |e| {
+                if let K::Local(id) = e.kind {
+                    ids.push(id);
+                }
+            });
+            ids.dedup();
+            let use_checks = std::mem::replace(&mut self.use_checks, false);
+            for id in ids {
+                let checks = self.local_checks(id, span);
+                if !checks.is_empty() {
+                    self.line(checks.trim_end());
+                }
+            }
+            let hoisted = ir::Expr { kind: K::Hoisted(t, false, false), ty: value.ty.clone(), span: value.span };
+            self.assign_ordered(place, op, &hoisted, span);
+            self.use_checks = use_checks;
+            self.line("}");
+            return;
+        }
+        self.assign_ordered(place, op, value, span);
+    }
+
+    fn assign_ordered(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span) {
         let late = computed_handle(place);
         if !late {
             if let Some(bump) = self.shared_bump(place, span) {
@@ -4649,22 +4759,65 @@ impl<'a> Gen<'a> {
     /// of a tuple or list. While a later part runs, what an earlier one points into inside a
     /// `shared mut` object is held, as a call's arguments are.
     fn in_order(&mut self, parts: &[&ir::Expr], ty: &Ty, span: Span, gen: impl FnOnce(&mut Self) -> String) -> String {
-        let last = parts.iter().rposition(|e| !is_simple(e)).unwrap_or(0);
-        let given: Vec<(&ir::Expr, ParamMode)> = parts[..last].iter().map(|e| (*e, ParamMode::Read)).collect();
-        let (before, after, region) = self.call_guards(&given, span);
+        let parts: Vec<(&ir::Expr, ParamMode)> = parts.iter().map(|e| (*e, ParamMode::Read)).collect();
+        self.in_order_modes(&parts, ty, span, false, gen)
+    }
+
+    /// `in_order` for parts read or changed as `mode` says: the arguments of a builtin.
+    /// `place` when the result is a place, which it stays.
+    fn in_order_modes(&mut self, parts: &[(&ir::Expr, ParamMode)], ty: &Ty, span: Span, place: bool, gen: impl FnOnce(&mut Self) -> String) -> String {
+        let last = parts.iter().rposition(|(e, _)| !is_simple(e)).unwrap_or(0);
+        let given: Vec<(&ir::Expr, ParamMode)> = parts[..last].to_vec();
+        let (before, mut after, region) = self.call_guards(&given, span);
+        // A part reached through a handle worked out by a call or an index is held from when
+        // it has been worked out (`expr`).
+        let saved = std::mem::take(&mut self.late_parts);
+        let saved_after = std::mem::take(&mut self.late_after);
+        if let Some(r) = region {
+            for (e, mode) in &given {
+                if computed_handle(e) && self.viewed(e, *mode) {
+                    self.late_parts.push((*e as *const ir::Expr as usize, r));
+                }
+            }
+        }
         let code = gen(self);
+        after.push_str(&std::mem::replace(&mut self.late_after, saved_after));
+        self.late_parts = saved;
         if let Some(r) = region {
             self.close_region(r);
         }
-        if before.is_empty() {
+        if before.is_empty() && after.is_empty() {
             return code;
         }
+        if matches!(ty, Ty::Void | Ty::Never) {
+            return format!("({{ {}{}; {}}})", before, code, after);
+        }
         let (ct, r) = (self.c_type(ty), self.fresh_name("cr"));
+        if let Some(inner) = deref_inner(&code) {
+            return format!("(*({{ {}{} *{} = {}; {}{}; }}))", before, ct, r, inner, after, r);
+        }
+        if place {
+            return format!("(*({{ {}{} *{} = &({}); {}{}; }}))", before, ct, r, code, after, r);
+        }
         format!("({{ {}{} {} = {}; {}{}; }})", before, ct, r, code, after, r)
+    }
+
+    /// Whether a call given `e` this way reads what it points into.
+    fn viewed(&self, e: &ir::Expr, mode: ParamMode) -> bool {
+        mode == ParamMode::Mut || (mode == ParamMode::Read && (self.owned(&e.ty) || crate::check::is_view_type(&e.ty)))
     }
 
     /// The address of a `mut` argument, which the call may change.
     fn mut_arg(&mut self, e: &ir::Expr) -> String {
+        // Held once it has been worked out and its change counted (`in_order_modes`).
+        let key = e as *const ir::Expr as usize;
+        if let Some(i) = self.late_parts.iter().position(|(p, _)| *p == key) {
+            let (_, region) = self.late_parts.remove(i);
+            let code = self.mut_arg(e);
+            let (code, dec) = self.late_hold(e, &code, false, region);
+            self.late_after.push_str(&dec);
+            return code;
+        }
         let lv = self.lvalue(e);
         match self.shared_bump(e, e.span) {
             // The handle is known once the place is worked out.
@@ -4701,7 +4854,7 @@ impl<'a> Gen<'a> {
                     o.guard = None;
                     Box::new(o)
                 });
-                return Some(Origin { object: handle, ty, path: vec![], deep: false, guard: None, region: 0, dynamic: false, outer });
+                return Some(Origin { object: handle, ty, path: vec![], deep: false, guard: None, region: 0, dynamic: false, outer, held: None });
             }
             K::Local(id) => return self.origins.get(id).cloned(),
             K::Field(b, i) => (*i as u32, b),
@@ -4833,6 +4986,9 @@ impl<'a> Gen<'a> {
             if let Some((ty, ks)) = check_fn(name) {
                 read.extend(ks.into_iter().map(|k| (ty.clone(), k)));
             }
+        }
+        for (_, ty, j) in &self.shared_hold_fns {
+            held.insert((ty.clone(), *j));
         }
         for (i, site) in self.sites.iter().enumerate() {
             match site {
@@ -5001,6 +5157,20 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// The function that counts a call as holding, or no longer holding, a place of this kind,
+    /// for a `var` view given to a call. Such holds are always kept.
+    fn shared_hold_fn(&mut self, o: &Origin) -> String {
+        let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
+        let found = self.shared_hold_fns.iter().find(|(_, t, k)| *t == o.ty && *k == j).map(|c| c.0.clone());
+        if let Some(name) = found {
+            return name;
+        }
+        self.rc_type(&o.ty);
+        let name = format!("uni_hold_{}", self.shared_hold_fns.len());
+        self.shared_hold_fns.push((name.clone(), o.ty.clone(), j));
+        name
+    }
+
     /// The function that adds up the counters a view of this kind depends on.
     fn shared_check_fn(&mut self, o: &Origin, is_loop: bool) -> String {
         let found = self.shared_checks.iter().find(|(_, t, p, d, l)| *t == o.ty && *p == o.path && *d == o.deep && *l == is_loop).map(|c| c.0.clone());
@@ -5027,12 +5197,20 @@ impl<'a> Gen<'a> {
         // A `var` view may be pointed somewhere else later, and a view made from one does not
         // know where that points: what they depend on is kept in variables.
         if rebound || origin.as_ref().map(|o| o.dynamic).unwrap_or(false) {
-            let (object, seen, f) = (self.fresh_name("gb"), self.fresh_name("gs"), self.fresh_name("gf"));
-            for (ct, n) in [("void *", &object), ("uint32_t", &seen), ("uni_ver_fn", &f)] {
-                let d = self.decl(ct, n, "0");
-                self.line(&d);
+            // One guard for each place it may depend on, outermost first: a place holding a
+            // handle may be on the way (`Origin::outer`).
+            let mut o: Option<Origin> = None;
+            for _ in 0..self.handle_depth() {
+                let (object, seen, f, h) = (self.fresh_name("gb"), self.fresh_name("gs"), self.fresh_name("gf"), self.fresh_name("gh"));
+                for (ct, n) in [("void *", &object), ("uint32_t", &seen), ("uni_ver_fn", &f), ("uni_hold_fn", &h)] {
+                    let d = self.decl(ct, n, "0");
+                    self.line(&d);
+                }
+                let guard = Some((self.lname(&seen), self.lname(&f)));
+                let held = Some(self.lname(&h));
+                o = Some(Origin { object: self.lname(&object), ty: Ty::Poison, path: vec![], deep: true, guard, region: 0, dynamic: true, outer: o.map(Box::new), held });
             }
-            let o = Origin { object: self.lname(&object), ty: Ty::Poison, path: vec![], deep: true, guard: Some((self.lname(&seen), self.lname(&f))), region: 0, dynamic: true, outer: None };
+            let o = o.expect("a guard");
             self.point_guard(&o, origin);
             self.origins.insert(id, o);
             return;
@@ -5089,20 +5267,58 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// Sets the variables of a `var` view's guard for the value it was just given.
+    /// Sets the variables of a `var` view's guards for the value it was just given: the
+    /// innermost for the place it points into, those before it for the places holding a
+    /// handle on the way, and none for the rest.
     fn point_guard(&mut self, guard: &Origin, value: Option<Origin>) {
-        let Some((seen, f)) = &guard.guard else { return };
-        match value {
-            None => self.line(&format!("{} = 0;", guard.object)),
-            Some(Origin { object, guard: Some((s2, f2)), dynamic: true, .. }) => {
-                self.line(&format!("{} = {}; {} = {}; {} = {};", guard.object, object, seen, s2, f, f2));
+        let slots = Self::links(guard);
+        let mut values = value.map(|v| Self::links(&v)).unwrap_or_default();
+        // `handle_depth` counts every place on the way, so this does not happen.
+        if values.len() > slots.len() {
+            values.drain(..values.len() - slots.len());
+        }
+        let unused = slots.len() - values.len();
+        for (k, slot) in slots.iter().enumerate() {
+            let (Some((seen, f)), Some(h)) = (&slot.guard, &slot.held) else { continue };
+            if k < unused {
+                self.line(&format!("{} = 0;", slot.object));
+                continue;
             }
-            Some(o) => {
-                let vf = self.shared_check_fn(&o, false);
-                self.kept_checks.insert(vf.clone());
-                self.line(&format!("{} = (void *)({}); {} = {}({}); {} = {};", guard.object, o.object, seen, vf, guard.object, f, vf));
+            match &values[k - unused] {
+                Origin { object, guard: Some((s2, f2)), dynamic: true, held: Some(h2), .. } => {
+                    self.line(&format!("{} = {}; {} = {}; {} = {}; {} = {};", slot.object, object, seen, s2, f, f2, h, h2));
+                }
+                Origin { dynamic: true, .. } => self.line(&format!("{} = 0;", slot.object)),
+                o => {
+                    let vf = self.shared_check_fn(o, false);
+                    self.kept_checks.insert(vf.clone());
+                    let hf = self.shared_hold_fn(o);
+                    self.line(&format!("{} = (void *)({}); {} = {}({}); {} = {}; {} = {};", slot.object, o.object, seen, vf, slot.object, f, vf, h, hf));
+                }
             }
         }
+    }
+
+    /// How many places holding a handle a view in this function can depend on, with the
+    /// place it points into: the longest chain of `shared mut` handles in one of its places.
+    fn handle_depth(&mut self) -> usize {
+        if let Some(d) = self.handle_depth {
+            return d;
+        }
+        // Follows `shared_origin`.
+        fn chain(e: &ir::Expr) -> usize {
+            match &e.kind {
+                K::Coerce(Coerce::SharedDeref, h) => usize::from(matches!(h.ty, Ty::Shared(_, true))) + chain(h),
+                K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => chain(b),
+                K::Call(_, _, args) | K::Builtin(_, args) => args.iter().map(|a| chain(&a.expr)).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        let mut body = self.f.expect("a function").body.clone();
+        let mut d = 1;
+        ir::walk_block_mut(&mut body, &mut |e| d = d.max(chain(e)));
+        self.handle_depth = Some(d);
+        d
     }
 
     /// A `for` loop is about to go through `seq`. If that is inside a `shared mut` object, its
@@ -5110,12 +5326,19 @@ impl<'a> Gen<'a> {
     /// loop's region is open.
     fn loop_guard(&mut self, seq: &ir::Expr) -> Option<String> {
         let o = self.shared_origin(seq)?;
-        if o.dynamic {
-            return None;
-        }
         let links = Self::links(&o);
         let mut checks = String::new();
         for (k, o) in links.iter().enumerate() {
+            if o.dynamic {
+                // A `var` view: where it points as the loop starts.
+                let (decls, check) = self.dynamic_check(o, seq.span, true);
+                for (ct, n, v) in decls {
+                    let d = self.decl(ct, &n, &v);
+                    self.line(&d);
+                }
+                checks.push_str(&check);
+                continue;
+            }
             // A place holding a handle on the way is a view of the handle, not a sequence.
             let f = self.shared_check_fn(o, k + 1 == links.len());
             let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
@@ -5129,6 +5352,54 @@ impl<'a> Gen<'a> {
             checks.push_str(&format!("{}; ", self.optional(Site::Check { region, func: f }, check)));
         }
         Some(checks.trim_end().to_string())
+    }
+
+    /// A step of an iterator chain is given an element, a view into a `shared mut` object:
+    /// its uses are checked, as a `for` loop's element is, against the counters as they were
+    /// when the element was taken (`element` says where those are; `taken` keeps them once
+    /// taken, with the C that takes them at the start of `body`).
+    fn guard_element(&mut self, p: usize, element: &[Origin], region: usize, guarded: &mut Vec<usize>, taken: &mut Option<(String, Option<Origin>)>, body: &mut String) {
+        let l = self.local(p);
+        if element.is_empty() || !(l.by_ref || crate::check::is_view_type(&l.ty) || (l.kind == LocalKind::View && self.owned(&l.ty))) {
+            return;
+        }
+        if taken.is_none() {
+            let mut code = String::new();
+            let mut prev: Option<Origin> = None;
+            for link in element {
+                let mut o = link.clone();
+                o.outer = prev.map(Box::new);
+                if !o.dynamic {
+                    o.guard = None;
+                    let f = self.shared_check_fn(&o, false);
+                    let seen = self.fresh_name("gs");
+                    code.push_str(&format!("uint32_t {} = {}({}); ", seen, f, o.object));
+                    o.guard = Some((seen, f));
+                    o.region = region;
+                }
+                prev = Some(o);
+            }
+            *body = format!("{}{}", code, body);
+            *taken = Some((code, prev));
+        }
+        if let Some((_, Some(o))) = taken {
+            self.origins.insert(p, o.clone());
+            guarded.push(p);
+            // The steps before may have changed the object, and those after may.
+            self.use_checks = true;
+            self.ran = true;
+        }
+    }
+
+    /// A copy of a `var` view's guard as it is now, to check later: the variables to declare,
+    /// with their C type and value, and the check, which is always kept. `local` when the
+    /// variables are declared with `decl`, which may put them in an async function's frame.
+    fn dynamic_check(&mut self, o: &Origin, span: Span, local: bool) -> (Vec<(&'static str, String, String)>, String) {
+        let Some((seen, f)) = o.guard.clone() else { return (vec![], String::new()) };
+        let (object, s2, f2) = (self.fresh_name("gb"), self.fresh_name("gs"), self.fresh_name("gf"));
+        let decls = vec![("void *", object.clone(), o.object.clone()), ("uint32_t", s2.clone(), seen), ("uni_ver_fn", f2.clone(), f)];
+        let (object, s2, f2) = if local { (self.lname(&object), self.lname(&s2), self.lname(&f2)) } else { (object, s2, f2) };
+        (decls, format!("if ({}) uni_view_check({}({}), {}, {}); ", object, f2, object, s2, self.loc(span)))
     }
 
     /// A call is given places inside `shared mut` objects, to read or to change. While it
@@ -5171,15 +5442,19 @@ impl<'a> Gen<'a> {
                 held.push((e, if k + 1 == links.len() { mode } else { ParamMode::Read }, o.clone()));
             }
         }
+        // What is read is held before a change is checked against the holds, so that a call
+        // that changes one argument cannot change what another points into.
+        held.sort_by_key(|(_, mode, _)| *mode == ParamMode::Mut);
         for (e, mode, o) in held {
             let object = self.fresh_name("gb");
             if o.dynamic {
                 // Where a `var` view points is known only as the program runs: it is checked
                 // when the call comes back.
-                let Some((_, f)) = &o.guard else { continue };
-                let seen = self.fresh_name("gs");
-                before.push_str(&format!("void *{} = {}; uint32_t {} = {} ? {}({}) : 0; ", object, o.object, seen, object, f, object));
-                after.push_str(&format!("if ({}) uni_view_check({}({}), {}, {}); ", object, f, object, seen, self.loc(span)));
+                // It is held as it is now, through the function its guard keeps.
+                let (Some((_, f)), Some(h)) = (&o.guard, &o.held) else { continue };
+                let (seen, hf) = (self.fresh_name("gs"), self.fresh_name("gh"));
+                before.push_str(&format!("void *{} = {}; uni_hold_fn {} = {}; uint32_t {} = 0; if ({}) {{ {} = {}({}); {}({}, 1); }} ", object, o.object, hf, h, seen, object, seen, f, object, hf, object));
+                after.push_str(&format!("if ({}) {{ {}({}, -1); uni_view_check({}({}), {}, {}); }} ", object, hf, object, f, object, seen, self.loc(span)));
                 continue;
             }
             let rt = self.rc_type(&o.ty);
@@ -5208,29 +5483,45 @@ impl<'a> Gen<'a> {
         let mut after = String::new();
         let Some(region) = region else { return after };
         for (i, &(e, mode)) in given.iter().enumerate() {
-            let viewed = mode == ParamMode::Read && (self.owned(&e.ty) || crate::check::is_view_type(&e.ty));
-            if (!viewed && mode != ParamMode::Mut) || !computed_handle(e) || i >= out.len() {
+            if !self.viewed(e, mode) || !computed_handle(e) || i >= out.len() {
                 continue;
             }
-            let Some(o) = self.shared_origin(e).filter(|o| !o.dynamic) else { continue };
-            let mut inc = String::new();
-            for o in Self::links(&o) {
-                let rt = self.rc_type(&o.ty);
-                let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
-                self.sites.push(Site::Hold { region, ty: o.ty.clone(), j });
-                let site = self.sites.len() - 1;
-                let object = format!("(({} *)({}))", rt, o.object);
-                inc.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]++", object))));
-                after.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]--", object))));
-            }
-            let a = self.fresh_name("a");
-            out[i] = format!("({{ __typeof__({}) {} = {}; {}{}; }})", out[i], a, out[i], inc, a);
+            let (code, dec) = self.late_hold(e, &out[i], false, region);
+            out[i] = code;
+            after.push_str(&dec);
         }
         after
     }
 
+    /// Holds what `e`, whose C is `code`, points into from when it has been worked out (see
+    /// `late_holds`). Returns the C for `e` that does that, a place still when `place`, and
+    /// the C that gives the hold back.
+    fn late_hold(&mut self, e: &ir::Expr, code: &str, place: bool, region: usize) -> (String, String) {
+        let Some(o) = self.shared_origin(e).filter(|o| !o.dynamic) else { return (code.to_string(), String::new()) };
+        let (mut inc, mut dec) = (String::new(), String::new());
+        for o in Self::links(&o) {
+            let rt = self.rc_type(&o.ty);
+            let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
+            self.sites.push(Site::Hold { region, ty: o.ty.clone(), j });
+            let site = self.sites.len() - 1;
+            let object = format!("(({} *)({}))", rt, o.object);
+            inc.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]++", object))));
+            dec.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]--", object))));
+        }
+        let a = self.fresh_name("a");
+        let code = if place {
+            format!("(*({{ __typeof__(&({})) {} = &({}); {}{}; }}))", code, a, code, inc, a)
+        } else {
+            format!("({{ __typeof__({}) {} = {}; {}{}; }})", code, a, code, inc, a)
+        };
+        (code, dec)
+    }
+
     /// Before a statement: the views it uses must not have had their object changed.
     fn view_checks(&mut self, s: &Stmt) {
+        self.use_checks = false;
+        // A loop's condition is worked out again after its body.
+        self.ran = matches!(s, Stmt::While { .. });
         if self.origins.is_empty() || self.origins.values().all(|o| o.guard.is_none() && o.outer.is_none()) {
             return;
         }
@@ -5257,30 +5548,57 @@ impl<'a> Gen<'a> {
             _ => {}
         }
         let mut used: Vec<usize> = vec![];
+        let mut runs = self.ran;
         for h in heads {
             let mut probe = h.clone();
-            ir::walk_expr_mut(&mut probe, &mut |e| {
-                if let K::Local(id) = e.kind {
+            ir::walk_expr_mut(&mut probe, &mut |e| match e.kind {
+                K::Local(id) => {
                     if !used.contains(&id) {
                         used.push(id);
                     }
                 }
+                K::Call(..) | K::CallValue(..) | K::IfaceCall(..) | K::DynCall(..) | K::CCall(..) | K::Builtin(..) | K::Iter(_) | K::Interp(_) | K::Await(_) => runs = true,
+                _ => {}
             });
             span = span.or(Some(h.span));
         }
         let Some(span) = span else { return };
-        for id in used {
-            let Some(o) = self.origins.get(&id).cloned() else { continue };
-            let loc = self.loc(span);
-            for link in Self::links(&o) {
-                let Origin { object, guard: Some((seen, f)), dynamic, region, .. } = link else { continue };
-                if dynamic {
-                    self.line(&format!("if ({}) uni_view_check({}({}), {}, {});", object, f, object, seen, loc));
-                } else {
-                    let check = self.optional(Site::Check { region, func: f.clone() }, format!("uni_view_check({}({}), {}, {})", f, object, seen, loc));
-                    self.line(&format!("{};", check));
-                }
+        for &id in &used {
+            let checks = self.local_checks(id, span);
+            if !checks.is_empty() {
+                self.line(checks.trim_end());
+                self.use_checks |= runs;
             }
+        }
+    }
+
+    /// The checks of a view kept in a variable, if it points into a `shared mut` object:
+    /// each place it depends on, outermost first, must not have changed.
+    fn local_checks(&mut self, id: usize, span: Span) -> String {
+        let Some(o) = self.origins.get(&id).cloned() else { return String::new() };
+        let loc = self.loc(span);
+        let mut out = String::new();
+        for link in Self::links(&o) {
+            let Origin { object, guard: Some((seen, f)), dynamic, region, .. } = link else { continue };
+            if dynamic {
+                out.push_str(&format!("if ({}) uni_view_check({}({}), {}, {}); ", object, f, object, seen, loc));
+            } else {
+                let check = self.optional(Site::Check { region, func: f.clone() }, format!("uni_view_check({}({}), {}, {})", f, object, seen, loc));
+                out.push_str(&format!("{}; ", check));
+            }
+        }
+        out
+    }
+
+    /// Whether `e` uses a view whose uses are checked (`use_checks`): it must then be worked
+    /// out in order with what may change its object.
+    fn uses_checked_view(&self, e: &ir::Expr) -> bool {
+        if !self.use_checks {
+            return false;
+        }
+        match &e.kind {
+            K::Local(id) => self.origins.get(id).is_some_and(|o| o.guard.is_some() || o.outer.is_some()),
+            _ => ir::children(e).into_iter().any(|c| self.uses_checked_view(c)),
         }
     }
 
@@ -5292,7 +5610,7 @@ impl<'a> Gen<'a> {
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
         let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && items[k + 1..].iter().any(|(e, _)| may_leave(e)));
-        let hoist = moves_wait || items.iter().filter(|(e, _)| !is_simple(e)).count() >= 2;
+        let hoist = moves_wait || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
         for (k, (e, p)) in items.iter().enumerate() {
@@ -5355,6 +5673,28 @@ impl<'a> Gen<'a> {
     }
 
     fn expr(&mut self, e: &ir::Expr) -> String {
+        if !self.late_parts.is_empty() {
+            let key = e as *const ir::Expr as usize;
+            if let Some(i) = self.late_parts.iter().position(|(p, _)| *p == key) {
+                let (_, region) = self.late_parts.remove(i);
+                let code = self.expr(e);
+                let (code, dec) = self.late_hold(e, &code, is_lvalue(self.p, e), region);
+                self.late_after.push_str(&dec);
+                return code;
+            }
+        }
+        if !self.use_checks {
+            return self.expr_kind(e);
+        }
+        // What runs code may change a `shared mut` object: a view used after it is checked.
+        let code = self.expr_kind(e);
+        if matches!(e.kind, K::Call(..) | K::CallValue(..) | K::IfaceCall(..) | K::DynCall(..) | K::CCall(..) | K::Builtin(..) | K::Iter(_) | K::Interp(_)) {
+            self.ran = true;
+        }
+        code
+    }
+
+    fn expr_kind(&mut self, e: &ir::Expr) -> String {
         let span = e.span;
         match &e.kind {
             K::Int(v) => match &e.ty {
@@ -5385,7 +5725,16 @@ impl<'a> Gen<'a> {
                 }
                 format!("({{ {}{}; }})", code, s)
             }
-            K::Local(id) => self.local_ref(*id),
+            K::Local(id) => {
+                let r = self.local_ref(*id);
+                if self.use_checks && self.ran {
+                    let checks = self.local_checks(*id, span);
+                    if !checks.is_empty() {
+                        return format!("(*({{ {}&{}; }}))", checks, r);
+                    }
+                }
+                r
+            }
             K::MathConst(c) => format!("UNI_{}", c),
             K::Field(b, i) => {
                 let base = self.borrow(b);
@@ -5409,7 +5758,7 @@ impl<'a> Gen<'a> {
                 Ty::Map(..) | Ty::Set(_) => format!("{}.c.len", self.borrow(b)),
                 _ => format!("{}.len", self.borrow(b)),
             },
-            K::Index(b, i) => self.in_order(&[b, i], &e.ty, span, |g| g.index(b, i, span)),
+            K::Index(b, i) => self.in_order_modes(&[(b, ParamMode::Read), (i, ParamMode::Read)], &e.ty, span, true, |g| g.index(b, i, span)),
             K::SliceRange(b, lo, hi, inclusive) => self.slice_range(b, lo, hi, *inclusive, span, &e.ty),
             K::Call(fid, _, args) => {
                 let f = &self.p.fns[*fid];
@@ -5853,7 +6202,9 @@ impl<'a> Gen<'a> {
         let idx = self.expr(i);
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
-        if !self.debug() {
+        // A base held once it is worked out (`in_order`) is worked out before the index.
+        let late = self.late_parts.iter().any(|(p, _)| *p == b as *const ir::Expr as usize);
+        if !self.debug() && !late {
             let base = if matches!(b.ty, Ty::Slice(_)) && !is_lvalue(self.p, b) && !self.fresh(b) { format!("({})", self.expr(b)) } else { self.borrow(b) };
             return format!("{}.{}[{}]", base, field, idx);
         }
@@ -5864,6 +6215,9 @@ impl<'a> Gen<'a> {
             Ty::Array(_, n) => format!("INT64_C({})", n),
             _ => format!("{}->len", p),
         };
+        if !self.debug() {
+            return format!("(*({{ {} *{} = &{}; &{}->{}[{}]; }}))", bt, p, lv, p, field, idx);
+        }
         format!("(*({{ {} *{} = &{}; &{}->{}[uni_check_index({}, {}, {})]; }}))", bt, p, lv, p, field, idx, len, self.loc(span))
     }
 
@@ -6279,6 +6633,17 @@ impl<'a> Gen<'a> {
         // noted where it is generated.
         if args.iter().any(|a| matches!(a.expr.ty, Ty::Fn(..)) && !matches!(a.expr.kind, K::Closure(_))) {
             self.note(|r| r.any = true);
+        }
+        // What an argument points into is held while later ones are worked out and the
+        // builtin runs, as a call's arguments are.
+        // (`sort_by` and `retain` hold theirs while their closure runs.)
+        if args.len() >= 2 && !matches!(b, Builtin::ListSortBy | Builtin::ListRetain) && !std::mem::replace(&mut self.in_builtin, false) {
+            let parts: Vec<(&ir::Expr, ParamMode)> = args.iter().map(|a| (&a.expr, a.mode)).collect();
+            let place = matches!(b, Builtin::MapSlot | Builtin::MutexLock);
+            return self.in_order_modes(&parts, ty, span, place, |g| {
+                g.in_builtin = true;
+                g.builtin(b, args, ty, span)
+            });
         }
         // `text.push("{a},{b}\n")` writes the pieces straight into `text`, with no string in
         // between, unless a piece reads `text` itself.

@@ -189,12 +189,30 @@ fixed, each with a regression test, and the example no longer works around them.
     move now waits for the other arguments. `compiler/tests/programs/drop_order.uni`,
     `drop_containers.uni`, `drop_tasks.uni` and `interface_own_self.uni`.
 
+17. **The last ways around the `shared mut` checks are closed.** A `var` view made through a
+    handle kept in another `shared mut` object depended only on the object it pointed into,
+    so replacing the handle freed what it viewed; it now keeps a guard for each place on the
+    way, as a `const` view does. An operand of a comparison, or the base of an index,
+    reached through a handle worked out by a call or an index (`bags[0].items[0] ==
+    wipe(b)`) is held from when it has been worked out. Looking for more found that checks
+    made at the start of a statement missed changes made in the middle of it: a `var` view
+    given to a call was checked only when the call came back, after the call had read freed
+    memory; a builtin's receiver was not held while its later arguments ran
+    (`a.lists[0].push(wipe(b))` freed the list and pushed onto it); a view used after a call
+    in the same statement (`wipe(b) + first.len`), and the element a step of an iterator
+    chain is given, were not checked again; a call given a closure using a view and, as
+    `mut`, what the view points into could change it first; and the two sides of an
+    assignment were worked out in the order the C compiler chose, so
+    `lists[0][1] = refill(mut lists)` wrote into a freed list even through one handle. Now
+    builtins hold what they are given as calls do, a `var` view given to a call is held
+    wherever it points, a view used after code that may change its object is checked where
+    it is used, a call holds what it reads before it checks what it changes, and an
+    assignment works out its value first (SPEC.md section 6). The C-parity gate is
+    unchanged. `compiler/tests/programs/shared_mut_nested.uni` (also under AddressSanitizer)
+    and eight new cases in `debug_traps`.
+
 ### Still open
 
-- **A `var` view made through a handle kept in another `shared mut` object** depends only on
-  the object it points into, not on the place holding the handle; a `const` view depends on
-  both. An operand of a comparison reached through a handle worked out by a call or an
-  index is not held while the later operand runs.
 - **A number literal first in a `match` arm still sets the arm type** when that arm is an
   `if` expression or a binary expression of literals: in
   `match x { 0 => (6 & 15) * 2, _ => small_u8 }` the first arm makes it `i64`. Fixing it

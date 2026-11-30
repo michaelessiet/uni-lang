@@ -190,9 +190,6 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
-- A `var` view made through a handle kept in another `shared mut` object is
-  checked against the object it points into, not against the place holding the
-  handle (section 15).
 - Closures cannot be copied (E0138), nor values whose type has `drop` and no `copy`
   (E0311), so neither can be boxed as `any I`, whose box can be copied.
 - Inside a generic function a type parameter may stand for an owned type, so it
