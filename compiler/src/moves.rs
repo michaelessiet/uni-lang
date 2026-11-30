@@ -113,9 +113,6 @@ impl<T: Clone + PartialEq> Locals<T> {
         Locals { chunks, len }
     }
 
-    fn len(&self) -> usize {
-        self.len
-    }
 
     /// Sets a value, leaving its chunk shared when the value is already that.
     fn set(&mut self, i: usize, value: T) {
@@ -243,6 +240,10 @@ struct Mc<'a> {
     exiting: bool,
     /// The function's mutable views.
     exclusives: Vec<LocalId>,
+    /// The locals that may point into others: views, locals held by pointer, and the
+    /// closure's captures that alias others. No other local ever has a borrow, so a change
+    /// looks only at these.
+    pointers: Vec<LocalId>,
 }
 
 /// Checks one function; returns what it reports and the captures it may change.
@@ -250,9 +251,13 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
     let f = &p.fns[fid];
     let n = f.locals.len();
     let mut st = State { moved: Locals::new(n, vec![]), borrows: Locals::new(n, vec![]), via: Locals::new(n, vec![]), stale: Locals::new(n, None), loops: vec![], dead: false };
+    let mut pointers: Vec<LocalId> = (0..n).filter(|&i| f.locals[i].by_ref || f.locals[i].kind == LocalKind::View || is_view_type(&f.locals[i].ty)).collect();
     for (view, owner) in shared.aliases.get(&fid).cloned().unwrap_or_default() {
         st.borrows[view].push(Borrow { root: owner, path: vec![], deep: true });
+        pointers.push(view);
     }
+    pointers.sort_unstable();
+    pointers.dedup();
     let mut mc = Mc {
         p,
         f,
@@ -274,6 +279,7 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
         loop_defers: vec![],
         exiting: false,
         exclusives: (0..n).filter(|&i| f.locals[i].by_ref && f.locals[i].mutable && matches!(f.locals[i].kind, LocalKind::View | LocalKind::Owning)).collect(),
+        pointers,
     };
     mc.block(&f.body, &mut st);
     (mc.diags, mc.changed_captures)
@@ -876,7 +882,8 @@ impl<'a> Mc<'a> {
             };
             self.diags.push(d);
         }
-        for v in 0..st.borrows.len() {
+        for k in 0..self.pointers.len() {
+            let v = self.pointers[k];
             // A mutable view ended by the use of its owner in this very change is ended by the change.
             // Looked at before it is changed, so that chunks shared with other states stay shared.
             let ends = matches!(&st.stale[v], Some(s @ Stale { why: Why::Use(None), .. }) if at.lo <= s.at.lo && s.at.hi <= at.hi && s.at.lo == place.span.lo);

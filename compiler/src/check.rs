@@ -168,6 +168,9 @@ struct ConstInfo<'a> {
 struct Ctx {
     locals: Vec<ir::Local>,
     scopes: Vec<Vec<usize>>,
+    /// The locals in `scopes` by name, each with the depth of its scope: looking a name up
+    /// through every scope made a function with many locals quadratic.
+    by_name: HashMap<String, Vec<(usize, usize)>>,
     ret: Ty,
     ret_span: Option<Span>,
     fn_name: String,
@@ -221,6 +224,7 @@ impl Ctx {
         Ctx {
             locals: vec![],
             scopes: vec![vec![]],
+            by_name: HashMap::new(),
             ret: Ty::Void,
             ret_span: None,
             fn_name: String::new(),
@@ -2948,6 +2952,8 @@ impl<'a> Checker<'a> {
         self.cur.local_loops.push(depth);
         if name != "_" {
             self.cur.scopes.last_mut().unwrap().push(id);
+            let depth = self.cur.scopes.len() - 1;
+            self.cur.by_name.entry(name.to_string()).or_default().push((depth, id));
         }
         id
     }
@@ -2999,26 +3005,26 @@ impl<'a> Checker<'a> {
         c.local_refs.push(vec![]);
         c.local_loops.push(0);
         c.scopes[0].push(id);
+        c.by_name.entry(c.locals[id].name.clone()).or_default().push((0, id));
         c.captures.push((parent, id, by_ref));
         id
     }
 
     fn lookup_local(&self, name: &str) -> Option<usize> {
-        for scope in self.cur.scopes.iter().rev() {
-            for &id in scope.iter().rev() {
-                if self.cur.locals[id].name == name {
-                    return Some(id);
-                }
-            }
-        }
-        None
+        lookup_in(&self.cur, name)
     }
 
     fn push_scope(&mut self) {
         self.cur.scopes.push(vec![]);
     }
     fn pop_scope(&mut self) {
-        self.cur.scopes.pop();
+        if let Some(gone) = self.cur.scopes.pop() {
+            for id in gone {
+                if let Some(ids) = self.cur.by_name.get_mut(&self.cur.locals[id].name) {
+                    ids.retain(|&(_, x)| x != id);
+                }
+            }
+        }
     }
 
     fn check_fn(&mut self, fid: usize) {
@@ -9983,15 +9989,10 @@ fn unique_c_name(c: &mut Ctx, first: String, base: &str) -> String {
     c_name
 }
 
+/// The visible local of that name: of the innermost scope that has one, the last declared.
 fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
-    for scope in c.scopes.iter().rev() {
-        for &id in scope.iter().rev() {
-            if c.locals[id].name == name {
-                return Some(id);
-            }
-        }
-    }
-    None
+    // Within a scope, locals come in the order of their numbers.
+    c.by_name.get(name)?.iter().max().map(|&(_, id)| id)
 }
 
 fn unsupported(what: &str, span: Span) -> Diagnostic {
