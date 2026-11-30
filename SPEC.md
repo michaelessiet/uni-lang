@@ -182,7 +182,7 @@ interpolation stays on one line. C strings are written on one line.
 | `[T; N]` | Fixed array of `N` values, stored inline |
 | `[T]` | View of consecutive `T` values. The borrowed form of arrays and `List<T>` |
 | `List<T>`, `Map<K, V>`, `Set<T>` | Owned collections |
-| `Box<T>` | Owned single heap value; needed for recursive types. Its fields and methods are reached through it (`b.x`), and it converts to `T` where a `T` is wanted (`const p: Point = b`) |
+| `Box<T>` | Owned single heap value; needed for recursive types. It stands for the value inside it: see **Boxes** below |
 | `(A, B)` | Tuple; fields are `.0`, `.1` |
 | `T?` | Optional: `Some(value)` or `None` |
 | `Result<T>`, `Result<T, E>` | Success or error (section 9) |
@@ -194,6 +194,25 @@ interpolation stays on one line. C strings are written on one line.
 `type Name = Other` declares an alias: the two names are the same type, and the
 alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
 and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
+
+**Boxes.** A `Box<T>` has one owner and no identity of its own, so wherever
+it is used for what it holds, it reaches through to the `T`, at the cost of
+one pointer load:
+
+- fields and methods: `b.x`, `b.area()`;
+- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`;
+- patterns look inside it: `Leaf` and `Node(v, Leaf, _)` match a
+  `Box<Tree>` by the tree it holds (section 9.2). A name or `_` stands for
+  the box itself;
+- `b.*` is the value itself, a place like a field: `print(b.*)`,
+  `b.* = Point { x: 0.0, y: 0.0 }`, `b.* += 1`. A compound assignment needs
+  it, since `b += 1` would change the box (E0104, with the fix);
+- it converts to `T` where a `T` is wanted, as a view: `const p: Point = b`,
+  `area(b)`.
+
+Taking the value out moves it, as for a field (section 10.2):
+`consume(b.*)` frees the box and leaves `b` moved. A `Box<any I>` is reached
+only through its methods.
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
@@ -255,7 +274,7 @@ Precedence, highest first:
 
 | Level | Operators |
 |---|---|
-| 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` |
+| 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` (a raw pointer or a box) |
 | 2 | unary `-x`, `!x`, `~x`, `&x` (address-of, `unsafe` only) |
 | 3 | `as` |
 | 4 | `*  /  %  *%` |
@@ -281,6 +300,9 @@ Precedence, highest first:
   function.
 - `==` and `!=` compare structurally and work on any type whose parts are
   comparable. `<` and friends require the `Ord` interface.
+- An operand that is a `Box<T>` stands for the `T` inside it (section 4):
+  `count + 1` with `count: Box<i64>`, and `a == b` compares what two boxes
+  hold.
 - `await` (section 21) applies to the calls, fields and indexing after it, and
   `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
@@ -545,6 +567,12 @@ match s {
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
   `match self { Group(mut items) => items.push(x), _ => {} }`.
+- A box is matched by what it holds. A pattern other than a name or `_`,
+  given a `Box<T>`, matches the `T` inside it, at any depth: with
+  `left: Box<Tree<T>>`, `Node(v, Leaf, _)` matches a node whose left child is
+  a leaf, and `match b { Leaf => 0, Node(_, _, _) => 1 }` matches a `Box<Tree>`.
+  A name binds the box itself, as a view; on a temporary the arm may take it,
+  or the parts of the value inside it (section 10.2).
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
   union.
 - Enums may be generic. Type arguments are inferred from the payloads or the
@@ -712,7 +740,13 @@ const c = b.copy()          // an explicit, independent copy
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
   the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
   freed when the `match` ends. Parts inside a value whose type has `drop` stay
-  where they are (E0310).
+  where they are (E0310). A temporary box is taken the same way:
+  `match parse(text) { Node(v, left, _) => keep(left) }` with
+  `parse(text): Box<Tree>` moves `left` out of the tree in the box, and the box
+  and the rest of the tree are freed when the `match` ends.
+- `b.*` moves the value out of a box it owns, as a field is moved out of a
+  local variable: `consume(b.*)` leaves `b` moved, and the box itself is
+  freed at the end of its scope.
 
 ### 10.3 Views
 

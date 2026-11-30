@@ -3736,6 +3736,18 @@ impl<'a> Checker<'a> {
             return;
         }
         self.check_mutable(&place, target.span, None);
+        // `b += 1` on a `Box<i64>` changes the value inside it, which is written `b.* += 1`.
+        if let (Some(op), Ty::Boxed(inner)) = (op, &place.ty) {
+            if inner.is_numeric() {
+                let text = self.text(target.span);
+                self.err(
+                    Diagnostic::new("E0104", format!("`{}=` needs a number, and `{}` is a `{}`", op.text(), text, self.show(&place.ty)), op_span, format!("the number inside the box is `{}.*`", text))
+                        .fix(format!("change the number inside: write `{}.* {}=`", text, op.text()), vec![edit(Span::empty_at(target.span.hi), ".*")]),
+                );
+                self.expr(value, Some(inner));
+                return;
+            }
+        }
         let ty = place.ty.clone();
         let v = self.expr_as(value, &ty);
         let v = match op {
@@ -4727,19 +4739,41 @@ impl<'a> Checker<'a> {
 
     /// Checks two operands that must have the same type, letting a literal take the other side's type.
     fn unify_pair(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>) -> (ir::Expr, ir::Expr) {
-        // A literal takes its type from the other side, whichever side it is on: `1 == x`,
-        // and `(1, "a") == pair` with `pair: (u8, String)`.
+        self.unify_operands(l, r, exp, false)
+    }
+
+    /// The two sides of a binary operator or of a comparison. A literal takes its type from
+    /// the other side, whichever side it is on: `1 == x`, and `(1, "a") == pair` with
+    /// `pair: (u8, String)`. With `unbox`, an operand that is a `Box<T>` stands for the `T`
+    /// inside it, as operators read the value: `b + 1`, `b < c`, `0 == b`.
+    fn unify_operands(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>, unbox: bool) -> (ir::Expr, ir::Expr) {
         let literal = |e: &ast::Expr| is_untyped_literal(e) || is_compound_literal(e);
         if literal(l) && !literal(r) {
             let re = self.expr(r, exp);
+            let re = if unbox { self.unbox(re) } else { re };
             let le = self.expr(l, Some(&re.ty.clone()));
             (le, re)
         } else {
             let le = self.expr(l, exp);
+            let le = if unbox { self.unbox(le) } else { le };
             let lt = le.ty.clone();
             let re = self.expr(r, Some(&lt));
+            let re = if unbox { self.unbox(re) } else { re };
             (le, re)
         }
+    }
+
+    /// The value inside a `Box<T>` (or a box of a box), for an operator; anything else as it is.
+    fn unbox(&mut self, mut e: ir::Expr) -> ir::Expr {
+        while let Ty::Boxed(inner) = &e.ty {
+            if matches!(**inner, Ty::Any(_)) {
+                break;
+            }
+            let t = (**inner).clone();
+            let span = e.span;
+            e = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(e)), t, span);
+        }
+        e
     }
 
     pub fn expr(&mut self, e: &ast::Expr, exp: Option<&Ty>) -> ir::Expr {
@@ -4866,14 +4900,21 @@ impl<'a> Checker<'a> {
                 self.mk(K::AddrOf(Box::new(v)), t, span)
             }
             ast::ExprKind::Deref(x) => {
-                self.need_unsafe("`.*`", span);
                 let v = self.expr(x, None);
+                // `b.*` is the value inside a box, and needs no `unsafe`.
+                if let Ty::Boxed(inner) = &v.ty {
+                    if !matches!(**inner, Ty::Any(_)) {
+                        let t = (**inner).clone();
+                        return self.mk(K::Coerce(Coerce::BoxDeref, Box::new(v)), t, span);
+                    }
+                }
+                self.need_unsafe("`.*`", span);
                 match v.ty.clone() {
                     Ty::Ptr(t) => self.mk(K::Deref(Box::new(v)), *t, span),
                     Ty::Poison => ir::Expr::poison(span),
                     other => {
                         let shown = self.show(&other);
-                        self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer, found `{}`", shown), x.span, "only raw pointers are dereferenced with `.*`"));
+                        self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer, found `{}`", shown), x.span, "only raw pointers and boxes are dereferenced with `.*`"));
                         ir::Expr::poison(span)
                     }
                 }
@@ -5687,6 +5728,7 @@ impl<'a> Checker<'a> {
                     return v;
                 }
                 let v = self.expr(x, exp);
+                let v = self.unbox(v);
                 let ok = match &v.ty {
                     Ty::Int(k) => k.signed(),
                     Ty::F32 | Ty::F64 | Ty::Poison => true,
@@ -5701,11 +5743,14 @@ impl<'a> Checker<'a> {
                 self.mk(K::Unary(op, Box::new(v)), t, span)
             }
             UnOp::Not => {
-                let v = self.expr_as(x, &Ty::Bool);
+                let v = self.expr(x, Some(&Ty::Bool));
+                let v = self.unbox(v);
+                let v = self.coerce(v, &Ty::Bool);
                 self.mk(K::Unary(op, Box::new(v)), Ty::Bool, span)
             }
             UnOp::BitNot => {
                 let v = self.expr(x, exp);
+                let v = self.unbox(v);
                 if !v.ty.is_int() && !v.ty.is_poison() {
                     let shown = self.show(&v.ty);
                     self.err(Diagnostic::new("E0104", format!("`~` cannot be used on `{}`", shown), span, "expected an integer"));
@@ -5772,7 +5817,7 @@ impl<'a> Checker<'a> {
             _ => {
                 // The operands have the value's type: a `Result<i64>` or `i64?` expected of `a * b`
                 // is an `i64` made into one afterwards.
-                let (mut a, mut b) = if op.is_comparison() { self.unify_pair(l, r, None) } else { self.unify_pair(l, r, exp.map(literal_target)) };
+                let (mut a, mut b) = if op.is_comparison() { self.unify_operands(l, r, None, true) } else { self.unify_operands(l, r, exp.map(literal_target), true) };
                 if a.ty.is_poison() || b.ty.is_poison() {
                     return ir::Expr::poison(span);
                 }
@@ -6129,6 +6174,7 @@ impl<'a> Checker<'a> {
             return self.int_literal(text, false, span, Some(&target));
         }
         let v = self.expr(x, None);
+        let v = self.unbox(v);
         if v.ty.is_poison() || target.is_poison() {
             return ir::Expr::poison(span);
         }
@@ -6774,7 +6820,7 @@ impl<'a> Checker<'a> {
                     reach[e] = true;
                     todo.extend(self.enums[e].variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())));
                 }
-                Ty::Option(a) => todo.push(*a),
+                Ty::Option(a) | Ty::Boxed(a) => todo.push(*a),
                 Ty::Result(a, b) => todo.extend([*a, *b]),
                 Ty::Tuple(ts) => todo.extend(ts),
                 _ => {}
@@ -6843,6 +6889,14 @@ impl<'a> Checker<'a> {
                 }
             }
             return ir::Pat::Wild;
+        }
+        // A box is matched by what it holds: `Leaf` against a `Box<Tree>` looks inside it. A
+        // name or `_` still stands for the box itself.
+        if let Ty::Boxed(inner) = ty {
+            if !matches!(**inner, Ty::Any(_)) && !matches!(p, ast::Pattern::Wild(_) | ast::Pattern::Bind(_) | ast::Pattern::MutBind(_)) {
+                let inner = (**inner).clone();
+                return ir::Pat::Deref(Box::new(self.pattern(p, &inner)));
+            }
         }
         let shown = self.show(ty);
         let mismatch = |c: &mut Self, what: &str, span: Span| {
