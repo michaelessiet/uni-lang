@@ -51,7 +51,7 @@ it again without changes compiles nothing.
 | `uni run FILE [ARGS]` | Build in debug mode and run. A folder means its `main.uni` |
 | `uni run --watch FILE` | The same, and again every time a file of the program changes |
 | `uni dev FILE` | Run, and put changed code into the running program without losing its state ([live reload](../live-reload.md)) |
-| `uni build FILE` | Build an executable named after the file. `--release` optimises it, `-o PATH` names it |
+| `uni build FILE` | Build an executable named after the file. `--release` optimises it, `-o PATH` names it; `--static`, `--target`, `--profile` and `--sanitize` are in [Building and shipping](building.md) |
 | `uni test [PATHS]` | Run the `test` blocks |
 | `uni check [PATHS]` | Report errors without building; `--json` for tools |
 | `uni fmt [PATHS]` | Rewrite files in the one canonical format; `--check` only lists them |
@@ -802,5 +802,7 @@ there too, inside `unsafe` (SPEC.md section 14).
 - [examples/](../../examples/README.md): programs that show each part of the language, up
   to an HTTP service and two terminal apps.
 - [SPEC.md](../../SPEC.md): the language in full, with the cost of every construct.
+- [Building and shipping](building.md): sanitizers, static executables, other machines,
+  reproducible builds; and [profiling](profiling.md) with perf and callgrind.
 - [Live reload](../live-reload.md) and [editor tools](../editor-tools.md).
 - [CONTRIBUTING.md](../../CONTRIBUTING.md), if you want to help.

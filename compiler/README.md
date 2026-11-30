@@ -42,15 +42,19 @@ its code, and the right one must compile and be canonically formatted.
 
 Debug builds use `-O0` (and `-g` with `uni build -g`) and contain the checks of SPEC.md section 15. Release
 builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
-reference; `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
+reference, and `-ffile-prefix-map` so they hold no path of the machine;
+`--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
 
 The C compiler is `$UNI_CC` if set, otherwise the first of `clang`, `cc` and
-`gcc` that runs. `$UNI_CFLAGS` adds flags (programs are always built with `-pthread`), which is how the compiler's own
-output is checked with sanitizers:
+`gcc` that runs. `$UNI_CFLAGS` adds flags (programs are always built with
+`-pthread`). `--sanitize`, `--static` and `--target` choose another compiler
+when the usual one cannot do it (`src/toolchain.rs`, and
+[docs/guide/building.md](../docs/guide/building.md)). The compiler's own output
+is checked with sanitizers this way:
 
 ```
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" uni run examples/11_ownership.uni
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" uni run examples/21_async.uni
+uni run --sanitize=address,undefined examples/11_ownership.uni
+uni run --sanitize=thread examples/21_async.uni
 ```
 
 ## What it supports

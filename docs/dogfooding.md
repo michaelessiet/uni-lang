@@ -31,7 +31,7 @@ uni test examples/24_notes_service
 
 The output (`examples/24_notes_service.out`) is deterministic. It runs clean under
 AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer
-(`UNI_CC=gcc UNI_CFLAGS="-fsanitize=..."`).
+(`uni run --sanitize=...`).
 
 ## What building it found
 

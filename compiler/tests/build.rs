@@ -224,7 +224,12 @@ fn release_builds_are_reproducible() {
     // Built from two folders with different paths: neither path, nor the scratch folder the
     // C compiler ran in, may end up in the executable.
     let dir = scratch("repro");
-    let mut variants: Vec<Vec<&str>> = vec![vec!["--release"], vec!["--profile"], vec!["--release", "--strip"]];
+    let mut variants: Vec<Vec<&str>> = vec![vec!["--release"], vec!["--release", "--strip"]];
+    // On macOS the linker records where the object files of a build with debug information
+    // were, which is a new temporary folder each time.
+    if cfg!(target_os = "linux") {
+        variants.push(vec!["--profile"]);
+    }
     if cfg!(target_os = "linux") && on_path("musl-gcc") {
         variants.push(vec!["--release", "--static"]);
     }

@@ -1865,11 +1865,13 @@ The first codes, each with a worked example in `examples/errors/`:
 
 | Command | Does |
 |---|---|
-| `uni run [--release] [--watch] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
+| `uni run [--release] [--watch] [--sanitize=list] [--profile] file.uni [args]` | Build (in debug mode unless `--release`) and run; a folder means its `main.uni`. With `--watch`, build and run again whenever a file of the program changes |
 | `uni dev file.uni [args]` | Run, and put changed code into the running program, keeping its state (below) |
 | `uni build file.uni [--release] [--checked] [--cpu native] [-g] [-o path]` | Build an executable. `--checked` with `--release` keeps the debug checks of section 15 in the optimised program; `--cpu native` targets this machine's processor; `-g` adds debug information for a C debugger |
+| `uni build file.uni [--profile] [--strip] [--static] [--target triple] [--sanitize=list]` | Build to ship or to examine (below): `--profile` (`-p`) a release build for profilers, `--strip` without symbols, `--static` with no shared libraries, `--target` for another machine, `--sanitize` with the C compiler's sanitizers |
+| `uni build file.uni --emit-c [-o path]` | Write the generated C (`-o -` prints it) instead of building |
 | `uni check [paths] [--json]` | Report errors and warnings without building |
-| `uni test [paths] [--filter text]` | Run `test` blocks, only those whose names contain `text` when given |
+| `uni test [paths] [--filter text] [--sanitize=list]` | Run `test` blocks, only those whose names contain `text` when given |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
 | `uni fix [paths]` | Apply every safe fix |
 | `uni explain [CODE]` | Describe an error code, with a wrong and a corrected program; with no code, list them all |
@@ -1911,7 +1913,9 @@ show a spinner while the C compiler runs, and end with a summary: `✓ Built
 app in 0.6s (debug, 612 KB)`, `✗ 2 errors`, and for tests a line per test
 with its time. Through a pipe or into a file they print exactly the plain
 text this document gives, with no colors or extra lines, so scripts and tools
-can rely on it. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
+can rely on it. The one such line is a release build's: `built PATH (release,
+588 KB)` on standard error, with `static`, the target, `stripped` or
+`profile` in the parentheses when they apply. `NO_COLOR=1` removes the colors; `FORCE_COLOR=1` gives the
 terminal form anywhere. Programs color their own `panic:` and `error:` lines
 by the same rules.
 
@@ -1961,6 +1965,31 @@ workspace symbols; inlay hints for types that were worked out; semantic
 tokens; and folding. `editors/` holds the extensions and grammars for
 editors and highlighters, and `uni lsp --help` says how to start it from any
 other editor.
+
+**Builds to ship and to examine.** [docs/guide/building.md](docs/guide/building.md)
+and [docs/guide/profiling.md](docs/guide/profiling.md) give the details.
+
+- `--sanitize=address,undefined,thread,leak` builds with the C compiler's
+  sanitizers, choosing a C compiler that has their runtime libraries (clang,
+  then gcc) or naming the libraries missing. `thread` excludes `address` and
+  `leak`. `uni run` and `uni test` stop the program at the first report.
+- `--profile` is a release build with frame pointers and the Uni line of
+  every statement in its debug information.
+- `--static` links with musl when `musl-gcc` or `zig` is installed and
+  statically with glibc otherwise, on Linux only. Such an executable cannot
+  load OpenSSL, SQLite or zlib: the build warns when the program imports a
+  module that loads one, and using it returns an error that says so.
+- `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
+  clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
+  runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux);
+  other targets, Windows among them, are refused before any C is compiled.
+  A musl target is static.
+- `--strip` leaves out the symbols.
+- A release build holds no path of the machine that built it and no time:
+  the same source and C compiler give the same bytes from any folder.
+- The `[build]` table of `uni.toml` gives `uni build` defaults: `release`,
+  `checked`, `profile`, `static` and `strip` (booleans), `cpu = "native"`,
+  `target` and `sanitize` (strings). Options on the command line add to them.
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

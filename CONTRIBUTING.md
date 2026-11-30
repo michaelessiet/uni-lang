@@ -42,6 +42,7 @@ builds with every check on. The suites:
 | `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
 | `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_MYSQL_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, `UNI_TEST_MONGODB_URL`, ...; `compiler/tests/databases/postgres_setup.sh` and `mysql_setup.sh` make PostgreSQL and MySQL servers); skipped otherwise |
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
+| `tests/build.rs` | Builds to ship: `--sanitize` finding a use after free, `--static`, `--target` (its errors, and an aarch64 build run under qemu where `aarch64-linux-gnu-gcc` is installed), reproducible release builds, `--profile` symbols, `--strip` and `[build]` in `uni.toml`; each part skipped where its tools are missing |
 
 `tests/examples.rs` holds most of the tests:
 
@@ -56,7 +57,7 @@ builds with every check on. The suites:
   they must still build, and `uni fix` must leave no warning.
 - `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
 - `sanitized_programs`: a few of those programs, about cancelled tasks and generic copies,
-  again under AddressSanitizer and its leak checker, where gcc can build with them.
+  again with `--sanitize=address,undefined`, where a C compiler here can build with them.
 - `module_errors`, `module_fixes_compile`: programs of several files that must not
   compile, in `compiler/tests/modules/`.
 - `debug_traps`: each check of a debug build stops with its message and position.
@@ -78,17 +79,19 @@ The tests keep their own build cache in `compiler/target/uni-test-cache`. Some t
 
 ### Sanitizers
 
-The generated C is checked with the C compiler's sanitizers through `UNI_CC` and
-`UNI_CFLAGS`. After a change to code generation or the runtime, run the examples it
-touches this way:
+The generated C is checked with the C compiler's sanitizers through `--sanitize`. After a
+change to code generation or the runtime, run the examples it touches this way:
 
 ```
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" compiler/target/release/uni run examples/11_ownership.uni
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=thread" compiler/target/release/uni run examples/21_async.uni
-UNI_CC=gcc UNI_CFLAGS="-fsanitize=address,undefined" compiler/target/release/uni run examples/24_notes_service
+compiler/target/release/uni run --sanitize=address,undefined examples/11_ownership.uni
+compiler/target/release/uni run --sanitize=thread examples/21_async.uni
+compiler/target/release/uni run --sanitize=address,undefined examples/24_notes_service
+compiler/target/release/uni run --sanitize=thread examples/24_notes_service
 ```
 
-The notes service runs clean under all three; keep it that way.
+`uni` picks a C compiler that has the sanitizers' runtime libraries (clang, then gcc), and
+says which library is missing when none has. The notes service runs clean under all of
+them; keep it that way. `uni test --sanitize=...` runs the tests of a file the same way.
 
 ### Benchmarks
 
@@ -252,6 +255,7 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves
 | `runtime_std.h` | The operating system: `io`, `fs`, `os`, `process`, sockets, TLS through OpenSSL loaded with `dlopen` |
 | `runtime_dev.h` | The function table and library loading for `uni dev` |
 | `cimport.rs` | `import c "header.h"`: reads the declarations a program uses from `clang -ast-dump` |
+| `toolchain.rs` | The C compiler for `--sanitize`, `--static` and `--target`, checked with a small program first; target triples and what the runtime supports |
 | `diag.rs` | The error format of SPEC.md section 18, as text and as JSON |
 | `explain.rs` | The `uni explain` entries, one per error code |
 | `fmt.rs` | `uni fmt`: the canonical layout, worked out from tokens so comments and line breaks are kept |
