@@ -116,7 +116,9 @@ cd fuzz && cargo build --release
 For each seed, `run` writes a program (`uni-fuzz gen SEED` prints it), runs `uni check`
 on it, builds it in debug, `--release` and `--release --checked` with clang and gcc and
 under gcc's ASan and UBSan, runs every build and compares their output, and checks that
-`uni fmt` gives a program it then leaves alone. Each function mixes the values it works out
+`uni fmt` gives a program it then leaves alone, with the same comments (programs may have
+documentation comments). A program with `test` blocks, some `@serial` or `@timeout`, also
+goes through `uni test`, whose tests must pass. Each function mixes the values it works out
 into a trace that `main` prints, so a wrong value anywhere shows. `--front` also gives
 `uni check`, `uni fmt` and `uni lsp` broken versions of each program: they must not panic
 or hang, `uni fmt` must be idempotent, and broken source that `uni check` accepts must
@@ -134,6 +136,7 @@ A failure is reported once per kind, with the first seed that showed it, and kep
 | `trap` | a debug-build check stopped a program the generator made safe |
 | `mismatch` | two builds printed different things |
 | `fmt`, `lsp`, `json`, `timeout` | the tools misbehaved, or something hung |
+| `test` | `uni test` failed a program's generated `test` blocks |
 
 To work on one:
 
@@ -152,6 +155,42 @@ When the language gains something, teach `compiler/fuzz/src/gen.rs` to write it.
 it writes must be valid: it tracks each variable's type and whether it is moved or frozen by
 a view, copies owned values unless it moves a variable it will not use again, and guards
 every operation that can trap. CI runs a short fixed range of seeds on Linux.
+
+#### The standard library's parsers
+
+`uni-fuzz parsers` fuzzes the parts of the standard library that read input from outside:
+HTTP requests and responses (chunked bodies, headers, multipart, WebSocket frames), JSON,
+regular expressions, templates, BSON, gzip and zlib, dates, base64 and hex, database URLs,
+command-line arguments, SCRAM, and the replies of PostgreSQL, MySQL, Redis and MongoDB
+servers. Each file in `compiler/fuzz/targets/` is a Uni program that reads inputs on standard
+input, one per line in hexadecimal, and answers `ok` after each; one process takes hundreds of
+inputs. The network targets run a fake server in the same process: `http_server` writes each
+input to a real `http` server, and `http_client` and `db_clients` answer the clients with it
+(`db_clients` splits it into the server's turns at `\x7fTURN\x7f`).
+
+```
+./target/release/uni-fuzz parsers --time 600 --jobs 2      # every target, ten minutes
+./target/release/uni-fuzz parsers json,regex --replay      # only the corpus, two targets
+./target/release/uni-fuzz parser-one json FILE             # one input, in each build
+```
+
+Each target is built with `--sanitize=address,undefined`, in debug and with `--release`, and
+gets every file in `compiler/fuzz/corpus/TARGET/`, then inputs made from them by flipping
+bits, cutting, splicing, repeating (for deep nesting and long runs), putting in boundary
+numbers and lengths, bytes that are not UTF-8, and the words a target lists in its
+`// dict:` line. A failure is an input after which a target did not answer: a sanitizer
+report, a crash, a panic (most panics are a debug build's check, so a release build would have
+read or written out of bounds), an allocation over 2 GiB (`memory`), a check of the target's
+own (`check`, such as text that is not UTF-8 or a round trip that changed a value), or no answer
+within the target's time (`timeout`; `slow` if it does answer when run alone with more time).
+Each kind is kept once per target in `compiler/fuzz/work/parsers/failures/TARGET/`, as the input
+and a `.txt` with what went wrong.
+
+When one is fixed, add its input (or a smaller one) to `compiler/fuzz/corpus/TARGET/` as
+`regress-WHAT`, and a test in `compiler/tests/programs/` where it fits, such as
+`std_untrusted_input.uni`. CI replays the whole corpus and then fuzzes for a minute on Linux;
+`.github/workflows/fuzz-nightly.yml` runs both fuzzers for half an hour each night and keeps
+what they find as an artifact. A new parser gets a target here and a few valid inputs as seeds.
 
 ### Editor tooling
 

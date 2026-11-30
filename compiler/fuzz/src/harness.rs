@@ -404,6 +404,38 @@ pub fn fmt_check(ctx: &Ctx, file: &Path) -> Option<Failure> {
     if let Err(f) = check(ctx, &copy) {
         return Some(Failure { kind: "fmt".into(), build: "fmt".into(), key: format!("formatted program no longer checks: {}", f.key), detail: f.detail });
     }
+    // Comments are kept, each as it was but for the spaces around it.
+    let comments = |text: &str| -> Vec<String> {
+        let mut c: Vec<String> = text.lines().map(|l| l.trim()).filter(|l| l.starts_with("//")).map(|l| l.to_string()).collect();
+        c.sort();
+        c
+    };
+    let original = std::fs::read_to_string(file).ok()?;
+    if comments(&original) != comments(&once) {
+        let (a, b) = (comments(&original), comments(&once));
+        let lost: Vec<&String> = a.iter().filter(|x| !b.contains(x)).collect();
+        let gained: Vec<&String> = b.iter().filter(|x| !a.contains(x)).collect();
+        return Some(Failure { kind: "fmt".into(), build: "fmt".into(), key: "comments changed".into(), detail: format!("lost: {:?}\ngained: {:?}", lost, gained) });
+    }
+    None
+}
+
+/// `uni test` on a program with `test` blocks: every test passes.
+pub fn test_check(ctx: &Ctx, file: &Path) -> Option<Failure> {
+    let mut c = ctx.uni();
+    c.arg("test").arg("--timeout").arg("60").arg("--jobs").arg("2").arg(file);
+    let out = run_cmd(c, &ctx.dir, Duration::from_secs(240), None);
+    if let Some(p) = panic_in(&out) {
+        return Some(Failure { kind: "panic".into(), build: "test".into(), key: normalize(&p), detail: out.stderr });
+    }
+    if out.timed_out {
+        return Some(Failure { kind: "timeout".into(), build: "test".into(), key: "uni test hangs".into(), detail: String::new() });
+    }
+    let failed = out.stdout.lines().chain(out.stderr.lines()).find(|l| l.starts_with("FAILED") || l.contains("error[")).map(|l| l.to_string());
+    if out.code != Some(0) || failed.is_some() || !out.stdout.contains("generated test") {
+        let l = failed.unwrap_or_else(|| format!("exit status {:?}", out.code));
+        return Some(Failure { kind: "test".into(), build: "test".into(), key: normalize(&l), detail: format!("{}\n{}", out.stdout, out.stderr) });
+    }
     None
 }
 
@@ -698,6 +730,11 @@ pub fn one_seed(ctx: &Ctx, seed: u64, args: &Args, verbose: bool) -> (bool, Vec<
                 }
                 if let Some(f) = fmt_check(ctx, &file) {
                     fails.push((f, src.clone()));
+                }
+                if src.contains("\ntest \"") {
+                    if let Some(f) = test_check(ctx, &file) {
+                        fails.push((f, src.clone()));
+                    }
                 }
             }
         }

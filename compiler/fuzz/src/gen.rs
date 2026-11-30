@@ -256,6 +256,12 @@ pub struct Features {
     pub drops: bool,
     /// The program ends with a bug a debug build must stop at.
     pub trap: bool,
+    /// `Scorer` has a `take(own self)` method, called on boxes and values.
+    pub own_self: bool,
+    /// Documentation comments on items, for `uni fmt` to keep.
+    pub docs: bool,
+    /// `test` blocks, some `@serial` or `@timeout`, which `uni test` runs.
+    pub tests: bool,
 }
 
 pub const FEATURE_NAMES: &[&str] = &[
@@ -280,6 +286,9 @@ pub const FEATURE_NAMES: &[&str] = &[
     "two_locks",
     "drops",
     "trap",
+    "own_self",
+    "docs",
+    "tests",
 ];
 
 impl Features {
@@ -306,6 +315,9 @@ impl Features {
             two_locks: rng.pct(5),
             drops: rng.pct(40),
             trap: rng.pct(8),
+            own_self: rng.pct(50),
+            docs: rng.pct(40),
+            tests: rng.pct(30),
         }
     }
 
@@ -332,6 +344,9 @@ impl Features {
             "two_locks" => &mut self.two_locks,
             "drops" => &mut self.drops,
             "trap" => &mut self.trap,
+            "own_self" => &mut self.own_self,
+            "docs" => &mut self.docs,
+            "tests" => &mut self.tests,
             _ => return false,
         };
         *f = on;
@@ -3461,6 +3476,29 @@ impl Gen {
             return;
         }
         let v = self.fresh("v");
+        if self.feat.own_self && self.rng.pct(40) {
+            // A box and its copy (a new box), and `take(own self)` through the box and on a
+            // value: each moves what it is called on.
+            let si = *self.rng.pick(&scorers);
+            let lit = self.struct_lit(si, d.min(1));
+            let lit2 = self.struct_lit(si, d.min(1));
+            self.flush_pending();
+            let w = self.fresh("w");
+            let x = self.fresh("x");
+            self.line(&format!("const {}: Box<any Scorer> = Box.new({})", v, lit));
+            self.line(&format!("const {} = {}.copy()", w, v));
+            self.line(&format!("const {} = {}", x, lit2));
+            if self.f.trace {
+                self.need("hu_i64");
+                self.line(&format!("mix(mut t, hu_i64({}.score()))", w));
+                self.line(&format!("mix(mut t, hu_i64({}.take()))", v));
+                self.line(&format!("mix(mut t, hu_i64({}.take()))", x));
+                self.line(&format!("mix(mut t, hu_i64({}.take()))", w));
+            } else {
+                self.line(&format!("_ = {}.take() +% {}.take() +% {}.take()", v, x, w));
+            }
+            return;
+        }
         if self.rng.pct(50) {
             self.need("dynscore");
             let mut items = vec![];
@@ -3827,7 +3865,11 @@ impl Gen {
         self.out.push_str("struct Trace {\n    h: u64\n    n: i64\n}\n\n");
         self.out.push_str("fn mix(mut t: Trace, v: u64) {\n    t.h = (t.h ^ v) *% 1099511628211\n    t.n += 1\n}\n\n");
         if self.has_scorer {
-            self.out.push_str("interface Scorer {\n    fn score(self): i64\n}\n\n");
+            if self.feat.own_self {
+                self.out.push_str("interface Scorer {\n    fn score(self): i64\n    fn take(own self): i64\n}\n\n");
+            } else {
+                self.out.push_str("interface Scorer {\n    fn score(self): i64\n}\n\n");
+            }
         }
         for si in 0..self.structs.len() {
             let s = self.structs[si].clone();
@@ -3870,6 +3912,10 @@ impl Gen {
                 self.declare("self", Ty::Struct(si), VK::View);
                 let e = self.bx(&i64t(), 2);
                 let _ = writeln!(body, "\n    fn score(self): i64 {{\n        return {}\n    }}", e);
+                if self.feat.own_self {
+                    // Takes the value, which ends (and is dropped) when it returns.
+                    let _ = writeln!(body, "\n    fn take(own self): i64 {{\n        return self.score() +% self.n\n    }}");
+                }
             }
             if s.display {
                 let parts: Vec<String> = s.fields.iter().map(|f| format!("{{self.{}}}", f.name)).collect();
@@ -4141,6 +4187,9 @@ impl Gen {
             self.uses_async = true;
         }
         self.gen_main();
+        if self.feat.tests {
+            self.gen_tests();
+        }
         let mut head = items;
         if self.uses_math {
             head.push_str("import math\n");
@@ -4155,7 +4204,95 @@ impl Gen {
         while head.ends_with("\n\n") {
             head.pop();
         }
+        if self.feat.docs {
+            head = self.add_docs(&head);
+        }
         head
+    }
+
+    /// Documentation comments: `//!` for the module, `///` before some items, methods, fields
+    /// and variants, some of several lines, some with Markdown.
+    fn add_docs(&mut self, src: &str) -> String {
+        const WORDS: &[&str] = &[
+            "the", "value", "of", "a", "`list`", "*each*", "trace", "is", "kept", "**bold**", "and", "[link](https://example.com)", "é", "—", "x < y", "a_b", "#",
+            "{braces}", "\\", "\"quoted\"",
+        ];
+        let doc = |rng: &mut Rng, out: &mut String, indent: &str, marker: &str| {
+            let lines = if rng.pct(70) { 1 } else { rng.range(2, 4) };
+            for i in 0..lines {
+                let n = rng.range(1, 8);
+                let words: Vec<&str> = (0..n).map(|_| *rng.pick(WORDS)).collect();
+                if i == 1 && rng.pct(30) {
+                    out.push_str(&format!("{}{}\n", indent, marker));
+                }
+                let lead = if rng.pct(15) { "- " } else { "" };
+                out.push_str(&format!("{}{} {}{}\n", indent, marker, lead, words.join(" ")));
+            }
+        };
+        let mut out = String::new();
+        if self.rng.pct(60) {
+            doc(&mut self.rng, &mut out, "", "//!");
+            out.push('\n');
+        }
+        for line in src.lines() {
+            let t = line.trim_start();
+            let indent = &line[..line.len() - t.len()];
+            let item = t.starts_with("fn ") || t.starts_with("async fn ") || t.starts_with("struct ") || t.starts_with("enum ") || t.starts_with("interface ");
+            // A field (`f0: i64`, `n: i64`) or a variant (`V1(p0: u8)`) of a type.
+            let field = (t.starts_with('f') || t.starts_with("n:")) && !t.starts_with("fn ") && t.contains(": ") && !t.contains('(');
+            let member = indent == "    " && (field || t.starts_with('V'));
+            if (item && (indent.is_empty() || indent == "    ") && self.rng.pct(50)) || (member && self.rng.pct(25)) {
+                doc(&mut self.rng, &mut out, indent, "///");
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// `test` blocks after `main`: each calls the functions as `main` does, and asserts on the
+    /// trace. Some are `@serial`, some have a `@timeout`.
+    fn gen_tests(&mut self) {
+        let n = self.rng.range(1, 3);
+        for k in 0..n {
+            let index = self.fns.len();
+            self.f = Fctx { scopes: vec![vec![]], mult: 1, trace: true, print: true, index, ..Default::default() };
+            self.f.no_return = 1;
+            self.out.push('\n');
+            if self.rng.pct(40) {
+                self.out.push_str("@serial\n");
+            }
+            if self.rng.pct(40) {
+                self.out.push_str("@timeout(60)\n");
+            }
+            let _ = writeln!(self.out, "test \"generated test {}\" {{", k);
+            self.ind = 1;
+            self.line("var t = Trace { h: 1469598103934665603, n: 0 }");
+            self.declare("t", Ty::Struct(usize::MAX), VK::Var);
+            self.push_scope();
+            for i in 0..self.fns.len() {
+                let sig = self.fns[i].clone();
+                if sig.is_async || self.rng.pct(30) {
+                    continue;
+                }
+                let call = self.call_text(i, 2).unwrap();
+                self.flush_pending();
+                match &sig.ret {
+                    None => self.line(&call),
+                    Some(_) => self.line(&format!("_ = {}", call)),
+                }
+            }
+            let n = self.rng.range(0, 3) as u32;
+            for _ in 0..n {
+                if self.stmt(2) {
+                    break;
+                }
+            }
+            self.pop_scope();
+            self.line("assert t.n >= 0");
+            self.ind = 0;
+            self.out.push_str("}\n");
+        }
     }
 
     fn feature(&self, n: &str) -> bool {
