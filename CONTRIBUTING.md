@@ -160,7 +160,8 @@ every operation that can trap. CI runs a short fixed range of seeds on Linux.
 
 `uni-fuzz parsers` fuzzes the parts of the standard library that read input from outside:
 HTTP requests and responses (chunked bodies, headers, multipart, WebSocket frames), JSON,
-regular expressions, templates, BSON, gzip and zlib, dates, base64 and hex, database URLs,
+regular expressions, templates, BSON, gzip and zlib, dates (ISO 8601, patterns, mail and HTTP
+dates, POSIX zone rules and zone files), URLs, CSV, TOML, base64 and hex, database URLs,
 command-line arguments, SCRAM, and the replies of PostgreSQL, MySQL, Redis and MongoDB
 servers. Each file in `compiler/fuzz/targets/` is a Uni program that reads inputs on standard
 input, one per line in hexadecimal, and answers `ok` after each; one process takes hundreds of
@@ -314,8 +315,8 @@ yet, and the rules the generated C follows.
 
 ### How a standard library module reaches the operating system
 
-The modules written in Uni (`random`, `date`, `json`, `encoding`, `crypto`, `net`, `http`)
-call the internal `sys` module, which only they may import. Adding an operation takes four
+The modules written in Uni (`random`, `date`, `json`, `encoding`, `crypto`, `net`, `http`,
+`file`, `signal` and others) call the internal `sys` module, which only they may import. Adding an operation takes four
 steps, with `sys.unix_ms` as the pattern to follow:
 
 1. **`check.rs`, `std_fn`**: the name, its parameter types, its result, and whether it
