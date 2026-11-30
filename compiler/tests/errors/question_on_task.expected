@@ -1,0 +1,5 @@
+error[E0101]: `?` needs an optional or a `Result`, found `Task<Result<i64>>`
+  --> compiler/tests/errors/question_on_task.uni:6:11
+   |
+ 6 |     print(process.run("true", [])?)
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^ a task: `await` it in an async function, or call `run_blocking` outside async code

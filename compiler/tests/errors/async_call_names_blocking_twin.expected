@@ -1,0 +1,5 @@
+error[E0704]: `get` is async, so it can only be called from an async function
+  --> compiler/tests/errors/async_call_names_blocking_twin.uni:5:17
+   |
+ 5 |     const res = http.get("http://localhost/")
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ make the calling function `async fn` and `await` the result, or call `get_blocking`, which waits on this thread
