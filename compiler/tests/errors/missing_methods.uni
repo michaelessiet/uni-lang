@@ -1,0 +1,11 @@
+interface Store {
+    fn load(self, key: str): String?
+    @blocking
+    fn save(mut self, key: str, value: str)
+}
+
+struct Memory implements Store {
+    items: Map<String, String>
+}
+
+fn main() {}

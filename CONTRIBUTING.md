@@ -38,7 +38,7 @@ builds with every check on. The suites:
 |---|---|
 | `src/sha256.rs` | Known answers for the hash in `uni.lock` |
 | `tests/examples.rs` | The acceptance tests, below |
-| `tests/lsp.rs` | `uni lsp` driven as an editor would: hover, definition, references, rename, completion, signature help, errors as you type, fixes, formatting, symbols |
+| `tests/lsp.rs` | `uni lsp` driven as an editor would: hover, definition, type definition, implementation, references, highlights, rename, completion, signature help, call hierarchy, errors as you type, fixes (every fix `uni check` offers is a quick fix), formatting of a file or a range, symbols, selection ranges, code lenses, semantic tokens, cancelled requests |
 | `tests/reload.rs` | `uni dev` and `uni run --watch` on scratch programs edited while they run: state kept, closures made before a reload, an async `main`, a server taking new handlers |
 | `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_MYSQL_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, `UNI_TEST_MONGODB_URL`, ...; `compiler/tests/databases/postgres_setup.sh` and `mysql_setup.sh` make PostgreSQL and MySQL servers); skipped otherwise |
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
@@ -255,7 +255,7 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves
 | `diag.rs` | The error format of SPEC.md section 18, as text and as JSON |
 | `explain.rs` | The `uni explain` entries, one per error code |
 | `fmt.rs` | `uni fmt`: the canonical layout, worked out from tokens so comments and line breaks are kept |
-| `lsp.rs` | `uni lsp`, the language server, with `index.rs` (what the checker knows about each position) and `json.rs` |
+| `lsp.rs` | `uni lsp`, the language server, with `lsp/nav.rs` (type definition, implementation, call hierarchy, selection ranges, code lenses, semantic tokens, range formatting), `index.rs` (what the checker knows about each position) and `json.rs`. `bench/lsp/` measures it on a large project |
 | `dev.rs` | `uni run --watch` and `uni dev` |
 | `cache.rs` | The build cache, keyed by a hash of everything that went into an executable |
 | `ui.rs` | Colours, symbols, a spinner and status lines on a terminal; plain text through a pipe |

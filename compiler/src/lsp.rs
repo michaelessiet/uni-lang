@@ -15,6 +15,8 @@ use crate::json::{self, obj, Json};
 use crate::modules;
 use crate::source::{Source, Span};
 
+mod nav;
+
 pub const HELP: &str = "uni lsp: the Uni language server
 
 It speaks the Language Server Protocol on standard input and output. Editors start it
@@ -29,8 +31,10 @@ themselves; there is nothing to run by hand.
   Sublime      LSP package: \"clients\": {\"uni\": {\"command\": [\"uni\", \"lsp\"], \"selector\": \"source.uni\"}}
   Kate, others any client that can start a command: `uni lsp`, for files ending in .uni
 
-It provides errors as you type, formatting, fixes, hover, go to definition, references,
-rename, completion, signature help, symbols, inlay hints, semantic highlighting and folding.
+It provides errors as you type, formatting (of a file or a range), fixes, hover, go to
+definition, type definition and implementation, references, highlights, rename, completion,
+signature help, call hierarchy, symbols, inlay hints, semantic highlighting, folding,
+selection ranges, and Run and Debug above `main` and each test.
 editors/README.md has the full setup for each editor.
 ";
 
@@ -208,6 +212,10 @@ struct Server {
     /// Analyses no longer needed go to a thread that frees them: freeing a large program's
     /// trees and index takes a while, and nothing waits for it.
     dropper: std::sync::mpsc::Sender<Analysis>,
+    /// The semantic tokens last sent for each file, with their result id, for sending only
+    /// what changed.
+    tokens: HashMap<PathBuf, (String, Vec<i64>)>,
+    token_results: u64,
 }
 
 fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
@@ -538,7 +546,25 @@ impl Server {
         }
         let mut changes: Vec<(String, Vec<Json>)> = vec![];
         let old = &a.src.text[u.decl.lo as usize..u.decl.hi as usize];
-        for span in a.index.references(u.decl) {
+        // A method of an interface and the methods that implement it are renamed together.
+        let mut decls = vec![u.decl];
+        if u.kind == Kind::Method {
+            let mut i = 0;
+            while i < decls.len() {
+                for (k, v) in &a.index.impls {
+                    for (from, to) in [(k, v), (v, k)] {
+                        if *from == decls[i] && !decls.contains(to) && a.index.at(to.lo).map(|x| x.kind == Kind::Method).unwrap_or(false) {
+                            decls.push(*to);
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+        if decls.iter().any(|d| a.src.path_of(d.lo).starts_with("<std>/")) {
+            return self.fail(id, -32602, "this implements an interface of the standard library and cannot be renamed");
+        }
+        for span in decls.iter().flat_map(|d| a.index.references(*d)) {
             // A use under another name (`import m.{x as y}`) keeps that name.
             if &a.src.text[span.lo as usize..span.hi as usize] != old {
                 continue;
@@ -573,18 +599,21 @@ impl Server {
         let lo = a.offset(f, r.get("start").get("line").int().unwrap_or(0) as usize, r.get("start").get("character").int().unwrap_or(0) as usize);
         let hi = a.offset(f, r.get("end").get("line").int().unwrap_or(0) as usize, r.get("end").get("character").int().unwrap_or(0) as usize);
         let mut out = vec![];
-        // Only quick fixes are offered: a request for other kinds gets nothing.
+        // Quick fixes, and with `source.fixAll` every safe fix of the file at once, as
+        // `uni fix` applies them. A request for other kinds gets nothing.
         let only = params.get("context").get("only");
-        if !only.is_null() && !only.items().iter().any(|k| k.str().map(|k| k.is_empty() || "quickfix".starts_with(k) || k.starts_with("quickfix")).unwrap_or(false)) {
-            return Json::Arr(vec![]);
-        }
-        for d in &a.diags {
-            if a.src.file_index(d.span.lo) != f || d.span.hi < lo || d.span.lo > hi {
-                continue;
-            }
-            for fix in &d.fixes {
-                let mut changes: Vec<(String, Vec<Json>)> = vec![];
+        let wants = |kind: &str| only.is_null() || only.items().iter().any(|k| k.str().map(|k| k.is_empty() || kind.starts_with(k)).unwrap_or(false));
+        let edits_of = |fixes: &[&crate::diag::Fix]| {
+            let mut changes: Vec<(String, Vec<Json>)> = vec![];
+            let mut taken: Vec<Span> = vec![];
+            for fix in fixes {
+                // Two fixes may touch the same text: the first is kept.
+                let clash = |e: &crate::diag::Edit| taken.iter().any(|t| (t.lo < e.span.hi && e.span.lo < t.hi) || *t == e.span);
+                if fix.edits.iter().any(clash) {
+                    continue;
+                }
                 for e in &fix.edits {
+                    taken.push(e.span);
                     let Some(uri) = a.uri(a.src.file_index(e.span.lo)) else { continue };
                     let edit = obj([("range", a.range(e.span)), ("newText", e.replace.as_str().into())]);
                     match changes.iter_mut().find(|(k, _)| *k == uri) {
@@ -592,17 +621,33 @@ impl Server {
                         None => changes.push((uri, vec![edit])),
                     }
                 }
-                let mut title = fix.description.clone();
-                if let Some(c) = title.get(0..1) {
-                    title = format!("{}{}", c.to_uppercase(), &title[1..]);
+            }
+            obj([("changes", Json::Obj(changes.into_iter().map(|(k, v)| (k, v.into())).collect()))])
+        };
+        if wants("quickfix") {
+            let mut seen = HashSet::new();
+            for d in &a.diags {
+                if a.src.file_index(d.span.lo) != f || d.span.hi < lo || d.span.lo > hi {
+                    continue;
                 }
-                out.push(obj([
-                    ("title", title.into()),
-                    ("kind", "quickfix".into()),
-                    ("isPreferred", fix.safe.into()),
-                    ("diagnostics", vec![Self::diagnostic(&a, d)].into()),
-                    ("edit", obj([("changes", Json::Obj(changes.into_iter().map(|(k, v)| (k, v.into())).collect()))])),
-                ]));
+                for fix in &d.fixes {
+                    let mut title = fix.description.clone();
+                    if let Some(c) = title.get(0..1) {
+                        title = format!("{}{}", c.to_uppercase(), &title[1..]);
+                    }
+                    let edit = edits_of(&[fix]);
+                    // Errors that share a cause offer the same fix once.
+                    if !seen.insert((title.clone(), edit.text())) {
+                        continue;
+                    }
+                    out.push(obj([("title", title.into()), ("kind", "quickfix".into()), ("isPreferred", fix.safe.into()), ("diagnostics", vec![Self::diagnostic(&a, d)].into()), ("edit", edit)]));
+                }
+            }
+        }
+        if !only.is_null() && wants("source.fixAll") {
+            let safe: Vec<&crate::diag::Fix> = a.diags.iter().filter(|d| a.src.file_index(d.span.lo) == f).flat_map(|d| d.fixes.iter().filter(|x| x.safe)).collect();
+            if !safe.is_empty() {
+                out.push(obj([("title", "Apply every safe fix".into()), ("kind", "source.fixAll".into()), ("edit", edits_of(&safe))]));
             }
         }
         out.into()
@@ -895,34 +940,6 @@ impl Server {
         out.into()
     }
 
-    fn semantic_tokens(&mut self, params: &Json) -> Json {
-        let Some(path) = params.get("textDocument").get("uri").str().and_then(uri_to_path) else { return Json::Null };
-        let Some((a, f)) = self.analysis(&path) else { return Json::Null };
-        let file = &a.src.files[f];
-        let (lo, hi) = (file.base as u32, (file.base + file.len) as u32);
-        let mut data = vec![];
-        let (mut pl, mut pc, mut last_end) = (0usize, 0usize, lo);
-        for u in a.index.uses.iter().filter(|u| u.span.lo >= lo && u.span.hi <= hi) {
-            if u.span.lo < last_end || u.span.hi <= u.span.lo {
-                continue;
-            }
-            let (_, line, col) = a.position(u.span.lo);
-            let len = a.src.text[u.span.lo as usize..u.span.hi as usize].encode_utf16().count();
-            let mut mods = 0;
-            if u.span == u.decl {
-                mods |= 1;
-            }
-            if u.kind == Kind::Constant || (matches!(u.kind, Kind::Variable | Kind::Parameter) && !u.mutable) {
-                mods |= 2;
-            }
-            data.extend([Json::from(line - pl), Json::from(if line == pl { col - pc } else { col }), Json::from(len), Json::from(token_type(u.kind)), Json::from(mods as usize)]);
-            pl = line;
-            pc = col;
-            last_end = u.span.hi;
-        }
-        obj([("data", data.into())])
-    }
-
     fn handle(&mut self, msg: &Json) -> bool {
         let method = msg.get("method").str().unwrap_or("");
         let id = msg.get("id").clone();
@@ -938,14 +955,21 @@ impl Server {
                     ("referencesProvider", true.into()),
                     ("renameProvider", obj([("prepareProvider", true.into())])),
                     ("documentFormattingProvider", true.into()),
-                    ("codeActionProvider", obj([("codeActionKinds", vec![Json::from("quickfix")].into())])),
+                    ("documentRangeFormattingProvider", true.into()),
+                    ("typeDefinitionProvider", true.into()),
+                    ("implementationProvider", true.into()),
+                    ("documentHighlightProvider", true.into()),
+                    ("callHierarchyProvider", true.into()),
+                    ("selectionRangeProvider", true.into()),
+                    ("codeLensProvider", obj([("resolveProvider", false.into())])),
+                    ("codeActionProvider", obj([("codeActionKinds", vec![Json::from("quickfix"), Json::from("source.fixAll")].into())])),
                     ("completionProvider", obj([("triggerCharacters", vec![Json::from(".")].into())])),
                     ("signatureHelpProvider", obj([("triggerCharacters", vec![Json::from("("), Json::from(",")].into())])),
                     ("documentSymbolProvider", true.into()),
                     ("workspaceSymbolProvider", true.into()),
                     ("inlayHintProvider", true.into()),
                     ("foldingRangeProvider", true.into()),
-                    ("semanticTokensProvider", obj([("legend", legend), ("full", true.into())])),
+                    ("semanticTokensProvider", obj([("legend", legend), ("full", obj([("delta", true.into())])), ("range", true.into())])),
                 ]);
                 self.reply(&id, obj([("capabilities", caps), ("serverInfo", obj([("name", "uni".into()), ("version", env!("CARGO_PKG_VERSION").into())]))]));
             }
@@ -964,6 +988,7 @@ impl Server {
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => self.generation += 1,
             "textDocument/didClose" => {
                 if let Some(path) = params.get("textDocument").get("uri").str().and_then(uri_to_path) {
+                    self.tokens.remove(&path);
                     self.docs.remove(&path);
                     self.generation += 1;
                 }
@@ -1017,8 +1042,44 @@ impl Server {
                 let r = self.folding(&params);
                 self.reply(&id, r)
             }
-            "textDocument/semanticTokens/full" => {
-                let r = self.semantic_tokens(&params);
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" | "textDocument/semanticTokens/range" => {
+                let r = self.semantic_tokens(&params, method);
+                self.reply(&id, r)
+            }
+            "textDocument/typeDefinition" => {
+                let r = self.type_definition(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/implementation" => {
+                let r = self.implementation(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/documentHighlight" => {
+                let r = self.document_highlight(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let r = self.prepare_call_hierarchy(&params);
+                self.reply(&id, r)
+            }
+            "callHierarchy/incomingCalls" => {
+                let r = self.incoming_calls(&params);
+                self.reply(&id, r)
+            }
+            "callHierarchy/outgoingCalls" => {
+                let r = self.outgoing_calls(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/selectionRange" => {
+                let r = self.selection_ranges(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/codeLens" => {
+                let r = self.code_lenses(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/rangeFormatting" => {
+                let r = self.range_formatting(&params);
                 self.reply(&id, r)
             }
             _ if !id.is_null() && !method.is_empty() => self.fail(&id, -32601, &format!("`{}` is not supported", method)),
@@ -1078,7 +1139,7 @@ pub fn run(args: &[String]) -> i32 {
     let std_dir = std::env::temp_dir().join(format!("uni-std-{}", env!("CARGO_PKG_VERSION")));
     let (dropper, dropped) = std::sync::mpsc::channel::<Analysis>();
     std::thread::spawn(move || while dropped.recv().is_ok() {});
-    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir, dropper };
+    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir, dropper, tokens: HashMap::new(), token_results: 0 };
     let mut pending: Vec<PathBuf> = vec![];
     loop {
         let msg = if pending.is_empty() {

@@ -1853,13 +1853,13 @@ The first codes, each with a worked example in `examples/errors/`:
 | Code | Problem | Fix offered |
 |---|---|---|
 | `E0003` | A name is in the wrong case | Safe: rename every use |
-| `E0110` | Unknown name | Suggestion: the closest declared name |
+| `E0110` | Unknown name | Suggestions: the closest declared name; for a name a standard library module has, `module.name` with the import |
 | `E0118` | A `Result` used where its value is expected | Suggestions: add `?`, or add `?? fallback` |
 | `E0201` | Assignment to a `const` | Safe: change `const` to `var` |
 | `E0202` | A `mut` parameter passed without `mut` | Safe: add `mut` at the call |
 | `E0301` | Use of a moved value | Suggestions: use the new owner, or `.copy()` at the move |
 | `E0302` | A view type stored in a field | Suggestion: the owning type |
-| `E0401` | `match` does not cover a case | None |
+| `E0401` | `match` does not cover a case | Suggestion: an arm for each missing case, which stops the program |
 
 ## 19. Tooling [core]
 
