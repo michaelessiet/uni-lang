@@ -14,6 +14,7 @@ const MAX_DEPTH = 100
 /// A 12-byte identifier: 4 bytes of seconds since 1970, 5 random bytes chosen once per
 /// process, and a 3-byte counter. `bson.object_id()` makes a new one.
 pub struct ObjectId implements Display {
+    /// The 12 bytes, as BSON stores them.
     pub bytes: [u8; 12]
 
     /// The 24 hexadecimal digits.
@@ -26,6 +27,7 @@ pub struct ObjectId implements Display {
         return (self.bytes[0] as i64 << 24) | (self.bytes[1] as i64 << 16) | (self.bytes[2] as i64 << 8) | self.bytes[3] as i64
     }
 
+    /// The 24 hexadecimal digits, as `hex` gives.
     pub fn display(self): String {
         return self.hex()
     }
@@ -69,29 +71,47 @@ pub fn parse_object_id(text: str): Result<ObjectId> {
 /// A value in a document. The variants are the BSON types; `Undefined`, `DbPointer`,
 /// `JavaScript`, `Symbol` and `JavaScriptWithScope` are deprecated but still read and written.
 pub enum Value implements Display {
+    /// A 64-bit floating-point number.
     Double(value: f64)
+    /// A UTF-8 string.
     Text(value: String)
+    /// An embedded document.
     Doc(value: Document)
+    /// An array.
     Array(items: List<Value>)
+    /// Bytes with a subtype, as `bson.binary` makes.
     Binary(subtype: u8, data: List<u8>)
+    /// Deprecated: an undefined value.
     Undefined
+    /// An `ObjectId`.
     Id(value: ObjectId)
+    /// A boolean.
     Bool(value: bool)
     /// Milliseconds since 1970-01-01T00:00:00Z.
     DateTime(ms: i64)
+    /// `null`.
     Null
+    /// A regular expression with its options, as `i` or `ms`.
     Regex(pattern: String, options: String)
+    /// Deprecated: a reference to a document in another collection.
     DbPointer(ns: String, id: ObjectId)
+    /// Deprecated: JavaScript code.
     JavaScript(code: String)
+    /// Deprecated: a symbol.
     Symbol(value: String)
+    /// Deprecated: JavaScript code with its variables.
     JavaScriptWithScope(code: String, scope: Document)
+    /// A 32-bit integer.
     Int32(value: i32)
     /// `t` is seconds since 1970 and `i` an increment, as in MongoDB's oplog.
     Timestamp(t: u32, i: u32)
+    /// A 64-bit integer.
     Int64(value: i64)
     /// The 16 bytes of an IEEE 754-2008 decimal, in BSON's order (least significant first).
     Decimal128(bytes: [u8; 16])
+    /// Compares lower than every other value.
     MinKey
+    /// Compares higher than every other value.
     MaxKey
 
     /// The type's name as MongoDB's `$type` gives it: "double", "string", "object", "array",
@@ -150,6 +170,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// Whether it is `Null`.
     pub fn is_null(self): bool {
         return match self {
             Null => true,
@@ -157,6 +178,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// A copy of the text of a `Text`; `None` for other values.
     pub fn as_text(self): String? {
         return match self {
             Text(s) => Some(s.copy()),
@@ -184,6 +206,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// The boolean of a `Bool`; `None` for other values.
     pub fn as_bool(self): bool? {
         return match self {
             Bool(b) => Some(b),
@@ -191,6 +214,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// A copy of an embedded document; `None` for other values.
     pub fn as_doc(self): Document? {
         return match self {
             Doc(d) => Some(d.copy()),
@@ -198,6 +222,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// A copy of an array's items; `None` for other values.
     pub fn as_array(self): List<Value>? {
         return match self {
             Array(items) => Some(items.copy()),
@@ -205,6 +230,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// The `ObjectId` of an `Id`; `None` for other values.
     pub fn as_object_id(self): ObjectId? {
         return match self {
             Id(id) => Some(id),
@@ -272,7 +298,9 @@ pub enum Value implements Display {
 
 /// A named value in a document.
 pub struct Field {
+    /// The field's name.
     pub name: String
+    /// The field's value.
     pub value: Value
 }
 
@@ -286,6 +314,7 @@ pub struct Document implements Display {
         return self.list.len
     }
 
+    /// Whether it has no fields.
     pub fn is_empty(self): bool {
         return self.list.len == 0
     }
@@ -314,6 +343,7 @@ pub struct Document implements Display {
         return None
     }
 
+    /// Whether it has a field called `key`.
     pub fn has(self, key: str): bool {
         return self.index(key) != None
     }
@@ -339,41 +369,49 @@ pub struct Document implements Display {
         return self.list[i].value.as_text()
     }
 
+    /// The field as an integer: an `Int32`, an `Int64`, or a `Double` with no fraction.
     pub fn int(self, key: str): i64? {
         const i = self.index(key)?
         return self.list[i].value.as_int()
     }
 
+    /// The field as a number: a `Double`, an `Int32` or an `Int64`.
     pub fn number(self, key: str): f64? {
         const i = self.index(key)?
         return self.list[i].value.as_f64()
     }
 
+    /// The field as a boolean.
     pub fn bool(self, key: str): bool? {
         const i = self.index(key)?
         return self.list[i].value.as_bool()
     }
 
+    /// A copy of the field's embedded document.
     pub fn doc(self, key: str): Document? {
         const i = self.index(key)?
         return self.list[i].value.as_doc()
     }
 
+    /// A copy of the field's array.
     pub fn array(self, key: str): List<Value>? {
         const i = self.index(key)?
         return self.list[i].value.as_array()
     }
 
+    /// The field's `ObjectId`.
     pub fn object_id(self, key: str): ObjectId? {
         const i = self.index(key)?
         return self.list[i].value.as_object_id()
     }
 
+    /// The field's date, in milliseconds since 1970.
     pub fn datetime(self, key: str): i64? {
         const i = self.index(key)?
         return self.list[i].value.as_datetime()
     }
 
+    /// A copy of the field's bytes, whatever their subtype.
     pub fn binary(self, key: str): List<u8>? {
         const i = self.index(key)?
         return self.list[i].value.as_binary()
@@ -489,14 +527,17 @@ pub fn object(own fields: List<(String, Value)>): Value {
     return Value.Doc(doc(fields))
 }
 
+/// An array value.
 pub fn array(own items: List<Value>): Value {
     return Value.Array(items)
 }
 
+/// A string value.
 pub fn text(s: str): Value {
     return Value.Text(s.copy())
 }
 
+/// A `Double` value.
 pub fn double(x: f64): Value {
     return Value.Double(x)
 }
@@ -509,18 +550,22 @@ pub fn int(n: i64): Value {
     return Value.Int64(n)
 }
 
+/// An `Int32` value.
 pub fn int32(n: i32): Value {
     return Value.Int32(n)
 }
 
+/// An `Int64` value, whatever its size.
 pub fn int64(n: i64): Value {
     return Value.Int64(n)
 }
 
+/// A boolean value.
 pub fn boolean(b: bool): Value {
     return Value.Bool(b)
 }
 
+/// An `ObjectId` value.
 pub fn id(oid: ObjectId): Value {
     return Value.Id(oid)
 }
@@ -547,10 +592,12 @@ pub fn now(): Value {
     return Value.DateTime(sys.unix_ms())
 }
 
+/// A regular expression value; `options` are letters such as `i` (any case) and `m` (multi-line).
 pub fn regex(pattern: str, options: str = ""): Value {
     return Value.Regex(pattern.copy(), sorted(options))
 }
 
+/// A `Timestamp` value: `t` seconds since 1970 and the increment `i`.
 pub fn timestamp(t: u32, i: u32): Value {
     return Value.Timestamp(t, i)
 }
@@ -562,10 +609,12 @@ pub fn decimal(text: str): Result<Value> {
     return Value.Decimal128(b)
 }
 
+/// The value lower than every other.
 pub fn min_key(): Value {
     return Value.MinKey
 }
 
+/// The value higher than every other.
 pub fn max_key(): Value {
     return Value.MaxKey
 }
