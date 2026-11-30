@@ -218,6 +218,24 @@ fixed, each with a regression test, and the example no longer works around them.
     the same for the first branch of an `if`. (Found by `uni-fuzz`.)
     `compiler/tests/programs/literal_arms.uni`, `tests/errors/literal_arm_overflow.uni`.
 
+19. **Looking for more holes in the ownership rules** (views into collections changed
+    through methods, closures, interfaces, generics and `async`; views across `await`; moves
+    in loops and `match` guards; `defer` with moves; `drop` on every exit; partly moved
+    structs) found five more, each fixed with a test. A view into a `shared` object whose
+    handle is kept in a `shared mut` one was not checked at all; a `defer` used its views
+    unchecked when its block ended; a method could return a view reached through a
+    `shared mut` handle in its struct, which the caller could not check (E0317 now); an
+    argument that reads a variable a later one moves ran after the move with gcc, which
+    works out C arguments from the last (`take(b.name.copy(), b)` copied an emptied name,
+    and an async call read a handle its task had taken); and a `?` inside an interpolation
+    left the text made so far allocated. `uni build` of a file with tests and no `main`
+    panicked; it is E0502 now. The rest was refused at compile time or ran clean under
+    AddressSanitizer: changes while a view is in use, through each of those routes, are
+    E0308, E0208, E0209, E0212 or E0309; a view of a `shared mut` object across `await` is
+    checked and a mutable one refused (E0214); moves in loops and guards are E0301 and E0140;
+    `drop` runs once on `?`, `return`, `break`, `continue`, a cancelled task and a value
+    moved in one branch; and moving part of a value with `drop` is E0310.
+
 ### Still open
 
 Nothing from the last round.
