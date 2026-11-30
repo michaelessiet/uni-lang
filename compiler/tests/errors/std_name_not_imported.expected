@@ -1,0 +1,6 @@
+error[E0110]: unknown name `sqrt`
+  --> compiler/tests/errors/std_name_not_imported.uni:2:11
+   |
+ 2 |     print(sqrt(2.0))
+   |           ^^^^ not declared in this scope
+suggestion: import `math` and write `math.sqrt`

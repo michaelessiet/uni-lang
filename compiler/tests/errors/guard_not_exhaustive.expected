@@ -3,3 +3,4 @@ error[E0401]: `match` does not handle `Some(_)`
    |
  2 |     return match n {
    |            ^^^^^^^ every case of `i64?` must be handled; an arm with an `if` guard does not count
+suggestion: add an arm for `Some(_)`

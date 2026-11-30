@@ -5,3 +5,4 @@ error[E0401]: `match` does not handle `Amber`
    |                   ----- variant declared here
  4 |     return match light {
    |            ^^^^^^^^^^^ every variant of `Light` must be handled
+suggestion: add an arm for `Amber`

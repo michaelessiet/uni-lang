@@ -150,7 +150,7 @@ test('package.json names files that exist, and the JSON files parse', () => {
         for (const entry of entries) assert.ok(commands.has(entry.command), `menu names unknown command ${entry.command}`);
     }
     const types = c.debuggers[0].configurationSnippets.map((s) => s.body.type).sort();
-    assert.deepStrictEqual(types, ['lldb', 'lldb-dap', 'uni']);
+    assert.deepStrictEqual(types, ['cppdbg', 'lldb', 'lldb-dap', 'uni', 'uni']);
     for (const snippet of c.debuggers[0].configurationSnippets) {
         if (snippet.body.type !== 'uni') assert.strictEqual(snippet.body.preLaunchTask, 'uni: build debug');
     }
@@ -263,7 +263,7 @@ test('activate() registers the commands of package.json and starts `uni lsp`', a
     assert.strictEqual(log.providers.tasks.type, 'uni');
     assert.strictEqual(log.providers.debug.type, 'uni');
     assert.strictEqual(log.providers.content.scheme, 'uni-explain');
-    assert.ok(log.providers.codeLens && log.providers.codeActions);
+    assert.ok(log.providers.codeActions);
     assert.strictEqual(log.controllers.length, 1);
     assert.ok(context.subscriptions.length > 10);
 
@@ -278,10 +278,20 @@ test('activate() registers the commands of package.json and starts `uni lsp`', a
     const resolved = log.providers.tasks.provider.resolveTask({ name: 'mine', scope: 2, definition: { type: 'uni', command: 'check', args: ['src'] } });
     assert.deepStrictEqual(resolved.execution.args, ['check', 'src']);
 
-    // Run | Debug above main.
-    const lines = ['import os', '', 'async fn main(): Result<void> {', '}'];
-    const lenses = log.providers.codeLens.provideCodeLenses({ uri: null, lineCount: lines.length, lineAt: (i) => ({ text: lines[i] }) });
-    assert.deepStrictEqual(lenses.map((l) => [l.command.command, l.range.start.line]), [['uni.run', 2], ['uni.debug', 2]]);
+    // `uni: Run tests` runs every test of the folder.
+    const runTests = tasks.find((t) => t.name === 'Run tests');
+    assert.ok(runTests, 'the task `uni: Run tests`');
+    assert.deepStrictEqual(runTests.execution.args, ['test', '.']);
+    assert.strictEqual(runTests.group, 'test');
+    assert.deepStrictEqual(tasks.find((t) => t.name === 'Run tests with coverage').execution.args, ['test', '--coverage', '.']);
+
+    // The server puts Run and Debug above main and each test; `uni.codeLens: false` hides them.
+    const middleware = client.clientOptions.middleware.provideCodeLenses;
+    const document = { uri: current.vscode.Uri.file(path.join(repo, 'x.uni')) };
+    assert.deepStrictEqual(middleware(document, null, () => ['lens']), ['lens']);
+    current.settings['uni.codeLens'] = false;
+    assert.deepStrictEqual(middleware(document, null, () => ['lens']), []);
+    delete current.settings['uni.codeLens'];
 
     // "Explain E0202" beside an error's fixes.
     const actions = log.providers.codeActions.provideCodeActions(null, null, { diagnostics: [{ code: 'E0202' }, { code: { value: 'E0202' } }, { code: 12 }] });
@@ -325,7 +335,9 @@ test('the server the extension starts answers initialize, didOpen and hover', as
         });
         const caps = init.capabilities;
         for (const name of ['hoverProvider', 'definitionProvider', 'referencesProvider', 'renameProvider', 'documentFormattingProvider', 'codeActionProvider',
-            'completionProvider', 'signatureHelpProvider', 'documentSymbolProvider', 'workspaceSymbolProvider', 'inlayHintProvider', 'foldingRangeProvider', 'semanticTokensProvider']) {
+            'completionProvider', 'signatureHelpProvider', 'documentSymbolProvider', 'workspaceSymbolProvider', 'inlayHintProvider', 'foldingRangeProvider', 'semanticTokensProvider',
+            'typeDefinitionProvider', 'implementationProvider', 'documentHighlightProvider', 'callHierarchyProvider', 'selectionRangeProvider', 'codeLensProvider',
+            'documentRangeFormattingProvider']) {
             assert.ok(caps[name], `the server does not announce ${name}`);
         }
         assert.ok(caps.completionProvider.triggerCharacters.includes('.'));
@@ -352,6 +364,81 @@ test('the server the extension starts answers initialize, didOpen and hover', as
     } finally {
         server.kill();
     }
+}, true);
+
+test('the code lenses of the server run and debug one test, and main', async () => {
+    const { log, vscode, storage } = await activate({ settings: { 'uni.path': uni }, workspaceFolders: [repo], extensions: ['vadimcn.vscode-lldb'] });
+    const file = failingFixture();
+    const uri = pathToFileURL(file).toString();
+    const server = lsp.start(uni, ['lsp']);
+    let lenses;
+    try {
+        await server.request('initialize', { processId: process.pid, capabilities: {} });
+        server.notify('initialized', {});
+        server.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'uni', version: 1, text: FAILING } });
+        lenses = await server.request('textDocument/codeLens', { textDocument: { uri } });
+        await server.request('shutdown', null);
+        server.notify('exit', null);
+    } finally {
+        server.kill();
+    }
+    // Two lenses above each test, with commands the extension has.
+    assert.strictEqual(lenses.length, 8);
+    for (const lens of lenses) assert.ok(log.commands.has(lens.command.command), lens.command.command);
+    const quoted = lenses.find((l) => l.command.command === 'uni.runTest' && l.command.arguments[1].includes('quotes'));
+    assert.deepStrictEqual(quoted.command.arguments, [uri, 'half works twice, with "quotes"']);
+
+    // Run test: `uni test FILE --filter NAME` in the terminal panel.
+    const run = lenses.find((l) => l.command.command === 'uni.runTest');
+    await log.commands.get('uni.runTest')(...run.command.arguments);
+    assert.deepStrictEqual(log.executedTasks.map((t) => t.execution.args), [['test', file, '--filter', 'half works']]);
+
+    // Debug test: the file's tests built with `-g --test`, run with the filter.
+    const debug = lenses.find((l) => l.command.command === 'uni.debugTest' && l.command.arguments[1] === 'half fails on purpose');
+    await log.commands.get('uni.debugTest')(...debug.command.arguments);
+    assert.deepStrictEqual(log.startedDebug.map((c) => [c.program, c.test]), [[file, 'half fails on purpose']]);
+    process.env.UNI_HOME = path.join(storage, 'home');
+    let resolved;
+    try {
+        resolved = await log.providers.debug.provider.resolveDebugConfigurationWithSubstitutedVariables(undefined, log.startedDebug[0]);
+    } finally {
+        delete process.env.UNI_HOME;
+    }
+    assert.deepStrictEqual(log.errors, []);
+    assert.strictEqual(resolved.type, 'lldb');
+    assert.strictEqual(resolved.env.UNI_TEST_FILTER, 'half fails on purpose');
+    // The formatters `uni debugger` writes are written and loaded.
+    assert.deepStrictEqual(resolved.initCommands, [`command script import "${path.join(storage, 'home', 'debug', 'uni_lldb.py')}"`]);
+    const ran = cp.spawnSync(resolved.program, [], { env: { ...process.env, ...resolved.env }, encoding: 'utf8' });
+    assert.ok(ran.stdout.includes('half fails on purpose') && !ran.stdout.includes('half works'), ran.stdout);
+
+    // Run and Debug above main take the file as the server gives it, a URI as text.
+    const example = path.join(repo, 'examples', '01_hello.uni');
+    await log.commands.get('uni.run')(pathToFileURL(example).toString());
+    assert.deepStrictEqual(log.executedTasks[1].execution.args, ['run', example]);
+}, true);
+
+test('without CodeLLDB or LLDB DAP, gdb through the C/C++ extension debugs with the Uni printers', async () => {
+    const example = path.join(repo, 'examples', '20_calculator.uni');
+    const { log, vscode, storage } = await activate({ settings: { 'uni.path': uni }, workspaceFolders: [repo], extensions: ['ms-vscode.cpptools'] });
+    process.env.UNI_HOME = path.join(storage, 'home');
+    let resolved;
+    try {
+        resolved = await log.providers.debug.provider.resolveDebugConfigurationWithSubstitutedVariables(vscode.workspace.workspaceFolders[0], { type: 'uni', request: 'launch', program: example, env: { A: '1' } });
+    } finally {
+        delete process.env.UNI_HOME;
+    }
+    assert.deepStrictEqual(log.errors, []);
+    assert.strictEqual(resolved.type, 'cppdbg');
+    assert.strictEqual(resolved.MIMode, 'gdb');
+    assert.deepStrictEqual(resolved.environment, [{ name: 'A', value: '1' }]);
+    assert.ok(resolved.setupCommands.some((c) => c.text === `source ${path.join(storage, 'home', 'debug', 'uni_gdb.py')}`), JSON.stringify(resolved.setupCommands));
+    assert.ok(fs.statSync(resolved.program).isFile());
+
+    // With no debugger extension at all, the message names them.
+    const none = await activate({ settings: { 'uni.path': uni }, workspaceFolders: [repo] });
+    assert.strictEqual(await none.log.providers.debug.provider.resolveDebugConfigurationWithSubstitutedVariables(undefined, { type: 'uni', request: 'launch', program: example }), undefined);
+    assert.ok(none.log.errors[0].includes('CodeLLDB') && none.log.errors[0].includes('ms-vscode.cpptools'), none.log.errors[0]);
 }, true);
 
 test('test discovery and the output parser agree with real `uni test` output', () => {
@@ -462,6 +549,31 @@ test('the test explorer runs files and single tests, and reports each result', a
     run = controller.runs.pop();
     assert.deepStrictEqual(outcomes(run), [['errored', 'never runs']]);
     assert.ok(/error\[E\d{4}\]/.test(run.events[1].message.message), run.events[1].message.message);
+}, true);
+
+test('the Coverage profile shows the lines `uni test --coverage-out` counts', async () => {
+    const { parseLcov } = require('../lib/tests');
+    assert.deepStrictEqual(parseLcov('TN:\nSF:a.uni\nDA:3,2\nDA:4,0\nLF:2\nLH:1\nend_of_record\n'), [{ file: 'a.uni', lines: [{ line: 3, count: 2 }, { line: 4, count: 0 }] }]);
+    const gcov = cp.spawnSync('gcov', ['--version']);
+    if (gcov.status !== 0) {
+        console.log('        (gcov is not installed: the run itself is not checked)');
+        return;
+    }
+    const example = path.join(repo, 'examples', '19_tests.uni');
+    const { log } = await activate({ settings: { 'uni.path': uni }, workspaceFolders: [repo], files: [example] });
+    const controller = log.controllers[0];
+    await controller.resolveHandler(undefined);
+    const profile = controller.profiles.find((p) => p.kind === 3);
+    assert.ok(profile && profile.loadDetailedCoverage, 'a Coverage profile');
+    const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
+    await profile.runHandler({ include: undefined, exclude: undefined }, token);
+    const run = controller.runs.pop();
+    const file = run.coverage.find((c) => c.uri.fsPath === example);
+    assert.ok(file, JSON.stringify(run.coverage.map((c) => c.uri.fsPath)) + run.output);
+    assert.ok(file.statementCoverage.covered > 0 && file.statementCoverage.covered <= file.statementCoverage.total, JSON.stringify(file.statementCoverage));
+    const lines = await profile.loadDetailedCoverage(run, file);
+    assert.strictEqual(lines.length, file.statementCoverage.total);
+    assert.ok(lines.some((l) => l.executed > 0));
 }, true);
 
 test('run, test, explain and debug call `uni` as the command line expects', async () => {

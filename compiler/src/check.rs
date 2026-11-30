@@ -272,6 +272,14 @@ pub struct Checker<'a> {
     pub index: Option<std::rc::Rc<std::cell::RefCell<crate::index::Index>>>,
     /// Uses of declared names, resolved into the index once everything is declared.
     index_refs: Vec<(Sym, Span)>,
+    /// What may follow a dot after a value of each type, as seen from each module: worked out
+    /// once per type rather than at every dot.
+    index_members: HashMap<(Ty, usize), std::sync::Arc<Vec<Member>>>,
+    /// The same after a module or a type: (0 a module, 1 a built-in module, 2 an enum, 3 a
+    /// struct; which one; the module looking).
+    index_static_members: HashMap<(u8, usize, usize), std::sync::Arc<Vec<Member>>>,
+    /// Calls of interface methods through a type parameter or `any`: (interface, method, name).
+    index_iface_refs: Vec<(usize, usize, Span)>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
     /// The files this file imports as modules, by the name used here. A function may share
@@ -807,6 +815,9 @@ impl<'a> Checker<'a> {
         Checker {
             index: None,
             index_refs: vec![],
+            index_members: HashMap::new(),
+            index_static_members: HashMap::new(),
+            index_iface_refs: vec![],
             src,
             diags: vec![],
             warnings: vec![],
@@ -1742,11 +1753,13 @@ impl<'a> Checker<'a> {
                     let want = format!("{}{}{}", if m.blocking { "@blocking " } else { "" }, if m.is_async { "async " } else { "" }, want);
                     let (want_async, want_blocking) = (m.is_async, m.blocking);
                     let Some(&fid) = methods.get(&mname) else {
-                        self.err(
-                            Diagnostic::new("E0131", format!("`{}` does not define `{}`, which `{}` requires", tname, mname, iname), *ispan, format!("`{}` needs `{}`", iname, want))
-                                .related(mspan, "required here")
-                                .related(tspan, "add the method to this type"),
-                        );
+                        let mut d = Diagnostic::new("E0131", format!("`{}` does not define `{}`, which `{}` requires", tname, mname, iname), *ispan, format!("`{}` needs `{}`", iname, want))
+                            .related(mspan, "required here")
+                            .related(tspan, "add the method to this type");
+                        if let Some(fix) = self.missing_methods_fix(tspan, *i, &methods) {
+                            d.fixes.push(fix);
+                        }
+                        self.err(d);
                         continue;
                     };
                     // A method an interface asks for is public, as the interface is.
@@ -2795,6 +2808,7 @@ impl<'a> Checker<'a> {
                             let line = self.line_of(name.span);
                             d = d.suggestion(format!("change `{}` to `{}` on line {}", n, best, line), vec![edit(name.span, best.clone())]);
                         }
+                        d = self.std_import_fixes(d, n, name.span);
                         self.err(d);
                         Ty::Poison
                     }
@@ -3135,7 +3149,7 @@ impl<'a> Checker<'a> {
             let l = &mut locals[p];
             l.by_ref = match l.kind {
                 LocalKind::Param(ParamMode::Mut) => true,
-                LocalKind::Param(ParamMode::Read) => !is_extern && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes()),
+                LocalKind::Param(ParamMode::Read) => !is_extern && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes(&l.ty)),
                 _ => false,
             };
         }
@@ -3159,11 +3173,75 @@ impl<'a> Checker<'a> {
         });
     }
 
-    fn structs_sizes(&self) -> crate::codegen::Layouts {
-        crate::codegen::Layouts {
-            structs: self.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
-            enums: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
+    /// The layouts `codegen::size_align` needs for a value of type `t`: those of the structs
+    /// and enums it holds by value. Describing every type for each parameter made checking a
+    /// large program slow.
+    fn structs_sizes(&self, t: &Ty) -> crate::codegen::Layouts {
+        let mut l = crate::codegen::Layouts { structs: vec![vec![]; self.structs.len()], enums: vec![vec![]; self.enums.len()] };
+        let (mut seen_s, mut seen_e) = (vec![false; self.structs.len()], vec![false; self.enums.len()]);
+        let mut todo = vec![t.clone()];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Struct(i) if !seen_s[i] => {
+                    seen_s[i] = true;
+                    l.structs[i] = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
+                    todo.extend(l.structs[i].iter().cloned());
+                }
+                Ty::Enum(i) if !seen_e[i] => {
+                    seen_e[i] = true;
+                    l.enums[i] = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
+                    todo.extend(l.enums[i].iter().flatten().cloned());
+                }
+                Ty::Option(a) | Ty::Array(a, _) => todo.push(*a),
+                Ty::Result(a, b) => todo.extend([*a, *b]),
+                Ty::Tuple(ts) => todo.extend(ts),
+                _ => {}
+            }
         }
+        // A type that holds itself by value is an error reported elsewhere (E0120), and would
+        // have no size: it is given none here rather than sizing it forever.
+        let by_value = |t: &Ty, out: &mut Vec<(bool, usize)>| {
+            let mut stack = vec![t.clone()];
+            while let Some(t) = stack.pop() {
+                match t {
+                    Ty::Struct(i) => out.push((true, i)),
+                    Ty::Enum(i) => out.push((false, i)),
+                    Ty::Option(a) | Ty::Array(a, _) => stack.push(*a),
+                    Ty::Result(a, b) => stack.extend([*a, *b]),
+                    Ty::Tuple(ts) => stack.extend(ts),
+                    _ => {}
+                }
+            }
+        };
+        let fields_of = |l: &crate::codegen::Layouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.structs[i].clone() } else { l.enums[i].iter().flatten().cloned().collect() } };
+        let nodes: Vec<(bool, usize)> = seen_s.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (true, i)).chain(seen_e.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (false, i))).collect();
+        for node in nodes {
+            let mut seen = HashSet::new();
+            let mut todo = vec![];
+            for t in fields_of(&l, node) {
+                by_value(&t, &mut todo);
+            }
+            let mut cyclic = false;
+            while let Some(n) = todo.pop() {
+                if n == node {
+                    cyclic = true;
+                    break;
+                }
+                if seen.insert(n) {
+                    for t in fields_of(&l, n) {
+                        by_value(&t, &mut todo);
+                    }
+                }
+            }
+            if cyclic {
+                if node.0 {
+                    l.structs[node.1] = vec![];
+                } else {
+                    l.enums[node.1] = vec![];
+                }
+            }
+        }
+        l
     }
 
     fn block(&mut self, b: &ast::Block) -> ir::Block {
@@ -5265,7 +5343,26 @@ impl<'a> Checker<'a> {
         } else if id.name == "math" || id.name == "os" {
             // handled elsewhere
         }
+        d = self.std_import_fixes(d, &id.name, id.span);
         self.err(d);
+    }
+
+    /// For a name that is not declared but that standard library modules export: a fix for
+    /// each (at most three) that writes `module.name`, importing the module if this file does
+    /// not yet.
+    fn std_import_fixes(&self, mut d: Diagnostic, name: &str, at: Span) -> Diagnostic {
+        let start = Span::empty_at(self.src.files[self.src.file_index(at.lo)].base as u32);
+        for m in std_exporters(name).into_iter().take(3) {
+            let imported = self.modules.contains_key(m) || self.imports.contains_key(m);
+            let mut edits = vec![];
+            if !imported {
+                edits.push(edit(start, format!("import {}\n", m)));
+            }
+            edits.push(edit(at, format!("{}.{}", m, name)));
+            let what = if imported { format!("write `{}.{}`", m, name) } else { format!("import `{}` and write `{}.{}`", m, m, name) };
+            d = d.suggestion(what, edits);
+        }
+        d
     }
 
     fn auto_deref(&mut self, mut b: ir::Expr) -> ir::Expr {
@@ -6629,7 +6726,7 @@ impl<'a> Checker<'a> {
             ty = t;
         }
         if !sty.is_poison() {
-            self.check_exhaustive(&arms, &sty, m.head);
+            self.check_exhaustive(&arms, &sty, m.head, span);
         }
         (ir::Match { scrut, arms, ty, by_ref }, keep)
     }
@@ -6658,12 +6755,28 @@ impl<'a> Checker<'a> {
         c
     }
 
-    fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span) {
+    fn check_exhaustive(&mut self, arms: &[ir::Arm], sty: &Ty, head: Span, whole: Span) {
         // A guarded arm may not run, so it covers nothing.
         let rows: Vec<ir::Pat> = arms.iter().filter(|a| a.guard.is_none()).flat_map(|a| a.pats.iter().cloned()).collect();
+        // Only the enums the matched type can hold are described: a program has many enums
+        // and many `match`es, and describing all of them for each made checking slow.
+        let mut reach = vec![false; self.enums.len()];
+        let mut todo = vec![sty.clone()];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Enum(e) if !reach[e] => {
+                    reach[e] = true;
+                    todo.extend(self.enums[e].variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())));
+                }
+                Ty::Option(a) => todo.push(*a),
+                Ty::Result(a, b) => todo.extend([*a, *b]),
+                Ty::Tuple(ts) => todo.extend(ts),
+                _ => {}
+            }
+        }
         let layouts = exhaust::TypeInfo {
-            enum_variants: self.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
-            enum_names: self.enums.iter().map(|e| e.variants.iter().map(|v| v.name.clone()).collect()).collect(),
+            enum_variants: self.enums.iter().zip(&reach).map(|(e, r)| if *r { e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect() } else { vec![] }).collect(),
+            enum_names: self.enums.iter().zip(&reach).map(|(e, r)| if *r { e.variants.iter().map(|v| v.name.clone()).collect() } else { vec![] }).collect(),
         };
         if let Some(w) = exhaust::missing(&rows, sty, &layouts) {
             let shown_ty = self.show(sty);
@@ -6693,6 +6806,20 @@ impl<'a> Checker<'a> {
             let mut d = Diagnostic::new("E0401", message, head, label);
             if let Some((s, n)) = related {
                 d = d.related(s, n);
+            }
+            // Every case still missing, as arms that stop the program, put before the `}`
+            // that ends the `match` when it is on a line of its own.
+            let text = &self.src.text;
+            let close = whole.hi as usize;
+            if close > 0 && text.as_bytes()[close - 1] == b'}' {
+                let line_start = text[..close - 1].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let indent = &text[line_start..close - 1];
+                if indent.chars().all(|c| c == ' ' || c == '\t') && line_start > head.hi as usize {
+                    let missing = exhaust::all_missing(&rows, sty, &layouts, 32);
+                    let arms: String = missing.iter().map(|w| format!("{}    {} => panic(\"not handled yet\")\n", indent, w.render(&layouts))).collect();
+                    let what = if missing.len() == 1 { format!("add an arm for `{}`", missing[0].render(&layouts)) } else { format!("add arms for the {} missing cases", missing.len()) };
+                    d = d.suggestion(what, vec![edit(Span::empty_at(line_start as u32), arms)]);
+                }
             }
             self.err(d);
         }
@@ -7091,6 +7218,11 @@ impl<'a> Checker<'a> {
 
     fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, exp: Option<&Ty>) -> ir::Expr {
         if let ast::ExprKind::Field(base, name) = &callee.kind {
+            // `module.function(...)` and `Type.function(...)` are resolved without `field`:
+            // what may follow the dot is recorded here, for completion.
+            if self.index.is_some() {
+                self.index_static_dot(base, name);
+            }
             if self.c_namespace(base).is_some() {
                 return self.c_call(name, args, span);
             }
@@ -7530,7 +7662,7 @@ impl<'a> Checker<'a> {
         }
         for &p in &pids {
             let l = &mut locals[p];
-            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes());
+            l.by_ref = l.kind == LocalKind::Param(ParamMode::Read) && !crate::codegen::pass_by_value(&l.ty, &self.structs_sizes(&l.ty));
         }
         self.fns[fid].ret = ret.clone();
         self.out[fid] = Some(ir::Function {
@@ -8299,6 +8431,9 @@ impl<'a> Checker<'a> {
             }
             return ir::Expr::poison(span);
         };
+        if self.index.is_some() {
+            self.index_iface_refs.push((i, mi, name.span));
+        }
         let (out, ret) = self.iface_args(i, mi, recv, base, args, span, false);
         let mname = name.name.clone();
         self.mk(K::IfaceCall(mname, out), ret, span)
@@ -8319,6 +8454,9 @@ impl<'a> Checker<'a> {
             }
             return ir::Expr::poison(span);
         };
+        if self.index.is_some() {
+            self.index_iface_refs.push((i, mi, name.span));
+        }
         let (out, ret) = self.iface_args(i, mi, recv, base, args, span, true);
         self.mk(K::DynCall(i, mi, out), ret, span)
     }
@@ -10735,6 +10873,29 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// The standard library modules with a public item of this name: the built-in ones and those
+/// written in Uni, whose sources are read for their `pub` declarations once.
+fn std_exporters(name: &str) -> Vec<&'static str> {
+    static EXPORTS: std::sync::OnceLock<Vec<(&'static str, Vec<String>)>> = std::sync::OnceLock::new();
+    let all = EXPORTS.get_or_init(|| {
+        let mut out: Vec<(&'static str, Vec<String>)> = ["math", "io", "fs", "os", "time"].iter().map(|m| (*m, std_module_members(m).iter().map(|s| s.to_string()).collect())).collect();
+        for (m, text) in crate::modules::STD_SOURCES {
+            let mut names = vec![];
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("pub ").or_else(|| line.strip_prefix("export ")) else { continue };
+                let rest = rest.strip_prefix("async ").unwrap_or(rest);
+                let mut words = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty());
+                if let (Some("fn" | "struct" | "enum" | "const" | "interface" | "type"), Some(n)) = (words.next(), words.next()) {
+                    names.push(n.to_string());
+                }
+            }
+            out.push((*m, names));
+        }
+        out
+    });
+    all.iter().filter(|(_, names)| names.iter().any(|n| n == name)).map(|(m, _)| *m).collect()
+}
+
 /// The built-in modules' members worth offering after `math.`, `fs.` and the like.
 fn std_module_members(m: &str) -> &'static [&'static str] {
     match m {
@@ -10880,10 +11041,96 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// A fix that adds every method of interface `i` the type named at `tspan` lacks, each
+    /// with the interface's signature and a body that stops the program, at the end of the
+    /// type's body.
+    fn missing_methods_fix(&self, tspan: Span, i: usize, methods: &HashMap<String, usize>) -> Option<crate::diag::Fix> {
+        let file = &self.src.files[self.src.file_index(tspan.lo)];
+        let toks = crate::lexer::lex_range(&self.src.text, tspan.hi as usize, file.base + file.len, false).ok()?;
+        let open = toks.iter().position(|t| t.tok == crate::lexer::Tok::LBrace)?;
+        let mut depth = 0;
+        let mut close = None;
+        for t in &toks[open..] {
+            match t.tok {
+                crate::lexer::Tok::LBrace => depth += 1,
+                crate::lexer::Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(t.span.lo as usize);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = close?;
+        let text = &self.src.text;
+        let line_start = text[..close].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if !text[line_start..close].trim().is_empty() || line_start <= toks[open].span.hi as usize {
+            return None;
+        }
+        let iface = &self.ifaces[i];
+        let mut added = vec![];
+        let mut names = vec![];
+        for m in &iface.decl.methods {
+            if methods.contains_key(&m.name.name) {
+                continue;
+            }
+            // The signature as the interface writes it, attributes and all.
+            let lo = m.attrs.iter().map(|a| a.span.lo.saturating_sub(1)).chain([m.span.lo, m.name.span.lo]).min()? as usize;
+            let hi = [m.span.hi, m.ret.as_ref().map(|r| r.span().hi).unwrap_or(0), m.params.last().map(|p| p.span.hi).unwrap_or(0)].into_iter().max()? as usize;
+            // Its later lines keep their indentation relative to the first.
+            let lo = lo + text[lo..].len() - text[lo..].trim_start().len();
+            let col = lo - text[..lo].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let sig: Vec<String> = text[lo..hi]
+                .trim()
+                .lines()
+                .enumerate()
+                .map(|(k, l)| {
+                    let strip = (l.len() - l.trim_start().len()).min(col);
+                    if k == 0 { l.to_string() } else { format!("    {}", &l[strip..]) }
+                })
+                .collect();
+            added.push(format!("    {} {{\n        panic(\"not written yet\")\n    }}\n", sig.join("\n")));
+            names.push(format!("`{}`", m.name.name));
+        }
+        if added.is_empty() {
+            return None;
+        }
+        let body_empty = text[toks[open].span.hi as usize..line_start].trim().is_empty();
+        let insert = if body_empty { added.join("\n") } else { format!("\n{}", added.join("\n")) };
+        Some(crate::diag::Fix { description: format!("add the method{} {} that `{}` requires", if names.len() == 1 { "" } else { "s" }, names.join(", "), iface.name), safe: false, edits: vec![edit(Span::empty_at(line_start as u32), insert)] })
+    }
+
+    /// Where a type is declared, for go to type definition: the struct, enum, interface or
+    /// type parameter it names, looking through lists, optionals, handles and the like.
+    fn ty_decl_span(&self, t: &Ty) -> Option<Span> {
+        let found = match t {
+            Ty::Struct(i) => Some(self.structs[self.structs[*i].template.as_ref().map(|t| t.0).unwrap_or(*i)].span),
+            Ty::Enum(i) => Some(self.enums[self.enums[*i].template.as_ref().map(|t| t.0).unwrap_or(*i)].span),
+            Ty::Any(i) => Some(self.ifaces[*i].span),
+            Ty::Param(p) => self.tparams.get(*p as usize).map(|p| p.span),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Set(e) => self.ty_decl_span(e),
+            Ty::Result(a, b) | Ty::Map(b, a) => self.ty_decl_span(a).or_else(|| self.ty_decl_span(b)),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.ty_decl_span(t)),
+            Ty::Fn(_, r) => self.ty_decl_span(r),
+            _ => None,
+        };
+        found.filter(|s| *s != Span::default())
+    }
+
     /// A name after a dot that follows a value: record what could stand there.
     fn index_dot(&mut self, name: &ast::Ident, t: &Ty) {
         let Some(ix) = self.index.clone() else { return };
-        let members = self.members_of(t);
+        let key = (t.clone(), self.cur_module);
+        let members = match self.index_members.get(&key) {
+            Some(m) => m.clone(),
+            None => {
+                let m = std::sync::Arc::new(self.members_of(t));
+                self.index_members.insert(key, m.clone());
+                m
+            }
+        };
         ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
     }
 
@@ -10895,6 +11142,30 @@ impl<'a> Checker<'a> {
     /// A name after a dot that follows a module or a type: `json.`, `Shape.`, `List<i64>.`.
     fn index_static_dot(&mut self, base: &ast::Expr, name: &ast::Ident) {
         let Some(ix) = self.index.clone() else { return };
+        if ix.borrow().dots.iter().rev().take(4).any(|d| d.at == name.span.lo) {
+            return;
+        }
+        // Worked out once for each module or type: a large program calls `module.f(...)` often.
+        let key = if let Some(m) = self.imported_module(base) {
+            (0, m)
+        } else if let ast::ExprKind::Name(n) = &base.kind {
+            if self.lookup_local(&n.name).is_some() {
+                return;
+            }
+            match (STD_MODULES.iter().position(|m| *m == n.name), self.globals.get(&n.name).copied()) {
+                (Some(i), _) => (1, i),
+                (None, Some(Sym::Enum(e))) => (2, e),
+                (None, Some(Sym::Struct(sid))) => (3, sid),
+                _ => return,
+            }
+        } else {
+            return;
+        };
+        let key = (key.0, key.1, self.cur_module);
+        if let Some(m) = self.index_static_members.get(&key) {
+            ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members: m.clone() });
+            return;
+        }
         let mut members = vec![];
         if let Some(m) = self.imported_module(base) {
             let mut items: Vec<(&String, &(Sym, bool, Span))> = self.own_items[m].iter().filter(|(_, v)| v.1).collect();
@@ -10929,6 +11200,8 @@ impl<'a> Checker<'a> {
         } else {
             return;
         }
+        let members = std::sync::Arc::new(members);
+        self.index_static_members.insert(key, members.clone());
         ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
     }
 
@@ -10962,6 +11235,9 @@ impl<'a> Checker<'a> {
             if !captured {
                 ix.uses.push(crate::index::Use { span: l.decl, decl: l.decl, kind, hover: hover.clone(), mutable: l.mutable });
                 ix.locals.push(crate::index::Local { name: l.name.clone(), detail: ty.clone(), decl: l.decl, scope: ctx.scope, kind });
+                if let Some(t) = self.ty_decl_span(&l.ty) {
+                    ix.type_decls.push((l.decl, t));
+                }
                 if ctx.inferred.contains(&i) && !l.ty.is_poison() {
                     ix.inlays.push((l.decl.hi, format!(": {}", ty)));
                 }
@@ -11041,6 +11317,50 @@ impl<'a> Checker<'a> {
             if let Some((decl, kind, hover)) = describe(self, s) {
                 if decl != Span::default() {
                     out.uses.push(crate::index::Use { span: decl, decl, kind, hover, mutable: false });
+                    let ty = match s {
+                        Sym::Fn(f) => self.ty_decl_span(&self.fns[f].ret),
+                        Sym::Field(st, f) => self.ty_decl_span(&self.structs[st].fields[f].ty),
+                        Sym::Const(i) => self.consts[i].value.as_ref().and_then(|v| self.ty_decl_span(&v.ty)),
+                        Sym::Variant(e, _) => self.ty_decl_span(&Ty::Enum(e)),
+                        _ => None,
+                    };
+                    if let Some(t) = ty {
+                        out.type_decls.push((decl, t));
+                    }
+                }
+            }
+        }
+        // The methods of interfaces, and their calls through a type parameter or `any`.
+        let iface_method = |c: &Self, i: usize, mi: usize| {
+            let m = &c.ifaces[i].methods[mi];
+            let sig = c.describe_sig(&m.name, m.self_mode, &m.params.iter().map(|p| (p.1, p.2.clone())).collect::<Vec<_>>(), &m.ret);
+            let sig = sig.replacen("fn ", &format!("fn {}.", c.ifaces[i].name), 1);
+            (m.span, format!("{}{}", if m.is_async { "async " } else { "" }, sig))
+        };
+        for i in 0..self.ifaces.len() {
+            for mi in 0..self.ifaces[i].methods.len() {
+                let (decl, hover) = iface_method(self, i, mi);
+                if decl != Span::default() {
+                    out.uses.push(crate::index::Use { span: decl, decl, kind: IxKind::Method, hover, mutable: false });
+                }
+            }
+        }
+        for (i, mi, span) in std::mem::take(&mut self.index_iface_refs) {
+            let (decl, hover) = iface_method(self, i, mi);
+            if decl != Span::default() {
+                out.uses.push(crate::index::Use { span, decl, kind: IxKind::Method, hover, mutable: false });
+            }
+        }
+        // The types that implement each interface, and the methods that implement its methods.
+        let types = self.structs.iter().enumerate().filter(|(i, s)| s.template.as_ref().map(|t| t.0 == *i).unwrap_or(true)).map(|(_, s)| (s.span, &s.implements, &s.methods));
+        let types = types.chain(self.enums.iter().enumerate().filter(|(i, e)| e.template.as_ref().map(|t| t.0 == *i).unwrap_or(true)).map(|(_, e)| (e.span, &e.implements, &e.methods)));
+        for (span, implements, methods) in types {
+            for i in implements {
+                out.impls.push((self.ifaces[*i].span, span));
+                for m in &self.ifaces[*i].methods {
+                    if let Some(f) = methods.get(&m.name) {
+                        out.impls.push((m.span, self.fns[*f].span));
+                    }
                 }
             }
         }
@@ -11051,11 +11371,18 @@ impl<'a> Checker<'a> {
             Sym::Variant(e, v) => Sym::Variant(c.enums[e].template.as_ref().map(|t| t.0).unwrap_or(e), v),
             other => other,
         };
+        // A name used many times is described once.
+        let mut described: HashMap<Sym, Option<(Span, IxKind, String)>> = HashMap::new();
         for (s, span) in std::mem::take(&mut self.index_refs) {
-            let Some((_, kind, hover)) = describe(self, s) else { continue };
-            let Some((decl, _, _)) = describe(self, home(self, s)) else { continue };
-            if decl != Span::default() {
-                out.uses.push(crate::index::Use { span, decl, kind, hover, mutable: false });
+            for k in [s, home(self, s)] {
+                if !described.contains_key(&k) {
+                    described.insert(k, describe(self, k));
+                }
+            }
+            let Some((_, kind, hover)) = &described[&s] else { continue };
+            let Some((decl, _, _)) = &described[&home(self, s)] else { continue };
+            if *decl != Span::default() {
+                out.uses.push(crate::index::Use { span, decl: *decl, kind: *kind, hover: hover.clone(), mutable: false });
             }
         }
         out.uses.sort_by_key(|u| (u.span.lo, u.span.hi));

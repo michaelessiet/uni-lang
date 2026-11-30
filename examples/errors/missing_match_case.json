@@ -19,5 +19,19 @@
       "note": "variant declared here"
     }
   ],
-  "fixes": []
+  "fixes": [
+    {
+      "description": "add an arm for `Amber`",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/missing_match_case.uni",
+          "line": 7,
+          "col": 1,
+          "end_col": 1,
+          "replace": "        Amber => panic(\"not handled yet\")\n"
+        }
+      ]
+    }
+  ]
 }

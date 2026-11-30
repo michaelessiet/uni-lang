@@ -1,8 +1,12 @@
 # Uni for Zed
 
 Syntax highlighting, brackets, indentation, outline, text objects, run buttons for `fn main` and
-`test "..."` blocks, and the `uni lsp` language server (diagnostics, completion, hover, go to
-definition, rename, formatting).
+`test "..."` blocks, and the `uni lsp` language server: diagnostics, quick fixes, completion,
+hover, signature help, go to definition, type definition and implementation, references,
+highlights, rename, inlay hints, semantic tokens, symbols and formatting. Zed reads what the
+server can do when it starts, so the extension configures nothing for these. Zed shows no code
+lenses; its run buttons (from `runnables.scm` and `tasks.json`) run `main` and each test
+instead.
 
 ## Install
 

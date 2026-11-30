@@ -96,6 +96,21 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
     }
 }
 
+/// Where a debugger finds a standard library module: a copy in `~/.uni/debug/std-VERSION/`,
+/// written the first time a `-g` build needs it.
+fn std_copy(name: &str, text: &str) -> Option<String> {
+    let dir = crate::pkg::home().join("debug").join(format!("std-{}", env!("CARGO_PKG_VERSION")));
+    let path = dir.join(name);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        // Written whole and then renamed, as builds may run at the same time.
+        std::fs::create_dir_all(&dir).ok()?;
+        let tmp = dir.join(format!(".{}.{}", name, std::process::id()));
+        std::fs::write(&tmp, text).ok()?;
+        std::fs::rename(&tmp, &path).ok()?;
+    }
+    Some(path.display().to_string())
+}
+
 /// Read-only parameters are passed by value when small, otherwise by pointer.
 pub fn pass_by_value(t: &Ty, l: &Layouts) -> bool {
     size_align(t, l).0 <= 16
@@ -3826,8 +3841,17 @@ impl<'a> Gen<'a> {
         let f = self.src.file_index(span.lo);
         let (line, _) = self.src.line_col(span.lo);
         if self.line_files.len() <= f {
-            // Full paths, so the debugger finds the files wherever it is started.
-            self.line_files = self.src.files.iter().map(|x| std::path::Path::new(&x.path).canonicalize().map(|p| p.display().to_string()).unwrap_or(x.path.clone())).collect();
+            // Full paths, so the debugger finds the files wherever it is started. The standard
+            // library lives inside the compiler: a copy is written out for the debugger to show.
+            let src = self.src;
+            self.line_files = src
+                .files
+                .iter()
+                .map(|x| match x.path.strip_prefix("<std>/") {
+                    Some(name) => std_copy(name, &src.text[x.base..x.base + x.len]).unwrap_or(x.path.clone()),
+                    None => std::path::Path::new(&x.path).canonicalize().map(|p| p.display().to_string()).unwrap_or(x.path.clone()),
+                })
+                .collect();
         }
         self.cur_line = Some(format!("#line {} {}\n", line, c_string(self.line_files[f].as_bytes())));
     }
