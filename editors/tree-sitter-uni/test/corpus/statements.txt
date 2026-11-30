@@ -470,6 +470,69 @@ fn main() {
               (block))))))))
 
 ================================================================================
+Match guards in parentheses
+================================================================================
+
+fn main() {
+    match n {
+        Some(x) if (x > 3) => big
+        Some(x) if (x == 0) || (x < 0) => none
+        _ if items.any((i) => i > 0) => some
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (parenthesized_expression
+                (binary_expression
+                  (identifier)
+                  (integer_literal)))
+              (identifier))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (identifier))
+              (binary_expression
+                (parenthesized_expression
+                  (binary_expression
+                    (identifier)
+                    (integer_literal)))
+                (parenthesized_expression
+                  (binary_expression
+                    (identifier)
+                    (integer_literal))))
+              (identifier))
+            (match_arm
+              (identifier)
+              (call_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (arguments
+                  (argument
+                    (closure_expression
+                      (closure_parameters
+                        (closure_parameter
+                          (identifier)))
+                      (binary_expression
+                        (identifier)
+                        (integer_literal))))))
+              (identifier))))))))
+
+================================================================================
 Newlines
 ================================================================================
 

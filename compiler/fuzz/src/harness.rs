@@ -635,7 +635,24 @@ pub fn lsp(ctx: &Ctx, src: &str, rng: &mut Rng) -> Option<Failure> {
     input.extend(lsp_msg(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#));
     input.extend(lsp_msg(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#));
     input.extend(lsp_msg(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","languageId":"uni","version":1,"text":{}}}}}}}"#, uri, json_str(src))));
-    let methods = ["textDocument/hover", "textDocument/definition", "textDocument/completion", "textDocument/references", "textDocument/signatureHelp", "textDocument/documentHighlight", "textDocument/prepareRename"];
+    let methods = [
+        "textDocument/hover",
+        "textDocument/definition",
+        "textDocument/typeDefinition",
+        "textDocument/implementation",
+        "textDocument/completion",
+        "textDocument/references",
+        "textDocument/signatureHelp",
+        "textDocument/documentHighlight",
+        "textDocument/prepareRename",
+        "textDocument/prepareCallHierarchy",
+        "callHierarchy/incomingCalls",
+        "callHierarchy/outgoingCalls",
+        "textDocument/selectionRange",
+        "textDocument/rangeFormatting",
+        "textDocument/semanticTokens/range",
+        "textDocument/codeAction",
+    ];
     let mut id = 2;
     let mut ids = vec![];
     for round in 0..3 {
@@ -643,15 +660,26 @@ pub fn lsp(ctx: &Ctx, src: &str, rng: &mut Rng) -> Option<Failure> {
             let line = rng.below(lines.len().max(1) as u64 + 1);
             let col = rng.below(lines.get(line as usize).map(|l| l.chars().count() as u64 + 2).unwrap_or(3));
             let m = rng.pick(&methods);
-            let extra = if *m == "textDocument/references" { r#","context":{"includeDeclaration":true}"# } else { "" };
-            input.extend(lsp_msg(&format!(
-                r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}{}}}}}"#,
-                id, m, uri, line, col, extra
-            )));
+            let pos = format!(r#"{{"line":{},"character":{}}}"#, line, col);
+            let end = format!(r#"{{"line":{},"character":{}}}"#, line + rng.below(3), rng.below(40));
+            let range = format!(r#"{{"start":{},"end":{}}}"#, pos, end);
+            // Each request with the parameters it takes, at a random place.
+            let params = match *m {
+                "textDocument/references" => format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{},"context":{{"includeDeclaration":true}}}}"#, uri, pos),
+                "textDocument/selectionRange" => format!(r#"{{"textDocument":{{"uri":"{}"}},"positions":[{},{}]}}"#, uri, pos, end),
+                "textDocument/rangeFormatting" => format!(r#"{{"textDocument":{{"uri":"{}"}},"range":{},"options":{{"tabSize":4,"insertSpaces":true}}}}"#, uri, range),
+                "textDocument/semanticTokens/range" => format!(r#"{{"textDocument":{{"uri":"{}"}},"range":{}}}"#, uri, range),
+                "textDocument/codeAction" => format!(r#"{{"textDocument":{{"uri":"{}"}},"range":{},"context":{{"diagnostics":[]}}}}"#, uri, range),
+                "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" => {
+                    format!(r#"{{"item":{{"name":"f","kind":12,"uri":"{}","range":{},"selectionRange":{}}}}}"#, uri, range, range)
+                }
+                _ => format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{}}}"#, uri, pos),
+            };
+            input.extend(lsp_msg(&format!(r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{}}}"#, id, m, params)));
             ids.push(id);
             id += 1;
         }
-        for m in ["textDocument/documentSymbol", "textDocument/formatting"] {
+        for m in ["textDocument/documentSymbol", "textDocument/formatting", "textDocument/codeLens", "textDocument/semanticTokens/full", "textDocument/foldingRange", "textDocument/inlayHint"] {
             let extra = if m == "textDocument/formatting" { r#","options":{"tabSize":4,"insertSpaces":true}"# } else { "" };
             input.extend(lsp_msg(&format!(r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{{"textDocument":{{"uri":"{}"}}{}}}}}"#, id, m, uri, extra)));
             ids.push(id);

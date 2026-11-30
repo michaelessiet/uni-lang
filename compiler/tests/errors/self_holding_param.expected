@@ -1,0 +1,6 @@
+error[E0119]: `Node` contains itself, so it has no fixed size
+  --> compiler/tests/errors/self_holding_param.uni:4:11
+   |
+ 4 |     next: Node
+   |           ^^^^ stored inline here
+suggestion: store it on the heap: change `Node` to `Box<Node>`

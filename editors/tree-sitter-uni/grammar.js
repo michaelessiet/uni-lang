@@ -17,7 +17,9 @@
  * Expressions come in two families. In the header of `if`, `while`, `for`
  * and `match` a `{` always opens the body, so the "header" family has no
  * struct literals and no trailing blocks (`_h_*` rules, aliased to the same
- * node names).
+ * node names). It has no closures at its top either, since a condition is
+ * never one; a `match` guard is in this family, so a parenthesized guard
+ * followed by the arm's `=>` is not read as a closure.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -534,7 +536,6 @@ export default grammar({
     _header_expression: $ =>
       choice(
         ...FAMILY_NAMES.map(name => alias($[`_h_${name}`], $[name])),
-        alias($._h_closure_expression, $.closure_expression),
         $._primary_expression,
       ),
 
@@ -604,7 +605,6 @@ export default grammar({
 
     closure_expression: $ => closure($, $._expression),
 
-    _h_closure_expression: $ => closure($, $._header_expression),
 
     closure_parameters: $ => seq(alias($._closure_open, '('), commaSep($.closure_parameter), ')'),
 
@@ -628,7 +628,9 @@ export default grammar({
       seq(
         field('pattern', $._pattern),
         repeat(seq('|', field('pattern', $._pattern))),
-        optional(seq('if', field('guard', $._expression))),
+        // A guard is a header expression: never a closure at its top, so `if (n > 3) =>`
+        // ends the guard at the arm's arrow, as the compiler's `arm_arrow` decides.
+        optional(seq('if', field('guard', $._header_expression))),
         '=>',
         field(
           'body',

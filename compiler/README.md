@@ -190,9 +190,6 @@ Known gaps in checking:
   fields (E0302), and a function cannot return a view of its own locals or of a
   temporary (E0304, E0306), but an owner is not yet frozen while a view of it is
   in use.
-- A `var` view made through a handle kept in another `shared mut` object is
-  checked against the object it points into, not against the place holding the
-  handle (section 15).
 - Closures cannot be copied (E0138), nor values whose type has `drop` and no `copy`
   (E0311), so neither can be boxed as `any I`, whose box can be copied.
 - Inside a generic function a type parameter may stand for an owned type, so it
@@ -220,7 +217,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0106 | Missing struct field |
 | E0107 | A type cannot be inferred (`None`, `[]`, `List.new()`) |
 | E0109 | `self` method called as static, or the reverse |
-| E0110 | Unknown name (suggestion: the closest name) |
+| E0110 | Unknown name (suggestions: the closest name, or `module.name` for a name of the standard library) |
 | E0111 | Unknown type |
 | E0112 | A name declared twice |
 | E0113 | An enum with no variants |
@@ -236,7 +233,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0125 | An optional used where its value is expected |
 | E0126 | A format spec on the wrong type |
 | E0130 | A type does not meet a bound, or an operator needs a bound (suggestion: add it); a map key or set element that cannot be hashed |
-| E0131 | A type that `implements` an interface is missing one of its methods |
+| E0131 | A type that `implements` an interface is missing one of its methods (suggestion: add the missing methods) |
 | E0132 | A method whose signature differs from its interface |
 | E0133 | `any I` outside a `Box`, or an interface used as a type |
 | E0134 | An interface method without `self` |
@@ -272,7 +269,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0311 | Copying a value whose type has `drop` and no `copy`, or that holds one |
 | E0315 | A view type given to generic code that keeps values of it: in a task, an owned closure or a `shared` value |
 | E0316 | A type that cannot be copied given to generic code that copies values of it |
-| E0401 | `match` does not cover a case |
+| E0317 | A returned view into a `shared mut` object |
+| E0401 | `match` does not cover a case (suggestion: an arm for each missing case) |
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
 | E0404 | `?` in a function that cannot return the failure |

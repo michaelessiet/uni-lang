@@ -1,0 +1,19 @@
+// A method returning a view reached through a `shared mut` handle kept in its struct: the
+// caller could not check that another handle leaves the object alone.
+struct Bag {
+    items: List<String>
+}
+
+struct Holder {
+    bag: shared mut Bag
+
+    fn first(self): &String {
+        return self.bag.items[0]
+    }
+}
+
+fn main() {
+    const bag = shared mut Bag { items: ["a".copy()] }
+    const h = Holder { bag: bag }
+    print(h.first())
+}
