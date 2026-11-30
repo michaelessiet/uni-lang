@@ -4162,8 +4162,7 @@ impl<'a> Gen<'a> {
                 // The views it uses into `shared mut` objects are checked then, and where they
                 // are used once it has run code.
                 let mut used: Vec<usize> = vec![];
-                let mut probe = e.clone();
-                ir::walk_expr_mut(&mut probe, &mut |x| {
+                ir::walk_expr(e, &mut |x| {
                     if let K::Local(id) = x.kind {
                         if !used.contains(&id) {
                             used.push(id);
@@ -4311,8 +4310,7 @@ impl<'a> Gen<'a> {
             let (ct, t) = (self.c_type(&value.ty), self.fresh_name("v"));
             self.line(&format!("{{ {} {} = {};", ct, t, v));
             let mut ids = vec![];
-            let mut probe = place.clone();
-            ir::walk_expr_mut(&mut probe, &mut |e| {
+            ir::walk_expr(place, &mut |e| {
                 if let K::Local(id) = e.kind {
                     ids.push(id);
                 }
