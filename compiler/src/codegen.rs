@@ -728,6 +728,37 @@ fn may_leave(e: &ir::Expr) -> bool {
     found
 }
 
+/// Whether an operand moves a variable that another one reads: a move empties the variable,
+/// so the operands must then run in order.
+fn moves_read(items: &[(&ir::Expr, Pass)]) -> bool {
+    if items.len() < 2 || !items.iter().any(|(e, _)| matches!(e.kind, K::Move(_))) {
+        return false;
+    }
+    let (mut moved, mut used): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    // A block or `match` may use anything in its statements and arms.
+    let mut opaque = false;
+    fn walk(e: &ir::Expr, moved: &mut Vec<usize>, used: &mut Vec<usize>, opaque: &mut bool) {
+        match &e.kind {
+            K::Move(b) if matches!(b.kind, K::Local(_)) => {
+                if let K::Local(id) = b.kind {
+                    moved.push(id);
+                }
+            }
+            K::Local(id) => used.push(*id),
+            K::Block(..) | K::Match(_) | K::Closure(_) | K::Iter(_) => *opaque = true,
+            _ => {
+                for c in ir::children(e) {
+                    walk(c, moved, used, opaque);
+                }
+            }
+        }
+    }
+    for (e, _) in items {
+        walk(e, &mut moved, &mut used, &mut opaque);
+    }
+    !moved.is_empty() && (opaque || moved.iter().any(|id| used.contains(id) || moved.iter().filter(|m| *m == id).count() > 1))
+}
+
 /// Whether a place is reached through a `shared mut` handle worked out by a call or an index,
 /// which is known only once the place is generated (`Gen::handle_vars`).
 fn computed_handle(e: &ir::Expr) -> bool {
@@ -4099,7 +4130,25 @@ impl<'a> Gen<'a> {
             Stmt::Match(m) => self.match_code(m, None),
             Stmt::Defer(e) => {
                 // Written out again at every exit of the block, after the values declared since.
+                // The views it uses into `shared mut` objects are checked then, and where they
+                // are used once it has run code.
+                let mut used: Vec<usize> = vec![];
+                let mut probe = e.clone();
+                ir::walk_expr_mut(&mut probe, &mut |x| {
+                    if let K::Local(id) = x.kind {
+                        if !used.contains(&id) {
+                            used.push(id);
+                        }
+                    }
+                });
+                let mut checks = String::new();
+                for id in used {
+                    checks.push_str(&self.local_checks(id, e.span));
+                }
+                self.use_checks = !checks.is_empty();
+                self.ran = false;
                 let code = self.standalone(e);
+                let code = if checks.is_empty() { code } else { format!("{{ {}{} }}", checks, code) };
                 self.scopes.last_mut().unwrap().drops.push((code, Ty::Never));
             }
             Stmt::Block(b) => {
@@ -5618,7 +5667,7 @@ impl<'a> Gen<'a> {
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
         let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && items[k + 1..].iter().any(|(e, _)| may_leave(e)));
-        let hoist = moves_wait || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
+        let hoist = moves_wait || moves_read(items) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
         for (k, (e, p)) in items.iter().enumerate() {

@@ -282,7 +282,7 @@ fn regression_programs() {
 #[test]
 fn sanitized_programs() {
     let mut failures = vec![];
-    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak"] {
+    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order"] {
         let rel = format!("compiler/tests/programs/{}.uni", name);
         let out = Command::new(env!("CARGO_BIN_EXE_uni"))
             .args(["run", "--sanitize=address,undefined", &rel])
@@ -463,6 +463,12 @@ fn debug_traps() {
             "struct Label {\n    text: String\n}\n\nstruct Outer {\n    label: shared Label\n}\n\nfn main() {\n    const a = shared mut Outer { label: shared Label { text: \"x\".copy() } }\n    const b = a\n    const t = a.label.text\n    b.label = shared Label { text: \"y\".copy() }\n    print(t)\n}\n",
             "a `shared mut` value was changed while a view of it was still in use",
             ":14:5",
+        ),
+        // A deferred expression checks the views it uses when it runs.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy()] }\n    const b = a\n    const first = a.items[0]\n    defer print(first)\n    b.items.clear()\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":9:11",
         ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
