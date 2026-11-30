@@ -16,4 +16,6 @@ fn main() {
     const s = geometry.Shape { sides: 4 }
     print("{f.sides} {s.sides} {s.count()}")
     print(describe(geometry.Kind.Polygon))
+    const sq: geometry.Shape = geometry.Shape { sides: 4 }
+    print(sq.sides)
 }

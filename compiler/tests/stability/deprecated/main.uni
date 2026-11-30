@@ -16,4 +16,6 @@ fn main() {
     const s = geometry.Shape { sides: 4 }
     print("{f.sides} {s.edges} {s.number()}")
     print(describe(geometry.Kind.Poly))
+    const sq: geometry.Square = geometry.Shape { sides: 4 }
+    print(sq.sides)
 }

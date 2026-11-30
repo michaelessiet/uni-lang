@@ -2696,6 +2696,7 @@ impl<'a> Checker<'a> {
                     return t.clone();
                 }
                 if let Some(Sym::Alias(i)) = self.globals.get(n).copied() {
+                    self.add_ref(Sym::Alias(i), name.span);
                     return self.alias_type(i, args, *span);
                 }
                 let arity = |c: &mut Self, want: usize| -> bool {
@@ -5403,7 +5404,10 @@ impl<'a> Checker<'a> {
         };
         let Some(sym) = self.module_item(idx, n) else { return Ty::Poison };
         match sym {
-            Sym::Alias(i) => self.alias_type(i, args, span),
+            Sym::Alias(i) => {
+                self.add_ref(Sym::Alias(i), n.span);
+                self.alias_type(i, args, span)
+            }
             Sym::Struct(id) => {
                 self.add_ref(Sym::Struct(id), n.span);
                 let want = self.structs[id].tparams.len();
