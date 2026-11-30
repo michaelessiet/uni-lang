@@ -45,6 +45,8 @@ pub struct Member {
     pub params: Option<Vec<String>>,
     /// Its documentation comment, as Markdown.
     pub doc: Option<String>,
+    /// Marked `@deprecated`: editors strike it through.
+    pub deprecated: bool,
 }
 
 /// A place where a name follows a dot, with what could stand there.

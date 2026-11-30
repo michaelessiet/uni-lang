@@ -1,7 +1,7 @@
 // Each way of signing in to PostgreSQL, and TLS, against the server that postgres_setup.sh
 // makes; UNI_TEST_POSTGRES_LOGINS names it as `host:port`. Run by compiler/tests/databases.rs.
 import os
-import postgres
+@experimental import postgres
 
 async fn try(name: str, url: str) {
     match await postgres.connect(url) {

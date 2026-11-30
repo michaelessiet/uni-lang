@@ -2,7 +2,7 @@
 // written back with to_resp and decoded again. The first byte is the size of the pieces.
 // dict: \r\n + - : $ * _ # , ( ! = % ~ > | $-1 *-1 #t #f ,inf ,-inf ,nan txt: $0 *0
 import fuzzlib
-import redis
+@experimental import redis
 
 fn one(data: [u8]) {
     if data.len == 0 {

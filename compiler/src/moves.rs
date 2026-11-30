@@ -412,6 +412,7 @@ fn pat_binds(p: &ir::Pat, path: &mut Path, out: &mut Vec<(LocalId, Path)>) {
         ir::Pat::Some(a) => inside(0xF_0001, a, path),
         ir::Pat::Ok(a) => inside(0xF_0004, a, path),
         ir::Pat::Err(a) => inside(0xF_0005, a, path),
+        ir::Pat::Deref(a) => inside(0xF_0002, a, path),
         _ => {}
     }
 }

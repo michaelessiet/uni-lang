@@ -1,14 +1,17 @@
 # Uni Language Specification
 
-Version 0.1 (draft). This file is the single reference for the language. It is
-kept short enough to be given to a model as context in full.
+Version 0.1. This file is the single reference for the language. It is
+kept short enough to be given to a model as context in full. What it promises
+not to change, and how it changes, is in [docs/stability.md](docs/stability.md).
 
 Each section carries a status tag:
 
 - **[core]** built in the minimal compiler and core-language milestones.
 - **[std]** standard library surface, built with the standard library milestone.
 - **[later]** designed here, scheduled after the standard library.
-- **[draft]** direction agreed, details still open.
+- **[draft]** direction agreed, details still open. No section is a draft
+  now: directions not yet decided are proposals in
+  [docs/proposals/](docs/proposals/), outside this specification.
 
 ## 1. Design rules
 
@@ -30,6 +33,10 @@ These rules decide every other question in this document.
 5. **Errors that fix themselves.** Every compiler error names one problem,
    points at every relevant location, and carries an exact edit when one
    exists (section 18).
+6. **Stable once written.** A program that compiles without warnings keeps
+   compiling, and doing the same, with later compilers. A change that would
+   break it waits for a new edition (section 12.1), and anything retired is
+   deprecated first, with a warning and a `uni fix` (docs/stability.md).
 
 ## 2. A quick tour
 
@@ -182,7 +189,7 @@ interpolation stays on one line. C strings are written on one line.
 | `[T; N]` | Fixed array of `N` values, stored inline |
 | `[T]` | View of consecutive `T` values. The borrowed form of arrays and `List<T>` |
 | `List<T>`, `Map<K, V>`, `Set<T>` | Owned collections |
-| `Box<T>` | Owned single heap value; needed for recursive types. Its fields and methods are reached through it (`b.x`), and it converts to `T` where a `T` is wanted (`const p: Point = b`) |
+| `Box<T>` | Owned single heap value; needed for recursive types. It stands for the value inside it: see **Boxes** below |
 | `(A, B)` | Tuple; fields are `.0`, `.1` |
 | `T?` | Optional: `Some(value)` or `None` |
 | `Result<T>`, `Result<T, E>` | Success or error (section 9) |
@@ -194,6 +201,25 @@ interpolation stays on one line. C strings are written on one line.
 `type Name = Other` declares an alias: the two names are the same type, and the
 alias can be used anywhere the type can, including literals (`Scores { "a": 1 }`)
 and static calls. An alias may take type parameters: `type Pair<T> = (T, T)`.
+
+**Boxes.** A `Box<T>` has one owner and no identity of its own, so wherever
+it is used for what it holds, it reaches through to the `T`, at the cost of
+one pointer load:
+
+- fields and methods: `b.x`, `b.area()`;
+- operators read the value: `b + 1`, `-b`, `b < c`, `b == 41`, `b as f64`;
+- patterns look inside it: `Leaf` and `Node(v, Leaf, _)` match a
+  `Box<Tree>` by the tree it holds (section 9.2). A name or `_` stands for
+  the box itself;
+- `b.*` is the value itself, a place like a field: `print(b.*)`,
+  `b.* = Point { x: 0.0, y: 0.0 }`, `b.* += 1`. A compound assignment needs
+  it, since `b += 1` would change the box (E0104, with the fix);
+- it converts to `T` where a `T` is wanted, as a view: `const p: Point = b`,
+  `area(b)`.
+
+Taking the value out moves it, as for a field (section 10.2):
+`consume(b.*)` frees the box and leaves `b` moved. A `Box<any I>` is reached
+only through its methods.
 
 **Literal typing.** A literal takes the type its context requires and is
 rejected if it does not fit: `var x: u8 = 200` is fine, `var x: u8 = 300` is an
@@ -255,7 +281,7 @@ Precedence, highest first:
 
 | Level | Operators |
 |---|---|
-| 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` |
+| 1 | call `f(x)`, index `a[i]`, field `a.b`, propagate `x?`, unwrap `x!`, dereference `p.*` (a raw pointer or a box) |
 | 2 | unary `-x`, `!x`, `~x`, `&x` (address-of, `unsafe` only) |
 | 3 | `as` |
 | 4 | `*  /  %  *%` |
@@ -281,6 +307,9 @@ Precedence, highest first:
   function.
 - `==` and `!=` compare structurally and work on any type whose parts are
   comparable. `<` and friends require the `Ord` interface.
+- An operand that is a `Box<T>` stands for the `T` inside it (section 4):
+  `count + 1` with `count: Box<i64>`, and `a == b` compares what two boxes
+  hold.
 - `await` (section 21) applies to the calls, fields and indexing after it, and
   `?` and `!` apply to its result: `await fetch(url)?` is `(await fetch(url))?`.
 - Strings are built with interpolation, not `+`.
@@ -545,6 +574,12 @@ match s {
 - A binding written `mut name` changes the matched value in place; the
   scrutinee must be something that can be modified:
   `match self { Group(mut items) => items.push(x), _ => {} }`.
+- A box is matched by what it holds. A pattern other than a name or `_`,
+  given a `Box<T>`, matches the `T` inside it, at any depth: with
+  `left: Box<Tree<T>>`, `Node(v, Leaf, _)` matches a node whose left child is
+  a leaf, and `match b { Leaf => 0, Node(_, _, _) => 1 }` matches a `Box<Tree>`.
+  A name binds the box itself, as a view; on a temporary the arm may take it,
+  or the parts of the value inside it (section 10.2).
 - An enum with no payloads is a C enum. An enum with payloads is a tag plus a
   union.
 - Enums may be generic. Type arguments are inferred from the payloads or the
@@ -712,7 +747,13 @@ const c = b.copy()          // an explicit, independent copy
   `store.add(parse(text).ok()!)`. A `match` on a temporary lets its arms take
   the parts they bind, as in `Err(e) => Err(e)`; whatever an arm leaves is
   freed when the `match` ends. Parts inside a value whose type has `drop` stay
-  where they are (E0310).
+  where they are (E0310). A temporary box is taken the same way:
+  `match parse(text) { Node(v, left, _) => keep(left) }` with
+  `parse(text): Box<Tree>` moves `left` out of the tree in the box, and the box
+  and the rest of the tree are freed when the `match` ends.
+- `b.*` moves the value out of a box it owns, as a field is moved out of a
+  local variable: `consume(b.*)` leaves `b` moved, and the box itself is
+  freed at the end of its scope.
 
 ### 10.3 Views
 
@@ -1158,6 +1199,11 @@ versions are the repository's tags (`v1.2.0` or `1.2.0`).
 [package]
 name = "inventory"
 version = "0.1.0"
+edition = "2026"
+uni = ">=0.1"
+
+[features]
+experimental = true
 
 [dependencies]
 json = { git = "https://github.com/ana/uni-json", version = "1.2.0" }
@@ -1171,6 +1217,23 @@ import pkg json.parser          // parser.uni in the package: parser.number(...)
 import json_tools.format        // no `pkg`: json_tools/format.uni in this project
 ```
 
+- `edition` names the edition the package's files are checked in, and every
+  file of a package is checked in its own package's edition, so one program
+  may mix packages of different editions. A change that would stop correct
+  programs from compiling, or change what they do, is made only in a new
+  edition (docs/stability.md). The editions are `"2026"`. A `uni.toml`
+  without `edition` means `"2026"`, the first, and a file that belongs to no
+  package is checked in the newest. An edition this compiler does not know is
+  an error before anything is checked, which says when a newer `uni` is
+  needed. `edition = "next"` checks the package with the changes planned for
+  the next edition, to try them; it may still change, and warns (W0004).
+- `uni` is the oldest compiler that builds the package, written `">=X.Y"` or
+  `">=X.Y.Z"`; an older compiler stops with an error naming both versions,
+  before it reads the edition. `uni new` writes `edition` and `uni` for the
+  compiler that runs it.
+- `experimental = true` under `[features]` accepts the experimental parts of
+  the standard library for every file of the package (section 14). It is the
+  only feature.
 - `import pkg name.file` loads a file of the dependency `name` (E0507 if the
   `uni.toml` of the importing package has none); `import pkg name` loads the
   package's `name.uni`. `pkg` keeps dependencies apart from the project's own
@@ -1197,7 +1260,7 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 
 | Command | Does |
 |---|---|
-| `uni new NAME` | A project folder with `uni.toml` and `main.uni` |
+| `uni new NAME` | A project folder with `main.uni` and a `uni.toml` that names the newest edition and this compiler's version |
 | `uni add [NAME] URL [VERSION]` | Adds a dependency at `VERSION`, or its newest release; the name defaults to the one in the package's `uni.toml` |
 | `uni add [NAME] URL --rev REV`, `uni add NAME --path DIR` | Adds an unreleased or a local dependency |
 | `uni remove NAME` | Removes a dependency |
@@ -1746,9 +1809,22 @@ fn open_db(path: str): Result<*c.sqlite3> {
 | `@export` | Expose the function to C |
 | `@blocking` | Marks a function that may wait on I/O (section 21) |
 | `@bench` | A benchmark for `uni bench`: a function with no parameters that returns nothing (section 20) |
+| `@deprecated("message")`, `@deprecated("message", replace: "name")` | On any declaration, method, field or variant: each use in another file warns (W0002) with the message. With `replace`, the warning's safe fix writes `name`, which must be declared beside it (a function, type or constant of the same file, or a method, field or variant of the same type), and `uni fix` applies it. Matching a deprecated variant does not warn |
+| `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
+| `@experimental` before `import` | This file accepts the experimental items of that module |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
-other attribute, on a function or a test, is E0006.
+other attribute, or one with the wrong arguments, is E0006. Arguments are
+numbers and fixed strings, a named one written `name: value` as in a call.
+
+**What may change.** An experimental part of the standard library warns
+where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
+`redis`, `mongodb`, `bson`, `template`) at its import, an item marked
+`@experimental` at each use. A package accepts them all with
+`experimental = true` under `[features]` in its `uni.toml`, and a file
+accepts one module's with `@experimental import name`. Uses in the file that
+declares an item never warn, and neither do warnings in the standard library
+(section 18).
 
 ## 15. Debug and release builds [core]
 
@@ -1969,7 +2045,7 @@ Code ranges:
 | `E04xx` | Patterns and control flow |
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
-| `E07xx` | Async and UI rules |
+| `E07xx` | Async rules |
 | `W0xxx` | Warnings |
 
 **Warnings.** A warning has a `W` code and the same parts as an error, with
@@ -1983,6 +2059,9 @@ Warnings in the standard library are not shown.
 | Code | Problem | Fix offered |
 |---|---|---|
 | `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
+| `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
+| `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
+| `W0004` | A package in edition `next` (section 12.1) | None |
 
 The first codes, each with a worked example in `examples/errors/`:
 
@@ -2162,7 +2241,7 @@ Either way `uni dev` says which happened and why, as in `restarted: the type
 of Counter.count changed from i64 to String`.
 
 ```uni
-import dev
+@experimental import dev            // an experimental module (section 14)
 
 fn main() {
     var state = dev.keep(State {})      // the state, kept across restarts of `main`
@@ -2260,7 +2339,7 @@ call is reported with the median absolute deviation and the fastest and
 slowest batch:
 
 ```uni
-import bench
+@experimental import bench
 
 @bench
 fn sort_small() {
@@ -2275,7 +2354,8 @@ bench   sort_small                             3.7 ns/call  ± 0.0 ns  (3.6 ns .
 ```
 
 `bench.keep(value)` gives back `value`, after telling the C compiler that
-anything may read or change it; `import bench` brings it in. A file's `@bench`
+anything may read or change it; `@experimental import bench` brings it in,
+since the module is experimental (section 14). A file's `@bench`
 functions do not run in `uni test`.
 
 ## 21. Async and threads [core]
@@ -2458,8 +2538,7 @@ is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
 that is not async, and `test` blocks, may call blocking functions without it. An `async fn`
 cannot be `@blocking` or call a blocking function (E0703), since waiting would
 stop every other task; run such work with `spawn`, whose closures may block.
-Blocking functions cannot be called where waiting is forbidden, such as UI
-drawing code (section 22).
+Blocking functions cannot be called where waiting is forbidden.
 
 **The `time` module.**
 
@@ -2469,55 +2548,21 @@ drawing code (section 22).
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
 | `time.now_ms(): i64` | Milliseconds on a monotonic clock |
 
-## 22. User interfaces [draft]
+## 22. User interfaces
 
-```uni
-import ui
-
-struct Counter {
-    count: i64
-}
-
-fn view(mut state: Counter) {
-    ui.column(spacing: 12) {
-        ui.text("Count: {state.count}")
-        ui.row {
-            if ui.button("-") { state.count -= 1 }
-            if ui.button("+") { state.count += 1 }
-        }
-    }
-}
-
-fn main() {
-    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
-}
-```
-
-- Uni draws its own widgets on a thin per-platform layer, in this order:
-  macOS, Windows and Linux; then iOS and Android; then the web.
-- The application owns one state value. `view` runs when input arrives or
-  state changes, and describes the whole interface. Widgets that react, such
-  as buttons, return whether they were activated, so no callbacks are stored.
-- Frames are driven by the display's refresh signal with no fixed cap. Frame
-  data is allocated from a per-frame arena. An idle application does no work.
-- `view` functions cannot call `@blocking` functions (compile error).
-- Every built-in widget reports its role, label and state to the platform's
-  accessibility interface. Widgets with no text, such as icon buttons and
-  images, require a `label` or `description` argument (compile error
-  otherwise). Items in a dynamic list take a `key` so they keep their identity
-  between frames.
-
-Open: whether widgets are module functions (as above) or methods on a context
-value, the layout model, theming, and animation.
+Not part of this specification. A `ui` module that draws its own widgets
+from one state value and a `view` function is a future direction, described
+in [docs/proposals/ui.md](docs/proposals/ui.md); it will come back here when
+its open questions are decided, without breaking anything written before.
 
 ## 23. Grammar summary [core]
 
 ```
 program      = { import } { item }
-import       = "import" [ "pkg" ] path [ "as" NAME ]
+import       = [ "@experimental" ] "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
-item         = [ visibility ] ( const | function | struct | enum | interface | alias )
+item         = { attribute } [ visibility ] ( const | function | struct | enum | interface | alias )
              | test | extern
 visibility   = "pub" | "export"
 
@@ -2529,9 +2574,9 @@ return_type  = [ "&" [ "mut" ] ] type
 generics     = "<" generic { "," generic } ">"
 generic      = TYPE_NAME [ ":" path { "+" path } ]
 struct       = "struct" TYPE_NAME [ generics ] [ implements ]
-               "{" { [ visibility ] ( field | function ) } "}"
+               "{" { { attribute } [ visibility ] ( field | function ) } "}"
 enum         = "enum" TYPE_NAME [ generics ] [ implements ]
-               "{" { variant | [ visibility ] function } "}"
+               "{" { { attribute } ( variant | [ visibility ] function ) } "}"
 implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
@@ -2539,7 +2584,8 @@ interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
-attribute    = "@" NAME [ "(" NUMBER ")" ]
+attribute    = "@" NAME [ "(" attr_arg { "," attr_arg } ")" ]
+attr_arg     = [ NAME ":" ] ( NUMBER | STRING )
 
 type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]
@@ -2588,4 +2634,9 @@ interpolation = "{" expr [ ":" format ] "}"
 
 ## 24. Open questions
 
-- Everything marked [draft] above.
+None in this specification. Each question it used to list is decided, and the
+decision recorded in [docs/decisions/](docs/decisions/README.md); user
+interfaces, the one direction still open, are a proposal outside it
+([docs/proposals/ui.md](docs/proposals/ui.md)). A new question is raised as an
+issue or a proposal, not here, so that every section of this document says
+what Uni does.

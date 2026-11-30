@@ -1,0 +1,18 @@
+warning[W0003]: module `template` is experimental: its API may change in a minor release
+  --> compiler/tests/stability/experimental/main.uni:2:1
+   |
+ 2 | import template
+   | ^^^^^^^^^^^^^^^ experimental module
+suggestion: accept it here: write `@experimental import template`
+
+warning[W0003]: function `shiny` is experimental: it may change in a minor release
+  --> compiler/tests/stability/experimental/main.uni:5:15
+   |
+ 5 |     print(lab.shiny())
+   |               ^^^^^ experimental
+   |
+  --> compiler/tests/stability/experimental/lab.uni:4:8
+   |
+ 4 | pub fn shiny(): str {
+   |        ----- marked `@experimental` here
+suggestion: accept it: write `@experimental import lab`

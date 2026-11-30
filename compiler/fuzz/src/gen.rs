@@ -1360,6 +1360,14 @@ impl Gen {
                 let op = *self.rng.pick(&["+%", "-%", "*%"]);
                 let a = self.bx(&t, d);
                 let b = self.bx(&t, d);
+                // An operand in a box stands for its value; `.*` is the value itself.
+                if k == IntK::I64 && self.rng.pct(15) {
+                    return match self.rng.below(3) {
+                        0 => format!("(Box.new({}) {} {})", a, op, b),
+                        1 => format!("({} {} Box.new({}))", a, op, b),
+                        _ => format!("(Box.new({}).* {} {})", a, op, b),
+                    };
+                }
                 format!("({} {} {})", a, op, b)
             }
             2 => {
@@ -1706,6 +1714,9 @@ impl Gen {
                 let op = *self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
                 let a = self.rx(&t, d);
                 let b = self.bx(&t, d);
+                if k == IntK::I64 && self.rng.pct(10) {
+                    return format!("(Box.new({}) {} Box.new({}))", a, op, b);
+                }
                 format!("({} {} {})", a, op, b)
             }
             3 if self.feat.floats => {

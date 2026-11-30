@@ -3,7 +3,7 @@
 // dict: {{ }} {{{ }}} {{& {{# {{/ {{! {{else}} #if #unless #each /if /unless /each @index @key @first @last this . .. \n
 import fuzzlib
 import json
-import template
+@experimental import template
 
 fn one(data: [u8]) {
     if data.len == 0 {

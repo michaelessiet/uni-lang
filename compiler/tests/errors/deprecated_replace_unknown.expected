@@ -1,0 +1,5 @@
+error[E0006]: `replace` names `totl`, which is not declared beside this function
+  --> compiler/tests/errors/deprecated_replace_unknown.uni:1:28
+   |
+ 1 | @deprecated("use `total`", replace: "totl")
+   |                            ^^^^^^^^^^^^^^^ `uni fix` would write `totl` at each use

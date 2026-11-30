@@ -1,0 +1,6 @@
+error[E0104]: `+=` needs a number, and `count` is a `Box<i64>`
+  --> compiler/tests/errors/box_compound_assign.uni:3:11
+   |
+ 3 |     count += 1
+   |           ^^ the number inside the box is `count.*`
+fix: change the number inside: write `count.* +=`

@@ -7,6 +7,7 @@ mod cimport;
 mod codegen;
 mod dev;
 mod diag;
+mod edition;
 mod doc;
 mod exhaust;
 mod explain;
