@@ -6,6 +6,7 @@
   (test_declaration)
   (block)
   (match_block)
+  (select_block)
   (initializer_list)
   (import_list)
   (arguments)

@@ -746,3 +746,59 @@ fn main() {
             (match_arm
               (identifier)
               (return_statement))))))))
+
+================================================================================
+Select
+================================================================================
+
+async fn main() {
+    select {
+        const job = await jobs.receive() => print(job)
+        _ = await check() => {}
+        await time.sleep(10) => return
+    }
+    const select = 1
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (select_statement
+        (select_block
+          (select_arm
+            (identifier)
+            (await_expression
+              (call_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (arguments)))
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (identifier)))))
+          (select_arm
+            (identifier)
+            (await_expression
+              (call_expression
+                (identifier)
+                (arguments)))
+            (block))
+          (select_arm
+            (await_expression
+              (call_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (arguments
+                  (argument
+                    (integer_literal)))))
+            (return_statement))))
+      (variable_declaration
+        (identifier)
+        (integer_literal)))))

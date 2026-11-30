@@ -5,6 +5,7 @@
   (enum_body)
   (interface_body)
   (match_block)
+  (select_block)
   (initializer_list)
   (import_list)
   (arguments)
