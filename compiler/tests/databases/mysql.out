@@ -45,6 +45,12 @@ n: 3
 -- time limits
 true true
 n: 4
+stopped: true true true in time: true
+same connection after: n: 5
+starved: true true
+busy one: true
+idle: a new connection: true
+lifetime: a new connection: true
 -- blocking
 2 rows: n: 1, n: 2, sum 3
 -- logging in
