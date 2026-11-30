@@ -8,6 +8,8 @@ b
 true
 error: line 1: blocks are nested more than 100 deep
 error: line 1: `{{#each}}` is never closed with `{{/each}}`
+error: invalid regex: 3000 groups are too many for a pattern this large
+ok
 ok: postgres://u@h:5432/d%252?sslmode=prefer
 error: unknown option `-é`
 error: unknown option `-é`

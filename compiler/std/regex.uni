@@ -21,6 +21,9 @@ const MAX_REPEAT = 1000
 /// The most instructions a compiled pattern may have.
 const MAX_PROGRAM = 100000
 
+/// The most capture positions a match may keep: two for each group, for each instruction.
+const MAX_SLOTS = 1048576
+
 /// Kinds of `Assert`.
 const AT_START = 0
 const AT_END = 1
@@ -413,6 +416,10 @@ pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex> {
     prog.push(Inst.Match)
     if prog.len > MAX_PROGRAM {
         return error("invalid regex: the pattern is too large once its repetitions are written out")
+    }
+    // A match keeps each group's start and end for each step of the program.
+    if prog.len * p.names.len * 2 > MAX_SLOTS {
+        return error("invalid regex: {p.names.len - 1} groups are too many for a pattern this large")
     }
     // A literal start, and whether the pattern is anchored at the start of the text.
     var prefix = String.new()

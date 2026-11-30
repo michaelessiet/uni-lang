@@ -6,6 +6,7 @@ import http
 import net
 import postgres
 import redis
+import regex
 import template
 
 // An error's message, or the value.
@@ -67,6 +68,11 @@ async fn main(): Result<void> {
     // Template blocks nested deeper than a stack allows.
     print(failed(template.compile("\{\{#if a\}\}".repeat(5000))))
     print(failed(template.compile("\{\{#each a\}\}".repeat(100))))
+
+    // Thousands of groups, whose capture positions for every step of a match would take
+    // gigabytes.
+    print(failed(regex.compile("()".repeat(3000))))
+    print(failed(regex.compile("(a)(b)(?<c>c)\\w\{100\}")))
 
     // `%` and one digit at the end of a PostgreSQL URL.
     print(shown(postgres.config("postgres://u:p@h/d%2")))
