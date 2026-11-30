@@ -63,6 +63,12 @@ jobs:
       - name: Tests
         working-directory: compiler
         run: cargo test --release
+      # Compile time on a generated 50,000-line project, as ratios to a small build on the same
+      # runner, so that checking or building a large program cannot become quadratic again
+      # unnoticed (docs/compile-performance.md).
+      - name: Compile-time guard (Linux)
+        if: runner.os == 'Linux'
+        run: (cd compiler && cargo build --release) && python3 bench/compile/ci_guard.py
       # A short fuzzing run over fixed seeds (CONTRIBUTING.md, "Fuzzing"): each generated
       # program must check, give the same output in every build and run clean under ASan and
       # UBSan, and broken versions of it must not crash `uni check`, `uni fmt` or `uni lsp`.

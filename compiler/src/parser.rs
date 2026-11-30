@@ -35,6 +35,7 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
     // The lexer stops at an error (an unfinished string, say). The line it is on is left
     // out and the rest is read again.
     let mut scratch: Option<String> = None;
+    let lex_started = std::time::Instant::now();
     let toks = loop {
         match lexer::lex_range_recovering(scratch.as_deref().unwrap_or(src), lo, hi, false) {
             Ok((t, soft)) => {
@@ -57,11 +58,14 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
             }
         }
     };
+    crate::timings::add("lex", lex_started.elapsed());
+    let parse_started = std::time::Instant::now();
     let mut p = Parser { src, lo, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
     let mut program = p.program().unwrap_or(Program { items: vec![], public: vec![], doc: None });
     program.doc = module_doc(src, lo, hi);
     errors.extend(p.errors);
     crate::diag::normalize(&mut errors);
+    crate::timings::add("parse", parse_started.elapsed());
     (program, errors)
 }
 

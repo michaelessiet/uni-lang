@@ -482,6 +482,11 @@ pub fn split(parts: &Parts, p: &Program, src: &Source) -> Vec<Unit> {
     }
     let protos_ext: Vec<String> = protos.iter().map(|l| external(l)).collect();
     let proto_idents: Vec<Vec<&str>> = protos.iter().map(|l| idents(l).into_iter().collect()).collect();
+    // The types every unit has, and what they name. Each unit then looks only at the
+    // declarations it uses: going through all of them for each unit made splitting
+    // quadratic in the number of files.
+    let always_types: Vec<usize> = (0..types.len()).filter(|&i| types[i].always).collect();
+    let always_uses: Vec<&str> = always_types.iter().flat_map(|&i| types[i].uses.iter().copied()).collect();
 
     // Each unit's own code.
     let mut bodies: Vec<(String, String)> = vec![];
@@ -521,34 +526,24 @@ pub fn split(parts: &Parts, p: &Program, src: &Source) -> Vec<Unit> {
         let body = external_text(&body);
         let mut need: HashSet<&str> = idents(&body);
         // Prototypes the code names.
-        let mut use_proto = vec![false; protos.len()];
-        for &i in &proto_always {
-            use_proto[i] = true;
-        }
+        let mut use_proto: HashSet<usize> = proto_always.iter().copied().collect();
         for n in need.clone() {
             if let Some(is) = proto_by_name.get(n) {
-                for &i in is {
-                    use_proto[i] = true;
-                }
+                use_proto.extend(is.iter().copied());
             }
         }
-        for (i, used) in use_proto.iter().enumerate() {
-            if *used {
-                need.extend(proto_idents[i].iter().copied());
-            }
+        for &i in &use_proto {
+            need.extend(proto_idents[i].iter().copied());
         }
         // Types those name, and the types those name in turn.
-        let mut use_type: Vec<bool> = types.iter().map(|t| t.always).collect();
-        for t in types.iter().filter(|t| t.always) {
-            need.extend(t.uses.iter().copied());
-        }
+        let mut use_type: HashSet<usize> = always_types.iter().copied().collect();
+        need.extend(always_uses.iter().copied());
         let mut stack: Vec<&str> = need.iter().copied().collect();
         let mut seen: HashSet<&str> = need;
         while let Some(n) = stack.pop() {
             let Some(is) = type_by_name.get(n) else { continue };
             for &i in is {
-                if !use_type[i] {
-                    use_type[i] = true;
+                if use_type.insert(i) {
                     for &m in &types[i].uses {
                         if seen.insert(m) {
                             stack.push(m);
@@ -557,19 +552,20 @@ pub fn split(parts: &Parts, p: &Program, src: &Source) -> Vec<Unit> {
                 }
             }
         }
+        // In the order the whole program has them.
+        let mut use_type: Vec<usize> = use_type.into_iter().collect();
+        use_type.sort_unstable();
+        let mut use_proto: Vec<usize> = use_proto.into_iter().collect();
+        use_proto.sort_unstable();
         let mut text = String::with_capacity(body.len() + 4096);
         text.push_str(&parts.prelude);
         text.push_str("/* ---------- types ---------- */\n");
-        for (i, t) in types.iter().enumerate() {
-            if use_type[i] {
-                text.push_str(t.text);
-            }
+        for i in use_type {
+            text.push_str(types[i].text);
         }
         text.push_str("/* ---------- declarations ---------- */\n");
-        for (i, l) in protos_ext.iter().enumerate() {
-            if use_proto[i] {
-                text.push_str(l);
-            }
+        for i in use_proto {
+            text.push_str(&protos_ext[i]);
         }
         text.push_str("/* ---------- code ---------- */\n");
         text.push_str(&body);

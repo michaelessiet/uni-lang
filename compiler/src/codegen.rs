@@ -42,14 +42,30 @@ fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
     ((size + align - 1) / align * align, align)
 }
 
-pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
+/// The field types of structs and enums, which sizes are worked out from: all of them
+/// (`Layouts`), or only those a size needs (the checker's).
+pub trait FieldTypes {
+    fn struct_fields(&self, id: usize) -> &[Ty];
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>];
+}
+
+impl FieldTypes for Layouts {
+    fn struct_fields(&self, id: usize) -> &[Ty] {
+        &self.structs[id]
+    }
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>] {
+        &self.enums[id]
+    }
+}
+
+pub fn size_align<L: FieldTypes>(t: &Ty, l: &L) -> (u64, u64) {
     size_align_in(t, l, &mut vec![])
 }
 
 /// `open` holds the structs and enums whose layout is being worked out. A type that contains
 /// itself has no size; the checker reports it, and the bodies it goes on to check see a size
 /// of 8 rather than recursing for ever.
-fn size_align_in(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
+fn size_align_in<L: FieldTypes>(t: &Ty, l: &L, open: &mut Vec<Ty>) -> (u64, u64) {
     if matches!(t, Ty::Struct(_) | Ty::Enum(_)) {
         if open.contains(t) {
             return (8, 8);
@@ -62,7 +78,7 @@ fn size_align_in(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
     size_align_open(t, l, open)
 }
 
-fn size_align_open(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
+fn size_align_open<L: FieldTypes>(t: &Ty, l: &L, open: &mut Vec<Ty>) -> (u64, u64) {
     match t {
         Ty::Int(k) => ((k.bits() / 8) as u64, (k.bits() / 8) as u64),
         Ty::F32 | Ty::Char => (4, 4),
@@ -98,9 +114,9 @@ fn size_align_open(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
             let (s, a) = size_align_in(e, l, open);
             (s * n, a)
         }
-        Ty::Struct(id) => struct_layout(&l.structs[*id].iter().map(|t| size_align_in(t, l, open)).collect::<Vec<_>>()),
+        Ty::Struct(id) => struct_layout(&l.struct_fields(*id).iter().map(|t| size_align_in(t, l, open)).collect::<Vec<_>>()),
         Ty::Enum(id) => {
-            let vs = &l.enums[*id];
+            let vs = l.enum_variants(*id);
             if vs.iter().all(|v| v.is_empty()) {
                 return (4, 4);
             }
@@ -132,7 +148,7 @@ fn std_copy(name: &str, text: &str) -> Option<String> {
 }
 
 /// Read-only parameters are passed by value when small, otherwise by pointer.
-pub fn pass_by_value(t: &Ty, l: &Layouts) -> bool {
+pub fn pass_by_value<L: FieldTypes>(t: &Ty, l: &L) -> bool {
     size_align(t, l).0 <= 16
 }
 
@@ -655,8 +671,7 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
     for f in &p.fns {
         scan(&f.ret, &mut out);
         f.locals.iter().for_each(|l| scan(&l.ty, &mut out));
-        let mut body = f.body.clone();
-        ir::walk_block_mut(&mut body, &mut |e| scan(&e.ty, &mut out));
+        ir::walk_block(&f.body, &mut |e| scan(&e.ty, &mut out));
     }
     out
 }
@@ -697,8 +712,7 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
     }
     let mut out = HashSet::new();
     for f in &p.fns {
-        let mut body = f.body.clone();
-        ir::walk_block_mut(&mut body, &mut |e| {
+        ir::walk_block(&f.body, &mut |e| {
             if let K::Builtin(Builtin::Spawn, args) = &e.kind {
                 scan(p, &e.ty, &mut out, &mut HashSet::new());
                 if let K::Closure(c) = &args[0].expr.kind {
@@ -714,15 +728,13 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
 
 fn expr_locks(e: &ir::Expr) -> bool {
     let mut found = false;
-    let mut e = e.clone();
-    ir::walk_expr_mut(&mut e, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_expr(e, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
     found
 }
 
 fn stmt_locks(s: &Stmt) -> bool {
     let mut found = false;
-    let mut s = s.clone();
-    ir::walk_stmt_mut(&mut s, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_stmt(s, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
     found
 }
 
@@ -753,14 +765,8 @@ fn produces_new(p: &Program, e: &ir::Expr) -> bool {
 /// in a block or `match` used as a value, or an `await` that the task's cancellation ends.
 /// Owned operands made before such an expression are held in statement temporaries.
 fn may_leave(e: &ir::Expr) -> bool {
-    let mut copy = e.clone();
-    let mut found = false;
-    ir::walk_expr_mut(&mut copy, &mut |x| {
-        if matches!(x.kind, K::Try(..) | K::Block(..) | K::Match(..) | K::Await(..)) {
-            found = true;
-        }
-    });
-    found
+    // A block or `match` is enough, so what is inside them is not looked at.
+    matches!(e.kind, K::Try(..) | K::Block(..) | K::Match(..) | K::Await(..)) || ir::children(e).into_iter().any(may_leave)
 }
 
 /// Whether an operand moves a variable that another one reads: a move empties the variable,
@@ -1694,7 +1700,7 @@ impl<'a> Gen<'a> {
                     b.push_str(&w(")"));
                 }
                 Ty::Struct(id) => {
-                    let s = g.p.structs[*id].clone();
+                    let s = &g.p.structs[*id];
                     if s.fields.is_empty() {
                         b.push_str(&w(&s.name));
                     } else {
@@ -2202,7 +2208,7 @@ impl<'a> Gen<'a> {
 
     /// `fty` is the value's type: an async function's task keeps copies of what it is given.
     fn fn_wrapper(&mut self, fid: usize, fty: &Ty) -> String {
-        let f = self.p.fns[fid].clone();
+        let f = &self.p.fns[fid];
         let name = format!("uni_fnval_{}", f.c_name);
         let Ty::Fn(pts, _) = fty else { unreachable!() };
         let rt = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
@@ -2926,7 +2932,7 @@ impl<'a> Gen<'a> {
                             }
                         }
                         Ty::Struct(id) => {
-                            for f in g.p.structs[*id].fields.clone() {
+                            for f in &g.p.structs[*id].fields {
                                 let n = field_name(&f.name);
                                 body.push_str(&field(g, &f.ty, format!("a.{}", n), format!("b.{}", n)));
                             }
@@ -3180,9 +3186,8 @@ impl<'a> Gen<'a> {
             let mut batch = vec![];
             while let Some(i) = stack.pop() {
                 batch.push(i);
-                let mut body = self.p.fns[i].body.clone();
                 let mut found = vec![];
-                ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+                ir::walk_block(&self.p.fns[i].body, &mut |e| match &e.kind {
                     K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
                     K::Closure(c) => found.push(c.fid),
                     _ => {}
@@ -3320,7 +3325,7 @@ impl<'a> Gen<'a> {
         let structs: Vec<usize> = (0..self.p.structs.len()).filter(|i| !self.p.structs[*i].is_abstract() && self.p.structs[*i].tparams.is_empty()).collect();
         let mut rows = vec![];
         for &i in &structs {
-            let st = self.p.structs[i].clone();
+            let st = &self.p.structs[i];
             if !self.user_done.contains(&Ty::Struct(i)) {
                 continue;
             }
@@ -4177,8 +4182,7 @@ impl<'a> Gen<'a> {
                 // The views it uses into `shared mut` objects are checked then, and where they
                 // are used once it has run code.
                 let mut used: Vec<usize> = vec![];
-                let mut probe = e.clone();
-                ir::walk_expr_mut(&mut probe, &mut |x| {
+                ir::walk_expr(e, &mut |x| {
                     if let K::Local(id) = x.kind {
                         if !used.contains(&id) {
                             used.push(id);
@@ -4326,8 +4330,7 @@ impl<'a> Gen<'a> {
             let (ct, t) = (self.c_type(&value.ty), self.fresh_name("v"));
             self.line(&format!("{{ {} {} = {};", ct, t, v));
             let mut ids = vec![];
-            let mut probe = place.clone();
-            ir::walk_expr_mut(&mut probe, &mut |e| {
+            ir::walk_expr(place, &mut |e| {
                 if let K::Local(id) = e.kind {
                     ids.push(id);
                 }
@@ -4784,7 +4787,7 @@ impl<'a> Gen<'a> {
             }
             Pat::Variant { enum_id, index, args } => {
                 let eid = if let Ty::Enum(id) = t { *id } else { *enum_id };
-                let e = self.p.enums[eid].clone();
+                let e = &self.p.enums[eid];
                 let vd = &e.variants[*index];
                 for (a, f) in args.iter().zip(vd.fields.iter()) {
                     self.pat_binds(a, &format!("{}.u.{}.{}", v, vd.name, field_name(&f.name)), &f.ty, out);
@@ -5651,8 +5654,7 @@ impl<'a> Gen<'a> {
         let mut used: Vec<usize> = vec![];
         let mut runs = self.ran;
         for h in heads {
-            let mut probe = h.clone();
-            ir::walk_expr_mut(&mut probe, &mut |e| match e.kind {
+            ir::walk_expr(h, &mut |e| match e.kind {
                 K::Local(id) => {
                     if !used.contains(&id) {
                         used.push(id);
@@ -5710,7 +5712,12 @@ impl<'a> Gen<'a> {
         // A value moved out of a variable before an operand that may leave (`?`, `return`)
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
-        let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && items[k + 1..].iter().any(|(e, _)| may_leave(e)));
+        // Whether an operand after each one may leave, worked out once from the end.
+        let mut leaves_after = vec![false; items.len()];
+        for k in (0..items.len().saturating_sub(1)).rev() {
+            leaves_after[k] = leaves_after[k + 1] || may_leave(items[k + 1].0);
+        }
+        let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && leaves_after[k]);
         let hoist = moves_wait || moves_read(items) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
@@ -5722,7 +5729,7 @@ impl<'a> Gen<'a> {
             // A new owned value waiting for the operands after it is held in a statement
             // temporary, so that a `?` or `return` in a later operand drops it. Using it
             // takes it out of the temporary.
-            if hoist && *p == Pass::Value && items[k + 1..].iter().any(|(e, _)| may_leave(e)) && self.fresh(e) && !self.temps.is_empty() {
+            if hoist && *p == Pass::Value && leaves_after[k] && self.fresh(e) && !self.temps.is_empty() {
                 let t = self.add_temp(&e.ty, true);
                 let ct = self.c_type(&e.ty);
                 let v = self.expr(e);
@@ -6098,7 +6105,7 @@ impl<'a> Gen<'a> {
             }
             K::StructLit(sid, vals) => {
                 let ct = self.c_type(&e.ty);
-                let s = self.p.structs[*sid].clone();
+                let s = &self.p.structs[*sid];
                 let live = if s.has_drop() { vec![".uni_live = true".to_string()] } else { vec![] };
                 if s.fields.is_empty() {
                     if !live.is_empty() {
@@ -6113,7 +6120,7 @@ impl<'a> Gen<'a> {
                 wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
             }
             K::Variant(eid, vi, vals) => {
-                let en = self.p.enums[*eid].clone();
+                let en = &self.p.enums[*eid];
                 let vname = &en.variants[*vi].name;
                 if en.is_plain() {
                     return format!("{}_{}", en.name, vname);
@@ -6762,8 +6769,7 @@ impl<'a> Gen<'a> {
             };
             if let (K::Interp(parts), Some(root)) = (&inner.kind, crate::check::place_root(&args[0].expr)) {
                 let mut reads_target = false;
-                let mut probe = inner.clone();
-                ir::walk_expr_mut(&mut probe, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
+                ir::walk_expr(inner, &mut |e| reads_target |= matches!(e.kind, K::Local(id) if id == root));
                 if !reads_target {
                     let target = self.mut_arg(&args[0].expr);
                     let o = self.fresh_name("o");

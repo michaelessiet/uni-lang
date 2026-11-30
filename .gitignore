@@ -29,3 +29,7 @@ node_modules/
 
 # What `uni-fuzz` keeps: the programs it found failing, and its scratch files.
 compiler/fuzz/work/
+
+# What bench/compile writes: the generated projects; and Python's caches.
+bench/compile/out/
+__pycache__/

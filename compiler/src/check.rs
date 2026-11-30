@@ -168,6 +168,9 @@ struct ConstInfo<'a> {
 struct Ctx {
     locals: Vec<ir::Local>,
     scopes: Vec<Vec<usize>>,
+    /// The locals in `scopes` by name, each with the depth of its scope: looking a name up
+    /// through every scope made a function with many locals quadratic.
+    by_name: HashMap<String, Vec<(usize, usize)>>,
     ret: Ty,
     ret_span: Option<Span>,
     fn_name: String,
@@ -176,6 +179,8 @@ struct Ctx {
     /// Locals a `defer` uses: they are used when the block ends, after any use written later.
     deferred: Vec<usize>,
     c_names: HashSet<String>,
+    /// For each base of C names, the number to try next (`unique_c_name`).
+    c_name_next: HashMap<String, u32>,
     /// For a closure: (local of the enclosing function, local here, held by pointer).
     captures: Vec<(usize, usize, bool)>,
     /// An owned closure copies what it captures; a borrowed one refers to it.
@@ -219,6 +224,7 @@ impl Ctx {
         Ctx {
             locals: vec![],
             scopes: vec![vec![]],
+            by_name: HashMap::new(),
             ret: Ty::Void,
             ret_span: None,
             fn_name: String::new(),
@@ -226,6 +232,7 @@ impl Ctx {
             local_refs: vec![],
             deferred: vec![],
             c_names: HashSet::new(),
+            c_name_next: HashMap::new(),
             captures: vec![],
             closure_owned: false,
             no_return: None,
@@ -673,7 +680,7 @@ struct Scope {
 }
 
 /// Where an item's declaration starts, for the file it is in.
-fn item_span(item: &ast::Item) -> Span {
+pub fn item_span(item: &ast::Item) -> Span {
     match item {
         ast::Item::Fn(f) => f.span,
         ast::Item::Struct(s) => s.name.span,
@@ -920,6 +927,7 @@ impl<'a> Checker<'a> {
 
     /// Checks a program of one or more files; the first is the entry file.
     pub fn run_modules(mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
+        let check_started = std::time::Instant::now();
         let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
         let progs: Vec<&'a ast::Program> = mods.iter().map(|m| &m.ast).collect();
         self.module_names = names.clone();
@@ -1089,12 +1097,13 @@ impl<'a> Checker<'a> {
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
         let program = ir::Program { structs, enums, fns, tests, benches, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
-        let mut targs = crate::typeargs::check(&program, &copied, &names);
+        crate::timings::add("check", check_started.elapsed());
+        let mut targs = crate::timings::time("typeargs", || crate::typeargs::check(&program, &copied, &names));
         if !targs.is_empty() {
             crate::diag::normalize(&mut targs);
             return (None, targs);
         }
-        let mut moves = crate::moves::check(&program, self.src);
+        let mut moves = crate::timings::time("moves", || crate::moves::check(&program, self.src));
         if !moves.is_empty() {
             moves.append(&mut warnings);
             crate::diag::normalize(&mut moves);
@@ -2946,13 +2955,7 @@ impl<'a> Checker<'a> {
         // `_0` is a name, but `0_` is not one in C.
         let trimmed = name.trim_start_matches('_');
         let base = if trimmed.starts_with(|c: char| c.is_ascii_digit()) { format!("v{}_", trimmed) } else { format!("{}_", trimmed) };
-        let mut c_name = base.clone();
-        let mut n = 2;
-        while self.cur.c_names.contains(&c_name) {
-            c_name = format!("{}{}", base, n);
-            n += 1;
-        }
-        self.cur.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(&mut self.cur, base.clone(), &base);
         let id = self.cur.locals.len();
         self.cur.locals.push(ir::Local { name: name.to_string(), ty, c_name, kind, mutable, by_ref: false, decl, kw, sources: vec![] });
         self.cur.local_refs.push(vec![]);
@@ -2960,6 +2963,8 @@ impl<'a> Checker<'a> {
         self.cur.local_loops.push(depth);
         if name != "_" {
             self.cur.scopes.last_mut().unwrap().push(id);
+            let depth = self.cur.scopes.len() - 1;
+            self.cur.by_name.entry(name.to_string()).or_default().push((depth, id));
         }
         id
     }
@@ -2994,13 +2999,7 @@ impl<'a> Checker<'a> {
         }
         let by_ref = !c.closure_owned;
         let base = format!("{}_", p.name.trim_start_matches('_'));
-        let mut c_name = base.clone();
-        let mut k = 2;
-        while c.c_names.contains(&c_name) {
-            c_name = format!("{}{}", base, k);
-            k += 1;
-        }
-        c.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(c, base.clone(), &base);
         let id = c.locals.len();
         let sources = if by_ref { p.sources.clone() } else { vec![ViewSource::Owner(id)] };
         c.locals.push(ir::Local {
@@ -3017,26 +3016,26 @@ impl<'a> Checker<'a> {
         c.local_refs.push(vec![]);
         c.local_loops.push(0);
         c.scopes[0].push(id);
+        c.by_name.entry(c.locals[id].name.clone()).or_default().push((0, id));
         c.captures.push((parent, id, by_ref));
         id
     }
 
     fn lookup_local(&self, name: &str) -> Option<usize> {
-        for scope in self.cur.scopes.iter().rev() {
-            for &id in scope.iter().rev() {
-                if self.cur.locals[id].name == name {
-                    return Some(id);
-                }
-            }
-        }
-        None
+        lookup_in(&self.cur, name)
     }
 
     fn push_scope(&mut self) {
         self.cur.scopes.push(vec![]);
     }
     fn pop_scope(&mut self) {
-        self.cur.scopes.pop();
+        if let Some(gone) = self.cur.scopes.pop() {
+            for id in gone {
+                if let Some(ids) = self.cur.by_name.get_mut(&self.cur.locals[id].name) {
+                    ids.retain(|&(_, x)| x != id);
+                }
+            }
+        }
     }
 
     fn check_fn(&mut self, fid: usize) {
@@ -3185,21 +3184,22 @@ impl<'a> Checker<'a> {
     /// The layouts `codegen::size_align` needs for a value of type `t`: those of the structs
     /// and enums it holds by value. Describing every type for each parameter made checking a
     /// large program slow.
-    fn structs_sizes(&self, t: &Ty) -> crate::codegen::Layouts {
-        let mut l = crate::codegen::Layouts { structs: vec![vec![]; self.structs.len()], enums: vec![vec![]; self.enums.len()] };
-        let (mut seen_s, mut seen_e) = (vec![false; self.structs.len()], vec![false; self.enums.len()]);
+    fn structs_sizes(&self, t: &Ty) -> SomeLayouts {
+        // Kept by number rather than in vectors as long as the program's lists of types:
+        // making those for each parameter was the most of checking a large program.
+        let mut l = SomeLayouts::default();
         let mut todo = vec![t.clone()];
         while let Some(t) = todo.pop() {
             match t {
-                Ty::Struct(i) if !seen_s[i] => {
-                    seen_s[i] = true;
-                    l.structs[i] = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
-                    todo.extend(l.structs[i].iter().cloned());
+                Ty::Struct(i) if !l.structs.contains_key(&i) => {
+                    let fields: Vec<Ty> = self.structs[i].fields.iter().map(|f| f.ty.clone()).collect();
+                    todo.extend(fields.iter().cloned());
+                    l.structs.insert(i, fields);
                 }
-                Ty::Enum(i) if !seen_e[i] => {
-                    seen_e[i] = true;
-                    l.enums[i] = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
-                    todo.extend(l.enums[i].iter().flatten().cloned());
+                Ty::Enum(i) if !l.enums.contains_key(&i) => {
+                    let variants: Vec<Vec<Ty>> = self.enums[i].variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect();
+                    todo.extend(variants.iter().flatten().cloned());
+                    l.enums.insert(i, variants);
                 }
                 Ty::Option(a) | Ty::Array(a, _) => todo.push(*a),
                 Ty::Result(a, b) => todo.extend([*a, *b]),
@@ -3222,8 +3222,10 @@ impl<'a> Checker<'a> {
                 }
             }
         };
-        let fields_of = |l: &crate::codegen::Layouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.structs[i].clone() } else { l.enums[i].iter().flatten().cloned().collect() } };
-        let nodes: Vec<(bool, usize)> = seen_s.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (true, i)).chain(seen_e.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (false, i))).collect();
+        use crate::codegen::FieldTypes;
+        let fields_of = |l: &SomeLayouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.struct_fields(i).to_vec() } else { l.enum_variants(i).iter().flatten().cloned().collect() } };
+        let mut nodes: Vec<(bool, usize)> = l.structs.keys().map(|&i| (true, i)).chain(l.enums.keys().map(|&i| (false, i))).collect();
+        nodes.sort_by_key(|&(s, i)| (!s, i));
         for node in nodes {
             let mut seen = HashSet::new();
             let mut todo = vec![];
@@ -3244,9 +3246,9 @@ impl<'a> Checker<'a> {
             }
             if cyclic {
                 if node.0 {
-                    l.structs[node.1] = vec![];
+                    l.structs.insert(node.1, vec![]);
                 } else {
-                    l.enums[node.1] = vec![];
+                    l.enums.insert(node.1, vec![]);
                 }
             }
         }
@@ -3284,8 +3286,7 @@ impl<'a> Checker<'a> {
             ast::Stmt::Defer { expr, span } => {
                 let e = self.expr(expr, None);
                 let mut early = None;
-                let mut copy = e.clone();
-                ir::walk_expr_mut(&mut copy, &mut |x| {
+                ir::walk_expr(&e, &mut |x| {
                     if matches!(x.kind, K::Try(..)) && early.is_none() {
                         early = Some(x.span);
                     }
@@ -3296,9 +3297,8 @@ impl<'a> Checker<'a> {
                 if self.cur.is_async && has_await(&e) {
                     self.err(Diagnostic::new("E0707", "`await` cannot be used in `defer`", *span, "the deferred code also runs when the task is cancelled"));
                 }
-                let mut probe = e.clone();
                 let mut used = vec![];
-                ir::walk_expr_mut(&mut probe, &mut |x| {
+                ir::walk_expr(&e, &mut |x| {
                     if let K::Local(id) = x.kind {
                         used.push(id);
                     }
@@ -3988,13 +3988,7 @@ impl<'a> Checker<'a> {
 
     /// A local the compiler introduces, invisible to the program.
     fn hidden_local(&mut self, hint: &str, ty: Ty, kind: LocalKind, mutable: bool, span: Span) -> usize {
-        let mut c_name = format!("_{}", hint);
-        let mut n = 2;
-        while self.cur.c_names.contains(&c_name) {
-            c_name = format!("_{}{}", hint, n);
-            n += 1;
-        }
-        self.cur.c_names.insert(c_name.clone());
+        let c_name = unique_c_name(&mut self.cur, format!("_{}", hint), &format!("_{}", hint));
         let id = self.cur.locals.len();
         self.cur.locals.push(ir::Local { name: "_".into(), ty, c_name, kind, mutable, by_ref: false, decl: span, kw: None, sources: vec![] });
         self.cur.local_refs.push(vec![]);
@@ -10021,15 +10015,46 @@ impl<'a> Checker<'a> {
 
 // ---------- helpers ----------
 
-fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
-    for scope in c.scopes.iter().rev() {
-        for &id in scope.iter().rev() {
-            if c.locals[id].name == name {
-                return Some(id);
+/// The field types of the structs and enums one size needs (`Checker::structs_sizes`); the
+/// others have none.
+#[derive(Default)]
+struct SomeLayouts {
+    structs: HashMap<usize, Vec<Ty>>,
+    enums: HashMap<usize, Vec<Vec<Ty>>>,
+}
+
+impl crate::codegen::FieldTypes for SomeLayouts {
+    fn struct_fields(&self, id: usize) -> &[Ty] {
+        self.structs.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+    fn enum_variants(&self, id: usize) -> &[Vec<Ty>] {
+        self.enums.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+}
+
+/// `first` if no local of the function has that C name yet, otherwise `base` followed by the
+/// first number from 2 that gives a new one. The numbers tried are remembered: trying them
+/// all again made a function with many locals of the same name quadratic.
+fn unique_c_name(c: &mut Ctx, first: String, base: &str) -> String {
+    let mut c_name = first;
+    if c.c_names.contains(&c_name) {
+        let next = c.c_name_next.entry(base.to_string()).or_insert(2);
+        loop {
+            c_name = format!("{}{}", base, next);
+            *next += 1;
+            if !c.c_names.contains(&c_name) {
+                break;
             }
         }
     }
-    None
+    c.c_names.insert(c_name.clone());
+    c_name
+}
+
+/// The visible local of that name: of the innermost scope that has one, the last declared.
+fn lookup_in(c: &Ctx, name: &str) -> Option<usize> {
+    // Within a scope, locals come in the order of their numbers.
+    c.by_name.get(name)?.iter().max().map(|&(_, id)| id)
 }
 
 fn unsupported(what: &str, span: Span) -> Diagnostic {
@@ -10317,9 +10342,8 @@ fn contains_break(b: &ir::Block) -> bool {
 // evaluated into temporaries first, so that evaluation stays left to right.
 
 fn has_await(e: &ir::Expr) -> bool {
-    let mut copy = e.clone();
     let mut found = false;
-    ir::walk_expr_mut(&mut copy, &mut |x| {
+    ir::walk_expr(e, &mut |x| {
         if matches!(x.kind, K::Await(_)) {
             found = true;
         }
@@ -10718,7 +10742,11 @@ impl<'a> Checker<'a> {
                     a.guard.as_ref().map(has_await).unwrap_or(false)
                         || match &a.body {
                             ir::ArmBody::Expr(x) => has_await(x),
-                            ir::ArmBody::Block(b) => has_await(&self.mk(K::Block(Box::new(b.clone()), None), Ty::Void, span)),
+                            ir::ArmBody::Block(b) => {
+                                let mut found = false;
+                                ir::walk_block(b, &mut |x| found |= matches!(x.kind, K::Await(_)));
+                                found
+                            }
                         }
                 });
                 let scrut = self.lift_expr(scrut, out);

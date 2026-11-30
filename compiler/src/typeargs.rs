@@ -71,8 +71,7 @@ pub fn check(p: &Program, copied: &[Vec<bool>], names: &Names) -> Vec<Diagnostic
         if !f.tparams.is_empty() {
             direct_needs(p, fid, copied.get(fid).map(|c| c.as_slice()).unwrap_or(&[]), &mut needs);
         }
-        let mut body = f.body.clone();
-        ir::walk_block_mut(&mut body, &mut |e| {
+        ir::walk_block(&f.body, &mut |e| {
             let (callee, targs) = match &e.kind {
                 K::Call(g, targs, _) | K::FnRef(g, targs) => (*g, targs),
                 K::Closure(lit) => (lit.fid, &lit.targs),
@@ -184,9 +183,8 @@ fn direct_needs(p: &Program, fid: FnId, copied: &[bool], needs: &mut HashMap<(Fn
             }
         }
     }
-    let mut body = f.body.clone();
     let mut found: Vec<(Ty, Need, Span, String)> = vec![];
-    ir::walk_block_mut(&mut body, &mut |e| match &e.kind {
+    ir::walk_block(&f.body, &mut |e| match &e.kind {
         K::Builtin(Builtin::Copy, args) if !args.is_empty() => {
             // `.copy()` of a handle copies the object it points at.
             let t = match &args[0].expr.ty {
@@ -252,9 +250,8 @@ fn copied_part(need: Need, t: &Ty) -> &Ty {
 
 /// Where a closure first uses one of its captures.
 fn first_use(f: &ir::Function, id: usize) -> Option<Span> {
-    let mut body = f.body.clone();
     let mut at: Option<Span> = None;
-    ir::walk_block_mut(&mut body, &mut |e| {
+    ir::walk_block(&f.body, &mut |e| {
         if let K::Local(l) = e.kind {
             if l == id && at.map(|a| e.span.lo < a.lo).unwrap_or(true) {
                 at = Some(e.span);

@@ -904,3 +904,160 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     }
     f(e);
 }
+
+/// Calls `f` on every expression of a block, children before parents, without changing it:
+/// `walk_block_mut` for reading, with no copy of the block to walk.
+pub fn walk_block(b: &Block, f: &mut dyn FnMut(&Expr)) {
+    for s in &b.stmts {
+        walk_stmt(s, f);
+    }
+}
+
+pub fn walk_stmt(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
+    match s {
+        Stmt::Let { init, .. } | Stmt::LetTuple { init, .. } => walk_expr(init, f),
+        Stmt::Discard(e) | Stmt::Expr(e) | Stmt::Assert(e, _) => walk_expr(e, f),
+        Stmt::Assign { place, value, .. } => {
+            walk_expr(place, f);
+            walk_expr(value, f);
+        }
+        Stmt::If { cond, then, els } => {
+            match cond {
+                Cond::Bool(e) => walk_expr(e, f),
+                Cond::Some { opt, .. } => walk_expr(opt, f),
+            }
+            walk_block(then, f);
+            if let Some(e) = els {
+                walk_block(e, f);
+            }
+        }
+        Stmt::While { cond, body } => {
+            walk_expr(cond, f);
+            walk_block(body, f);
+        }
+        Stmt::ForRange { lo, hi, step, body, .. } => {
+            walk_expr(lo, f);
+            walk_expr(hi, f);
+            if let Some(s) = step {
+                walk_expr(s, f);
+            }
+            walk_block(body, f);
+        }
+        Stmt::ForEach { seq, body, .. } => {
+            walk_expr(seq, f);
+            walk_block(body, f);
+        }
+        Stmt::ForSource { source, seq, body, .. } => {
+            if let IterSource::Split(sep) = source {
+                walk_expr(sep, f);
+            }
+            walk_expr(seq, f);
+            walk_block(body, f);
+        }
+        Stmt::Block(b) => walk_block(b, f),
+        Stmt::Defer(e) => walk_expr(e, f),
+        Stmt::Match(m) => walk_match(m, f),
+        Stmt::Return(e) => {
+            if let Some(e) = e {
+                walk_expr(e, f);
+            }
+        }
+        Stmt::Await { task, .. } => walk_expr(task, f),
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn walk_match(m: &Match, f: &mut dyn FnMut(&Expr)) {
+    walk_expr(&m.scrut, f);
+    for arm in &m.arms {
+        if let Some(g) = &arm.guard {
+            walk_expr(g, f);
+        }
+        match &arm.body {
+            ArmBody::Expr(e) => walk_expr(e, f),
+            ArmBody::Block(b) => walk_block(b, f),
+        }
+    }
+}
+
+pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    match &e.kind {
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let IPart::Expr(x, _) = p {
+                    walk_expr(x, f);
+                }
+            }
+        }
+        ExprKind::Field(b, _)
+        | ExprKind::ErrorMessage(b)
+        | ExprKind::TupleField(b, _)
+        | ExprKind::Len(b)
+        | ExprKind::Unary(_, b)
+        | ExprKind::Cast(b)
+        | ExprKind::Coerce(_, b)
+        | ExprKind::Move(b)
+        | ExprKind::Try(b, None)
+        | ExprKind::Unwrap(b)
+        | ExprKind::SharedNew(b)
+        | ExprKind::WeakNew(b)
+        | ExprKind::HandleCopy(b, _)
+        | ExprKind::Await(b)
+        | ExprKind::AddrOf(b)
+        | ExprKind::Deref(b)
+        | ExprKind::ErrorNew(b) => walk_expr(b, f),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) | ExprKind::Try(a, Some(b)) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+        }
+        ExprKind::SliceRange(a, b, c, _) | ExprKind::If(a, b, c) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+            walk_expr(c, f);
+        }
+        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => {
+            for a in args {
+                walk_expr(&a.expr, f);
+            }
+        }
+        ExprKind::Closure(c) => {
+            for x in &c.captures {
+                walk_expr(x, f);
+            }
+        }
+        ExprKind::CallValue(callee, args) => {
+            walk_expr(callee, f);
+            for a in args {
+                walk_expr(a, f);
+            }
+        }
+        ExprKind::Iter(l) => {
+            if let IterSource::Split(sep) = &l.source {
+                walk_expr(sep, f);
+            }
+            walk_expr(&l.seq, f);
+            for s in &l.stages {
+                if let Some(b) = &s.body {
+                    walk_expr(b, f);
+                }
+            }
+            if let Some(b) = &l.body {
+                walk_expr(b, f);
+            }
+        }
+        ExprKind::Match(m) => walk_match(m, f),
+        ExprKind::Block(b, tail) => {
+            walk_block(b, f);
+            if let Some(t) = tail {
+                walk_expr(t, f);
+            }
+        }
+        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+            for i in items {
+                walk_expr(i, f);
+            }
+        }
+        _ => {}
+    }
+    f(e);
+}
