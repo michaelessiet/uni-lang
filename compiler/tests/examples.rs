@@ -613,7 +613,26 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Every program in the repository is in the canonical format, so formatting changes nothing.
 #[test]
 fn formatting_is_canonical() {
-    let out = uni(&["fmt", "--check", "examples", "compiler/tests", "bench"]);
+    // The conformance suite's syntax errors are not programs the formatter could keep the
+    // meaning of; every other file of it is checked.
+    let mut paths: Vec<String> = ["examples", "bench"].iter().map(|s| s.to_string()).collect();
+    for entry in std::fs::read_dir(root().join("compiler/tests")).unwrap() {
+        let p = entry.unwrap().path();
+        let rel = p.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        if p.is_dir() && !rel.ends_with("/conformance") {
+            paths.push(rel);
+        }
+    }
+    for entry in std::fs::read_dir(root().join("compiler/tests/conformance")).unwrap() {
+        let p = entry.unwrap().path();
+        let syntax_error = std::fs::read_to_string(p.with_extension("expected")).map(|e| e.contains("error[E0001]")).unwrap_or(false);
+        if (p.is_dir() || p.extension().is_some_and(|e| e == "uni")) && !syntax_error {
+            paths.push(p.strip_prefix(root()).unwrap().to_str().unwrap().to_string());
+        }
+    }
+    let mut args = vec!["fmt", "--check"];
+    args.extend(paths.iter().map(|s| s.as_str()));
+    let out = uni(&args);
     assert!(out.status.success(), "not formatted:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
