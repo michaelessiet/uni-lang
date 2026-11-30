@@ -1,0 +1,12 @@
+// Found by uni-fuzz: a struct that holds itself, passed to a function, made the checker
+// size it forever while deciding how the parameter is passed.
+struct Node {
+    next: Node
+    n: i64
+}
+
+fn total(a: Node): i64 {
+    return a.n
+}
+
+fn main() {}

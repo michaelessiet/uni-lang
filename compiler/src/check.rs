@@ -3192,6 +3192,49 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        // A type that holds itself by value is an error reported elsewhere (E0120), and would
+        // have no size: it is given none here rather than sizing it forever.
+        let by_value = |t: &Ty, out: &mut Vec<(bool, usize)>| {
+            let mut stack = vec![t.clone()];
+            while let Some(t) = stack.pop() {
+                match t {
+                    Ty::Struct(i) => out.push((true, i)),
+                    Ty::Enum(i) => out.push((false, i)),
+                    Ty::Option(a) | Ty::Array(a, _) => stack.push(*a),
+                    Ty::Result(a, b) => stack.extend([*a, *b]),
+                    Ty::Tuple(ts) => stack.extend(ts),
+                    _ => {}
+                }
+            }
+        };
+        let fields_of = |l: &crate::codegen::Layouts, (is_struct, i): (bool, usize)| -> Vec<Ty> { if is_struct { l.structs[i].clone() } else { l.enums[i].iter().flatten().cloned().collect() } };
+        let nodes: Vec<(bool, usize)> = seen_s.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (true, i)).chain(seen_e.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| (false, i))).collect();
+        for node in nodes {
+            let mut seen = HashSet::new();
+            let mut todo = vec![];
+            for t in fields_of(&l, node) {
+                by_value(&t, &mut todo);
+            }
+            let mut cyclic = false;
+            while let Some(n) = todo.pop() {
+                if n == node {
+                    cyclic = true;
+                    break;
+                }
+                if seen.insert(n) {
+                    for t in fields_of(&l, n) {
+                        by_value(&t, &mut todo);
+                    }
+                }
+            }
+            if cyclic {
+                if node.0 {
+                    l.structs[node.1] = vec![];
+                } else {
+                    l.enums[node.1] = vec![];
+                }
+            }
+        }
         l
     }
 
@@ -7121,6 +7164,11 @@ impl<'a> Checker<'a> {
 
     fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, exp: Option<&Ty>) -> ir::Expr {
         if let ast::ExprKind::Field(base, name) = &callee.kind {
+            // `module.function(...)` and `Type.function(...)` are resolved without `field`:
+            // what may follow the dot is recorded here, for completion.
+            if self.index.is_some() {
+                self.index_static_dot(base, name);
+            }
             if self.c_namespace(base).is_some() {
                 return self.c_call(name, args, span);
             }
@@ -11040,6 +11088,9 @@ impl<'a> Checker<'a> {
     /// A name after a dot that follows a module or a type: `json.`, `Shape.`, `List<i64>.`.
     fn index_static_dot(&mut self, base: &ast::Expr, name: &ast::Ident) {
         let Some(ix) = self.index.clone() else { return };
+        if ix.borrow().dots.iter().rev().take(4).any(|d| d.at == name.span.lo) {
+            return;
+        }
         let mut members = vec![];
         if let Some(m) = self.imported_module(base) {
             let mut items: Vec<(&String, &(Sym, bool, Span))> = self.own_items[m].iter().filter(|(_, v)| v.1).collect();

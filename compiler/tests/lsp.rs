@@ -754,6 +754,25 @@ fn refactoring_fixes() {
     assert_eq!(all.items()[0].get("kind").str(), Some("source.fixAll"));
 }
 
+/// Completion right after the dot of a call already written out: `module.|function(x)`.
+#[test]
+fn completion_before_a_written_call() {
+    let mut c = Client::start();
+    let api = root().join("examples/24_notes_service/web/api.uni");
+    let (doc, text) = c.open(&api);
+    for (needle, want) in [("note.parse_draft(", "parse_draft"), ("http.json(", "json")] {
+        let items = labels(&c.at("textDocument/completion", &doc, at(&text, needle, 0, needle.find('.').unwrap() + 1)));
+        assert!(items.contains(&want.to_string()), "{}: {:?}", needle, items);
+    }
+    let dir = Scratch::new("calls");
+    let file = dir.file("calls.uni", "import math\nimport fs\n\nfn main() {\n    print(math.sqrt(2.0))\n    print(fs.exists(\"x\"))\n}\n");
+    let (doc, text) = c.open(&file);
+    for (needle, want) in [("math.sqrt", "sqrt"), ("fs.exists", "exists")] {
+        let items = labels(&c.at("textDocument/completion", &doc, at(&text, needle, 0, needle.find('.').unwrap() + 1)));
+        assert!(items.contains(&want.to_string()), "{}: {:?}", needle, items);
+    }
+}
+
 /// A request the editor has cancelled is answered as cancelled, without being worked on.
 #[test]
 fn cancelled_requests() {
