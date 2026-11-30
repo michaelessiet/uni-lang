@@ -1,26 +1,31 @@
-// Running other programs. `run` and `output` cover the usual cases. `command` builds one with a
-// folder, an environment and input; it runs to the end with its output collected, or starts
-// with pipes to talk to while it runs, and the pipes of one may feed another.
-//
-// A program is looked up on `PATH` unless its name holds a `/`. In async code, `output`,
-// `status` and `wait` return tasks that wait on the event loop; each has a `_blocking` version.
+//! Running other programs. `run` and `output` cover the usual cases. `command` builds one with a
+//! folder, an environment and input; it runs to the end with its output collected, or starts
+//! with pipes to talk to while it runs, and the pipes of one may feed another.
+//!
+//! A program is looked up on `PATH` unless its name holds a `/`. In async code, `output`,
+//! `status` and `wait` return tasks that wait on the event loop; each has a `_blocking` version.
+//!
+//! ```uni,no_run
+//! const text = process.output("echo", ["hello"])?
+//! assert text == "hello\n"
+//! ```
 import sys
 
-// Runs `program` with the same standard input and output, and gives its exit status: 128 plus
-// the signal number if a signal stopped it.
+/// Runs `program` with the same standard input and output, and gives its exit status: 128 plus
+/// the signal number if a signal stopped it.
 @blocking
 pub fn run(program: str, args: [str]): Result<i64> {
     return sys.process_run(program, args)
 }
 
-// Runs `program` with its standard output collected; an error if it cannot start or exits with
-// a status other than 0.
+/// Runs `program` with its standard output collected; an error if it cannot start or exits with
+/// a status other than 0.
 @blocking
 pub fn output(program: str, args: [str]): Result<String> {
     return sys.process_output(program, args)
 }
 
-// A program to run, set up by the methods of `Command`.
+/// A program to run, set up by the methods of `Command`.
 pub fn command(program: str, args: [str]): Command {
     var c = Command { program: program.copy() }
     for a in args {
@@ -29,23 +34,23 @@ pub fn command(program: str, args: [str]): Command {
     return c
 }
 
-// Whether an error is a read or write of a pipe that ran out of time.
+/// Whether an error is a read or write of a pipe that ran out of time.
 pub fn is_timeout(e: Error): bool {
     return e.message.ends_with("timed out")
 }
 
-// Where a child's standard input, output or error goes.
+/// Where a child's standard input, output or error goes.
 pub enum Stdio {
-    // Shared with this program.
+    /// Shared with this program.
     Inherit
-    // A pipe: `child.stdin`, `child.stdout` or `child.stderr`.
+    /// A pipe: `child.stdin`, `child.stdout` or `child.stderr`.
     Piped
-    // Nowhere: /dev/null.
+    /// Nowhere: /dev/null.
     Null
 }
 
-// How each stream of a child is connected, as `sys.proc_spawn` takes it: -1 inherit, -2 a
-// pipe, -3 /dev/null, or a descriptor to give the child. -4 is the default of each way to run.
+/// How each stream of a child is connected, as `sys.proc_spawn` takes it: -1 inherit, -2 a
+/// pipe, -3 /dev/null, or a descriptor to give the child. -4 is the default of each way to run.
 const INHERIT = -1
 const PIPED = -2
 const NULL = -3
@@ -59,13 +64,13 @@ fn mode(how: Stdio): i64 {
     }
 }
 
-// A program with its arguments, folder, environment and input. Each method gives back the
-// command, so calls chain: `process.command("ls", ["-l"]).cwd("/tmp").output_blocking()`.
+/// A program with its arguments, folder, environment and input. Each method gives back the
+/// command, so calls chain: `process.command("ls", ["-l"]).cwd("/tmp").output_blocking()`.
 pub struct Command {
     program: String
     args: List<String> = List<String>.new()
     dir: String = ""
-    // `NAME=value` to set and `NAME` to remove, in order.
+    /// `NAME=value` to set and `NAME` to remove, in order.
     env_changes: List<String> = List<String>.new()
     env_cleared: bool = false
     input: List<u8> = List<u8>.new()
@@ -74,45 +79,45 @@ pub struct Command {
     out_mode: i64 = -4
     err_mode: i64 = -4
 
-    // One more argument.
+    /// One more argument.
     pub fn arg(own self, a: str): Command {
         self.args.push(a.copy())
         return self
     }
 
-    // The folder the program runs in.
+    /// The folder the program runs in.
     pub fn cwd(own self, dir: str): Command {
         self.dir = dir.copy()
         return self
     }
 
-    // Sets an environment variable for the program.
+    /// Sets an environment variable for the program.
     pub fn env(own self, name: str, value: str): Command {
         self.env_changes.push("{name}={value}")
         return self
     }
 
-    // Leaves an environment variable out.
+    /// Leaves an environment variable out.
     pub fn env_remove(own self, name: str): Command {
         self.env_changes.push(name.copy())
         return self
     }
 
-    // Starts from an empty environment instead of this program's; `env` adds to it.
+    /// Starts from an empty environment instead of this program's; `env` adds to it.
     pub fn clear_env(own self): Command {
         self.env_cleared = true
         self.env_changes.clear()
         return self
     }
 
-    // Text written to the program's standard input, which is then closed.
+    /// Text written to the program's standard input, which is then closed.
     pub fn stdin_text(own self, text: str): Command {
         self.input = text.bytes().to_list()
         self.has_input = true
         return self
     }
 
-    // Bytes written to the program's standard input, which is then closed.
+    /// Bytes written to the program's standard input, which is then closed.
     pub fn stdin_bytes(own self, data: [u8]): Command {
         self.input.clear()
         self.input.extend(data)
@@ -120,35 +125,35 @@ pub struct Command {
         return self
     }
 
-    // Where standard input comes from.
+    /// Where standard input comes from.
     pub fn stdin(own self, how: Stdio): Command {
         self.in_mode = mode(how)
         return self
     }
 
-    // Where standard output goes.
+    /// Where standard output goes.
     pub fn stdout(own self, how: Stdio): Command {
         self.out_mode = mode(how)
         return self
     }
 
-    // Where standard error goes.
+    /// Where standard error goes.
     pub fn stderr(own self, how: Stdio): Command {
         self.err_mode = mode(how)
         return self
     }
 
-    // Standard input read from a pipe of another child, such as its `stdout`, so that one
-    // program feeds the next. The pipe moves to the new program and is closed here; a pipe
-    // that is not open gives empty input.
+    /// Standard input read from a pipe of another child, such as its `stdout`, so that one
+    /// program feeds the next. The pipe moves to the new program and is closed here; a pipe
+    /// that is not open gives empty input.
     pub fn stdin_from(own self, mut pipe: Pipe): Command {
         self.in_mode = if pipe.fd >= 0 { pipe.fd } else { NULL }
         pipe.fd = -1
         return self
     }
 
-    // Starts the program and gives a `Child` without waiting for it. Each stream is shared with
-    // this program unless `stdin`, `stdout` or `stderr` says otherwise.
+    /// Starts the program and gives a `Child` without waiting for it. Each stream is shared with
+    /// this program unless `stdin`, `stdout` or `stderr` says otherwise.
     pub fn spawn(self): Result<Child> {
         if self.has_input {
             return error("`stdin_text` and `stdin_bytes` work with `output` and `status`; after `spawn`, write to `child.stdin`")
@@ -156,8 +161,8 @@ pub struct Command {
         return self.start(INHERIT, INHERIT, INHERIT, false)
     }
 
-    // Runs the program to the end, with its standard output and error collected and its input
-    // written. Standard input is empty unless given.
+    /// Runs the program to the end, with its standard output and error collected and its input
+    /// written. Standard input is empty unless given.
     pub async fn output(self): Result<Output> {
         const child = self.start(NULL, PIPED, PIPED, false)?
         const feeding = feed(child.stdin, self.input)
@@ -171,6 +176,7 @@ pub struct Command {
         return Output { status: status, stdout: out?, stderr: err? }
     }
 
+    /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
         const child = self.start(NULL, PIPED, PIPED, false)?
@@ -181,14 +187,15 @@ pub struct Command {
         return Output { status: status, stdout: out, stderr: err }
     }
 
-    // Runs the program to the end with this program's standard input, output and error, or the
-    // input given, and tells how it ended.
+    /// Runs the program to the end with this program's standard input, output and error, or the
+    /// input given, and tells how it ended.
     pub async fn status(self): Result<Status> {
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
         await feed(child.stdin, self.input)
         return await child.wait()
     }
 
+    /// `status` for code that is not async.
     @blocking
     pub fn status_blocking(self): Result<Status> {
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
@@ -200,8 +207,8 @@ pub struct Command {
         return child.wait_blocking()
     }
 
-    // Starts the program, with the given way for each stream that was not set. Output that
-    // nobody reads goes nowhere (`quiet`) rather than to a pipe that fills up.
+    /// Starts the program, with the given way for each stream that was not set. Output that
+    /// nobody reads goes nowhere (`quiet`) rather than to a pipe that fills up.
     fn start(self, stdin: i64, stdout: i64, stderr: i64, quiet: bool): Result<Child> {
         var i = if self.in_mode == UNSET { stdin } else { self.in_mode }
         if self.has_input {
@@ -220,7 +227,7 @@ pub struct Command {
     }
 }
 
-// Writes the input and closes the pipe. A program that stops reading is not an error.
+/// Writes the input and closes the pipe. A program that stops reading is not an error.
 async fn feed(pipe: Pipe, data: [u8]) {
     if pipe.fd < 0 {
         return
@@ -231,18 +238,19 @@ async fn feed(pipe: Pipe, data: [u8]) {
     sys.close(pipe.fd, 0)
 }
 
-// How a program ended. `print(s)` shows `exit status 3` or `killed by signal 9`.
+/// How a program ended. `print(s)` shows `exit status 3` or `killed by signal 9`.
 pub struct Status implements Display {
-    // The exit status; 128 plus the signal number if a signal stopped the program.
+    /// The exit status; 128 plus the signal number if a signal stopped the program.
     pub code: i64
-    // The signal that stopped it, or 0 if it exited.
+    /// The signal that stopped it, or 0 if it exited.
     pub signal: i64 = 0
 
-    // Whether it exited with status 0.
+    /// Whether it exited with status 0.
     pub fn success(self): bool {
         return self.code == 0 && self.signal == 0
     }
 
+    /// `exit status 3` or `killed by signal 9`.
     pub fn display(self): String {
         if self.signal != 0 {
             return "killed by signal {self.signal}"
@@ -258,45 +266,52 @@ fn status_of(raw: i64): Status {
     return Status { code: raw }
 }
 
-// What a program that ran to the end wrote.
+/// What a program that ran to the end wrote.
 pub struct Output {
+    /// How the program ended.
     pub status: Status
+    /// What it wrote to standard output.
     pub stdout: List<u8>
+    /// What it wrote to standard error.
     pub stderr: List<u8>
 
-    // Standard output as text, with U+FFFD where it is not UTF-8.
+    /// Standard output as text, with U+FFFD where it is not UTF-8.
     pub fn text(self): String {
         return String.from_utf8_lossy(self.stdout)
     }
 
-    // Standard error as text, with U+FFFD where it is not UTF-8.
+    /// Standard error as text, with U+FFFD where it is not UTF-8.
     pub fn error_text(self): String {
         return String.from_utf8_lossy(self.stderr)
     }
 }
 
-// A program that was started and may still run. Its pipes are open where `Stdio.Piped` asked
-// for them. Wait for it once it is done with, or it stays in the system's process table.
+/// A program that was started and may still run. Its pipes are open where `Stdio.Piped` asked
+/// for them. Wait for it once it is done with, or it stays in the system's process table.
 pub struct Child {
-    // The operating system's number for the process.
+    /// The operating system's number for the process.
     pub pid: i64
+    /// Its standard input, when piped.
     pub stdin: Pipe
+    /// Its standard output, when piped.
     pub stdout: Pipe
+    /// Its standard error, when piped.
     pub stderr: Pipe
 
-    // Waits for the program to end. Close `stdin` first if it reads its input to the end.
+    /// Waits for the program to end. Close `stdin` first if it reads its input to the end.
     pub async fn wait(self): Result<Status> {
         const raw = await sys.proc_wait_async(self.pid)?
         return status_of(raw)
     }
 
+    /// `wait` for code that is not async.
     @blocking
     pub fn wait_blocking(self): Result<Status> {
         const raw = sys.proc_wait(self.pid)?
         return status_of(raw)
     }
 
-    // How the program ended, or `None` while it runs; does not wait.
+    /// How the program ended, or `None` while it runs; does not wait.
     pub fn try_wait(self): Result<Status?> {
         const raw = sys.proc_try_wait(self.pid)?
         var s: Status? = None
@@ -306,17 +321,17 @@ pub struct Child {
         return s
     }
 
-    // Stops the program at once (`SIGKILL`). Nothing happens if it has already ended.
+    /// Stops the program at once (`SIGKILL`). Nothing happens if it has already ended.
     pub fn kill(self): Result<void> {
         return sys.proc_kill(self.pid, 9)
     }
 
-    // Sends a signal by its number, such as 15 for `SIGTERM`.
+    /// Sends a signal by its number, such as 15 for `SIGTERM`.
     pub fn signal(self, number: i64): Result<void> {
         return sys.proc_kill(self.pid, number)
     }
 
-    // Closes standard input, reads what is left of standard output and error, and waits.
+    /// Closes standard input, reads what is left of standard output and error, and waits.
     pub async fn output(self): Result<Output> {
         if self.stdin.fd >= 0 {
             sys.close(self.stdin.fd, 0)
@@ -330,6 +345,7 @@ pub struct Child {
         return Output { status: status, stdout: out?, stderr: err? }
     }
 
+    /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
         const h = sys.proc_collect(self.stdin.fd, List<u8>.new(), self.stdout.fd, self.stderr.fd)?
@@ -340,33 +356,33 @@ pub struct Child {
     }
 }
 
-// This program's end of a pipe to a child: its standard input, output or error. Copies refer
-// to the same pipe.
+/// This program's end of a pipe to a child: its standard input, output or error. Copies refer
+/// to the same pipe.
 pub struct Pipe {
     fd: i64 = -1
-    // 0, 1 or 2: which of the child's streams, for messages.
+    /// 0, 1 or 2: which of the child's streams, for messages.
     which: i64 = 0
-    // How long each read or write may wait, in milliseconds; 0 for no limit.
+    /// How long each read or write may wait, in milliseconds; 0 for no limit.
     pub timeout_ms: i64 = 0
 
-    // Whether the pipe is there and not closed here.
+    /// Whether the pipe is there and not closed here.
     pub fn is_open(self): bool {
         return self.fd >= 0
     }
 
-    // The same pipe with another time limit.
+    /// The same pipe with another time limit.
     pub fn with_timeout(self, ms: i64): Pipe {
         return Pipe { fd: self.fd, which: self.which, timeout_ms: ms }
     }
 
-    // Up to `max` bytes as they arrive; an empty list once the child has closed its end.
+    /// Up to `max` bytes as they arrive; an empty list once the child has closed its end.
     pub async fn read(self, max: i64 = 65536): Result<List<u8>> {
         self.check()?
         return await sys.read_async(self.fd, 0, max, self.timeout_ms)
     }
 
-    // Everything until the child closes its end, usually when it exits; nothing if there is no
-    // pipe.
+    /// Everything until the child closes its end, usually when it exits; nothing if there is no
+    /// pipe.
     pub async fn read_all(self): Result<List<u8>> {
         var all = List<u8>.new()
         if self.fd < 0 {
@@ -382,27 +398,32 @@ pub struct Pipe {
         return all
     }
 
+    /// Everything until the other end closes, as UTF-8 text.
     pub async fn read_text(self): Result<String> {
         const all = await self.read_all()?
         return String.from_utf8(all)
     }
 
+    /// Writes all of `text`.
     pub async fn write(self, text: str): Result<void> {
         self.check()?
         return await sys.write_async(self.fd, 0, text, self.timeout_ms)
     }
 
+    /// Writes all of `data`.
     pub async fn write_bytes(self, data: [u8]): Result<void> {
         self.check()?
         return await sys.write_bytes_async(self.fd, 0, data, self.timeout_ms)
     }
 
+    /// Up to `max` bytes as they arrive; an empty list once the other end has closed.
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {
         self.check()?
         return sys.read(self.fd, 0, max, self.timeout_ms)
     }
 
+    /// `read_all` for code that is not async.
     @blocking
     pub fn read_all_blocking(self): Result<List<u8>> {
         var all = List<u8>.new()
@@ -419,25 +440,28 @@ pub struct Pipe {
         return all
     }
 
+    /// `read_text` for code that is not async.
     @blocking
     pub fn read_text_blocking(self): Result<String> {
         const all = self.read_all_blocking()?
         return String.from_utf8(all)
     }
 
+    /// `write` for code that is not async.
     @blocking
     pub fn write_blocking(self, text: str): Result<void> {
         self.check()?
         return sys.write(self.fd, 0, text, self.timeout_ms)
     }
 
+    /// `write_bytes` for code that is not async.
     @blocking
     pub fn write_bytes_blocking(self, data: [u8]): Result<void> {
         self.check()?
         return sys.write_bytes(self.fd, 0, data, self.timeout_ms)
     }
 
-    // Closes this end. Closing a child's standard input tells it the input has ended.
+    /// Closes this end. Closing a child's standard input tells it the input has ended.
     pub fn close(mut self) {
         if self.fd >= 0 {
             sys.close(self.fd, 0)

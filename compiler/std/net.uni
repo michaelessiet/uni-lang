@@ -1,28 +1,28 @@
-// TCP connections, with TLS when asked. In async code, operations return tasks that wait on the
-// event loop without blocking other tasks: `await conn.read()`. Each has a `_blocking` version
-// for code that is not async, such as a plain `main` or a worker thread.
+//! TCP connections, with TLS when asked. In async code, operations return tasks that wait on the
+//! event loop without blocking other tasks: `await conn.read()`. Each has a `_blocking` version
+//! for code that is not async, such as a plain `main` or a worker thread.
 import sys
 
-// One end of a connection. Close it when done; copies refer to the same connection.
+/// One end of a connection. Close it when done; copies refer to the same connection.
 pub struct Conn {
     fd: i64
-    // The TLS session, or 0.
+    /// The TLS session, or 0.
     tls: i64 = 0
-    // How long each read or write may wait, in milliseconds; 0 for no limit. An operation that
-    // waits longer fails with an error that `net.is_timeout` recognizes.
+    /// How long each read or write may wait, in milliseconds; 0 for no limit. An operation that
+    /// waits longer fails with an error that `net.is_timeout` recognizes.
     timeout_ms: i64 = 0
 
-    // The same connection with another time limit.
+    /// The same connection with another time limit.
     pub fn with_timeout(self, ms: i64): Conn {
         return Conn { fd: self.fd, tls: self.tls, timeout_ms: ms }
     }
 
-    // Up to `max` bytes as they arrive; an empty list once the other side has finished.
+    /// Up to `max` bytes as they arrive; an empty list once the other side has finished.
     pub fn read(self, max: i64 = 65536): Task<Result<List<u8>>> {
         return sys.read_async(self.fd, self.tls, max, self.timeout_ms)
     }
 
-    // Everything until the other side finishes.
+    /// Everything until the other side finishes.
     pub async fn read_all(self): Result<List<u8>> {
         var all = List<u8>.new()
         while true {
@@ -35,24 +35,29 @@ pub struct Conn {
         return all
     }
 
+    /// Everything until the other side finishes, as UTF-8 text.
     pub async fn read_text(self): Result<String> {
         const all = await self.read_all()?
         return String.from_utf8(all)
     }
 
+    /// Writes all of `text`.
     pub fn write(self, text: str): Task<Result<void>> {
         return sys.write_async(self.fd, self.tls, text, self.timeout_ms)
     }
 
+    /// Writes all of `data`.
     pub fn write_bytes(self, data: [u8]): Task<Result<void>> {
         return sys.write_bytes_async(self.fd, self.tls, data, self.timeout_ms)
     }
 
+    /// `read` for code that is not async: waits for up to `max` bytes.
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {
         return sys.read(self.fd, self.tls, max, self.timeout_ms)
     }
 
+    /// `read_all` for code that is not async.
     @blocking
     pub fn read_all_blocking(self): Result<List<u8>> {
         var all = List<u8>.new()
@@ -66,41 +71,45 @@ pub struct Conn {
         return all
     }
 
+    /// `read_text` for code that is not async.
     @blocking
     pub fn read_text_blocking(self): Result<String> {
         const all = self.read_all_blocking()?
         return String.from_utf8(all)
     }
 
+    /// `write` for code that is not async.
     @blocking
     pub fn write_blocking(self, text: str): Result<void> {
         return sys.write(self.fd, self.tls, text, self.timeout_ms)
     }
 
+    /// `write_bytes` for code that is not async.
     @blocking
     pub fn write_bytes_blocking(self, data: [u8]): Result<void> {
         return sys.write_bytes(self.fd, self.tls, data, self.timeout_ms)
     }
 
-    // Tells the other side nothing more will be written; reading still works.
+    /// Tells the other side nothing more will be written; reading still works.
     pub fn finish_writing(self) {
         sys.shutdown_write(self.fd, self.tls)
     }
 
+    /// Closes the connection, ending TLS first if it has it.
     pub fn close(self) {
         sys.close(self.fd, self.tls)
     }
 }
 
-// A socket that waits for connections; with a certificate, the connections use TLS.
+/// A socket that waits for connections; with a certificate, the connections use TLS.
 pub struct Listener {
     fd: i64
-    // The port it listens on; useful after `listen(host, 0)` picked a free one.
+    /// The port it listens on; useful after `listen(host, 0)` picked a free one.
     pub port: i64
-    // The TLS server context, or 0.
+    /// The TLS server context, or 0.
     tls: i64 = 0
 
-    // The next connection; with a `timeout_ms` above 0, an error when none arrives in time.
+    /// The next connection; with a `timeout_ms` above 0, an error when none arrives in time.
     pub async fn accept(self, timeout_ms: i64 = 0): Result<Conn> {
         const fd = await sys.accept_async(self.fd, timeout_ms)?
         if self.tls == 0 {
@@ -113,6 +122,7 @@ pub struct Listener {
         return Conn { fd: fd, tls: s? }
     }
 
+    /// `accept` for code that is not async.
     @blocking
     pub fn accept_blocking(self, timeout_ms: i64 = 0): Result<Conn> {
         const fd = sys.tcp_accept(self.fd, timeout_ms)?
@@ -126,20 +136,21 @@ pub struct Listener {
         return Conn { fd: fd, tls: s? }
     }
 
+    /// Stops listening.
     pub fn close(self) {
         sys.close(self.fd, 0)
         sys.tls_server_free(self.tls)
     }
 }
 
-// Connects to `host` (a name or an address) on `port`. Looking up the name runs on a worker
-// thread, so other tasks go on meanwhile.
+/// Connects to `host` (a name or an address) on `port`. Looking up the name runs on a worker
+/// thread, so other tasks go on meanwhile.
 pub async fn connect(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
     const fd = await sys.connect_async(host, port, timeout_ms)?
     return Conn { fd: fd }
 }
 
-// Connects and starts TLS, checking that the server's certificate is valid for `host`.
+/// Connects and starts TLS, checking that the server's certificate is valid for `host`.
 pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
     const fd = await sys.connect_async(host, port, timeout_ms)?
     const s = await sys.tls_connect_async(fd, host, timeout_ms)
@@ -149,11 +160,11 @@ pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn
     return Conn { fd: fd, tls: s? }
 }
 
-// Starts TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's
-// request for TLS. With `verify` false the server's certificate is not checked: the connection
-// is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must
-// be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
-// certificates to trust instead of the system's.
+/// Starts TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's
+/// request for TLS. With `verify` false the server's certificate is not checked: the connection
+/// is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must
+/// be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
+/// certificates to trust instead of the system's.
 pub async fn start_tls(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
     const s = if !verify {
         await sys.tls_connect_unverified_async(conn.fd, host, conn.timeout_ms)
@@ -168,6 +179,7 @@ pub async fn start_tls(conn: Conn, host: str, verify: bool = true, any_host: boo
     return Conn { fd: conn.fd, tls: s?, timeout_ms: conn.timeout_ms }
 }
 
+/// `start_tls` for code that is not async.
 @blocking
 pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
     const s = if !verify {
@@ -183,12 +195,21 @@ pub fn start_tls_blocking(conn: Conn, host: str, verify: bool = true, any_host: 
     return Conn { fd: conn.fd, tls: s?, timeout_ms: conn.timeout_ms }
 }
 
+/// `connect` for code that is not async.
+///
+/// ```uni,no_run
+/// const conn = net.connect_blocking("example.com", 80)?
+/// conn.write_blocking("HEAD / HTTP/1.0\r\n\r\n")?
+/// print(conn.read_text_blocking()?)
+/// conn.close()
+/// ```
 @blocking
 pub fn connect_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
     const fd = sys.tcp_connect(host, port, timeout_ms)?
     return Conn { fd: fd }
 }
 
+/// `connect_tls` for code that is not async.
 @blocking
 pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
     const fd = sys.tcp_connect(host, port, timeout_ms)?
@@ -199,22 +220,22 @@ pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<C
     return Conn { fd: fd, tls: s? }
 }
 
-// Listens on `port` of `host` ("" for every address, "127.0.0.1" for this computer only).
-// Port 0 picks a free port.
+/// Listens on `port` of `host` ("" for every address, "127.0.0.1" for this computer only).
+/// Port 0 picks a free port.
 pub fn listen(host: str, port: i64): Result<Listener> {
     const fd = sys.tcp_listen(host, port)?
     return Listener { fd: fd, port: sys.local_port(fd) }
 }
 
-// Like `listen`, with connections that use TLS, given a certificate chain and its private key
-// as PEM files.
+/// Like `listen`, with connections that use TLS, given a certificate chain and its private key
+/// as PEM files.
 pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<Listener> {
     const ctx = sys.tls_server(cert_file, key_file)?
     const fd = sys.tcp_listen(host, port)?
     return Listener { fd: fd, port: sys.local_port(fd), tls: ctx }
 }
 
-// Whether an error is an operation that ran out of time.
+/// Whether an error is an operation that ran out of time.
 pub fn is_timeout(e: Error): bool {
     return e.message.ends_with("timed out")
 }

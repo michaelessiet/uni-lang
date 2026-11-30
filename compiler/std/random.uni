@@ -1,14 +1,24 @@
-// Random numbers. The functions use a generator seeded from the operating system, one per
-// thread; a `Rng` made with `random.seeded(n)` gives the same numbers every run.
+//! Random numbers. The functions use a generator seeded from the operating system, one per
+//! thread; a `Rng` made with `random.seeded(n)` gives the same numbers every run.
+//!
+//! ```uni
+//! var a = random.seeded(42)
+//! var b = random.seeded(42)
+//! assert a.int(0, 100) == b.int(0, 100)
+//! const roll = random.int(1, 7)
+//! assert roll >= 1 && roll <= 6
+//! ```
 import sys
 
+/// A generator of random numbers: `random.seeded(n)` for the same numbers every run,
+/// `random.new()` for different ones. It is not for secrets; `crypto` has those.
 pub struct Rng {
     a: u64
     b: u64
     c: u64
     d: u64
 
-    // The next 64 random bits (xoshiro256**).
+    /// The next 64 random bits (xoshiro256**).
     pub fn next_u64(mut self): u64 {
         const result = rotl(self.b *% 5, 7) *% 9
         const t = self.b << 17
@@ -21,7 +31,7 @@ pub struct Rng {
         return result
     }
 
-    // A whole number from `lo` up to but not including `hi`.
+    /// A whole number from `lo` up to but not including `hi`.
     pub fn int(mut self, lo: i64, hi: i64): i64 {
         assert lo < hi
         const span = (hi - lo) as u64
@@ -33,17 +43,18 @@ pub struct Rng {
         return lo +% ((x % span) as i64)
     }
 
-    // A number from 0 up to but not including 1.
+    /// A number from 0 up to but not including 1.
     pub fn float(mut self): f64 {
         return unit(self.next_u64())
     }
 
+    /// `true` or `false`, each half of the time.
     pub fn coin(mut self): bool {
         return self.next_u64() >> 63 == 1
     }
 }
 
-// A generator that gives the same numbers for the same seed.
+/// A generator that gives the same numbers for the same seed.
 pub fn seeded(seed: u64): Rng {
     var s = seed
     const a = splitmix(mut s)
@@ -53,12 +64,12 @@ pub fn seeded(seed: u64): Rng {
     return Rng { a: a, b: b, c: c, d: d }
 }
 
-// A generator seeded from the operating system.
+/// A generator seeded from the operating system.
 pub fn new(): Rng {
     return seeded(sys.random_u64())
 }
 
-// A whole number from `lo` up to but not including `hi`.
+/// A whole number from `lo` up to but not including `hi`.
 pub fn int(lo: i64, hi: i64): i64 {
     assert lo < hi
     const span = (hi - lo) as u64
@@ -70,17 +81,17 @@ pub fn int(lo: i64, hi: i64): i64 {
     return lo +% ((x % span) as i64)
 }
 
-// A number from 0 up to but not including 1.
+/// A number from 0 up to but not including 1.
 pub fn float(): f64 {
     return unit(sys.random_u64())
 }
 
-// true or false, each half the time.
+/// true or false, each half the time.
 pub fn coin(): bool {
     return sys.random_u64() >> 63 == 1
 }
 
-// Puts the elements in a random order.
+/// Puts the elements in a random order.
 pub fn shuffle<T>(mut items: List<T>) {
     var i = items.len - 1
     while i > 0 {
@@ -102,7 +113,7 @@ fn splitmix(mut state: u64): u64 {
     return z ^ (z >> 31)
 }
 
-// Values below this are thrown away, so that `x % n` favours no value.
+/// Values below this are thrown away, so that `x % n` favours no value.
 fn threshold(n: u64): u64 {
     return (0 -% n) % n
 }

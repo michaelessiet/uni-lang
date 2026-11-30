@@ -1,27 +1,27 @@
-// BSON (bsonspec.org), the binary documents MongoDB keeps and sends. A `Document` keeps its
-// fields in order. `encode` and `decode` turn documents into bytes and back; decoding checks
-// every length, terminator and string, so bytes from anywhere can be read safely. Documents
-// convert to and from `json.Value` and Extended JSON text (relaxed by default).
+//! BSON (bsonspec.org), the binary documents MongoDB keeps and sends. A `Document` keeps its
+//! fields in order. `encode` and `decode` turn documents into bytes and back; decoding checks
+//! every length, terminator and string, so bytes from anywhere can be read safely. Documents
+//! convert to and from `json.Value` and Extended JSON text (relaxed by default).
 import sys
 import json
 import encoding
 import date
 import math
 
-// How deeply documents and arrays may be nested, in decoding and encoding.
+/// How deeply documents and arrays may be nested, in decoding and encoding.
 const MAX_DEPTH = 100
 
-// A 12-byte identifier: 4 bytes of seconds since 1970, 5 random bytes chosen once per
-// process, and a 3-byte counter. `bson.object_id()` makes a new one.
+/// A 12-byte identifier: 4 bytes of seconds since 1970, 5 random bytes chosen once per
+/// process, and a 3-byte counter. `bson.object_id()` makes a new one.
 pub struct ObjectId implements Display {
     pub bytes: [u8; 12]
 
-    // The 24 hexadecimal digits.
+    /// The 24 hexadecimal digits.
     pub fn hex(self): String {
         return encoding.hex(self.bytes)
     }
 
-    // When it was made, in seconds since 1970.
+    /// When it was made, in seconds since 1970.
     pub fn seconds(self): i64 {
         return (self.bytes[0] as i64 << 24) | (self.bytes[1] as i64 << 16) | (self.bytes[2] as i64 << 8) | self.bytes[3] as i64
     }
@@ -31,7 +31,7 @@ pub struct ObjectId implements Display {
     }
 }
 
-// A new ObjectId, unique to this process and this second.
+/// A new ObjectId, unique to this process and this second.
 pub fn object_id(): ObjectId {
     const t = sys.unix_ms() / 1000
     const r = sys.process_random()
@@ -49,7 +49,7 @@ pub fn object_id(): ObjectId {
     return ObjectId { bytes: b }
 }
 
-// An ObjectId from its 24 hexadecimal digits.
+/// An ObjectId from its 24 hexadecimal digits.
 pub fn parse_object_id(text: str): Result<ObjectId> {
     if text.len != 24 {
         return error("invalid ObjectId \"{text}\": it needs 24 hexadecimal digits")
@@ -66,8 +66,8 @@ pub fn parse_object_id(text: str): Result<ObjectId> {
     return ObjectId { bytes: b }
 }
 
-// A value in a document. The variants are the BSON types; `Undefined`, `DbPointer`,
-// `JavaScript`, `Symbol` and `JavaScriptWithScope` are deprecated but still read and written.
+/// A value in a document. The variants are the BSON types; `Undefined`, `DbPointer`,
+/// `JavaScript`, `Symbol` and `JavaScriptWithScope` are deprecated but still read and written.
 pub enum Value implements Display {
     Double(value: f64)
     Text(value: String)
@@ -77,7 +77,7 @@ pub enum Value implements Display {
     Undefined
     Id(value: ObjectId)
     Bool(value: bool)
-    // Milliseconds since 1970-01-01T00:00:00Z.
+    /// Milliseconds since 1970-01-01T00:00:00Z.
     DateTime(ms: i64)
     Null
     Regex(pattern: String, options: String)
@@ -86,17 +86,17 @@ pub enum Value implements Display {
     Symbol(value: String)
     JavaScriptWithScope(code: String, scope: Document)
     Int32(value: i32)
-    // `t` is seconds since 1970 and `i` an increment, as in MongoDB's oplog.
+    /// `t` is seconds since 1970 and `i` an increment, as in MongoDB's oplog.
     Timestamp(t: u32, i: u32)
     Int64(value: i64)
-    // The 16 bytes of an IEEE 754-2008 decimal, in BSON's order (least significant first).
+    /// The 16 bytes of an IEEE 754-2008 decimal, in BSON's order (least significant first).
     Decimal128(bytes: [u8; 16])
     MinKey
     MaxKey
 
-    // The type's name as MongoDB's `$type` gives it: "double", "string", "object", "array",
-    // "binData", "objectId", "bool", "date", "null", "regex", "int", "timestamp", "long",
-    // "decimal", "minKey", "maxKey", and the deprecated ones.
+    /// The type's name as MongoDB's `$type` gives it: "double", "string", "object", "array",
+    /// "binData", "objectId", "bool", "date", "null", "regex", "int", "timestamp", "long",
+    /// "decimal", "minKey", "maxKey", and the deprecated ones.
     pub fn type_name(self): str {
         return match self {
             Double(_) => "double",
@@ -123,7 +123,7 @@ pub enum Value implements Display {
         }
     }
 
-    // The type's number in BSON, as in an element's first byte.
+    /// The type's number in BSON, as in an element's first byte.
     pub fn type_code(self): u8 {
         return match self {
             Double(_) => 0x01,
@@ -164,7 +164,7 @@ pub enum Value implements Display {
         }
     }
 
-    // An `Int32` or `Int64`, or a `Double` with no fraction that fits.
+    /// An `Int32` or `Int64`, or a `Double` with no fraction that fits.
     pub fn as_int(self): i64? {
         return match self {
             Int32(n) => Some(n as i64),
@@ -174,7 +174,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A `Double`, or an integer as a float.
+    /// A `Double`, or an integer as a float.
     pub fn as_f64(self): f64? {
         return match self {
             Double(x) => Some(x),
@@ -212,7 +212,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A `DateTime` in milliseconds since 1970.
+    /// A `DateTime` in milliseconds since 1970.
     pub fn as_datetime(self): i64? {
         return match self {
             DateTime(ms) => Some(ms),
@@ -220,7 +220,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A `DateTime` as a `date.DateTime` in UTC.
+    /// A `DateTime` as a `date.DateTime` in UTC.
     pub fn as_date(self): date.DateTime? {
         return match self {
             DateTime(ms) => Some(date.from_unix_ms(ms)),
@@ -228,7 +228,7 @@ pub enum Value implements Display {
         }
     }
 
-    // The bytes of a `Binary`, whatever its subtype.
+    /// The bytes of a `Binary`, whatever its subtype.
     pub fn as_binary(self): List<u8>? {
         return match self {
             Binary(_, data) => Some(data.copy()),
@@ -236,7 +236,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A copy of a document's field; `None` for a missing field or a value that is no document.
+    /// A copy of a document's field; `None` for a missing field or a value that is no document.
     pub fn get(self, key: str): Value? {
         return match self {
             Doc(d) => d.get(key),
@@ -244,7 +244,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A copy of an array's element.
+    /// A copy of an array's element.
     pub fn at(self, index: i64): Value? {
         return match self {
             Array(items) => if index >= 0 && index < items.len { Some(items[index].copy()) } else { None },
@@ -252,36 +252,36 @@ pub enum Value implements Display {
         }
     }
 
-    // The value as relaxed Extended JSON.
+    /// The value as relaxed Extended JSON.
     pub fn to_json(self): json.Value {
         return to_json_value(self)
     }
 
-    // Extended JSON text: relaxed, or canonical, which keeps every type exactly.
+    /// Extended JSON text: relaxed, or canonical, which keeps every type exactly.
     pub fn to_ext_json(self, canonical: bool = false): String {
         var out = String.new()
         write_json(self, mut out, canonical)
         return out
     }
 
-    // Relaxed Extended JSON.
+    /// Relaxed Extended JSON.
     pub fn display(self): String {
         return self.to_ext_json()
     }
 }
 
-// A named value in a document.
+/// A named value in a document.
 pub struct Field {
     pub name: String
     pub value: Value
 }
 
-// A BSON document: fields in the order they were added. Lookups by name go through the fields
-// in order and find the first with that name.
+/// A BSON document: fields in the order they were added. Lookups by name go through the fields
+/// in order and find the first with that name.
 pub struct Document implements Display {
     list: List<Field> = List<Field>.new()
 
-    // The number of fields.
+    /// The number of fields.
     pub fn len(self): i64 {
         return self.list.len
     }
@@ -290,12 +290,12 @@ pub struct Document implements Display {
         return self.list.len == 0
     }
 
-    // The fields, in order, as a view: `for f in d.fields() { print(f.name) }`.
+    /// The fields, in order, as a view: `for f in d.fields() { print(f.name) }`.
     pub fn fields(self): [Field] {
         return self.list
     }
 
-    // The field names, in order.
+    /// The field names, in order.
     pub fn keys(self): List<String> {
         var out = List<String>.with_capacity(self.list.len)
         for f in self.list {
@@ -304,7 +304,7 @@ pub struct Document implements Display {
         return out
     }
 
-    // Where the first field called `key` is.
+    /// Where the first field called `key` is.
     pub fn index(self, key: str): i64? {
         for i, f in self.list {
             if f.name == key {
@@ -318,22 +318,22 @@ pub struct Document implements Display {
         return self.index(key) != None
     }
 
-    // A copy of the value of the field called `key`.
+    /// A copy of the value of the field called `key`.
     pub fn get(self, key: str): Value? {
         const i = self.index(key)?
         return self.list[i].value.copy()
     }
 
-    // A copy of a value found by a dotted path: `d.path("address.city")`, where a part that is a
-    // number picks an array's element: `d.path("tags.0")`.
+    /// A copy of a value found by a dotted path: `d.path("address.city")`, where a part that is a
+    /// number picks an array's element: `d.path("tags.0")`.
     pub fn path(self, dotted: str): Value? {
         const parts = dotted.split(".").to_list()
         const i = self.index(parts[0])?
         return lookup(self.list[i].value, parts, 1)
     }
 
-    // Typed getters: `None` when the field is missing or holds another type. `int` takes an
-    // `Int32`, an `Int64`, or a `Double` with no fraction; `number` takes any of the three.
+    /// Typed getters: `None` when the field is missing or holds another type. `int` takes an
+    /// `Int32`, an `Int64`, or a `Double` with no fraction; `number` takes any of the three.
     pub fn text(self, key: str): String? {
         const i = self.index(key)?
         return self.list[i].value.as_text()
@@ -379,7 +379,7 @@ pub struct Document implements Display {
         return self.list[i].value.as_binary()
     }
 
-    // Whether the field is there and holds `Null`.
+    /// Whether the field is there and holds `Null`.
     pub fn is_null(self, key: str): bool {
         if const i = self.index(key) {
             return self.list[i].value.is_null()
@@ -387,8 +387,8 @@ pub struct Document implements Display {
         return false
     }
 
-    // Sets the field called `key`, replacing its value if it is there and adding it at the
-    // end if not.
+    /// Sets the field called `key`, replacing its value if it is there and adding it at the
+    /// end if not.
     pub fn set(mut self, key: str, own value: Value) {
         if const i = self.index(key) {
             self.list[i].value = value
@@ -397,50 +397,50 @@ pub struct Document implements Display {
         self.list.push(Field { name: key.copy(), value: value })
     }
 
-    // Adds a field at the end, without looking for one of the same name.
+    /// Adds a field at the end, without looking for one of the same name.
     pub fn append(mut self, key: str, own value: Value) {
         self.list.push(Field { name: key.copy(), value: value })
     }
 
-    // Adds a field at the start.
+    /// Adds a field at the start.
     pub fn prepend(mut self, key: str, own value: Value) {
         self.list.insert(0, Field { name: key.copy(), value: value })
     }
 
-    // The document with `key` set, for building in one expression:
-    // `bson.document().with("a", bson.int(1)).with("b", bson.text("x"))`.
+    /// The document with `key` set, for building in one expression:
+    /// `bson.document().with("a", bson.int(1)).with("b", bson.text("x"))`.
     pub fn with(own self, key: str, own value: Value): Document {
         var d = self
         d.set(key, value)
         return d
     }
 
-    // Takes the first field called `key` out, giving its value.
+    /// Takes the first field called `key` out, giving its value.
     pub fn remove(mut self, key: str): Value? {
         const i = self.index(key)?
         const f = self.list.remove(i)
         return f.value
     }
 
-    // The BSON bytes. An error when a field name or a regular expression holds a zero byte,
-    // which BSON cannot store, or when it is nested more than 100 deep.
+    /// The BSON bytes. An error when a field name or a regular expression holds a zero byte,
+    /// which BSON cannot store, or when it is nested more than 100 deep.
     pub fn to_bytes(self): Result<List<u8>> {
         return encode(self)
     }
 
-    // The document as relaxed Extended JSON.
+    /// The document as relaxed Extended JSON.
     pub fn to_json(self): json.Value {
         return doc_to_json(self)
     }
 
-    // Extended JSON text: relaxed, or canonical, which keeps every type exactly.
+    /// Extended JSON text: relaxed, or canonical, which keeps every type exactly.
     pub fn to_ext_json(self, canonical: bool = false): String {
         var out = String.new()
         write_doc_json(self, mut out, canonical)
         return out
     }
 
-    // Relaxed Extended JSON: `{"name": "Ada", "_id": {"$oid": "..."}}`.
+    /// Relaxed Extended JSON: `{"name": "Ada", "_id": {"$oid": "..."}}`.
     pub fn display(self): String {
         return self.to_ext_json()
     }
@@ -468,13 +468,13 @@ fn lookup(v: Value, parts: [str], at: i64): Value? {
 
 // ---------- building ----------
 
-// An empty document.
+/// An empty document.
 pub fn document(): Document {
     return Document {}
 }
 
-// A document from names and values, in order:
-// `bson.doc([("name", bson.text("Ada")), ("age", bson.int(36))])`.
+/// A document from names and values, in order:
+/// `bson.doc([("name", bson.text("Ada")), ("age", bson.int(36))])`.
 pub fn doc(own fields: List<(String, Value)>): Document {
     var d = Document { list: List<Field>.with_capacity(fields.len) }
     fields.reverse()
@@ -484,7 +484,7 @@ pub fn doc(own fields: List<(String, Value)>): Document {
     return d
 }
 
-// A document as a value, to nest inside another: `bson.object([("$gt", bson.int(30))])`.
+/// A document as a value, to nest inside another: `bson.object([("$gt", bson.int(30))])`.
 pub fn object(own fields: List<(String, Value)>): Value {
     return Value.Doc(doc(fields))
 }
@@ -501,7 +501,7 @@ pub fn double(x: f64): Value {
     return Value.Double(x)
 }
 
-// An `Int32` when the number fits in 32 bits, an `Int64` otherwise.
+/// An `Int32` when the number fits in 32 bits, an `Int64` otherwise.
 pub fn int(n: i64): Value {
     if n >= -2147483648 && n <= 2147483647 {
         return Value.Int32(n as i32)
@@ -525,24 +525,24 @@ pub fn id(oid: ObjectId): Value {
     return Value.Id(oid)
 }
 
-// Bytes with a subtype: 0 for generic data, 4 for a UUID, 0x80 and up for your own.
+/// Bytes with a subtype: 0 for generic data, 4 for a UUID, 0x80 and up for your own.
 pub fn binary(data: [u8], subtype: u8 = 0): Value {
     var b = List<u8>.with_capacity(data.len)
     b.extend(data)
     return Value.Binary(subtype, b)
 }
 
-// A moment, in milliseconds since 1970.
+/// A moment, in milliseconds since 1970.
 pub fn datetime(ms: i64): Value {
     return Value.DateTime(ms)
 }
 
-// A `date.DateTime` as a BSON date, which keeps milliseconds in UTC.
+/// A `date.DateTime` as a BSON date, which keeps milliseconds in UTC.
 pub fn date(d: date.DateTime): Value {
     return Value.DateTime(d.unix_ms())
 }
 
-// The current moment.
+/// The current moment.
 pub fn now(): Value {
     return Value.DateTime(sys.unix_ms())
 }
@@ -555,8 +555,8 @@ pub fn timestamp(t: u32, i: u32): Value {
     return Value.Timestamp(t, i)
 }
 
-// A decimal from text such as "12.50", "-1E+3", "Infinity" or "NaN". An error when it has more
-// than 34 significant digits or an exponent out of range, since it would not be kept exactly.
+/// A decimal from text such as "12.50", "-1E+3", "Infinity" or "NaN". An error when it has more
+/// than 34 significant digits or an exponent out of range, since it would not be kept exactly.
 pub fn decimal(text: str): Result<Value> {
     const b = parse_decimal(text)?
     return Value.Decimal128(b)
@@ -622,8 +622,8 @@ fn get_i64(b: [u8], at: i64): i64 {
 
 // ---------- encoding ----------
 
-// The BSON bytes of a document. An error when a field name or a regular expression holds a zero
-// byte, which BSON cannot store, or when it is nested more than 100 deep.
+/// The BSON bytes of a document. An error when a field name or a regular expression holds a zero
+/// byte, which BSON cannot store, or when it is nested more than 100 deep.
 pub fn encode(d: Document): Result<List<u8>> {
     var out = List<u8>.new()
     write_doc(d, mut out, 0)?
@@ -734,8 +734,8 @@ fn write_element(name: str, v: Value, mut out: List<u8>, depth: i64): Result<voi
 
 // ---------- decoding ----------
 
-// Reads a document from BSON bytes, which must hold exactly one. Every length, terminator,
-// type and string is checked; an error names the byte offset where reading stopped.
+/// Reads a document from BSON bytes, which must hold exactly one. Every length, terminator,
+/// type and string is checked; an error names the byte offset where reading stopped.
 pub fn decode(data: [u8]): Result<Document> {
     var pos = 0
     const d = read_doc(data, mut pos, data.len, 0)?
@@ -745,8 +745,8 @@ pub fn decode(data: [u8]): Result<Document> {
     return d
 }
 
-// Reads one document from the start of `data`, giving it and how many bytes it took, for
-// documents that follow one another.
+/// Reads one document from the start of `data`, giving it and how many bytes it took, for
+/// documents that follow one another.
 pub fn decode_prefix(data: [u8]): Result<(Document, i64)> {
     var pos = 0
     const d = read_doc(data, mut pos, data.len, 0)?
@@ -1023,7 +1023,7 @@ fn double_text(x: f64): String {
     return "{x}"
 }
 
-// Whether a date is between years 1970 and 9999, which relaxed Extended JSON writes as text.
+/// Whether a date is between years 1970 and 9999, which relaxed Extended JSON writes as text.
 fn iso_range(ms: i64): bool {
     return ms >= 0 && ms <= 253402300799999
 }
@@ -1195,9 +1195,9 @@ fn to_json_value(v: Value): json.Value {
     }
 }
 
-// A document from a JSON object, reading Extended JSON (canonical or relaxed, and the older
-// `$binary`/`$type` and `$regex`/`$options` forms). A JSON number with no fraction becomes an
-// `Int32` or `Int64`, any other a `Double`.
+/// A document from a JSON object, reading Extended JSON (canonical or relaxed, and the older
+/// `$binary`/`$type` and `$regex`/`$options` forms). A JSON number with no fraction becomes an
+/// `Int32` or `Int64`, any other a `Double`.
 pub fn from_json(v: json.Value): Result<Document> {
     return match v {
         Object(fields) => json_doc(fields, 0),
@@ -1205,13 +1205,13 @@ pub fn from_json(v: json.Value): Result<Document> {
     }
 }
 
-// A document from Extended JSON text.
+/// A document from Extended JSON text.
 pub fn parse_json(text: str): Result<Document> {
     const v = json.parse(text)?
     return from_json(v)
 }
 
-// A value from Extended JSON.
+/// A value from Extended JSON.
 pub fn value_from_json(v: json.Value): Result<Value> {
     return json_value(v, 0)
 }
@@ -1270,12 +1270,12 @@ fn json_value(v: json.Value, depth: i64): Result<Value> {
     }
 }
 
-// The keys that make an object a type wrapper in Extended JSON.
+/// The keys that make an object a type wrapper in Extended JSON.
 fn is_wrapper_key(key: str): bool {
     return key == "$oid" || key == "$symbol" || key == "$numberInt" || key == "$numberLong" || key == "$numberDouble" || key == "$numberDecimal" || key == "$binary" || key == "$uuid" || key == "$code" || key == "$scope" || key == "$timestamp" || key == "$regularExpression" || key == "$dbPointer" || key == "$date" || key == "$minKey" || key == "$maxKey" || key == "$undefined"
 }
 
-// Whether an object has exactly the keys given.
+/// Whether an object has exactly the keys given.
 fn keys_are(fields: Map<String, json.Value>, a: str, b: str = ""): bool {
     const n = if b.len > 0 { 2 } else { 1 }
     return fields.len == n && fields.contains(a) && (b.len == 0 || fields.contains(b))
@@ -1297,8 +1297,8 @@ fn has_zero(s: str): bool {
     return false
 }
 
-// The value of a type wrapper such as `{"$oid": "..."}`, or `None` for an ordinary document,
-// as a query such as `{"$gt": 1}` is. A wrapper with a wrong shape is an error.
+/// The value of a type wrapper such as `{"$oid": "..."}`, or `None` for an ordinary document,
+/// as a query such as `{"$gt": 1}` is. A wrapper with a wrong shape is an error.
 fn json_special(v: json.Value, fields: Map<String, json.Value>, depth: i64): Result<Value?> {
     // The older `{"$regex": ..., "$options": ...}`, which is a query operator in other shapes.
     if keys_are(fields, "$regex", "$options") {
@@ -1505,7 +1505,7 @@ fn binary_value(data: str, subtype: str): Result<Value> {
     return Value.Binary((sub?)[0], bytes?)
 }
 
-// Regular expression options in alphabetical order, as BSON keeps them.
+/// Regular expression options in alphabetical order, as BSON keeps them.
 fn sorted(options: str): String {
     var cs = options.chars().to_list()
     cs.sort()
@@ -1518,11 +1518,11 @@ fn sorted(options: str): String {
 
 // ---------- Decimal128 ----------
 
-// 10^34 - 1, the largest coefficient, as its bits above 64 and below.
+/// 10^34 - 1, the largest coefficient, as its bits above 64 and below.
 const MAX_COEFF_HIGH: u64 = 0x1ed09bead87c0
 const MAX_COEFF_LOW: u64 = 0x378d8e63ffffffff
 
-// Divides a 128-bit number held as four 32-bit limbs (most significant first) by 10.
+/// Divides a 128-bit number held as four 32-bit limbs (most significant first) by 10.
 fn div10(mut limbs: [u64; 4]): u64 {
     var rem: u64 = 0
     for i in 0..4 {
@@ -1537,8 +1537,8 @@ fn is_zero(limbs: [u64; 4]): bool {
     return limbs[0] == 0 && limbs[1] == 0 && limbs[2] == 0 && limbs[3] == 0
 }
 
-// The text of a decimal128, as the BSON specification gives it: `1.23`, `-0`, `1.0E+3`,
-// `Infinity`, `NaN`.
+/// The text of a decimal128, as the BSON specification gives it: `1.23`, `-0`, `1.0E+3`,
+/// `Infinity`, `NaN`.
 fn decimal_text(b: [u8; 16]): String {
     const low = get_u64(b, 0)
     const high = get_u64(b, 8)

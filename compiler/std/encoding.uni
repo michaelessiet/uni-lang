@@ -1,18 +1,26 @@
-// Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal.
+//! Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal.
+//!
+//! ```uni
+//! const text = encoding.base64("hello".bytes().to_list())
+//! assert text == "aGVsbG8="
+//! const back = encoding.base64_decode(text)?
+//! assert String.from_utf8(back)? == "hello"
+//! ```
 
 const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const URL_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
+/// Standard base64, with `=` padding.
 pub fn base64(data: [u8]): String {
     return encode64(data, ALPHABET, true)
 }
 
-// The URL-safe alphabet (`-` and `_`), without `=` padding, as JWTs use.
+/// The URL-safe alphabet (`-` and `_`), without `=` padding, as JWTs use.
 pub fn base64url(data: [u8]): String {
     return encode64(data, URL_ALPHABET, false)
 }
 
-// Reads either alphabet, with or without padding; spaces and line breaks are skipped.
+/// Reads either alphabet, with or without padding; spaces and line breaks are skipped.
 pub fn base64_decode(text: str): Result<List<u8>> {
     var out = List<u8>.new()
     var acc = 0
@@ -35,6 +43,11 @@ pub fn base64_decode(text: str): Result<List<u8>> {
     return out
 }
 
+/// Two lowercase hexadecimal digits per byte.
+///
+/// ```uni
+/// assert encoding.hex([1 as u8, 171 as u8]) == "01ab"
+/// ```
 pub fn hex(data: [u8]): String {
     const digits = "0123456789abcdef"
     var out = String.new()
@@ -47,6 +60,7 @@ pub fn hex(data: [u8]): String {
     return out
 }
 
+/// Bytes from hexadecimal digits, upper or lower case. An odd number of digits is an error.
 pub fn hex_decode(text: str): Result<List<u8>> {
     if text.len % 2 != 0 {
         return error("invalid hex: an odd number of digits")

@@ -1,21 +1,34 @@
-// Leveled logging to standard error, as text for people or as JSON lines for services.
-//
-// There are no mutable globals, so a program makes a `Logger` and passes it where it is
-// needed. Copies of a logger share where its lines go, and a logger may be used from any
-// thread: each line is written whole.
+//! Leveled logging to standard error, as text for people or as JSON lines for services.
+//!
+//! There are no mutable globals, so a program makes a `Logger` and passes it where it is
+//! needed. Copies of a logger share where its lines go, and a logger may be used from any
+//! thread: each line is written whole.
+//!
+//! ```uni
+//! const logger = log.memory()
+//! logger.info("started", [("port", "8080")])
+//! logger.debug("details")
+//! assert logger.lines() == ["INFO  started port=8080", "DEBUG details"]
+//! ```
 import date
 import io
 import json
 import os
 
+/// How important a line is. Levels are ordered: `Debug < Info < Warn < Error`.
 pub enum Level implements Display {
+    /// Details for finding a problem.
     Debug
+    /// What the program is doing.
     Info
+    /// Something unexpected that the program got past.
     Warn
+    /// Something that failed.
     Error
-    // Only as a minimum: nothing is written.
+    /// Only as a minimum: nothing is written.
     Off
 
+    /// The level's name in lower case, as `warn`.
     pub fn display(self): String {
         return match self {
             Debug => "debug",
@@ -27,9 +40,9 @@ pub enum Level implements Display {
     }
 }
 
-// Where lines go. A logger's copies share one, behind a mutex.
+/// Where lines go. A logger's copies share one, behind a mutex.
 struct Sink {
-    // Whether lines are kept in `lines` instead of written to standard error.
+    /// Whether lines are kept in `lines` instead of written to standard error.
     memory: bool = false
     lines: List<String> = List<String>.new()
 
@@ -43,32 +56,37 @@ struct Sink {
     }
 }
 
+/// Writes lines at or above its level. Make one with `log.new`, `log.from_env` or `log.memory`.
 pub struct Logger {
     min: Level = Level.Info
     json: bool = false
     time: bool = true
-    // Fields added to every line, from `with`.
+    /// Fields added to every line, from `with`.
     fields: List<(String, String)> = List<(String, String)>.new()
     sink: Mutex<Sink> = Mutex.new(Sink {})
 
+    /// Writes a line at `Debug`.
     pub fn debug(self, message: str, fields: [(str, str)] = []) {
         self.log(Level.Debug, message, fields)
     }
 
+    /// Writes a line at `Info`.
     pub fn info(self, message: str, fields: [(str, str)] = []) {
         self.log(Level.Info, message, fields)
     }
 
+    /// Writes a line at `Warn`.
     pub fn warn(self, message: str, fields: [(str, str)] = []) {
         self.log(Level.Warn, message, fields)
     }
 
+    /// Writes a line at `Error`.
     pub fn error(self, message: str, fields: [(str, str)] = []) {
         self.log(Level.Error, message, fields)
     }
 
-    // Writes one line, if `level` is at least the logger's minimum. `fields` are pairs of
-    // a key and a value: `[("port", "{port}"), ("host", host)]`.
+    /// Writes one line, if `level` is at least the logger's minimum. `fields` are pairs of
+    /// a key and a value: `[("port", "{port}"), ("host", host)]`.
     pub fn log(self, level: Level, message: str, fields: [(str, str)] = []) {
         if !self.enabled(level) {
             return
@@ -107,22 +125,23 @@ pub struct Logger {
         self.sink.lock().write(line)
     }
 
-    // Whether a line at `level` would be written; for skipping work that only a line needs.
+    /// Whether a line at `level` would be written; for skipping work that only a line needs.
     pub fn enabled(self, level: Level): bool {
         return level != Level.Off && level >= self.min
     }
 
-    // The least level written.
+    /// The least level written.
     pub fn level(self): Level {
         return self.min
     }
 
+    /// Changes the least level written.
     pub fn set_level(mut self, level: Level) {
         self.min = level
     }
 
-    // A logger that adds `fields` to every line, and writes where this one does: one for a
-    // request, say, with its id.
+    /// A logger that adds `fields` to every line, and writes where this one does: one for a
+    /// request, say, with its id.
     pub fn with(self, fields: [(str, str)]): Logger {
         var l = self.copy()
         for f in fields {
@@ -131,20 +150,20 @@ pub struct Logger {
         return l
     }
 
-    // The lines a logger made by `log.memory` has kept, oldest first.
+    /// The lines a logger made by `log.memory` has kept, oldest first.
     pub fn lines(self): List<String> {
         return self.sink.lock().lines.copy()
     }
 }
 
-// A logger that writes to standard error.
+/// A logger that writes to standard error.
 pub fn new(level: Level = Level.Info, json: bool = false, time: bool = true): Logger {
     return Logger { min: level, json: json, time: time }
 }
 
-// A logger set up from the environment: `UNI_LOG` is the minimum level (`debug`, `info`,
-// `warn`, `error` or `off`) and `UNI_LOG_FORMAT=json` writes JSON lines. What is not set
-// comes from the arguments.
+/// A logger set up from the environment: `UNI_LOG` is the minimum level (`debug`, `info`,
+/// `warn`, `error` or `off`) and `UNI_LOG_FORMAT=json` writes JSON lines. What is not set
+/// comes from the arguments.
 pub fn from_env(level: Level = Level.Info, json: bool = false, time: bool = true): Logger {
     var l = new(level: level, json: json, time: time)
     if const format = os.env("UNI_LOG_FORMAT") {
@@ -161,14 +180,14 @@ pub fn from_env(level: Level = Level.Info, json: bool = false, time: bool = true
     return l
 }
 
-// A logger that keeps its lines in memory, for tests: `lines()` gives them back.
+/// A logger that keeps its lines in memory, for tests: `lines()` gives them back.
 pub fn memory(level: Level = Level.Debug, json: bool = false, time: bool = false): Logger {
     var l = new(level: level, json: json, time: time)
     l.sink = Mutex.new(Sink { memory: true })
     return l
 }
 
-// Reads a level's name, in any case: `debug`, `info`, `warn` (or `warning`), `error`, `off`.
+/// Reads a level's name, in any case: `debug`, `info`, `warn` (or `warning`), `error`, `off`.
 pub fn parse_level(text: str): Result<Level> {
     const t = text.trim().to_lower()
     return match t {
@@ -181,7 +200,7 @@ pub fn parse_level(text: str): Result<Level> {
     }
 }
 
-// The current time in UTC, always with milliseconds: `2024-03-09T14:05:00.250Z`.
+/// The current time in UTC, always with milliseconds: `2024-03-09T14:05:00.250Z`.
 fn timestamp(): String {
     const iso = date.now().to_iso()
     if iso.contains(".") {
@@ -190,7 +209,7 @@ fn timestamp(): String {
     return "{iso[0..iso.len - 1]}.000Z"
 }
 
-// ` key=value`, with the value in quotes when it is empty or has spaces, quotes or `=`.
+/// ` key=value`, with the value in quotes when it is empty or has spaces, quotes or `=`.
 fn push_field(mut line: String, key: str, value: str) {
     line.push(" ")
     line.push(key)
