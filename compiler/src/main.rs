@@ -122,6 +122,33 @@ fn main() {
     exit(code);
 }
 
+/// A value freed on a thread of its own: freeing a large program's trees takes a tenth of
+/// the time of checking it, and a command that ends then has no need to wait for it.
+struct Freed<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Freed<T> {
+    fn new(value: T) -> Freed<T> {
+        Freed(Some(value))
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for Freed<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl<T: Send + 'static> Drop for Freed<T> {
+    fn drop(&mut self) {
+        if let Some(v) = self.0.take() {
+            if std::thread::Builder::new().spawn(move || drop(v)).is_err() {
+                // Without a thread, it is freed here.
+            }
+        }
+    }
+}
+
 /// A program's files, read and parsed.
 struct Loaded {
     src: Source,
@@ -278,8 +305,8 @@ fn cmd_check(args: &[String]) -> i32 {
     // A program's `main` is not required: libraries and test files have none.
     let started = std::time::Instant::now();
     if paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
-        let src = load(&paths[0]);
-        return match front_end(&src, true, json) {
+        let src = Freed::new(load(&paths[0]));
+        return match front_end(&src, true, json).map(Freed::new) {
             Some(_) => {
                 // Warnings alone do not fail the check.
                 let n = src.src.files.iter().filter(|f| !f.path.starts_with("<std>")).count();
@@ -831,7 +858,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         static_warning(l, opts);
         return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
     }
-    let program = front_end(l, opts.test, false)?;
+    let program = Freed::new(front_end(l, opts.test, false)?);
     static_warning(l, opts);
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
@@ -999,7 +1026,7 @@ fn cmd_run(args: &[String]) -> i32 {
     if watch {
         return dev::run_watch(file, &args[at + 1..], &opts);
     }
-    let src = load(file);
+    let src = Freed::new(load(file));
     match build(&src, &opts) {
         Some(a) => run_binary(&a.exe, &args[at + 1..]),
         None => 1,
@@ -1088,7 +1115,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 2;
     }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
-    let src = load(&file);
+    let src = Freed::new(load(&file));
     let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
