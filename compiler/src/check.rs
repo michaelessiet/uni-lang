@@ -7127,11 +7127,27 @@ impl<'a> Checker<'a> {
                     self.err(Diagnostic::new("E0101", format!("`{}` is an enum; create a variant with `{}.Variant(...)`", n.name, n.name), n.span, "not a struct"));
                     return ir::Expr::poison(span);
                 }
+                // The built-in `Error` has one field, `message`: `Error { message: m }` is `error(m)`.
+                None if n.name == "Error" && fields.len() == 1 && fields[0].0.name == "message" => {
+                    let x = self.expr_as(&fields[0].1, &Ty::String);
+                    let x = self.consume(x);
+                    return self.mk(K::ErrorNew(Box::new(x)), Ty::Error, span);
+                }
                 _ => {
                     let fake = ast::TypeExpr::Named { name: n.clone(), args: vec![], span: n.span };
-                    self.resolve_type(&fake);
+                    let t = self.resolve_type(&fake);
                     for (_, v) in fields {
                         self.expr(v, None);
+                    }
+                    // A type that resolved but is not a struct, such as `String` or `Error` with other
+                    // fields, was reported nowhere: the poison then reached code generation.
+                    if !matches!(t, Ty::Poison) {
+                        let msg = if n.name == "Error" {
+                            "`Error` has one field, `message`: write `Error { message: text }` or `error(text)`".to_string()
+                        } else {
+                            format!("`{}` is not a struct", n.name)
+                        };
+                        self.err(Diagnostic::new("E0101", msg, ty.span, "a struct literal needs a struct type"));
                     }
                     return ir::Expr::poison(span);
                 }

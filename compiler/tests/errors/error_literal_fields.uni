@@ -1,0 +1,5 @@
+// The built-in `Error` has only `message`; other struct literals of built-in types are refused.
+fn main() {
+    const a = Error { msg: "x".copy() }
+    const b = String { x: 1 }
+}

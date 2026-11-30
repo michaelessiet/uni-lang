@@ -1,0 +1,11 @@
+error[E0101]: `Error` has one field, `message`: write `Error { message: text }` or `error(text)`
+  --> compiler/tests/errors/error_literal_fields.uni:3:15
+   |
+ 3 |     const a = Error { msg: "x".copy() }
+   |               ^^^^^ a struct literal needs a struct type
+
+error[E0101]: `String` is not a struct
+  --> compiler/tests/errors/error_literal_fields.uni:4:15
+   |
+ 4 |     const b = String { x: 1 }
+   |               ^^^^^^ a struct literal needs a struct type
