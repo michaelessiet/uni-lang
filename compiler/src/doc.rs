@@ -230,16 +230,18 @@ impl Links {
         Some(if t.anchor.is_empty() { t.page.clone() } else { format!("{}#{}", t.page, t.anchor) })
     }
 
-    /// A signature as HTML, with the documented types in it as links.
-    fn signature(&self, sig: &str, here: &str) -> String {
+    /// A signature as HTML, with the types in it that are documented as links; `own` is the
+    /// name it declares, which is not linked to itself.
+    fn signature(&self, sig: &str, here: &str, own: &str) -> String {
         let mut out = String::new();
         let mut word = String::new();
         let flush = |word: &mut String, out: &mut String| {
             if word.is_empty() {
                 return;
             }
-            let is_type = word.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-            match self.find(word, here).filter(|_| is_type) {
+            let is_type = word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && word != own;
+            let href = self.find(word, here).filter(|h| is_type && ["struct.", "enum.", "interface.", "type."].iter().any(|k| h.contains(&format!("#{}", k))));
+            match href {
                 Some(href) => out.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), escape(word))),
                 None if KEYWORDS.contains(&word.as_str()) => out.push_str(&format!("<span class=\"kw\">{}</span>", word)),
                 None => out.push_str(&escape(word)),
@@ -479,7 +481,7 @@ fn inline(text: &str, links: &dyn Fn(&str) -> Option<String>) -> String {
                     if let Some(end) = t.find(')') {
                         let url = t[..end].trim();
                         let href = links(url).unwrap_or_else(|| url.to_string());
-                        out.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), inline(label, links)));
+                        out.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), inline(label, &|_| None)));
                         i += 1 + label.chars().count() + 2 + t[..end].chars().count() + 1;
                         continue;
                     }
@@ -732,7 +734,7 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                 };
                 let path = format!("{}.{}", m.name, name);
                 index.push(obj([("n", path.as_str().into()), ("k", kind.into()), ("u", format!("{}#{}", m.page(), anchor).into()), ("d", summary(item.doc()).into())]));
-                body.push_str(&format!("<section class=\"item\" id=\"{}\">\n<pre class=\"sig\"><code>{}</code></pre>\n", escape(&anchor), links.signature(&sig, &here)));
+                body.push_str(&format!("<section class=\"item\" id=\"{}\">\n<pre class=\"sig\"><code>{}</code></pre>\n", escape(&anchor), links.signature(&sig, &here, &name)));
                 if let Some(d) = item.doc() {
                     body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 2, &link)));
                 }
@@ -772,7 +774,7 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                         if first {
                             index.push(obj([("n", format!("{}.{}", path, mname).into()), ("k", kind.into()), ("u", format!("{}#{}.{}", m.page(), name, mname).into()), ("d", summary(doc).into())]));
                         }
-                        body.push_str(&format!("<section class=\"item\"{}>\n<pre class=\"sig\"><code>{}</code></pre>\n", id, links.signature(&sig, &here)));
+                        body.push_str(&format!("<section class=\"item\"{}>\n<pre class=\"sig\"><code>{}</code></pre>\n", id, links.signature(&sig, &here, &mname)));
                         if let Some(d) = doc {
                             body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 3, &link)));
                         }

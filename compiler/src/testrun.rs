@@ -492,10 +492,13 @@ struct Printer {
     tasks: Vec<Arc<Task>>,
     results: Vec<Option<Outcome>>,
     rx: mpsc::Receiver<(usize, Outcome)>,
+    /// The files whose results were printed.
+    files: usize,
     passed: usize,
     failed: usize,
     ignored: usize,
-    broken: usize,
+    /// The files with a program that did not build.
+    broken_files: Vec<String>,
     stopped: bool,
     records: Vec<Record>,
 }
@@ -522,12 +525,15 @@ impl Printer {
         let p = ui::Paint::of(ui::Stream::Out);
         match &self.events[at] {
             Event::File(f) => {
+                self.files += 1;
                 if self.format == Format::Text && !self.single {
                     println!("{}", if self.pretty { p.bold(f) } else { f.clone() });
                 }
             }
             Event::Broken(file, what) => {
-                self.broken += 1;
+                if !self.broken_files.contains(file) {
+                    self.broken_files.push(file.clone());
+                }
                 match self.format {
                     Format::Text if self.pretty => println!("  {} {}", p.bold_red("✗"), p.red(&format!("{} did not build", what))),
                     Format::Text => {}
@@ -730,7 +736,7 @@ fn run_tests(o: &Options) -> i32 {
             .collect()
     };
     drop(tx);
-    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, passed: 0, failed: 0, ignored: 0, broken: 0, stopped: false, records: vec![] };
+    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, files: 0, passed: 0, failed: 0, ignored: 0, broken_files: vec![], stopped: false, records: vec![] };
     // Built programs stay until their tests are done.
     let mut keep: Vec<crate::Artifact> = vec![];
     let mut count = 0;
@@ -857,7 +863,8 @@ fn run_tests(o: &Options) -> i32 {
         let _ = w.join();
     }
     drop(keep);
-    let (passed, failed, ignored, broken) = (pr.passed, pr.failed, pr.ignored, pr.broken);
+    let (passed, failed, ignored, broken) = (pr.passed, pr.failed, pr.ignored, pr.broken_files.len());
+    let count = if single { count } else { pr.files };
     let files = ui::plural(count, "file");
     match o.format {
         Format::Text if pretty => {
@@ -868,7 +875,7 @@ fn run_tests(o: &Options) -> i32 {
                 parts.push(p.bold_yellow(&format!("{} ignored", ignored)));
             }
             if broken > 0 {
-                parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "program"))));
+                parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "file"))));
             }
             if pr.stopped {
                 parts.push(p.dim("stopped at the first failure"));
@@ -881,7 +888,7 @@ fn run_tests(o: &Options) -> i32 {
                 line.push_str(&format!(", {} ignored", ignored));
             }
             if broken > 0 {
-                line.push_str(&format!(", {} did not build", ui::plural(broken, "program")));
+                line.push_str(&format!(", {} did not build", ui::plural(broken, "file")));
             }
             if !single {
                 line.push_str(&format!(" (in {})", files));
@@ -959,9 +966,18 @@ impl Coverage {
         let copts = crate::codegen::Options { release: false, test, lines: true, dev: false };
         let c = crate::codegen::generate(&program, &l.src, &copts);
         // After each function the C's own lines are named again, so the code between
-        // functions is not counted as the Uni lines after the last statement.
+        // functions is not counted as the Uni lines after the last statement. A function's
+        // first lines are given its first statement's line, where gcov counts its entry.
+        let lines: Vec<&str> = c.lines().collect();
         let mut fixed = String::with_capacity(c.len() + c.len() / 8);
-        for line in c.lines() {
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with(' ') && !line.starts_with('#') && line.ends_with('{') && line.contains('(') {
+                let first = lines[i + 1..].iter().take_while(|l| !l.starts_with('}')).find(|l| l.starts_with("#line "));
+                if let Some(directive) = first {
+                    fixed.push_str(directive);
+                    fixed.push('\n');
+                }
+            }
             fixed.push_str(line);
             fixed.push('\n');
             if line.starts_with('}') {
