@@ -1,0 +1,4 @@
+"quoted key" = 1
+'lit' = 2
+a . b . c = 3
+"" = 4

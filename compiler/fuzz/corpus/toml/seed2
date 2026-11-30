@@ -1,0 +1,6 @@
+int = 0xDEAD_BEEF
+oct = 0o755
+bin = 0b1101
+big = 9223372036854775807
+neg = -17
+us = 1_000

@@ -1,0 +1,101 @@
+// csv.parse with each kind of options, and the decoder fed the same text in two pieces. What
+// it reads must write back to text that reads as the same records, and the pieces must give
+// what the whole gave.
+// dict: , " "" \r\n \n ; \t # a,b "a,b" "a""b"
+import csv
+import fuzzlib
+
+fn check(rows: [List<String>], o: csv.Options) {
+    for r in rows {
+        for f in r {
+            fuzzlib.check_text("csv field", f)
+        }
+    }
+    // Records of one empty field are written as an empty line, which reads as nothing.
+    for r in rows {
+        if r.len == 1 && r[0].len == 0 {
+            return
+        }
+    }
+    const text = csv.format(rows, o)
+    match csv.parse(text, csv.Options { delimiter: o.delimiter, quote: o.quote, comment: o.comment }) {
+        Ok(again) => {
+            if again.len != rows.len {
+                panic("FUZZ: csv wrote {rows.len} records and read back {again.len}")
+            }
+            for i in 0..rows.len {
+                if again[i] != rows[i] {
+                    panic("FUZZ: csv wrote {rows[i]} and read back {again[i]}")
+                }
+            }
+        }
+        Err(e) => panic("FUZZ: csv cannot read what it wrote: {e.message}"),
+    }
+}
+
+fn one(data: [u8]) {
+    const t = fuzzlib.text(data)
+    const kinds = [
+        csv.Options {},
+        csv.Options { delimiter: ';', comment: '#' },
+        csv.Options { delimiter: '\t', trim_leading_space: true },
+        csv.Options { same_length: true, max_record: 64, crlf: true },
+    ]
+    // The checks after reading are skipped for the largest inputs, which are there to find
+    // deep or long runs, so that a debug build with sanitizers answers in time.
+    const small = t.len <= 65536
+    for k, o in kinds {
+        if !small && k > 0 {
+            break
+        }
+        match csv.parse(t, o) {
+            Ok(rows) => {
+                if !small {
+                    continue
+                }
+                if k <= 1 {
+                    check(rows, o)
+                }
+                // The same text in two pieces, cut in the middle.
+                const bytes = t.bytes().to_list()
+                const cut = bytes.len / 2
+                var d = csv.decoder(o)
+                var got = List<List<String>>.new()
+                match d.feed(bytes[0..cut]) {
+                    Ok(part) => got.extend(part),
+                    Err(e) => panic("FUZZ: csv failed on the first piece of text it reads whole: {e.message}"),
+                }
+                match d.feed(bytes[cut..bytes.len]) {
+                    Ok(part) => got.extend(part),
+                    Err(e) => panic("FUZZ: csv failed on the second piece of text it reads whole: {e.message}"),
+                }
+                match d.finish() {
+                    Ok(part) => got.extend(part),
+                    Err(e) => panic("FUZZ: csv failed at the end of text it reads whole: {e.message}"),
+                }
+                if got != rows {
+                    panic("FUZZ: csv read {rows} whole but {got} in two pieces")
+                }
+            }
+            Err(e) => fuzzlib.check_text("csv error", e.message),
+        }
+    }
+    if !small {
+        return
+    }
+    match csv.parse_table(t) {
+        Ok(table) => {
+            _ = table.maps()
+            _ = table.get(0, "a")
+        }
+        Err(_) => {}
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

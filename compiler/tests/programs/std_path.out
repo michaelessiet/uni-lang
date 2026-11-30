@@ -1,0 +1,47 @@
+src/main.uni
+/etc
+a/c/d
+../..
+/b
+.
+index.html
+b
+/
+/srv/www
+/
+.
+a
+.gz
+
+photo.tar
+notes.html
+["/", "usr", "lib", "x"]
+../logs/a.log
+c/d
+.
+true
+/srv/www/img/a.png
+true
+true
+true
+false
+true
+false
+false
+true
+true
+a/b/y.txt
+a/x.txt
+a/b
+a/x.txt
+** a/b
+** a/b/up
+** a/b/y.txt
+** a/b/z.md
+** a/x.txt
+a dir 0
+a/b dir 1
+a/b/up symlink 2
+a/b/y.txt file 2
+a/b/z.md file 2
+a/x.txt file 1

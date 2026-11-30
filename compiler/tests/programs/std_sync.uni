@@ -1,0 +1,72 @@
+// The `sync` module: a semaphore and a wait group, in tasks and on threads.
+// §13/csv-toml-uuid-hash-sync
+@experimental import sync
+import time
+
+async fn fetch(n: i64, gate: sync.Semaphore, done: sync.WaitGroup, active: Mutex<i64>, most: Mutex<i64>): i64 {
+    await gate.acquire()
+    defer gate.release()
+    defer done.done()
+    active.lock() += 1
+    const now = active.lock()
+    if now > most.lock() {
+        most.lock() = now
+    }
+    await time.sleep(5)
+    active.lock() -= 1
+    return n * 10
+}
+
+async fn main() {
+    const gate = sync.semaphore(2)
+    const done = sync.wait_group()
+    const active = Mutex.new(0)
+    const most = Mutex.new(0)
+    var tasks: List<Task<i64>> = []
+    for n in 0..5 {
+        done.add(1)
+        tasks.push(fetch(n, gate.copy(), done.copy(), active, most))
+    }
+    print(done.pending())
+    await done.wait()
+    print(done.pending())
+    var total = 0
+    while const t = tasks.pop() {
+        total += await t
+    }
+    print(total)
+    print(most.lock())
+    print(gate.try_acquire())
+    print(gate.try_acquire())
+    print(gate.try_acquire())
+    gate.release()
+    gate.release()
+    // Threads.
+    const wg = sync.wait_group()
+    const sum = Mutex.new(0)
+    const limit = sync.semaphore(3)
+    var threads: List<Task<void>> = []
+    for i in 0..8 {
+        wg.add(1)
+        const w = wg.copy()
+        const s = sum
+        const l = limit.copy()
+        threads.push(spawn(() => {
+            l.acquire_blocking()
+            s.lock() += i
+            l.release()
+            w.done()
+        }))
+    }
+    const wg2 = wg.copy()
+    const waiter = spawn(() => {
+        wg2.wait_blocking()
+        return 1
+    })
+    await wg.wait()
+    print(sum.lock())
+    print(await waiter)
+    while const t = threads.pop() {
+        await t
+    }
+}

@@ -21,7 +21,7 @@ The rules that hold across the library:
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
   [the guide](../guide/getting-started.md#11-async-and-threads).
-- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql`, `redis` and `mongodb`, a function without a suffix is for async code
+- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `mongodb`, `signal` and `sync`, a function without a suffix is for async code
   and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
 - Anything that can fail returns a `Result`. The error's `message` names the operation, the
   path and the reason: `cannot read "notes.txt": No such file or directory`.
@@ -34,16 +34,25 @@ The rules that hold across the library:
 | [built-in types](builtins.md) | Methods of `str`, `String`, `List`, `Map`, `Set`, optionals, `Result`, `Task`, `Mutex` and `Channel` (no import) |
 | [`io`](io.md) | Standard input and output |
 | [`fs`](fs.md) | Files and directories |
+| [`file`](file.md) | Files held open: streaming reads and writes, buffered lines, seeking, locks, file details, temporary files, copying and removing trees |
+| [`path`](path.md) | Joining, normalizing and taking apart paths; relative paths; globs; walking a directory tree |
 | [`os`](os.md) | Command-line arguments, environment variables, the current directory, exiting |
 | [`process`](process.md) | Running other programs, with pipes, environment and working folder |
+| [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
-| [`date`](date.md) | Calendar dates and times, ISO 8601 |
+| [`date`](date.md) | Calendar dates and times: ISO 8601, `strftime` patterns, RFC 2822 and HTTP dates, IANA time zones |
+| [`uuid`](uuid.md) | UUIDs: random (v4), time-ordered (v7) and name-based (v5) |
 | [`encoding`](encoding.md) | Base64 and hexadecimal |
 | [`crypto`](crypto.md) | SHA-256, SHA-1, HMAC-SHA256, secure random bytes, constant-time comparison |
+| [`hash`](hash.md) | Fast hashes that are not for security: FNV-1a, xxHash64, CRC-32, CRC-32C, consistent hashing |
 | [`json`](json.md) | Reading and writing JSON |
+| [`toml`](toml.md) | Reading and writing TOML configuration |
+| [`csv`](csv.md) | Reading and writing CSV, from text, files or pieces as they arrive |
+| [`url`](url.md) | Parsing, building and resolving URLs; query strings; percent-encoding |
 | [`net`](net.md) | TCP connections and servers, with TLS |
+| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex` and `Channel` (experimental) |
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
@@ -66,12 +75,16 @@ imported unless accepted ([docs/stability.md](../stability.md)); so does `bench`
 `sys` is internal: it is how the modules written in Uni reach the operating system, and
 only they may import it.
 
+What the library does not have yet, and in what order it is coming, is in the
+[roadmap](roadmap.md).
+
 ## Where each module comes from
 
 - `math`, `os`, `time`, `io`, `fs` and `dev` are built into the checker
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
-  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson` and `mongodb` are Uni files in
+  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`,
+  `file`, `path`, `url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.

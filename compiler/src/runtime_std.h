@@ -1678,6 +1678,356 @@ static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
     return s;
 }
 
+/* ---------- files held open, for the `file` module ---------- */
+#include <sys/file.h>
+
+/* `flags`: 1 read, 2 write, 4 append, 8 create when missing, 16 empty it, 32 create and fail if
+ * it exists. Descriptors are closed in child processes. */
+static bool uni_sys_file_open(uni_str path, int64_t flags, int64_t mode, int64_t *out, uni_String *err) {
+    bool rd = (flags & 1) != 0, wr = (flags & 6) != 0;
+    int f = rd && wr ? O_RDWR : wr ? O_WRONLY : O_RDONLY;
+    if (flags & 4) f |= O_APPEND;
+    if (flags & 8) f |= O_CREAT;
+    if (flags & 16) f |= O_TRUNC;
+    if (flags & 32) f |= O_CREAT | O_EXCL;
+    char *p = uni_cpath(path);
+    int fd;
+    do fd = open(p, f | O_CLOEXEC, (mode_t)mode);
+    while (fd < 0 && errno == EINTR);
+    free(p);
+    if (fd < 0) {
+        *err = uni_io_error("open", path, errno);
+        return false;
+    }
+    *out = fd;
+    return true;
+}
+
+/* Up to `max` bytes; none at the end of the file. */
+static bool uni_sys_file_read(int64_t fd, int64_t max, uni_String *out, uni_String *err) {
+    if (max <= 0) max = 65536;
+    if (max > (1 << 30)) max = 1 << 30;
+    out->ptr = (uint8_t *)uni_alloc((size_t)max);
+    out->cap = max;
+    out->len = 0;
+    ssize_t n;
+    do n = read((int)fd, out->ptr, (size_t)max);
+    while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        int code = errno;
+        uni_string_drop(out);
+        *err = uni_io_error("read the file", (uni_str){0}, code);
+        return false;
+    }
+    out->len = n;
+    return true;
+}
+
+static bool uni_sys_file_write(int64_t fd, uni_str data, uni_String *err) {
+    int64_t sent = 0;
+    while (sent < data.len) {
+        int64_t left = data.len - sent;
+        ssize_t n = write((int)fd, data.ptr + sent, (size_t)(left > (1 << 30) ? (1 << 30) : left));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            *err = uni_io_error("write the file", (uni_str){0}, errno);
+            return false;
+        }
+        sent += n;
+    }
+    return true;
+}
+
+/* `whence`: 0 from the start, 1 from the current position, 2 from the end. */
+static bool uni_sys_file_seek(int64_t fd, int64_t offset, int64_t whence, int64_t *out, uni_String *err) {
+    off_t r = lseek((int)fd, (off_t)offset, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
+    if (r < 0) {
+        *err = uni_io_error("seek in the file", (uni_str){0}, errno);
+        return false;
+    }
+    *out = (int64_t)r;
+    return true;
+}
+
+static bool uni_sys_file_sync(int64_t fd, uni_String *err) {
+    if (fsync((int)fd) != 0) {
+        *err = uni_io_error("write the file to disk", (uni_str){0}, errno);
+        return false;
+    }
+    return true;
+}
+
+static bool uni_sys_file_truncate(int64_t fd, int64_t size, uni_String *err) {
+    int r;
+    do r = ftruncate((int)fd, (off_t)size);
+    while (r != 0 && errno == EINTR);
+    if (r != 0) {
+        *err = uni_io_error("set the length of the file", (uni_str){0}, errno);
+        return false;
+    }
+    return true;
+}
+
+/* `how`: 0 unlock, 1 shared, 2 exclusive; plus 4 to give false at once instead of waiting
+ * while another holds it. */
+static bool uni_sys_file_lock(int64_t fd, int64_t how, bool *out, uni_String *err) {
+    int op = (how & 3) == 0 ? LOCK_UN : (how & 3) == 1 ? LOCK_SH : LOCK_EX;
+    if (how & 4) op |= LOCK_NB;
+    int r;
+    do r = flock((int)fd, op);
+    while (r != 0 && errno == EINTR);
+    if (r != 0 && errno == EWOULDBLOCK && (how & 4)) {
+        *out = false;
+        return true;
+    }
+    if (r != 0) {
+        *err = uni_io_error((how & 3) == 0 ? "unlock the file" : "lock the file", (uni_str){0}, errno);
+        return false;
+    }
+    *out = true;
+    return true;
+}
+
+static int64_t uni_stat_ms(struct stat *st) {
+#if defined(__APPLE__)
+    return (int64_t)st->st_mtimespec.tv_sec * 1000 + st->st_mtimespec.tv_nsec / 1000000;
+#else
+    return (int64_t)st->st_mtim.tv_sec * 1000 + st->st_mtim.tv_nsec / 1000000;
+#endif
+}
+
+/* What is at `path` (or open as `fd`, when it is 0 or more): its kind (0 a file, 1 a directory,
+ * 2 a symbolic link, 3 anything else), size, time of the last change in milliseconds since
+ * 1970, and permission bits. A link is followed unless `follow` is false. */
+static bool uni_sys_file_stat(uni_str path, int64_t fd, bool follow, uni_I64s *out, uni_String *err) {
+    struct stat st;
+    int r;
+    if (fd >= 0) {
+        r = fstat((int)fd, &st);
+    } else {
+        char *p = uni_cpath(path);
+        r = follow ? stat(p, &st) : lstat(p, &st);
+        free(p);
+    }
+    if (r != 0) {
+        *err = uni_io_error("read the details of", fd >= 0 ? (uni_str){(const uint8_t *)"the file", 8} : path, errno);
+        return false;
+    }
+    out->ptr = (int64_t *)uni_alloc(4 * sizeof(int64_t));
+    out->len = out->cap = 4;
+    out->ptr[0] = S_ISREG(st.st_mode) ? 0 : S_ISDIR(st.st_mode) ? 1 : S_ISLNK(st.st_mode) ? 2 : 3;
+    out->ptr[1] = (int64_t)st.st_size;
+    out->ptr[2] = uni_stat_ms(&st);
+    out->ptr[3] = (int64_t)(st.st_mode & 07777);
+    return true;
+}
+
+static bool uni_sys_file_chmod(uni_str path, int64_t mode, uni_String *err) {
+    char *p = uni_cpath(path);
+    int r = chmod(p, (mode_t)mode);
+    free(p);
+    if (r != 0) {
+        *err = uni_io_error("change the permissions of", path, errno);
+        return false;
+    }
+    return true;
+}
+
+static bool uni_sys_file_symlink(uni_str target, uni_str link, uni_String *err) {
+    char *t = uni_cpath(target), *l = uni_cpath(link);
+    int r = symlink(t, l);
+    free(t);
+    free(l);
+    if (r != 0) {
+        *err = uni_io_error("make the link", link, errno);
+        return false;
+    }
+    return true;
+}
+
+static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *err) {
+    char *p = uni_cpath(path);
+    char buf[4096];
+    ssize_t n = readlink(p, buf, sizeof buf);
+    free(p);
+    if (n < 0) {
+        *err = uni_io_error("read the link", path, errno);
+        return false;
+    }
+    *out = uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)n});
+    return true;
+}
+
+/* A new directory, or an empty file when `dir` is false, named `prefix` and six random
+ * characters; gives its path. */
+static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_String *err) {
+    char *t = (char *)uni_alloc((size_t)prefix.len + 7);
+    if (prefix.len) memcpy(t, prefix.ptr, (size_t)prefix.len);
+    memcpy(t + prefix.len, "XXXXXX", 7);
+    bool ok;
+    if (dir) {
+        ok = mkdtemp(t) != NULL;
+    } else {
+        int fd = mkstemp(t);
+        ok = fd >= 0;
+        if (ok) close(fd);
+    }
+    if (!ok) {
+        *err = uni_io_error(dir ? "make a temporary directory at" : "make a temporary file at", prefix, errno);
+        free(t);
+        return false;
+    }
+    *out = uni_str_to_string((uni_str){(const uint8_t *)t, (int64_t)strlen(t)});
+    free(t);
+    return true;
+}
+
+static int64_t uni_sys_pid(void) {
+    return (int64_t)getpid();
+}
+
+/* ---------- signals, for the `signal` module ---------- */
+
+/* A listener is a pipe. The handler writes the number of each signal that arrives to the pipe of
+ * every listener for it, and the program reads it there like any other pipe, so it can wait for
+ * a signal in the event loop's `poll()` or on a thread. Slots hold a write end plus one, 0 when
+ * free; the handler only reads them. */
+#define UNI_SIG_COUNT 65
+#define UNI_SIG_SLOTS 16
+UNI_GLOBAL int uni_sig_fds[UNI_SIG_COUNT][UNI_SIG_SLOTS];
+UNI_GLOBAL pthread_mutex_t uni_sig_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+
+static void uni_sig_handler(int sig) {
+    int saved = errno;
+    if (sig > 0 && sig < UNI_SIG_COUNT) {
+        for (int i = 0; i < UNI_SIG_SLOTS; i++) {
+            int fd = __atomic_load_n(&uni_sig_fds[sig][i], __ATOMIC_ACQUIRE);
+            if (fd > 0) {
+                uint8_t b = (uint8_t)sig;
+                ssize_t r = write(fd - 1, &b, 1);
+                (void)r;
+            }
+        }
+    }
+    errno = saved;
+}
+
+/* The system's number for each signal the module names, in the order of its `Signal` enum. */
+static int64_t uni_sys_signal_number(int64_t which) {
+    switch (which) {
+    case 0: return SIGINT;
+    case 1: return SIGTERM;
+    case 2: return SIGHUP;
+    case 3: return SIGQUIT;
+    case 4: return SIGUSR1;
+    case 5: return SIGUSR2;
+    case 6: return SIGWINCH;
+    case 7: return SIGALRM;
+    }
+    return 0;
+}
+
+/* A new listener: the two ends of its pipe, neither of them blocking. */
+static bool uni_sys_signal_listen(uni_I64s *out, uni_String *err) {
+    int p[2];
+    if (!uni_pipe_open(p)) {
+        *err = uni_io_error("listen for signals", (uni_str){0}, errno);
+        return false;
+    }
+    fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+    fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);
+    out->ptr = (int64_t *)uni_alloc(2 * sizeof(int64_t));
+    out->len = out->cap = 2;
+    out->ptr[0] = p[0];
+    out->ptr[1] = p[1];
+    return true;
+}
+
+/* Catches signal `sig` from now on and tells the listener whose pipe `wfd` writes to. */
+static bool uni_sys_signal_add(int64_t wfd, int64_t sig, uni_String *err) {
+    if (sig <= 0 || sig >= UNI_SIG_COUNT || sig == SIGKILL || sig == SIGSTOP) {
+        *err = uni_io_error("listen for that signal", (uni_str){0}, EINVAL);
+        return false;
+    }
+    pthread_mutex_lock(&uni_sig_mu);
+    int free_slot = -1;
+    bool any = false;
+    for (int i = 0; i < UNI_SIG_SLOTS; i++) {
+        int fd = uni_sig_fds[sig][i];
+        if (fd == wfd + 1) {
+            pthread_mutex_unlock(&uni_sig_mu);
+            return true;
+        }
+        if (fd == 0 && free_slot < 0) free_slot = i;
+        if (fd != 0) any = true;
+    }
+    if (free_slot < 0) {
+        pthread_mutex_unlock(&uni_sig_mu);
+        *err = uni_io_error("listen for the signal", (uni_str){0}, EMFILE);
+        return false;
+    }
+    __atomic_store_n(&uni_sig_fds[sig][free_slot], (int)wfd + 1, __ATOMIC_RELEASE);
+    if (!any) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = uni_sig_handler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction((int)sig, &sa, NULL);
+    }
+    pthread_mutex_unlock(&uni_sig_mu);
+    return true;
+}
+
+/* Stops a listener: a signal no other listener wants goes back to what the system does with it
+ * by default, and the pipe is closed. */
+static void uni_sys_signal_close(int64_t rfd, int64_t wfd) {
+    pthread_mutex_lock(&uni_sig_mu);
+    for (int s = 1; s < UNI_SIG_COUNT; s++) {
+        bool had = false, left = false;
+        for (int i = 0; i < UNI_SIG_SLOTS; i++) {
+            if (uni_sig_fds[s][i] == wfd + 1) {
+                __atomic_store_n(&uni_sig_fds[s][i], 0, __ATOMIC_RELEASE);
+                had = true;
+            } else if (uni_sig_fds[s][i] != 0) {
+                left = true;
+            }
+        }
+        if (had && !left) signal(s, SIG_DFL);
+    }
+    pthread_mutex_unlock(&uni_sig_mu);
+    if (rfd >= 0) close((int)rfd);
+    if (wfd >= 0) close((int)wfd);
+}
+
+/* The next signal waiting at a listener, or 0; does not wait. */
+static int64_t uni_sys_signal_poll(int64_t rfd) {
+    uint8_t b;
+    ssize_t n;
+    do n = read((int)rfd, &b, 1);
+    while (n < 0 && errno == EINTR);
+    return n == 1 ? (int64_t)b : 0;
+}
+
+/* `how`: 0 what the system does by default, 1 ignore it. A signal a listener catches is left
+ * as it is. */
+static void uni_sys_signal_set(int64_t sig, int64_t how) {
+    if (sig <= 0 || sig >= UNI_SIG_COUNT || sig == SIGKILL || sig == SIGSTOP) return;
+    pthread_mutex_lock(&uni_sig_mu);
+    bool caught = false;
+    for (int i = 0; i < UNI_SIG_SLOTS; i++) caught = caught || uni_sig_fds[sig][i] != 0;
+    if (!caught) signal((int)sig, how == 1 ? SIG_IGN : SIG_DFL);
+    pthread_mutex_unlock(&uni_sig_mu);
+}
+
+static bool uni_sys_signal_send(int64_t pid, int64_t sig, uni_String *err) {
+    if (pid <= 0 || kill((pid_t)pid, (int)sig) != 0) {
+        *err = uni_proc_error("signal", pid, pid <= 0 ? ESRCH : errno);
+        return false;
+    }
+    return true;
+}
+
 /* ---------- compression, through zlib loaded when first needed ---------- */
 
 /* zlib's `z_stream`, laid out the same on every system Uni builds for. */

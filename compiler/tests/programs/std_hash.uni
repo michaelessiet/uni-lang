@@ -1,0 +1,16 @@
+// The `hash` module, against known answers.
+// §13/csv-toml-uuid-hash-sync
+import hash
+
+fn main() {
+    print(hash.fnv1a_64_text("hello") == 0xa430d84680aabd0b)
+    print(hash.fnv1a_32_text("hello"))
+    print(hash.crc32_text("123456789") == 0xcbf43926)
+    print(hash.crc32c_text("123456789") == 0xe3069283)
+    print(hash.xxh64_text("", 0) == 0xef46db3751d8e999)
+    print(hash.xxh64_text("abc", 0))
+    print(hash.xxh64_text("Nobody inspects the spammish repetition", 0))
+    print(hash.xxh64_text("Nobody inspects the spammish repetition", 1234))
+    print(hash.bucket(hash.fnv1a_64_text("user:42"), 10))
+    print("{hash.bucket(1, 1000)} {hash.bucket(0xdeadbeef, 1000)}")
+}

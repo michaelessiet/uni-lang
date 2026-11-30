@@ -1518,7 +1518,8 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
-`sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson` and `mongodb` are ordinary Uni source, built into the compiler and
+`sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1538,6 +1539,10 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
+| `d.format(pattern)`, `date.parse_format(text, pattern)` | `strftime` directives: `%Y %m %d %H %M %S %L %b %a %z` and the others in `docs/std/date.md` |
+| `d.to_rfc2822()`, `d.to_http()`, `date.parse_rfc2822(text)`, `date.parse_http(text)` | Email and HTTP dates |
+| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file or a POSIX `TZ` rule |
+| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
 
 | `encoding` | <!--§13/encoding--> |
 |---|---|
@@ -1599,6 +1604,39 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `template` | <!--§13/template--> |
 |---|---|
 | `template.compile(text, html): Result<Template>`, `t.render(data: json.Value): Result<String>` | `{{path}}` escaped for HTML, `{{{path}}}` raw, `{{#if}}`, `{{#unless}}`, `{{#each}}` with `{{else}}`, `{{! }}`; errors name the line |
+
+| `file` | Everything that touches the disk is `@blocking` <!--§13/file--> |
+|---|---|
+| `file.open(path)`, `file.create(path)`, `file.append(path)`, `file.open_with(path, Options)` | `Result<File>`; a `File` closes when dropped |
+| `f.read(max)`, `f.read_all()`, `f.read_text()`, `f.write(text)`, `f.write_bytes(data)`, `f.seek(offset, from)`, `f.sync()`, `f.lock()`, `f.try_lock()`, `f.unlock()`, `f.info()` | |
+| `file.reader(f)`, `file.writer(f)` | Buffers: `r.read_line(): Result<String?>`; `w.write_line(text)`, `w.flush()`, `w.close()` |
+| `file.info(path)`, `file.link_info(path)`, `file.set_mode`, `file.symlink`, `file.read_link`, `file.copy`, `file.remove_all`, `file.temp_dir`, `file.temp_file` | `Info { kind, size, modified_ms, mode }` |
+
+| `path` | <!--§13/path--> |
+|---|---|
+| `path.join(a, b)`, `path.join_all(parts)`, `path.normalize(p)`, `path.within(root, rel)` | Text only; `within` fails if `rel` leaves `root` |
+| `path.base(p)`, `path.dir(p)`, `path.ext(p)`, `path.stem(p)`, `path.with_ext(p, e)`, `path.parts(p)`, `path.relative(from, to)`, `path.absolute(p)` | |
+| `path.matches(glob, name)`, `path.glob(pattern)`, `path.walk(root, max_depth)` | `*`, `?`, `[a-z]`, `**`; `glob` and `walk` are `@blocking` and do not follow links |
+
+| `url` | <!--§13/url--> |
+|---|---|
+| `url.parse(text): Result<Url>` | `Url { scheme, username, password, host, port, path, query, fragment }`; the path, query and fragment stay percent-encoded |
+| `u.display()`, `u.host_port()`, `u.port_or_default()`, `u.path_segments()`, `u.query_params()`, `u.with_query(q)`, `u.resolve(reference)` | `resolve` follows RFC 3986 section 5 |
+| `url.encode`, `url.encode_path`, `url.encode_form`, `url.decode`, `url.decode_form`, `url.parse_query` | `Query` keeps pairs in order: `get`, `get_all`, `add`, `set`, `remove`, `encode` |
+
+| `signal` | <!--§13/signal--> |
+|---|---|
+| `signal.listen(signals)`, `signal.shutdown()` | A `Listener` that catches the signals: `next()` (async), `next_blocking()`, `try_next()`, `close()` |
+| `enum Signal { Interrupt, Terminate, Hangup, Quit, User1, User2, WindowChange, Alarm }` | `s.number()` is this system's number |
+| `signal.ignore(s)`, `signal.reset(s)`, `signal.raise(s)`, `signal.send(pid, s)`, `signal.pid()` | |
+
+| `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
+|---|---|
+| `csv.parse(text, options)`, `csv.parse_table`, `csv.open(path)`, `csv.decoder()`, `csv.format_row(fields)`, `csv.format(rows)`, `csv.create(path)` | RFC 4180; `Options { delimiter, quote, comment, trim_leading_space, same_length, max_record, crlf }` |
+| `toml.parse(text): Result<Value>`, `toml.encode(v)` | TOML 1.0; `enum Value { Text, Int, Float, Bool, Date, Array, Table }` with `get`, `get_path`, `at`, `as_*`, `to_json` |
+| `uuid.v4()`, `uuid.v7()`, `uuid.v5(ns, name)`, `uuid.parse(text)` | `Uuid { bytes: [u8; 16] }`, plain, ordered, usable as a key |
+| `hash.fnv1a_32`, `hash.fnv1a_64`, `hash.xxh64`, `hash.crc32`, `hash.crc32c`, `hash.bucket(key, n)` | Not for security; each has a `_text` form |
+| `sync.semaphore(n)`, `sync.wait_group()` | Handles: `acquire()`, `release()`; `add(n)`, `done()`, `wait()`, each wait with a `_blocking` form |
 
 In `net` and `http`, functions without `_blocking` are for async code and
 return tasks (`await net.connect(...)`); the `_blocking` ones are `@blocking`.

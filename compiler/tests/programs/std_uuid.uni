@@ -1,0 +1,24 @@
+// The `uuid` module: versions 4, 7 and 5, reading and comparing.
+// §13/csv-toml-uuid-hash-sync
+import uuid
+
+fn main(): Result<void> {
+    const id = uuid.v4()
+    print(id.version())
+    print(uuid.parse(id.display())? == id)
+    const a = uuid.v7_at(1700000000000)
+    print(a.version())
+    print(a.unix_ms())
+    print(a.display().starts_with("018bcfe5-6800-7"))
+    print(uuid.v5(uuid.namespace_dns(), "example.com"))
+    print(uuid.v5(uuid.namespace_url(), "https://example.com/"))
+    print(uuid.parse("\{CFBFF0D1-9375-5685-968C-48CE8B15AE17\}")? == uuid.parse("urn:uuid:cfbff0d193755685968c48ce8b15ae17")?)
+    print(uuid.parse("not-a-uuid").is_error())
+    print(uuid.parse("cfbff0d1-9375-5685-968c-48ce8b15ae1").is_error())
+    print(uuid.parse("cfbff0d1x9375-5685-968c-48ce8b15ae17").is_error())
+    print(uuid.nil())
+    print(uuid.v7_at(1) < uuid.v7_at(2))
+    var m = Map<uuid.Uuid, i64>.new()
+    m[id] = 1
+    print(m.get(id))
+}

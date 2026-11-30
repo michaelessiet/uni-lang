@@ -6,6 +6,8 @@
 //! assert d.add_days(1).date_text() == "2024-03-10"
 //! assert date.days_in_month(2024, 2) == 29
 //! ```
+import fs
+import os
 import sys
 
 /// A day of the week. Printing one writes its English name.
@@ -118,6 +120,123 @@ pub struct DateTime implements Display {
     /// `YYYY-MM-DD`
     pub fn date_text(self): String {
         return "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}"
+    }
+
+    /// The date written by a pattern of `strftime` directives; other text is copied:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | `%Y` `%y` | the year (`2024`), its last two digits (`24`) |
+    /// | `%m` `%d` `%e` | the month and day as two digits, the day with a space for padding |
+    /// | `%H` `%I` `%M` `%S` `%L` `%p` | hours (24 and 12), minutes, seconds, milliseconds as three digits, `AM` or `PM` |
+    /// | `%b` `%B` `%a` `%A` | `Mar`, `March`, `Sat`, `Saturday` |
+    /// | `%j` `%u` | the day of the year (`069`), the day of the week from 1 for Monday |
+    /// | `%z` `%:z` `%Z` | the offset as `+0100`, `+01:00`, and `UTC` or `+01:00` |
+    /// | `%s` | seconds since 1970-01-01T00:00:00Z |
+    /// | `%F` `%T` `%R` `%%` | `%Y-%m-%d`, `%H:%M:%S`, `%H:%M`, `%` |
+    ///
+    /// ```uni
+    /// const d = date.parse("2024-03-09T14:05:07+01:00")?
+    /// assert d.format("%a %e %b %Y, %I:%M %p (%:z)") == "Sat  9 Mar 2024, 02:05 PM (+01:00)"
+    /// assert d.format("%F %T") == "2024-03-09 14:05:07"
+    /// ```
+    pub fn format(self, pattern: str): String {
+        var out = String.new()
+        var i = 0
+        var from = 0
+        while i < pattern.len {
+            if pattern[i] != '%' || i + 1 >= pattern.len {
+                i += 1
+                continue
+            }
+            out.push(pattern[from..i])
+            var c = pattern[i + 1]
+            var colon = false
+            if c == ':' && i + 2 < pattern.len && pattern[i + 2] == 'z' {
+                colon = true
+                c = 'z'
+                i += 1
+            }
+            i += 2
+            from = i
+            if c == 'Y' {
+                out.push(pad(self.year, 4))
+            } else if c == 'y' {
+                out.push(pad(floor_mod(self.year, 100), 2))
+            } else if c == 'm' {
+                out.push(pad(self.month, 2))
+            } else if c == 'd' {
+                out.push(pad(self.day, 2))
+            } else if c == 'e' {
+                out.push(if self.day < 10 { " {self.day}" } else { "{self.day}" })
+            } else if c == 'H' {
+                out.push(pad(self.hour, 2))
+            } else if c == 'I' {
+                const h = self.hour % 12
+                out.push(pad(if h == 0 { 12 } else { h }, 2))
+            } else if c == 'M' {
+                out.push(pad(self.minute, 2))
+            } else if c == 'S' {
+                out.push(pad(self.second, 2))
+            } else if c == 'L' {
+                out.push(pad(self.ms, 3))
+            } else if c == 'p' {
+                out.push(if self.hour < 12 { "AM" } else { "PM" })
+            } else if c == 'b' || c == 'h' {
+                out.push(MONTH_NAMES[clamp_month(self.month) - 1][0..3])
+            } else if c == 'B' {
+                out.push(MONTH_NAMES[clamp_month(self.month) - 1])
+            } else if c == 'a' {
+                out.push(self.weekday().display()[0..3])
+            } else if c == 'A' {
+                out.push(self.weekday().display())
+            } else if c == 'j' {
+                out.push(pad(self.day_of_year(), 3))
+            } else if c == 'u' {
+                out.push("{weekday_number(self.weekday())}")
+            } else if c == 'z' {
+                out.push(offset_text(self.offset_min, colon))
+            } else if c == 'Z' {
+                out.push(if self.offset_min == 0 { "UTC".copy() } else { offset_text(self.offset_min, true) })
+            } else if c == 's' {
+                out.push("{floor_div(self.unix_ms(), 1000)}")
+            } else if c == 'F' {
+                out.push(self.date_text())
+            } else if c == 'T' {
+                out.push("{pad(self.hour, 2)}:{pad(self.minute, 2)}:{pad(self.second, 2)}")
+            } else if c == 'R' {
+                out.push("{pad(self.hour, 2)}:{pad(self.minute, 2)}")
+            } else if c == '%' {
+                out.push("%")
+            } else {
+                // Not a directive: kept as written.
+                from = i - 2
+            }
+        }
+        out.push(pattern[from..pattern.len])
+        return out
+    }
+
+    /// RFC 2822, as email headers write dates: `Sat, 09 Mar 2024 14:05:00 +0100`.
+    pub fn to_rfc2822(self): String {
+        return self.format("%a, %d %b %Y %H:%M:%S %z")
+    }
+
+    /// The form HTTP headers use (RFC 9110), always in UTC: `Sat, 09 Mar 2024 13:05:00 GMT`.
+    pub fn to_http(self): String {
+        return self.to_utc().format("%a, %d %b %Y %H:%M:%S GMT")
+    }
+
+    /// The same moment as the clocks in `zone` show it.
+    ///
+    /// ```uni
+    /// const utc = date.parse("2024-07-01T12:00:00Z")?
+    /// const zone = date.fixed_zone("UTC+2", 120)
+    /// assert utc.in_zone(zone).to_iso() == "2024-07-01T14:00:00+02:00"
+    /// ```
+    pub fn in_zone(self, zone: Zone): DateTime {
+        const ms = self.unix_ms()
+        return at_offset(ms, zone.offset_min_at(ms))
     }
 
     /// ISO 8601, as `to_iso` gives.
@@ -301,9 +420,913 @@ fn digits(t: str, start: i64, n: i64): i64? {
 }
 
 fn pad(n: i64, width: i64): String {
+    if n < 0 {
+        return "-{pad(-n, width)}"
+    }
     var s = "{n}"
     while s.len < width {
         s = "0{s}"
     }
     return s
+}
+
+// ---------- patterns ----------
+
+const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const DAY_NAMES: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+fn clamp_month(m: i64): i64 {
+    return if m < 1 { 1 } else if m > 12 { 12 } else { m }
+}
+
+fn weekday_number(w: Weekday): i64 {
+    return match w {
+        Monday => 1,
+        Tuesday => 2,
+        Wednesday => 3,
+        Thursday => 4,
+        Friday => 5,
+        Saturday => 6,
+        Sunday => 7,
+    }
+}
+
+fn offset_text(offset_min: i64, colon: bool): String {
+    const sign = if offset_min < 0 { "-" } else { "+" }
+    const off = if offset_min < 0 { -offset_min } else { offset_min }
+    const sep = if colon { ":" } else { "" }
+    return "{sign}{pad(off / 60, 2)}{sep}{pad(off % 60, 2)}"
+}
+
+/// What `parse_format` has read so far.
+struct Fields {
+    year: i64 = 1970
+    month: i64 = 1
+    day: i64 = 1
+    hour: i64 = 0
+    minute: i64 = 0
+    second: i64 = 0
+    ms: i64 = 0
+    offset_min: i64 = 0
+    day_of_year: i64 = -1
+    pm: i64 = -1
+    hour12: bool = false
+    unix_s: i64? = None
+}
+
+/// Reads a date written in a pattern of the directives `format` takes. In the text, a space in
+/// the pattern stands for any run of spaces, even none; `%b` and `%B` take a month's name or its
+/// first three letters, and `%a` and `%A` a day's, in any case; `%z` takes `Z`, `+0100`,
+/// `+01:00`, `+01`, or the names `UTC`, `GMT`, `UT` and the North American zones of RFC 2822;
+/// `%f` takes any number of digits of a fraction of a second. Fields not in the pattern are
+/// those of 1970-01-01T00:00:00Z.
+///
+/// ```uni
+/// const d = date.parse_format("09/Mar/2024:14:05:00 +0100", "%d/%b/%Y:%H:%M:%S %z")?
+/// assert d.to_iso() == "2024-03-09T14:05:00+01:00"
+/// assert date.parse_format("3 PM", "%I %p")?.hour == 15
+/// assert date.parse_format("2024-02-30", "%F").is_error()
+/// ```
+pub fn parse_format(text: str, pattern: str): Result<DateTime> {
+    const bad = "invalid date: \"{text}\" does not match \"{pattern}\""
+    var f = Fields {}
+    var ti = 0
+    var pi = 0
+    while pi < pattern.len {
+        const pc = pattern[pi]
+        if pc == ' ' {
+            while ti < text.len && (text[ti] == ' ' || text[ti] == '\t') {
+                ti += 1
+            }
+            pi += 1
+            continue
+        }
+        if pc != '%' || pi + 1 >= pattern.len {
+            if ti >= text.len || text[ti] != pc {
+                return error(bad)
+            }
+            ti += 1
+            pi += 1
+            continue
+        }
+        var c = pattern[pi + 1]
+        pi += 2
+        if c == ':' && pi < pattern.len && pattern[pi] == 'z' {
+            c = 'z'
+            pi += 1
+        }
+        if c == 'F' || c == 'T' || c == 'R' {
+            const sub = if c == 'F' { "%Y-%m-%d" } else if c == 'T' { "%H:%M:%S" } else { "%H:%M" }
+            const (n, ok) = read_fields(text, ti, sub, mut f)
+            if !ok {
+                return error(bad)
+            }
+            ti = n
+            continue
+        }
+        const (n, ok) = read_one(text, ti, c, mut f)
+        if !ok {
+            return error(bad)
+        }
+        ti = n
+    }
+    if ti != text.len {
+        return error(bad)
+    }
+    if const u = f.unix_s {
+        return from_unix_ms(u * 1000)
+    }
+    if f.hour12 {
+        if f.hour < 1 || f.hour > 12 {
+            return error(bad)
+        }
+        f.hour = f.hour % 12
+    }
+    if f.pm == 1 {
+        if f.hour >= 12 {
+            return error(bad)
+        }
+        f.hour += 12
+    }
+    if f.day_of_year > 0 {
+        const days = if is_leap_year(f.year) { 366 } else { 365 }
+        if f.day_of_year > days {
+            return error(bad)
+        }
+        const (y, m, d) = civil_from_days(days_from_civil(f.year, 1, 1) + f.day_of_year - 1)
+        f.year = y
+        f.month = m
+        f.day = d
+    }
+    if f.month < 1 || f.month > 12 || f.day < 1 || f.day > days_in_month(f.year, f.month) || f.hour > 23 || f.minute > 59 || f.second > 60 {
+        return error(bad)
+    }
+    return DateTime {
+        year: f.year,
+        month: f.month,
+        day: f.day,
+        hour: f.hour,
+        minute: f.minute,
+        second: f.second,
+        ms: f.ms,
+        offset_min: f.offset_min,
+    }
+}
+
+/// The directives of `sub` read from `text` at `at`: where reading stopped, and whether all
+/// matched.
+fn read_fields(text: str, at: i64, sub: str, mut f: Fields): (i64, bool) {
+    var ti = at
+    var pi = 0
+    while pi < sub.len {
+        if sub[pi] == '%' {
+            const (n, ok) = read_one(text, ti, sub[pi + 1], mut f)
+            if !ok {
+                return (ti, false)
+            }
+            ti = n
+            pi += 2
+        } else {
+            if ti >= text.len || text[ti] != sub[pi] {
+                return (ti, false)
+            }
+            ti += 1
+            pi += 1
+        }
+    }
+    return (ti, true)
+}
+
+/// Up to `max` digits (at least `min`) at `at`: the number and where they end, or -1.
+fn read_number(text: str, at: i64, min: i64, max: i64): (i64, i64) {
+    var v = 0
+    var i = at
+    while i < text.len && i - at < max && text[i] >= '0' && text[i] <= '9' {
+        v = v * 10 + (text[i] - '0') as i64
+        i += 1
+    }
+    if i - at < min {
+        return (-1, at)
+    }
+    return (v, i)
+}
+
+/// The name in `names` (or its first three letters) at `at`, in any case: its index and where
+/// it ends.
+fn read_name(text: str, at: i64, names: [str]): (i64, i64) {
+    for k, name in names {
+        for len in [name.len, 3] {
+            if at + len <= text.len && text[at..at + len].to_lower() == name[0..len].to_lower() {
+                return (k, at + len)
+            }
+        }
+    }
+    return (-1, at)
+}
+
+/// One directive `c` read from `text` at `at`: where it ends, and whether it matched.
+fn read_one(text: str, at: i64, c: u8, mut f: Fields): (i64, bool) {
+    if c == 'Y' {
+        var neg = false
+        var i = at
+        if i < text.len && (text[i] == '-' || text[i] == '+') {
+            neg = text[i] == '-'
+            i += 1
+        }
+        const (v, n) = read_number(text, i, 4, 4)
+        f.year = if neg { -v } else { v }
+        return (n, v >= 0)
+    }
+    if c == 'y' {
+        const (v, n) = read_number(text, at, 2, 2)
+        f.year = if v < 69 { 2000 + v } else { 1900 + v }
+        return (n, v >= 0)
+    }
+    if c == 'e' {
+        const start = if at < text.len && text[at] == ' ' { at + 1 } else { at }
+        const (v, n) = read_number(text, start, 1, 2)
+        f.day = v
+        return (n, v >= 0)
+    }
+    if c == 'm' || c == 'd' || c == 'H' || c == 'I' || c == 'M' || c == 'S' {
+        const (v, n) = read_number(text, at, 1, 2)
+        if c == 'm' {
+            f.month = v
+        } else if c == 'd' {
+            f.day = v
+        } else if c == 'H' {
+            f.hour = v
+        } else if c == 'I' {
+            f.hour = v
+            f.hour12 = true
+        } else if c == 'M' {
+            f.minute = v
+        } else {
+            f.second = v
+        }
+        return (n, v >= 0)
+    }
+    if c == 'L' {
+        const (v, n) = read_number(text, at, 3, 3)
+        f.ms = v
+        return (n, v >= 0)
+    }
+    if c == 'f' {
+        var i = at
+        var ms = 0
+        while i < text.len && text[i] >= '0' && text[i] <= '9' {
+            if i - at < 3 {
+                ms = ms * 10 + (text[i] - '0') as i64
+            }
+            i += 1
+        }
+        const digits = i - at
+        f.ms = if digits == 1 { ms * 100 } else if digits == 2 { ms * 10 } else { ms }
+        return (i, digits > 0)
+    }
+    if c == 'j' {
+        const (v, n) = read_number(text, at, 1, 3)
+        f.day_of_year = v
+        return (n, v >= 1)
+    }
+    if c == 'b' || c == 'B' || c == 'h' {
+        const (k, n) = read_name(text, at, MONTH_NAMES)
+        f.month = k + 1
+        return (n, k >= 0)
+    }
+    if c == 'a' || c == 'A' {
+        const (k, n) = read_name(text, at, DAY_NAMES)
+        return (n, k >= 0)
+    }
+    if c == 'u' {
+        const (v, n) = read_number(text, at, 1, 1)
+        return (n, v >= 1 && v <= 7)
+    }
+    if c == 'p' {
+        if at + 2 <= text.len {
+            const w = text[at..at + 2].to_lower()
+            if w == "am" || w == "pm" {
+                f.pm = if w == "pm" { 1 } else { 0 }
+                return (at + 2, true)
+            }
+        }
+        return (at, false)
+    }
+    if c == 'z' || c == 'Z' {
+        return read_zone(text, at, mut f)
+    }
+    if c == 's' {
+        var i = at
+        var neg = false
+        if i < text.len && text[i] == '-' {
+            neg = true
+            i += 1
+        }
+        const (v, n) = read_number(text, i, 1, 15)
+        f.unix_s = if neg { -v } else { v }
+        return (n, v >= 0)
+    }
+    if c == '%' {
+        return (at + 1, at < text.len && text[at] == '%')
+    }
+    return (at, false)
+}
+
+/// The zone names RFC 2822 allows, with their offsets in minutes.
+const ZONE_NAMES: [str; 12] = ["UTC", "GMT", "UT", "Z", "EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT"]
+const ZONE_OFFSETS: [i64; 12] = [0, 0, 0, 0, -300, -240, -360, -300, -420, -360, -480, -420]
+
+fn read_zone(text: str, at: i64, mut f: Fields): (i64, bool) {
+    if at < text.len && (text[at] == '+' || text[at] == '-') {
+        const neg = text[at] == '-'
+        const (h, n) = read_number(text, at + 1, 2, 2)
+        if h < 0 || h > 23 {
+            return (at, false)
+        }
+        var i = n
+        var m = 0
+        if i < text.len && text[i] == ':' {
+            i += 1
+        }
+        const (mm, n2) = read_number(text, i, 2, 2)
+        if mm >= 0 {
+            m = mm
+            i = n2
+        } else {
+            i = n
+        }
+        if m > 59 {
+            return (at, false)
+        }
+        f.offset_min = if neg { -(h * 60 + m) } else { h * 60 + m }
+        return (i, true)
+    }
+    for k, name in ZONE_NAMES {
+        if at + name.len <= text.len && text[at..at + name.len].to_upper() == name {
+            f.offset_min = ZONE_OFFSETS[k]
+            return (at + name.len, true)
+        }
+    }
+    return (at, false)
+}
+
+/// Reads an RFC 2822 date, as email headers write it: `Sat, 09 Mar 2024 14:05:00 +0100`. The
+/// day of the week and the seconds may be left out.
+pub fn parse_rfc2822(text: str): Result<DateTime> {
+    const t = text.trim()
+    for p in ["%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M %z", "%d %b %Y %H:%M:%S %z", "%d %b %Y %H:%M %z"] {
+        if const d = parse_format(t, p).ok() {
+            return d
+        }
+    }
+    return error("invalid RFC 2822 date: \"{t}\"")
+}
+
+/// Reads a date from an HTTP header: `Sun, 06 Nov 1994 08:49:37 GMT`, or the obsolete
+/// `Sunday, 06-Nov-94 08:49:37 GMT` and `Sun Nov  6 08:49:37 1994` that servers must still read.
+///
+/// ```uni
+/// const d = date.parse_http("Sun, 06 Nov 1994 08:49:37 GMT")?
+/// assert d == date.parse_http("Sunday, 06-Nov-94 08:49:37 GMT")?
+/// assert d == date.parse_http("Sun Nov  6 08:49:37 1994")?
+/// assert d.to_http() == "Sun, 06 Nov 1994 08:49:37 GMT"
+/// ```
+pub fn parse_http(text: str): Result<DateTime> {
+    const t = text.trim()
+    for p in ["%a, %d %b %Y %H:%M:%S GMT", "%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"] {
+        if const d = parse_format(t, p).ok() {
+            return d
+        }
+    }
+    return error("invalid HTTP date: \"{t}\"")
+}
+
+// ---------- time zones ----------
+
+/// A time zone: the offsets from UTC its clocks have used and will use, with their
+/// abbreviations, from the IANA time zone database. `zone` reads one by name.
+pub struct Zone implements Display {
+    /// The name it was read by, as `Europe/Paris`.
+    pub name: String
+    // When the offset changed, in seconds since 1970, and the kind of time after each change.
+    times: List<i64> = List<i64>.new()
+    kinds: List<i64> = List<i64>.new()
+    // Each kind of time: its offset in seconds east of UTC, whether it is summer time, its
+    // abbreviation.
+    offsets: List<i64> = List<i64>.new()
+    summer: List<bool> = List<bool>.new()
+    abbrs: List<String> = List<String>.new()
+    // The rule for times after the last change, from the end of the file.
+    rule: Rule? = None
+
+    /// The offset in minutes east of UTC at the moment `unix_ms`.
+    pub fn offset_min_at(self, unix_ms: i64): i64 {
+        return floor_div(self.offset_seconds(floor_div(unix_ms, 1000)), 60)
+    }
+
+    /// The abbreviation in use at the moment `unix_ms`, as `CET` or `CEST`.
+    pub fn abbreviation_at(self, unix_ms: i64): String {
+        const k = self.kind_at(floor_div(unix_ms, 1000))
+        if k >= 0 {
+            return self.abbrs[k].copy()
+        }
+        if const r = self.rule {
+            return if r.is_summer(floor_div(unix_ms, 1000)) { r.dst_name.copy() } else { r.std_name.copy() }
+        }
+        return "UTC"
+    }
+
+    /// Whether summer time is in use at the moment `unix_ms`.
+    pub fn is_summer_at(self, unix_ms: i64): bool {
+        const k = self.kind_at(floor_div(unix_ms, 1000))
+        if k >= 0 {
+            return self.summer[k]
+        }
+        if const r = self.rule {
+            return r.is_summer(floor_div(unix_ms, 1000))
+        }
+        return false
+    }
+
+    /// The moment the clocks in this zone show as this date and time. When the clocks went
+    /// back and show it twice, the first of the two; when they went forward past it, the time
+    /// that many minutes later, as a clock that was not changed would show.
+    ///
+    /// ```uni
+    /// const z = date.zone_from_posix("Europe/Paris", "CET-1CEST,M3.5.0,M10.5.0/3")?
+    /// assert z.local(2024, 7, 1, 12, 0)?.to_iso() == "2024-07-01T12:00:00+02:00"
+    /// assert z.local(2024, 3, 31, 2, 30)?.to_iso() == "2024-03-31T03:30:00+02:00"
+    /// assert z.local(2024, 10, 27, 2, 30)?.to_iso() == "2024-10-27T02:30:00+02:00"
+    /// ```
+    pub fn local(self, year: i64, month: i64, day: i64, hour: i64 = 0, minute: i64 = 0, second: i64 = 0, ms: i64 = 0): Result<DateTime> {
+        if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || ms < 0 || ms > 999 {
+            return error("there is no date and time {year}-{pad(month, 2)}-{pad(day, 2)} {pad(hour, 2)}:{pad(minute, 2)}:{pad(second, 2)}")
+        }
+        const wall = DateTime { year: year, month: month, day: day, hour: hour, minute: minute, second: second, ms: ms }.unix_ms()
+        const before = self.offset_seconds(floor_div(wall, 1000) - 86400) * 1000
+        const after = self.offset_seconds(floor_div(wall, 1000) + 86400) * 1000
+        var best: i64? = None
+        for off in [before, after] {
+            const t = wall - off
+            if self.offset_seconds(floor_div(t, 1000)) * 1000 == off {
+                if best == None || t < best! {
+                    best = Some(t)
+                }
+            }
+        }
+        const at = best ?? wall - before
+        return at_offset(at, self.offset_min_at(at))
+    }
+
+    /// The moment `unix_ms` as the clocks in this zone show it.
+    pub fn at(self, unix_ms: i64): DateTime {
+        return at_offset(unix_ms, self.offset_min_at(unix_ms))
+    }
+
+    /// The zone's name.
+    pub fn display(self): String {
+        return self.name.copy()
+    }
+
+    fn offset_seconds(self, t: i64): i64 {
+        const k = self.kind_at(t)
+        if k >= 0 {
+            return self.offsets[k]
+        }
+        if const r = self.rule {
+            return r.offset_at(t)
+        }
+        return 0
+    }
+
+    /// The kind of time at `t` from the list of changes, or -1 when the rule decides.
+    fn kind_at(self, t: i64): i64 {
+        if self.times.len == 0 || t >= self.times[self.times.len - 1] {
+            if self.rule != None {
+                return -1
+            }
+            if self.times.len == 0 {
+                return if self.offsets.len > 0 { 0 } else { -1 }
+            }
+            return self.kinds[self.kinds.len - 1]
+        }
+        if t < self.times[0] {
+            return if self.offsets.len > 0 { 0 } else { -1 }
+        }
+        // The last change at or before `t`.
+        var lo = 0
+        var hi = self.times.len - 1
+        while lo < hi {
+            const mid = (lo + hi + 1) / 2
+            if self.times[mid] <= t {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return self.kinds[lo]
+    }
+}
+
+/// A rule from a POSIX `TZ` value, as `CET-1CEST,M3.5.0,M10.5.0/3`.
+struct Rule {
+    std_name: String
+    std_off: i64
+    dst_name: String = ""
+    dst_off: i64 = 0
+    has_dst: bool = false
+    start: Change = Change {}
+    end: Change = Change {}
+
+    fn offset_at(self, t: i64): i64 {
+        return if self.is_summer(t) { self.dst_off } else { self.std_off }
+    }
+
+    fn is_summer(self, t: i64): bool {
+        if !self.has_dst {
+            return false
+        }
+        const year = at_offset(t * 1000, floor_div(self.std_off, 60)).year
+        const start = self.start.at(year) - self.std_off
+        const end = self.end.at(year) - self.dst_off
+        if start < end {
+            return t >= start && t < end
+        }
+        return !(t >= end && t < start)
+    }
+}
+
+/// When summer time starts or ends in a year: `Mm.w.d` (day `d` from Sunday of week `w` of
+/// month `m`, 5 for the last), `Jn` (day 1 to 365, never counting February 29) or `n` (day 0 to
+/// 365), at `time` seconds after midnight local time.
+struct Change {
+    kind: i64 = 0
+    month: i64 = 3
+    week: i64 = 2
+    day: i64 = 0
+    time: i64 = 7200
+
+    /// Seconds since 1970 of the change in local wall time for `year`.
+    fn at(self, year: i64): i64 {
+        var days = 0
+        if self.kind == 0 {
+            const first = days_from_civil(year, self.month, 1)
+            // 1970-01-01 was a Thursday: day 4 counting from Sunday as 0.
+            const wd = floor_mod(first + 4, 7)
+            var d = 1 + floor_mod(self.day - wd, 7) + (self.week - 1) * 7
+            while d > days_in_month(year, self.month) {
+                d -= 7
+            }
+            days = first + d - 1
+        } else if self.kind == 1 {
+            var n = self.day
+            if is_leap_year(year) && n >= 60 {
+                n += 1
+            }
+            days = days_from_civil(year, 1, 1) + n - 1
+        } else {
+            days = days_from_civil(year, 1, 1) + self.day
+        }
+        return days * 86400 + self.time
+    }
+}
+
+/// UTC, as a zone.
+pub fn utc_zone(): Zone {
+    return fixed_zone("UTC", 0)
+}
+
+/// A zone whose clocks are always `offset_min` minutes east of UTC.
+pub fn fixed_zone(name: str, offset_min: i64): Zone {
+    var z = Zone { name: name.copy() }
+    z.offsets.push(offset_min * 60)
+    z.summer.push(false)
+    z.abbrs.push(name.copy())
+    return z
+}
+
+/// The zone named `name` in the IANA time zone database, as `Europe/Paris` or `America/New_York`,
+/// read from `TZDIR` or `/usr/share/zoneinfo`.
+@blocking
+pub fn zone(name: str): Result<Zone> {
+    if name == "UTC" || name == "Etc/UTC" {
+        return utc_zone()
+    }
+    if name.len == 0 || name.starts_with("/") || name.contains("..") || name.contains_char('\0') {
+        return error("invalid time zone name \"{name}\"")
+    }
+    const dirs = [fs_env("TZDIR"), "/usr/share/zoneinfo".copy(), "/usr/lib/zoneinfo".copy(), "/usr/share/lib/zoneinfo".copy()]
+    for d in dirs {
+        if d.len == 0 {
+            continue
+        }
+        const data = fs.read_bytes("{d}/{name}") ?? continue
+        return zone_from_tzif(name, data)
+    }
+    return error("unknown time zone \"{name}\": it is not in the time zone database")
+}
+
+/// The computer's own zone: from `TZ` (a name, or a POSIX rule such as `EST5EDT`) or
+/// `/etc/localtime`; UTC when neither says.
+@blocking
+pub fn local_zone(): Result<Zone> {
+    var tz = fs_env("TZ")
+    if tz.starts_with(":") {
+        tz = tz[1..tz.len].copy()
+    }
+    if tz.len > 0 {
+        if tz.starts_with("/") {
+            return zone_from_tzif(tz, fs.read_bytes(tz)?)
+        }
+        if const z = zone(tz).ok() {
+            return z
+        }
+        return zone_from_posix(tz, tz)
+    }
+    if const data = fs.read_bytes("/etc/localtime").ok() {
+        return zone_from_tzif("Local", data)
+    }
+    return utc_zone()
+}
+
+fn fs_env(name: str): String {
+    return os.env(name) ?? String.new()
+}
+
+/// A zone from the contents of a compiled time zone file (TZif, RFC 8536), as the files in
+/// `/usr/share/zoneinfo` are.
+pub fn zone_from_tzif(name: str, data: [u8]): Result<Zone> {
+    const bad = "invalid time zone file for \"{name}\""
+    if data.len < 44 || data[0] != 'T' || data[1] != 'Z' || data[2] != 'i' || data[3] != 'f' {
+        return error(bad)
+    }
+    const version = data[4]
+    var at = 0
+    var wide = false
+    if version >= '2' {
+        // Skip the first block, of 32-bit times, to the second header.
+        const skip = block_len(data, 0, false) ?? return error(bad)
+        at = 44 + skip
+        if at + 44 > data.len || data[at] != 'T' || data[at + 1] != 'Z' || data[at + 2] != 'i' || data[at + 3] != 'f' {
+            return error(bad)
+        }
+        wide = true
+    }
+    const size = block_len(data, at, wide) ?? return error(bad)
+    if at + 44 + size > data.len {
+        return error(bad)
+    }
+    const isutcnt = be(data, at + 20, 4)
+    const isstdcnt = be(data, at + 24, 4)
+    const leapcnt = be(data, at + 28, 4)
+    const timecnt = be(data, at + 32, 4)
+    const typecnt = be(data, at + 36, 4)
+    const charcnt = be(data, at + 40, 4)
+    if typecnt == 0 {
+        return error(bad)
+    }
+    const tsize = if wide { 8 } else { 4 }
+    var z = Zone { name: name.copy() }
+    var p = at + 44
+    for i in 0..timecnt {
+        z.times.push(signed(be(data, p + i * tsize, tsize), tsize))
+    }
+    p += timecnt * tsize
+    for i in 0..timecnt {
+        const k = data[p + i] as i64
+        if k >= typecnt {
+            return error(bad)
+        }
+        z.kinds.push(k)
+    }
+    p += timecnt
+    const chars = p + typecnt * 6
+    for i in 0..typecnt {
+        const q = p + i * 6
+        const off = signed(be(data, q, 4), 4)
+        // RFC 8536 keeps offsets within -24:59:59 and +25:59:59.
+        if off < -89999 || off > 93599 {
+            return error(bad)
+        }
+        z.offsets.push(off)
+        z.summer.push(data[q + 4] != 0)
+        const ai = data[q + 5] as i64
+        if ai >= charcnt {
+            return error(bad)
+        }
+        var e = chars + ai
+        while e < chars + charcnt && data[e] != 0 {
+            e += 1
+        }
+        z.abbrs.push(String.from_utf8_lossy(data[chars + ai..e]))
+    }
+    for i in 1..z.times.len {
+        if z.times[i] <= z.times[i - 1] {
+            return error(bad)
+        }
+    }
+    p = chars + charcnt + leapcnt * (tsize + 4) + isstdcnt + isutcnt
+    if wide && p < data.len && data[p] == '\n' {
+        var e = p + 1
+        while e < data.len && data[e] != '\n' {
+            e += 1
+        }
+        if e < data.len && e > p + 1 {
+            const footer = String.from_utf8_lossy(data[p + 1..e])
+            match parse_rule(footer) {
+                Ok(r) => z.rule = Some(r),
+                Err(_) => return error(bad),
+            }
+        }
+    }
+    return z
+}
+
+/// The length of a TZif data block after the header at `at`, if the header fits.
+fn block_len(data: [u8], at: i64, wide: bool): i64? {
+    if at + 44 > data.len {
+        return None
+    }
+    const tsize = if wide { 8 } else { 4 }
+    const counts = [be(data, at + 20, 4), be(data, at + 24, 4), be(data, at + 28, 4), be(data, at + 32, 4), be(data, at + 36, 4), be(data, at + 40, 4)]
+    for c in counts {
+        if c > 1000000 {
+            return None
+        }
+    }
+    return counts[3] * tsize + counts[3] + counts[4] * 6 + counts[5] + counts[2] * (tsize + 4) + counts[1] + counts[0]
+}
+
+/// The big-endian number in `n` bytes at `at`; eight bytes are read as a signed number, fewer
+/// as an unsigned one.
+fn be(data: [u8], at: i64, n: i64): i64 {
+    var v: u64 = 0
+    for i in 0..n {
+        v = (v << 8) | data[at + i] as u64
+    }
+    if v >= 0x8000000000000000 {
+        return -((~v) as i64) - 1
+    }
+    return v as i64
+}
+
+fn signed(v: i64, n: i64): i64 {
+    if n == 4 && v >= 2147483648 {
+        return v - 4294967296
+    }
+    return v
+}
+
+/// A zone from a POSIX `TZ` rule, as `CET-1CEST,M3.5.0,M10.5.0/3` or `EST5EDT`. The offset is
+/// written west of UTC, so `-1` is an hour east.
+pub fn zone_from_posix(name: str, rule: str): Result<Zone> {
+    var z = Zone { name: name.copy() }
+    z.rule = Some(parse_rule(rule)?)
+    return z
+}
+
+fn parse_rule(text: str): Result<Rule> {
+    const bad = "invalid time zone rule \"{text}\""
+    var i = 0
+    const (std_name, n1) = rule_name(text, i)
+    if std_name.len < 3 {
+        return error(bad)
+    }
+    const (std_west, n2) = rule_offset(text, n1)
+    if n2 == n1 || std_west > 89999 || std_west < -89999 {
+        return error(bad)
+    }
+    i = n2
+    var r = Rule { std_name: std_name, std_off: -std_west }
+    if i == text.len {
+        return r
+    }
+    const (dst_name, n3) = rule_name(text, i)
+    if dst_name.len < 3 {
+        return error(bad)
+    }
+    r.has_dst = true
+    r.dst_name = dst_name
+    r.dst_off = r.std_off + 3600
+    i = n3
+    if i < text.len && text[i] != ',' {
+        const (dst_west, n4) = rule_offset(text, i)
+        if n4 == i || dst_west > 89999 || dst_west < -89999 {
+            return error(bad)
+        }
+        r.dst_off = -dst_west
+        i = n4
+    }
+    if i == text.len {
+        // No rule given: the United States' since 2007.
+        r.start = Change { month: 3, week: 2, day: 0 }
+        r.end = Change { month: 11, week: 1, day: 0 }
+        return r
+    }
+    if text[i] != ',' {
+        return error(bad)
+    }
+    const (start, n5) = rule_change(text, i + 1) ?? return error(bad)
+    if n5 >= text.len || text[n5] != ',' {
+        return error(bad)
+    }
+    const (end, n6) = rule_change(text, n5 + 1) ?? return error(bad)
+    if n6 != text.len {
+        return error(bad)
+    }
+    r.start = start
+    r.end = end
+    return r
+}
+
+/// A zone abbreviation: letters, or anything but `>` inside `< >`. Its text, and where it ends.
+fn rule_name(text: str, at: i64): (String, i64) {
+    if at < text.len && text[at] == '<' {
+        var e = at + 1
+        while e < text.len && text[e] != '>' {
+            e += 1
+        }
+        if e >= text.len {
+            return (String.new(), at)
+        }
+        return (text[at + 1..e].copy(), e + 1)
+    }
+    var e = at
+    while e < text.len && ((text[e] >= 'a' && text[e] <= 'z') || (text[e] >= 'A' && text[e] <= 'Z')) {
+        e += 1
+    }
+    return (text[at..e].copy(), e)
+}
+
+/// `[+-]hh[:mm[:ss]]` as seconds: the value and where it ends (`at` when there is none).
+fn rule_offset(text: str, at: i64): (i64, i64) {
+    var i = at
+    var neg = false
+    if i < text.len && (text[i] == '+' || text[i] == '-') {
+        neg = text[i] == '-'
+        i += 1
+    }
+    const (h, n) = read_number(text, i, 1, 3)
+    if h < 0 || h > 167 {
+        return (0, at)
+    }
+    var secs = h * 3600
+    i = n
+    for mult in [60, 1] {
+        if i < text.len && text[i] == ':' {
+            const (v, n2) = read_number(text, i + 1, 2, 2)
+            if v < 0 || v > 59 {
+                return (0, at)
+            }
+            secs += v * mult
+            i = n2
+        } else {
+            break
+        }
+    }
+    return (if neg { -secs } else { secs }, i)
+}
+
+fn rule_change(text: str, at: i64): (Change, i64)? {
+    var c = Change {}
+    var i = at
+    if i < text.len && text[i] == 'M' {
+        const (m, n1) = read_number(text, i + 1, 1, 2)
+        if m < 1 || m > 12 || n1 >= text.len || text[n1] != '.' {
+            return None
+        }
+        const (w, n2) = read_number(text, n1 + 1, 1, 1)
+        if w < 1 || w > 5 || n2 >= text.len || text[n2] != '.' {
+            return None
+        }
+        const (d, n3) = read_number(text, n2 + 1, 1, 1)
+        if d < 0 || d > 6 {
+            return None
+        }
+        c = Change { kind: 0, month: m, week: w, day: d }
+        i = n3
+    } else if i < text.len && text[i] == 'J' {
+        const (d, n) = read_number(text, i + 1, 1, 3)
+        if d < 1 || d > 365 {
+            return None
+        }
+        c = Change { kind: 1, day: d }
+        i = n
+    } else {
+        const (d, n) = read_number(text, i, 1, 3)
+        if d < 0 || d > 365 {
+            return None
+        }
+        c = Change { kind: 2, day: d }
+        i = n
+    }
+    if i < text.len && text[i] == '/' {
+        const (t, n) = rule_offset(text, i + 1)
+        if n == i + 1 {
+            return None
+        }
+        c.time = t
+        i = n
+    }
+    return (c, i)
 }

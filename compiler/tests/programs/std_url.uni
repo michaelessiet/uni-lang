@@ -1,0 +1,55 @@
+// The `url` module: parsing, writing back, the resolution examples of RFC 3986 section 5.4,
+// queries and percent-encoding.
+// §13/url
+import url
+
+fn show(text: str) {
+    match url.parse(text) {
+        Ok(u) => print("{text} -> {u.scheme}|{u.username}|{u.password}|{u.host}|{u.port}|{u.path}|{u.query}|{u.fragment} => {u}"),
+        Err(e) => print("{text} -> error: {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    show("https://ada:secret@Example.com:8443/docs/a%20b?q=uni+lang&page=2#top")
+    show("http://[::1]:8080/x")
+    show("http://[fe80::1%25eth0]/")
+    show("mailto:ada@example.com")
+    show("file:///etc/passwd")
+    show("/just/a/path?x=1")
+    show("../up")
+    show("http://x/a b")
+    show("http://x:99999/")
+    show("http://x:abc/")
+    show("http://a b/")
+    show("http://x/%zz")
+    show("HTTP://X.COM")
+    show("http://x/caf\u{e9}")
+    show("a:b")
+    show("")
+    show("//host")
+    // `file:` with a relative path keeps it relative (found by uni-fuzz).
+    show("file:rds&x=3///etc/passwd")
+    const base = url.parse("http://a/b/c/d;p?q")?
+    const refs = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "g;x?y#s", "", ".", "./", "..", "../", "../g", "../..", "../../", "../../g", "../../../g", "../../../../g", "/./g", "/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x", "g?y/../x", "g#s/./x", "g#s/../x"]
+    for r in refs {
+        print("{r} => {base.resolve(r)?}")
+    }
+    const q = url.parse_query("?a=1&b=two+words&b=3&flag&&e=%26")?
+    print(q.pairs)
+    var q2 = q.copy()
+    q2.set("b", "x y")
+    q2.remove("a")
+    print(q2)
+    print(url.encode("a b/c?d=\u{e9}"))
+    print(url.encode_form("a b+c"))
+    print(url.decode("caf%C3%A9%21")?)
+    print(url.decode("100%").is_error())
+    print(url.decode("%ff").is_error())
+    var q3 = url.Query.new()
+    q3.add("name", "Ada Lovelace")
+    const built = url.Url { scheme: "http", host: "localhost", port: Some(8080), path: "/search", query: q3.encode() }
+    print(built)
+    print(built.port_or_default())
+    print(url.parse("https://x/a/b%2Fc/")?.path_segments()?)
+}

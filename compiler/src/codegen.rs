@@ -1854,6 +1854,31 @@ impl<'a> Gen<'a> {
             F::SysF64Bits => format!("({{ double _d = {}; uint64_t _u; memcpy(&_u, &_d, sizeof _u); _u; }})", a[0]),
             F::SysF64FromBits => format!("({{ uint64_t _u = {}; double _d; memcpy(&_d, &_u, sizeof _d); _d; }})", a[0]),
             F::SysUtcOffset => format!("uni_sys_utc_offset_min({})", a[0]),
+            F::SysFileOpen => result(Some("int64_t"), false, format!("uni_sys_file_open({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysFileRead => result(Some("uni_String"), true, format!("uni_sys_file_read({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysFileWrite => result(None, false, format!("uni_sys_file_write({}, {}, {})", a[0], a[1], er)),
+            F::SysFileWriteBytes => {
+                let b = self.fresh_name("b");
+                let call = result(None, false, format!("uni_sys_file_write({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {})", a[0], b, b, er));
+                format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
+            }
+            F::SysFileSeek => result(Some("int64_t"), false, format!("uni_sys_file_seek({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysFileSync => result(None, false, format!("uni_sys_file_sync({}, {})", a[0], er)),
+            F::SysFileTruncate => result(None, false, format!("uni_sys_file_truncate({}, {}, {})", a[0], a[1], er)),
+            F::SysFileLock => result(Some("bool"), false, format!("uni_sys_file_lock({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysFileStat => result(Some("uni_I64s"), true, format!("uni_sys_file_stat({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysFileChmod => result(None, false, format!("uni_sys_file_chmod({}, {}, {})", a[0], a[1], er)),
+            F::SysFileSymlink => result(None, false, format!("uni_sys_file_symlink({}, {}, {})", a[0], a[1], er)),
+            F::SysFileReadLink => result(Some("uni_String"), false, format!("uni_sys_file_read_link({}, {}, {})", a[0], vr, er)),
+            F::SysTempMake => result(Some("uni_String"), false, format!("uni_sys_temp_make({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysPid => "uni_sys_pid()".into(),
+            F::SysSignalNumber => format!("uni_sys_signal_number({})", a[0]),
+            F::SysSignalListen => result(Some("uni_I64s"), true, format!("uni_sys_signal_listen({}, {})", vr, er)),
+            F::SysSignalAdd => result(None, false, format!("uni_sys_signal_add({}, {}, {})", a[0], a[1], er)),
+            F::SysSignalClose => format!("uni_sys_signal_close({}, {})", a[0], a[1]),
+            F::SysSignalPoll => format!("uni_sys_signal_poll({})", a[0]),
+            F::SysSignalSet => format!("uni_sys_signal_set({}, {})", a[0], a[1]),
+            F::SysSignalSend => result(None, false, format!("uni_sys_signal_send({}, {}, {})", a[0], a[1], er)),
             F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, true, 0, {}, {})", a[0], a[1], vr, er)),
             F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {}, {})", a[0], a[1], vr, er)),

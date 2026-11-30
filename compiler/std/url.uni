@@ -1,0 +1,675 @@
+//! URLs (RFC 3986): reading one into its parts, building one, resolving a link against a base,
+//! query strings, and percent-encoding.
+//!
+//! A `Url` keeps its path, query and fragment percent-encoded, as they are sent, so that
+//! reading a URL and writing it back gives the same text; `path_segments`, `query_params` and
+//! `decode` give the decoded text. The user name and password are kept decoded.
+//!
+//! ```uni
+//! const u = url.parse("https://ada:secret@Example.com:8443/docs/a%20b?q=uni+lang&page=2#top")?
+//! assert u.scheme == "https"
+//! assert u.host == "example.com"
+//! assert u.port == Some(8443)
+//! assert u.username == "ada"
+//! assert u.path == "/docs/a%20b"
+//! assert u.path_segments()? == ["docs", "a b"]
+//! assert u.query_params()?.get("q") == Some("uni lang")
+//! assert u.fragment == "top"
+//! assert u.resolve("../img/logo.png")?.display() == "https://ada:secret@example.com:8443/img/logo.png"
+//!
+//! var q = url.Query.new()
+//! q.add("name", "Ada Lovelace")
+//! q.add("tag", "a&b")
+//! const built = url.Url { scheme: "http", host: "localhost", port: Some(8080), path: "/search", query: q.encode() }
+//! assert built.display() == "http://localhost:8080/search?name=Ada+Lovelace&tag=a%26b"
+//! ```
+
+/// A URL in parts. Every field but `scheme` may be empty; a URL with no scheme is a relative
+/// reference, as a link in a page is.
+pub struct Url implements Display {
+    /// In lower case, as `https`; empty for a relative reference.
+    pub scheme: String = ""
+    /// The user name, decoded.
+    pub username: String = ""
+    /// The password, decoded, when one was given (even an empty one).
+    pub password: String? = None
+    /// The host name in lower case, or an IP address; an IPv6 address without its `[ ]`.
+    pub host: String = ""
+    /// The port, when one was written.
+    pub port: i64? = None
+    /// The path, percent-encoded, as `/a%20b`.
+    pub path: String = ""
+    /// The query after `?`, percent-encoded, without the `?`.
+    pub query: String = ""
+    /// The fragment after `#`, percent-encoded, without the `#`.
+    pub fragment: String = ""
+
+    /// The URL as text. Parts that need it are percent-encoded: the user name and password, and
+    /// characters in the path, query and fragment that cannot appear there as they are.
+    pub fn display(self): String {
+        var out = String.new()
+        if self.scheme.len > 0 {
+            out.push("{self.scheme}:")
+        }
+        if self.has_authority() {
+            out.push("//")
+            if self.username.len > 0 || self.password != None {
+                out.push(encode_set(self.username, USERINFO))
+                if const pw = self.password {
+                    out.push(":{encode_set(pw, USERINFO)}")
+                }
+                out.push("@")
+            }
+            out.push(self.host_port())
+        }
+        var p = encode_set(self.path, PATH)
+        if self.has_authority() && p.len > 0 && !p.starts_with("/") {
+            p = "/{p}"
+        } else if !self.has_authority() && p.starts_with("//") {
+            // Without an authority a path cannot start with `//`; `/.` keeps its meaning.
+            p = "/.{p}"
+        } else if self.scheme.len == 0 && !self.has_authority() && first_segment_has_colon(p) {
+            // `a:b` alone would read as a scheme.
+            p = "./{p}"
+        }
+        out.push(p)
+        if self.query.len > 0 {
+            out.push("?{encode_set(self.query, QUERY)}")
+        }
+        if self.fragment.len > 0 {
+            out.push("#{encode_set(self.fragment, QUERY)}")
+        }
+        return out
+    }
+
+    /// The host and the port as a request's `Host` header wants them: `example.com:8080`, or
+    /// `[::1]:8080` for an IPv6 address; no port when none was written.
+    pub fn host_port(self): String {
+        var out = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
+        if const p = self.port {
+            out.push(":{p}")
+        }
+        return out
+    }
+
+    /// The port, or the usual one for the scheme: 80 for `http` and `ws`, 443 for `https` and
+    /// `wss`, 21 for `ftp`; -1 for another scheme without a port.
+    pub fn port_or_default(self): i64 {
+        if const p = self.port {
+            return p
+        }
+        return default_port(self.scheme)
+    }
+
+    /// The path's parts between `/`, decoded; empty for the path `/` or an empty path.
+    pub fn path_segments(self): Result<List<String>> {
+        var out = List<String>.new()
+        var p = self.path[0..self.path.len]
+        if p.starts_with("/") {
+            p = p[1..p.len]
+        }
+        if p.len == 0 {
+            return out
+        }
+        for part in p.split("/") {
+            out.push(decode(part)?)
+        }
+        return out
+    }
+
+    /// The query's names and values, decoded.
+    pub fn query_params(self): Result<Query> {
+        return parse_query(self.query)
+    }
+
+    /// The same URL with the query given.
+    pub fn with_query(self, q: Query): Url {
+        var u = self.copy()
+        u.query = q.encode()
+        return u
+    }
+
+    /// The URL a link `reference` in a page at this URL leads to (RFC 3986 section 5.2), with
+    /// `.` and `..` in the path worked out.
+    ///
+    /// ```uni
+    /// const base = url.parse("http://a/b/c/d;p?q")?
+    /// assert base.resolve("g")?.display() == "http://a/b/c/g"
+    /// assert base.resolve("../../g")?.display() == "http://a/g"
+    /// assert base.resolve("?y")?.display() == "http://a/b/c/d;p?y"
+    /// assert base.resolve("//other/x")?.display() == "http://other/x"
+    /// ```
+    pub fn resolve(self, reference: str): Result<Url> {
+        const r = split(reference)?
+        var t = Url {}
+        if r.scheme.len > 0 {
+            t = from_parts(r)?
+            t.path = remove_dots(t.path)
+            return t
+        }
+        t.scheme = self.scheme.copy()
+        if r.has_authority {
+            t = from_parts(r)?
+            t.scheme = self.scheme.copy()
+            t.path = remove_dots(t.path)
+            return t
+        }
+        t.username = self.username.copy()
+        t.password = self.password.copy()
+        t.host = self.host.copy()
+        t.port = self.port
+        const rp = check_part(r.path, PATH, "path")?
+        const rq = check_part(r.query, QUERY, "query")?
+        const rf = check_part(r.fragment, QUERY, "fragment")?
+        if rp.len == 0 {
+            t.path = self.path.copy()
+            t.query = if r.has_query { rq.copy() } else { self.query.copy() }
+        } else {
+            if rp.starts_with("/") {
+                t.path = remove_dots(rp)
+            } else {
+                t.path = remove_dots(merge(self, rp))
+            }
+            t.query = rq.copy()
+        }
+        t.fragment = rf.copy()
+        return t
+    }
+
+    fn has_authority(self): bool {
+        return self.host.len > 0 || self.username.len > 0 || self.password != None || self.port != None || (self.scheme == "file" && self.path.starts_with("/"))
+    }
+}
+
+/// Reads a URL, or a relative reference such as `/a?b` or `../x`. The scheme and host are
+/// put in lower case. Characters that cannot appear in a path, query or fragment as they are,
+/// such as a space or bytes that are not ASCII, are percent-encoded; control characters, a
+/// malformed `%` escape, a bad port or a bad host are errors.
+pub fn parse(text: str): Result<Url> {
+    return from_parts(split(text)?)
+}
+
+/// Text with every byte but letters, digits and `-._~` as `%XX`: safe in any part of a URL.
+///
+/// ```uni
+/// assert url.encode("a b/c?d=é") == "a%20b%2Fc%3Fd%3D%C3%A9"
+/// ```
+pub fn encode(text: str): String {
+    return encode_set(text, UNRESERVED)
+}
+
+/// Text made safe for a path: as `encode`, but `/` and the characters a path may hold as they
+/// are (`!$&'()*+,;=:@`) stay.
+///
+/// ```uni
+/// assert url.encode_path("/files/my report.pdf") == "/files/my%20report.pdf"
+/// ```
+pub fn encode_path(text: str): String {
+    return encode_set(text, PATH_STRICT)
+}
+
+/// Text for a form or a query value: as `encode`, with a space as `+`.
+pub fn encode_form(text: str): String {
+    return encode(text).replace("%20", "+")
+}
+
+/// Text with each `%XX` turned back into its byte. An error for a `%` not followed by two hex
+/// digits, or bytes that are not UTF-8.
+///
+/// ```uni
+/// assert url.decode("caf%C3%A9%21")? == "café!"
+/// assert url.decode("100%").is_error()
+/// ```
+pub fn decode(text: str): Result<String> {
+    return decode_bytes(text, false)
+}
+
+/// `decode` for a form or a query, where `+` stands for a space.
+pub fn decode_form(text: str): Result<String> {
+    return decode_bytes(text, true)
+}
+
+/// The names and values of a query string or a form body, in order, with repeated names kept.
+pub struct Query implements Display {
+    /// Each name with its value, decoded, in order.
+    pub pairs: List<(String, String)> = List<(String, String)>.new()
+
+    /// An empty query.
+    pub fn new(): Query {
+        return Query {}
+    }
+
+    /// The first value of `name`.
+    pub fn get(self, name: str): String? {
+        for p in self.pairs {
+            if p.0 == name {
+                return p.1.copy()
+            }
+        }
+        return None
+    }
+
+    /// Every value of `name`, in order.
+    pub fn get_all(self, name: str): List<String> {
+        var out = List<String>.new()
+        for p in self.pairs {
+            if p.0 == name {
+                out.push(p.1.copy())
+            }
+        }
+        return out
+    }
+
+    /// Whether `name` is there.
+    pub fn contains(self, name: str): bool {
+        return self.get(name) != None
+    }
+
+    /// Adds a value, after those `name` already has.
+    pub fn add(mut self, name: str, value: str) {
+        self.pairs.push((name.copy(), value.copy()))
+    }
+
+    /// Makes `value` the only value of `name`: the first one is replaced, the others go.
+    pub fn set(mut self, name: str, value: str) {
+        var found = false
+        var i = 0
+        while i < self.pairs.len {
+            if self.pairs[i].0 == name {
+                if found {
+                    _ = self.pairs.remove(i)
+                    continue
+                }
+                self.pairs[i].1 = value.copy()
+                found = true
+            }
+            i += 1
+        }
+        if !found {
+            self.add(name, value)
+        }
+    }
+
+    /// Takes `name` and all its values away.
+    pub fn remove(mut self, name: str) {
+        self.pairs.retain((p) => p.0 != name)
+    }
+
+    /// How many pairs there are.
+    pub fn len(self): i64 {
+        return self.pairs.len
+    }
+
+    /// `name=value&...`, encoded as forms are: `+` for a space.
+    pub fn encode(self): String {
+        var out = String.new()
+        for p in self.pairs {
+            if out.len > 0 {
+                out.push("&")
+            }
+            out.push(encode_form(p.0))
+            out.push("=")
+            out.push(encode_form(p.1))
+        }
+        return out
+    }
+
+    /// As `encode` gives.
+    pub fn display(self): String {
+        return self.encode()
+    }
+}
+
+/// Reads `a=1&b=two+words&b=3` (with or without a `?` first). A name without `=` has an empty
+/// value; empty pieces between `&` are skipped. An error for a malformed `%` escape or text that
+/// is not UTF-8.
+///
+/// ```uni
+/// const q = url.parse_query("?a=1&b=two+words&b=3&flag")?
+/// assert q.get("b") == Some("two words")
+/// assert q.get_all("b") == ["two words", "3"]
+/// assert q.get("flag") == Some("")
+/// ```
+pub fn parse_query(text: str): Result<Query> {
+    var q = Query {}
+    const t = if text.starts_with("?") { text[1..text.len] } else { text[0..text.len] }
+    if t.len == 0 {
+        return q
+    }
+    for piece in t.split("&") {
+        if piece.len == 0 {
+            continue
+        }
+        match piece.find("=") {
+            Some(eq) => q.add(decode_form(piece[0..eq])?, decode_form(piece[eq + 1..piece.len])?),
+            None => q.add(decode_form(piece)?, ""),
+        }
+    }
+    return q
+}
+
+/// The usual port of a scheme: 80 for `http` and `ws`, 443 for `https` and `wss`, 21 for `ftp`,
+/// and -1 for others.
+pub fn default_port(scheme: str): i64 {
+    return match scheme {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        "ftp" => 21,
+        _ => -1,
+    }
+}
+
+// Sets of bytes that stay as they are, as bit masks in a table: each a character class.
+const UNRESERVED: i64 = 1
+const PATH_STRICT: i64 = 2
+const PATH: i64 = 4
+const QUERY: i64 = 8
+const USERINFO: i64 = 16
+const HOST: i64 = 32
+
+/// Whether byte `c` may stand as itself in the part `set` names.
+fn allowed(c: u8, set: i64): bool {
+    const unreserved = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
+    if unreserved {
+        return true
+    }
+    if set == UNRESERVED {
+        return false
+    }
+    const sub = c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '='
+    if set == HOST {
+        return sub
+    }
+    if set == USERINFO {
+        return sub && c != ':'
+    }
+    if set == PATH_STRICT {
+        return sub || c == ':' || c == '@' || c == '/'
+    }
+    // PATH keeps escapes as they are; QUERY also allows `?` and `/`.
+    if set == PATH {
+        return sub || c == ':' || c == '@' || c == '/' || c == '%'
+    }
+    return sub || c == ':' || c == '@' || c == '/' || c == '?' || c == '%'
+}
+
+fn encode_set(text: str, set: i64): String {
+    const digits = "0123456789ABCDEF"
+    var out = String.new()
+    var from = 0
+    for i in 0..text.len {
+        const c = text[i]
+        if !allowed(c, set) {
+            out.push(text[from..i])
+            const hi = (c / 16) as i64
+            const lo = (c % 16) as i64
+            out.push("%")
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+            from = i + 1
+        }
+    }
+    out.push(text[from..text.len])
+    return out
+}
+
+fn hex_value(c: u8): i64 {
+    if c >= '0' && c <= '9' {
+        return (c - '0') as i64
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a') as i64 + 10
+    }
+    if c >= 'A' && c <= 'F' {
+        return (c - 'A') as i64 + 10
+    }
+    return -1
+}
+
+fn decode_bytes(text: str, plus: bool): Result<String> {
+    if !text.contains("%") && !(plus && text.contains("+")) {
+        return text.copy()
+    }
+    var out = List<u8>.new()
+    var i = 0
+    while i < text.len {
+        const c = text[i]
+        if c == '%' {
+            const hi = if i + 1 < text.len { hex_value(text[i + 1]) } else { -1 }
+            const lo = if i + 2 < text.len { hex_value(text[i + 2]) } else { -1 }
+            if hi < 0 || lo < 0 {
+                return error("invalid percent-encoding in \"{text}\"")
+            }
+            out.push((hi * 16 + lo) as u8)
+            i += 3
+            continue
+        }
+        out.push(if plus && c == '+' { ' ' } else { c })
+        i += 1
+    }
+    return match String.from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => error("percent-encoded text is not UTF-8 in \"{text}\""),
+    }
+}
+
+/// A reference cut at its delimiters, before anything is checked or decoded.
+struct Parts {
+    scheme: String = ""
+    has_authority: bool = false
+    authority: String = ""
+    path: String = ""
+    has_query: bool = false
+    query: String = ""
+    fragment: String = ""
+}
+
+fn split(text: str): Result<Parts> {
+    var p = Parts {}
+    for c in text.bytes() {
+        if c < 32 || c == 127 {
+            return error("invalid URL \"{text.trim()}\": it holds a control character")
+        }
+    }
+    var rest = text[0..text.len]
+    // A scheme: a letter, then letters, digits, `+`, `-` or `.`, then `:`.
+    var i = 0
+    while i < rest.len {
+        const c = rest[i]
+        const ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))
+        if !ok {
+            break
+        }
+        i += 1
+    }
+    if i > 0 && i < rest.len && rest[i] == ':' {
+        p.scheme = rest[0..i].to_lower()
+        rest = rest[i + 1..rest.len]
+    }
+    if const h = rest.find("#") {
+        p.fragment = rest[h + 1..rest.len].copy()
+        rest = rest[0..h]
+    }
+    if const q = rest.find("?") {
+        p.has_query = true
+        p.query = rest[q + 1..rest.len].copy()
+        rest = rest[0..q]
+    }
+    if rest.starts_with("//") {
+        p.has_authority = true
+        rest = rest[2..rest.len]
+        const end = rest.find("/") ?? rest.len
+        p.authority = rest[0..end].copy()
+        rest = rest[end..rest.len]
+    }
+    p.path = rest.copy()
+    return p
+}
+
+fn from_parts(p: Parts): Result<Url> {
+    var u = Url { scheme: p.scheme.copy() }
+    if p.has_authority {
+        var a = p.authority[0..p.authority.len]
+        if const at = last_index(a, '@') {
+            const info = a[0..at]
+            a = a[at + 1..a.len]
+            match info.find(":") {
+                Some(c) => {
+                    u.username = decode(check_part(info[0..c], USERINFO, "user name")?)?
+                    u.password = Some(decode(check_part(info[c + 1..info.len], USERINFO, "password")?)?)
+                }
+                None => u.username = decode(check_part(info, USERINFO, "user name")?)?,
+            }
+        }
+        var host = a
+        if a.starts_with("[") {
+            const close = a.find("]") ?? return error("invalid URL: an IPv6 address without its \"]\"")
+            host = a[1..close]
+            check_ipv6(host)?
+            const after = a[close + 1..a.len]
+            if after.len > 0 {
+                if !after.starts_with(":") {
+                    return error("invalid URL: unexpected text after the IPv6 address")
+                }
+                u.port = parse_port(after[1..after.len])?
+            }
+            u.host = host.to_lower()
+        } else {
+            if const c = last_index(a, ':') {
+                host = a[0..c]
+                u.port = parse_port(a[c + 1..a.len])?
+            }
+            for b in host.bytes() {
+                if !allowed(b, HOST) && b != '%' && b < 128 {
+                    return error("invalid URL: the host \"{host}\" holds \"{b as char}\"")
+                }
+            }
+            _ = decode(host)?
+            u.host = host.to_lower()
+        }
+    }
+    u.path = check_part(p.path, PATH, "path")?
+    u.query = check_part(p.query, QUERY, "query")?
+    u.fragment = check_part(p.fragment, QUERY, "fragment")?
+    return u
+}
+
+/// The text of a part, with characters it cannot hold as they are percent-encoded, after its
+/// `%` escapes are checked.
+fn check_part(text: str, set: i64, what: str): Result<String> {
+    var i = 0
+    while i < text.len {
+        if text[i] == '%' {
+            const ok = i + 2 < text.len && hex_value(text[i + 1]) >= 0 && hex_value(text[i + 2]) >= 0
+            if !ok {
+                return error("invalid URL: a malformed percent-encoding in the {what}")
+            }
+            i += 3
+            continue
+        }
+        i += 1
+    }
+    if set == USERINFO {
+        return text.copy()
+    }
+    return encode_set(text, set)
+}
+
+fn parse_port(text: str): Result<i64?> {
+    if text.len == 0 {
+        return None
+    }
+    if text.len > 5 {
+        return error("invalid URL: the port \"{text}\" is out of range")
+    }
+    var n = 0
+    for c in text.bytes() {
+        if c < '0' || c > '9' {
+            return error("invalid URL: the port \"{text}\" is not a number")
+        }
+        n = n * 10 + (c - '0') as i64
+    }
+    if n > 65535 {
+        return error("invalid URL: the port \"{text}\" is out of range")
+    }
+    return Some(n)
+}
+
+/// Hex digits, `:` and `.` (for an IPv4 part at the end), and a zone after `%25`.
+fn check_ipv6(host: str): Result<void> {
+    const zone = host.find("%25") ?? host.len
+    if !host.contains(":") {
+        return error("invalid URL: \"[{host}]\" is not an IPv6 address")
+    }
+    for i in 0..zone {
+        const c = host[i]
+        if !(hex_value(c) >= 0 || c == ':' || c == '.') {
+            return error("invalid URL: \"[{host}]\" is not an IPv6 address")
+        }
+    }
+    for i in zone..host.len {
+        if !allowed(host[i], UNRESERVED) && host[i] != '%' {
+            return error("invalid URL: \"[{host}]\" has a bad zone")
+        }
+    }
+}
+
+fn last_index(s: str, c: u8): i64? {
+    var i = s.len
+    while i > 0 {
+        i -= 1
+        if s[i] == c {
+            return i
+        }
+    }
+    return None
+}
+
+fn first_segment_has_colon(p: str): bool {
+    const end = p.find("/") ?? p.len
+    return p[0..end].contains(":")
+}
+
+/// RFC 3986 section 5.2.3: the base's path without its last segment, then the reference.
+fn merge(base: Url, rel: str): String {
+    if base.has_authority() && base.path.len == 0 {
+        return "/{rel}"
+    }
+    const cut = match last_index(base.path, '/') {
+        Some(i) => base.path[0..i + 1],
+        None => "",
+    }
+    return "{cut}{rel}"
+}
+
+/// RFC 3986 section 5.2.4: `.` and `..` segments worked out.
+fn remove_dots(path: str): String {
+    if !path.contains(".") {
+        return path.copy()
+    }
+    var out = List<str>.new()
+    const abs = path.starts_with("/")
+    const body = if abs { path[1..path.len] } else { path[0..path.len] }
+    const segs = body.split("/").to_list()
+    const n = segs.len
+    var trailing = false
+    for i in 0..n {
+        const s = segs[i]
+        trailing = false
+        if s == "." {
+            trailing = true
+            continue
+        }
+        if s == ".." {
+            _ = out.pop()
+            trailing = true
+            continue
+        }
+        out.push(s)
+    }
+    var res = if abs { "/{out.join("/")}" } else { out.join("/") }
+    if trailing && !res.ends_with("/") && (abs || res.len > 0) {
+        res.push("/")
+    }
+    return res
+}

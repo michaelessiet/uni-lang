@@ -78,7 +78,7 @@ Parts of the standard library are new enough that their API may still change. Th
 and are tested, but are not covered by the guarantee above. Using one warns (W0003):
 
 - **Whole modules**, warned about at the import: `bench`, `dev`, `postgres`, `mysql`,
-  `redis`, `mongodb`, `bson` and `template`.
+  `redis`, `mongodb`, `bson`, `template`, `signal` and `sync`.
 - **Items marked `@experimental`** in an otherwise stable module, warned about at each use.
 
 A package accepts all of them with
