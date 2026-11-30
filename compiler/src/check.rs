@@ -9,6 +9,8 @@ use crate::ir::{self, Builtin, Coerce, ExprKind as K, LocalKind, ViewSource};
 use crate::source::{Source, Span};
 use crate::types::{show, IntKind, Ty, TypeNames, I64};
 
+mod stability;
+
 // ---------- tables ----------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -350,6 +352,11 @@ pub struct Checker<'a> {
     /// The function being checked and how many closures it has had so far: a closure is
     /// named after both, so its name stays the same when other functions change.
     closure_home: (String, usize),
+    /// Each module's edition and features, from its package's `uni.toml`.
+    module_settings: Vec<crate::pkg::Settings>,
+    /// (module, module it imports as `@experimental import`): the first accepts the second's
+    /// experimental items.
+    experimental_imports: HashSet<(usize, usize)>,
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -902,6 +909,8 @@ impl<'a> Checker<'a> {
             method_targs: HashMap::new(),
             closure_count: 0,
             closure_home: (String::from("top"), 0),
+            module_settings: vec![],
+            experimental_imports: HashSet::new(),
         }
     }
 
@@ -939,6 +948,12 @@ impl<'a> Checker<'a> {
     }
 
     fn add_ref(&mut self, sym: Sym, span: Span) {
+        self.add_ref_quietly(sym, span);
+        self.check_stability(sym, span);
+    }
+
+    /// A use that never warns about `@deprecated` or `@experimental`.
+    fn add_ref_quietly(&mut self, sym: Sym, span: Span) {
         if self.index.is_some() {
             self.index_refs.push((sym, span));
         }
@@ -964,6 +979,8 @@ impl<'a> Checker<'a> {
                 self.file_module[f] = m;
             }
         }
+        self.module_settings = mods.iter().map(|m| m.settings).collect();
+        self.stability_imports(mods);
         for (m, p) in progs.iter().enumerate() {
             self.enter(m);
             self.collect(p, m == 0);
@@ -980,6 +997,7 @@ impl<'a> Checker<'a> {
         self.check_recursive_types();
         self.resolve_signatures();
         self.check_froms();
+        self.check_stability_attrs(&progs);
         self.check_implements();
         self.check_field_views();
         // Sized before the constants: a closure in one (an error) is a function too.
@@ -2104,13 +2122,17 @@ impl<'a> Checker<'a> {
             }
         }
         for a in &f.attrs {
+            if stability::STABILITY_ATTRS.contains(&a.name.as_str()) {
+                // Checked with those of other declarations, in `check_stability_attrs`.
+                continue;
+            }
             if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
                 let msg = if a.name == "export" {
                     format!("the `@{}` attribute is not supported by this compiler yet", a.name)
                 } else {
                     format!("unknown attribute `@{}`", a.name)
                 };
-                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`"));
+                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`, `@deprecated(\"...\")` and `@experimental`"));
             } else if a.arg.is_some() {
                 self.err(Diagnostic::new("E0006", format!("the `@{}` attribute takes no argument", a.name), a.span, format!("write `@{}`", a.name)));
             } else if a.name == "bench" && (owner.is_some() || !f.params.is_empty() || f.ret.is_some() || f.is_async || !f.generics.is_empty()) {
@@ -3758,6 +3780,18 @@ impl<'a> Checker<'a> {
             return;
         }
         self.check_mutable(&place, target.span, None);
+        // `b += 1` on a `Box<i64>` changes the value inside it, which is written `b.* += 1`.
+        if let (Some(op), Ty::Boxed(inner)) = (op, &place.ty) {
+            if inner.is_numeric() {
+                let text = self.text(target.span);
+                self.err(
+                    Diagnostic::new("E0104", format!("`{}=` needs a number, and `{}` is a `{}`", op.text(), text, self.show(&place.ty)), op_span, format!("the number inside the box is `{}.*`", text))
+                        .fix(format!("change the number inside: write `{}.* {}=`", text, op.text()), vec![edit(Span::empty_at(target.span.hi), ".*")]),
+                );
+                self.expr(value, Some(inner));
+                return;
+            }
+        }
         let ty = place.ty.clone();
         let v = self.expr_as(value, &ty);
         let v = match op {
@@ -4749,19 +4783,41 @@ impl<'a> Checker<'a> {
 
     /// Checks two operands that must have the same type, letting a literal take the other side's type.
     fn unify_pair(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>) -> (ir::Expr, ir::Expr) {
-        // A literal takes its type from the other side, whichever side it is on: `1 == x`,
-        // and `(1, "a") == pair` with `pair: (u8, String)`.
+        self.unify_operands(l, r, exp, false)
+    }
+
+    /// The two sides of a binary operator or of a comparison. A literal takes its type from
+    /// the other side, whichever side it is on: `1 == x`, and `(1, "a") == pair` with
+    /// `pair: (u8, String)`. With `unbox`, an operand that is a `Box<T>` stands for the `T`
+    /// inside it, as operators read the value: `b + 1`, `b < c`, `0 == b`.
+    fn unify_operands(&mut self, l: &ast::Expr, r: &ast::Expr, exp: Option<&Ty>, unbox: bool) -> (ir::Expr, ir::Expr) {
         let literal = |e: &ast::Expr| is_untyped_literal(e) || is_compound_literal(e);
         if literal(l) && !literal(r) {
             let re = self.expr(r, exp);
+            let re = if unbox { self.unbox(re) } else { re };
             let le = self.expr(l, Some(&re.ty.clone()));
             (le, re)
         } else {
             let le = self.expr(l, exp);
+            let le = if unbox { self.unbox(le) } else { le };
             let lt = le.ty.clone();
             let re = self.expr(r, Some(&lt));
+            let re = if unbox { self.unbox(re) } else { re };
             (le, re)
         }
+    }
+
+    /// The value inside a `Box<T>` (or a box of a box), for an operator; anything else as it is.
+    fn unbox(&mut self, mut e: ir::Expr) -> ir::Expr {
+        while let Ty::Boxed(inner) = &e.ty {
+            if matches!(**inner, Ty::Any(_)) {
+                break;
+            }
+            let t = (**inner).clone();
+            let span = e.span;
+            e = self.mk(K::Coerce(Coerce::BoxDeref, Box::new(e)), t, span);
+        }
+        e
     }
 
     pub fn expr(&mut self, e: &ast::Expr, exp: Option<&Ty>) -> ir::Expr {
@@ -4888,14 +4944,29 @@ impl<'a> Checker<'a> {
                 self.mk(K::AddrOf(Box::new(v)), t, span)
             }
             ast::ExprKind::Deref(x) => {
-                self.need_unsafe("`.*`", span);
                 let v = self.expr(x, None);
+                // `b.*` is the value inside a box, and needs no `unsafe`.
+                if let Ty::Boxed(inner) = &v.ty {
+                    if matches!(**inner, Ty::Any(_)) {
+                        let shown = self.show(&v.ty);
+                        self.err(Diagnostic::new("E0104", format!("`.*` cannot reach inside a `{}`", shown), x.span, "what it holds is reached only through its methods"));
+                        return ir::Expr::poison(span);
+                    }
+                    let t = (**inner).clone();
+                    return self.mk(K::Coerce(Coerce::BoxDeref, Box::new(v)), t, span);
+                }
+                if !v.ty.is_poison() && !matches!(v.ty, Ty::Ptr(_)) {
+                    let shown = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer or a box, found `{}`", shown), x.span, "only raw pointers and boxes are dereferenced with `.*`"));
+                    return ir::Expr::poison(span);
+                }
+                self.need_unsafe("`.*`", span);
                 match v.ty.clone() {
                     Ty::Ptr(t) => self.mk(K::Deref(Box::new(v)), *t, span),
                     Ty::Poison => ir::Expr::poison(span),
                     other => {
                         let shown = self.show(&other);
-                        self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer, found `{}`", shown), x.span, "only raw pointers are dereferenced with `.*`"));
+                        self.err(Diagnostic::new("E0104", format!("`.*` needs a pointer, found `{}`", shown), x.span, "only raw pointers and boxes are dereferenced with `.*`"));
                         ir::Expr::poison(span)
                     }
                 }
@@ -5709,6 +5780,7 @@ impl<'a> Checker<'a> {
                     return v;
                 }
                 let v = self.expr(x, exp);
+                let v = self.unbox(v);
                 let ok = match &v.ty {
                     Ty::Int(k) => k.signed(),
                     Ty::F32 | Ty::F64 | Ty::Poison => true,
@@ -5723,11 +5795,14 @@ impl<'a> Checker<'a> {
                 self.mk(K::Unary(op, Box::new(v)), t, span)
             }
             UnOp::Not => {
-                let v = self.expr_as(x, &Ty::Bool);
+                let v = self.expr(x, Some(&Ty::Bool));
+                let v = self.unbox(v);
+                let v = self.coerce(v, &Ty::Bool);
                 self.mk(K::Unary(op, Box::new(v)), Ty::Bool, span)
             }
             UnOp::BitNot => {
                 let v = self.expr(x, exp);
+                let v = self.unbox(v);
                 if !v.ty.is_int() && !v.ty.is_poison() {
                     let shown = self.show(&v.ty);
                     self.err(Diagnostic::new("E0104", format!("`~` cannot be used on `{}`", shown), span, "expected an integer"));
@@ -5794,7 +5869,7 @@ impl<'a> Checker<'a> {
             _ => {
                 // The operands have the value's type: a `Result<i64>` or `i64?` expected of `a * b`
                 // is an `i64` made into one afterwards.
-                let (mut a, mut b) = if op.is_comparison() { self.unify_pair(l, r, None) } else { self.unify_pair(l, r, exp.map(literal_target)) };
+                let (mut a, mut b) = if op.is_comparison() { self.unify_operands(l, r, None, true) } else { self.unify_operands(l, r, exp.map(literal_target), true) };
                 if a.ty.is_poison() || b.ty.is_poison() {
                     return ir::Expr::poison(span);
                 }
@@ -6151,6 +6226,7 @@ impl<'a> Checker<'a> {
             return self.int_literal(text, false, span, Some(&target));
         }
         let v = self.expr(x, None);
+        let v = self.unbox(v);
         if v.ty.is_poison() || target.is_poison() {
             return ir::Expr::poison(span);
         }
@@ -6796,7 +6872,7 @@ impl<'a> Checker<'a> {
                     reach[e] = true;
                     todo.extend(self.enums[e].variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())));
                 }
-                Ty::Option(a) => todo.push(*a),
+                Ty::Option(a) | Ty::Boxed(a) => todo.push(*a),
                 Ty::Result(a, b) => todo.extend([*a, *b]),
                 Ty::Tuple(ts) => todo.extend(ts),
                 _ => {}
@@ -6865,6 +6941,14 @@ impl<'a> Checker<'a> {
                 }
             }
             return ir::Pat::Wild;
+        }
+        // A box is matched by what it holds: `Leaf` against a `Box<Tree>` looks inside it. A
+        // name or `_` still stands for the box itself.
+        if let Ty::Boxed(inner) = ty {
+            if !matches!(**inner, Ty::Any(_)) && !matches!(p, ast::Pattern::Wild(_) | ast::Pattern::Bind(_) | ast::Pattern::MutBind(_)) {
+                let inner = (**inner).clone();
+                return ir::Pat::Deref(Box::new(self.pattern(p, &inner)));
+            }
         }
         let shown = self.show(ty);
         let mismatch = |c: &mut Self, what: &str, span: Span| {
@@ -6955,7 +7039,8 @@ impl<'a> Checker<'a> {
                             self.unknown_variant(eid, name);
                             return ir::Pat::Wild;
                         };
-                        self.add_ref(Sym::Variant(eid, vi), name.span);
+                        // A deprecated variant still has to be handled, so a pattern does not warn.
+                        self.add_ref_quietly(Sym::Variant(eid, vi), name.span);
                         let ftys: Vec<Ty> = self.enums[eid].variants[vi].fields.iter().map(|f| f.ty.clone()).collect();
                         let dropped = self.has_drop(ty);
                         if dropped {
@@ -11021,7 +11106,7 @@ impl<'a> Checker<'a> {
     fn fn_member(&self, name: &str, f: usize) -> Member {
         let (label, _) = self.signature(f);
         let params = self.fns[f].params.iter().filter(|p| !p.is_self && p.default.is_none()).map(|p| p.name.clone()).collect();
-        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params), doc: self.fns[f].decl.and_then(|d| d.doc.as_ref()).map(|d| d.text.clone()) }
+        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params), doc: self.fns[f].decl.and_then(|d| d.doc.as_ref()).map(|d| d.text.clone()), deprecated: self.is_deprecated(Sym::Fn(f)) }
     }
 
     /// What may follow a dot after a value of type `t`.
@@ -11040,7 +11125,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let doc = self.structs[*sid].decl.fields.iter().find(|d| d.name.name == f.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
-                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None, doc });
+                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None, doc, deprecated: self.is_deprecated(Sym::Field(*sid, fi)) });
                 }
                 let tid = self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid);
                 let mut methods: Vec<(&String, &usize)> = self.structs[*sid].methods.iter().chain(self.structs[tid].methods.iter()).collect();
@@ -11065,7 +11150,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Tuple(ts) => {
                 for (i, x) in ts.iter().enumerate() {
-                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None, doc: None });
+                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None, doc: None, deprecated: false });
                 }
             }
             _ => {}
@@ -11078,27 +11163,32 @@ impl<'a> Checker<'a> {
             } else {
                 None
             };
-            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None });
+            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None, deprecated: false });
         }
         // `.copy()` of a box or a handle copies the box or the object, giving the same type.
         if !std::ptr::eq(outer, t) {
             out.retain(|m| m.name != "copy");
         }
         if !matches!(t, Ty::Poison | Ty::Void | Ty::Never) && !out.iter().any(|m| m.name == "copy") {
-            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]), doc: None });
+            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]), doc: None, deprecated: false });
         }
         out
     }
 
     fn sym_member(&self, name: &str, sym: Sym) -> Option<Member> {
+        let deprecated = self.is_deprecated(sym);
+        Some(Member { deprecated, ..self.sym_member_plain(name, sym)? })
+    }
+
+    fn sym_member_plain(&self, name: &str, sym: Sym) -> Option<Member> {
         Some(match sym {
             Sym::Fn(f) => self.fn_member(name, f),
-            Sym::Struct(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None, doc: self.structs[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Enum(i) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None, doc: self.enums[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Const(i) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None, doc: self.consts[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Iface(i) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None, doc: self.ifaces[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None, doc: None },
-            Sym::Alias(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None, doc: self.aliases[i].0.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Struct(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None, doc: self.structs[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Enum(i) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None, doc: self.enums[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Const(i) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None, doc: self.consts[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Iface(i) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None, doc: self.ifaces[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None, doc: None, deprecated: false },
+            Sym::Alias(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None, doc: self.aliases[i].0.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
             _ => return None,
         })
     }
@@ -11235,15 +11325,15 @@ impl<'a> Checker<'a> {
             members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
         } else if let ast::ExprKind::Name(n) = &base.kind {
             if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
-                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None }).collect();
+                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None, deprecated: false }).collect();
             } else if self.lookup_local(&n.name).is_none() {
                 match self.globals.get(&n.name).copied() {
                     Some(Sym::Enum(e)) => {
-                        for v in &self.enums[e].variants {
+                        for (vi, v) in self.enums[e].variants.iter().enumerate() {
                             let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.name, self.show(&f.ty))).collect();
                             let detail = if fields.is_empty() { v.name.clone() } else { format!("{}({})", v.name, fields.join(", ")) };
                             let doc = self.enums[e].decl.variants.iter().find(|d| d.name.name == v.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
-                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) }, doc });
+                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) }, doc, deprecated: self.is_deprecated(Sym::Variant(e, vi)) });
                         }
                         let mut ms: Vec<(&String, &usize)> = self.enums[e].methods.iter().collect();
                         ms.sort();
@@ -11438,7 +11528,9 @@ impl<'a> Checker<'a> {
         for (s, span) in std::mem::take(&mut self.index_refs) {
             for k in [s, home(self, s)] {
                 if !described.contains_key(&k) {
-                    described.insert(k, describe(self, k));
+                    // Hover shows `@deprecated(...)` and `@experimental` above the declaration.
+                    let marks = self.stability_marks(k);
+                    described.insert(k, describe(self, k).map(|(sp, kind, text)| (sp, kind, format!("{}{}", marks, text))));
                 }
             }
             let Some((_, kind, hover)) = &described[&s] else { continue };

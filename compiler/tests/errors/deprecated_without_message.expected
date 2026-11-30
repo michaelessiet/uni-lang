@@ -1,0 +1,5 @@
+error[E0006]: `@deprecated` takes a message in quotes
+  --> compiler/tests/errors/deprecated_without_message.uni:1:1
+   |
+ 1 | @deprecated
+   | ^^^^^^^^^^^ write `@deprecated("what to use instead")`, with `replace: "name"` after it when another name does the same

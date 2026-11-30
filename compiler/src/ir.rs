@@ -128,6 +128,8 @@ pub enum Pat {
     Ok(Box<Pat>),
     Err(Box<Pat>),
     Tuple(Vec<Pat>),
+    /// A pattern for the value inside a `Box<T>`: `Leaf` against a `Box<Tree>`.
+    Deref(Box<Pat>),
 }
 
 #[derive(Clone, Debug)]

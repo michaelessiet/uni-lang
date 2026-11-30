@@ -1,0 +1,82 @@
+warning[W0002]: struct `Figure` is deprecated: use `Shape`
+   --> compiler/tests/stability/deprecated/main.uni:2:18
+    |
+  2 | import geometry.{Figure}
+    |                  ^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:18:12
+    |
+ 18 | pub struct Figure {
+    |            ------ deprecated here
+fix: use `Shape` instead
+
+warning[W0002]: function `square_area` is deprecated: use `area`, which takes any shape
+   --> compiler/tests/stability/deprecated/main.uni:13:20
+    |
+ 13 |     print(geometry.square_area(2.0))
+    |                    ^^^^^^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:4:8
+    |
+  4 | pub fn square_area(side: f64): f64 {
+    |        ----------- deprecated here
+fix: use `area` instead
+
+warning[W0002]: constant `UNIT` is deprecated: sizes are `f64` now
+   --> compiler/tests/stability/deprecated/main.uni:14:11
+    |
+ 14 |     print(geometry.UNIT)
+    |           ^^^^^^^^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:13:11
+    |
+ 13 | pub const UNIT: i64 = 1
+    |           ---- deprecated here
+
+warning[W0002]: struct `Figure` is deprecated: use `Shape`
+   --> compiler/tests/stability/deprecated/main.uni:15:15
+    |
+ 15 |     const f = Figure { sides: 3 }
+    |               ^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:18:12
+    |
+ 18 | pub struct Figure {
+    |            ------ deprecated here
+fix: use `Shape` instead
+
+warning[W0002]: field `edges` is deprecated: use `sides`
+   --> compiler/tests/stability/deprecated/main.uni:17:25
+    |
+ 17 |     print("{f.sides} {s.edges} {s.number()}")
+    |                         ^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:25:9
+    |
+ 25 |     pub edges: i64 = 0
+    |         ----- deprecated here
+fix: use `sides` instead
+
+warning[W0002]: method `number` is deprecated: use `count`
+   --> compiler/tests/stability/deprecated/main.uni:17:35
+    |
+ 17 |     print("{f.sides} {s.edges} {s.number()}")
+    |                                   ^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:28:12
+    |
+ 28 |     pub fn number(self): i64 {
+    |            ------ deprecated here
+fix: use `count` instead
+
+warning[W0002]: variant `Poly` is deprecated: use `Polygon`
+   --> compiler/tests/stability/deprecated/main.uni:18:34
+    |
+ 18 |     print(describe(geometry.Kind.Poly))
+    |                                  ^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:39:5
+    |
+ 39 |     Poly
+    |     ---- deprecated here
+fix: use `Polygon` instead

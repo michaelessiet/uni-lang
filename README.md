@@ -25,7 +25,9 @@ fn main(): Result<void> {
 ## Status
 
 Uni is experimental (0.1). Expect breaking changes: the language, the standard library and
-the commands may all change before 1.0.
+the commands may all change before 1.0. [docs/stability.md](docs/stability.md) says what 1.0
+will promise, and the editions, deprecations and experimental markings that keep that
+promise; [docs/decisions/](docs/decisions/README.md) records how the language got where it is.
 
 It runs on **Linux and macOS, on x86_64 and arm64**. Windows is not supported yet: the
 runtime has no Windows code. On Windows, use WSL.
@@ -109,8 +111,8 @@ cannot fail, which is usually all of them, so it costs nothing where nothing is 
 
 Uni is young, and the most useful help is writing programs in it and reporting what gets
 in the way. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send changes.
-Good places to start are the open questions in [SPEC.md section 24](SPEC.md#24-open-questions)
-and the "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfooding.md).
+Good places to start are the proposals in [docs/proposals/](docs/proposals/) and the
+"Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfooding.md).
 
 ## Plan
 

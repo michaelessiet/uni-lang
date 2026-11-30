@@ -372,8 +372,10 @@ opening a pull request.
 
 ## Where to start
 
-- **Open questions** in [SPEC.md section 24](SPEC.md#24-open-questions): language decisions
-  that are still to be made.
+- **Proposals** in [docs/proposals/](docs/proposals/): directions that are still to be
+  decided, such as [user interfaces](docs/proposals/ui.md). A language change follows
+  [docs/stability.md](docs/stability.md): an issue first, then SPEC.md, the compiler, the
+  tests and a record in [docs/decisions/](docs/decisions/README.md) together.
 - **[docs/dogfooding.md](docs/dogfooding.md)**: the "Still open" and "Still to do" lists,
   from writing real programs: per-module C files for faster rebuilds, shared cleanup code,
   a benchmark of the notes service, `epoll` and `kqueue`.

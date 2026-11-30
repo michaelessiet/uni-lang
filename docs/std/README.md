@@ -56,17 +56,21 @@ The rules that hold across the library:
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
-| [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS |
-| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS |
+| [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS (experimental) |
+| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS (experimental) |
 | [`sql`](sql.md) | What SQL databases share: values, rows, transactions, and the `Database` interface drivers implement |
-| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
-| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them |
-| [`mongodb`](mongodb.md) | A MongoDB client, with SCRAM logins, TLS, cursors and a connection pool |
+| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe (experimental) |
+| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them (experimental) |
+| [`mongodb`](mongodb.md) | A MongoDB client, with SCRAM logins, TLS, cursors and a connection pool (experimental) |
 | [`regex`](regex.md) | Regular expressions |
 | [`args`](args.md) | Parsing command-line options |
 | [`log`](log.md) | Logging with levels |
-| [`template`](template.md) | Text and HTML templates over JSON values |
-| `dev` | Hooks for live reload: `dev.keep(value)` and `dev.checkpoint()`; see [live reload](../live-reload.md) and SPEC.md section 19 |
+| [`template`](template.md) | Text and HTML templates over JSON values (experimental) |
+| `dev` | Hooks for live reload: `dev.keep(value)` and `dev.checkpoint()`; see [live reload](../live-reload.md) and SPEC.md section 19 (experimental) |
+
+Modules marked experimental may still change in a minor release, and warn where they are
+imported unless accepted ([docs/stability.md](../stability.md)); so does `bench`, for
+`uni bench`.
 
 `sys` is internal: it is how the modules written in Uni reach the operating system, and
 only they may import it.

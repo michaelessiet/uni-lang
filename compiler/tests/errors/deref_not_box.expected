@@ -1,0 +1,5 @@
+error[E0104]: `.*` needs a pointer or a box, found `i64`
+  --> compiler/tests/errors/deref_not_box.uni:5:11
+   |
+ 5 |     print(count.*)
+   |           ^^^^^ only raw pointers and boxes are dereferenced with `.*`

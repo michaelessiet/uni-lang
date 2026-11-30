@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ast;
 use crate::diag::Diagnostic;
-use crate::pkg::Packages;
+use crate::pkg::{Packages, Settings};
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
@@ -51,6 +51,11 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("hash", include_str!("../std/hash.uni")),
 ];
 
+/// Modules of the standard library whose whole API is experimental (docs/stability.md):
+/// importing one warns (W0003) unless the package turns on `[features] experimental` or the
+/// import is written `@experimental import NAME`.
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "postgres", "mysql", "redis", "mongodb", "bson", "template"];
+
 pub fn std_source(name: &str) -> Option<&'static str> {
     STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
@@ -68,6 +73,8 @@ pub struct Module {
     pub c_prefix: String,
     /// The module each `import` of this file loads, by the start of the import.
     pub links: HashMap<u32, usize>,
+    /// The edition and features of the package the file belongs to.
+    pub settings: Settings,
 }
 
 /// The folder imports start in: the nearest one above the entry file with a `uni.toml`, else
@@ -112,7 +119,13 @@ fn declares(text: &str, name: &str) -> bool {
 }
 
 fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
-    Module { name, ast: ast::Program { items: vec![], public: vec![], doc: None }, root, c_prefix, links: HashMap::new() }
+    Module { name, ast: ast::Program { items: vec![], public: vec![], doc: None }, root, c_prefix, links: HashMap::new(), settings: Settings::loose() }
+}
+
+/// The standard library is checked in the newest edition and may use its own experimental
+/// parts.
+fn std_settings() -> Settings {
+    Settings { edition: crate::edition::NEWEST, experimental: true }
 }
 
 thread_local! {
@@ -182,7 +195,8 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
     let end = src.text.len();
     let (p, errors) = parse_file(&mut src, entry, 0, end);
     diags.extend(errors);
-    mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() });
+    let settings = packages.settings_of(&root);
+    mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new(), settings });
     let mut by_file: HashMap<PathBuf, usize> = HashMap::new();
     if is_file {
         by_file.insert(canon(Path::new(entry)), 0);
@@ -223,7 +237,7 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
                     let c_prefix = format!("{}{}__", STD_PREFIX, dotted);
                     let (p, errors) = parse_file(&mut src, &path, lo, hi);
                     diags.extend(errors);
-                    mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() });
+                    mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new(), settings: std_settings() });
                     continue;
                 }
             }
@@ -299,7 +313,8 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
             let (lo, hi) = src.add_file(path.clone(), &text);
             let (p, errors) = parse_file(&mut src, &path, lo, hi);
             diags.extend(errors);
-            mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new() });
+            let settings = packages.settings_of(&mod_root);
+            mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new(), settings });
         }
         i += 1;
     }

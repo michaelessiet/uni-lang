@@ -1,0 +1,5 @@
+fn main() {
+    var count = Box.new(1)
+    count += 1
+    print(count)
+}

@@ -77,5 +77,6 @@ Applying a fix's edits to the file must make it compile.
 
 ## Drafts
 
-`draft/` holds programs for parts of the language that are still being
-designed (user interfaces). They are not expected to compile yet.
+Programs for directions that are still being designed live with their proposals, as
+[docs/proposals/ui/](../docs/proposals/ui/) does for user interfaces. They are not expected
+to compile.

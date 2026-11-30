@@ -372,6 +372,10 @@ fn member_item(m: &Member) -> Json {
     if let Some(doc) = m.doc.as_ref().filter(|d| !d.is_empty()) {
         item.push(("documentation".to_string(), obj([("kind", "markdown".into()), ("value", doc.as_str().into())])));
     }
+    if m.deprecated {
+        // CompletionItemTag.Deprecated: shown struck through.
+        item.push(("tags".to_string(), Json::Arr(vec![1i64.into()])));
+    }
     Json::Obj(item)
 }
 
@@ -457,6 +461,10 @@ impl Server {
         ];
         if !related.is_empty() {
             o.push(("relatedInformation".to_string(), related.into()));
+        }
+        if d.code == "W0002" {
+            // DiagnosticTag.Deprecated: the use is shown struck through.
+            o.push(("tags".to_string(), Json::Arr(vec![2i64.into()])));
         }
         Json::Obj(o)
     }

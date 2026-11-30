@@ -1,8 +1,8 @@
 // The MongoDB client against a real server, named by UNI_TEST_MONGODB_URL, as in
 // mongodb://root:example@localhost:27017/?authSource=admin. It works in the database
 // `uni_test_mongodb`, which it drops first.
-import mongodb
-import bson
+@experimental import mongodb
+@experimental import bson
 import os
 
 fn names(docs: [bson.Document]): List<String> {

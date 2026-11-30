@@ -1,6 +1,6 @@
 // BSON: building, reading, encoding and decoding documents, against examples from the BSON
 // corpus, with malformed bytes that must be refused without harm.
-import bson
+@experimental import bson
 import encoding
 import json
 import random

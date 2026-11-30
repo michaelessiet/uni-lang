@@ -103,10 +103,14 @@ hello from app
 [package]
 name = "app"
 version = "0.1.0"
+edition = "2026"
+uni = ">=0.1"
 
 [dependencies]
 ```
 
+`edition` is the edition of the language the package is written in, and `uni` the oldest
+compiler that builds it; [docs/stability.md](../stability.md) says what each promises.
 `uni.toml` marks the project's root. `import util.money` loads `util/money.uni` from there,
 whichever file the import is in. Items, and the fields and methods of types, are private to
 their file unless marked `pub`:
@@ -843,7 +847,7 @@ pub fn clamp(x: i64, lo: i64, hi: i64): i64 {
 
 A function marked `@bench` is a benchmark: `uni bench` builds the file with `--release`,
 calls it many times and prints the median time per call. Pass what it works on through
-`bench.keep(...)` (with `import bench`) so the optimizer cannot work it out in advance or
+`bench.keep(...)` (with `@experimental import bench`: the module is still experimental) so the optimizer cannot work it out in advance or
 leave it out.
 
 ### 13. C

@@ -265,6 +265,7 @@ fn pat_paths(p: &Pat, path: &mut Vec<u32>, out: &mut Vec<(usize, Vec<u32>)>) {
         Pat::Some(a) => inside(0xF_0001, a, path),
         Pat::Ok(a) => inside(0xF_0004, a, path),
         Pat::Err(a) => inside(0xF_0005, a, path),
+        Pat::Deref(a) => inside(0xF_0002, a, path),
         _ => {}
     }
 }
@@ -4789,6 +4790,11 @@ impl<'a> Gen<'a> {
                 Ty::Option(i) if is_ptr_box(&i) => format!("({} == NULL)", v),
                 _ => format!("(!{}.has)", v),
             }),
+            Pat::Deref(inner) => {
+                let Ty::Boxed(it) = t else { return None };
+                let it = (**it).clone();
+                self.pat_cond(inner, &format!("(*{})", v), &it)
+            }
             Pat::Tuple(items) => {
                 let Ty::Tuple(ts) = t else { return None };
                 let ts = ts.clone();
@@ -4839,6 +4845,12 @@ impl<'a> Gen<'a> {
                     for (i, p) in items.iter().enumerate() {
                         self.pat_binds(p, &format!("{}.f{}", v, i), &ts[i], out);
                     }
+                }
+            }
+            Pat::Deref(inner) => {
+                if let Ty::Boxed(it) = t {
+                    let it = (**it).clone();
+                    self.pat_binds(inner, &format!("(*{})", v), &it, out);
                 }
             }
             _ => {}
