@@ -1126,6 +1126,11 @@ pub fn run(args: &[String]) -> i32 {
         while let Some(m) = read_message(&mut input) {
             if m.get("method").str() == Some("$/cancelRequest") {
                 if let Ok(mut c) = noted.lock() {
+                    // Requests already answered are cancelled too; their ids are forgotten
+                    // now and then.
+                    if c.len() > 10_000 {
+                        c.clear();
+                    }
                     c.insert(m.get("params").get("id").text());
                 }
             }
