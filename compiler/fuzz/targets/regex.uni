@@ -1,5 +1,5 @@
-// regex.compile on any pattern, then every way of matching on a short text: matching takes
-// time in proportion to the text times the pattern times its groups, so both are kept short.
+// regex.compile on any pattern, then every way of matching on a short text: find_all can take
+// time in proportion to the text squared times the pattern, so both are kept short.
 // The first byte's low bit asks for ignore_case; then come the pattern, a zero byte and the
 // text.
 // dict: ( ) (? (?: (?< (?i) [ [^ ] { , } * + ? *? +? ?? | \d \w \s \b \B \D \W \S ^ $ . \p{L} \x41 \u{1F600} \n \\ a-z $1 $\{name\} {1000} {2,} {0,1000}
@@ -12,8 +12,7 @@ fn one(data: [u8]) {
     }
     const ignore = data[0] & 1 == 1
     const (p, t) = fuzzlib.split(data[1..data.len])
-    // Each capture group adds to the work at every step of a match, so a pattern of thousands
-    // of groups is slow on any text; keep patterns short.
+    // Keep patterns short: find_all may read the rest of the text again after each match.
     const pattern = fuzzlib.text(if p.len > 600 { p[0..600] } else { p })
     var text = fuzzlib.text(t)
     if t.len > 200 {

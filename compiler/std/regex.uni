@@ -1,9 +1,12 @@
-//! Regular expressions, matched in time linear in the length of the text.
+//! Regular expressions, matched without backtracking.
 //!
 //! A pattern is compiled once into a small program. Matching runs it as a Pike VM, which
-//! follows every way the pattern could match at the same time, so no pattern and no text can
-//! make it slow: there is no backtracking. Matches are leftmost-first, as in Perl, Python and
-//! JavaScript: alternatives are tried in order, and greedy quantifiers prefer more.
+//! follows every way the pattern could match at the same time, so one search takes at most the
+//! length of the text times the size of the program, whatever the pattern. Groups are found in a
+//! second run over the match alone. `find_all` and the functions built on it search again after
+//! each match, which for a few patterns reads the rest of the text each time; docs/std/regex.md
+//! gives the bounds. Matches are leftmost-first, as in Perl, Python and JavaScript: alternatives
+//! are tried in order, and greedy quantifiers prefer more.
 //!
 //! Text is UTF-8: `.` and classes match whole characters. `\d`, `\w`, `\s` and `\b` are ASCII.
 //!
@@ -21,7 +24,8 @@ const MAX_REPEAT = 1000
 /// The most instructions a compiled pattern may have.
 const MAX_PROGRAM = 100000
 
-/// The most capture positions a match may keep: two for each group, for each instruction.
+/// The most capture positions a search may keep at once: two for each group, for each thread,
+/// and there is at most one thread for each instruction.
 const MAX_SLOTS = 1048576
 
 /// Kinds of `Assert`.
@@ -104,7 +108,7 @@ pub struct Regex implements Display {
             return None
         }
         var caps = List<i64>.filled(-1, self.names.len * 2)
-        if !self.search(text, start, caps.len, mut caps) {
+        if !self.locate(text, start, mut caps) {
             return None
         }
         return self.make_match(text, caps)
@@ -118,7 +122,7 @@ pub struct Regex implements Display {
         var last_end = -1
         var caps = List<i64>.filled(-1, self.names.len * 2)
         while pos <= text.len {
-            if !self.search(text, pos, caps.len, mut caps) {
+            if !self.locate(text, pos, mut caps) {
                 break
             }
             const s = caps[0]
@@ -253,35 +257,51 @@ pub struct Regex implements Display {
         return Match { groups: groups, spans: spans, by_name: by_name }
     }
 
+    /// The leftmost-first match from `start`, with every group's positions in `caps`. It runs
+    /// twice: once keeping only where each thread started, which finds the match, and then, if
+    /// the pattern has groups, once more from the match's start to its end, keeping the groups.
+    /// So positions are worked out only over the match, not over all the text searched.
+    fn locate(self, text: str, start: i64, mut caps: List<i64>): bool {
+        if !self.search(text, start, 2, mut caps) {
+            return false
+        }
+        if caps.len > 2 {
+            const s = caps[0]
+            const e = caps[1]
+            return self.search(text, s, caps.len, mut caps, e)
+        }
+        return true
+    }
+
     /// Runs the program from `start`. With `ncap` slots, fills `caps` with the leftmost-first
-    /// match's positions; with none, stops at the first match found.
-    fn search(self, text: str, start: i64, ncap: i64, mut caps: List<i64>): bool {
+    /// match's positions; with none, stops at the first match found. With `until` 0 or more, the
+    /// match is known to start at `start` and end at `until`, so only threads that start at
+    /// `start` run, and the search stops once a match ends there.
+    fn search(self, text: str, start: i64, ncap: i64, mut caps: List<i64>, until: i64 = -1): bool {
         const n = self.prog.len
         var cur = List<i64>.with_capacity(n)
-        var cur_caps = List<i64>.filled(-1, n * ncap)
+        var cur_caps = List<i64>.with_capacity(n)
         var next = List<i64>.with_capacity(n)
-        var next_caps = List<i64>.filled(-1, n * ncap)
+        var next_caps = List<i64>.with_capacity(n)
         var seen = List<i64>.filled(0, n)
         var stack = List<i64>.new()
-        var work = List<i64>.filled(-1, ncap)
+        var store = Captures { width: ncap }
         var gen = 1
         var matched = false
         var pos = start
         while true {
-            if !matched && (!self.anchored || pos == start) {
+            if !matched && (!(self.anchored || until >= 0) || pos == start) {
                 if cur.len == 0 && self.prefix.len > 0 {
                     match text[pos..text.len].find(self.prefix) {
                         Some(i) => pos += i
                         None => break
                     }
                 }
-                for j in 0..ncap {
-                    work[j] = -1
-                }
-                add(self.prog, text, mut cur, mut cur_caps, mut seen, gen, mut stack, mut work, ncap, 0, pos)
+                const fresh = store.blank()
+                add(self.prog, text, mut cur, mut cur_caps, mut seen, gen, mut stack, mut store, fresh, 0, pos)
             }
             if cur.len == 0 {
-                if matched || self.anchored || pos >= text.len {
+                if matched || self.anchored || until >= 0 || pos >= text.len {
                     break
                 }
                 pos += char_width(text, pos)
@@ -297,8 +317,12 @@ pub struct Regex implements Display {
             }
             gen += 1
             next.clear()
-            for i in 0..cur.len {
+            next_caps.clear()
+            var i = 0
+            while i < cur.len {
                 const pc = cur[i]
+                const set = cur_caps[i]
+                i += 1
                 const ok = match self.prog[pc] {
                     Char(want) => w > 0 && c == want,
                     Class(k) => w > 0 && in_class(self.classes[k], c),
@@ -306,22 +330,29 @@ pub struct Regex implements Display {
                     _ => false,
                 }
                 if ok {
-                    for j in 0..ncap {
-                        work[j] = cur_caps[i * ncap + j]
-                    }
-                    add(self.prog, text, mut next, mut next_caps, mut seen, gen, mut stack, mut work, ncap, pc + 1, pos + w)
+                    // The thread's captures go on with it, without a copy.
+                    add(self.prog, text, mut next, mut next_caps, mut seen, gen, mut stack, mut store, set, pc + 1, pos + w)
                 } else if self.prog[pc] == Inst.Match {
                     matched = true
-                    for j in 0..ncap {
-                        caps[j] = cur_caps[i * ncap + j]
-                    }
+                    store.read(set, mut caps)
+                    store.release(set)
                     if ncap == 0 {
                         return true
                     }
                     // Threads after this one have lower priority: they are dropped.
-                    break
+                    while i < cur.len {
+                        store.release(cur_caps[i])
+                        i += 1
+                    }
+                } else {
+                    store.release(set)
                 }
             }
+            if matched && until >= 0 && pos >= until {
+                return true
+            }
+            cur.clear()
+            cur_caps.clear()
             const t = cur
             cur = next
             next = t
@@ -334,6 +365,87 @@ pub struct Regex implements Display {
             pos += w
         }
         return matched
+    }
+}
+
+/// The capture positions of the threads of a search, shared between threads until one of them
+/// changes a position. A thread holds the number of a set; a set is copied only when a thread
+/// records a position in it while another thread holds it too. So each step costs the number of
+/// threads plus the positions recorded, not the number of threads times the number of groups.
+struct Captures {
+    /// The positions in each set.
+    width: i64
+    slots: List<i64> = List<i64>.new()
+    /// How many threads, and entries waiting on `add`'s stack, hold each set.
+    refs: List<i64> = List<i64>.new()
+    /// Sets no one holds, to be used again.
+    free: List<i64> = List<i64>.new()
+
+    /// A new set with every position -1, held once.
+    fn blank(mut self): i64 {
+        if self.width == 0 {
+            return -1
+        }
+        const k = self.take()
+        for j in 0..self.width {
+            self.slots[k * self.width + j] = -1
+        }
+        return k
+    }
+
+    fn take(mut self): i64 {
+        if const k = self.free.pop() {
+            self.refs[k] = 1
+            return k
+        }
+        const k = self.refs.len
+        self.refs.push(1)
+        for _ in 0..self.width {
+            self.slots.push(-1)
+        }
+        return k
+    }
+
+    fn hold(mut self, k: i64) {
+        if k >= 0 {
+            self.refs[k] += 1
+        }
+    }
+
+    fn release(mut self, k: i64) {
+        if k >= 0 {
+            self.refs[k] -= 1
+            if self.refs[k] == 0 {
+                self.free.push(k)
+            }
+        }
+    }
+
+    /// Set `k` with position `slot` set to `at`: `k` itself when nothing else holds it, else
+    /// a copy, and `k` is let go.
+    fn with(mut self, k: i64, slot: i64, at: i64): i64 {
+        if k < 0 || slot >= self.width {
+            return k
+        }
+        if self.refs[k] == 1 {
+            self.slots[k * self.width + slot] = at
+            return k
+        }
+        const c = self.take()
+        for j in 0..self.width {
+            self.slots[c * self.width + j] = self.slots[k * self.width + j]
+        }
+        self.slots[c * self.width + slot] = at
+        self.release(k)
+        return c
+    }
+
+    fn read(self, k: i64, mut out: List<i64>) {
+        if k >= 0 {
+            for j in 0..self.width {
+                out[j] = self.slots[k * self.width + j]
+            }
+        }
     }
 }
 
@@ -984,54 +1096,50 @@ fn emit(nodes: [Node], mut prog: List<Inst>, i: i64) {
 
 /// Adds the thread at `pc` to a list, following jumps, splits, saves and assertions to the
 /// instructions that read a character. `seen` keeps a thread from being added twice in one
-/// step, which also ends loops that match nothing. `work` holds the thread's capture slots.
-fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut caps: List<i64>, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut work: List<i64>, ncap: i64, pc0: i64, at: i64) {
-    // Entries are pairs: (-1, pc) explores `pc`; (slot, value) puts a slot back.
+/// step, which also ends loops that match nothing. `set` is the thread's capture set, which
+/// this takes: a thread that ends here lets it go, and one added to the list keeps it.
+fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut sets: List<i64>, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut store: Captures, set: i64, pc0: i64, at: i64) {
+    // Entries are pairs: an instruction to explore, and the capture set it holds.
     stack.clear()
-    stack.push(-1)
     stack.push(pc0)
+    stack.push(set)
     while stack.len > 0 {
-        const v = stack.pop() ?? 0
-        const k = stack.pop() ?? 0
-        if k >= 0 {
-            work[k] = v
-            continue
-        }
-        var pc = v
-        while seen[pc] != gen {
+        var k = stack.pop() ?? -1
+        var pc = stack.pop() ?? 0
+        var alive = true
+        while alive && seen[pc] != gen {
             seen[pc] = gen
             match prog[pc] {
                 Jump(to) => {
                     pc = to
                 }
                 Split(first, second) => {
-                    stack.push(-1)
+                    store.hold(k)
                     stack.push(second)
+                    stack.push(k)
                     pc = first
                 }
                 Save(slot) => {
-                    if slot < ncap {
-                        stack.push(slot)
-                        stack.push(work[slot])
-                        work[slot] = at
-                    }
+                    k = store.with(k, slot, at)
                     pc += 1
                 }
                 Assert(kind) => {
                     if !holds(kind, text, at) {
-                        break
+                        alive = false
+                    } else {
+                        pc += 1
                     }
-                    pc += 1
                 }
                 _ => {
-                    const slot = pcs.len
                     pcs.push(pc)
-                    for j in 0..ncap {
-                        caps[slot * ncap + j] = work[j]
-                    }
-                    break
+                    sets.push(k)
+                    k = -2
+                    alive = false
                 }
             }
+        }
+        if k != -2 {
+            store.release(k)
         }
     }
 }
