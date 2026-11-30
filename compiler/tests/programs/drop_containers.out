@@ -1,0 +1,40 @@
+-- list
+removed 1
+drop 3
+popped
+drop 2
+replaced
+drop 4
+cleared
+-- map
+drop 10
+drop 11
+map removed
+-- optional and box
+drop 20
+optional emptied
+box holds 21
+-- shared
+handles 2
+holding 30
+after hold
+-- generic
+-- enum
+drop slot holding 50
+drop 50
+slot replaced
+-- close
+close h
+release h
+closed
+end of main
+release h2
+drop empty slot
+drop empty slot
+guard done
+drop 40
+drop 41
+drop 30
+drop 21
+drop 12
+drop 1

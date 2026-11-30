@@ -1,0 +1,5 @@
+error[E0311]: `Peer` cannot be copied because it holds a `Socket`, which has `drop`
+   --> compiler/tests/errors/drop_copy.uni:17:17
+    |
+ 17 |     const q = p.copy()
+    |                 ^^^^ it is moved, never copied; to use it from several places, put it behind `shared`

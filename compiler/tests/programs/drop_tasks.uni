@@ -1,0 +1,66 @@
+import time
+
+// `drop` in async code: a task's values are dropped when it returns or is cancelled, and a
+// value moved into a task is dropped by the task, not by its caller.
+struct Res {
+    id: i64
+
+    fn drop(mut self) {
+        print("drop {self.id}")
+    }
+}
+
+// A type with `drop` that can be copied says how.
+struct Ticket {
+    n: i64
+
+    fn copy(self): Ticket {
+        print("copy ticket {self.n}")
+        return Ticket { n: self.n + 100 }
+    }
+
+    fn drop(mut self) {
+        print("drop ticket {self.n}")
+    }
+}
+
+async fn hold(own r: Res, ms: i64) {
+    const local = Res { id: r.id + 1 }
+    await time.sleep(ms)
+    print("held {r.id}")
+}
+
+async fn uses_copy(t: Ticket): i64 {
+    return t.n
+}
+
+fn last_handle() {
+    const a = shared Res { id: 30 }
+    var b = a
+    print("two handles: {ref_count(a)}")
+    b = shared Res { id: 31 }
+    print("replaced one")
+}
+
+async fn main() {
+    print("-- finishes")
+    await hold(Res { id: 1 }, 1)
+    print("-- cancelled")
+    const t = hold(Res { id: 10 }, 1000)
+    await time.sleep(5)
+    t.cancel()
+    print("after cancel")
+    print("-- dropped task")
+    if true {
+        const t2 = hold(Res { id: 20 }, 1000)
+        await time.sleep(5)
+    }
+    print("-- shared")
+    last_handle()
+    print("-- copy")
+    const k = Ticket { n: 1 }
+    print("task got {await uses_copy(k)}")
+    var list: List<Ticket> = [Ticket { n: 2 }]
+    const list2 = list.copy()
+    print("end")
+}

@@ -134,8 +134,8 @@ async fn admin(client: mongodb.Client, db: mongodb.Database): Result<void> {
     print("collections: {await db.list_collection_names()?}")
     const capped = await db.list_collections(bson.doc([("name", bson.text("capped"))]))?
     print("capped: {capped[0].path("options.capped")}")
-    await db.collection("capped").drop()?
-    await db.collection("never-made").drop()?
+    await db.collection("capped").drop_collection()?
+    await db.collection("never-made").drop_collection()?
     print("after drops: {await db.list_collection_names()?}")
     print("databases include ours: {(await client.list_database_names()?).contains("uni_test_mongodb".copy())}")
     print("ping: {await db.run_command(bson.doc([("ping", bson.int(1))]))?}")
@@ -183,7 +183,7 @@ async fn main(): Result<void> {
     const link = url!
     const client = await mongodb.connect("{link}{if link.contains("?") { "&" } else { "?" }}maxPoolSize=4&appName=uni-test")?
     const db = client.database("uni_test_mongodb")
-    await db.drop()?
+    await db.drop_database()?
     await crud(db)?
     await indexes(db)?
     await cursors(db)?
@@ -195,6 +195,6 @@ async fn main(): Result<void> {
     const again = link.copy()
     const t = spawn(() => blocking(again))
     await t?
-    await db.drop()?
+    await db.drop_database()?
     client.close()
 }

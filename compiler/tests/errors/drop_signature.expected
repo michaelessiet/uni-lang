@@ -1,0 +1,5 @@
+error[E0141]: `drop` of `File` must be `fn drop(mut self)`
+  --> compiler/tests/errors/drop_signature.uni:5:8
+   |
+ 5 |     fn drop(self) {
+   |        ^^^^ it takes the value as `mut self`

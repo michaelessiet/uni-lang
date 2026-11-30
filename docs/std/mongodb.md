@@ -14,7 +14,7 @@ async fn main(): Result<void> {
     const client = await mongodb.connect("mongodb://root:example@127.0.0.1:27017/shop?authSource=admin")?
     defer client.close()
     const people = client.default_database().collection("people")
-    await people.drop()?
+    await people.drop_collection()?
 
     _ = await people.insert_many([bson.doc([("name", bson.text("Ada")), ("age", bson.int(36))]), bson.doc([("name", bson.text("Grace")), ("age", bson.int(45))])])?
     await people.update_one(bson.doc([("name", bson.text("Ada"))]), bson.doc([("$inc", bson.object([("age", bson.int(1))]))]))?
@@ -122,7 +122,7 @@ Copies share the pool. Close it when done.
 | `db.list_collections(filter = {}): Result<List<Document>>` | `_blocking` | The collections' descriptions |
 | `db.list_collection_names(): Result<List<String>>` | `_blocking` | Sorted |
 | `db.create_collection(name, options = {})` | `_blocking` | Options as `create` takes them: `capped`, `size`, `validator`, ... |
-| `db.drop()` | `_blocking` | Drops the database |
+| `db.drop_database()` | `_blocking` | Drops the database (not `drop`, which runs when a value is dropped) |
 | `db.name`, `db.client` | | Fields |
 
 ## `Collection`
@@ -149,7 +149,7 @@ server: `bson.doc([("age", bson.object([("$gt", bson.int(30))]))])`. Each method
 | `aggregate(pipeline, options = AggregateOptions {}): Result<Cursor>` | `AggregateOptions { batch_size, max_time_ms, allow_disk_use }` |
 | `create_index(keys, options = IndexOptions {}): Result<String>` | The name; `IndexOptions { name, unique, sparse, expire_after_seconds }`. Without a name, one is made from the keys: `age_1_name_-1` |
 | `drop_index(name)`, `list_indexes(): Result<List<Document>>` | |
-| `drop()` | Drops the collection; one that is not there is fine |
+| `drop_collection()` | Drops the collection; one that is not there is fine |
 | `namespace(): String`, `database`, `name`, `client` | `"database.name"`, and fields |
 
 `UpdateResult { matched, modified, upserted_id: bson.Value? }`.

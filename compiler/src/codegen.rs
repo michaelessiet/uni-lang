@@ -496,8 +496,8 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         p,
         src,
         opts,
-        owned_s: vec![false; p.structs.len()],
-        owned_e: vec![false; p.enums.len()],
+        owned_s: p.structs.iter().map(|s| s.has_drop()).collect(),
+        owned_e: p.enums.iter().map(|e| e.has_drop()).collect(),
         fwd: String::new(),
         defs: String::new(),
         protos: String::new(),
@@ -1014,7 +1014,11 @@ impl<'a> Gen<'a> {
             let ct = self.c_type(&f.ty);
             body.push_str(&format!("    {} {};\n", ct, field_name(&f.name)));
         }
-        if s.fields.is_empty() {
+        // A value with `drop` is live from its literal until it is moved or dropped: a moved
+        // value is zeroed, and `drop` runs only on one that is still live.
+        if s.has_drop() {
+            body.push_str("    bool uni_live;\n");
+        } else if s.fields.is_empty() {
             body.push_str("    char unused;\n");
         }
         self.defs.push_str(&format!("struct {} {{\n{}}};\n", s.c_name, body));
@@ -1042,6 +1046,9 @@ impl<'a> Gen<'a> {
             body.push_str(&format!("        struct {{ {}}} {};\n", fs, v.name));
         }
         body.push_str("    } u;\n");
+        if e.has_drop() {
+            body.push_str("    bool uni_live;\n");
+        }
         self.defs.push_str(&format!("enum {{ {} }};\nstruct {} {{\n{}}};\n", tags.join(", "), e.name, body));
     }
 
@@ -1179,6 +1186,9 @@ impl<'a> Gen<'a> {
                     b.push_str(&format!("    for (int64_t i = 0; i < {}; i++) {}\n", n, d));
                 }
                 Ty::Struct(id) => {
+                    if let Some(f) = g.p.structs[*id].drop_fn {
+                        b.push_str(&g.user_drop(f));
+                    }
                     let fields = g.p.structs[*id].fields.clone();
                     for f in &fields {
                         let d = g.drop_stmt(&f.ty, &format!("&x->{}", field_name(&f.name)));
@@ -1189,6 +1199,9 @@ impl<'a> Gen<'a> {
                 }
                 Ty::Enum(id) => {
                     let e = g.p.enums[*id].clone();
+                    if let Some(f) = e.drop_fn {
+                        b.push_str(&g.user_drop(f));
+                    }
                     b.push_str("    switch (x->tag) {\n");
                     for v in &e.variants {
                         let mut ds = String::new();
@@ -1205,6 +1218,14 @@ impl<'a> Gen<'a> {
             }
             b
         })
+    }
+
+    /// The start of the drop function of a type with `drop`: its `drop` runs once, while the
+    /// value is whole, and then its fields are dropped.
+    fn user_drop(&mut self, f: usize) -> String {
+        self.need(f);
+        let name = self.p.fns[f].c_name.clone();
+        format!("    if (!x->uni_live) return;\n    x->uni_live = false;\n    {}(x);\n", name)
     }
 
     fn copy_expr(&mut self, t: &Ty, v: &str) -> String {
@@ -1232,6 +1253,19 @@ impl<'a> Gen<'a> {
             }
         }
         let proto = format!("static {} {}({} x)", ct, name, ct);
+        // A type with `drop` is copied by its own `copy`.
+        let own_copy = match t {
+            Ty::Struct(id) => self.p.structs[*id].copy_fn,
+            Ty::Enum(id) => self.p.enums[*id].copy_fn,
+            _ => None,
+        };
+        if let Some(f) = own_copy {
+            self.need(f);
+            let fname = self.p.fns[f].c_name.clone();
+            let by_ref = self.p.fns[f].params.first().map(|&p| self.p.fns[f].locals[p].by_ref).unwrap_or(false);
+            let arg = if by_ref { "&x" } else { "x" };
+            return self.helper(&name, proto, move |_| format!("    return {}({});\n", fname, arg));
+        }
         let t = t.clone();
         self.helper(&name, proto, move |g| {
             let mut b = String::new();
@@ -4711,7 +4745,9 @@ impl<'a> Gen<'a> {
         // What each function may change, with what it calls, worked out until nothing grows.
         // Display functions are called from printing, so every region may call them.
         let mut implicit: Vec<usize> = vec![];
-        for f in self.p.structs.iter().map(|s| s.display_fn).chain(self.p.enums.iter().map(|e| e.display_fn)).flatten() {
+        // So are `drop` and `copy`, wherever values are dropped or copied.
+        let implicit_fns = self.p.structs.iter().flat_map(|s| [s.display_fn, s.drop_fn, s.copy_fn]).chain(self.p.enums.iter().flat_map(|e| [e.display_fn, e.drop_fn, e.copy_fn]));
+        for f in implicit_fns.flatten() {
             // One that is not generated is never called.
             if self.fn_regions.contains_key(&f) {
                 implicit.push(f);
@@ -5566,12 +5602,17 @@ impl<'a> Gen<'a> {
             K::StructLit(sid, vals) => {
                 let ct = self.c_type(&e.ty);
                 let s = self.p.structs[*sid].clone();
+                let live = if s.has_drop() { vec![".uni_live = true".to_string()] } else { vec![] };
                 if s.fields.is_empty() {
+                    if !live.is_empty() {
+                        return format!("(({}){{ {} }})", ct, live[0]);
+                    }
                     return format!("(({}){{0}})", ct);
                 }
                 let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
                 let (pre, xs) = self.operands(&items);
-                let parts: Vec<String> = s.fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
+                let mut parts: Vec<String> = s.fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
+                parts.extend(live);
                 wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
             }
             K::Variant(eid, vi, vals) => {
@@ -5581,13 +5622,14 @@ impl<'a> Gen<'a> {
                     return format!("{}_{}", en.name, vname);
                 }
                 let ct = self.c_type(&e.ty);
+                let live = if en.has_drop() { ", .uni_live = true" } else { "" };
                 if vals.is_empty() {
-                    return format!("(({}){{ .tag = {}_{} }})", ct, en.name, vname);
+                    return format!("(({}){{ .tag = {}_{}{} }})", ct, en.name, vname, live);
                 }
                 let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
                 let (pre, xs) = self.operands(&items);
                 let parts: Vec<String> = en.variants[*vi].fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
-                wrap(pre, format!("(({}){{ .tag = {}_{}, .u.{} = {{ {} }} }})", ct, en.name, vname, vname, parts.join(", ")))
+                wrap(pre, format!("(({}){{ .tag = {}_{}, .u.{} = {{ {} }}{} }})", ct, en.name, vname, vname, parts.join(", "), live))
             }
             K::Tuple(items) | K::Array(items) | K::ListLit(items) if items.len() > 1 && !self.in_parts => {
                 let parts: Vec<&ir::Expr> = items.iter().collect();

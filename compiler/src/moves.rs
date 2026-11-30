@@ -26,6 +26,13 @@ struct Moved {
 }
 
 pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+    uncopyable_by(p, t, seen, true)
+}
+
+/// Whether a value of `t` holds a closure or a task, or with `drops`, a value of a type with
+/// `drop` and no `copy`.
+pub(crate) fn uncopyable_by(p: &Program, t: &Ty, seen: &mut Vec<usize>, drops: bool) -> bool {
+    let uncopyable = |p: &Program, t: &Ty, seen: &mut Vec<usize>| uncopyable_by(p, t, seen, drops);
     match t {
         Ty::Fn(..) | Ty::Task(_) => true,
         Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => uncopyable(p, e, seen),
@@ -36,14 +43,22 @@ pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
                 return false;
             }
             seen.push(*id);
-            p.structs[*id].fields.iter().any(|f| uncopyable(p, &f.ty, seen))
+            let s = &p.structs[*id];
+            if drops && s.has_drop() {
+                return !s.methods.contains_key("copy");
+            }
+            s.fields.iter().any(|f| uncopyable(p, &f.ty, seen))
         }
         Ty::Enum(id) => {
             if seen.contains(&(usize::MAX - id)) {
                 return false;
             }
             seen.push(usize::MAX - id);
-            p.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
+            let e = &p.enums[*id];
+            if drops && e.has_drop() {
+                return !e.methods.contains_key("copy");
+            }
+            e.variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
         }
         _ => false,
     }
