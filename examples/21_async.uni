@@ -29,7 +29,7 @@ async fn report(own items: List<i64>): Result<void> {
 async fn heartbeat(own name: String) {
     var beats = 0
     while true {
-        await time.sleep(40)
+        await time.sleep(100)
         beats += 1
         print("{name} beat {beats}")
     }
@@ -44,8 +44,8 @@ fn fib(n: i64): i64 {
 
 async fn main(): Result<void> {
     // Two tasks share the main thread, taking turns at each `await`.
-    const fast = ticker("fast", 3, 30)
-    const slow = ticker("slow", 2, 75)
+    const fast = ticker("fast", 3, 100)
+    const slow = ticker("slow", 2, 250)
     await fast
     await slow
 
@@ -63,9 +63,9 @@ async fn main(): Result<void> {
     // A task can be cancelled: it stops at the `await` where it waits and frees what it holds.
     const started = time.now_ms()
     const monitor = heartbeat("monitor")
-    await time.sleep(100)
+    await time.sleep(250)
     monitor.cancel()
-    print("waited at least 100 ms: {time.now_ms() - started >= 100}")
+    print("waited at least 250 ms: {time.now_ms() - started >= 250}")
 
     // Dropping a task that was never awaited cancels it too.
     const unused = ticker("unused", 5, 10)
