@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes large Uni projects for measuring the compiler (bench/compile/README.md).
+"""Writes large Uni projects for measuring the compiler (docs/compile-performance.md).
 
     python3 bench/compile/gen.py OUT_DIR --lines 50000 --files 200
     python3 bench/compile/gen.py OUT_DIR --shape enum2000
@@ -441,7 +441,7 @@ def gen_file(f, lines):
         run.append(f"    total += dep{d}.entry_f{d}(seed + {f})")
     run += ["    return total", "}", ""]
     entry = [f"pub fn entry_f{f}(seed: i64): i64 {{", f"    return seed * {f + 1} + {len(calls)}", "}", ""]
-    return "\n".join(imports) + "\n\n" + "\n".join(body) + "\n".join(run) + "\n" + "\n".join(entry)
+    return "\n".join(imports) + "\n\n" + "\n".join(body) + "\n" + "\n".join(run) + "\n" + "\n".join(entry)
 
 
 def gen_project(out, lines, files):
