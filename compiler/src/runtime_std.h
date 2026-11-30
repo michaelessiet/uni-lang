@@ -361,6 +361,24 @@ static void uni_sock_setup(int fd) {
 #endif
 }
 
+/* TCP keep-alive on a connected socket: after 60 s without traffic the system sends a probe
+   every 10 s, and after 6 unanswered ones the connection fails. So a peer that vanished without
+   closing (a crashed host, a dropped route) ends a wait that has no time limit in about two
+   minutes, instead of the system's default of over two hours. */
+static void uni_sock_keepalive(int fd) {
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+#if defined(TCP_KEEPIDLE)
+    int idle = 60, intvl = 10, cnt = 6;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
+#elif defined(TCP_KEEPALIVE)
+    int idle = 60;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof idle);
+#endif
+}
+
 /* Randomness from the operating system, mixed into a per-thread generator. */
 UNI_GLOBAL _Thread_local uint64_t uni_rng_state[2];
 UNI_GLOBAL _Thread_local bool uni_rng_seeded;
@@ -788,6 +806,7 @@ static int uni_netop_attempt(uni_io *io) {
             uni_sock_setup(c);
             int one = 1;
             setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            uni_sock_keepalive(c);
             op->ival = c;
             return uni_netop_done(op, true);
         }
@@ -1089,6 +1108,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
             if (r == 0) {
                 int one = 1;
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                uni_sock_keepalive(fd);
                 break;
             }
         }

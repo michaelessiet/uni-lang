@@ -25,7 +25,7 @@ pub struct Conn {
     sock: shared Socket
     /// How long each read or write may wait, in milliseconds; 0 for no limit. An operation that
     /// waits longer fails with an error that `net.is_timeout` recognizes.
-    timeout_ms: i64 = 0
+    pub timeout_ms: i64 = 0
 
     /// The same connection with another time limit.
     pub fn with_timeout(self, ms: i64): Conn {
