@@ -290,22 +290,56 @@ fn cmd_check(args: &[String]) -> i32 {
         };
     }
     // Every file, each as the start of a program; an error in a shared file is shown once.
+    // A file that a program checked earlier, without errors, has nothing more to show as the
+    // start of a program of its own, unless it has tests or a `main` (checked only in the
+    // entry file): it is skipped. Checking every file again with everything it imports made
+    // `uni check` on a folder quadratic in the number of files. So that programs come first,
+    // `main.uni` files are checked before the others; what is found is shown in the order of
+    // the files.
     let mut seen = std::collections::HashSet::new();
-    let mut texts = vec![];
     let paint = ui::Paint::of(ui::Stream::Err);
     let files = uni_files(&paths);
-    for (file, root) in &files {
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| Path::new(&files[i].0).file_name().map_or(true, |n| n != "main.uni"));
+    let mut found: Vec<Vec<(String, bool)>> = vec![vec![]; files.len()];
+    // Files checked as part of a program without errors, with the folder their imports start in.
+    let mut covered: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+    for i in order {
+        let (file, root) = &files[i];
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if let Some(r) = covered.get(&canon(Path::new(file))) {
+            if *r == canon(&modules::project_root(Path::new(file), root.as_deref())) {
+                continue;
+            }
+        }
         let l = load_in(file, root.as_deref());
-        for d in &checked(&l, true).1 {
+        let (program, diags) = checked(&l, true);
+        for d in &diags {
             if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
                 continue;
             }
             let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
             if seen.insert(key) {
-                texts.push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
+                found[i].push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
+            }
+        }
+        if program.is_some() {
+            for m in l.mods.iter().skip(1) {
+                let entry_only = m.ast.items.iter().any(|it| match it {
+                    ast::Item::Test(_) => true,
+                    ast::Item::Fn(f) => f.name.name == "main",
+                    _ => false,
+                });
+                let Some(first) = m.ast.items.first() else { continue };
+                let path = l.src.path_of(check::item_span(first).lo);
+                if entry_only || path.starts_with('<') {
+                    continue;
+                }
+                covered.insert(canon(Path::new(path)), canon(&m.root));
             }
         }
     }
+    let texts: Vec<(String, bool)> = found.into_iter().flatten().collect();
     if json {
         for t in &texts {
             println!("{}", t.0);

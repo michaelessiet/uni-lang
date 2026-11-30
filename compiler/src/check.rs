@@ -656,7 +656,7 @@ struct Scope {
 }
 
 /// Where an item's declaration starts, for the file it is in.
-fn item_span(item: &ast::Item) -> Span {
+pub fn item_span(item: &ast::Item) -> Span {
     match item {
         ast::Item::Fn(f) => f.span,
         ast::Item::Struct(s) => s.name.span,
