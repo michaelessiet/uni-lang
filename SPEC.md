@@ -1192,6 +1192,11 @@ versions are the repository's tags (`v1.2.0` or `1.2.0`).
 [package]
 name = "inventory"
 version = "0.1.0"
+edition = "2026"
+uni = ">=0.1"
+
+[features]
+experimental = true
 
 [dependencies]
 json = { git = "https://github.com/ana/uni-json", version = "1.2.0" }
@@ -1205,6 +1210,23 @@ import pkg json.parser          // parser.uni in the package: parser.number(...)
 import json_tools.format        // no `pkg`: json_tools/format.uni in this project
 ```
 
+- `edition` names the edition the package's files are checked in, and every
+  file of a package is checked in its own package's edition, so one program
+  may mix packages of different editions. A change that would stop correct
+  programs from compiling, or change what they do, is made only in a new
+  edition (docs/stability.md). The editions are `"2026"`. A `uni.toml`
+  without `edition` means `"2026"`, the first, and a file that belongs to no
+  package is checked in the newest. An edition this compiler does not know is
+  an error before anything is checked, which says when a newer `uni` is
+  needed. `edition = "next"` checks the package with the changes planned for
+  the next edition, to try them; it may still change, and warns (W0004).
+- `uni` is the oldest compiler that builds the package, written `">=X.Y"` or
+  `">=X.Y.Z"`; an older compiler stops with an error naming both versions,
+  before it reads the edition. `uni new` writes `edition` and `uni` for the
+  compiler that runs it.
+- `experimental = true` under `[features]` accepts the experimental parts of
+  the standard library for every file of the package (section 14). It is the
+  only feature.
 - `import pkg name.file` loads a file of the dependency `name` (E0507 if the
   `uni.toml` of the importing package has none); `import pkg name` loads the
   package's `name.uni`. `pkg` keeps dependencies apart from the project's own
@@ -1780,9 +1802,22 @@ fn open_db(path: str): Result<*c.sqlite3> {
 | `@export` | Expose the function to C |
 | `@blocking` | Marks a function that may wait on I/O (section 21) |
 | `@bench` | A benchmark for `uni bench`: a function with no parameters that returns nothing (section 20) |
+| `@deprecated("message")`, `@deprecated("message", replace: "name")` | On any declaration, method, field or variant: each use in another file warns (W0002) with the message. With `replace`, the warning's safe fix writes `name`, which must be declared beside it (a function, type or constant of the same file, or a method, field or variant of the same type), and `uni fix` applies it. Matching a deprecated variant does not warn |
+| `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
+| `@experimental` before `import` | This file accepts the experimental items of that module |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
-other attribute, on a function or a test, is E0006.
+other attribute, or one with the wrong arguments, is E0006. Arguments are
+numbers and fixed strings, a named one written `name: value` as in a call.
+
+**What may change.** An experimental part of the standard library warns
+where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
+`redis`, `mongodb`, `bson`, `template`) at its import, an item marked
+`@experimental` at each use. A package accepts them all with
+`experimental = true` under `[features]` in its `uni.toml`, and a file
+accepts one module's with `@experimental import name`. Uses in the file that
+declares an item never warn, and neither do warnings in the standard library
+(section 18).
 
 ## 15. Debug and release builds [core]
 
@@ -2017,6 +2052,9 @@ Warnings in the standard library are not shown.
 | Code | Problem | Fix offered |
 |---|---|---|
 | `W0001` | An interpolation of a number on its own, as in `"\\d{4}"`, which puts `4` in the text and drops the braces | Safe: escape the braces, `\{4\}` |
+| `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
+| `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
+| `W0004` | A package in edition `next` (section 12.1) | None |
 
 The first codes, each with a worked example in `examples/errors/`:
 
@@ -2548,10 +2586,10 @@ value, the layout model, theming, and animation.
 
 ```
 program      = { import } { item }
-import       = "import" [ "pkg" ] path [ "as" NAME ]
+import       = [ "@experimental" ] "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
-item         = [ visibility ] ( const | function | struct | enum | interface | alias )
+item         = { attribute } [ visibility ] ( const | function | struct | enum | interface | alias )
              | test | extern
 visibility   = "pub" | "export"
 
@@ -2563,9 +2601,9 @@ return_type  = [ "&" [ "mut" ] ] type
 generics     = "<" generic { "," generic } ">"
 generic      = TYPE_NAME [ ":" path { "+" path } ]
 struct       = "struct" TYPE_NAME [ generics ] [ implements ]
-               "{" { [ visibility ] ( field | function ) } "}"
+               "{" { { attribute } [ visibility ] ( field | function ) } "}"
 enum         = "enum" TYPE_NAME [ generics ] [ implements ]
-               "{" { variant | [ visibility ] function } "}"
+               "{" { { attribute } ( variant | [ visibility ] function ) } "}"
 implements   = "implements" type { "," type }
 field        = NAME ":" type [ "=" expr ]
 variant      = TYPE_NAME [ "(" field { "," field } ")" ]
@@ -2573,7 +2611,8 @@ interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
 extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
-attribute    = "@" NAME [ "(" NUMBER ")" ]
+attribute    = "@" NAME [ "(" attr_arg { "," attr_arg } ")" ]
+attr_arg     = [ NAME ":" ] ( NUMBER | STRING )
 
 type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]

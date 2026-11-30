@@ -1,0 +1,5 @@
+error[E0006]: unknown attribute `@inline` on a struct
+  --> compiler/tests/errors/attribute_on_struct.uni:1:1
+   |
+ 1 | @inline
+   | ^^^^^^^ a struct may be `@deprecated("...")` and `@experimental`

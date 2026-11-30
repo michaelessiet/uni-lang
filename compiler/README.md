@@ -300,6 +300,9 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0708 | `await` on something that is not a task |
 | E0900 | A feature this compiler does not support yet |
 | W0001 | Warning: a number interpolated on its own, as in `"\\d{4}"` (safe fix: `\{4\}`) |
+| W0002 | Warning: a use of a `@deprecated` item, with its message (safe fix when it names a `replace`) |
+| W0003 | Warning: a use of an `@experimental` item, or an import of an experimental standard library module (suggestion: `@experimental import`) |
+| W0004 | Warning: a package in edition `next`, which may still change |
 
 Warnings (`W` codes) are shown as `warning[W0001]` and never stop a build;
 `uni fix` applies their safe fixes.

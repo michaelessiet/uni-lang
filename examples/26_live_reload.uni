@@ -7,7 +7,7 @@
 // loop in `main`, and `main` starts again in the new code with the state it had. `uni dev`
 // says what it did each time. Run in the ordinary way (`uni run`), `dev.keep` gives back its
 // argument and `dev.checkpoint` does nothing.
-import dev
+@experimental import dev
 import os
 import time
 

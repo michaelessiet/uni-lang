@@ -822,3 +822,26 @@ fn edits_keep_other_files_right() {
         assert!(h.get("contents").get("value").str().unwrap().starts_with("```uni\nfn error_json("), "{:?}", h);
     }
 }
+
+/// A deprecated item is struck through where it is offered and where it is used, and its
+/// replacement is a quick fix.
+#[test]
+fn deprecated_items_are_struck_through() {
+    let mut c = Client::start();
+    let dir = Scratch::new("deprecated");
+    dir.file("shapes.uni", "@deprecated(\"use `area`\", replace: \"area\")\npub fn size(side: f64): f64 {\n    return side * side\n}\n\npub fn area(side: f64): f64 {\n    return side * side\n}\n");
+    let main = dir.file("main.uni", "import shapes\n\nfn main() {\n    print(shapes.size(2.0))\n}\n");
+    let (doc, text) = c.open(&main);
+    let d = c.diagnostics(&main);
+    assert_eq!(d.len(), 1, "{:?}", d);
+    assert_eq!(d[0].get("code").str(), Some("W0002"));
+    assert_eq!(d[0].get("tags"), &Json::Arr(vec![2i64.into()]));
+    let items = c.at("textDocument/completion", &doc, at(&text, "shapes.size", 0, 7));
+    let size = items.items().iter().find(|i| i.get("label").str() == Some("size")).expect("`size` is offered");
+    assert_eq!(size.get("tags"), &Json::Arr(vec![1i64.into()]));
+    let area = items.items().iter().find(|i| i.get("label").str() == Some("area")).expect("`area` is offered");
+    assert!(area.get("tags").is_null(), "{:?}", area);
+    let range = d[0].get("range").clone();
+    let actions = c.request("textDocument/codeAction", obj([("textDocument", doc.clone()), ("range", range), ("context", obj([("diagnostics", Json::Arr(d.clone()))]))]));
+    assert!(actions.items().iter().any(|a| a.get("title").str() == Some("Use `area` instead")), "{:?}", actions);
+}

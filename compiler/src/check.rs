@@ -9,6 +9,8 @@ use crate::ir::{self, Builtin, Coerce, ExprKind as K, LocalKind, ViewSource};
 use crate::source::{Source, Span};
 use crate::types::{show, IntKind, Ty, TypeNames, I64};
 
+mod stability;
+
 // ---------- tables ----------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -350,6 +352,11 @@ pub struct Checker<'a> {
     /// The function being checked and how many closures it has had so far: a closure is
     /// named after both, so its name stays the same when other functions change.
     closure_home: (String, usize),
+    /// Each module's edition and features, from its package's `uni.toml`.
+    module_settings: Vec<crate::pkg::Settings>,
+    /// (module, module it imports as `@experimental import`): the first accepts the second's
+    /// experimental items.
+    experimental_imports: HashSet<(usize, usize)>,
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -880,6 +887,8 @@ impl<'a> Checker<'a> {
             method_targs: HashMap::new(),
             closure_count: 0,
             closure_home: (String::from("top"), 0),
+            module_settings: vec![],
+            experimental_imports: HashSet::new(),
         }
     }
 
@@ -917,6 +926,12 @@ impl<'a> Checker<'a> {
     }
 
     fn add_ref(&mut self, sym: Sym, span: Span) {
+        self.add_ref_quietly(sym, span);
+        self.check_stability(sym, span);
+    }
+
+    /// A use that never warns about `@deprecated` or `@experimental`.
+    fn add_ref_quietly(&mut self, sym: Sym, span: Span) {
         if self.index.is_some() {
             self.index_refs.push((sym, span));
         }
@@ -942,6 +957,8 @@ impl<'a> Checker<'a> {
                 self.file_module[f] = m;
             }
         }
+        self.module_settings = mods.iter().map(|m| m.settings).collect();
+        self.stability_imports(mods);
         for (m, p) in progs.iter().enumerate() {
             self.enter(m);
             self.collect(p, m == 0);
@@ -958,6 +975,7 @@ impl<'a> Checker<'a> {
         self.check_recursive_types();
         self.resolve_signatures();
         self.check_froms();
+        self.check_stability_attrs(&progs);
         self.check_implements();
         self.check_field_views();
         // Sized before the constants: a closure in one (an error) is a function too.
@@ -2082,13 +2100,17 @@ impl<'a> Checker<'a> {
             }
         }
         for a in &f.attrs {
+            if stability::STABILITY_ATTRS.contains(&a.name.as_str()) {
+                // Checked with those of other declarations, in `check_stability_attrs`.
+                continue;
+            }
             if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
                 let msg = if a.name == "export" {
                     format!("the `@{}` attribute is not supported by this compiler yet", a.name)
                 } else {
                     format!("unknown attribute `@{}`", a.name)
                 };
-                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`"));
+                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`, `@deprecated(\"...\")` and `@experimental`"));
             } else if a.arg.is_some() {
                 self.err(Diagnostic::new("E0006", format!("the `@{}` attribute takes no argument", a.name), a.span, format!("write `@{}`", a.name)));
             } else if a.name == "bench" && (owner.is_some() || !f.params.is_empty() || f.ret.is_some() || f.is_async || !f.generics.is_empty()) {
@@ -6987,7 +7009,8 @@ impl<'a> Checker<'a> {
                             self.unknown_variant(eid, name);
                             return ir::Pat::Wild;
                         };
-                        self.add_ref(Sym::Variant(eid, vi), name.span);
+                        // A deprecated variant still has to be handled, so a pattern does not warn.
+                        self.add_ref_quietly(Sym::Variant(eid, vi), name.span);
                         let ftys: Vec<Ty> = self.enums[eid].variants[vi].fields.iter().map(|f| f.ty.clone()).collect();
                         let dropped = self.has_drop(ty);
                         if dropped {
@@ -11053,7 +11076,7 @@ impl<'a> Checker<'a> {
     fn fn_member(&self, name: &str, f: usize) -> Member {
         let (label, _) = self.signature(f);
         let params = self.fns[f].params.iter().filter(|p| !p.is_self && p.default.is_none()).map(|p| p.name.clone()).collect();
-        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params), doc: self.fns[f].decl.and_then(|d| d.doc.as_ref()).map(|d| d.text.clone()) }
+        Member { name: name.to_string(), kind: if self.fns[f].owner.is_some() { IxKind::Method } else { IxKind::Function }, detail: label, params: Some(params), doc: self.fns[f].decl.and_then(|d| d.doc.as_ref()).map(|d| d.text.clone()), deprecated: self.is_deprecated(Sym::Fn(f)) }
     }
 
     /// What may follow a dot after a value of type `t`.
@@ -11072,7 +11095,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let doc = self.structs[*sid].decl.fields.iter().find(|d| d.name.name == f.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
-                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None, doc });
+                    out.push(Member { name: f.name.clone(), kind: IxKind::Field, detail: format!("{}: {}", f.name, self.show(&f.ty)), params: None, doc, deprecated: self.is_deprecated(Sym::Field(*sid, fi)) });
                 }
                 let tid = self.structs[*sid].template.as_ref().map(|t| t.0).unwrap_or(*sid);
                 let mut methods: Vec<(&String, &usize)> = self.structs[*sid].methods.iter().chain(self.structs[tid].methods.iter()).collect();
@@ -11097,7 +11120,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Tuple(ts) => {
                 for (i, x) in ts.iter().enumerate() {
-                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None, doc: None });
+                    out.push(Member { name: i.to_string(), kind: IxKind::Field, detail: self.show(x), params: None, doc: None, deprecated: false });
                 }
             }
             _ => {}
@@ -11110,27 +11133,32 @@ impl<'a> Checker<'a> {
             } else {
                 None
             };
-            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None });
+            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None, deprecated: false });
         }
         // `.copy()` of a box or a handle copies the box or the object, giving the same type.
         if !std::ptr::eq(outer, t) {
             out.retain(|m| m.name != "copy");
         }
         if !matches!(t, Ty::Poison | Ty::Void | Ty::Never) && !out.iter().any(|m| m.name == "copy") {
-            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]), doc: None });
+            out.push(Member { name: "copy".into(), kind: IxKind::Method, detail: format!("fn copy(): {}", self.show(outer)), params: Some(vec![]), doc: None, deprecated: false });
         }
         out
     }
 
     fn sym_member(&self, name: &str, sym: Sym) -> Option<Member> {
+        let deprecated = self.is_deprecated(sym);
+        Some(Member { deprecated, ..self.sym_member_plain(name, sym)? })
+    }
+
+    fn sym_member_plain(&self, name: &str, sym: Sym) -> Option<Member> {
         Some(match sym {
             Sym::Fn(f) => self.fn_member(name, f),
-            Sym::Struct(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None, doc: self.structs[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Enum(i) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None, doc: self.enums[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Const(i) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None, doc: self.consts[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Iface(i) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None, doc: self.ifaces[i].decl.doc.as_ref().map(|d| d.text.clone()) },
-            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None, doc: None },
-            Sym::Alias(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None, doc: self.aliases[i].0.doc.as_ref().map(|d| d.text.clone()) },
+            Sym::Struct(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("struct {}", name), params: None, doc: self.structs[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Enum(i) => Member { name: name.into(), kind: IxKind::Enum, detail: format!("enum {}", name), params: None, doc: self.enums[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Const(i) => Member { name: name.into(), kind: IxKind::Constant, detail: format!("const {}", name), params: None, doc: self.consts[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Iface(i) => Member { name: name.into(), kind: IxKind::Interface, detail: format!("interface {}", name), params: None, doc: self.ifaces[i].decl.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
+            Sym::Module(_) => Member { name: name.into(), kind: IxKind::Module, detail: format!("module {}", name), params: None, doc: None, deprecated: false },
+            Sym::Alias(i) => Member { name: name.into(), kind: IxKind::Struct, detail: format!("type {}", name), params: None, doc: self.aliases[i].0.doc.as_ref().map(|d| d.text.clone()), deprecated: false },
             _ => return None,
         })
     }
@@ -11267,15 +11295,15 @@ impl<'a> Checker<'a> {
             members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
         } else if let ast::ExprKind::Name(n) = &base.kind {
             if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
-                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None }).collect();
+                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None, deprecated: false }).collect();
             } else if self.lookup_local(&n.name).is_none() {
                 match self.globals.get(&n.name).copied() {
                     Some(Sym::Enum(e)) => {
-                        for v in &self.enums[e].variants {
+                        for (vi, v) in self.enums[e].variants.iter().enumerate() {
                             let fields: Vec<String> = v.fields.iter().map(|f| format!("{}: {}", f.name, self.show(&f.ty))).collect();
                             let detail = if fields.is_empty() { v.name.clone() } else { format!("{}({})", v.name, fields.join(", ")) };
                             let doc = self.enums[e].decl.variants.iter().find(|d| d.name.name == v.name).and_then(|d| d.doc.as_ref()).map(|d| d.text.clone());
-                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) }, doc });
+                            members.push(Member { name: v.name.clone(), kind: IxKind::Variant, detail, params: if fields.is_empty() { None } else { Some(v.fields.iter().map(|f| f.name.clone()).collect()) }, doc, deprecated: self.is_deprecated(Sym::Variant(e, vi)) });
                         }
                         let mut ms: Vec<(&String, &usize)> = self.enums[e].methods.iter().collect();
                         ms.sort();

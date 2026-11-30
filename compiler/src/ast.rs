@@ -9,7 +9,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `@name` or `@name(argument)` before a function or test.
+/// `@name` or `@name(arguments)` before a declaration, a field, a variant or a test.
 #[derive(Clone, Debug)]
 pub struct Attr {
     pub name: String,
@@ -17,6 +17,44 @@ pub struct Attr {
     pub span: Span,
     /// The text between the parentheses, as in `@timeout(10)`.
     pub arg: Option<String>,
+    /// The arguments, when they are numbers and strings, each optionally named:
+    /// `@deprecated("use `fetch`", replace: "fetch")`. None when the parentheses hold
+    /// anything else.
+    pub args: Option<Vec<AttrArg>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AttrArg {
+    /// `replace:` in `replace: "fetch"`.
+    pub name: Option<Ident>,
+    pub value: AttrValue,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttrValue {
+    Number(String),
+    /// A string literal; `false` when it held an interpolation, which an attribute cannot.
+    Str(String, bool),
+}
+
+impl Attr {
+    /// The positional string argument at `index`, as in the message of `@deprecated("...")`.
+    pub fn str_arg(&self, index: usize) -> Option<&str> {
+        let args = self.args.as_ref()?;
+        match &args.iter().filter(|a| a.name.is_none()).nth(index)?.value {
+            AttrValue::Str(s, true) => Some(s),
+            _ => None,
+        }
+    }
+    /// The string argument named `name`, as `replace` in `replace: "fetch"`.
+    pub fn named_str(&self, name: &str) -> Option<(&str, Span)> {
+        let a = self.args.as_ref()?.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == name))?;
+        match &a.value {
+            AttrValue::Str(s, true) => Some((s, a.span)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +156,7 @@ pub enum Item {
 
 #[derive(Clone, Debug)]
 pub struct AliasDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub ty: TypeExpr,
@@ -133,6 +172,7 @@ pub struct Generic {
 
 #[derive(Clone, Debug)]
 pub struct InterfaceDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     /// Signatures only; their bodies are empty.
@@ -187,10 +227,13 @@ pub struct Field {
     /// A struct field marked `pub`, which other modules may use.
     pub public: bool,
     pub doc: Option<Doc>,
+    /// `@deprecated(...)`, `@experimental`.
+    pub attrs: Vec<Attr>,
 }
 
 #[derive(Clone, Debug)]
 pub struct StructDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
@@ -201,6 +244,7 @@ pub struct StructDecl {
 
 #[derive(Clone, Debug)]
 pub struct Variant {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub fields: Vec<Field>,
     pub doc: Option<Doc>,
@@ -208,6 +252,7 @@ pub struct Variant {
 
 #[derive(Clone, Debug)]
 pub struct EnumDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
@@ -218,6 +263,7 @@ pub struct EnumDecl {
 
 #[derive(Clone, Debug)]
 pub struct ConstDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
@@ -235,6 +281,8 @@ pub struct TestDecl {
 
 #[derive(Clone, Debug)]
 pub struct ImportDecl {
+    /// `@experimental import mongodb`: this file accepts the module's experimental items.
+    pub attrs: Vec<Attr>,
     pub path: Vec<Ident>,
     pub alias: Option<Ident>,
     pub c_header: Option<String>,
