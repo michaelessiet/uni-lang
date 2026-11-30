@@ -161,8 +161,16 @@ const C_RESERVED: &[&str] = &[
     "is_err", "ok", "err", "a",
 ];
 
+/// Names C compilers or the C headers the runtime includes define as plain macros. A field
+/// with one of these names expanded into a number or an expression (`unix` is `1` in GNU C,
+/// `errno` is `(*__errno_location ())`), so the C did not compile.
+const C_MACROS: &[&str] = &[
+    "unix", "linux", "i386", "errno", "stdin", "stdout", "stderr", "complex", "imaginary", "noreturn", "alignas", "static_assert",
+    "thread_local", "offsetof", "environ",
+];
+
 fn field_name(n: &str) -> String {
-    if C_RESERVED.contains(&n) || n.starts_with("uni_") || n.starts_with('_') {
+    if C_RESERVED.contains(&n) || C_MACROS.contains(&n) || n.starts_with("uni_") || n.starts_with('_') {
         format!("{}_", n)
     } else {
         n.to_string()

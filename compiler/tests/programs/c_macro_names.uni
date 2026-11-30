@@ -1,0 +1,23 @@
+// Names that C compilers or headers define as macros (`unix` is `1` in GNU C, `errno` an
+// expression) work as fields, parameters and locals.
+struct T {
+    unix: i64
+    linux: i64
+    errno: i64
+    stdin: i64
+    major: i64
+    minor: i64
+    assert: i64
+}
+
+fn errno(unix: i64): i64 {
+    const linux = unix + 1
+    const stdout = linux + 1
+    const major = 1
+    return stdout + major
+}
+
+fn main() {
+    const t = T { unix: 1, linux: 2, errno: 3, stdin: 4, major: 5, minor: 6, assert: 7 }
+    print("{t.unix} {t.linux} {t.errno} {t.stdin} {t.major} {t.minor} {t.assert} {errno(1)}")
+}
