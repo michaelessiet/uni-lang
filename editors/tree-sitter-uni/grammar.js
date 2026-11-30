@@ -209,7 +209,16 @@ export default grammar({
         $.extern_declaration,
       ),
 
-    attribute: $ => seq('@', field('name', $.identifier)),
+    attribute: $ => seq('@', field('name', $.identifier), optional(field('arguments', $.attribute_arguments))),
+
+    // `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
+    attribute_arguments: $ => seq(token.immediate('('), commaSep($.attribute_argument), ')'),
+
+    attribute_argument: $ =>
+      seq(
+        optional(seq(field('name', $.identifier), ':')),
+        field('value', choice($.integer_literal, $.float_literal, $.string_literal)),
+      ),
 
     visibility_modifier: _ => choice('pub', 'export'),
 
@@ -331,6 +340,7 @@ export default grammar({
 
     field_declaration: $ =>
       seq(
+        repeat($.attribute),
         optional($.visibility_modifier),
         field('name', $._member_name),
         ':',
@@ -356,7 +366,7 @@ export default grammar({
         '}',
       ),
 
-    enum_variant: $ => seq(field('name', $.identifier), optional(field('fields', $.variant_fields))),
+    enum_variant: $ => seq(repeat($.attribute), field('name', $.identifier), optional(field('fields', $.variant_fields))),
 
     variant_fields: $ => seq('(', commaSep($.field_declaration), ')'),
 

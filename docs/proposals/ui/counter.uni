@@ -1,4 +1,4 @@
-// [draft] The smallest UI application. Follows SPEC.md section 22, which may still change.
+// The smallest application, in the user interface API of docs/proposals/ui.md, a future direction.
 import ui
 
 struct Counter {

@@ -1,0 +1,162 @@
+struct Pet {
+    label: String
+    tags: List<String>
+}
+
+enum Tree {
+    Leaf
+    Node(value: i64, left: Box<Tree>, right: Box<Tree>)
+}
+
+enum Msg {
+    Text(body: String)
+    Quit
+}
+
+fn leaf(): Box<Tree> {
+    return Box.new(Tree.Leaf)
+}
+
+fn insert(own t: Tree, v: i64): Tree {
+    return match t {
+        Leaf => Tree.Node(v, leaf(), leaf()),
+        Node(x, l, r) => {
+            if v < x {
+                Tree.Node(x, Box.new(insert(l.copy(), v)), r.copy())
+            } else {
+                Tree.Node(x, l.copy(), Box.new(insert(r.copy(), v)))
+            }
+        }
+    }
+}
+
+// Looks inside the boxes of the children.
+fn shape(t: Tree): String {
+    return match t {
+        Leaf => "leaf",
+        Node(_, Leaf, Leaf) => "single",
+        Node(_, Node(_, _, _), Leaf) => "left only",
+        Node(_, Leaf, Node(_, _, _)) => "right only",
+        Node(_, _, _) => "both",
+    }
+}
+
+fn depth(b: Box<Tree>): i64 {
+    return match b {
+        Leaf => 0,
+        Node(_, l, r) => {
+            const a = depth(l)
+            const c = depth(r)
+            1 + if a > c { a } else { c }
+        }
+    }
+}
+
+fn make(n: i64): Box<Tree> {
+    return Box.new(Tree.Node(n, Box.new(Tree.Node(n - 1, leaf(), leaf())), leaf()))
+}
+
+fn wrap(label: str): Box<Pet>? {
+    return Some(Box.new(Pet { label: label.copy(), tags: ["a", "b"] }))
+}
+
+fn main() {
+    // Operators read the value inside a box.
+    const n = Box.new(41)
+    var m = Box.new(1)
+    print("{n + 1} {n * 2 - m} {n == 41} {41 == n} {n > m} {-n} {n as f64 / 2.0}")
+    m.* = 7
+    m.* += 1
+    print("{m} {m.*} {n == m}")
+    const flag = Box.new(false)
+    print(!flag)
+
+    // A match looks inside boxes.
+    var t = Tree.Leaf
+    for v in [5, 2, 8, 1] {
+        t = insert(t, v)
+    }
+    print(shape(t))
+    print(shape(Tree.Node(1, leaf(), leaf())))
+    print(depth(Box.new(t.copy())))
+    match n {
+        41 => print("forty-one")
+        _ => print("other")
+    }
+
+    // A box matched as a temporary gives up what it holds.
+    match make(3) {
+        Node(v, l, _) => {
+            const kept: Box<Tree> = l
+            print("{v} {depth(kept)}")
+        }
+        Leaf => {}
+    }
+    match wrap("rex") {
+        Some(b) => print("{b.label} {b.tags}")
+        None => {}
+    }
+    var bodies = List<String>.new()
+    for msg in [Box.new(Msg.Text("hi")), Box.new(Msg.Quit)] {
+        match msg.copy() {
+            Text(body) => bodies.push(body)
+            Quit => bodies.push("quit")
+        }
+    }
+    print(bodies)
+    const p = Box.new(Pet { label: "kit", tags: [] })
+    const inner = p.*.label.copy()
+    print(inner)
+    drops()
+}
+
+struct Noisy {
+    name: String
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+enum Chain {
+    End
+    Link(item: Noisy, next: Box<Chain>)
+}
+
+fn chain(names: [str]): Box<Chain> {
+    var c = Box.new(Chain.End)
+    for i in 0..names.len {
+        c = Box.new(Chain.Link(Noisy { name: names[names.len - 1 - i].copy() }, c))
+    }
+    return c
+}
+
+fn drops() {
+    // A box matched as a temporary: the arm takes the first item, and the rest of the
+    // chain is dropped when the `match` ends.
+    match chain(["a", "b", "c"]) {
+        Link(item, next) => {
+            print("took {item.name}")
+            match next {
+                Link(second, _) => print("second is {second.name}")
+                End => {}
+            }
+        }
+        End => {}
+    }
+    print("after the match")
+    // Moved out of an owned box with `.*`: the box is freed, the value lives on.
+    const b = Box.new(Noisy { name: "boxed" })
+    const n: Noisy = b.*
+    print("moved {n.name}")
+    var r = Box.new(Noisy { name: "old" })
+    r.* = Noisy { name: "new" }
+    print("replaced with {r.name}")
+    // `.*` on a temporary box: the value is taken and the box freed.
+    const c: Chain = chain(["one", "two"]).*
+    match c {
+        Link(item, _) => print("first {item.name}")
+        End => {}
+    }
+    print("end of drops")
+}

@@ -1,0 +1,1 @@
+uni: compiler/tests/stability/edition_too_new/uni.toml: edition "2031" is newer than this uni 0.1.0, which knows "2026"; install a newer uni

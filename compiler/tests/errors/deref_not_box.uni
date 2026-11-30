@@ -1,0 +1,6 @@
+// `.*` reaches inside a box or a raw pointer, nothing else.
+
+fn main() {
+    const count = 4
+    print(count.*)
+}

@@ -576,6 +576,19 @@ fn highlight(code: &str) -> String {
 }
 
 /// The first paragraph of a comment as plain text, for lists and the search index.
+/// What `@deprecated` and `@experimental` say about an item, shown under its signature.
+fn notice(attrs: &[ast::Attr], links: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    for a in attrs {
+        match a.name.as_str() {
+            "deprecated" => out.push_str(&format!("<p class=\"note\"><strong>Deprecated:</strong> {}</p>\n", inline(a.str_arg(0).unwrap_or(""), links))),
+            "experimental" => out.push_str("<p class=\"note\"><strong>Experimental:</strong> may change in a minor release.</p>\n"),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn summary(doc: Option<&ast::Doc>) -> String {
     let Some(d) = doc else { return String::new() };
     let mut words = vec![];
@@ -639,6 +652,7 @@ pre code { background: none; padding: 0; }
 .members { margin-left: 20px; }
 .members .item { margin-bottom: 16px; }
 .doc > :first-child { margin-top: 0; }
+.note { margin: 0 0 8px; padding: 4px 10px; border-left: 3px solid #d29922; background: var(--code); }
 .kw { color: var(--kw); } .st { color: var(--st); } .nu { color: var(--nu); } .ty { color: var(--ty); } .cm { color: var(--cm); font-style: italic; }
 .summary { color: var(--dim); }
 table { border-collapse: collapse; width: 100%; }
@@ -698,6 +712,9 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
         let here = m.name.clone();
         let link = |code: &str| -> Option<String> { links.find(code, &here).filter(|_| !code.contains(' ')) };
         let mut body = format!("<h1>Module <code>{}</code></h1>\n", escape(&m.name));
+        if crate::modules::EXPERIMENTAL_MODULES.contains(&m.name.as_str()) && m.path.starts_with("<std>") {
+            body.push_str("<p class=\"note\"><strong>Experimental:</strong> this module may change in a minor release; using it warns unless accepted (docs/stability.md).</p>\n");
+        }
         if let Some(d) = &m.ast.doc {
             body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 1, &link)));
         }
@@ -735,32 +752,33 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                 let path = format!("{}.{}", m.name, name);
                 index.push(obj([("n", path.as_str().into()), ("k", kind.into()), ("u", format!("{}#{}", m.page(), anchor).into()), ("d", summary(item.doc()).into())]));
                 body.push_str(&format!("<section class=\"item\" id=\"{}\">\n<pre class=\"sig\"><code>{}</code></pre>\n", escape(&anchor), links.signature(&sig, &here, &name)));
+                body.push_str(&notice(item.attrs(), &link));
                 if let Some(d) = item.doc() {
                     body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 2, &link)));
                 }
                 // Members: fields, variants and methods.
-                let mut members: Vec<(String, String, Option<&ast::Doc>, &str)> = vec![];
+                let mut members: Vec<(String, String, Option<&ast::Doc>, &str, &[ast::Attr])> = vec![];
                 match item {
                     Item::Struct(s) => {
                         for f in s.fields.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.field_sig(f, true), f.doc.as_ref(), "field"));
+                            members.push((f.name.name.clone(), m.field_sig(f, true), f.doc.as_ref(), "field", &f.attrs));
                         }
                         for f in s.methods.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method"));
+                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
                         }
                     }
                     Item::Enum(e) => {
                         for v in &e.variants {
                             let sig = if v.fields.is_empty() { v.name.name.clone() } else { format!("{}({})", v.name.name, v.fields.iter().map(|f| m.field_sig(f, false)).collect::<Vec<_>>().join(", ")) };
-                            members.push((v.name.name.clone(), sig, v.doc.as_ref(), "variant"));
+                            members.push((v.name.name.clone(), sig, v.doc.as_ref(), "variant", &v.attrs));
                         }
                         for f in e.methods.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method"));
+                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
                         }
                     }
                     Item::Interface(i) => {
                         for f in &i.methods {
-                            members.push((f.name.name.clone(), m.fn_sig(f, false), f.doc.as_ref(), "method"));
+                            members.push((f.name.name.clone(), m.fn_sig(f, false), f.doc.as_ref(), "method", &f.attrs));
                         }
                     }
                     _ => {}
@@ -768,13 +786,14 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                 if !members.is_empty() {
                     body.push_str("<div class=\"members\">\n");
                     let mut seen = std::collections::HashSet::new();
-                    for (mname, sig, doc, kind) in members {
+                    for (mname, sig, doc, kind, attrs) in members {
                         let first = seen.insert(mname.clone());
                         let id = if first { format!(" id=\"{}.{}\"", escape(&name), escape(&mname)) } else { String::new() };
                         if first {
                             index.push(obj([("n", format!("{}.{}", path, mname).into()), ("k", kind.into()), ("u", format!("{}#{}.{}", m.page(), name, mname).into()), ("d", summary(doc).into())]));
                         }
                         body.push_str(&format!("<section class=\"item\"{}>\n<pre class=\"sig\"><code>{}</code></pre>\n", id, links.signature(&sig, &here, &mname)));
+                        body.push_str(&notice(attrs, &link));
                         if let Some(d) = doc {
                             body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 3, &link)));
                         }

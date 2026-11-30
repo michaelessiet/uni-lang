@@ -1,5 +1,5 @@
 import json
-import template
+@experimental import template
 
 fn try(text: str, data: json.Value) {
     match template.render(text, data) {

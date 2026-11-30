@@ -101,11 +101,16 @@ fn head(p: &Pat) -> Option<Ctor> {
         Pat::Bool(b) => Some(Ctor::Bool(*b)),
         Pat::Tuple(items) => Some(Ctor::Tuple(items.len())),
         Pat::Int(_) | Pat::Char(_) | Pat::Str(_) => Some(Ctor::Lit),
+        Pat::Deref(p) => head(p),
     }
 }
 
 fn specialize(row: &[Pat], c: &Ctor, n: usize) -> Option<Vec<Pat>> {
     let first = &row[0];
+    let first = match first {
+        Pat::Deref(p) => &**p,
+        _ => first,
+    };
     let mut out: Vec<Pat> = match first {
         Pat::Wild | Pat::Bind(_) => vec![Pat::Wild; n],
         _ => {
@@ -143,6 +148,24 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
         return if rows.is_empty() { Some(vec![]) } else { None };
     }
     let t = &tys[0];
+    // A box is matched by what it holds: patterns inside it look through it.
+    if let Ty::Boxed(inner) = t {
+        if !matches!(**inner, Ty::Any(_)) {
+            let rows: Vec<Vec<Pat>> = rows
+                .iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    if let Pat::Deref(p) = &r[0] {
+                        r[0] = (**p).clone();
+                    }
+                    r
+                })
+                .collect();
+            let mut ts = tys.to_vec();
+            ts[0] = (**inner).clone();
+            return useful(&rows, &ts, info);
+        }
+    }
     // The rows by the constructor they start with, and those that start with a wildcard, so
     // that each constructor of a large enum looks only at its own rows.
     let mut by_head: HashMap<Ctor, Vec<usize>> = HashMap::new();

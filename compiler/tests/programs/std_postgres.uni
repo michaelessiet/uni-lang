@@ -3,7 +3,7 @@
 import crypto
 import encoding
 import net
-import postgres
+@experimental import postgres
 import sql
 
 fn configs() {

@@ -368,17 +368,20 @@ impl<'a> Parser<'a> {
             let name = self.ident()?;
             let mut arg = None;
             let mut span = at.to(name.span);
+            let mut args = None;
             if self.at(&Tok::LParen) && self.span().lo == name.span.hi {
                 self.advance();
                 let lo = self.span().lo as usize;
+                let mut toks = vec![];
                 while !self.at(&Tok::RParen) && !self.at(&Tok::Newline) && !self.at(&Tok::Eof) {
-                    self.advance();
+                    toks.push(self.advance());
                 }
                 let hi = self.span().lo as usize;
                 arg = Some(self.src[lo..hi].trim().to_string());
+                args = attr_args(&toks);
                 span = at.to(self.expect(Tok::RParen)?);
             }
-            attrs.push(Attr { name: name.name, span, arg });
+            attrs.push(Attr { name: name.name, span, arg, args });
             self.skip_newlines();
         }
         Ok(attrs)
@@ -397,15 +400,15 @@ impl<'a> Parser<'a> {
     fn item_body(&mut self, attrs: Vec<Attr>) -> PResult<Item> {
         match self.peek().clone() {
             Tok::Fn | Tok::Unsafe | Tok::Async => Ok(Item::Fn(self.fn_decl(attrs)?)),
-            Tok::Struct => Ok(Item::Struct(self.struct_decl()?)),
-            Tok::Enum => Ok(Item::Enum(self.enum_decl()?)),
+            Tok::Struct => Ok(Item::Struct(StructDecl { attrs, ..self.struct_decl()? })),
+            Tok::Enum => Ok(Item::Enum(EnumDecl { attrs, ..self.enum_decl()? })),
             Tok::Const => {
                 self.advance();
                 let name = self.ident()?;
                 let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
                 self.expect(Tok::Eq)?;
                 let value = self.expr()?;
-                Ok(Item::Const(ConstDecl { name, ty, value, doc: None }))
+                Ok(Item::Const(ConstDecl { attrs, name, ty, value, doc: None }))
             }
             Tok::Test => {
                 let lo = self.advance().span;
@@ -498,7 +501,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let alias = if names.is_none() && self.eat(&Tok::As) { Some(self.ident()?) } else { None };
-                Ok(Item::Import(ImportDecl { path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
+                Ok(Item::Import(ImportDecl { attrs, path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
                 self.advance();
@@ -521,7 +524,7 @@ impl<'a> Parser<'a> {
                         self.end_of_statement()?;
                     }
                 }
-                Ok(Item::Interface(InterfaceDecl { name, generics, methods, doc: None }))
+                Ok(Item::Interface(InterfaceDecl { attrs, name, generics, methods, doc: None }))
             }
             Tok::Type => {
                 self.advance();
@@ -529,7 +532,7 @@ impl<'a> Parser<'a> {
                 let generics = self.generics()?;
                 self.expect(Tok::Eq)?;
                 let ty = self.ty()?;
-                Ok(Item::Alias(AliasDecl { name, generics, ty, doc: None }))
+                Ok(Item::Alias(AliasDecl { attrs, name, generics, ty, doc: None }))
             }
             Tok::Extern => {
                 let lo = self.advance().span;
@@ -651,7 +654,7 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
         let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
-        Ok(Field { name, ty, default, public: false, doc: None })
+        Ok(Field { name, ty, default, public: false, doc: None, attrs: vec![] })
     }
 
     fn struct_decl(&mut self) -> PResult<StructDecl> {
@@ -670,11 +673,12 @@ impl<'a> Parser<'a> {
             let start = self.pos;
             let doc = self.doc_here();
             let member = (|| -> PResult<()> {
+                let attrs = self.attrs()?;
                 // `pub name: T` is a public field; `pub: T` a field named `pub`.
                 let public_field = self.at(&Tok::Pub) && !self.at_member_colon() && self.at_pub_field();
                 if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() && !public_field {
-                    let attrs = self.attrs()?;
                     let public = self.eat(&Tok::Pub);
+                    let attrs = if public && attrs.is_empty() { self.attrs()? } else { attrs };
                     self.member_fn = true;
                     let mut f = self.fn_decl(attrs)?;
                     f.public = public;
@@ -688,6 +692,7 @@ impl<'a> Parser<'a> {
                     let mut f = self.field()?;
                     f.public = public;
                     f.doc = doc.clone();
+                    f.attrs = attrs;
                     fields.push(f);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
@@ -706,7 +711,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(StructDecl { name, generics, implements, fields, methods, doc: None })
+        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -725,9 +730,10 @@ impl<'a> Parser<'a> {
             let start = self.pos;
             let doc = self.doc_here();
             let member = (|| -> PResult<()> {
+                let attrs = self.attrs()?;
                 if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
-                    let attrs = self.attrs()?;
                     let public = self.eat(&Tok::Pub);
+                    let attrs = if public && attrs.is_empty() { self.attrs()? } else { attrs };
                     self.member_fn = true;
                     let mut f = self.fn_decl(attrs)?;
                     f.public = public;
@@ -749,7 +755,7 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(Tok::RParen)?;
                 }
-                variants.push(Variant { name: vname, fields, doc: doc.clone() });
+                variants.push(Variant { attrs, name: vname, fields, doc: doc.clone() });
                 if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
                 }
@@ -766,7 +772,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(EnumDecl { name, generics, implements, variants, methods, doc: None })
+        Ok(EnumDecl { attrs: vec![], name, generics, implements, variants, methods, doc: None })
     }
 
     // ---------- types ----------
@@ -1873,4 +1879,44 @@ impl<'a> Parser<'a> {
 fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
     let span = l.span.to(r.span);
     Expr { kind: ExprKind::Binary(op, Box::new(l), Box::new(r)), span }
+}
+
+/// The arguments of an attribute, `"text"`, `10` or `name: "text"` separated by commas; None
+/// when the tokens are anything else.
+fn attr_args(toks: &[crate::lexer::Token]) -> Option<Vec<AttrArg>> {
+    let mut out = vec![];
+    for group in toks.split(|t| t.tok == Tok::Comma) {
+        let (name, rest) = match group {
+            [n, c, rest @ ..] if c.tok == Tok::Colon => match &n.tok {
+                Tok::Ident(id) => (Some(Ident { name: id.clone(), span: n.span }), rest),
+                _ => return None,
+            },
+            _ => (None, group),
+        };
+        let [v] = rest else {
+            // A comma at the end leaves an empty group.
+            if group.is_empty() {
+                continue;
+            }
+            return None;
+        };
+        let value = match &v.tok {
+            Tok::Int(t) | Tok::Float(t) => AttrValue::Number(t.clone()),
+            Tok::Str(parts) => {
+                let mut text = String::new();
+                let mut fixed = true;
+                for p in parts {
+                    match p {
+                        RawPart::Lit(l) => text.push_str(l),
+                        RawPart::Expr { .. } => fixed = false,
+                    }
+                }
+                AttrValue::Str(text, fixed)
+            }
+            _ => return None,
+        };
+        let lo = name.as_ref().map(|n| n.span).unwrap_or(v.span);
+        out.push(AttrArg { name, value, span: lo.to(v.span) });
+    }
+    Some(out)
 }

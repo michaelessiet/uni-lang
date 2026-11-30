@@ -1,4 +1,4 @@
-// [draft] A to-do list. Follows SPEC.md section 22, which may still change.
+// A to-do list, in the user interface API of docs/proposals/ui.md, a future direction.
 import ui
 
 struct Item {

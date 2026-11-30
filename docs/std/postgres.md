@@ -1,5 +1,10 @@
 # `postgres`: PostgreSQL databases
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change
+> in a minor release. Importing it warns (W0003) unless the import is written
+> `@experimental import postgres` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 `import postgres` connects to PostgreSQL servers, runs SQL with values bound to `$1`, `$2`
 placeholders, and reads the rows back as typed values. It is written in Uni
 ([`compiler/std/postgres.uni`](../../compiler/std/postgres.uni)) over [`net`](net.md): it
@@ -16,7 +21,7 @@ injection cannot happen through values.
 
 ```uni
 import os
-import postgres
+@experimental import postgres
 import sql
 
 async fn main(): Result<void> {

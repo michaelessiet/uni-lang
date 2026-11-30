@@ -1,5 +1,10 @@
 # `mongodb`
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change
+> in a minor release. Importing it warns (W0003) unless the import is written
+> `@experimental import mongodb` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 A MongoDB client written in Uni over [`net`](net.md)
 ([`compiler/std/mongodb.uni`](../../compiler/std/mongodb.uni)), with documents from
 [`bson`](bson.md). It speaks OP_MSG, the protocol of MongoDB 3.6 and later, logs in with
@@ -7,8 +12,8 @@ SCRAM-SHA-256 or SCRAM-SHA-1, uses TLS when the URL asks, and keeps a pool of co
 that any number of tasks and threads may share.
 
 ```uni
-import bson
-import mongodb
+@experimental import bson
+@experimental import mongodb
 
 async fn main(): Result<void> {
     const client = await mongodb.connect("mongodb://root:example@127.0.0.1:27017/shop?authSource=admin")?

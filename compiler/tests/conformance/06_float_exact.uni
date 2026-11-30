@@ -2,7 +2,7 @@
 // fused, in a release build too: `a * a - p` is 0 when `p` is `a * a` rounded, where a fused
 // multiply-add would give the rounding error, and `(big + one) - big` is not reassociated.
 // uni: run --release
-import bench
+@experimental import bench
 
 fn residue(a: f64, p: f64): f64 {
     return a * a - p

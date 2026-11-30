@@ -1,0 +1,1 @@
+uni: compiler/tests/stability/edition_unknown/uni.toml: unknown edition "2025"; the editions are "2026"

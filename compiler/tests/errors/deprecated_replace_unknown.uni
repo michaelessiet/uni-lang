@@ -1,0 +1,12 @@
+@deprecated("use `total`", replace: "totl")
+fn old_total(): i64 {
+    return 1
+}
+
+fn total(): i64 {
+    return 1
+}
+
+fn main() {
+    print(old_total() + total())
+}

@@ -23,7 +23,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("fn main() {\n    const itemCount = 3\n    print(itemCount)\n}\n"),
       Some("fn main() {\n    const item_count = 3\n    print(item_count)\n}\n")),
     e("E0006", "an unknown attribute",
-      "Attributes are `@reorder`, `@inline`, `@noinline` and `@blocking`; anything else is a mistake.",
+      "Functions may be `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`; tests `@serial` and `@timeout(SECONDS)`; an import `@experimental`. Any declaration, field or variant may be `@deprecated(\"message\")`, with `replace: \"name\"` when another name does the same, and `@experimental`. Anything else, or an attribute with the wrong arguments, is a mistake.",
       Some("@fast\nfn twice(x: i64): i64 {\n    return x * 2\n}\n\nfn main() {\n    print(twice(2))\n}\n"),
       Some("@inline\nfn twice(x: i64): i64 {\n    return x * 2\n}\n\nfn main() {\n    print(twice(2))\n}\n")),
     e("E0101", "a type mismatch",
@@ -394,6 +394,26 @@ pub const ENTRIES: &[Entry] = &[
       "In a string, `{` starts an interpolation, so `\"\\\\d{4}\"` is the text `\\d4`: the number 4 is put in the text and the braces disappear. That is rarely what was meant, as in a regular expression or a template. To write the braces, escape them as `\\{` and `\\}`; the safe fix does. A warning does not stop the program from building.",
       Some("fn main() {\n    print(\"\\\\d{4}\")\n}\n"),
       Some("fn main() {\n    print(\"\\\\d\\{4\\}\")\n}\n")),
+    e("W0002", "a use of a deprecated item",
+      "The item is marked `@deprecated(\"message\")` where it is declared, and the message says what to use instead. It still works, and will for at least one more minor release or edition (docs/stability.md). When the declaration says `replace: \"name\"`, the warning carries a safe fix that writes that name, and `uni fix` applies it. Uses in the file that declares the item, and matching a deprecated variant, do not warn.",
+      None, None),
+    e("W0003", "a use of an experimental item",
+      "The item, or the whole standard library module, is marked experimental: it is not covered by the stability guarantee and may change in a minor release. Accept that for one module in one file by writing `@experimental import name`, or for the whole package with `experimental = true` under `[features]` in uni.toml.",
+      Some("import bench
+
+fn main() {
+    print(bench.keep(1))
+}
+"),
+      Some("@experimental import bench
+
+fn main() {
+    print(bench.keep(1))
+}
+")),
+    e("W0004", "a package in edition `next`",
+      "`edition = \"next\"` in uni.toml checks the package with the changes planned for the next edition, to try them before it is released. Those changes may still change, so it is not for code that must keep building; name a released edition, such as `edition = \"2026\"`.",
+      None, None),
     e("E0900", "a feature this compiler does not support yet",
       "The program uses part of the language that SPEC.md describes but this compiler does not build yet. The message names it.",
       None, None),
