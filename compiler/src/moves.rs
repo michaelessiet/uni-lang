@@ -96,17 +96,84 @@ enum Why {
     Await,
 }
 
+/// A value for each local of a function, held in chunks that copies of a state share until one
+/// of them changes a chunk. A state is copied at every branch and loop and compared at every
+/// loop, so with plain vectors a long function cost the square of its number of locals.
+#[derive(Clone)]
+struct Locals<T> {
+    chunks: Vec<std::rc::Rc<Vec<T>>>,
+    len: usize,
+}
+
+const CHUNK: usize = 32;
+
+impl<T: Clone + PartialEq> Locals<T> {
+    fn new(len: usize, value: T) -> Locals<T> {
+        let chunks = (0..len.div_ceil(CHUNK)).map(|c| std::rc::Rc::new(vec![value.clone(); CHUNK.min(len - c * CHUNK)])).collect();
+        Locals { chunks, len }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Each pair of values of `a` and `b` combined by `f`, which must give `x` for `f(x, x)`:
+    /// a chunk the two share is kept as it is.
+    fn zip_with(a: &Locals<T>, b: &Locals<T>, f: impl Fn(&T, &T) -> T) -> Locals<T> {
+        let chunks = a
+            .chunks
+            .iter()
+            .zip(&b.chunks)
+            .map(|(x, y)| {
+                if std::rc::Rc::ptr_eq(x, y) {
+                    return x.clone();
+                }
+                // A result equal to either side keeps that side's chunk, so that it is still
+                // shared with the states it came from.
+                let v: Vec<T> = x.iter().zip(y.iter()).map(|(p, q)| f(p, q)).collect();
+                if v == **x {
+                    x.clone()
+                } else if v == **y {
+                    y.clone()
+                } else {
+                    std::rc::Rc::new(v)
+                }
+            })
+            .collect();
+        Locals { chunks, len: a.len }
+    }
+}
+
+impl<T> std::ops::Index<usize> for Locals<T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        &self.chunks[i / CHUNK][i % CHUNK]
+    }
+}
+
+impl<T: Clone> std::ops::IndexMut<usize> for Locals<T> {
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        &mut std::rc::Rc::make_mut(&mut self.chunks[i / CHUNK])[i % CHUNK]
+    }
+}
+
+impl<T: PartialEq> PartialEq for Locals<T> {
+    fn eq(&self, other: &Locals<T>) -> bool {
+        self.len == other.len && self.chunks.iter().zip(&other.chunks).all(|(x, y)| std::rc::Rc::ptr_eq(x, y) || x == y)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct State {
     /// For each local, the parts of it that have been moved out.
-    moved: Vec<Vec<(Path, Moved)>>,
+    moved: Locals<Vec<(Path, Moved)>>,
     /// For each view, what it points into.
-    borrows: Vec<Vec<Borrow>>,
+    borrows: Locals<Vec<Borrow>>,
     /// For each view, the views it was made from. A change made through a view leaves
     /// those usable.
-    via: Vec<Vec<LocalId>>,
+    via: Locals<Vec<LocalId>>,
     /// For each view, the change to its owner that ended it.
-    stale: Vec<Option<Stale>>,
+    stale: Locals<Option<Stale>>,
     /// For each `for` loop being run, innermost last: a change to its sequence in this pass.
     loops: Vec<Option<Stale>>,
     dead: bool,
@@ -175,7 +242,7 @@ struct Mc<'a> {
 fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: bool) -> (Vec<Diagnostic>, Vec<usize>) {
     let f = &p.fns[fid];
     let n = f.locals.len();
-    let mut st = State { moved: vec![vec![]; n], borrows: vec![vec![]; n], via: vec![vec![]; n], stale: vec![None; n], loops: vec![], dead: false };
+    let mut st = State { moved: Locals::new(n, vec![]), borrows: Locals::new(n, vec![]), via: Locals::new(n, vec![]), stale: Locals::new(n, None), loops: vec![], dead: false };
     for (view, owner) in shared.aliases.get(&fid).cloned().unwrap_or_default() {
         st.borrows[view].push(Borrow { root: owner, path: vec![], deep: true });
     }
@@ -247,25 +314,20 @@ fn merge(a: &State, b: &State) -> State {
     if b.dead {
         return a.clone();
     }
-    let moved = a
-        .moved
-        .iter()
-        .zip(&b.moved)
-        .map(|(x, y)| {
-            let mut out = x.clone();
-            for (p, m) in y {
-                if !out.iter().any(|(q, _)| q == p) {
-                    out.push((p.clone(), m.clone()));
-                }
+    let moved = Locals::zip_with(&a.moved, &b.moved, |x, y| {
+        let mut out = x.clone();
+        for (p, m) in y {
+            if !out.iter().any(|(q, _)| q == p) {
+                out.push((p.clone(), m.clone()));
             }
-            out
-        })
-        .collect();
+        }
+        out
+    });
     State {
         moved,
-        borrows: a.borrows.iter().zip(&b.borrows).map(|(x, y)| if y.is_empty() { x.clone() } else { union(x, y) }).collect(),
-        via: a.via.iter().zip(&b.via).map(|(x, y)| if y.is_empty() { x.clone() } else { union(x, y) }).collect(),
-        stale: a.stale.iter().zip(&b.stale).map(|(x, y)| x.clone().or_else(|| y.clone())).collect(),
+        borrows: Locals::zip_with(&a.borrows, &b.borrows, |x, y| if y.is_empty() { x.clone() } else { union(x, y) }),
+        via: Locals::zip_with(&a.via, &b.via, |x, y| if y.is_empty() { x.clone() } else { union(x, y) }),
+        stale: Locals::zip_with(&a.stale, &b.stale, |x, y| x.clone().or_else(|| y.clone())),
         loops: a.loops.iter().zip(&b.loops).map(|(x, y)| x.clone().or_else(|| y.clone())).collect(),
         dead: false,
     }
@@ -808,8 +870,10 @@ impl<'a> Mc<'a> {
         }
         for v in 0..st.borrows.len() {
             // A mutable view ended by the use of its owner in this very change is ended by the change.
-            if let Some(s @ Stale { why: Why::Use(None), .. }) = &mut st.stale[v] {
-                if at.lo <= s.at.lo && s.at.hi <= at.hi && s.at.lo == place.span.lo {
+            // Looked at before it is changed, so that chunks shared with other states stay shared.
+            let ends = matches!(&st.stale[v], Some(s @ Stale { why: Why::Use(None), .. }) if at.lo <= s.at.lo && s.at.hi <= at.hi && s.at.lo == place.span.lo);
+            if ends {
+                if let Some(s) = &mut st.stale[v] {
                     s.at = at;
                     s.moved = moved;
                     s.why = Why::Change;
