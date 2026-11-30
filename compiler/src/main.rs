@@ -25,6 +25,7 @@ mod pkg;
 mod sha256;
 mod source;
 mod testrun;
+mod timings;
 mod toml;
 mod toolchain;
 mod typeargs;
@@ -53,6 +54,7 @@ fn main() {
     unsafe {
         signal(13, 0);
     }
+    timings::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
@@ -116,6 +118,7 @@ fn main() {
             2
         }
     };
+    timings::report();
     exit(code);
 }
 
@@ -173,7 +176,7 @@ fn checked(l: &Loaded, test_mode: bool) -> (Option<ir::Program>, Vec<diag::Diagn
         return (None, d);
     }
     let (p, diags) = check::Checker::new(&l.src).run_modules(&l.mods, test_mode);
-    (p.map(mono::monomorphize), diags)
+    (p.map(|p| timings::time("mono", || mono::monomorphize(p))), diags)
 }
 
 /// Whether any of them is an error rather than a warning.
@@ -732,7 +735,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
         cmd.arg(format!("-ffile-prefix-map={}=.", dir.display()));
     }
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
-    let result = cmd.output();
+    let result = timings::time("cc+link", || cmd.output());
     let ok = match result {
         Ok(o) if o.status.success() => {
             gather_debug_info(out, opts);
@@ -783,7 +786,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
     // executable, which the cache does not keep.
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &cc_of(opts))) } else { None };
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(timings::time("cache key", || cache::key(src, &opts.settings(), &cc_of(opts)))) } else { None };
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
         static_warning(l, opts);
@@ -796,7 +799,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
-        let parts = codegen::generate_parts(&program, src, &copts);
+        let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
         let build = |out: &Path| objects::build(&parts, &program, src, out, opts);
         if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
             if !build(&staged) {
@@ -814,7 +817,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
         return if ok { Some(artifact) } else { None };
     }
-    let c = codegen::generate(&program, src, &copts);
+    let c = timings::time("codegen", || codegen::generate(&program, src, &copts));
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -1049,7 +1052,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false });
+        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false }));
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

@@ -176,7 +176,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     let cc = crate::cc_of(opts);
     let cc_id = cache::tool_identity(&cc);
     let flags = crate::c_flags(opts);
-    let rt = match runtime(&cc, &cc_id, &flags) {
+    let rt = match crate::timings::time("runtime", || runtime(&cc, &cc_id, &flags)) {
         Ok(rt) => rt,
         Err(e) => {
             ui::error(&e);
@@ -184,7 +184,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
         }
     };
     let split_started = Instant::now();
-    let units = units::split(parts, p, src);
+    let units = crate::timings::time("split", || units::split(parts, p, src));
     log(&format!("split the C into {} files in {}", units.len(), ui::duration(split_started.elapsed())));
     let flag_text = flags.join(" ");
     // Each unit's object: from the cache, or still to compile.
@@ -209,6 +209,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     let failure: std::sync::Mutex<Option<(String, PathBuf, String)>> = std::sync::Mutex::new(None);
     let done: std::sync::Mutex<Vec<(usize, PathBuf)>> = std::sync::Mutex::new(vec![]);
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let cc_started = Instant::now();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(todo.len()).max(1);
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -243,6 +244,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
             });
         }
     });
+    crate::timings::add("cc", cc_started.elapsed());
     if let Some((name, c, e)) = failure.into_inner().unwrap() {
         ui::error(&format!("internal error: the generated C for {} did not compile. This is a compiler bug.", name));
         eprintln!("{}", e);
@@ -274,7 +276,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     if crate::toolchain::target_os(opts) == "linux" {
         cmd.arg("-ldl");
     }
-    match cmd.output() {
+    match crate::timings::time("link", || cmd.output()) {
         Ok(o) if o.status.success() => {}
         Ok(o) => {
             ui::error("internal error: the program's object files did not link. This is a compiler bug.");

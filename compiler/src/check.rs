@@ -900,6 +900,7 @@ impl<'a> Checker<'a> {
 
     /// Checks a program of one or more files; the first is the entry file.
     pub fn run_modules(mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
+        let check_started = std::time::Instant::now();
         let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
         let progs: Vec<&'a ast::Program> = mods.iter().map(|m| &m.ast).collect();
         self.module_names = names.clone();
@@ -1067,12 +1068,13 @@ impl<'a> Checker<'a> {
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
         let program = ir::Program { structs, enums, fns, tests, benches, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
-        let mut targs = crate::typeargs::check(&program, &copied, &names);
+        crate::timings::add("check", check_started.elapsed());
+        let mut targs = crate::timings::time("typeargs", || crate::typeargs::check(&program, &copied, &names));
         if !targs.is_empty() {
             crate::diag::normalize(&mut targs);
             return (None, targs);
         }
-        let mut moves = crate::moves::check(&program, self.src);
+        let mut moves = crate::timings::time("moves", || crate::moves::check(&program, self.src));
         if !moves.is_empty() {
             moves.append(&mut warnings);
             crate::diag::normalize(&mut moves);
