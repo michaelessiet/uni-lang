@@ -1,3 +1,4 @@
+// The `hash` module, against known answers.
 import hash
 
 fn main() {

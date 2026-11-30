@@ -1,3 +1,5 @@
+// `date` patterns, RFC 2822 and HTTP dates, and time zones from the system database and
+// from POSIX rules.
 import date
 
 fn main(): Result<void> {

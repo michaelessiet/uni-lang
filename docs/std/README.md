@@ -38,7 +38,7 @@ The rules that hold across the library:
 | [`path`](path.md) | Joining, normalizing and taking apart paths; relative paths; globs; walking a directory tree |
 | [`os`](os.md) | Command-line arguments, environment variables, the current directory, exiting |
 | [`process`](process.md) | Running other programs, with pipes, environment and working folder |
-| [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly |
+| [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
@@ -52,7 +52,7 @@ The rules that hold across the library:
 | [`csv`](csv.md) | Reading and writing CSV, from text, files or pieces as they arrive |
 | [`url`](url.md) | Parsing, building and resolving URLs; query strings; percent-encoding |
 | [`net`](net.md) | TCP connections and servers, with TLS |
-| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex` and `Channel` |
+| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex` and `Channel` (experimental) |
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |

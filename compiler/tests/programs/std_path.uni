@@ -1,3 +1,4 @@
+// The `path` module: joining, normalizing, parts, relative paths, globs and walking.
 import file
 import fs
 import path

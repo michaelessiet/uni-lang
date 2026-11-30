@@ -8,7 +8,7 @@
 //!
 //! ```uni,no_run
 //! import http
-//! import signal
+//! @experimental import signal
 //!
 //! async fn main(): Result<void> {
 //!     const stop = signal.shutdown()?       // SIGINT and SIGTERM

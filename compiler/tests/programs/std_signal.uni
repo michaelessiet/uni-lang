@@ -1,4 +1,5 @@
-import signal
+// The `signal` module: listening in async code and on a thread, `try_next`, `ignore`.
+@experimental import signal
 import time
 
 async fn main(): Result<void> {

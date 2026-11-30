@@ -1,12 +1,18 @@
 # `sync`
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change in
+> a minor release. It may move into the runtime, with a read-write lock, atomics and `select`,
+> and change shape on the way. Importing it warns (W0003) unless the import is written
+> `@experimental import sync` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 Ways for tasks and threads to wait for each other, beyond the built-in `Mutex` and `Channel`:
 a `Semaphore` that lets a set number in at once, and a `WaitGroup` that waits until a count of
 jobs is done. Written in Uni over `Mutex` and `Channel`
 ([`compiler/std/sync.uni`](../../compiler/std/sync.uni)).
 
 ```uni
-import sync
+@experimental import sync
 import time
 
 async fn fetch(n: i64, gate: sync.Semaphore, done: sync.WaitGroup): i64 {

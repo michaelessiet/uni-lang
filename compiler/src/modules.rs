@@ -54,7 +54,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "postgres", "mysql", "redis", "mongodb", "bson", "template"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "postgres", "mysql", "redis", "mongodb", "bson", "template", "signal", "sync"];
 
 pub fn std_source(name: &str) -> Option<&'static str> {
     STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)

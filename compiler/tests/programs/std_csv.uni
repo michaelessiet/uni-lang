@@ -1,3 +1,4 @@
+// The `csv` module: quoting, line ends, options, errors, pieces, tables, files.
 import csv
 import file
 import fs

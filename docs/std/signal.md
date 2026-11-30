@@ -1,12 +1,18 @@
 # `signal`
 
+> **Experimental.** This module is not covered by the stability guarantee yet and may change in
+> a minor release. How listeners are made and closed may change as the runtime gains other ways
+> to wait. Importing it warns (W0003) unless the import is written `@experimental import
+> signal` or the package sets `experimental = true` under `[features]`
+> ([docs/stability.md](../stability.md)).
+
 Signals from the operating system, such as `SIGINT` from Ctrl-C and `SIGTERM` from a service
 manager or `docker stop`, for a program that stops cleanly. Written in Uni
 ([`compiler/std/signal.uni`](../../compiler/std/signal.uni)), over a small part of the runtime.
 
 ```uni
 import http
-import signal
+@experimental import signal
 
 async fn hello(req: http.Request): http.Response {
     return http.text(200, "hello")

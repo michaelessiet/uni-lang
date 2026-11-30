@@ -1,4 +1,5 @@
-import sync
+// The `sync` module: a semaphore and a wait group, in tasks and on threads.
+@experimental import sync
 import time
 
 async fn fetch(n: i64, gate: sync.Semaphore, done: sync.WaitGroup, active: Mutex<i64>, most: Mutex<i64>): i64 {
