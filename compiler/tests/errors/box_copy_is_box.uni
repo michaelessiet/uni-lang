@@ -1,0 +1,8 @@
+// `.copy()` of a `Box<T>` gives a `Box<T>`, not the `T` inside.
+
+fn main() {
+    const n = Box.new(41)
+    print(n.copy() + 1)
+    const x: i32 = n.copy()
+    print(x)
+}

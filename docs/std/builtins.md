@@ -182,6 +182,7 @@ returns `Result<void>` prints `error: <message>` and exits with status 1 when it
 | | |
 |---|---|
 | `Box.new(value)` | Moves a value to the heap; needed for recursive types and `Box<any I>` |
+| `b.copy()` | A new box holding a copy of the value; where a `T` is wanted (`const p: Point = b.copy()`, an argument) just the value is copied |
 | `shared value`, `shared mut value` | A reference-counted handle; `shared` data never changes, `shared mut` data changes through any handle |
 | `weak handle` | A handle that does not keep the object alive; `w.get()` gives `shared T?` |
 | `ref_count(h)`, `same(a, b)` | The count; whether two handles point at one object |
