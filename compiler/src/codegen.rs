@@ -43,6 +43,26 @@ fn struct_layout(fields: &[(u64, u64)]) -> (u64, u64) {
 }
 
 pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
+    size_align_in(t, l, &mut vec![])
+}
+
+/// `open` holds the structs and enums whose layout is being worked out. A type that contains
+/// itself has no size; the checker reports it, and the bodies it goes on to check see a size
+/// of 8 rather than recursing for ever.
+fn size_align_in(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
+    if matches!(t, Ty::Struct(_) | Ty::Enum(_)) {
+        if open.contains(t) {
+            return (8, 8);
+        }
+        open.push(t.clone());
+        let r = size_align_open(t, l, open);
+        open.pop();
+        return r;
+    }
+    size_align_open(t, l, open)
+}
+
+fn size_align_open(t: &Ty, l: &Layouts, open: &mut Vec<Ty>) -> (u64, u64) {
     match t {
         Ty::Int(k) => ((k.bits() / 8) as u64, (k.bits() / 8) as u64),
         Ty::F32 | Ty::Char => (4, 4),
@@ -65,20 +85,20 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
             if is_ptr_box(&inner) {
                 (8, 8)
             } else {
-                struct_layout(&[(1, 1), size_align(inner, l)])
+                struct_layout(&[(1, 1), size_align_in(inner, l, open)])
             }
         }
         Ty::Result(a, b) => {
-            let (sa, aa) = size_align(a, l);
-            let (sb, ab) = size_align(b, l);
+            let (sa, aa) = size_align_in(a, l, open);
+            let (sb, ab) = size_align_in(b, l, open);
             struct_layout(&[(1, 1), (sa.max(sb), aa.max(ab))])
         }
-        Ty::Tuple(ts) => struct_layout(&ts.iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
+        Ty::Tuple(ts) => struct_layout(&ts.iter().map(|t| size_align_in(t, l, open)).collect::<Vec<_>>()),
         Ty::Array(e, n) => {
-            let (s, a) = size_align(e, l);
+            let (s, a) = size_align_in(e, l, open);
             (s * n, a)
         }
-        Ty::Struct(id) => struct_layout(&l.structs[*id].iter().map(|t| size_align(t, l)).collect::<Vec<_>>()),
+        Ty::Struct(id) => struct_layout(&l.structs[*id].iter().map(|t| size_align_in(t, l, open)).collect::<Vec<_>>()),
         Ty::Enum(id) => {
             let vs = &l.enums[*id];
             if vs.iter().all(|v| v.is_empty()) {
@@ -87,7 +107,7 @@ pub fn size_align(t: &Ty, l: &Layouts) -> (u64, u64) {
             let mut us = 0;
             let mut ua = 1;
             for v in vs {
-                let (s, a) = struct_layout(&v.iter().map(|t| size_align(t, l)).collect::<Vec<_>>());
+                let (s, a) = struct_layout(&v.iter().map(|t| size_align_in(t, l, open)).collect::<Vec<_>>());
                 us = us.max(s);
                 ua = ua.max(a);
             }

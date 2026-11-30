@@ -1,0 +1,23 @@
+// A type that contains itself has no size; with a method taking it as `self`, working out
+// how the method takes it once recursed for ever. Found by uni-fuzz.
+enum Fail implements Display {
+    Wrapped(f: Fail)
+    Empty
+
+    fn display(self): String {
+        return "fail"
+    }
+}
+
+struct Node {
+    next: Node?
+    n: i64
+
+    fn value(self): i64 {
+        return self.n
+    }
+}
+
+fn main() {
+    print(Fail.Empty)
+}
