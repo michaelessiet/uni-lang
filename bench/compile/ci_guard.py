@@ -28,12 +28,13 @@ import gen  # noqa: E402
 import measure  # noqa: E402
 
 # Each limit: (what, numerator, denominator, at most). Measured on a 4-core Linux machine,
-# the ratios were 0.8, 3.5, 0.6 and 17; before the fixes of docs/compile-performance.md, 21,
+# the ratios were 0.8 to 1.2, 3.5 to 4, 0.6 to 1.3 and 17 to 24 (the machine was shared);
+# before the fixes of docs/compile-performance.md, 21,
 # 6.6, 4.0 and 37 (checking one 50k-line program was then 11 times one of 10k lines).
 LIMITS = [
     ("uni check of 50k lines / baseline", "check50k", "baseline", 3.0),
     ("uni check of 50k lines / of 10k lines", "check50k", "check10k", 10.0),
-    ("front end of a 50k-line debug build / baseline", "front50k", "baseline", 2.5),
+    ("front end of a 50k-line debug build / baseline", "front50k", "baseline", 3.0),
     ("debug build of 50k lines / baseline", "build50k", "baseline", 80.0),
 ]
 

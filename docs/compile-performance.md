@@ -275,10 +275,10 @@ and fails when a ratio goes over its limit:
 
 | Ratio | Limit | Now | Before these fixes |
 |---|---|---|---|
-| `uni check` of `lines50k` / baseline | 3 | 0.8 | 21 |
+| `uni check` of `lines50k` / baseline | 3 | 0.8 to 1.2 | 21 |
 | `uni check` of `lines50k` / of `lines10k` | 10 | 3.5 | 6.6 (11 for one program) |
-| front end of the `lines50k` build / baseline | 2.5 | 0.6 | 4.0 |
-| debug build of `lines50k` / baseline | 80 | 17 | 37 |
+| front end of the `lines50k` build / baseline | 3 | 0.6 to 1.3 | 4.0 |
+| debug build of `lines50k` / baseline | 80 | 17 to 24 | 37 |
 
 The limits are several times what the compiler takes now, so noise does not trip them. The
 first and third are below what it took before these fixes, so the quadratic behaviour above
