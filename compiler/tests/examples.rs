@@ -504,6 +504,27 @@ fn debug_traps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A file of tests has no `main`: `uni check` and `uni test` take it, and `uni build` (with
+/// `--emit-c` too) and `uni run` say that a program needs one.
+#[test]
+fn tests_without_main() {
+    let dir = std::env::temp_dir().join(format!("uni-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("only_tests.uni");
+    std::fs::write(&path, "test \"adds\" {\n    assert 1 + 1 == 2\n}\n").unwrap();
+    let p = path.to_str().unwrap();
+    let exe = dir.join("only_tests");
+    assert!(uni(&["check", p]).status.success());
+    assert!(uni(&["test", p]).status.success());
+    for args in [vec!["build", "--emit-c", p, "-o", "-"], vec!["build", p, "-o", exe.to_str().unwrap()], vec!["run", p]] {
+        let out = uni(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{:?}: {}", args, stderr);
+        assert!(stderr.contains("E0502") && stderr.contains("uni test"), "{:?}: {}", args, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Programs of several files that must not compile: each folder in `compiler/tests/modules/`,
 /// with the exact output of `uni check` beside it.
 #[test]

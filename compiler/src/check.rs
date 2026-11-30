@@ -947,10 +947,12 @@ impl<'a> Checker<'a> {
         let has_tests = self.fns.iter().any(|f| f.test_name.is_some());
         {
             match main {
-                None if test_mode || has_tests => {}
+                None if test_mode => {}
                 None => {
                     let end = self.src.text.len() as u32;
-                    self.err(Diagnostic::new("E0502", "the program has no `main` function", Span::empty_at(end.min(0)), "a program starts at `fn main()`"));
+                    // A file of tests is run by `uni test`, which needs no `main`.
+                    let label = if has_tests { "a program starts at `fn main()`; `uni test` runs the tests of a file without one" } else { "a program starts at `fn main()`" };
+                    self.err(Diagnostic::new("E0502", "the program has no `main` function", Span::empty_at(end.min(0)), label));
                 }
                 Some(f) => {
                     let info = &self.fns[f];
