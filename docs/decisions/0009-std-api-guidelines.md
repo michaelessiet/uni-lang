@@ -102,5 +102,11 @@ With deprecated aliases: `postgres.open`, `open_blocking`, `config`; `mysql.open
 and, without `replace` since the new name is in another module, `http.encode` and
 `http.decode`. They are removed in a later minor release.
 
+The concurrency primitives added at the same time (decision 0008: `ch.receive_timeout(ms)`
+with `_blocking`, `ch.is_closed()`, `RwLock`, `Atomic`) were checked against the guidelines
+and agree with them. One difference is kept and written down: a channel has a separate
+`receive_timeout(ms)`, while a Redis subscriber's `receive(timeout_ms)` takes the limit as a
+parameter, since it limits each read of its connection.
+
 Programs that use `postgres`, `mysql`, `redis` or `bson` no longer need `@experimental` or
 `[features] experimental`, and from 1.0 those modules are covered by the stability guarantee.

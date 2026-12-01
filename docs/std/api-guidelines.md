@@ -192,6 +192,17 @@ Pure work (parsing, encoding, hashing, building values) is neither.
 Operations that exist only in async code, because what they serve is async (a router's
 handlers, middleware, a WebSocket), are listed in `ASYNC_ONLY` in the check with the reason.
 
+The built-in types follow the same rules ([builtins.md](builtins.md)): `ch.receive()` and
+`receive_blocking()`, `ch.receive_timeout(ms)` and `receive_timeout_blocking(ms)`, whose error
+ends in `timed out` as every time limit's does, and `ch.is_closed()`. `Mutex.new`,
+`RwLock.new` and `Atomic.new` make values with `T.new`, as built-in types do; `Atomic`'s
+`fetch_add`, `compare_exchange` and the others keep the names other languages give them.
+
+A wait with a time limit is either a separate method, `receive_timeout(ms)` as on channels, or
+a parameter of a client that limits each read, `sub.receive(timeout_ms)` on a Redis
+subscriber. A new one takes the first form for a value that waits as a channel does, and the
+second for a client with a network connection under it.
+
 ## Data
 
 **Bytes (checked).** Taken as `[u8]`, so a list, an array or a slice can be passed; given back
