@@ -1,0 +1,115 @@
+// A service backed by databases, for the soak test: each request runs statements through a
+// PostgreSQL, MariaDB or Redis pool and answers with JSON. bench/load/soak.py runs it.
+//
+//     PG_URL=postgres://... MYSQL_URL=mysql://... REDIS_URL=redis://... ./db_server 8090
+import http
+import json
+@experimental import mysql
+import os
+@experimental import postgres
+@experimental import redis
+@experimental import signal
+import sql
+
+struct App {
+    pg: postgres.Database
+    my: mysql.Database
+    kv: redis.Client
+}
+
+fn failed(e: Error): http.Response {
+    return http.text(500, "{e.message}\n")
+}
+
+fn id_of(req: http.Request): i64 {
+    return i64.parse(req.param("id") ?? "0".copy()) ?? 0
+}
+
+async fn pg_get(req: http.Request, app: shared App): http.Response {
+    const id = id_of(req) % 100
+    return match await app.pg.query("select id, balance from accounts where id = $1", [sql.int(id)]) {
+        Ok(rows) => {
+            var v = json.object()
+            v.set("id", json.int(rows[0].int("id")))
+            v.set("balance", json.int(rows[0].int("balance")))
+            http.json(200, v)
+        }
+        Err(e) => failed(e),
+    }
+}
+
+async fn pg_transfer(req: http.Request, app: shared App): http.Response {
+    const a = id_of(req) % 100
+    const b = (a + 1) % 100
+    const lo = if a < b { a } else { b }
+    const hi = if a < b { b } else { a }
+    const r = await app.pg.transaction(async (tx) => {
+        _ = await tx.exec("update accounts set balance = balance - 1 where id = $1", [sql.int(lo)])?
+        _ = await tx.exec("update accounts set balance = balance + 1 where id = $1", [sql.int(hi)])?
+    })
+    return match r {
+        Ok(_) => http.text(200, "ok"),
+        Err(e) => failed(e),
+    }
+}
+
+async fn my_get(req: http.Request, app: shared App): http.Response {
+    const id = id_of(req) % 100
+    return match await app.my.query("select id, balance from accounts where id = ?", [sql.int(id)]) {
+        Ok(rows) => {
+            var v = json.object()
+            v.set("id", json.int(rows[0].int("id")))
+            v.set("balance", json.int(rows[0].int("balance")))
+            http.json(200, v)
+        }
+        Err(e) => failed(e),
+    }
+}
+
+async fn kv_incr(req: http.Request, app: shared App): http.Response {
+    const key = "soak:{id_of(req) % 100}"
+    return match await app.kv.incr(key) {
+        Ok(n) => http.text(200, "{n}"),
+        Err(e) => failed(e),
+    }
+}
+
+async fn stop_on_signal(server: http.Server) {
+    match signal.shutdown() {
+        Ok(s) => {
+            _ = await s.receive()
+            server.stop()
+        }
+        Err(_) => {}
+    }
+}
+
+async fn main(): Result<void> {
+    const args = os.args()
+    const port = if args.len > 1 { i64.parse(args[1]) ?? 8090 } else { 8090 }
+    const pg = await postgres.connect(os.env("PG_URL") ?? "postgres://postgres@127.0.0.1:55711/bench".copy())?
+    const my = await mysql.connect(os.env("MYSQL_URL") ?? "mysql://bench:secret@127.0.0.1:33711/bench".copy())?
+    const kv = await redis.connect(os.env("REDIS_URL") ?? "redis://127.0.0.1:6711".copy())?
+    for setup in ["drop table if exists accounts", "create table accounts (id int primary key, balance bigint not null)"] {
+        _ = await pg.exec(setup)?
+        _ = await my.exec(setup)?
+    }
+    for i in 0..100 {
+        _ = await pg.exec("insert into accounts values ($1, 1000)", [sql.int(i)])?
+        _ = await my.exec("insert into accounts values (?, 1000)", [sql.int(i)])?
+    }
+    const app = shared App { pg: pg, my: my, kv: kv }
+    var r = http.Router {}
+    r.get("/pg/:id", (req) => pg_get(req, app))
+    r.post("/pg/:id", (req) => pg_transfer(req, app))
+    r.get("/maria/:id", (req) => my_get(req, app))
+    r.get("/redis/:id", (req) => kv_incr(req, app))
+    const server = http.listen(port, http.Config { handler_timeout_ms: 5000 })?
+    stop_on_signal(server).detach()
+    print("listening on {server.port()}")
+    await server.serve(r)?
+    await app.pg.copy().close()
+    await app.my.copy().close()
+    app.kv.copy().close()
+    print("stopped")
+}

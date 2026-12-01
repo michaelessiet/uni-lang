@@ -12,7 +12,10 @@ For a larger, everyday workload (text, files, parsing, hash maps, sorting,
 threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 
 For the language server on a large project, see [lsp/](#the-language-server) below; for
-compile time and memory on large generated projects, [compile/](#compile-time).
+compile time and memory on large generated projects, [compile/](#compile-time). For the
+standard library under sustained load (the http server and client, the database pools, soak
+tests for leaks, the async runtime under stress), see [load/](load/) and
+[docs/performance.md](../docs/performance.md).
 
 ## What is measured
 

@@ -1,0 +1,67 @@
+// The server the load tests drive: a static route, a JSON echo, a handler that waits on a
+// timer, and a streamed response. It serves until SIGINT or SIGTERM, then stops gracefully.
+//
+//     uni build --release bench/load/server.uni -o server
+//     ./server 8080            # plain HTTP
+//     ./server 8443 cert.pem key.pem
+import http
+import json
+import os
+@experimental import signal
+import time
+
+async fn plaintext(req: http.Request): http.Response {
+    return http.text(200, "Hello, World!")
+}
+
+async fn echo(req: http.Request): http.Response {
+    return match req.json() {
+        Ok(v) => http.json(200, v),
+        Err(e) => http.text(400, "{e.message}\n"),
+    }
+}
+
+async fn sleep(req: http.Request): http.Response {
+    await time.sleep(10)
+    return http.text(200, "slept")
+}
+
+async fn chunks(ch: Channel<String>) {
+    for i in 0..8 {
+        ch.send("chunk {i} of a streamed response\n")
+        await time.sleep(0)
+    }
+    ch.close()
+}
+
+async fn stream(req: http.Request): http.Response {
+    const ch = Channel<String>.new()
+    chunks(ch).detach()
+    return http.stream(200, "text/plain", ch)
+}
+
+async fn stop_on_signal(server: http.Server) {
+    match signal.shutdown() {
+        Ok(s) => {
+            _ = await s.receive()
+            server.stop()
+        }
+        Err(_) => {}
+    }
+}
+
+async fn main(): Result<void> {
+    const args = os.args()
+    const port = if args.len > 1 { i64.parse(args[1]) ?? 8080 } else { 8080 }
+    var r = http.Router {}
+    r.get("/plaintext", plaintext)
+    r.post("/echo", echo)
+    r.get("/sleep", sleep)
+    r.get("/stream", stream)
+    const cfg = http.Config { max_connections: 20000, idle_timeout_ms: 120000 }
+    const server = if args.len > 3 { http.listen_tls(port, args[2], args[3], cfg)? } else { http.listen(port, cfg)? }
+    stop_on_signal(server).detach()
+    print("listening on {server.port()}")
+    await server.serve(r)?
+    print("stopped")
+}

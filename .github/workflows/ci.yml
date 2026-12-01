@@ -69,6 +69,18 @@ jobs:
       - name: Compile-time guard (Linux)
         if: runner.os == 'Linux'
         run: (cd compiler && cargo build --release) && python3 bench/compile/ci_guard.py
+      # The load smoke test (docs/performance.md): an http server under wrk for 30 s, which
+      # must answer every request and come back to idle afterwards (the same descriptors, no
+      # tasks, timers or waits left over), then the same under AddressSanitizer, whose
+      # LeakSanitizer checks the graceful shutdown, and the async runtime's stress test.
+      - name: Load smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y wrk
+          (cd compiler && cargo build --release)
+          python3 bench/load/soak.py --smoke
+          python3 bench/load/soak.py --smoke --sanitize address
+          python3 bench/load/stress.py --quick
       # A short fuzzing run over fixed seeds (CONTRIBUTING.md, "Fuzzing"): each generated
       # program must check, give the same output in every build and run clean under ASan and
       # UBSan, and broken versions of it must not crash `uni check`, `uni fmt` or `uni lsp`.

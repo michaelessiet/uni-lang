@@ -1,0 +1,92 @@
+// The http client under load: many requests at once through one Client to a local server.
+// Each request carries a number only it uses and checks that its response echoes it, so a
+// response handed to the wrong request shows; a monitor counts the program's open descriptors
+// to check that the pool keeps to `max_per_host`.
+//
+//     ./client_load http://127.0.0.1:18080 [requests] [at_once] [max_per_host]
+import fs
+import http
+import json
+import os
+import time
+
+struct Count {
+    ok: i64 = 0
+    wrong: i64 = 0
+    failed: i64 = 0
+}
+
+@blocking
+fn open_fds(): i64 {
+    return match fs.list_dir("/proc/self/fd") {
+        Ok(names) => names.len,
+        Err(_) => -1,
+    }
+}
+
+/// Samples the open descriptors every few milliseconds until `stop` is set.
+async fn monitor(peak: Mutex<i64>, stop: Mutex<bool>) {
+    while !stop.lock() {
+        const n = await spawn(() => open_fds())
+        if n > peak.lock() {
+            peak.lock() = n
+        }
+        await time.sleep(2)
+    }
+}
+
+async fn worker(c: http.Client, base: String, first: i64, n: i64, count: Mutex<Count>) {
+    for i in first..first + n {
+        const body = "\{\"n\":{i},\"pad\":\"{"x".repeat(i % 200)}\"\}"
+        match await c.post("{base}/echo", body) {
+            Ok(res) => {
+                const same = match res.json() {
+                    Ok(v) => res.status == 200 && v.get("n").as_int() == Some(i),
+                    Err(_) => false,
+                }
+                if same {
+                    count.lock().ok += 1
+                } else {
+                    count.lock().wrong += 1
+                }
+            }
+            Err(e) => {
+                count.lock().failed += 1
+            }
+        }
+    }
+}
+
+async fn run(base: str, total: i64, at_once: i64, per_host: i64): Result<void> {
+    var c = http.Client { max_per_host: per_host, max_idle_per_host: per_host }
+    const before = await spawn(() => open_fds())
+    const peak = Mutex.new(before)
+    const stop = Mutex.new(false)
+    const mon = monitor(peak, stop)
+    const count = Mutex.new(Count {})
+    const started = time.now_ms()
+    var tasks: List<Task<void>> = []
+    const each = total / at_once
+    for k in 0..at_once {
+        tasks.push(worker(c.copy(), base.copy(), k * each, each, count))
+    }
+    while const t = tasks.pop() {
+        await t
+    }
+    const ms = time.now_ms() - started
+    stop.lock() = true
+    await mon
+    const got = count.lock().copy()
+    const opened = peak.lock() - before
+    print("{at_once} tasks x {each} requests, max_per_host {per_host}: {got.ok} ok, {got.wrong} wrong, {got.failed} failed in {ms} ms = {got.ok * 1000 / ms} requests/s; most connections open at once {opened} (limit {per_host}): {if opened <= per_host { "ok" } else { "OVER" }}")
+    c.close()
+}
+
+async fn main(): Result<void> {
+    const args = os.args()
+    const base = if args.len > 1 { args[1].copy() } else { "http://127.0.0.1:18080".copy() }
+    const total = if args.len > 2 { i64.parse(args[2]) ?? 100000 } else { 100000 }
+    const at_once = if args.len > 3 { i64.parse(args[3]) ?? 1000 } else { 1000 }
+    const per_host = if args.len > 4 { i64.parse(args[4]) ?? 64 } else { 64 }
+    await run(base, total, at_once, per_host)?
+}

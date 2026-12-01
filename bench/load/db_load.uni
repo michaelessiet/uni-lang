@@ -1,0 +1,509 @@
+// The database pools under concurrency: many tasks through one pool, transactions,
+// cancellations, statement time limits, and a server that dies and comes back mid-run.
+// bench/load/db_load.py starts the servers (bench/load/dbs.sh) and runs this.
+//
+//     PG_URL=postgres://... MYSQL_URL=mysql://... REDIS_URL=redis://... ./db_load [phase]
+//
+// Each URL that is set is tested; the phase is `all` (the default) or `restart SECONDS`, which
+// runs statements without a break for SECONDS while bench/load/db_load.py kills and restarts
+// the server, and prints per second how many succeeded and failed.
+@experimental import mysql
+import os
+@experimental import postgres
+import random
+@experimental import redis
+import sql
+import time
+
+const TASKS: i64 = 64
+const QUERIES: i64 = 200
+const POOL: i64 = 16
+
+/// What one phase found.
+struct Tally {
+    ok: i64 = 0
+    failed: i64 = 0
+    wrong: i64 = 0
+    slowest_ms: i64 = 0
+}
+
+fn add(mut t: Tally, other: Tally) {
+    t.ok += other.ok
+    t.failed += other.failed
+    t.wrong += other.wrong
+    if other.slowest_ms > t.slowest_ms {
+        t.slowest_ms = other.slowest_ms
+    }
+}
+
+fn rate(n: i64, ms: i64): i64 {
+    return if ms > 0 { n * 1000 / ms } else { n }
+}
+
+// ---------- SQL databases (PostgreSQL and MariaDB through sql.Database) ----------
+
+/// `$n` for PostgreSQL, `?` for MySQL.
+fn ph(pg: bool, n: i64): String {
+    return if pg { "${n}" } else { "?".copy() }
+}
+
+/// One task's queries: each asks for a number only it uses and checks the answer is that number,
+/// so a reply given to the wrong task shows.
+async fn echo_task<D: sql.Database>(own db: D, pg: bool, task: i64, n: i64): Tally {
+    var t = Tally {}
+    const q = if pg { "select $1::bigint as v" } else { "select cast(? as signed) as v" }
+    for i in 0..n {
+        const want = task * 1000000 + i
+        const started = time.now_ms()
+        match await db.query(q, [sql.int(want)]) {
+            Ok(rows) => {
+                if rows.len == 1 && rows[0].int("v") == want {
+                    t.ok += 1
+                } else {
+                    t.wrong += 1
+                }
+            }
+            Err(e) => {
+                t.failed += 1
+            }
+        }
+        const took = time.now_ms() - started
+        if took > t.slowest_ms {
+            t.slowest_ms = took
+        }
+    }
+    return t
+}
+
+async fn throughput<D: sql.Database>(name: str, own db: D, pg: bool): Tally {
+    const started = time.now_ms()
+    var tasks: List<Task<Tally>> = []
+    for k in 0..TASKS {
+        tasks.push(echo_task(db.copy(), pg, k, QUERIES))
+    }
+    var total = Tally {}
+    while const t = tasks.pop() {
+        add(mut total, await t)
+    }
+    const ms = time.now_ms() - started
+    print("{name} throughput: {TASKS} tasks x {QUERIES} queries, pool {POOL}: {total.ok} ok, {total.wrong} wrong, {total.failed} failed in {ms} ms = {rate(total.ok, ms)} queries/s, slowest {total.slowest_ms} ms")
+    return total
+}
+
+/// Moves money between accounts in transactions; the total must not change.
+async fn transfer_task<D: sql.Database>(own db: D, pg: bool, task: i64, n: i64): Tally {
+    var t = Tally {}
+    var rng = random.seeded((task + 1) as u64)
+    const debit = "update accounts set balance = balance - {ph(pg, 1)} where id = {ph(pg, 2)}"
+    const credit = "update accounts set balance = balance + {ph(pg, 1)} where id = {ph(pg, 2)}"
+    for i in 0..n {
+        const a = rng.int(0, 20)
+        const b = rng.int(0, 20)
+        const amount = rng.int(1, 50)
+        const d = debit.copy()
+        const c = credit.copy()
+        // The rows are locked in the order of their ids, so transfers do not deadlock.
+        const r = await db.transaction(async (tx) => {
+            if a < b {
+                _ = await tx.exec(d, [sql.int(amount), sql.int(a)])?
+                _ = await tx.exec(c, [sql.int(amount), sql.int(b)])?
+            } else {
+                _ = await tx.exec(c, [sql.int(amount), sql.int(b)])?
+                _ = await tx.exec(d, [sql.int(amount), sql.int(a)])?
+            }
+        })
+        if r.is_ok() {
+            t.ok += 1
+        } else {
+            t.failed += 1
+        }
+    }
+    return t
+}
+
+async fn total_balance<D: sql.Database>(own db: D, pg: bool): i64 {
+    const q = if pg { "select sum(balance)::bigint as s from accounts" } else { "select cast(sum(balance) as signed) as s from accounts" }
+    return match await db.query(q) {
+        Ok(rows) => rows[0].int("s"),
+        Err(e) => -1,
+    }
+}
+
+async fn transactions<D: sql.Database>(name: str, own db: D, pg: bool): Result<void> {
+    _ = await db.exec("drop table if exists accounts")?
+    _ = await db.exec("create table accounts (id int primary key, balance bigint not null)")?
+    for i in 0..20 {
+        _ = await db.exec("insert into accounts (id, balance) values ({ph(pg, 1)}, 1000)", [sql.int(i)])?
+    }
+    const started = time.now_ms()
+    var tasks: List<Task<Tally>> = []
+    for k in 0..32 {
+        tasks.push(transfer_task(db.copy(), pg, k, 50))
+    }
+    var total = Tally {}
+    while const t = tasks.pop() {
+        add(mut total, await t)
+    }
+    const ms = time.now_ms() - started
+    const sum = await total_balance(db, pg)
+    print("{name} transactions: {total.ok} committed, {total.failed} failed in {ms} ms = {rate(total.ok, ms)}/s; total balance {sum} (want 20000): {if sum == 20000 { "ok" } else { "WRONG" }}")
+}
+
+/// Statements cancelled at random points while they run, then the pool must still answer
+/// correctly and hold no more connections than it may.
+async fn cancellations<D: sql.Database>(name: str, own db: D, pg: bool, own open: fn(): Task<i64>): Result<void> {
+    var rng = random.seeded(7 as u64)
+    var tasks: List<Task<Tally>> = []
+    const started = time.now_ms()
+    for round in 0..10 {
+        for k in 0..40 {
+            tasks.push(sleeper(db.copy(), pg))
+        }
+        await time.sleep(rng.int(0, 30))
+        while const t = tasks.pop() {
+            t.cancel()
+        }
+    }
+    const after = await echo_task(db.copy(), pg, 99, 200)
+    const conns = await open()
+    print("{name} cancellations: 400 statements cancelled in {time.now_ms() - started} ms; afterwards {after.ok} ok, {after.wrong} wrong, {after.failed} failed; server connections {conns} (pool limit {POOL})")
+}
+
+async fn sleeper<D: sql.Database>(own db: D, pg: bool): Tally {
+    const q = if pg { "select pg_sleep(0.02)" } else { "select sleep(0.02)" }
+    _ = await db.query(q)
+    return Tally {}
+}
+
+/// A statement past the pool's `query_timeout_ms` fails, and the pool goes on.
+async fn query_timeout<D: sql.Database>(name: str, own db: D, pg: bool): Result<void> {
+    const q = if pg { "select pg_sleep(5)" } else { "select sleep(5)" }
+    const started = time.now_ms()
+    const r = await db.query(q)
+    const took = time.now_ms() - started
+    const after = await echo_task(db.copy(), pg, 98, 20)
+    print("{name} query timeout: {if r.is_error() { "error" } else { "NO ERROR" }} after {took} ms (limit 300); then {after.ok} ok, {after.failed} failed")
+    if const e = r.err() {
+        print("  {e.message}")
+    }
+}
+
+/// Statements without a break for `seconds`, while the server is killed and started again.
+async fn restart_phase<D: sql.Database>(name: str, own db: D, pg: bool, seconds: i64): Result<void> {
+    const started = time.now_ms()
+    const stats = Mutex.new(List<Tally>.filled(Tally {}, seconds + 30))
+    var tasks: List<Task<void>> = []
+    for k in 0..16 {
+        tasks.push(restart_worker(db.copy(), pg, k, started, seconds, stats))
+    }
+    while const t = tasks.pop() {
+        await t
+    }
+    report_seconds(name, stats.lock(), seconds)
+}
+
+async fn restart_worker<D: sql.Database>(own db: D, pg: bool, task: i64, started: i64, seconds: i64, stats: Mutex<List<Tally>>) {
+    const q = if pg { "select $1::bigint as v" } else { "select cast(? as signed) as v" }
+    var i = 0
+    while time.now_ms() - started < seconds * 1000 {
+        const want = task * 1000000 + i
+        i += 1
+        const t0 = time.now_ms()
+        const r = await db.query(q, [sql.int(want)])
+        const took = time.now_ms() - t0
+        const sec = (t0 - started) / 1000
+        match r {
+            Ok(rows) => {
+                if rows.len == 1 && rows[0].int("v") == want {
+                    stats.lock()[sec].ok += 1
+                } else {
+                    stats.lock()[sec].wrong += 1
+                }
+            }
+            Err(e) => {
+                stats.lock()[sec].failed += 1
+                // A server that is down refuses at once; do not spin.
+                await time.sleep(50)
+            }
+        }
+        if took > stats.lock()[sec].slowest_ms {
+            stats.lock()[sec].slowest_ms = took
+        }
+    }
+}
+
+fn report_seconds(name: str, stats: [Tally], seconds: i64) {
+    var line = "{name} restart timeline (ok/failed per second):"
+    var total = Tally {}
+    for s in 0..seconds + 1 {
+        const t = stats[s]
+        line.push(" {t.ok}/{t.failed}")
+        add(mut total, t)
+    }
+    print(line)
+    print("{name} restart: {total.ok} ok, {total.failed} failed, {total.wrong} wrong, slowest statement {total.slowest_ms} ms")
+}
+
+async fn pg_connections(url: String): i64 {
+    const db = await postgres.connect(url) ?? return -1
+    const rows = await db.query("select count(*)::bigint as n from pg_stat_activity where datname = 'bench' and pid <> pg_backend_pid()") ?? return -1
+    const n = rows[0].int("n")
+    await db.close()
+    return n
+}
+
+async fn mysql_connections(url: String): i64 {
+    const db = await mysql.connect(url) ?? return -1
+    const rows = await db.query("select cast(count(*) as signed) as n from information_schema.processlist where db = 'bench' and id <> connection_id()") ?? return -1
+    const n = rows[0].int("n")
+    await db.close()
+    return n
+}
+
+async fn postgres_all(url: str, phase: str, seconds: i64): Result<void> {
+    var cfg = postgres.parse_url(url)?
+    cfg.max_connections = POOL
+    cfg.query_timeout_ms = 300
+    cfg.connect_timeout_ms = 2000
+    cfg.acquire_timeout_ms = 10000
+    const db = await postgres.connect_with(cfg)?
+    if phase == "restart" {
+        await restart_phase("postgres", db.copy(), true, seconds)?
+        await db.close()
+        return
+    }
+    _ = await throughput("postgres", db.copy(), true)
+    await transactions("postgres", db.copy(), true)?
+    const u = url.copy()
+    await cancellations("postgres", db.copy(), true, () => pg_connections(u.copy()))?
+    await query_timeout("postgres", db.copy(), true)?
+    await db.close()
+}
+
+async fn mysql_all(url: str, phase: str, seconds: i64): Result<void> {
+    var cfg = mysql.parse_url(url)?
+    cfg.max_connections = POOL
+    cfg.query_timeout_ms = 300
+    cfg.acquire_timeout_ms = 10000
+    const db = await mysql.connect_with(cfg)?
+    if phase == "restart" {
+        await restart_phase("mariadb", db.copy(), false, seconds)?
+        await db.close()
+        return
+    }
+    _ = await throughput("mariadb", db.copy(), false)
+    await transactions("mariadb", db.copy(), false)?
+    const u = url.copy()
+    await cancellations("mariadb", db.copy(), false, () => mysql_connections(u.copy()))?
+    await query_timeout("mariadb", db.copy(), false)?
+    await db.close()
+}
+
+// ---------- Redis ----------
+
+async fn redis_task(r: redis.Client, task: i64, n: i64): Tally {
+    var t = Tally {}
+    for i in 0..n {
+        const key = "load:{task}"
+        const want = "{task}-{i}"
+        const started = time.now_ms()
+        match await r.set(key, want) {
+            Ok(_) => {}
+            Err(_) => {
+                t.failed += 1
+                continue
+            }
+        }
+        match await r.get(key) {
+            Ok(v) => {
+                if v == Some(want) {
+                    t.ok += 1
+                } else {
+                    t.wrong += 1
+                }
+            }
+            Err(_) => {
+                t.failed += 1
+            }
+        }
+        const took = time.now_ms() - started
+        if took > t.slowest_ms {
+            t.slowest_ms = took
+        }
+    }
+    return t
+}
+
+async fn redis_transfer(r: redis.Client, task: i64, n: i64): Tally {
+    var t = Tally {}
+    var rng = random.seeded((task + 1) as u64)
+    for i in 0..n {
+        const a = rng.int(0, 20)
+        const b = rng.int(0, 20)
+        const amount = rng.int(1, 50)
+        var p = redis.Pipeline {}
+        p.cmd(["DECRBY", "acct:{a}", "{amount}"])
+        p.cmd(["INCRBY", "acct:{b}", "{amount}"])
+        if (await r.multi(p)).is_ok() {
+            t.ok += 1
+        } else {
+            t.failed += 1
+        }
+    }
+    return t
+}
+
+async fn redis_sleeper(r: redis.Client, k: i64) {
+    _ = await r.cmd(["BLPOP", "load:empty:{k}", "0.02"])
+}
+
+async fn redis_clients(r: redis.Client): i64 {
+    const reply = await r.cmd(["CLIENT", "LIST"]) ?? return -1
+    const text = reply.as_text() ?? return -1
+    var n = 0
+    for line in text.lines() {
+        if line.contains("name=uniload") {
+            n += 1
+        }
+    }
+    return n
+}
+
+async fn redis_restart_worker(r: redis.Client, task: i64, started: i64, seconds: i64, stats: Mutex<List<Tally>>) {
+    var i = 0
+    while time.now_ms() - started < seconds * 1000 {
+        const key = "load:{task}"
+        const want = "{task}-{i}"
+        i += 1
+        const t0 = time.now_ms()
+        const sec = (t0 - started) / 1000
+        const ok = match await r.set(key, want) {
+            Ok(_) => match await r.get(key) {
+                Ok(v) => if v == Some(want) { 1 } else { 2 },
+                Err(_) => 0,
+            },
+            Err(_) => 0,
+        }
+        const took = time.now_ms() - t0
+        if ok == 1 {
+            stats.lock()[sec].ok += 1
+        } else if ok == 2 {
+            stats.lock()[sec].wrong += 1
+        } else {
+            stats.lock()[sec].failed += 1
+            await time.sleep(50)
+        }
+        if took > stats.lock()[sec].slowest_ms {
+            stats.lock()[sec].slowest_ms = took
+        }
+    }
+}
+
+async fn redis_all(url: str, phase: str, seconds: i64): Result<void> {
+    var cfg = redis.parse_url(url)?
+    cfg.max_connections = POOL
+    cfg.timeout_ms = 300
+    cfg.acquire_timeout_ms = 10000
+    cfg.app_name = "uniload".copy()
+    const r = await redis.connect_with(cfg)?
+    if phase == "restart" {
+        const started = time.now_ms()
+        const stats = Mutex.new(List<Tally>.filled(Tally {}, seconds + 30))
+        var tasks: List<Task<void>> = []
+        for k in 0..16 {
+            tasks.push(redis_restart_worker(r.copy(), k, started, seconds, stats))
+        }
+        while const t = tasks.pop() {
+            await t
+        }
+        report_seconds("redis", stats.lock(), seconds)
+        r.close()
+        return
+    }
+    // Throughput: a SET and a GET of a value only this task writes.
+    var started = time.now_ms()
+    var tasks: List<Task<Tally>> = []
+    for k in 0..TASKS {
+        tasks.push(redis_task(r.copy(), k, QUERIES))
+    }
+    var total = Tally {}
+    while const t = tasks.pop() {
+        add(mut total, await t)
+    }
+    var ms = time.now_ms() - started
+    print("redis throughput: {TASKS} tasks x {QUERIES} SET+GET, pool {POOL}: {total.ok} ok, {total.wrong} wrong, {total.failed} failed in {ms} ms = {rate(total.ok * 2, ms)} commands/s, slowest {total.slowest_ms} ms")
+    // Transactions: MULTI/EXEC transfers keep the total.
+    for i in 0..20 {
+        _ = await r.set("acct:{i}", "1000")?
+    }
+    started = time.now_ms()
+    var tx: List<Task<Tally>> = []
+    for k in 0..32 {
+        tx.push(redis_transfer(r.copy(), k, 50))
+    }
+    var committed = Tally {}
+    while const t = tx.pop() {
+        add(mut committed, await t)
+    }
+    ms = time.now_ms() - started
+    var sum = 0
+    for i in 0..20 {
+        sum += i64.parse(await r.get("acct:{i}")? ?? "0".copy()) ?? 0
+    }
+    print("redis transactions: {committed.ok} committed, {committed.failed} failed in {ms} ms; total {sum} (want 20000): {if sum == 20000 { "ok" } else { "WRONG" }}")
+    // Cancellations.
+    var rng = random.seeded(7 as u64)
+    var sleepers: List<Task<void>> = []
+    for round in 0..10 {
+        for k in 0..40 {
+            sleepers.push(redis_sleeper(r.copy(), k))
+        }
+        await time.sleep(rng.int(0, 30))
+        while const t = sleepers.pop() {
+            t.cancel()
+        }
+    }
+    const after = await redis_task(r.copy(), 99, 200)
+    print("redis cancellations: 400 commands cancelled; afterwards {after.ok} ok, {after.wrong} wrong, {after.failed} failed; server connections {await redis_clients(r)} (pool limit {POOL})")
+    // A read past `timeout_ms`.
+    const t0 = time.now_ms()
+    const slow = await r.cmd(["BLPOP", "load:never", "5"])
+    const took = time.now_ms() - t0
+    const again = await redis_task(r.copy(), 98, 20)
+    print("redis timeout: {if slow.is_error() { "error" } else { "NO ERROR" }} after {took} ms (limit 300); then {again.ok} ok, {again.failed} failed")
+    if const e = slow.err() {
+        print("  {e.message}")
+    }
+    r.close()
+}
+
+async fn main(): Result<void> {
+    const args = os.args()
+    const phase = if args.len > 1 { args[1].copy() } else { "all".copy() }
+    const seconds = if args.len > 2 { i64.parse(args[2]) ?? 20 } else { 20 }
+    const only = os.env("DB_ONLY") ?? "".copy()
+    if const url = os.env("PG_URL") {
+        if only.len == 0 || only == "pg" {
+            match await postgres_all(url, phase, seconds) {
+                Ok(_) => {}
+                Err(e) => print("postgres: FAILED: {e.message}"),
+            }
+        }
+    }
+    if const url = os.env("MYSQL_URL") {
+        if only.len == 0 || only == "maria" {
+            match await mysql_all(url, phase, seconds) {
+                Ok(_) => {}
+                Err(e) => print("mariadb: FAILED: {e.message}"),
+            }
+        }
+    }
+    if const url = os.env("REDIS_URL") {
+        if only.len == 0 || only == "redis" {
+            match await redis_all(url, phase, seconds) {
+                Ok(_) => {}
+                Err(e) => print("redis: FAILED: {e.message}"),
+            }
+        }
+    }
+}
