@@ -1,7 +1,7 @@
 // The redis module without a server: the protocol both ways, replies that arrive in pieces,
 // URLs, and a client talking to a small fake server.
 import net
-@experimental import redis
+import redis
 import time
 
 fn bytes(text: str): List<u8> {

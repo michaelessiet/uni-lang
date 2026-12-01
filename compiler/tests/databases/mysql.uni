@@ -2,7 +2,7 @@
 // More URLs (other users, plugins or TLS modes), separated by spaces, may be given in
 // UNI_TEST_MYSQL_MORE_URLS; each is logged in to and checked for TLS as its ssl-mode says.
 // The output is the same on both servers. `compiler/tests/databases.rs` runs this.
-@experimental import mysql
+import mysql
 import net
 import os
 import sql

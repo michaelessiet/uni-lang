@@ -5,13 +5,13 @@
 // client: 0 PostgreSQL, 1 MySQL, 2 Redis and 3 MongoDB, each of which signs in and runs a
 // few commands.
 // dict: \x7fTURN\x7f R\x00\x00\x00\x08\x00\x00\x00\x00 Z\x00\x00\x00\x05I T\x00\x00 D\x00\x00 C\x00\x00\x00 E\x00\x00 S\x00\x00 K\x00\x00\x00\x0c 1\x00\x00\x00\x04 2\x00\x00\x00\x04 n\x00\x00\x00\x04 \xff\xff\xff\xff \x00\x00\x00\x02 \x0a \xfe \xff \xfb \xfc \xfd \x00\x00\x00 +OK\r\n $-1\r\n *2\r\n :1\r\n %1\r\n ok \xdd\x07\x00\x00 cursor firstBatch nextBatch maxWireVersion isWritablePrimary
-@experimental import bson
+import bson
 import fuzzlib
 @experimental import mongodb
-@experimental import mysql
+import mysql
 import net
-@experimental import postgres
-@experimental import redis
+import postgres
+import redis
 
 // Where the input splits into the server's turns.
 const MARK: str = "\u{7f}TURN\u{7f}"

@@ -3,7 +3,7 @@
 import json
 import net
 import os
-@experimental import postgres
+import postgres
 import sql
 import time
 

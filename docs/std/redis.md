@@ -1,10 +1,5 @@
 # `redis`
 
-> **Experimental.** This module is not covered by the stability guarantee yet and may change
-> in a minor release. Importing it warns (W0003) unless the import is written
-> `@experimental import redis` or the package sets `experimental = true` under `[features]`
-> ([docs/stability.md](../stability.md)).
-
 A client for Redis, and for the servers that speak its protocol: Valkey, KeyDB, Dragonfly.
 Written in Uni ([`compiler/std/redis.uni`](../../compiler/std/redis.uni)) on [`net`](net.md),
 so it needs nothing installed. It speaks RESP2, or RESP3 when asked for protocol 3.
@@ -15,7 +10,7 @@ connection back. There are typed methods for the common commands, `cmd` for any 
 pipelines, transactions and publish and subscribe.
 
 ```uni
-@experimental import redis
+import redis
 
 async fn main(): Result<void> {
     const r = await redis.connect("redis://localhost:6379/0")?

@@ -16,7 +16,7 @@ fn main(): Result<void> {
 }
 ```
 
-The rules that hold across the library:
+The rules that hold across the library, in full in [api-guidelines.md](api-guidelines.md):
 
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
@@ -56,11 +56,11 @@ The rules that hold across the library:
 | [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
 | [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
 | [`sqlite`](sqlite.md) | SQLite databases |
-| [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS (experimental) |
-| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS (experimental) |
+| [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS |
+| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS |
 | [`sql`](sql.md) | What SQL databases share: values, rows, transactions, and the `Database` interface drivers implement |
-| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe (experimental) |
-| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them (experimental) |
+| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
+| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them |
 | [`mongodb`](mongodb.md) | A MongoDB client, with SCRAM logins, TLS, cursors and a connection pool (experimental) |
 | [`regex`](regex.md) | Regular expressions |
 | [`args`](args.md) | Parsing command-line options |

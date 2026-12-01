@@ -1951,8 +1951,8 @@ other attribute, or one with the wrong arguments, is E0006. Arguments are
 numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
-where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
-`redis`, `mongodb`, `bson`, `template`) at its import, an item marked
+where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
+`signal`, `sync`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that

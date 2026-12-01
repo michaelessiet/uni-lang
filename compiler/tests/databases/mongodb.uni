@@ -2,7 +2,7 @@
 // mongodb://root:example@localhost:27017/?authSource=admin. It works in the database
 // `uni_test_mongodb`, which it drops first.
 @experimental import mongodb
-@experimental import bson
+import bson
 import net
 import os
 

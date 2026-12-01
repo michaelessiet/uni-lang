@@ -1,7 +1,7 @@
 // The MongoDB client's protocol pieces, without a server: connection URLs, OP_MSG messages and
 // their framing when bytes arrive in pieces, SCRAM logins against known answers, and SASLprep.
 @experimental import mongodb
-@experimental import bson
+import bson
 import encoding
 
 fn urls() {

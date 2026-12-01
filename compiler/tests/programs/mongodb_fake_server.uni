@@ -3,7 +3,7 @@
 // documents in memory for insert, find, getMore, update, delete and count. It sends each reply
 // in three pieces, with a checksum, so the client reads messages that arrive split.
 @experimental import mongodb
-@experimental import bson
+import bson
 import net
 import crypto
 import encoding

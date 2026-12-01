@@ -1,10 +1,5 @@
 # `bson`
 
-> **Experimental.** This module is not covered by the stability guarantee yet and may change
-> in a minor release. Importing it warns (W0003) unless the import is written
-> `@experimental import bson` or the package sets `experimental = true` under `[features]`
-> ([docs/stability.md](../stability.md)).
-
 BSON documents, the binary form MongoDB keeps and sends, written in Uni
 ([`compiler/std/bson.uni`](../../compiler/std/bson.uni)). A `Document` keeps its fields in the
 order they were added. Documents turn into bytes and back, and into Extended JSON and back.
@@ -13,7 +8,7 @@ read: a bad document gives an error naming the byte where reading stopped, never
 [`mongodb`](mongodb.md) is built on this.
 
 ```uni
-@experimental import bson
+import bson
 
 fn main(): Result<void> {
     var ada = bson.doc([("name", bson.text("Ada")), ("born", bson.int(1815)), ("tags", bson.array([bson.text("math")]))])

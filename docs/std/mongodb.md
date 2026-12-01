@@ -12,7 +12,7 @@ SCRAM-SHA-256 or SCRAM-SHA-1, uses TLS when the URL asks, and keeps a pool of co
 that any number of tasks and threads may share.
 
 ```uni
-@experimental import bson
+import bson
 @experimental import mongodb
 
 async fn main(): Result<void> {
