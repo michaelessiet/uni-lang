@@ -750,7 +750,7 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                     Item::Test(_) | Item::Import(_) => continue,
                 };
                 let path = format!("{}.{}", m.name, name);
-                index.push(obj([("n", path.as_str().into()), ("k", kind.into()), ("u", format!("{}#{}", m.page(), anchor).into()), ("d", summary(item.doc()).into())]));
+                index.push(obj([("n", path.as_str().into()), ("k", kind.into()), ("u", format!("{}#{}", m.page(), anchor).into()), ("d", summary(item.doc()).into()), ("s", sig.as_str().into())]));
                 body.push_str(&format!("<section class=\"item\" id=\"{}\">\n<pre class=\"sig\"><code>{}</code></pre>\n", escape(&anchor), links.signature(&sig, &here, &name)));
                 body.push_str(&notice(item.attrs(), &link));
                 if let Some(d) = item.doc() {
@@ -790,7 +790,7 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                         let first = seen.insert(mname.clone());
                         let id = if first { format!(" id=\"{}.{}\"", escape(&name), escape(&mname)) } else { String::new() };
                         if first {
-                            index.push(obj([("n", format!("{}.{}", path, mname).into()), ("k", kind.into()), ("u", format!("{}#{}.{}", m.page(), name, mname).into()), ("d", summary(doc).into())]));
+                            index.push(obj([("n", format!("{}.{}", path, mname).into()), ("k", kind.into()), ("u", format!("{}#{}.{}", m.page(), name, mname).into()), ("d", summary(doc).into()), ("s", sig.as_str().into())]));
                         }
                         body.push_str(&format!("<section class=\"item\"{}>\n<pre class=\"sig\"><code>{}</code></pre>\n", id, links.signature(&sig, &here, &mname)));
                         body.push_str(&notice(attrs, &link));
