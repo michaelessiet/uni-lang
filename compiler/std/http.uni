@@ -1069,27 +1069,15 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
 
 /// The handler's response, or 503 if it takes longer than `ms`; then its task is cancelled.
 async fn answer_within(r: shared Router, req: Request, ms: i64): Response {
-    const done = Channel<Response?>.new()
-    const work = answer_into(r, req, done)
-    const timer = alarm(ms, done)
-    const first = await done.receive()
-    work.cancel()
-    timer.cancel()
-    if const res = first ?? None {
-        return res.copy()
+    select {
+        const res = await dispatch(r, req) => {
+            return res
+        }
+        await time.sleep(ms) => {}
     }
     var late = text(503, "the server took too long to answer\n")
     late.headers["connection"] = "close".copy()
     return late
-}
-
-async fn answer_into(r: shared Router, req: Request, to: Channel<Response?>) {
-    to.send(Some(await dispatch(r, req)))
-}
-
-async fn alarm(ms: i64, to: Channel<Response?>) {
-    await time.sleep(ms)
-    to.send(None)
 }
 
 /// The bytes of a connection as they arrive, and the request being read from them. Each piece
