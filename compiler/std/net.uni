@@ -72,6 +72,14 @@ pub struct Conn {
         return sys.write_parts_async(self.sock.fd, self.sock.tls, head, body, self.timeout_ms)
     }
 
+    /// `write_parts` for code that is not async.
+    @blocking
+    pub fn write_parts_blocking(self, head: str, body: [u8]): Result<void> {
+        var all = head.bytes().to_list()
+        all.extend(body)
+        return sys.write_bytes(self.sock.fd, self.sock.tls, all, self.timeout_ms)
+    }
+
     /// `read` for code that is not async: waits for up to `max` bytes.
     @blocking
     pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>> {

@@ -98,7 +98,7 @@ One end of a connection. Copies refer to the same connection.
 | `c.read_text(): Task<Result<String>>` | `c.read_text_blocking()` | The same, as UTF-8 text |
 | `c.write(text): Task<Result<void>>` | `c.write_blocking(text)` | Writes all of the text |
 | `c.write_bytes(data): Task<Result<void>>` | `c.write_bytes_blocking(data)` | Writes all of the bytes |
-| `c.write_parts(head, body): Task<Result<void>>` | | Writes the text `head` and then the bytes `body` in one write, so a short message and its header cost one system call |
+| `c.write_parts(head, body): Task<Result<void>>` | `c.write_parts_blocking(head, body)` | Writes the text `head` and then the bytes `body` in one write, so a short message and its header cost one system call |
 | `c.finish_writing()` | | Tells the other side nothing more will be written; reading still works |
 | `c.close()` | | Ends the connection now, for every copy: the other side sees the end and waiting reads finish. It takes `c` |
 | `c.with_timeout(ms): Conn` | | The same connection, with a limit on each read and write |
