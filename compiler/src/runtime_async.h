@@ -24,7 +24,8 @@ struct uni_task {
     uni_task *next;                /* ready queue, job queue or completion list */
     int64_t deadline;              /* timers: milliseconds on the monotonic clock */
     int64_t seq;                   /* timers: first in, first out among equal deadlines */
-    int64_t heap_at;               /* timers: index in `uni_timers` while waiting */
+    int64_t heap_at;               /* timers: 1 + index in `uni_timers`, or 0 */
+    void (*on_timer)(uni_task *);  /* timers: runs at the deadline instead of finishing it */
     void *aux;                     /* channel receives: the channel */
     void (*on_cancel)(uni_task *); /* tasks that wait outside the event loop */
     void (*on_release)(uni_task *);/* runs when the last reference goes, before the task is freed */
@@ -140,10 +141,14 @@ static void uni_unready(uni_task *t) {
     t->queued = false;
 }
 
+static void uni_timer_remove(uni_task *t);
+
 /* Marks a task finished, wakes whoever awaits it, and drops the scheduler's reference. A task
- * cancelled while it ran can finish while it is in the ready queue, and leaves it. */
+ * cancelled while it ran can finish while it is in the ready queue, and leaves it; one that
+ * finished before its time limit leaves the timers. */
 static void uni_task_finish(uni_task *t) {
     if (t->queued) uni_unready(t);
+    if (t->heap_at) uni_timer_remove(t);
     t->done = true;
     bool listed = t->detached && t->poll;
     if (listed) uni_detached_remove(t);
@@ -232,76 +237,87 @@ static void uni_task_drop(uni_task **p) {
 
 /* ---------- timers ---------- */
 
-/* A binary heap ordered by deadline. Each timer knows its index, so a cancelled timer leaves the
- * heap at once instead of staying until its deadline: a server that races every request against
- * a 30 s timer would otherwise hold 30 s worth of dead timers. */
 static bool uni_timer_before(uni_task *a, uni_task *b) {
     return a->deadline < b->deadline || (a->deadline == b->deadline && a->seq < b->seq);
 }
 
 static void uni_timer_set(int64_t i, uni_task *t) {
     uni_timers[i] = t;
-    t->heap_at = i;
+    t->heap_at = i + 1;
 }
 
 static void uni_timer_up(int64_t i) {
-    uni_task *t = uni_timers[i];
-    while (i > 0 && uni_timer_before(t, uni_timers[(i - 1) / 2])) {
+    while (i > 0 && uni_timer_before(uni_timers[i], uni_timers[(i - 1) / 2])) {
+        uni_task *x = uni_timers[i];
         uni_timer_set(i, uni_timers[(i - 1) / 2]);
+        uni_timer_set((i - 1) / 2, x);
         i = (i - 1) / 2;
     }
-    uni_timer_set(i, t);
 }
 
 static void uni_timer_down(int64_t i) {
-    uni_task *t = uni_timers[i];
     for (;;) {
-        int64_t l = 2 * i + 1, r = l + 1, m = l;
-        if (l >= uni_timer_count) break;
-        if (r < uni_timer_count && uni_timer_before(uni_timers[r], uni_timers[l])) m = r;
-        if (!uni_timer_before(uni_timers[m], t)) break;
+        int64_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < uni_timer_count && uni_timer_before(uni_timers[l], uni_timers[m])) m = l;
+        if (r < uni_timer_count && uni_timer_before(uni_timers[r], uni_timers[m])) m = r;
+        if (m == i) break;
+        uni_task *x = uni_timers[i];
         uni_timer_set(i, uni_timers[m]);
+        uni_timer_set(m, x);
         i = m;
     }
-    uni_timer_set(i, t);
 }
 
 static void uni_timer_push(uni_task *t) {
     if (uni_timer_count == uni_timer_cap) uni_grow((void **)&uni_timers, &uni_timer_cap, uni_timer_count + 1, sizeof *uni_timers);
-    uni_timer_set(uni_timer_count++, t);
-    uni_timer_up(uni_timer_count - 1);
+    int64_t i = uni_timer_count++;
+    uni_timer_set(i, t);
+    uni_timer_up(i);
 }
 
-/* Takes the timer at index `i` out of the heap. */
-static void uni_timer_remove(int64_t i) {
-    uni_task *t = uni_timers[i];
+/* Takes a timer out of the heap, wherever it is in it. */
+static void uni_timer_remove(uni_task *t) {
+    int64_t i = t->heap_at - 1;
+    t->heap_at = 0;
     uni_task *last = uni_timers[--uni_timer_count];
-    t->heap_at = -1;
-    if (i == uni_timer_count) return;
+    if (last == t) return;
     uni_timer_set(i, last);
-    if (i > 0 && uni_timer_before(last, uni_timers[(i - 1) / 2])) uni_timer_up(i);
-    else uni_timer_down(i);
+    uni_timer_up(i);
+    uni_timer_down(last->heap_at - 1);
 }
 
 static uni_task *uni_timer_pop(void) {
     uni_task *top = uni_timers[0];
-    uni_timer_remove(0);
+    uni_timer_remove(top);
     return top;
 }
 
-/* A cancelled timer stops counting now. */
+/* A timer whose deadline has come: it finishes, or runs its own `on_timer`. */
+static void uni_timer_fire(uni_task *t) {
+    if (t->on_timer) t->on_timer(t);
+    else uni_task_finish(t);
+}
+
+/* A cancelled timer stops counting at once. */
 static void uni_timer_cancel(uni_task *t) {
-    if (t->heap_at >= 0) uni_timer_remove(t->heap_at);
+    if (t->heap_at) uni_timer_remove(t);
     uni_task_finish(t);
+}
+
+/* Puts a task among the timers, due in `ms` milliseconds; `on_timer` runs then (NULL: it
+ * finishes). Only the event loop's thread uses the timers. */
+static void uni_timer_add(uni_task *t, int64_t ms, void (*on_timer)(uni_task *)) {
+    t->deadline = uni_now_ms() + (ms > 0 ? ms : 0);
+    t->seq = uni_timer_seq++;
+    t->on_timer = on_timer;
+    uni_timer_push(t);
 }
 
 /* `time.sleep(ms)`: a task that finishes after `ms` milliseconds. */
 static uni_task *uni_sleep(int64_t ms) {
     uni_task *t = uni_task_new(sizeof(uni_task), NULL);
-    t->deadline = uni_now_ms() + (ms > 0 ? ms : 0);
-    t->seq = uni_timer_seq++;
     t->on_cancel = uni_timer_cancel;
-    uni_timer_push(t);
+    uni_timer_add(t, ms, NULL);
     return t;
 }
 
@@ -856,7 +872,7 @@ static void uni_run(uni_task *main_task) {
              * without waiting, so tasks that keep waking each other cannot starve them. */
             if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
             int64_t now = uni_now_ms();
-            while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
+            while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
             if (uni_io_count) uni_io_wait(0);
             continue;
         }
@@ -869,7 +885,7 @@ static void uni_run(uni_task *main_task) {
         if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
         int64_t now = uni_now_ms();
         if (uni_stats_path && now >= uni_stats_next) uni_stats_write(now);
-        while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
+        while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
         if (uni_ready_head || main_task->done) continue;
         if (!uni_timer_count && !uni_jobs_pending && !uni_io_count && !__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) {
             fflush(stdout);
@@ -897,6 +913,6 @@ static void uni_run(uni_task *main_task) {
     uni_is_loop = false;
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
     /* Timers nobody waits for any more. */
-    while (uni_timer_count) uni_task_finish(uni_timer_pop());
+    while (uni_timer_count) uni_timer_fire(uni_timer_pop());
     free(uni_timers);
 }

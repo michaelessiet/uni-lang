@@ -1,0 +1,6 @@
+// §21/rwlock: locking the same lock twice in one statement, even for reading, is E0158: a
+// writer waiting between the two would keep the second read out forever.
+fn main() {
+    const count = RwLock.new(1)
+    print(count.read() + count.read())
+}

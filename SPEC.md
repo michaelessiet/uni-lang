@@ -2628,8 +2628,20 @@ it holds only values that are safe to send (E0706). <!--§21/channels-->
 | `ch.send(own value)` | Adds a value; never waits. Sending on a closed channel is a panic |
 | `ch.receive(): Task<T?>` | Waits for the next value without blocking; async functions only. `None` once the channel is closed and empty |
 | `ch.receive_blocking(): T?` | The same, stopping the thread; `@blocking` |
+| `ch.receive_timeout(ms: i64): Task<Result<T?>>` | As `receive()`, but an error once `ms` milliseconds pass with no value; async functions only |
+| `ch.receive_timeout_blocking(ms: i64): Result<T?>` | The same, stopping the thread; `@blocking` |
 | `ch.try_receive(): T?` | The next value if one is waiting |
 | `ch.close()` | No more values; receivers get what is left, then `None` |
+| `ch.is_closed(): bool` | Whether `close()` has been called; values may still be waiting |
+
+**Receiving with a time limit.** `receive_timeout(ms)` gives `Ok(Some(value))`
+for a value, `Ok(None)` once the channel is closed and empty, and an error
+whose message ends in `timed out` (so `net.is_timeout(e)` is true) when `ms`
+milliseconds pass first. With `ms` zero or less it only takes a value that is
+already waiting. So `const reply = await replies.receive_timeout(5000)?`
+passes the timeout to the caller, and `match` tells the three apart. A
+receive that times out takes nothing from the channel, and a cancelled one
+gives back a value it got, as `receive()` does. <!--§21/receive-timeout-->
 
 ```uni
 async fn main() {
@@ -2654,6 +2666,85 @@ async fn main() {
     print("fetched {done.lock()}")
 }
 ```
+
+**Select.** `select` waits for whichever of several operations finishes
+first and runs that one's arm. In an async function each arm awaits a task:
+a receive, a timer, an async call, any `Task`. Every task starts, in the
+order written; the first to finish runs its arm, with its value bound by
+`const`, and the others are cancelled before the arm's body runs. When
+several have finished by the time the `select` looks, the first written
+wins. <!--§21/select-->
+
+```uni
+async fn worker(jobs: Channel<String>, quit: Channel<bool>) {
+    while true {
+        select {
+            const job = await jobs.receive() => {
+                if const j = job { handle(j) } else { return }
+            }
+            await quit.receive() => return
+            await time.sleep(30_000) => print("idle for 30 seconds")
+        }
+    }
+}
+```
+
+A value taken from a channel is never lost: only the arm that wins keeps
+its value, and a receive that loses gives a value it got back to its
+channel, ahead of the others, as a cancelled receive does. A losing timer
+stops counting, and a losing async call is cancelled at the `await` where it
+waits, its `defer`s running. To stop waiting for work without stopping the
+work, detach a task that sends its result to a channel, and select on a
+receive from that channel. <!--§21/select-values-->
+
+Outside async code, in a `@blocking` function, a `test`, a `main` that is not
+async or a spawned closure, each arm receives with `ch.receive_blocking()`,
+and at most one arm waits `time.sleep_blocking(ms)` as a time limit. The
+thread stops until one channel has a value or is closed, or the time is up.
+Only the arm that wins takes a value; every other channel is left as it
+was. This `select` is `@blocking` (E0702). <!--§21/select-blocking-->
+
+An arm is `const binding = wait => body`, `_ = wait => body` for a `Result`
+that is not used, or `wait => body` for a value that is not wanted. An arm
+that waits for something else, such as a call with no `await` in an async
+function, is E0714, as is a second time limit or a `select` with no arms.
+`select` is a keyword only at the start of a statement and before `{`; it
+is still a name everywhere else. <!--§21/select-arms-->
+
+**Read-write locks.** `RwLock.new(value)` moves a value into an `RwLock<T>`,
+a handle like `Mutex<T>`. `l.read()` gives the value as a place to read, and
+any number of threads may read at once; `l.write()` gives it to change, to
+one thread at a time while nobody reads. Each is held until its statement
+ends, with every rule of `lock()`: no view may outlive the statement
+(E0713), the lock must be in a variable or field (E0712), locking the same
+lock twice in one statement, even for reading, is E0158, and taking one this
+thread already holds through another handle is a panic. Changing a value
+reached through `read()` is E0210. <!--§21/rwlock-->
+
+A writer that is waiting keeps new readers out, so readers that keep coming
+cannot starve it; when it is done, the readers that waited meanwhile go
+before the next writer, so writers cannot starve readers either. <!--§21/rwlock-fairness-->
+
+**Atomics.** `Atomic.new(value)` makes an `Atomic<T>` for an integer type or
+`bool` (E0130 for any other `T`): a handle like a mutex, whose value threads
+read and change with single atomic instructions and no lock. <!--§21/atomic-->
+
+| Method | Meaning <!--§21/atomic-methods--> |
+|---|---|
+| `a.load(): T` | The value |
+| `a.store(value: T)` | Sets the value |
+| `a.swap(value: T): T` | Sets the value and gives the one before |
+| `a.compare_exchange(expected: T, new: T): bool` | Sets `new` only if the value is `expected`; whether it did |
+| `a.fetch_add(n: T): T`, `a.fetch_sub(n: T): T` | Adds or subtracts `n` and gives the value before; integers only |
+| `a.fetch_max(n: T): T`, `a.fetch_min(n: T): T` | Keeps the larger or smaller of the value and `n`, and gives the value before; integers only |
+
+Every operation is sequentially consistent, C's `memory_order_seq_cst`: all
+threads see all of them in one order, so an atomic can publish data written
+before it, and there is no ordering to choose. `fetch_add` and `fetch_sub`
+overflow as `+` and `-` do (section 15): a debug build stops, a release
+build does not check. `RwLock` and `Atomic` came after the names of the
+prelude were fixed, so a program's own type of either name hides the
+built-in one (docs/stability.md). <!--§21/atomic-ordering-->
 
 **Blocking.** A function that may wait on I/O or sleep is `@blocking`, and so
 is any function that calls one (E0702, safe fix: add `@blocking`). A `main`
@@ -2726,12 +2817,14 @@ statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
              | "while" condition block
              | "for" [ "mut" ] binding [ "," binding ] "in" expr block
              | "match" expr "{" { arm } "}"
+             | "select" "{" { select_arm } "}"
              | "return" [ expr ] | "break" | "continue"
              | "defer" expr | "assert" expr | "unsafe" block
              | expr
 condition    = expr | "const" binding "=" expr
 arm          = pattern { "|" pattern } [ "if" expr ] "=>" arm_body
 arm_body     = expr | block | place assign_op expr | "return" [ expr ] | "break" | "continue"
+select_arm   = [ "const" binding "=" | "_" "=" ] expr "=>" arm_body
 pattern      = [ "-" ] INT | CHAR | STRING | "true" | "false" | "_" | [ "mut" ] NAME
              | TYPE_NAME [ "(" pattern { "," pattern } ")" ]
              | "(" pattern { "," pattern } ")"

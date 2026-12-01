@@ -1,0 +1,2 @@
+panic: this thread already holds this read-write lock
+  --> compiler/tests/conformance/21_rwlock_held.uni:7:5

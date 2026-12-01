@@ -1,0 +1,8 @@
+job first
+job second
+quit true
+idle
+too slow; slow stopped
+fast won; fast stopped
+quit false
+rounds: 3

@@ -1,0 +1,8 @@
+// §21/rwlock: taking a lock this thread already holds, through another handle to it, is a
+// panic instead of a hang.
+// exit: 101
+fn main() {
+    const a = RwLock.new(1)
+    const b = a
+    a.write() += b.read()
+}

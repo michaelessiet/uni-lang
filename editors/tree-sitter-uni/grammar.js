@@ -190,7 +190,7 @@ export default grammar({
   inline: $ => [$._member_name],
 
   // `pub unsafe fn f()` and `pub unsafe: bool` differ only after the keyword.
-  conflicts: $ => [[$._modifiers, $.field_declaration]],
+  conflicts: $ => [[$._modifiers, $.field_declaration], [$._binding, $._primary_expression]],
 
   rules: {
     source_file: $ => seq(repeat(seq($._item, $._newline)), optional($._item)),
@@ -458,6 +458,7 @@ export default grammar({
         $.assert_statement,
         $.defer_statement,
         $.unsafe_block,
+        $.select_statement,
         $.expression_statement,
       ),
 
@@ -512,6 +513,30 @@ export default grammar({
     defer_statement: $ => seq('defer', $._expression),
 
     unsafe_block: $ => seq('unsafe', $.block),
+
+    // `select` is a keyword only at the start of a statement, before `{`.
+    select_statement: $ => seq('select', field('body', $.select_block)),
+
+    select_block: $ => seq('{', repeat(seq($.select_arm, choice(',', $._newline))), optional($.select_arm), '}'),
+
+    select_arm: $ =>
+      seq(
+        optional(seq(optional('const'), field('pattern', $._binding), '=')),
+        // What the arm waits for ends at the arm's arrow, as a match guard does.
+        field('wait', $._header_expression),
+        '=>',
+        field(
+          'body',
+          choice(
+            $.block,
+            $._expression,
+            $.assignment_statement,
+            alias($._value_return, $.return_statement),
+            $.break_statement,
+            $.continue_statement,
+          ),
+        ),
+      ),
 
     _condition: $ => choice($._header_expression, $.let_condition),
 

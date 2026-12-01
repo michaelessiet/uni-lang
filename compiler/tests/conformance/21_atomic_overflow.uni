@@ -1,0 +1,7 @@
+// §21/atomic-ordering: `fetch_add` overflows as `+` does: a debug build stops.
+// exit: 101
+fn main() {
+    const level: Atomic<u8> = Atomic.new(250)
+    print(level.fetch_add(5))
+    print(level.fetch_add(1))
+}

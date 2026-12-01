@@ -1,0 +1,5 @@
+// §21/rwlock: a value reached through `read()` cannot be changed (E0210); `write()` changes it.
+fn main() {
+    const count = RwLock.new(0)
+    count.read() += 1
+}

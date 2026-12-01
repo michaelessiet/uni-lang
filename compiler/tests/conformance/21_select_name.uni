@@ -1,0 +1,27 @@
+// §21/select-arms: `select` is a keyword only at the start of a statement and before `{`, so it
+// is still a name everywhere else. An unused `Result` in an arm is written `_ =`.
+struct Query {
+    columns: List<String> = []
+
+    fn select(mut self, own name: String) {
+        self.columns.push(name)
+    }
+}
+
+async fn check(n: i64): Result<i64> {
+    if n < 0 {
+        return error("negative")
+    }
+    return n
+}
+
+async fn main() {
+    const select = 3
+    var q = Query {}
+    q.select("id")
+    q.select("name")
+    print("{select} {q.columns}")
+    select {
+        _ = await check(1) => print("checked")
+    }
+}

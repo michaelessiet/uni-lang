@@ -1,0 +1,46 @@
+// §21/rwlock: `RwLock.new(value)` makes a handle whose `read()` gives the value to read, to any
+// number of threads at once, and whose `write()` gives it to change, to one thread at a time.
+// Each is held until its statement ends.
+struct Config {
+    name: String
+    hits: i64 = 0
+    tags: List<String> = []
+}
+
+fn describe(c: Config): String {
+    return "{c.name}: {c.hits} hits, tags {c.tags}"
+}
+
+fn main() {
+    const config = RwLock.new(Config { name: "site" })
+    config.write().hits += 1
+    config.write().tags.push("new")
+    print(describe(config.read()))
+    print(config.read().tags.len)
+    // A reader keeps a copy, not a view, beyond its statement.
+    const name = config.read().name.copy()
+    print(name)
+    // Many threads read and change it.
+    var threads: List<Task<i64>> = []
+    for _ in 0..4 {
+        const c = config
+        threads.push(spawn(() => {
+            var seen = 0
+            for _ in 0..500 {
+                seen += c.read().hits
+                c.write().hits += 1
+            }
+            return seen
+        }))
+    }
+    var total = 0
+    while const t = threads.pop() {
+        total += t.wait()
+    }
+    print(config.read().hits)
+    print(total > 0)
+    // Two different locks in one statement.
+    const other = RwLock.new(10)
+    config.write().hits = other.read() * 2
+    print(config.read().hits)
+}

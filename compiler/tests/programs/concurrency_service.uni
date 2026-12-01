@@ -1,0 +1,134 @@
+// A small service of the shape real ones take: async workers that take jobs until told to stop,
+// with an idle timer, counters shared as atomics, settings behind a read-write lock that one
+// task changes while the others read, a reply with a deadline, and a thread pool that stops on
+// a signal or when it runs out of time.
+import time
+
+struct Settings {
+    greeting: String
+    version: i64 = 1
+}
+
+struct Stats {
+    done: Atomic<i64>
+    idle: Atomic<i64>
+    busiest: Atomic<i64>
+}
+
+fn greet(s: Settings, job: str): String {
+    return "{s.greeting}, {job} (v{s.version})"
+}
+
+async fn worker(id: i64, jobs: Channel<String>, stop: Channel<bool>, settings: RwLock<Settings>, stats: Stats, out: Channel<String>) {
+    var mine = 0
+    while true {
+        select {
+            const job = await jobs.receive() => {
+                const j = job ?? return
+                const line = greet(settings.read(), j)
+                out.send(line)
+                mine += 1
+                _ = stats.done.fetch_add(1)
+                _ = stats.busiest.fetch_max(mine)
+            }
+            await stop.receive() => return
+            await time.sleep(50) => _ = stats.idle.fetch_add(1)
+        }
+    }
+}
+
+async fn ask(questions: Channel<i64>, answers: Channel<i64>, n: i64): Result<i64> {
+    questions.send(n)
+    const answer = await answers.receive_timeout(1000)?
+    return answer ?? -1
+}
+
+async fn answerer(questions: Channel<i64>, answers: Channel<i64>) {
+    while const q = await questions.receive() {
+        if q >= 0 {
+            answers.send(q * q)
+        }
+    }
+}
+
+async fn main() {
+    const jobs = Channel<String>.new()
+    const stop = Channel<bool>.new()
+    const out = Channel<String>.new()
+    const settings = RwLock.new(Settings { greeting: "hello" })
+    const stats = Stats { done: Atomic.new(0), idle: Atomic.new(0), busiest: Atomic.new(0) }
+    var workers: List<Task<void>> = []
+    for id in 0..3 {
+        workers.push(worker(id, jobs, stop, settings, stats, out))
+    }
+    for i in 0..5 {
+        jobs.send("job {i}")
+    }
+    await time.sleep(5)
+    settings.write().greeting = "hi".copy()
+    settings.write().version += 1
+    for i in 5..10 {
+        jobs.send("job {i}")
+    }
+    await time.sleep(5)
+    for _ in 0..3 {
+        stop.send(true)
+    }
+    while const w = workers.pop() {
+        await w
+    }
+    out.close()
+    var lines: List<String> = []
+    while const line = await out.receive() {
+        lines.push(line)
+    }
+    lines.sort()
+    for line in lines {
+        print(line)
+    }
+    print("done {stats.done.load()}, busiest did at least 1: {stats.busiest.load() >= 1}")
+    // A question with a deadline: answered, then not.
+    const questions = Channel<i64>.new()
+    const answers = Channel<i64>.new()
+    const a = answerer(questions, answers)
+    print(await ask(questions, answers, 7) ?? -2)
+    questions.send(-1)
+    match await answers.receive_timeout(10) {
+        Ok(v) => print("answer {v ?? -1}")
+        Err(e) => print(e.message)
+    }
+    questions.close()
+    await a
+    // Threads that stop on a signal, or after a while with nothing to do.
+    const work = Channel<i64>.new()
+    const quit = Channel<bool>.new()
+    const sum = Atomic.new(0)
+    var pool: List<Task<String>> = []
+    for _ in 0..3 {
+        const w = work
+        const q = quit
+        const s = sum
+        pool.push(spawn(() => {
+            while true {
+                select {
+                    const n = w.receive_blocking() => _ = s.fetch_add(n ?? 0)
+                    q.receive_blocking() => return "quit".copy()
+                    time.sleep_blocking(2000) => return "idle".copy()
+                }
+            }
+            return "never".copy()
+        }))
+    }
+    for n in 1..=100 {
+        work.send(n)
+    }
+    while sum.load() < 5050 {
+        await time.sleep(1)
+    }
+    quit.close()
+    var reasons: List<String> = []
+    while const t = pool.pop() {
+        reasons.push(await t)
+    }
+    print("{sum.load()} {reasons}")
+}

@@ -172,6 +172,7 @@
 [
   "async"
   "await"
+  "select"
 ] @keyword.coroutine
 
 "as" @keyword.operator
