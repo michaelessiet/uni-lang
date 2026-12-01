@@ -1139,14 +1139,16 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
     for (struct addrinfo *a = res; a; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) {
-            code = errno;
+            /* A family this system lacks (IPv6 turned off) does not hide why an address of
+             * another family failed, such as a port in use. */
+            if (!code || errno != EAFNOSUPPORT) code = errno;
             continue;
         }
         uni_sock_setup(fd);
         if (listen_) {
             int one = 1;
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 512) == 0) break;
+            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, SOMAXCONN > 4096 ? SOMAXCONN : 4096) == 0) break;
         } else {
             int64_t left = deadline ? deadline - uni_now_ms() : -1;
             if (deadline && left <= 0) {

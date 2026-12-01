@@ -333,7 +333,7 @@ does not control; most programs need not change them. What to look at:
   an idle connection closes after `idle_timeout_ms` (60 s). Lower them behind a load balancer
   that buffers requests.
 - **Too many clients.** At `max_connections` (1024) the server stops accepting, and the
-  operating system queues new connections (up to 512) and then refuses them. Keep it below the
+  operating system queues new connections (up to 4096, or `net.core.somaxconn` if that is less) and then refuses them. Keep it below the
   process's file limit (`ulimit -n`), leaving room for files and database connections.
 - **Behind a proxy**, the proxy and the server must agree where each request ends. The server
   refuses every ambiguous request (see [What the server refuses](#what-the-server-refuses)),

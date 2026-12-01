@@ -143,8 +143,11 @@ def main():
         time.sleep(3)
         after = {**proc_sample(server.pid), **loop_sample(stats)}
         print(f"idle after the load:  {after}")
+        # The db server's pools keep up to 10 connections to each of its three databases open
+        # while they are fresh (idle_timeout_ms), so it may hold 30 descriptors more than before.
+        allowed = {"fds": 30} if a.server == "db" else {}
         for k in ("fds", "tasks", "timers", "io", "io_deadlines", "ready", "jobs"):
-            if k in idle and k in after and after[k] > idle[k]:
+            if k in idle and k in after and after[k] > idle[k] + allowed.get(k, 0):
                 print(f"LEAK? {k} was {idle[k]} before the load and is {after[k]} after it")
                 ok = False
         if a.csv or not a.smoke:

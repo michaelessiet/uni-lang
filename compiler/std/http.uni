@@ -1465,22 +1465,45 @@ struct Clock {
 
 /// Writes a response; whether it all went out.
 async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
-    if (await conn.write(response_head(res, head_only, keep, http_date(date.unix_ms())))).is_error() {
+    const head = response_head(res, head_only, keep, http_date(date.unix_ms()))
+    if const ch = res.stream {
+        if head_only {
+            return (await conn.write(head)).is_ok()
+        }
+        // The pieces that have arrived go out together, with the head before the first and the
+        // end after the last, in one write each time; what is pending goes out before waiting,
+        // so a client sees each piece as soon as nothing more is ready.
+        var out = head
+        while true {
+            var piece = ch.try_receive()
+            if piece == None {
+                if out.len > 0 {
+                    if (await conn.write(out)).is_error() {
+                        return false
+                    }
+                    out = String.new()
+                }
+                piece = await ch.receive()
+            }
+            const p = piece ?? break
+            if p.len > 0 {
+                out.push("{hex_of(p.len)}\r\n{p}\r\n")
+            }
+            if out.len >= 65536 {
+                if (await conn.write(out)).is_error() {
+                    return false
+                }
+                out = String.new()
+            }
+        }
+        out.push("0\r\n\r\n")
+        return (await conn.write(out)).is_ok()
+    }
+    if (await conn.write(head)).is_error() {
         return false
     }
     if head_only {
         return true
-    }
-    if const ch = res.stream {
-        while const piece = await ch.receive() {
-            if piece.len == 0 {
-                continue
-            }
-            if (await conn.write("{hex_of(piece.len)}\r\n{piece}\r\n")).is_error() {
-                return false
-            }
-        }
-        return (await conn.write("0\r\n\r\n")).is_ok()
     }
     if res.body.len == 0 {
         return true
