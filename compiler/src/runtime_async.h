@@ -398,7 +398,28 @@ static void uni_job_submit(uni_task *j) {
     pthread_mutex_unlock(&uni_mu);
 }
 
+/* Receives finished on the loop's own thread, in order: taken with the others below, so a task
+ * cancelled before then gives its value back to the channel just as it would if another thread
+ * had sent it, but without the lock and the write to the wake pipe. */
+UNI_GLOBAL uni_task *uni_local_head, *uni_local_tail;
+
+static void uni_wake_local(uni_task *t) {
+    t->next = NULL;
+    if (uni_local_tail) uni_local_tail->next = t;
+    else uni_local_head = t;
+    uni_local_tail = t;
+    __atomic_add_fetch(&uni_wakes_pending, 1, __ATOMIC_RELAXED);
+}
+
 static void uni_take_completions(void) {
+    while (uni_local_head) {
+        uni_task *d = uni_local_head;
+        uni_local_head = d->next;
+        if (!uni_local_head) uni_local_tail = NULL;
+        __atomic_sub_fetch(&uni_wakes_pending, 1, __ATOMIC_RELAXED);
+        if (d->cancelled && d->drop_result) d->drop_result(d->result);
+        uni_task_finish(d);
+    }
     pthread_mutex_lock(&uni_mu);
     uni_task *d = uni_done_head;
     uni_done_head = NULL;

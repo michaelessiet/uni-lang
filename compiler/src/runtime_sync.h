@@ -352,11 +352,10 @@ static void uni_chan_pop_to(uni_chan *c, uni_recv *r) {
     }
 }
 
-/* Hands a finished async receive to the event loop, from any thread. On the loop's own thread
- * the receiving task is simply made ready, without a lock or a write to the wake pipe. */
+/* Hands a finished async receive to the event loop, from any thread. */
 static void uni_chan_wake(uni_task *t) {
     if (uni_is_loop) {
-        uni_task_finish(t);
+        uni_wake_local(t);
         return;
     }
     pthread_mutex_lock(&uni_mu);
