@@ -8,3 +8,4 @@ says how).
 | Proposal | Status |
 |---|---|
 | [User interfaces](ui.md) | Future direction, after 1.0 |
+| [`Once` and lazily initialised constants](lazy-const.md) | Deferred: not needed for 1.0 |

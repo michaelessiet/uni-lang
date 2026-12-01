@@ -1,0 +1,6 @@
+error[E0158]: `count` is locked twice in one statement
+  --> compiler/tests/conformance/21_rwlock_twice.uni:5:26
+   |
+ 5 |     print(count.read() + count.read())
+   |                          ^^^^^^^^^^^^ locked again here, so this would wait for the lock to its left
+   |           ------------ locked here, and held until the statement ends

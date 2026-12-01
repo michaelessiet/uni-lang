@@ -1,0 +1,14 @@
+hello, job 0 (v1)
+hello, job 1 (v1)
+hello, job 2 (v1)
+hello, job 3 (v1)
+hello, job 4 (v1)
+hi, job 5 (v2)
+hi, job 6 (v2)
+hi, job 7 (v2)
+hi, job 8 (v2)
+hi, job 9 (v2)
+done 10, busiest did at least 1: true
+49
+no value came through the channel within 10 ms: timed out
+5050 ["quit", "quit", "quit"]

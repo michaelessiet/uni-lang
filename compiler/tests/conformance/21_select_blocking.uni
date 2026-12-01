@@ -1,0 +1,60 @@
+// §21/select-blocking: outside async code, `select` arms receive with `receive_blocking()`, and
+// one may wait `time.sleep_blocking(ms)` as a time limit. The thread waits for the first value,
+// a close or the time limit; only the arm that wins takes a value. It is `@blocking`.
+import time
+
+@blocking
+fn next_event(jobs: Channel<i64>, names: Channel<String>): String {
+    select {
+        const j = jobs.receive_blocking() => return "job {j ?? -1}"
+        const n = names.receive_blocking() => return "name {n ?? "closed"}"
+        time.sleep_blocking(10) => return "idle"
+    }
+}
+
+fn main() {
+    const jobs = Channel<i64>.new()
+    const names = Channel<String>.new()
+    print(next_event(jobs, names))
+    names.send("ada")
+    jobs.send(7)
+    // Both have a value: the first arm written wins, and `names` keeps its value.
+    print(next_event(jobs, names))
+    print(next_event(jobs, names))
+    // Threads share the work; every value is taken exactly once.
+    const results = Channel<i64>.new()
+    var workers: List<Task<void>> = []
+    for _ in 0..3 {
+        const j = jobs
+        const n = names
+        const r = results
+        workers.push(spawn(() => {
+            var open = true
+            while open {
+                select {
+                    const v = j.receive_blocking() => {
+                        if const x = v { r.send(x) } else { open = false }
+                    }
+                    const s = n.receive_blocking() => {
+                        if const x = s { r.send(i64.parse(x) ?? 0) }
+                    }
+                }
+            }
+        }))
+    }
+    for i in 0..200 {
+        if i % 2 == 0 { jobs.send(i) } else { names.send("{i}") }
+    }
+    var sum = 0
+    for _ in 0..200 {
+        sum += results.receive_blocking() ?? 0
+    }
+    print(sum)
+    jobs.close()
+    while const w = workers.pop() {
+        w.wait()
+    }
+    // A closed channel wins at once, with `None`.
+    print(next_event(jobs, names))
+    print(names.try_receive() ?? "empty")
+}

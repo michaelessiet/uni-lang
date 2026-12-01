@@ -484,7 +484,7 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
         /// `held` is what the statement has locked before `e` runs.
         fn expr(&mut self, e: &ir::Expr, held: &mut Vec<(String, Span)>) {
             match &e.kind {
-                K::Builtin(Builtin::MutexLock, args) => {
+                K::Builtin(b, args) if b.is_lock() => {
                     self.expr(&args[0].expr, held);
                     let Some(k) = key(&args[0].expr) else { return };
                     if let Some((_, first)) = held.iter().find(|(h, _)| *h == k) {
@@ -938,7 +938,7 @@ impl<'a> Checker<'a> {
     pub fn is_owned(&self, t: &Ty) -> bool {
         match t {
             // A type parameter may stand for an owned type, so it is treated as one.
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
             Ty::Option(e) | Ty::Array(e, _) => self.is_owned(e),
             Ty::Result(a, b) => self.is_owned(a) || self.is_owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.is_owned(t)),
@@ -1699,6 +1699,8 @@ impl<'a> Checker<'a> {
             Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),
             Ty::Mutex(e) => Ty::Mutex(Box::new(self.subst(e, map))),
             Ty::Channel(e) => Ty::Channel(Box::new(self.subst(e, map))),
+            Ty::RwLock(e) => Ty::RwLock(Box::new(self.subst(e, map))),
+            Ty::Atomic(e) => Ty::Atomic(Box::new(self.subst(e, map))),
             Ty::Map(k, v) => Ty::Map(Box::new(self.subst(k, map)), Box::new(self.subst(v, map))),
             Ty::Set(e) => Ty::Set(Box::new(self.subst(e, map))),
             Ty::Struct(id) => match self.structs[*id].template.clone() {
@@ -1727,7 +1729,7 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_params(t)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
-            Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Set(e) => self.mentions_params(e),
+            Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.mentions_params(e),
             Ty::Map(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
             Ty::Enum(id) => self.enums[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
@@ -2606,7 +2608,7 @@ impl<'a> Checker<'a> {
         match t {
             Ty::Str => Some(Ty::String),
             // A handle is copied, not what it points at.
-            Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) => Some(t.clone()),
+            Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) => Some(t.clone()),
             Ty::Slice(e) if !is_view_type(e) && !self.uncopyable(e) => Some(Ty::List(e.clone())),
             t if self.is_owned(t) && !is_view_type(t) && !self.uncopyable(t) && !matches!(t, Ty::Param(_) | Ty::Any(_)) => Some(t.clone()),
             _ => None,
@@ -2785,12 +2787,23 @@ impl<'a> Checker<'a> {
                         }
                         return Ty::Task(Box::new(self.resolve_type(&args[0])));
                     }
-                    "Mutex" | "Channel" => {
+                    // `RwLock` and `Atomic` came after the prelude was fixed: a program's own
+                    // type of that name hides them (docs/stability.md).
+                    "Mutex" | "Channel" | "RwLock" | "Atomic" if !matches!(n, "RwLock" | "Atomic") || !self.globals.contains_key(n) => {
                         if !arity(self, 1) {
                             return Ty::Poison;
                         }
                         let inner = Box::new(self.resolve_type(&args[0]));
-                        return if name.name == "Mutex" { Ty::Mutex(inner) } else { Ty::Channel(inner) };
+                        return match name.name.as_str() {
+                            "Mutex" => Ty::Mutex(inner),
+                            "RwLock" => Ty::RwLock(inner),
+                            "Atomic" => {
+                                let t = Ty::Atomic(inner);
+                                self.check_sync_inner(&t, args[0].span());
+                                t
+                            }
+                            _ => Ty::Channel(inner),
+                        };
                     }
                     "Map" => {
                         if !arity(self, 2) {
@@ -3336,6 +3349,7 @@ impl<'a> Checker<'a> {
 
     fn stmt_kind(&mut self, s: &ast::Stmt, out: &mut Vec<ir::Stmt>) {
         match s {
+            ast::Stmt::Select { arms, span } => self.select_stmt(arms, *span, out),
             ast::Stmt::Unsafe { body, .. } => {
                 let saved = std::mem::replace(&mut self.cur.unsafe_ok, true);
                 let b = self.block(body);
@@ -3530,6 +3544,12 @@ impl<'a> Checker<'a> {
         if let Ty::Iter(_) = init.ty {
             self.unfinished_iter(value.span);
         }
+        self.bind_value(kw, is_var, binding, annotated, init, value.span, out);
+    }
+
+    /// Binds a checked value to the names of a `const` or `var`.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_value(&mut self, kw: Span, is_var: bool, binding: &ast::Binding, annotated: bool, init: ir::Expr, value_span: Span, out: &mut Vec<ir::Stmt>) {
         match binding {
             ast::Binding::Name(name) => {
                 let owned = self.is_owned(&init.ty);
@@ -3544,12 +3564,12 @@ impl<'a> Checker<'a> {
                             name.span,
                             format!("changes to `{}` would not reach `{}`", name.name, map),
                         )
-                        .related(value.span, "this is the value's place: name it with `mut` to change it there, or use `const` to only read it")
+                        .related(value_span, "this is the value's place: name it with `mut` to change it there, or use `const` to only read it")
                         .suggestion(format!("name the value's place: change `var` to `mut` on line {}", self.line_of(kw)), vec![edit(kw, "mut")]),
                     );
                 }
                 let cat = self.category(&init);
-                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_));
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_));
                 if view {
                     self.no_locked_view(&init);
                 }
@@ -3578,7 +3598,7 @@ impl<'a> Checker<'a> {
                         self.err(Diagnostic::new(
                             "E0101",
                             format!("expected a tuple of {} values, found `{}`", items.len(), shown),
-                            value.span,
+                            value_span,
                             "this value cannot be split this way",
                         ));
                         vec![Ty::Poison; items.len()]
@@ -3586,7 +3606,7 @@ impl<'a> Checker<'a> {
                 };
                 let owned = self.is_owned(&init.ty);
                 let cat = self.category(&init);
-                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_));
+                let view = owned && !matches!(cat, Cat::Owned | Cat::Place { bare: true, .. }) && !matches!(init.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_));
                 if view {
                     self.no_locked_view(&init);
                 }
@@ -3607,6 +3627,220 @@ impl<'a> Checker<'a> {
                 }
                 let _ = span;
                 out.push(ir::Stmt::LetTuple { locals, init, owning: !view });
+            }
+        }
+    }
+
+    /// `select { ... }`. In async code each arm awaits a task: every task starts, in the order
+    /// written, the first to finish (the first written, if several have) gives its arm its value,
+    /// and the others are cancelled, so a receive that lost gives its value back to the channel.
+    /// Elsewhere each arm receives from a channel with `receive_blocking()`, or waits
+    /// `time.sleep_blocking(ms)`, and only the arm that wins takes a value.
+    ///
+    /// It becomes a block: the tasks (or channels) in hidden variables, the index of the arm that
+    /// won, and a `match` on it whose arms first settle every task, so each leaves the same way.
+    fn select_stmt(&mut self, arms: &[ast::SelectArm], span: Span, out: &mut Vec<ir::Stmt>) {
+        if arms.is_empty() {
+            self.err(Diagnostic::new("E0714", "a `select` needs at least one arm", span, "add an arm such as `const v = await ch.receive() => ...`"));
+            return;
+        }
+        let is_async = self.cur.is_async;
+        self.push_scope();
+        let mut stmts = vec![];
+        // Each arm's operand: a task (async), or a channel or milliseconds (blocking).
+        enum Op {
+            Task(usize, Ty),
+            Receive(usize, usize, Ty),
+            Sleep(usize),
+            Bad,
+        }
+        let mut ops = vec![];
+        let mut sleep_arm: Option<Span> = None;
+        // Outside async code the `select` waits, once, however many arms wait.
+        let outer_blocking = if is_async {
+            None
+        } else {
+            self.blocking_call("select", span);
+            Some(std::mem::replace(&mut self.cur.blocking, Blocking::Allowed))
+        };
+        for arm in arms {
+            let w = self.expr(&arm.wait, None);
+            if w.ty.is_poison() {
+                ops.push(Op::Bad);
+                continue;
+            }
+            let wspan = arm.wait.span;
+            match w.kind {
+                K::Await(task) if is_async => {
+                    let rt = w.ty.clone();
+                    let tty = task.ty.clone();
+                    let id = self.lift_local(tty, LocalKind::Owning, wspan);
+                    stmts.push(ir::Stmt::Let { local: id, init: *task });
+                    ops.push(Op::Task(id, rt));
+                }
+                K::Builtin(Builtin::ChanReceiveBlocking, mut args) if !is_async => {
+                    let opt = w.ty.clone();
+                    let ch = self.consume(args.remove(0).expr);
+                    let cty = ch.ty.clone();
+                    let c = self.lift_local(cty, LocalKind::Owning, wspan);
+                    stmts.push(ir::Stmt::Let { local: c, init: ch });
+                    let v = self.lift_local(opt.clone(), LocalKind::Owning, wspan);
+                    self.cur.locals[v].mutable = true;
+                    let none = self.mk(K::NoneLit, opt.clone(), wspan);
+                    stmts.push(ir::Stmt::Let { local: v, init: none });
+                    ops.push(Op::Receive(c, v, opt));
+                }
+                K::Builtin(Builtin::SleepBlocking, mut args) if !is_async => {
+                    if let Some(first) = sleep_arm {
+                        self.err(Diagnostic::new("E0714", "a `select` can wait for one time limit only", wspan, "a second time limit").related(first, "the first"));
+                        ops.push(Op::Bad);
+                        continue;
+                    }
+                    sleep_arm = Some(wspan);
+                    let ms = args.remove(0).expr;
+                    let id = self.lift_local(crate::types::I64, LocalKind::Owning, wspan);
+                    stmts.push(ir::Stmt::Let { local: id, init: ms });
+                    ops.push(Op::Sleep(id));
+                }
+                _ => {
+                    let d = if is_async {
+                        Diagnostic::new("E0714", "an arm of `select` in an async function waits for a task with `await`", wspan, "write `await` and a task here, as in `await ch.receive()` or `await time.sleep(100)`")
+                    } else {
+                        Diagnostic::new(
+                            "E0714",
+                            "an arm of `select` outside async code waits with `receive_blocking()` or `time.sleep_blocking(ms)`",
+                            wspan,
+                            "a `select` can only wait for these here; in an async function, arms `await` tasks",
+                        )
+                    };
+                    self.err(d);
+                    ops.push(Op::Bad);
+                }
+            }
+        }
+        if let Some(b) = outer_blocking {
+            self.cur.blocking = b;
+        }
+        if ops.iter().any(|o| matches!(o, Op::Bad)) {
+            // Still check the bodies, with the bindings unknown.
+            for arm in arms {
+                self.push_scope();
+                if let Some((kw, b)) = &arm.binding {
+                    let p = ir::Expr::poison(arm.wait.span);
+                    let mut sink = vec![];
+                    self.bind_value(*kw, false, b, false, p, arm.wait.span, &mut sink);
+                }
+                let _ = self.select_body(&arm.body);
+                self.pop_scope();
+            }
+            self.pop_scope();
+            return;
+        }
+        // The index of the arm that won.
+        let idx = self.lift_local(crate::types::I64, LocalKind::Owning, span);
+        let receives = ops.iter().filter(|o| matches!(o, Op::Receive(..))).count();
+        let wait = if is_async {
+            let mut targs = vec![];
+            for o in &ops {
+                if let Op::Task(id, _) = o {
+                    let t = self.cur.locals[*id].ty.clone();
+                    targs.push(ir::Arg { expr: self.mk(K::Local(*id), t, span), mode: ParamMode::Read });
+                }
+            }
+            let first = self.mk(K::Builtin(Builtin::SelectFirst, targs), Ty::Task(Box::new(crate::types::I64)), span);
+            self.mk(K::Await(Box::new(first)), crate::types::I64, span)
+        } else {
+            let mut bargs = vec![];
+            let mut ms = None;
+            for o in &ops {
+                match o {
+                    Op::Receive(c, v, opt) => {
+                        let ct = self.cur.locals[*c].ty.clone();
+                        bargs.push(ir::Arg { expr: self.mk(K::Local(*c), ct, span), mode: ParamMode::Read });
+                        bargs.push(ir::Arg { expr: self.mk(K::Local(*v), opt.clone(), span), mode: ParamMode::Mut });
+                    }
+                    Op::Sleep(id) => ms = Some(self.mk(K::Local(*id), crate::types::I64, span)),
+                    _ => {}
+                }
+            }
+            if let Some(ms) = ms {
+                bargs.push(ir::Arg { expr: ms, mode: ParamMode::Read });
+            }
+            self.mk(K::Builtin(Builtin::SelectBlocking, bargs), crate::types::I64, span)
+        };
+        stmts.push(ir::Stmt::Let { local: idx, init: wait });
+        // Each arm settles every operand: the winner's value is taken, the others are dropped.
+        let mut ir_arms = vec![];
+        let mut next_receive = 0;
+        for (i, (arm, op)) in arms.iter().zip(&ops).enumerate() {
+            let index = match op {
+                Op::Receive(..) => {
+                    next_receive += 1;
+                    next_receive - 1
+                }
+                Op::Sleep(_) => receives,
+                _ => i,
+            };
+            self.push_scope();
+            let mut body = vec![];
+            let mut value = None;
+            for (j, o) in ops.iter().enumerate() {
+                match o {
+                    Op::Task(id, rt) => {
+                        let t = self.cur.locals[*id].ty.clone();
+                        let local = self.mk(K::Local(*id), t.clone(), arm.wait.span);
+                        let moved = self.mk(K::Move(Box::new(local)), t, arm.wait.span);
+                        if i == j {
+                            value = Some(self.mk(K::Await(Box::new(moved)), rt.clone(), arm.wait.span));
+                        } else {
+                            body.push(ir::Stmt::Expr(self.mk(K::Builtin(Builtin::TaskCancel, vec![ir::Arg { expr: moved, mode: ParamMode::Own }]), Ty::Void, arm.wait.span)));
+                        }
+                    }
+                    Op::Receive(_, v, opt) => {
+                        let local = self.mk(K::Local(*v), opt.clone(), arm.wait.span);
+                        let moved = self.mk(K::Move(Box::new(local)), opt.clone(), arm.wait.span);
+                        if i == j {
+                            value = Some(moved);
+                        } else {
+                            body.push(ir::Stmt::Discard(moved));
+                        }
+                    }
+                    Op::Sleep(_) if i == j => value = Some(self.mk(K::Block(Box::new(ir::Block { stmts: vec![] }), None), Ty::Void, arm.wait.span)),
+                    _ => {}
+                }
+            }
+            let value = value.unwrap();
+            match &arm.binding {
+                Some((kw, b)) => {
+                    if value.ty == Ty::Void {
+                        self.err(Diagnostic::new("E0101", "this arm waits for something with no value", arm.wait.span, "it gives `void`; remove the binding"));
+                    }
+                    self.bind_value(*kw, false, b, false, value, arm.wait.span, &mut body);
+                }
+                None => {
+                    self.unused_result(&value, arm.wait.span);
+                    body.push(if matches!(value.ty, Ty::Result(..)) { ir::Stmt::Discard(value) } else { ir::Stmt::Expr(value) });
+                }
+            }
+            body.extend(self.select_body(&arm.body).stmts);
+            self.pop_scope();
+            let pat = if i + 1 == arms.len() { ir::Pat::Wild } else { ir::Pat::Int(index as i128) };
+            ir_arms.push(ir::Arm { pats: vec![pat], guard: None, body: ir::ArmBody::Block(ir::Block { stmts: body }) });
+        }
+        let scrut = self.mk(K::Local(idx), crate::types::I64, span);
+        stmts.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: ir_arms, ty: Ty::Void, by_ref: false })));
+        self.pop_scope();
+        out.push(ir::Stmt::Block(ir::Block { stmts }));
+    }
+
+    /// The body of a `select` arm, as statements.
+    fn select_body(&mut self, body: &ast::ArmBody) -> ir::Block {
+        match body {
+            ast::ArmBody::Block(b) => self.block(b),
+            ast::ArmBody::Expr(e) => {
+                let mut stmts = vec![];
+                self.stmt(&ast::Stmt::Expr(e.clone()), &mut stmts);
+                ir::Block { stmts }
             }
         }
     }
@@ -3682,6 +3916,15 @@ impl<'a> Checker<'a> {
             Some(false) => {
                 let text = self.text(span);
                 let _ = action;
+                if read_locked(target) {
+                    self.err(Diagnostic::new(
+                        "E0210",
+                        format!("`{}` is locked for reading, so it cannot be modified", text),
+                        span,
+                        "other threads may be reading it too; lock it with `write()` to change it",
+                    ));
+                    return false;
+                }
                 self.err(Diagnostic::new(
                     "E0210",
                     format!("`{}` is inside a `shared` value, which can never be modified", text),
@@ -4298,7 +4541,7 @@ impl<'a> Checker<'a> {
             },
             K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _) | K::SliceRange(..) => Cat::View,
             K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
-            K::Coerce(Coerce::SharedDeref, _) | K::Deref(_) | K::Builtin(Builtin::MutexLock, _) => Cat::View,
+            K::Coerce(Coerce::SharedDeref, _) | K::Deref(_) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => Cat::View,
             // The slot of a value inside a map.
             K::Builtin(Builtin::MapSlot, args) => match self.category(&args[0].expr) {
                 Cat::Place { root, .. } => Cat::Place { root, bare: false, indexed: true },
@@ -4315,7 +4558,7 @@ impl<'a> Checker<'a> {
         if !self.is_owned(&e.ty) || e.ty.is_poison() {
             return e;
         }
-        if matches!(e.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_)) {
+        if matches!(e.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_)) {
             // A handle stays usable: taking it copies it, unless this is the source's last use.
             let cat = self.category(&e);
             if cat == Cat::Owned {
@@ -4476,7 +4719,7 @@ impl<'a> Checker<'a> {
             }
             K::Block(_, Some(tail)) => self.collect_sources(tail, out),
             K::Builtin(Builtin::StrTrim | Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.collect_sources(&args[0].expr, out),
-            K::Builtin(Builtin::MutexLock, _) => out.push(ViewSource::Locked),
+            K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => out.push(ViewSource::Locked),
             // The values of a chain come from what it iterates, unless a step made new ones.
             K::Iter(l) => {
                 if l.stages.iter().all(|s| s.kind != ir::StageKind::Map) {
@@ -4528,7 +4771,7 @@ impl<'a> Checker<'a> {
     }
 
     fn locked_view_error(&mut self, span: Span) {
-        self.err(Diagnostic::new("E0713", "a view of a locked value cannot outlive the statement that locks it", span, "the mutex is released when this statement ends; copy what you need with `.copy()`"));
+        self.err(Diagnostic::new("E0713", "a view of a locked value cannot outlive the statement that locks it", span, "the lock is released when this statement ends; copy what you need with `.copy()`"));
     }
 
     /// A binding, loop or `match` that keeps a view must not keep one into a locked value.
@@ -5550,6 +5793,8 @@ impl<'a> Checker<'a> {
                     "Box" => Some(Ty::Boxed(Box::new(Ty::Poison))),
                     "Mutex" if !self.globals.contains_key("Mutex") => Some(Ty::Mutex(Box::new(Ty::Poison))),
                     "Channel" if !self.globals.contains_key("Channel") => Some(Ty::Channel(Box::new(Ty::Poison))),
+                    "RwLock" if !self.globals.contains_key("RwLock") => Some(Ty::RwLock(Box::new(Ty::Poison))),
+                    "Atomic" if !self.globals.contains_key("Atomic") => Some(Ty::Atomic(Box::new(Ty::Poison))),
                     _ => match self.globals.get(&n.name).copied() {
                         Some(Sym::Struct(id)) => Some(Ty::Struct(id)),
                         Some(Sym::Enum(id)) => Some(Ty::Enum(id)),
@@ -6092,7 +6337,7 @@ impl<'a> Checker<'a> {
 
     fn comparable(&self, t: &Ty) -> bool {
         match t {
-            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::Map(..) | Ty::Set(_) => false,
+            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) => false,
             Ty::Shared(e, _) => self.comparable(e),
             Ty::Param(p) => self.tparams[*p as usize].bounds.iter().any(|b| matches!(b, Bound::Eq | Bound::Ord | Bound::Hash)),
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
@@ -8278,9 +8523,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A method of `Atomic<T>`. Every operation is sequentially consistent.
+    fn atomic_method(&mut self, recv: ir::Expr, inner: Ty, m: &str, mspan: Span, args: &[ast::Arg], span: Span) -> ir::Expr {
+        let int = inner.is_int();
+        let (b, params, rt): (Builtin, usize, Ty) = match m {
+            "load" => (Builtin::AtomicLoad, 0, inner.clone()),
+            "store" => (Builtin::AtomicStore, 1, Ty::Void),
+            "swap" => (Builtin::AtomicSwap, 1, inner.clone()),
+            "compare_exchange" => (Builtin::AtomicCompareExchange, 2, Ty::Bool),
+            "fetch_add" if int => (Builtin::AtomicFetchAdd, 1, inner.clone()),
+            "fetch_sub" if int => (Builtin::AtomicFetchSub, 1, inner.clone()),
+            "fetch_max" if int => (Builtin::AtomicFetchMax, 1, inner.clone()),
+            "fetch_min" if int => (Builtin::AtomicFetchMin, 1, inner.clone()),
+            _ => {
+                let has = if int || inner.is_poison() {
+                    "`load`, `store`, `swap`, `compare_exchange`, `fetch_add`, `fetch_sub`, `fetch_max` and `fetch_min`"
+                } else {
+                    "`load`, `store`, `swap` and `compare_exchange`"
+                };
+                let what = self.show(&Ty::Atomic(Box::new(inner)));
+                self.err(Diagnostic::new("E0103", format!("an `{}` has no method `{}`", what, m), mspan, format!("it has {}", has)));
+                return ir::Expr::poison(span);
+            }
+        };
+        if args.len() != params {
+            self.arity_error(&format!("`{}`", m), params, args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        let mut out = vec![ir::Arg { expr: recv, mode: ParamMode::Read }];
+        for a in args {
+            self.no_named(a);
+            let v = self.expr_as(&a.value, &inner);
+            out.push(ir::Arg { expr: v, mode: ParamMode::Read });
+        }
+        self.mk(K::Builtin(b, out), rt, span)
+    }
+
     /// What a mutex or channel holds is reached from several threads.
     fn check_sync_inner(&mut self, t: &Ty, span: Span) {
-        let (Ty::Mutex(inner) | Ty::Channel(inner)) = t else { return };
+        if let Ty::Atomic(inner) = t {
+            if !inner.is_poison() && !matches!(**inner, Ty::Int(_) | Ty::Bool) {
+                let shown = self.show(inner);
+                self.err(Diagnostic::new("E0130", format!("an `Atomic` cannot hold `{}`", shown), span, "an `Atomic` holds an integer type or `bool`; put other values in a `Mutex`"));
+            }
+            return;
+        }
+        let (Ty::Mutex(inner) | Ty::Channel(inner) | Ty::RwLock(inner)) = t else { return };
         if inner.is_poison() || self.sendable(inner, &mut HashSet::new()) {
             return;
         }
@@ -8291,7 +8579,7 @@ impl<'a> Checker<'a> {
     /// Whether a value may move to another thread: no views, `shared mut`, `weak`, closures or tasks.
     fn sendable(&self, t: &Ty, seen: &mut HashSet<usize>) -> bool {
         match t {
-            Ty::Shared(e, false) | Ty::Mutex(e) | Ty::Channel(e) => self.sendable(e, seen),
+            Ty::Shared(e, false) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) => self.sendable(e, seen),
             Ty::Shared(_, true) | Ty::Weak(..) | Ty::Fn(..) | Ty::Task(_) | Ty::Str | Ty::Slice(_) | Ty::Iter(_) | Ty::Param(_) | Ty::Any(_) | Ty::Ptr(_) | Ty::Arena => false,
             Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => self.sendable(e, seen),
             Ty::Result(a, b) | Ty::Map(a, b) => self.sendable(a, seen) && self.sendable(b, seen),
@@ -8358,6 +8646,8 @@ impl<'a> Checker<'a> {
             | (Ty::Task(a), Ty::Task(b))
             | (Ty::Mutex(a), Ty::Mutex(b))
             | (Ty::Channel(a), Ty::Channel(b))
+            | (Ty::RwLock(a), Ty::RwLock(b))
+            | (Ty::Atomic(a), Ty::Atomic(b))
             | (Ty::Set(a), Ty::Set(b))
             | (Ty::Option(a), Ty::Option(b)) => self.unify(a, b, subst, own),
             (Ty::Map(a, e), Ty::Map(b, f)) => {
@@ -8411,7 +8701,7 @@ impl<'a> Checker<'a> {
             Ty::Result(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Tuple(ts) => ts.iter().any(|t| self.unbound(t, subst, own)),
             Ty::Fn(ps, r) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
-            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Set(e) => self.unbound(e, subst, own),
+            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.unbound(e, subst, own),
             Ty::Map(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
             Ty::Enum(id) => self.enums[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
@@ -8791,7 +9081,7 @@ impl<'a> Checker<'a> {
             let arg = match &copied[k] {
                 Some(t) if !arg.expr.ty.is_poison() => {
                     let aspan = arg.expr.span;
-                    if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_)) {
+                    if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_)) {
                         ir::Arg { expr: self.consume(arg.expr), mode: ParamMode::Own }
                     } else if self.category(&arg.expr) == Cat::Owned && arg.expr.ty == *t {
                         ir::Arg { expr: arg.expr, mode: ParamMode::Own }
@@ -9019,7 +9309,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) => self.params_in(e, out),
-            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Set(e) | Ty::Ptr(e) => self.params_in(e, out),
+            Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) | Ty::Ptr(e) => self.params_in(e, out),
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 self.params_in(a, out);
                 self.params_in(b, out);
@@ -9076,7 +9366,7 @@ impl<'a> Checker<'a> {
             return arg;
         }
         let span = arg.expr.span;
-        if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_)) {
+        if matches!(t, Ty::Shared(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_)) {
             let e = self.consume(arg.expr);
             return ir::Arg { expr: e, mode: ParamMode::Own };
         }
@@ -9464,6 +9754,35 @@ impl<'a> Checker<'a> {
                 self.check_sync_inner(&t, span);
                 return self.mk(K::Builtin(Builtin::MutexNew, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), t, span);
             }
+            Ty::RwLock(inner) if name.name == "new" => {
+                let mut inner = (**inner).clone();
+                if let (true, Some(Ty::RwLock(t))) = (inner.is_poison(), exp) {
+                    inner = (**t).clone();
+                }
+                let Some(a) = self.single_arg(args, "RwLock.new", span) else { return ir::Expr::poison(span) };
+                let v = if inner.is_poison() { self.expr(&a.value, None) } else { self.expr_as(&a.value, &inner) };
+                let v = self.consume(v);
+                self.uses_async = true;
+                let t = Ty::RwLock(Box::new(v.ty.clone()));
+                self.check_sync_inner(&t, span);
+                return self.mk(K::Builtin(Builtin::RwLockNew, vec![ir::Arg { expr: v, mode: ParamMode::Own }]), t, span);
+            }
+            Ty::Atomic(inner) if name.name == "new" => {
+                let mut inner = (**inner).clone();
+                if let (true, Some(Ty::Atomic(t))) = (inner.is_poison(), exp) {
+                    inner = (**t).clone();
+                }
+                let Some(a) = self.single_arg(args, "Atomic.new", span) else { return ir::Expr::poison(span) };
+                let given = !inner.is_poison();
+                let v = if given { self.expr_as(&a.value, &inner) } else { self.expr(&a.value, None) };
+                self.uses_async = true;
+                let t = Ty::Atomic(Box::new(v.ty.clone()));
+                // A type written out was checked where it is written.
+                if !given {
+                    self.check_sync_inner(&t, a.value.span);
+                }
+                return self.mk(K::Builtin(Builtin::AtomicNew, vec![ir::Arg { expr: v, mode: ParamMode::Read }]), t, span);
+            }
             Ty::Channel(inner) if name.name == "new" => {
                 let mut t = Ty::Channel(inner.clone());
                 if let (true, Some(e @ Ty::Channel(_))) = (inner.is_poison(), exp) {
@@ -9802,13 +10121,40 @@ impl<'a> Checker<'a> {
             }
             return self.mk(K::Builtin(Builtin::MutexLock, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), inner, span);
         }
+        if let Ty::RwLock(inner) = &rty {
+            let inner = (**inner).clone();
+            let b = match m {
+                "read" => Builtin::RwLockRead,
+                "write" => Builtin::RwLockWrite,
+                _ => {
+                    self.err(Diagnostic::new("E0103", format!("a read-write lock has no method `{}`", m), name.span, "call `.read()` to read the value, or `.write()` to change it"));
+                    return ir::Expr::poison(span);
+                }
+            };
+            if !args.is_empty() {
+                self.arity_error(&format!("`{}`", m), 0, args.len(), span);
+            }
+            if !is_place(&recv) {
+                self.err(Diagnostic::new("E0712", format!("`{}()` needs a lock held in a variable or field", m), recv.span, "store the lock in a `const` first"));
+                return ir::Expr::poison(span);
+            }
+            return self.mk(K::Builtin(b, vec![ir::Arg { expr: recv, mode: ParamMode::Read }]), inner, span);
+        }
+        if let Ty::Atomic(inner) = &rty {
+            return self.atomic_method(recv, (**inner).clone(), m, name.span, args, span);
+        }
         if let Ty::Channel(inner) = &rty {
             let inner = (**inner).clone();
             let want = match m {
-                "send" => 1,
-                "receive" | "receive_blocking" | "try_receive" | "close" => 0,
+                "send" | "receive_timeout" | "receive_timeout_blocking" => 1,
+                "receive" | "receive_blocking" | "try_receive" | "close" | "is_closed" => 0,
                 _ => {
-                    self.err(Diagnostic::new("E0103", format!("a channel has no method `{}`", m), name.span, "channels have `send`, `receive`, `receive_blocking`, `try_receive` and `close`"));
+                    self.err(Diagnostic::new(
+                        "E0103",
+                        format!("a channel has no method `{}`", m),
+                        name.span,
+                        "channels have `send`, `receive`, `receive_blocking`, `receive_timeout`, `receive_timeout_blocking`, `try_receive`, `close` and `is_closed`",
+                    ));
                     return ir::Expr::poison(span);
                 }
             };
@@ -9840,7 +10186,27 @@ impl<'a> Checker<'a> {
                     self.blocking_call("receive_blocking", span);
                     (Builtin::ChanReceiveBlocking, opt)
                 }
+                "receive_timeout" | "receive_timeout_blocking" => {
+                    self.no_named(&args[0]);
+                    let ms = self.expr_as(&args[0].value, &crate::types::I64);
+                    out.push(ir::Arg { expr: ms, mode: ParamMode::Read });
+                    let res = Ty::Result(Box::new(opt), Box::new(Ty::Error));
+                    if m == "receive_timeout_blocking" {
+                        self.blocking_call("receive_timeout_blocking", span);
+                        (Builtin::ChanReceiveTimeoutBlocking, res)
+                    } else {
+                        if !self.cur.is_async {
+                            if self.bad_await {
+                                return ir::Expr::poison(span);
+                            }
+                            self.err(Diagnostic::new("E0704", "`receive_timeout` returns a task, so it can only be used in an async function", span, "use `receive_timeout_blocking` outside async code"));
+                            return ir::Expr::poison(span);
+                        }
+                        (Builtin::ChanReceiveTimeout, Ty::Task(Box::new(res)))
+                    }
+                }
                 "try_receive" => (Builtin::ChanTryReceive, opt),
+                "is_closed" => (Builtin::ChanIsClosed, Ty::Bool),
                 _ => (Builtin::ChanClose, Ty::Void),
             };
             return self.mk(K::Builtin(b, out), rt, span);
@@ -10436,7 +10802,7 @@ pub fn is_place(e: &ir::Expr) -> bool {
         K::Deref(_) => true,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => is_place(b),
         // Whatever a handle points at can be named, whether the handle is a variable or not.
-        K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock, _) => true,
+        K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => true,
         K::Index(b, _) => is_place(b) || matches!(b.ty, Ty::Slice(_) | Ty::Ptr(_)),
         _ => false,
     }
@@ -10504,10 +10870,22 @@ fn through_shared(e: &ir::Expr) -> Option<bool> {
             _ => None,
         },
         // A locked value is the thread's to change until the lock is released.
-        K::Builtin(Builtin::MutexLock, _) => Some(true),
+        K::Builtin(Builtin::MutexLock | Builtin::RwLockWrite, _) => Some(true),
+        // A value locked for reading is shared with other readers.
+        K::Builtin(Builtin::RwLockRead, _) => Some(false),
         K::Builtin(Builtin::MapSlot, args) => through_shared(&args[0].expr),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => through_shared(b),
         _ => None,
+    }
+}
+
+/// Whether a place is inside a value locked with `read()`.
+fn read_locked(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Builtin(Builtin::RwLockRead, _) => true,
+        K::Builtin(Builtin::MapSlot, args) => read_locked(&args[0].expr),
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) | K::Index(b, _) => read_locked(b),
+        _ => false,
     }
 }
 
@@ -11210,8 +11588,22 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("send", "fn send(value: T)"),
             ("receive", "fn receive(): Task<T?>"),
             ("receive_blocking", "fn receive_blocking(): T?"),
+            ("receive_timeout", "fn receive_timeout(ms: i64): Task<Result<T?>>"),
+            ("receive_timeout_blocking", "fn receive_timeout_blocking(ms: i64): Result<T?>"),
             ("try_receive", "fn try_receive(): T?"),
             ("close", "fn close()"),
+            ("is_closed", "fn is_closed(): bool"),
+        ],
+        Ty::RwLock(_) => &[("read", "fn read(): &T"), ("write", "fn write(): &mut T")],
+        Ty::Atomic(_) => &[
+            ("load", "fn load(): T"),
+            ("store", "fn store(value: T)"),
+            ("swap", "fn swap(value: T): T"),
+            ("compare_exchange", "fn compare_exchange(expected: T, new: T): bool"),
+            ("fetch_add", "fn fetch_add(n: T): T"),
+            ("fetch_sub", "fn fetch_sub(n: T): T"),
+            ("fetch_max", "fn fetch_max(n: T): T"),
+            ("fetch_min", "fn fetch_min(n: T): T"),
         ],
         Ty::Weak(..) => &[("get", "fn get(): shared T?")],
         Ty::Arena => &[("alloc", "fn alloc<T>(count: i64): *T"), ("release", "fn release()")],
@@ -11461,7 +11853,7 @@ impl<'a> Checker<'a> {
             Ty::Enum(i) => Some(self.enums[self.enums[*i].template.as_ref().map(|t| t.0).unwrap_or(*i)].span),
             Ty::Any(i) => Some(self.ifaces[*i].span),
             Ty::Param(p) => self.tparams.get(*p as usize).map(|p| p.span),
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Set(e) => self.ty_decl_span(e),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.ty_decl_span(e),
             Ty::Result(a, b) | Ty::Map(b, a) => self.ty_decl_span(a).or_else(|| self.ty_decl_span(b)),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.ty_decl_span(t)),
             Ty::Fn(_, r) => self.ty_decl_span(r),

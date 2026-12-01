@@ -5,6 +5,7 @@ import util.text
 import util.text as words
 import util.text.{shout, Tone as Mood}
 @experimental import bench
+import time
 
 // §23/item §23/visibility §23/const
 pub const LIMIT: i64 = 3
@@ -176,6 +177,15 @@ fn statements(): Result<i64> {
     return c
 }
 
+// §23/select_arm
+@blocking
+fn first_ready(ch: Channel<i64>): i64 {
+    select {
+        const v = ch.receive_blocking() => return v ?? 0
+        time.sleep_blocking(1) => return -1
+    }
+}
+
 // §23/arm §23/arm_body §23/pattern
 fn patterns(t: (i64, char, str, bool), xs: [i64]): i64 {
     var total = 0
@@ -262,4 +272,5 @@ fn main() {
     var g: Grid<i64> = [[1]]
     g[0].push(2)
     print(g)
+    print(first_ready(Channel<i64>.new()))
 }

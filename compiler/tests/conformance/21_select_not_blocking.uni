@@ -1,0 +1,14 @@
+// §21/select-blocking: a `select` outside async code waits, so the function that holds it must
+// be `@blocking` (E0702).
+import time
+
+fn next(jobs: Channel<i64>): i64 {
+    select {
+        const j = jobs.receive_blocking() => return j ?? -1
+        time.sleep_blocking(10) => return 0
+    }
+}
+
+fn main() {
+    print(next(Channel<i64>.new()))
+}

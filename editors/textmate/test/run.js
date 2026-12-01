@@ -95,6 +95,15 @@ const cases = [
         ],
     },
     {
+        name: 'select is a keyword only before a brace',
+        src: ['    select { const job = await jobs.receive() => run(select) }'],
+        checks: [
+            ['select', ['keyword.control']],
+            ['await', ['keyword.control']],
+            ['select#2', [], ['keyword']],
+        ],
+    },
+    {
         name: 'storage modifiers',
         src: ['async fn run(own name: String, mut out: List<u8>, h: shared mut Node, w: weak Node) { unsafe { } }'],
         checks: [

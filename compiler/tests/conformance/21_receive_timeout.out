@@ -1,0 +1,11 @@
+timed out
+no value came through the channel within 0 ms: timed out
+value 1
+value 2
+no reply: no value came through the channel within 20 ms: timed out
+3
+timed out, value 4
+false
+true
+value 5
+closed

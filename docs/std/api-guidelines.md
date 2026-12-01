@@ -3,7 +3,7 @@
 How the modules of the standard library name things, report errors, take options, hold
 resources and pass data, so that someone who knows one module can guess the next. The rules
 were taken from what most modules already did; the modules that differed were changed to
-match before 1.0 (decision record [0008](../decisions/0008-std-api-guidelines.md)). A new
+match before 1.0 (decision record [0009](../decisions/0009-std-api-guidelines.md)). A new
 module, or a new function in an old one, follows them. `compiler/tests/std_api.rs` checks the
 rules marked **(checked)** on every module written in Uni, from the search index `uni doc
 --std` writes; an exception there is written down with its reason.

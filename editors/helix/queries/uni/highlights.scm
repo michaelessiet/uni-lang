@@ -173,6 +173,7 @@
 [
   "async"
   "await"
+  "select"
 ] @keyword.control
 
 "as" @keyword.operator

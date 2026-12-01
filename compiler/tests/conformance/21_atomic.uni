@@ -1,0 +1,77 @@
+// §21/atomic §21/atomic-methods: `Atomic.new(value)` makes a handle to an integer or `bool` that
+// threads read and change without a lock: `load`, `store`, `swap` and `compare_exchange`, and
+// for integers `fetch_add`, `fetch_sub`, `fetch_max` and `fetch_min`, which give the value
+// before.
+struct Counters {
+    requests: Atomic<i64>
+    errors: Atomic<u32>
+    ready: Atomic<bool>
+}
+
+fn main() {
+    const c = Counters { requests: Atomic.new(0), errors: Atomic.new(0), ready: Atomic.new(false) }
+    var threads: List<Task<void>> = []
+    for i in 0..4 {
+        const requests = c.requests
+        const errors = c.errors
+        threads.push(spawn(() => {
+            for n in 0..1000 {
+                _ = requests.fetch_add(1)
+                if n % 100 == 0 {
+                    _ = errors.fetch_add(1)
+                }
+            }
+        }))
+    }
+    while const t = threads.pop() {
+        t.wait()
+    }
+    print("{c.requests.load()} requests, {c.errors.load()} errors")
+    print(c.requests.fetch_sub(1000))
+    print(c.requests.swap(5))
+    print(c.requests.compare_exchange(5, 6))
+    print(c.requests.compare_exchange(5, 7))
+    print(c.requests.load())
+    print(c.requests.fetch_max(3))
+    print(c.requests.fetch_max(9))
+    print(c.requests.fetch_min(4))
+    print(c.requests.load())
+    c.requests.store(-2)
+    print(c.requests.load())
+    print(c.ready.swap(true))
+    print(c.ready.compare_exchange(false, true))
+    print(c.ready.load())
+    // A highest-so-far shared by threads.
+    const best = Atomic.new(0)
+    var finders: List<Task<void>> = []
+    for i in 0..4 {
+        const b = best
+        finders.push(spawn(() => {
+            for n in 0..100 {
+                _ = b.fetch_max(i * 1000 + n)
+            }
+        }))
+    }
+    while const f = finders.pop() {
+        f.wait()
+    }
+    print(best.load())
+    // A loop of `compare_exchange` that doubles the value whatever other threads do.
+    const value = Atomic.new(1)
+    var doublers: List<Task<void>> = []
+    for _ in 0..4 {
+        const v = value
+        doublers.push(spawn(() => {
+            for _ in 0..5 {
+                var seen = v.load()
+                while !v.compare_exchange(seen, seen * 2) {
+                    seen = v.load()
+                }
+            }
+        }))
+    }
+    while const d = doublers.pop() {
+        d.wait()
+    }
+    print(value.load())
+}

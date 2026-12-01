@@ -252,6 +252,11 @@ pub struct Features {
     pub spawn: bool,
     pub mutex: bool,
     pub two_locks: bool,
+    /// `RwLock` and `Atomic` changed by spawned closures, beside `Mutex`.
+    pub sync_types: bool,
+    /// `select` over receives, timers and async calls, `receive_timeout`, and a blocking
+    /// `select` in threads.
+    pub select: bool,
     /// Structs with `drop` (and `copy`).
     pub drops: bool,
     /// The program ends with a bug a debug build must stop at.
@@ -284,6 +289,8 @@ pub const FEATURE_NAMES: &[&str] = &[
     "spawn",
     "mutex",
     "two_locks",
+    "sync_types",
+    "select",
     "drops",
     "trap",
     "own_self",
@@ -318,6 +325,8 @@ impl Features {
             own_self: rng.pct(50),
             docs: rng.pct(40),
             tests: rng.pct(30),
+            sync_types: rng.pct(50),
+            select: rng.pct(40),
         }
     }
 
@@ -342,6 +351,8 @@ impl Features {
             "spawn" => &mut self.spawn,
             "mutex" => &mut self.mutex,
             "two_locks" => &mut self.two_locks,
+            "sync_types" => &mut self.sync_types,
+            "select" => &mut self.select,
             "drops" => &mut self.drops,
             "trap" => &mut self.trap,
             "own_self" => &mut self.own_self,
@@ -379,6 +390,7 @@ pub struct Gen {
     has_scorer: bool,
     uses_math: bool,
     uses_async: bool,
+    uses_time: bool,
     /// Lines of helper functions, written after everything else.
     helper_src: String,
 }
@@ -398,9 +410,11 @@ impl Gen {
         if !feat.asyncs {
             feat.spawn = false;
             feat.mutex = false;
+            feat.select = false;
         }
         if !feat.mutex {
             feat.two_locks = false;
+            feat.sync_types = false;
         }
         Gen {
             rng,
@@ -416,6 +430,7 @@ impl Gen {
             has_scorer: false,
             uses_math: false,
             uses_async: false,
+            uses_time: false,
             helper_src: String::new(),
         }
     }
@@ -2270,6 +2285,7 @@ impl Gen {
             if self.f.is_async { 4 } else { 0 },                 // 20 await
             if f.interfaces && self.has_scorer { 1 } else { 0 }, // 21 interfaces
             if f.mutex && (self.f.is_async || self.f.print) { 2 } else { 0 }, // 22 mutexes and threads
+            if f.select && (self.f.is_async || self.f.print) { 2 } else { 0 }, // 23 select
         ];
         match self.rng.weighted(&w) {
             0 if self.rng.pct(15) => self.s_extra(d),
@@ -2295,7 +2311,8 @@ impl Gen {
             19 => self.s_multiline(d),
             20 => self.s_await(d),
             21 => self.s_interface(d),
-            _ => self.s_mutex(d),
+            22 => self.s_mutex(d),
+            _ => self.s_select(d),
         }
         false
     }
@@ -3703,7 +3720,10 @@ impl Gen {
     }
 
     /// A mutex that spawned closures change, and its value read back once they finish.
-    fn s_mutex(&mut self, _d: u32) {
+    fn s_mutex(&mut self, d: u32) {
+        if self.feat.sync_types && self.rng.pct(50) {
+            return self.s_sync_type(d);
+        }
         let m = self.fresh("mx");
         let start = self.int_lit(IntK::I64);
         self.line(&format!("const {}: Mutex<i64> = Mutex.new({})", m, start));
@@ -3744,6 +3764,240 @@ impl Gen {
         self.line(&format!("const {}: i64 = {}.lock()", v, m));
         self.declare(&v, i64t(), VK::Const);
         let _ = v;
+    }
+
+    /// Mixes an `i64` into the trace, or prints it in `main`.
+    fn emit_i64(&mut self, e: &str) {
+        if self.f.trace {
+            self.need("hu_i64");
+            self.line(&format!("mix(mut t, hu_i64({}))", e));
+        } else if self.f.print {
+            self.line(&format!("print({})", e));
+        }
+    }
+
+    /// Waits for spawned tasks, by `await` in async code and `wait()` elsewhere.
+    fn join_tasks(&mut self, tasks: Vec<String>) {
+        for tk in tasks {
+            if self.f.is_async {
+                self.line(&format!("await {}", tk));
+            } else {
+                self.line(&format!("{}.wait()", tk));
+            }
+        }
+    }
+
+    /// An `RwLock` or an `Atomic` that spawned closures change in ways whose result does not
+    /// depend on their order, read back once they finish.
+    fn s_sync_type(&mut self, _d: u32) {
+        let n = self.rng.range(1, 3);
+        let mut tasks = vec![];
+        if self.rng.pct(50) {
+            let l = self.fresh("rw");
+            let start = self.int_lit(IntK::I64);
+            self.line(&format!("const {}: RwLock<i64> = RwLock.new({})", l, start));
+            let op = *self.rng.pick(&["^=", "|=", "&="]);
+            for _ in 0..n {
+                let tk = self.fresh("tk");
+                let k = self.rng.range(-5, 5);
+                self.line(&format!("const {} = spawn(() => {{", tk));
+                // A read in a statement of its own, then a change.
+                self.line(&format!("    const seen = {}.read()", l));
+                self.line(&format!("    {}.write() {} {}", l, op, k));
+                self.line("    return seen != 0");
+                self.line("})");
+                tasks.push(tk);
+            }
+            for tk in tasks {
+                if self.f.is_async {
+                    self.line(&format!("_ = await {}", tk));
+                } else {
+                    self.line(&format!("_ = {}.wait()", tk));
+                }
+            }
+            let v = self.fresh("v");
+            self.line(&format!("const {}: i64 = {}.read()", v, l));
+            self.declare(&v, i64t(), VK::Const);
+            return;
+        }
+        let a = self.fresh("at");
+        // Small, so that adding to it never overflows.
+        let start = self.rng.range(-50, 50);
+        self.line(&format!("const {}: Atomic<i64> = Atomic.new({})", a, lit_text(start as i128)));
+        let kind = self.rng.below(4);
+        for _ in 0..n {
+            let tk = self.fresh("tk");
+            let k = self.rng.range(-9, 9);
+            self.line(&format!("const {} = spawn(() => {{", tk));
+            match kind {
+                0 => self.line(&format!("    _ = {}.fetch_add({})", a, lit_text(k as i128))),
+                1 => self.line(&format!("    _ = {}.fetch_max({})", a, lit_text(k as i128))),
+                2 => self.line(&format!("    _ = {}.fetch_min({})", a, lit_text(k as i128))),
+                _ => {
+                    // A loop of `compare_exchange` that applies `^ k` once, whatever the others do.
+                    self.line(&format!("    var seen = {}.load()", a));
+                    self.line(&format!("    while !{}.compare_exchange(seen, seen ^ {}) {{", a, lit_text(k as i128)));
+                    self.line(&format!("        seen = {}.load()", a));
+                    self.line("    }");
+                }
+            }
+            self.line("})");
+            tasks.push(tk);
+        }
+        self.join_tasks(tasks);
+        let v = self.fresh("v");
+        if self.rng.pct(30) {
+            self.line(&format!("const {}: i64 = {}.swap(0)", v, a));
+        } else {
+            self.line(&format!("const {}: i64 = {}.load()", v, a));
+        }
+        self.declare(&v, i64t(), VK::Const);
+        self.emit_i64(&v);
+    }
+
+    /// `select`. In async code: receives on channels filled before it, a timer, and an async
+    /// call, arranged so that which arm wins never depends on timing; then what is left in each
+    /// channel, which shows that a losing receive gave its value back. Outside async code, a
+    /// blocking `select` in `main` or in a spawned closure.
+    fn s_select(&mut self, _d: u32) {
+        self.uses_time = true;
+        let nch = self.rng.range(1, 3) as usize;
+        let mut chans = vec![];
+        let mut filled = false;
+        for _ in 0..nch {
+            let c = self.fresh("ch");
+            self.line(&format!("const {} = Channel<i64>.new()", c));
+            let k = self.rng.range(0, 2);
+            for _ in 0..k {
+                let v = self.rng.range(-99, 99);
+                self.line(&format!("{}.send({})", c, lit_text(v as i128)));
+                filled = true;
+            }
+            chans.push(c);
+        }
+        if !self.f.is_async {
+            return self.s_select_blocking(chans, filled);
+        }
+        if self.rng.pct(25) {
+            // A receive with a time limit: a value waiting, or the timeout at once.
+            let c = chans[0].clone();
+            let ms = self.rng.range(0, 2);
+            let r = self.fresh("r");
+            self.line(&format!("const {} = match await {}.receive_timeout({}) {{", r, c, ms));
+            self.line("    Ok(v) => v ?? -2,");
+            self.line("    Err(_) => -3,");
+            self.line("}");
+            self.emit_i64(&r);
+        }
+        // The arms, in a random order.
+        let mut arms: Vec<String> = vec![];
+        for c in &chans {
+            let v = self.fresh("v");
+            let k = self.rng.range(-9, 9);
+            let body = self.arm_body(&format!("{} ?? {}", v, lit_text(k as i128)));
+            arms.push(format!("const {} = await {}.receive() => {}", v, c, body));
+            if self.rng.pct(20) {
+                // A second receive on the same channel.
+                let v2 = self.fresh("v");
+                let body = self.arm_body(&format!("{} ?? 0", v2));
+                arms.push(format!("const {} = await {}.receive() => {}", v2, c, body));
+            }
+        }
+        // A timer and an async call never race each other: a timer wins only when no channel
+        // had a value, and an async call only when there is neither.
+        let cands: Vec<usize> = (0..self.fns.len()).filter(|&i| i < self.f.index && self.fns[i].is_async && self.fns[i].ret.is_some() && self.fns[i].cost * self.f.mult <= BUDGET).collect();
+        let call = if (!filled || self.rng.pct(50)) && !cands.is_empty() && self.rng.pct(60) {
+            let i = *self.rng.pick(&cands);
+            self.call_text(i, 2).map(|c| (i, c))
+        } else {
+            None
+        };
+        if let Some((i, c)) = call {
+            self.f.cost += self.fns[i].cost * self.f.mult;
+            self.flush_pending();
+            let rt = self.fns[i].ret.clone().unwrap();
+            let v = self.fresh("v");
+            let h = self.hash_of(&rt, &v);
+            let body = if self.f.trace { format!("mix(mut t, {})", h) } else { format!("print({})", h) };
+            arms.push(format!("const {} = await {} => {}", v, c, body));
+        } else if !filled || self.rng.pct(50) {
+            let ms = self.rng.range(0, 3);
+            let k = self.rng.range(-9, 9);
+            let body = self.arm_body(&lit_text(k as i128));
+            arms.push(format!("await time.sleep({}) => {}", ms, body));
+        }
+        self.rng.shuffle(&mut arms);
+        self.line("select {");
+        for a in arms {
+            self.line(&format!("    {}", a));
+        }
+        self.line("}");
+        for c in chans {
+            self.emit_i64(&format!("{}.try_receive() ?? -1", c));
+        }
+    }
+
+    /// The body of a `select` arm that records `e`.
+    fn arm_body(&mut self, e: &str) -> String {
+        if self.f.trace {
+            self.need("hu_i64");
+            format!("mix(mut t, hu_i64({}))", e)
+        } else if self.f.print {
+            format!("print({})", e)
+        } else {
+            "{}".to_string()
+        }
+    }
+
+    fn s_select_blocking(&mut self, chans: Vec<String>, filled: bool) {
+        if self.rng.pct(50) || !filled {
+            // In a spawned closure, with a value sent once it waits, and a time limit that is
+            // never reached.
+            let c = chans[0].clone();
+            let tk = self.fresh("tk");
+            let k = self.rng.range(-9, 9);
+            self.line(&format!("const {} = spawn(() => {{", tk));
+            self.line("    select {");
+            for (i, ch) in chans.iter().enumerate() {
+                self.line(&format!("        const v = {}.receive_blocking() => return (v ?? -1) + {}", ch, i));
+            }
+            self.line("        time.sleep_blocking(600000) => return -2");
+            self.line("    }");
+            self.line("    return -3");
+            self.line("})");
+            self.line(&format!("{}.send({})", c, lit_text(k as i128)));
+            let v = self.fresh("v");
+            if self.f.is_async {
+                self.line(&format!("const {}: i64 = await {}", v, tk));
+            } else {
+                self.line(&format!("const {}: i64 = {}.wait()", v, tk));
+            }
+            self.declare(&v, i64t(), VK::Const);
+            self.emit_i64(&v);
+        } else {
+            // In `main`: a channel that has a value wins, the first written if several do.
+            self.line("select {");
+            for c in &chans {
+                let v = self.fresh("v");
+                self.line(&format!("    const {} = {}.receive_blocking() => print({} ?? -1)", v, c, v));
+            }
+            if self.rng.pct(50) {
+                self.line("    time.sleep_blocking(600000) => print(-2)");
+            }
+            self.line("}");
+        }
+        for c in chans {
+            if self.rng.pct(30) {
+                let r = self.fresh("r");
+                self.line(&format!("const {} = match {}.receive_timeout_blocking(0) {{", r, c));
+                self.line("    Ok(v) => v ?? -2,");
+                self.line("    Err(_) => -3,");
+                self.line("}");
+                self.emit_i64(&r);
+            } else {
+                self.emit_i64(&format!("{}.try_receive() ?? -1", c));
+            }
+        }
     }
 
     fn s_await(&mut self, _d: u32) {
@@ -4204,6 +4458,9 @@ impl Gen {
         let mut head = items;
         if self.uses_math {
             head.push_str("import math\n");
+        }
+        if self.uses_time {
+            head.push_str("import time\n");
         }
         head.push('\n');
         head.push_str(&self.out);

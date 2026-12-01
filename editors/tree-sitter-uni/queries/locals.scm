@@ -7,6 +7,7 @@
   (block)
   (for_statement)
   (match_arm)
+  (select_arm)
 ] @local.scope
 
 ; Definitions
@@ -17,6 +18,7 @@
 (for_statement pattern: (identifier) @local.definition)
 (let_condition pattern: (identifier) @local.definition)
 (tuple_binding (identifier) @local.definition)
+(select_arm pattern: (identifier) @local.definition)
 
 ; Names bound by a pattern are snake_case; PascalCase ones are enum variants.
 ((match_arm pattern: (identifier) @local.definition)

@@ -1,0 +1,83 @@
+// §21/select-values: a value taken from a channel is never lost by `select`: a receive that
+// loses gives its value back to its channel, ahead of the others, and so does a `select` whose
+// task is cancelled while it waits; a losing timer stops counting.
+import time
+
+async fn take_one(a: Channel<i64>, b: Channel<i64>, log: Channel<String>) {
+    defer log.send("cleaned up")
+    select {
+        const x = await a.receive() => log.send("a {x!}")
+        const y = await b.receive() => log.send("b {y!}")
+    }
+}
+
+async fn main() {
+    const a = Channel<i64>.new()
+    const b = Channel<i64>.new()
+    const log = Channel<String>.new()
+    // Both have values when the `select` looks: `a` wins, and `b` keeps its value, in front.
+    a.send(1)
+    b.send(2)
+    b.send(3)
+    await take_one(a, b, log)
+    print(log.try_receive() ?? "")
+    print(log.try_receive() ?? "")
+    print(b.try_receive() ?? -1)
+    print(b.try_receive() ?? -1)
+    // Cancelled while it waits: nothing is taken, and its `defer` runs.
+    const t = take_one(a, b, log)
+    await time.sleep(5)
+    t.cancel()
+    print(log.try_receive() ?? "")
+    a.send(4)
+    print(a.try_receive() ?? -1)
+    // Many rounds that each lose a long timer: none is left counting, so this ends at once.
+    var total = 0
+    for i in 1..=10000 {
+        a.send(i)
+        select {
+            const x = await a.receive() => total += x!
+            await time.sleep(3_600_000) => print("an hour went by")
+        }
+    }
+    print(total)
+    // Several tasks race for values from threads: each value is received exactly once.
+    const results = Channel<i64>.new()
+    var takers: List<Task<void>> = []
+    for _ in 0..4 {
+        takers.push(collect(a, b, results))
+    }
+    const senders = spawn(() => {
+        for i in 0..100 {
+            if i % 2 == 0 { a.send(i) } else { b.send(i) }
+        }
+        a.close()
+        b.close()
+    })
+    await senders
+    while const taker = takers.pop() {
+        await taker
+    }
+    results.close()
+    var sum = 0
+    var count = 0
+    while const r = await results.receive() {
+        sum += r
+        count += 1
+    }
+    print("{count} values, sum {sum}")
+}
+
+async fn collect(a: Channel<i64>, b: Channel<i64>, results: Channel<i64>) {
+    var open = 2
+    while open > 0 {
+        select {
+            const x = await a.receive() => if const v = x { results.send(v) } else { open = 0 }
+            const y = await b.receive() => if const v = y { results.send(v) }
+        }
+    }
+    // `a` is closed and empty: drain `b`.
+    while const v = await b.receive() {
+        results.send(v)
+    }
+}

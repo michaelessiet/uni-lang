@@ -190,7 +190,7 @@ returns `Result<void>` prints `error: <message>` and exits with status 1 when it
 In a plain `--release` build, changing a `shared mut` object while a view of it is in use
 is not checked. See [the guide](../guide/getting-started.md#9-shared-data).
 
-## `Task<T>`, `Mutex<T>` and `Channel<T>`
+## Tasks, locks, atomics and channels
 
 | | |
 |---|---|
@@ -203,3 +203,201 @@ is not checked. See [the guide](../guide/getting-started.md#9-shared-data).
 | `ch.send(value)`, `ch.close()` | Add a value; no more values |
 | `ch.receive()` | `Task<T?>`, in async code; `None` once closed and empty |
 | `ch.receive_blocking()`, `ch.try_receive()` | Wait on this thread; take a value only if one is waiting |
+| `ch.receive_timeout(ms)` | `Task<Result<T?>>`: as `receive()`, but an error ending in `timed out` after `ms` milliseconds with no value |
+| `ch.receive_timeout_blocking(ms)` | The same, waiting on this thread |
+| `ch.is_closed()` | Whether `close()` was called; values may still be waiting |
+| `select { ... }` | Waits for the first of several tasks (or, on a thread, channels and a time limit) and runs its arm |
+| `RwLock.new(value)` | Like a mutex, but `l.read()` lets many threads read at once, and `l.write()` lets one change it |
+| `Atomic.new(value)` | An integer or `bool` that threads change without a lock: `load`, `store`, `swap`, `compare_exchange`, `fetch_add`, `fetch_sub`, `fetch_max`, `fetch_min` |
+
+All of these handles may be copied into any task or thread, and every copy refers to the same
+object. SPEC.md section 21 is the reference.
+
+### `select`
+
+In an async function each arm awaits a task: a receive, a timer, an async call. Every task
+starts; the first to finish runs its arm, and the others are cancelled first. When several have
+finished, the first written wins. A receive that loses gives back any value it got, so nothing
+taken from a channel is lost.
+
+```uni
+import time
+
+async fn slow_answer(): i64 {
+    await time.sleep(1000)
+    return 42
+}
+
+async fn main() {
+    const jobs = Channel<String>.new()
+    const quit = Channel<bool>.new()
+    jobs.send("resize photo")
+    quit.send(true)
+    var running = true
+    while running {
+        select {
+            const job = await jobs.receive() => print("job: {job ?? "none"}")
+            await quit.receive() => running = false
+            await time.sleep(1000) => print("idle")
+        }
+    }
+    // A call raced against a time limit: the call is cancelled when time is up.
+    select {
+        const answer = await slow_answer() => print(answer)
+        await time.sleep(10) => print("no answer in time")
+    }
+    // One receive with a time limit.
+    match await jobs.receive_timeout(10) {
+        Ok(job) => print("job: {job ?? "closed"}")
+        Err(e) => print(e.message)
+    }
+}
+```
+
+```
+job: resize photo
+no answer in time
+no value came through the channel within 10 ms: timed out
+```
+
+On a thread (a spawned closure, a `@blocking` function, a `main` that is not async) the arms
+receive with `receive_blocking()`, and one arm may wait `time.sleep_blocking(ms)` as a time
+limit. Only the arm that wins takes a value:
+
+```uni
+import time
+
+fn main() {
+    const jobs = Channel<i64>.new()
+    const worker = spawn(() => {
+        var total = 0
+        while true {
+            select {
+                const n = jobs.receive_blocking() => total += n ?? return total
+                time.sleep_blocking(5000) => return total
+            }
+        }
+        return total
+    })
+    for n in 1..=10 {
+        jobs.send(n)
+    }
+    jobs.close()
+    print(worker.wait())
+}
+```
+
+```
+55
+```
+
+### `RwLock<T>`
+
+For data that is read far more often than it changes, such as settings or a routing table.
+Like `m.lock()`, `l.read()` and `l.write()` give the value as a place until the end of the
+statement, so nothing can keep a view into it. A writer that waits keeps new readers out, so a
+stream of readers cannot starve it, and the readers that waited meanwhile go before the next
+writer.
+
+```uni
+struct Settings {
+    greeting: String
+    version: i64 = 1
+}
+
+fn greet(s: Settings, name: str): String {
+    return "{s.greeting}, {name} (settings v{s.version})"
+}
+
+fn main() {
+    const settings = RwLock.new(Settings { greeting: "hello" })
+    var readers: List<Task<String>> = []
+    for name in ["ada", "grace"] {
+        const s = settings
+        const n = name.copy()
+        readers.push(spawn(() => greet(s.read(), n)))
+    }
+    while const r = readers.pop() {
+        r.wait()
+    }
+    settings.write().greeting = "hi".copy()
+    settings.write().version += 1
+    print(greet(settings.read(), "linus"))
+}
+```
+
+```
+hi, linus (settings v2)
+```
+
+### `Atomic<T>`
+
+For counters, flags and highest-so-far values shared by threads, without a lock. `T` is an
+integer type or `bool`. Every operation is sequentially consistent, so there is no memory
+ordering to choose; `fetch_add` and the others give the value from before the change, and
+overflow as `+` and `-` do.
+
+```uni
+fn main() {
+    const requests = Atomic.new(0)
+    const largest = Atomic.new(0)
+    const stopping = Atomic.new(false)
+    var threads: List<Task<void>> = []
+    for t in 0..4 {
+        const r = requests
+        const l = largest
+        threads.push(spawn(() => {
+            for n in 0..1000 {
+                _ = r.fetch_add(1)
+                _ = l.fetch_max(t * 1000 + n)
+            }
+        }))
+    }
+    while const t = threads.pop() {
+        t.wait()
+    }
+    print("{requests.load()} requests, largest {largest.load()}")
+    print(stopping.compare_exchange(false, true))
+    print(stopping.compare_exchange(false, true))
+}
+```
+
+```
+4000 requests, largest 3999
+true
+false
+```
+
+There is no lazily initialised global: Uni has no mutable globals. A value made once, on first
+use, lives in a `Mutex<T?>` with the rest of the shared state, and a function that takes the
+locked place as `mut` fills it in; the mutex is held while it runs, so callers on other threads
+wait, and it runs once
+([docs/proposals/lazy-const.md](../proposals/lazy-const.md)):
+
+```uni
+fn load_config(): String {
+    print("loading")
+    return "port=8080"
+}
+
+fn ensure(mut slot: String?) {
+    if slot == None {
+        slot = Some(load_config())
+    }
+}
+
+fn main() {
+    const config = Mutex<String?>.new(None)
+    for _ in 0..3 {
+        ensure(mut config.lock())
+        print(config.lock() ?? "")
+    }
+}
+```
+
+```
+loading
+port=8080
+port=8080
+port=8080
+```

@@ -86,7 +86,7 @@ fn size_align_open<L: FieldTypes>(t: &Ty, l: &L, open: &mut Vec<Ty>) -> (u64, u6
         Ty::F64 | Ty::Boxed(_) | Ty::Param(_) => (8, 8),
         Ty::Any(_) => (16, 8),
         Ty::Fn(..) => (24, 8),
-        Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) => (8, 8),
+        Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) => (8, 8),
         Ty::Map(..) => (64, 8),
         Ty::Set(_) => (56, 8),
         Ty::Ptr(_) => (8, 8),
@@ -663,7 +663,7 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
                 out.insert((**e).clone());
                 scan(e, out);
             }
-            Ty::Shared(e, _) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Set(e) => scan(e, out),
+            Ty::Shared(e, _) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Set(e) => scan(e, out),
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 scan(a, out);
                 scan(b, out);
@@ -700,7 +700,7 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
                 scan(p, e, out, seen);
             }
             // A mutex or channel is made to be used from several threads.
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Mutex(e) | Ty::Channel(e) => scan(p, e, out, seen),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) => scan(p, e, out, seen),
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 scan(p, a, out, seen);
                 scan(p, b, out, seen);
@@ -743,19 +743,19 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
 
 fn expr_locks(e: &ir::Expr) -> bool {
     let mut found = false;
-    ir::walk_expr(e, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_expr(e, &mut |x| found |= matches!(x.kind, K::Builtin(b, _) if b.is_lock()));
     found
 }
 
 fn stmt_locks(s: &Stmt) -> bool {
     let mut found = false;
-    ir::walk_stmt(s, &mut |x| found |= matches!(x.kind, K::Builtin(Builtin::MutexLock, _)));
+    ir::walk_stmt(s, &mut |x| found |= matches!(x.kind, K::Builtin(b, _) if b.is_lock()));
     found
 }
 
 fn produces_new(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
-        K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock, _) => false,
+        K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => false,
         K::Call(f, _, _) if p.fns[*f].ret_ref => false,
         K::Local(_)
         | K::TryErr
@@ -903,7 +903,7 @@ struct SourceLoop {
 fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) | K::TryErr => true,
-        K::Builtin(Builtin::MapSlot | Builtin::MutexLock, _) => true,
+        K::Builtin(Builtin::MapSlot | Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => true,
         K::Call(f, _, _) => p.fns[*f].ret_ref,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
         K::Unwrap(b) => is_lvalue(p, b),
@@ -937,7 +937,7 @@ impl<'a> Gen<'a> {
 
     fn owned(&self, t: &Ty) -> bool {
         match t {
-            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString => true,
             Ty::Option(e) | Ty::Array(e, _) => self.owned(e),
             Ty::Result(a, b) => self.owned(a) || self.owned(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.owned(t)),
@@ -982,6 +982,8 @@ impl<'a> Gen<'a> {
             Ty::Task(e) => format!("Task_{}", self.mangle(e)),
             Ty::Mutex(e) => format!("Mutex_{}", self.mangle(e)),
             Ty::Channel(e) => format!("Chan_{}", self.mangle(e)),
+            Ty::RwLock(e) => format!("RwLock_{}", self.mangle(e)),
+            Ty::Atomic(e) => format!("Atomic_{}", self.mangle(e)),
             Ty::Map(k, v) => format!("Map_{}_{}", self.mangle(k), self.mangle(v)),
             Ty::Set(e) => format!("Set_{}", self.mangle(e)),
             Ty::Ptr(e) => format!("Ptr_{}", self.mangle(e)),
@@ -1030,6 +1032,14 @@ impl<'a> Gen<'a> {
             Ty::Channel(_) => {
                 self.uses_sync = true;
                 "uni_chan *".into()
+            }
+            Ty::RwLock(_) => {
+                self.uses_sync = true;
+                "uni_rwlock *".into()
+            }
+            Ty::Atomic(_) => {
+                self.uses_sync = true;
+                "uni_atomic *".into()
             }
             Ty::Ptr(e) if matches!(**e, Ty::Never | Ty::Void) => "void *".into(),
             Ty::Ptr(e) => format!("{} *", self.c_type_ptr(e)),
@@ -1202,6 +1212,14 @@ impl<'a> Gen<'a> {
         if let Ty::Channel(_) = t {
             self.uses_sync = true;
             return "uni_chan_drop".into();
+        }
+        if let Ty::RwLock(_) = t {
+            self.uses_sync = true;
+            return "uni_rwlock_drop".into();
+        }
+        if let Ty::Atomic(_) = t {
+            self.uses_sync = true;
+            return "uni_atomic_drop".into();
         }
         if let Ty::Boxed(b) = t {
             if matches!(**b, Ty::Any(_)) {
@@ -1401,6 +1419,8 @@ impl<'a> Gen<'a> {
                 // Copies of a mutex or channel share it.
                 Ty::Mutex(_) => return "    return uni_mutex_inc(x);\n".into(),
                 Ty::Channel(_) => return "    return uni_chan_inc(x);\n".into(),
+                Ty::RwLock(_) => return "    return uni_rwlock_inc(x);\n".into(),
+                Ty::Atomic(_) => return "    return uni_atomic_inc(x);\n".into(),
                 Ty::List(e) => {
                     let ct = g.c_type(&t);
                     let c = g.copy_expr(e, "x.ptr[i]");
@@ -1640,6 +1660,8 @@ impl<'a> Gen<'a> {
                 Ty::Task(_) => b.push_str(&w("task")),
                 Ty::Mutex(_) => b.push_str(&w("Mutex")),
                 Ty::Channel(_) => b.push_str(&w("Channel")),
+                Ty::RwLock(_) => b.push_str(&w("RwLock")),
+                Ty::Atomic(_) => b.push_str(&w("Atomic")),
                 Ty::Arena => b.push_str(&w("Arena")),
                 Ty::Ptr(_) => b.push_str(&format!("    if (!x) {} else {{ {} uni_fmt_hex(o, (uint64_t)(uintptr_t)x); }}\n", Gen::lit_write("o", "null"), Gen::lit_write("o", "0x"))),
                 Ty::Shared(e, _) => {
@@ -2033,50 +2055,103 @@ impl<'a> Gen<'a> {
         self.helper(&name, format!("static void {}(void *p)", name), move |_| format!("    {}\n", d))
     }
 
-    /// For a `Channel<T>`: the function that gives an async receive its `T?`, and the one that
-    /// starts a receive.
-    fn chan_recv_helpers(&mut self, t: &Ty) -> (String, String) {
-        let m = self.mangle(t);
+    /// `some` and `none` of `T?` for a value of type `T` at the pointer `e`.
+    fn opt_from_ptr(&mut self, t: &Ty) -> (String, String) {
         let it = self.c_type(t);
+        let opt = Ty::Option(Box::new(t.clone()));
+        let ot = self.c_type(&opt);
+        if opt.is_nullable_ptr_option() {
+            (format!("*({} *)e", it), "NULL".to_string())
+        } else {
+            (format!("(({}){{ .has = true, .value = *({} *)e }})", ot, it), format!("(({}){{0}})", ot))
+        }
+    }
+
+    /// For a `Channel<T>`: the struct of a receive with room for its `T?` (an async receive, or
+    /// an arm of a blocking `select`), and the function that gives it its value.
+    fn chan_recv_struct(&mut self, t: &Ty) -> (String, String) {
+        let m = self.mangle(t);
         let opt = Ty::Option(Box::new(t.clone()));
         let ot = self.c_type(&opt);
         let task = format!("uni_recvtask_{}", m);
         if !self.helpers.contains(&task) {
             self.helpers.insert(task.clone());
-            self.defs.push_str(&format!("struct {} {{ uni_task hdr; {} result; }};\n", task, ot));
+            self.defs.push_str(&format!("struct {} {{ uni_recv r; {} result; }};\n", task, ot));
         }
         let deliver = format!("uni_deliver_{}", m);
-        let (some, none) = if opt.is_nullable_ptr_option() {
-            (format!("*({} *)e", it), "NULL".to_string())
-        } else {
-            (format!("(({}){{ .has = true, .value = *({} *)e }})", ot, it), format!("(({}){{0}})", ot))
-        };
+        let (some, none) = self.opt_from_ptr(t);
         let tk = task.clone();
-        self.helper(&deliver, format!("static void {}(uni_task *t, void *e)", deliver), move |_| {
-            format!("    struct {} *r = (struct {} *)t;\n    r->result = e ? {} : {};\n", tk, tk, some, none)
+        self.helper(&deliver, format!("static void {}(uni_recv *w, void *e)", deliver), move |_| {
+            format!("    struct {} *r = (struct {} *)w;\n    r->result = e ? {} : {};\n", tk, tk, some, none)
         });
+        (task, deliver)
+    }
+
+    /// For a `Channel<T>`: the function that starts an async receive, `ch.receive()`, or with
+    /// `timed` one with a time limit, `ch.receive_timeout(ms)`.
+    fn chan_recv_helpers(&mut self, t: &Ty, timed: bool) -> String {
+        let m = self.mangle(t);
+        let opt = Ty::Option(Box::new(t.clone()));
         // A value nobody awaited, because the receive was dropped or the task waiting for it
         // cancelled, goes back to the channel instead of being dropped.
-        let rdrop = self.result_drop(&opt);
-        let back = format!("uni_recvdrop_{}", m);
+        let (has, value) = if opt.is_nullable_ptr_option() { ("r->result{ok} != NULL", "&r->result{ok}") } else { ("r->result{ok}.has", "&r->result{ok}.value") };
+        if !timed {
+            let (task, deliver) = self.chan_recv_struct(t);
+            let rdrop = self.result_drop(&opt);
+            let back = format!("uni_recvdrop_{}", m);
+            let tk = task.clone();
+            let (has, value) = (has.replace("{ok}", ""), value.replace("{ok}", ""));
+            let otherwise = if rdrop == "NULL" { String::new() } else { format!("\n    else {}(res);", rdrop) };
+            self.helper(&back, format!("static void {}(void *res)", back), move |_| {
+                format!(
+                    "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n",
+                    tk, tk, tk, has, value, otherwise
+                )
+            });
+            let recv = format!("uni_recv_{}", m);
+            return self.helper(&recv, format!("static uni_task *{}(uni_chan *c)", recv), move |_| {
+                format!(
+                    "    struct {} *r = (struct {} *)uni_task_new(sizeof *r, NULL);\n    r->r.hdr.result = &r->result;\n    r->r.hdr.drop_result = {};\n    r->r.hdr.on_release = uni_chan_recv_release;\n    r->r.deliver = {};\n    return uni_chan_recv(c, &r->r, -1);\n",
+                    task, task, back, deliver
+                )
+            });
+        }
+        let res = Ty::Result(Box::new(opt.clone()), Box::new(Ty::Error));
+        let rct = self.c_type(&res);
+        let task = format!("uni_trecvtask_{}", m);
+        if !self.helpers.contains(&task) {
+            self.helpers.insert(task.clone());
+            self.defs.push_str(&format!("struct {} {{ uni_recv r; int64_t ms; {} result; }};\n", task, rct));
+        }
+        let (some, none) = self.opt_from_ptr(t);
+        let deliver = format!("uni_tdeliver_{}", m);
         let tk = task.clone();
-        let (has, value) = if opt.is_nullable_ptr_option() { ("r->result != NULL", "&r->result") } else { ("r->result.has", "&r->result.value") };
+        self.helper(&deliver, format!("static void {}(uni_recv *w, void *e)", deliver), move |_| {
+            format!("    struct {} *r = (struct {} *)w;\n    r->result.is_err = false;\n    r->result.ok = e ? {} : {};\n", tk, tk, some, none)
+        });
+        let expire = format!("uni_texpire_{}", m);
+        let tk = task.clone();
+        self.helper(&expire, format!("static void {}(uni_recv *w)", expire), move |_| {
+            format!("    struct {} *r = (struct {} *)w;\n    r->result.is_err = true;\n    r->result.err = uni_chan_timeout_error(r->ms);\n", tk, tk)
+        });
+        let rdrop = self.result_drop(&res);
+        let back = format!("uni_trecvdrop_{}", m);
+        let tk = task.clone();
+        let (has, value) = (has.replace("{ok}", ".ok"), value.replace("{ok}", ".ok"));
         let otherwise = if rdrop == "NULL" { String::new() } else { format!("\n    else {}(res);", rdrop) };
         self.helper(&back, format!("static void {}(void *res)", back), move |_| {
             format!(
-                "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->hdr.awaited && r->hdr.aux && {}) uni_chan_unrecv((uni_chan *)r->hdr.aux, {});{}\n",
+                "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && !r->result.is_err && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n",
                 tk, tk, tk, has, value, otherwise
             )
         });
-        let recv = format!("uni_recv_{}", m);
-        let tk = task.clone();
-        self.helper(&recv, format!("static uni_task *{}(uni_chan *c)", recv), move |_| {
+        let recv = format!("uni_trecv_{}", m);
+        self.helper(&recv, format!("static uni_task *{}(uni_chan *c, int64_t ms)", recv), move |_| {
             format!(
-                "    struct {} *r = (struct {} *)uni_task_new(sizeof *r, NULL);\n    r->hdr.result = &r->result;\n    r->hdr.drop_result = {};\n    r->hdr.on_release = uni_chan_recv_release;\n    {} tmp;\n    return uni_chan_recv(c, &r->hdr, &tmp);\n",
-                tk, tk, back, it
+                "    struct {} *r = (struct {} *)uni_task_new(sizeof *r, NULL);\n    r->r.hdr.result = &r->result;\n    r->r.hdr.drop_result = {};\n    r->r.hdr.on_release = uni_chan_recv_release;\n    r->r.deliver = {};\n    r->r.expire = {};\n    r->ms = ms < 0 ? 0 : ms;\n    return uni_chan_recv(c, &r->r, r->ms);\n",
+                task, task, back, deliver, expire
             )
-        });
-        (deliver, recv)
+        })
     }
 
     /// A socket operation as a task: its C struct (the operation and room for its `Result`), the
@@ -2162,6 +2237,9 @@ impl<'a> Gen<'a> {
 
     /// `await`: the resume point of the state machine.
     fn await_stmt(&mut self, dest: Option<usize>, task: &ir::Expr) {
+        if let K::Builtin(Builtin::SelectFirst, args) = &task.kind {
+            return self.select_await(dest, args);
+        }
         let tv = self.expr(task);
         // Other tasks run while this one waits.
         self.note(|r| r.any = true);
@@ -2188,6 +2266,32 @@ impl<'a> Gen<'a> {
             }
         }
         self.line(&format!("uni_task_drop(&F->{});", aw));
+    }
+
+    /// `select` in async code: the resume point of the state machine waits for the first of
+    /// the tasks, held in variables, and stores its index in `dest`. Those variables are
+    /// dropped by the cleanup when the task is cancelled here.
+    fn select_await(&mut self, dest: Option<usize>, args: &[ir::Arg]) {
+        self.uses_sync = true;
+        self.note(|r| r.any = true);
+        let tasks: Vec<String> = args.iter().map(|a| self.borrow(&a.expr)).collect();
+        let list = format!("(uni_task *[]){{{}}}", tasks.join(", "));
+        let n = tasks.len();
+        self.resume_points += 1;
+        let k = self.resume_points;
+        self.line(&format!("t->state = {}; case {}:;", k, k));
+        // Cancelled while waiting: as at an `await`, a task that has already finished gives its
+        // arm its value first, and the task stops at its next `await`.
+        let cleanup = self.cleanup(Exit::Return).join(" ");
+        self.line(&format!("if (t->cancelled && uni_select_stops(t, {}, {})) {{ {} t->result_taken = true; return 1; }}", list, n, cleanup));
+        let w = self.fresh_name("won");
+        self.line(&format!("int {} = uni_select_await({}, {}, t);", w, list, n));
+        self.line(&format!("if ({} < 0) return 0;", w));
+        if let Some(d) = dest {
+            let l = self.local(d);
+            let line = self.decl("int64_t", &l.c_name, &format!("(int64_t){}", w));
+            self.line(&line);
+        }
     }
 
     // ---------- closures ----------
@@ -2220,6 +2324,8 @@ impl<'a> Gen<'a> {
             }
             Ty::Mutex(_) => return format!("uni_mutex_inc({})", v),
             Ty::Channel(_) => return format!("uni_chan_inc({})", v),
+            Ty::RwLock(_) => return format!("uni_rwlock_inc({})", v),
+            Ty::Atomic(_) => return format!("uni_atomic_inc({})", v),
             _ => {}
         }
         // In generic code `x.copy()` keeps the type `T`, even when `T` is a view.
@@ -3343,7 +3449,7 @@ impl<'a> Gen<'a> {
                 seen.pop();
                 format!("{}[{}]", name, parts.join("|"))
             }
-            Ty::List(e) | Ty::Slice(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::Ptr(e) | Ty::Iter(e) | Ty::Range(e) => {
+            Ty::List(e) | Ty::Slice(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Ptr(e) | Ty::Iter(e) | Ty::Range(e) => {
                 format!("{}<{}>", self.c_type(t), self.layout_of(e, seen))
             }
             Ty::Array(e, n) => format!("[{};{}]", self.layout_of(e, seen), n),
@@ -6331,8 +6437,13 @@ impl<'a> Gen<'a> {
                 let x = self.borrow(h);
                 format!("{}({})", f, x)
             }
-            K::HandleCopy(h, _) if matches!(h.ty, Ty::Mutex(_) | Ty::Channel(_)) => {
-                let f = if matches!(h.ty, Ty::Mutex(_)) { "uni_mutex_inc" } else { "uni_chan_inc" };
+            K::HandleCopy(h, _) if matches!(h.ty, Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_)) => {
+                let f = match h.ty {
+                    Ty::Mutex(_) => "uni_mutex_inc",
+                    Ty::RwLock(_) => "uni_rwlock_inc",
+                    Ty::Atomic(_) => "uni_atomic_inc",
+                    _ => "uni_chan_inc",
+                };
                 let x = self.borrow(h);
                 format!("{}({})", f, x)
             }
@@ -6844,7 +6955,7 @@ impl<'a> Gen<'a> {
         // (`sort_by` and `retain` hold theirs while their closure runs.)
         if args.len() >= 2 && !matches!(b, Builtin::ListSortBy | Builtin::ListRetain) && !std::mem::replace(&mut self.in_builtin, false) {
             let parts: Vec<(&ir::Expr, ParamMode)> = args.iter().map(|a| (&a.expr, a.mode)).collect();
-            let place = matches!(b, Builtin::MapSlot | Builtin::MutexLock);
+            let place = matches!(b, Builtin::MapSlot | Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite);
             return self.in_order_modes(&parts, ty, span, place, |g| {
                 g.in_builtin = true;
                 g.builtin(b, args, ty, span)
@@ -7159,18 +7270,141 @@ impl<'a> Gen<'a> {
                 let inner = (**inner).clone();
                 let it = self.c_type(&inner);
                 let d = self.result_drop(&inner);
-                let (deliver, _) = self.chan_recv_helpers(&inner);
-                format!("uni_chan_new(sizeof({}), {}, {})", it, d, deliver)
+                format!("uni_chan_new(sizeof({}), {})", it, d)
             }
             Builtin::ChanSend => {
                 let it = self.c_type(&args[1].expr.ty.clone());
                 format!("({{ {} _v = {}; uni_chan_send({}, &_v, {}); }})", it, arg(self, 1), arg(self, 0), self.loc(span))
             }
-            Builtin::ChanReceive => {
+            Builtin::ChanReceive | Builtin::ChanReceiveTimeout => {
                 let Ty::Channel(inner) = &args[0].expr.ty else { unreachable!() };
                 let inner = (**inner).clone();
-                let (_, recv) = self.chan_recv_helpers(&inner);
-                format!("{}({})", recv, arg(self, 0))
+                let recv = self.chan_recv_helpers(&inner, b == Builtin::ChanReceiveTimeout);
+                if b == Builtin::ChanReceive {
+                    format!("{}({})", recv, arg(self, 0))
+                } else {
+                    format!("{}({}, {})", recv, arg(self, 0), arg(self, 1))
+                }
+            }
+            Builtin::ChanReceiveTimeoutBlocking => {
+                let Ty::Channel(inner) = &args[0].expr.ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let it = self.c_type(&inner);
+                let rt = self.c_type(ty);
+                let (some, none) = self.opt_from_ptr(&inner);
+                format!(
+                    "({{ {} _v; void *e = &_v; int64_t _ms = {}; int _g = uni_chan_recv_timeout_blocking({}, &_v, _ms); {} _r; if (_g < 0) {{ _r.is_err = true; _r.err = uni_chan_timeout_error(_ms < 0 ? 0 : _ms); }} else {{ _r.is_err = false; _r.ok = _g ? {} : {}; }} _r; }})",
+                    it,
+                    arg(self, 1),
+                    arg(self, 0),
+                    rt,
+                    some,
+                    none
+                )
+            }
+            Builtin::ChanIsClosed => format!("uni_chan_is_closed({})", arg(self, 0)),
+            Builtin::SelectFirst => unreachable!("`select` waits in `await_stmt`"),
+            Builtin::SelectBlocking => {
+                let pairs = args.len() / 2;
+                let mut code = String::from("({ ");
+                let mut chans = vec![];
+                let mut arms = vec![];
+                let mut take = vec![];
+                for i in 0..pairs {
+                    let Ty::Channel(inner) = &args[2 * i].expr.ty else { unreachable!() };
+                    let inner = (**inner).clone();
+                    let (st, deliver) = self.chan_recv_struct(&inner);
+                    let a = self.fresh_name("arm");
+                    code.push_str(&format!("struct {} {} = {{0}}; {}.r.deliver = {}; ", st, a, a, deliver));
+                    chans.push(arg(self, 2 * i));
+                    let place = arg(self, 2 * i + 1);
+                    arms.push(format!("&{}.r", a));
+                    take.push(format!("if (_w == {}) *{} = {}.result;", i, place, a));
+                }
+                // A time limit below zero is none at all: it has passed already.
+                let ms = if args.len() % 2 == 1 { format!("({{ int64_t _ms = {}; _ms < 0 ? 0 : _ms; }})", arg(self, args.len() - 1)) } else { "-1".to_string() };
+                let size = pairs.max(1);
+                code.push_str(&format!(
+                    "uni_chan *_c[{}] = {{{}}}; uni_recv *_r[{}] = {{{}}}; int _w = uni_select_blocking(_c, _r, {}, {}); {} (int64_t)_w; }})",
+                    size,
+                    chans.join(", "),
+                    size,
+                    arms.join(", "),
+                    pairs,
+                    ms,
+                    take.join(" ")
+                ));
+                code
+            }
+            Builtin::RwLockNew => {
+                let Ty::RwLock(inner) = ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let it = self.c_type(&inner);
+                let d = self.result_drop(&inner);
+                format!("({{ {} _v = {}; uni_rwlock *_l = uni_rwlock_new(sizeof _v, {}); memcpy(_l->value, &_v, sizeof _v); _l; }})", it, arg(self, 0), d)
+            }
+            Builtin::RwLockRead | Builtin::RwLockWrite => {
+                let it = self.c_type(ty);
+                let f = if b == Builtin::RwLockRead { "uni_rwlock_read" } else { "uni_rwlock_write" };
+                format!("(*({} *){}({}, {}))", it, f, arg(self, 0), self.loc(span))
+            }
+            Builtin::AtomicNew => {
+                let it = self.c_type(&args[0].expr.ty.clone());
+                format!("({{ {} _v = {}; uni_atomic *_a = uni_atomic_alloc(); atomic_init(UNI_ATOMIC({}, _a), _v); _a; }})", it, arg(self, 0), it)
+            }
+            Builtin::AtomicLoad
+            | Builtin::AtomicStore
+            | Builtin::AtomicSwap
+            | Builtin::AtomicCompareExchange
+            | Builtin::AtomicFetchAdd
+            | Builtin::AtomicFetchSub
+            | Builtin::AtomicFetchMax
+            | Builtin::AtomicFetchMin => {
+                let Ty::Atomic(inner) = &args[0].expr.ty else { unreachable!() };
+                let inner = (**inner).clone();
+                let it = self.c_type(&inner);
+                let p = format!("UNI_ATOMIC({}, {})", it, arg(self, 0));
+                match b {
+                    Builtin::AtomicLoad => format!("atomic_load({})", p),
+                    Builtin::AtomicStore => format!("atomic_store({}, {})", p, arg(self, 1)),
+                    Builtin::AtomicSwap => format!("atomic_exchange({}, {})", p, arg(self, 1)),
+                    Builtin::AtomicCompareExchange => {
+                        let (e, n) = (arg(self, 1), arg(self, 2));
+                        format!("({{ {} _e = {}; atomic_compare_exchange_strong({}, &_e, {}); }})", it, e, p, n)
+                    }
+                    Builtin::AtomicFetchAdd | Builtin::AtomicFetchSub if !self.debug() => {
+                        let f = if b == Builtin::AtomicFetchAdd { "atomic_fetch_add" } else { "atomic_fetch_sub" };
+                        format!("{}({}, {})", f, p, arg(self, 1))
+                    }
+                    _ => {
+                        let op = match b {
+                            Builtin::AtomicFetchAdd => "add",
+                            Builtin::AtomicFetchSub => "sub",
+                            Builtin::AtomicFetchMax => "max",
+                            _ => "min",
+                        };
+                        let Ty::Int(k) = &inner else { unreachable!() };
+                        let name = format!("uni_atomic_{}_{}", op, k.name());
+                        let kname = k.name();
+                        let it2 = it.clone();
+                        let proto = format!("static {} {}(_Atomic({}) *p, {} v, int line, int col)", it, name, it, it);
+                        let f = self.helper(&name, proto, move |_| match op {
+                            "add" | "sub" => format!(
+                                "    {} old = atomic_load(p), r;\n    do {{\n        if (__builtin_{}_overflow(old, v, &r)) uni_trap(line, col, \"integer overflow: %lld {} %lld does not fit in `{}`\", (long long)old, (long long)v);\n    }} while (!atomic_compare_exchange_weak(p, &old, r));\n    return old;\n",
+                                it2,
+                                op,
+                                if op == "add" { "+" } else { "-" },
+                                kname
+                            ),
+                            _ => format!(
+                                "    (void)line;\n    (void)col;\n    {} old = atomic_load(p);\n    while (old {} v && !atomic_compare_exchange_weak(p, &old, v)) {{}}\n    return old;\n",
+                                it2,
+                                if op == "max" { "<" } else { ">" }
+                            ),
+                        });
+                        format!("{}({}, {}, {})", f, p, arg(self, 1), self.loc(span))
+                    }
+                }
             }
             Builtin::ChanReceiveBlocking | Builtin::ChanTryReceive => {
                 let Ty::Channel(inner) = &args[0].expr.ty else { unreachable!() };

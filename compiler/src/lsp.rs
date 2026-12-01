@@ -303,7 +303,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("Err", "Err(error)"),
 ];
 const TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "Error", "Arena",
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "RwLock", "Atomic", "Error", "Arena",
 ];
 const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "file", "path", "url", "signal", "csv", "toml", "uuid", "sync", "hash", "dev", "bench"];
 

@@ -351,3 +351,4 @@
 §21/channel-methods compiler/tests/programs/channels.uni compiler/tests/examples.rs
 §21/blocking compiler/tests/errors/blocking_call.uni compiler/tests/errors/blocking_in_async.uni compiler/tests/errors/blocking_async_fn.uni compiler/tests/errors/fs_needs_blocking.uni explain:E0702 explain:E0703
 §21/time compiler/tests/programs/async.uni examples/21_async.uni
+§21/select-arms explain:E0714

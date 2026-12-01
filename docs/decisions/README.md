@@ -16,7 +16,8 @@ replaces.
 | [0005](0005-box-reaches-through.md) | A box stands for its value in operators, patterns and `.*` | 2026-11-30 |
 | [0006](0006-stability-and-editions.md) | A stability promise for 1.0, editions, version requirements, `@deprecated` and `@experimental` | 2026-11-30 |
 | [0007](0007-user-interfaces-after-1.0.md) | User interfaces move out of the 1.0 specification into a proposal | 2026-11-30 |
-| [0008](0008-std-api-guidelines.md) | The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable | 2026-12-01 |
+| [0008](0008-select-rwlock-atomic.md) | `select`, receives with a time limit, `RwLock<T>` and `Atomic<T>` are part of the language | 2026-11-30 |
+| [0009](0009-std-api-guidelines.md) | The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable | 2026-12-01 |
 
 ## Writing one
 

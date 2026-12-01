@@ -171,6 +171,7 @@
 [
   "async"
   "await"
+  "select"
 ] @keyword
 
 "as" @keyword

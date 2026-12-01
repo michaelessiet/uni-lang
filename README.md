@@ -122,9 +122,9 @@ Good places to start are the proposals in [docs/proposals/](docs/proposals/) and
 3. The rest of the core language: closures, interfaces, async. (Done:
    generics, interfaces, `any`, returned views, closures, iterator chains,
    `shared`/`weak`, `async`/`await`/`spawn` with cancellable tasks, generic
-   enums, type aliases, functions as values, `Display`, `Mutex` and
-   `Channel`, `task.wait()`, optional chaining, `while const` and `mut`
-   pattern bindings.)
+   enums, type aliases, functions as values, `Display`, `Mutex`, `RwLock`,
+   `Atomic` and `Channel`, `select`, `task.wait()`, optional chaining,
+   `while const` and `mut` pattern bindings.)
 4. Standard library and C interop. (Done: `Map`, `Set`, text iterators,
    `unsafe`, raw pointers, `Arena`, `defer`, C headers, and the `io`, `fs`
    and `os` modules, and programs of several files with `import` and `pub`.

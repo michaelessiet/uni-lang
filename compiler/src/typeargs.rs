@@ -273,7 +273,7 @@ fn params_at(p: &Program, need: Need, t: &Ty, out: &mut Vec<u32>, seen: &mut Has
         }
         Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => go(e, out, seen),
         // A handle is copied as a handle, but what it points at is kept as long as it is.
-        Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) if need == Need::Own => go(e, out, seen),
+        Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) if need == Need::Own => go(e, out, seen),
         Ty::Result(a, b) | Ty::Map(a, b) => {
             go(a, out, seen);
             go(b, out, seen);
@@ -317,7 +317,7 @@ fn params_at(p: &Program, need: Need, t: &Ty, out: &mut Vec<u32>, seen: &mut Has
 fn holds_view(p: &Program, t: &Ty, seen: &mut HashSet<(bool, usize)>) -> bool {
     match t {
         Ty::Str | Ty::Slice(_) => true,
-        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) => holds_view(p, e, seen),
+        Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) => holds_view(p, e, seen),
         Ty::Result(a, b) | Ty::Map(a, b) => holds_view(p, a, seen) || holds_view(p, b, seen),
         Ty::Tuple(ts) => ts.iter().any(|t| holds_view(p, t, seen)),
         Ty::Struct(id) => seen.insert((true, *id)) && p.structs[*id].fields.iter().any(|f| holds_view(p, &f.ty, seen)),

@@ -1,12 +1,13 @@
 # `sync`
 
 > **Experimental.** This module is not covered by the stability guarantee yet and may change in
-> a minor release. It may move into the runtime, with a read-write lock, atomics and `select`,
-> and change shape on the way. Importing it warns (W0003) unless the import is written
+> a minor release. It may move into the runtime, as the read-write lock, atomics and `select`
+> did, and change shape on the way. Importing it warns (W0003) unless the import is written
 > `@experimental import sync` or the package sets `experimental = true` under `[features]`
 > ([docs/stability.md](../stability.md)).
 
-Ways for tasks and threads to wait for each other, beyond the built-in `Mutex` and `Channel`:
+Ways for tasks and threads to wait for each other, beyond the built-in `Mutex`, `RwLock`,
+`Atomic`, `Channel` and `select` ([built-in types](builtins.md#tasks-locks-atomics-and-channels)):
 a `Semaphore` that lets a set number in at once, and a `WaitGroup` that waits until a count of
 jobs is done. Written in Uni over `Mutex` and `Channel`
 ([`compiler/std/sync.uni`](../../compiler/std/sync.uni)).

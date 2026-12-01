@@ -1,4 +1,4 @@
-# 0008: The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable
+# 0009: The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable
 
 - Status: accepted
 - Date: 2026-12-01

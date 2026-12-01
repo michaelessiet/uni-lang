@@ -1,0 +1,66 @@
+// §21/select: in an async function, `select` starts every arm's task in the order written, runs
+// the arm of the first to finish with its value, and cancels the others before that arm's body
+// runs; when several have finished, the first written wins. Any task can be an arm: a receive,
+// a timer or an async call.
+import time
+
+async fn after(ms: i64, own name: String, log: Channel<String>): String {
+    defer log.send("{name} stopped")
+    await time.sleep(ms)
+    return name.copy()
+}
+
+async fn main() {
+    const jobs = Channel<String>.new()
+    const quit = Channel<bool>.new()
+    const log = Channel<String>.new()
+    jobs.send("first")
+    jobs.send("second")
+    quit.send(true)
+    // Both channels have a value: the first arm written wins, every time.
+    for _ in 0..2 {
+        select {
+            const job = await jobs.receive() => print("job {job!}")
+            await quit.receive() => print("quit")
+        }
+    }
+    select {
+        const job = await jobs.receive() => print("job {job ?? "none"}")
+        const q = await quit.receive() => print("quit {q!}")
+    }
+    // Nothing comes: the timer wins.
+    select {
+        const job = await jobs.receive() => print("job {job ?? "none"}")
+        await time.sleep(10) => print("idle")
+    }
+    // An async call against a time limit, both ways. The loser is cancelled before the
+    // winner's body runs, so its `defer` has run by then.
+    select {
+        const name = await after(1000, "slow", log) => print(name)
+        await time.sleep(10) => print("too slow; {log.try_receive() ?? "still running"}")
+    }
+    select {
+        const name = await after(5, "fast", log) => print("{name} won; {log.try_receive() ?? ""}")
+        await time.sleep(1000) => print("too slow")
+    }
+    // A value that arrives from another thread while every arm waits.
+    const q = quit
+    const sender = spawn(() => {
+        time.sleep_blocking(5)
+        q.send(false)
+    })
+    select {
+        const job = await jobs.receive() => print("job {job ?? "none"}")
+        const v = await quit.receive() => print("quit {v!}")
+    }
+    await sender
+    // An arm's body may leave the loop around it.
+    var rounds = 0
+    while true {
+        rounds += 1
+        select {
+            await time.sleep(1) => if rounds == 3 { break }
+        }
+    }
+    print("rounds: {rounds}")
+}

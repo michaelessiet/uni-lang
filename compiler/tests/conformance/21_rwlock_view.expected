@@ -1,0 +1,5 @@
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+  --> compiler/tests/conformance/21_rwlock_view.uni:4:19
+   |
+ 4 |     const items = names.read()
+   |                   ^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
