@@ -55,7 +55,7 @@ pub fn boolean(b: bool): Value {
 
 // ---------- configuration ----------
 
-/// Where the server is, how to sign in, and the pool's limits. `postgres.config(text)` reads one
+/// Where the server is, how to sign in, and the pool's limits. `postgres.parse_url(text)` reads one
 /// from a URL or from `key=value` words; a literal may give only the fields it needs.
 pub struct Config implements Display {
     /// The server's host name or address.
@@ -68,15 +68,16 @@ pub struct Config implements Display {
     pub password: String = ""
     /// The database; empty for the one named like the user.
     pub database: String = ""
-    /// `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, as in libpq.
-    /// `verify-full` checks that the certificate is signed by a trusted authority and is for
-    /// `host`; `verify-ca` only the first. `require` encrypts without checking.
-    pub sslmode: String = "prefer"
-    /// A PEM file of the certificates to trust for `verify-ca` and `verify-full`, instead of the
-    /// system's (or `SSL_CERT_FILE`).
-    pub sslrootcert: String = ""
-    /// The name the server shows for the connections, in `pg_stat_activity`.
-    pub application_name: String = ""
+    /// Whether to use TLS and how far to check the server's certificate: the URL's `sslmode`.
+    /// `VerifyFull` checks that the certificate is signed by a trusted authority and is for
+    /// `host`; `VerifyCa` only the first. `Require` encrypts without checking.
+    pub tls: net.TlsMode = net.TlsMode.Prefer
+    /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the
+    /// system's (or `SSL_CERT_FILE`): the URL's `sslrootcert`.
+    pub ca_file: String = ""
+    /// The name the server shows for the connections, in `pg_stat_activity`: the URL's
+    /// `application_name`.
+    pub app_name: String = ""
     /// How long connecting and signing in may take; 0 for no limit.
     pub connect_timeout_ms: i64 = 10000
     /// How long each read or write may wait once connected; 0 for no limit. A statement that
@@ -106,7 +107,7 @@ pub struct Config implements Display {
     /// `postgres://user@host:5432/database?sslmode=prefer`, without the password.
     pub fn display(self): String {
         const host = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
-        return "postgres://{encode(self.user)}@{host}:{self.port}/{encode(self.database)}?sslmode={self.sslmode}"
+        return "postgres://{encode(self.user)}@{host}:{self.port}/{encode(self.database)}?sslmode={self.tls}"
     }
 }
 
@@ -115,8 +116,22 @@ pub struct Config implements Display {
 /// Besides `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in
 /// libpq), the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`,
 /// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`; any other
-/// name is a setting sent to the server.
+/// name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
+pub fn parse_url(text: str): Result<Config> {
+    const c = read_url(text)
+    if const e = c.err() {
+        return error("invalid PostgreSQL URL: {e.message}")
+    }
+    return c
+}
+
+/// The old name of `parse_url`.
+@deprecated("use `postgres.parse_url`", replace: "parse_url")
 pub fn config(text: str): Result<Config> {
+    return parse_url(text)
+}
+
+fn read_url(text: str): Result<Config> {
     var c = Config {}
     const t = text.trim()
     if t.starts_with("postgres://") || t.starts_with("postgresql://") {
@@ -140,14 +155,14 @@ pub fn config(text: str): Result<Config> {
             }
         }
         if hostport.contains(",") {
-            return error("cannot read the PostgreSQL URL: several hosts are not supported")
+            return error("several hosts are not supported")
         }
         if hostport.starts_with("[") {
-            const end = hostport.find("]") ?? return error("cannot read the PostgreSQL URL: `[` without `]`")
+            const end = hostport.find("]") ?? return error("`[` without `]`")
             c.host = hostport[1..end].copy()
             if end + 1 < hostport.len {
                 if hostport[end + 1] != ':' {
-                    return error("cannot read the PostgreSQL URL: unexpected text after `]`")
+                    return error("unexpected text after `]`")
                 }
                 c.port = port_of(hostport[end + 2..hostport.len])?
             }
@@ -184,7 +199,7 @@ pub fn config(text: str): Result<Config> {
 fn port_of(text: str): Result<i64> {
     const p = i64.parse(text) ?? -1
     if p < 1 || p > 65535 {
-        return error("cannot read the PostgreSQL URL: the port \"{text}\" is not a number from 1 to 65535")
+        return error("the port \"{text}\" is not a number from 1 to 65535")
     }
     return p
 }
@@ -202,13 +217,17 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
         "password" => c.password = value.copy()
         "dbname" => c.database = value.copy()
         "sslmode" => {
-            const modes = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
-            if !modes.contains(value) {
-                return error("sslmode \"{value}\" is not one of {modes.join(", ")}")
+            c.tls = match value {
+                "disable" => net.TlsMode.Disable,
+                // libpq's `allow` tries without TLS first; here it is `prefer`.
+                "allow" | "prefer" => net.TlsMode.Prefer,
+                "require" => net.TlsMode.Require,
+                "verify-ca" => net.TlsMode.VerifyCa,
+                "verify-full" => net.TlsMode.VerifyFull,
+                _ => return error("sslmode \"{value}\" is not one of disable, allow, prefer, require, verify-ca, verify-full"),
             }
-            c.sslmode = value.copy()
         }
-        "application_name" => c.application_name = value.copy()
+        "application_name" => c.app_name = value.copy()
         "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
         "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
         "timeout_ms" => c.timeout_ms = number(key, value)?
@@ -216,7 +235,7 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
         "acquire_timeout_ms" => c.acquire_timeout_ms = number(key, value)?
         "idle_timeout_ms" => c.idle_timeout_ms = number(key, value)?
         "max_lifetime_ms" => c.max_lifetime_ms = number(key, value)?
-        "sslrootcert" => c.sslrootcert = value.copy()
+        "sslrootcert" => c.ca_file = value.copy()
         "max_connections" => {
             c.max_connections = number(key, value)?
             if c.max_connections < 1 {
@@ -228,8 +247,8 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
             if key == "channel_binding" && value == "require" {
                 return error("channel_binding=require is not supported")
             }
-            if key == "fallback_application_name" && c.application_name.is_empty() {
-                c.application_name = value.copy()
+            if key == "fallback_application_name" && c.app_name.is_empty() {
+                c.app_name = value.copy()
             }
         }
         "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
@@ -267,7 +286,7 @@ fn words(t: str): Result<List<(String, String)>> {
             i += 1
         }
         if i >= t.len || t[i] != '=' {
-            return error("cannot read the connection options: \"{key}\" has no `=`")
+            return error("\"{key}\" has no `=`")
         }
         i += 1
         while i < t.len && t[i] == ' ' {
@@ -291,7 +310,7 @@ fn words(t: str): Result<List<(String, String)>> {
                 }
             }
             if !closed {
-                return error("cannot read the connection options: the value of \"{key}\" has no closing quote")
+                return error("the value of \"{key}\" has no closing quote")
             }
         } else {
             const vs = i
@@ -326,7 +345,7 @@ fn decode(s: str): Result<String> {
         if s[i] == '%' && i + 2 < s.len {
             const h = encoding.hex_decode(s[i + 1..i + 3])
             if h.is_error() {
-                return error("cannot read the PostgreSQL URL: a bad escape in \"{s}\"")
+                return error("a bad escape in \"{s}\"")
             }
             out.extend(h ?? [])
             i += 3
@@ -352,9 +371,9 @@ fn encode(s: str): String {
 
 // ---------- opening ----------
 
-/// Reads `url` with `postgres.config` and opens a pool on it; see `open`.
+/// Reads `url` with `postgres.parse_url` and opens a pool on it; see `connect_with`.
 pub async fn connect(url: str): Result<Database> {
-    return await open(config(url)?)
+    return await connect_with(parse_url(url)?)
 }
 
 /// `connect` for code that is not async.
@@ -369,25 +388,38 @@ pub async fn connect(url: str): Result<Database> {
 /// ```
 @blocking
 pub fn connect_blocking(url: str): Result<Database> {
-    return open_blocking(config(url)?)
+    return connect_with_blocking(parse_url(url)?)
 }
 
 /// A pool of connections to the server `c` names. One connection is opened at once, so a
 /// wrong address or password is an error here; the others are opened as they are needed.
-pub async fn open(c: Config): Result<Database> {
+pub async fn connect_with(c: Config): Result<Database> {
     const db = pool(c)?
     const conn = await open_conn(c)?
     db.pool.idle.lock().push(conn)
     return db
 }
 
-/// `open` for code that is not async.
+/// `connect_with` for code that is not async.
 @blocking
-pub fn open_blocking(c: Config): Result<Database> {
+pub fn connect_with_blocking(c: Config): Result<Database> {
     const db = pool(c)?
     const conn = open_conn_blocking(c)?
     db.pool.idle.lock().push(conn)
     return db
+}
+
+/// The old name of `connect_with`.
+@deprecated("use `postgres.connect_with`", replace: "connect_with")
+pub async fn open(c: Config): Result<Database> {
+    return await connect_with(c)
+}
+
+/// The old name of `connect_with_blocking`.
+@deprecated("use `postgres.connect_with_blocking`", replace: "connect_with_blocking")
+@blocking
+pub fn open_blocking(c: Config): Result<Database> {
+    return connect_with_blocking(c)
 }
 
 fn pool(c: Config): Result<Database> {
@@ -495,6 +527,11 @@ pub struct Database implements common.Database, common.Executor {
         await self.exec("select pg_notify($1, $2)", [text(channel), text(payload)])?
     }
 
+    /// Checks that the server answers, on a connection from the pool.
+    pub async fn ping(self): Result<void> {
+        await self.exec("select 1")?
+    }
+
     /// Closes the connections; those in use close when their statement ends. Using the
     /// database afterwards is an error.
     pub async fn close(own self) {
@@ -571,6 +608,12 @@ pub struct Database implements common.Database, common.Executor {
     @blocking
     pub fn notify_blocking(self, channel: str, payload: str = ""): Result<void> {
         self.exec_blocking("select pg_notify($1, $2)", [text(channel), text(payload)])?
+    }
+
+    /// `ping` for code that is not async.
+    @blocking
+    pub fn ping_blocking(self): Result<void> {
+        self.exec_blocking("select 1")?
     }
 
     /// `close` for code that is not async.
@@ -1419,6 +1462,11 @@ pub fn sqlstate(e: Error): String? {
     return Some(e.message[start..start + 5].copy())
 }
 
+/// Whether an error is a duplicate key in a unique index or constraint (SQLSTATE 23505).
+pub fn is_duplicate_key(e: Error): bool {
+    return sqlstate(e) == Some("23505".copy())
+}
+
 /// Reads the fields of a message body.
 struct Body {
     data: List<u8>
@@ -1669,9 +1717,9 @@ fn startup(c: Config): List<u8> {
         put_cstr(mut b, "database")
         put_cstr(mut b, c.database)
     }
-    if !c.application_name.is_empty() {
+    if !c.app_name.is_empty() {
         put_cstr(mut b, "application_name")
-        put_cstr(mut b, c.application_name)
+        put_cstr(mut b, c.app_name)
     }
     put_cstr(mut b, "client_encoding")
     put_cstr(mut b, "UTF8")
@@ -1710,13 +1758,13 @@ fn new_conn(n: net.Conn): Conn {
     return Conn { net: n.copy(), inbox: Mutex.new(Inbox {}), state: Mutex.new(State {}), gate: gate }
 }
 
-/// Whether `sslmode` asks for TLS, insists on it, and checks the certificate.
+/// Whether `tls` asks for TLS, insists on it, and checks the certificate.
 fn tls_wanted(c: Config): (bool, bool, bool) {
-    return match c.sslmode {
-        "disable" => (false, false, false),
-        "require" => (true, true, false),
-        "verify-ca" | "verify-full" => (true, true, true),
-        _ => (true, false, false),
+    return match c.tls {
+        Disable => (false, false, false),
+        Prefer => (true, false, false),
+        Require => (true, true, false),
+        _ => (true, true, true),
     }
 }
 
@@ -1733,9 +1781,9 @@ async fn open_conn(c: Config): Result<Conn> {
             return Err(answer.err()!)
         }
         if yes {
-            n = (await net.start_tls(n, c.host, verify, c.sslmode == "verify-ca", c.sslrootcert))?
+            n = (await net.start_tls(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file))?
         } else if must {
-            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
+            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)
@@ -1778,10 +1826,10 @@ fn open_conn_blocking(c: Config): Result<Conn> {
             return Err(answer.err()!)
         }
         if yes {
-            n = net.start_tls_blocking(n, c.host, verify, c.sslmode == "verify-ca", c.sslrootcert)?
+            n = net.start_tls_blocking(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file)?
         } else if must {
             n.close()
-            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.sslmode} asks for")
+            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)

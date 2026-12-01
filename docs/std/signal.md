@@ -24,7 +24,7 @@ async fn main(): Result<void> {
     r.get("/", hello)
     const server = http.listen(8080)?
     const serving = server.serve(r)
-    const sig = await stop.next()?
+    const sig = await stop.receive()?
     print("got {sig}, finishing the requests in progress")
     server.stop()
     await serving?
@@ -39,9 +39,9 @@ $ uni run server.uni
 ## How it works
 
 `listen` catches the signals it is given. While a listener holds a signal, the signal no
-longer ends the program; it is queued for the listener instead, and taken with `next` (in async
-code, where it waits in the event loop beside the other tasks), `next_blocking` (on a thread) or
-`try_next` (without waiting). When the last listener for a signal is closed or dropped, the
+longer ends the program; it is queued for the listener instead, and taken with `receive` (in async
+code, where it waits in the event loop beside the other tasks), `receive_blocking` (on a thread) or
+`try_receive` (without waiting). When the last listener for a signal is closed or dropped, the
 signal does what it does by default again. Several listeners may hold the same signal; each
 gets it.
 
@@ -73,15 +73,23 @@ A handle: copies refer to the same listener.
 
 | Method | |
 |---|---|
-| `l.next(): Task<Result<Signal>>` | Waits for the next signal, in async code |
-| `l.next_blocking(): Result<Signal>` | The same, on this thread. `@blocking` |
-| `l.try_next(): Signal?` | A signal that has arrived, without waiting |
-| `l.close()` | Stops listening, for every copy |
+| `l.receive(): Task<Result<Signal>>` | Waits for the next signal, in async code |
+| `l.receive_blocking(): Result<Signal>` | The same, on this thread. `@blocking` |
+| `l.try_receive(): Signal?` | A signal that has arrived, without waiting |
+| `l.close()` | Stops listening, for every copy. It takes `l` |
 
 A signal that arrives again before it is taken may be counted once.
 
 ## Errors
 
 `listen` fails when the system has no descriptors left, or more than 16 listeners hold one
-signal. `next` fails once the listener is closed. `send` fails with the system's reason, as
+signal. `receive` fails once the listener is closed. `send` fails with the system's reason, as
 `cannot signal process 4242: No such process`.
+
+## Old names
+
+`l.next()`, `next_blocking()` and `try_next()` still work and warn (W0002), and `uni fix`
+writes `receive`, `receive_blocking` and `try_receive`, the names channels, WebSockets,
+PostgreSQL notifications and Redis subscribers use for messages that arrive
+([api-guidelines.md](api-guidelines.md)). `l.close()` takes the listener now, as `close` does
+everywhere; it still closes it for every copy.

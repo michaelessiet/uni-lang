@@ -1,10 +1,5 @@
 # `mysql`: MySQL and MariaDB databases
 
-> **Experimental.** This module is not covered by the stability guarantee yet and may change
-> in a minor release. Importing it warns (W0003) unless the import is written
-> `@experimental import mysql` or the package sets `experimental = true` under `[features]`
-> ([docs/stability.md](../stability.md)).
-
 `import mysql` connects to MySQL (5.7 and later, 8.0 and 8.4) and MariaDB (10 and later) over
 the network, runs SQL, and reads the rows back as typed values. The client protocol is written
 in Uni ([`compiler/std/mysql.uni`](../../compiler/std/mysql.uni)) over [`net`](net.md), so no
@@ -14,10 +9,10 @@ Values reach SQL only through `?` placeholders. A statement with values is prepa
 server and the values are sent apart from it, so they are never pasted into SQL text.
 
 ```uni
-@experimental import mysql
+import mysql
 
 async fn main(): Result<void> {
-    const db = await mysql.open("mysql://uni:secret@127.0.0.1:3306/shop")?
+    const db = await mysql.connect("mysql://uni:secret@127.0.0.1:3306/shop")?
     await db.exec("create table notes (id int auto_increment primary key, title varchar(100))")?
     const added = await db.exec("insert into notes (title) values (?), (?)", [mysql.text("Groceries"), mysql.text("Call Ana")])?
     print("{added.count()} notes, the first is {added.last_insert_id()}")
@@ -59,14 +54,16 @@ share one `Database`.
 
 | | |
 |---|---|
-| `mysql.open(url): Task<Result<Database>>` | Connects to the server a URL names, as below, and logs in, so that a wrong password shows here |
-| `mysql.open_blocking(url): Result<Database>` | The same, on this thread |
-| `mysql.connect(config): Task<Result<Database>>`, `mysql.connect_blocking(config)` | The same from a `Config` |
-| `mysql.parse_url(url): Result<Config>` | A `Config` from a URL, to change before `connect` |
+| `mysql.connect(url): Task<Result<Database>>` | Connects to the server a URL names, as below, and logs in, so that a wrong password shows here |
+| `mysql.connect_blocking(url): Result<Database>` | The same, on this thread |
+| `mysql.connect_with(config): Task<Result<Database>>`, `mysql.connect_with_blocking(config)` | The same from a `Config` |
+| `mysql.parse_url(url): Result<Config>` | A `Config` from a URL, to change before `connect_with`; an error starts `invalid MySQL URL:` |
 | `mysql.int(n)`, `mysql.real(x)`, `mysql.text(s)`, `mysql.blob(bytes)` | A `Value` to bind to a placeholder |
 | `mysql.boolean(b)` | A `Bool`, sent as 1 or 0: MySQL's `BOOL` is a `TINYINT(1)` |
 | `mysql.error_code(e): i64?` | The server's error number of an error, as 1062 for a duplicate key; `None` for other errors |
 | `mysql.sqlstate(e): String?` | Its SQLSTATE, as `23000` |
+| `mysql.is_duplicate_key(e): bool` | Whether an error is a duplicate key in a unique index (error 1062 or 1586) |
+| `mysql.is_timeout(e): bool` | Whether an error is a time limit that ran out |
 
 For NULL, write `mysql.Value.Null`. `mysql.Value`, `Row`, `Changes` and `Tx` are other names
 for `sql.Value`, `sql.Row`, `sql.Changes` and `sql.Tx`, so `sql.text(s)` and the rest of
@@ -100,16 +97,17 @@ misspelled one does not go unnoticed.
 
 ## `Config`
 
-`Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms,
+`Config { host, port, user, password, database, tls, ca_file, connect_timeout_ms, timeout_ms,
 query_timeout_ms, max_connections, acquire_timeout_ms, idle_timeout_ms, max_lifetime_ms }`, all
 `pub`, with the defaults above (`host` is `localhost`). `print(config)`
-shows it as a URL without the password. `SslMode` is `Disabled`, `Preferred`, `Required`,
-`VerifyCa` or `VerifyIdentity`, and prints as its URL name.
+shows it as a URL without the password. The fields are named as in the other database clients:
+`tls` is the `ssl-mode`, a `net.TlsMode` (`Disable`, `Prefer`, `Require`, `VerifyCa` or
+`VerifyFull` for `verify-identity`), and `ca_file` is the `ssl-ca`.
 
 ```uni
 var c = mysql.parse_url(url)?
 c.max_connections = 2
-const db = await mysql.connect(c)?
+const db = await mysql.connect_with(c)?
 ```
 
 ## `Database`
@@ -182,13 +180,13 @@ offset.
 
 ## TLS
 
-| `ssl-mode` | TLS | Certificate |
-|---|---|---|
-| `disabled` | Never | |
-| `preferred` | When the server offers it | Not checked |
-| `required` | Always, or no connection | Not checked |
-| `verify-ca` | Always | Signed by a trusted certificate: those in `ssl-ca`, or the system's (or `SSL_CERT_FILE`) |
-| `verify-identity` | Always | As `verify-ca`, and made for the host connected to |
+| `ssl-mode` | `Config.tls` | TLS | Certificate |
+|---|---|---|---|
+| `disabled` | `Disable` | Never | |
+| `preferred` | `Prefer` | When the server offers it | Not checked |
+| `required` | `Require` | Always, or no connection | Not checked |
+| `verify-ca` | `VerifyCa` | Always | Signed by a trusted certificate: those in `ssl-ca`, or the system's (or `SSL_CERT_FILE`) |
+| `verify-identity` | `VerifyFull` | Always | As `verify-ca`, and made for the host connected to |
 
 `preferred` and `required` protect against listening but not against a machine in between that
 pretends to be the server; use `verify-identity` where that matters. MySQL 8 makes itself a
@@ -256,3 +254,16 @@ Operations give a `Result`, whose message says what failed:
 - A fresh MariaDB has anonymous users for `localhost`, which win over `'ana'@'%'` when connecting
   from the same machine, so the login fails; drop them (`DROP USER ''@'localhost'`), or create
   `'ana'@'localhost'` too.
+
+## Old names
+
+`mysql.open(url)` and `open_blocking` still work and warn (W0002), and `uni fix` writes
+`mysql.connect` and `connect_blocking`; see [api-guidelines.md](api-guidelines.md). These
+changed without an old name kept:
+
+| Before | Now |
+|---|---|
+| `mysql.connect(config)`, `connect_blocking(config)` | `mysql.connect_with(config)`, `connect_with_blocking(config)`: `connect` takes the URL, as in the other clients |
+| `Config.ssl_mode` (a `mysql.SslMode`), `Config.ssl_ca` | `Config.tls` (a `net.TlsMode`), `Config.ca_file` |
+| `SslMode.Disabled`, `Preferred`, `Required`, `VerifyCa`, `VerifyIdentity` | `net.TlsMode.Disable`, `Prefer`, `Require`, `VerifyCa`, `VerifyFull` |
+| Errors starting `cannot read the MySQL URL:` | `invalid MySQL URL:` |

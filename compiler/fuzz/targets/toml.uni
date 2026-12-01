@@ -29,7 +29,7 @@ fn one(data: [u8]) {
             }
             for key in v.keys() {
                 if const d = v.get(key) {
-                    _ = d.as_date()
+                    _ = d.to_date()
                 }
             }
         }

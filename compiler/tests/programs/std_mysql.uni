@@ -6,7 +6,7 @@
 // order. RSA is checked by decrypting with the `openssl` command.
 import encoding
 import fs
-@experimental import mysql
+import mysql
 import net
 import process
 
@@ -460,7 +460,7 @@ fn decrypt(cipher: [u8]): Result<List<u8>> {
     const out = process.command("openssl", ["pkeyutl", "-decrypt", "-inkey", "compiler/tests/tls/rsa_key.pem", "-pkeyopt", "rsa_padding_mode:oaep"])
         .stdin_bytes(cipher)
         .output_blocking()?
-    if !out.status.success() {
+    if !out.status.is_success() {
         return error("openssl could not decrypt: {out.error_text()}")
     }
     return out.stdout
@@ -630,7 +630,7 @@ fn values() {
 
 @blocking
 fn ping_blocking(url: str): Result<void> {
-    const db = mysql.open_blocking(url)?
+    const db = mysql.connect_blocking(url)?
     db.ping_blocking()?
     db.close_blocking()
 }
@@ -645,7 +645,7 @@ async fn main(): Result<void> {
     const server = spawn(() => serve(l))
 
     print("-- 1: mysql_native_password, EOF packets")
-    const db = await mysql.open(base)?
+    const db = await mysql.connect(base)?
     print(db.server_version())
     for row in await db.query("select text")? {
         print("{row.text("name").len} {row.blob("data")} {row.get("n")} {row.real("score")} {row.int("bits")} {row.is_null("name")} {row.get("flag")} {row.bool("flag")}")
@@ -679,7 +679,7 @@ async fn main(): Result<void> {
     print(await other.query("select 1"))
 
     print("-- 2: caching_sha2_password, fast; OK packets end the rows")
-    const db2 = await mysql.open(base)?
+    const db2 = await mysql.connect(base)?
     for row in await db2.query("select text")? {
         print("{row.text("name").len} {row.at(1)} {row.get("n")} {row.get("score")} {row.at(4)} {row.at(5)}")
     }
@@ -689,26 +689,26 @@ async fn main(): Result<void> {
     await db2.close()
 
     print("-- 3, 4: the password encrypted with RSA")
-    const db3 = await mysql.open(base)?
+    const db3 = await mysql.connect(base)?
     await db3.ping()?
     await db3.close()
     const url = base.copy()
     await spawn(() => ping_blocking(url))?
 
     print("-- 5: another plugin and challenge")
-    const db5 = await mysql.open(base)?
+    const db5 = await mysql.connect(base)?
     print((await db5.exec("insert")?).count())
     await db5.close()
 
     print("-- 6, 7: refused")
     for _ in 0..2 {
-        if const e = (await mysql.open(base)).err() {
+        if const e = (await mysql.connect(base)).err() {
             print(e.message.replace(":{port} ", ":PORT "))
         }
     }
 
     print("-- 8: 16 MB")
-    const db8 = await mysql.open(base)?
+    const db8 = await mysql.connect(base)?
     var big = "z".repeat(16777220)
     print((await db8.exec("big", [mysql.text(big)])?).count())
     for row in await db8.query("huge")? {
@@ -717,7 +717,7 @@ async fn main(): Result<void> {
     await db8.close()
 
     print("-- 9, 10: a connection lost, then a new one")
-    const db9 = await mysql.open(base)?
+    const db9 = await mysql.connect(base)?
     print(await db9.query("cut"))
     print(await db9.exec("insert"))
     await db9.close()

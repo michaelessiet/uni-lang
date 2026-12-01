@@ -14,7 +14,7 @@ wait on the event loop, so other tasks go on meanwhile. The `_blocking` versions
 import process
 
 fn main(): Result<void> {
-    print(process.output("git", ["rev-parse", "HEAD"])?)
+    print(process.output_blocking("git", ["rev-parse", "HEAD"])?)
 
     const out = process.command("sh", ["-c", "echo hi; echo oops >&2; exit 3"])
         .cwd("/tmp")
@@ -42,8 +42,8 @@ async fn main(): Result<void> {
 
 | Function | |
 |---|---|
-| `process.run(program, args): Result<i64>` | Runs `program` with this program's standard input, output and error, and gives its exit status: 128 plus the signal number if a signal stopped it. `@blocking` |
-| `process.output(program, args): Result<String>` | Runs `program` and gives what it wrote to standard output. An error if it cannot start or exits with a status other than 0. `@blocking` |
+| `process.run(program, args): Task<Result<i64>>`, `process.run_blocking` | Runs `program` with this program's standard input, output and error, and gives its exit status: 128 plus the signal number if a signal stopped it |
+| `process.output(program, args): Task<Result<String>>`, `process.output_blocking` | Runs `program` and gives what it wrote to standard output; its standard input and error are this program's. An error if it cannot start or exits with a status other than 0 |
 | `process.command(program, args): Command` | A command to set up and run |
 | `process.is_timeout(e): bool` | Whether an error is a pipe read or write that ran out of time |
 
@@ -78,7 +78,7 @@ A stream set with `stdin`, `stdout` or `stderr` is used by every way of running.
 | `Output { status, stdout, stderr }` | What a program that ran to the end wrote, as `List<u8>` |
 | `o.text()`, `o.error_text()` | Standard output or error as text, with U+FFFD where it is not UTF-8 |
 | `Status { code, signal }` | How a program ended. `code` is the exit status, or 128 plus the signal number. `signal` is 0 unless a signal stopped it. Prints as `exit status 3` or `killed by signal 9` |
-| `s.success()` | Whether it exited with status 0 |
+| `s.is_success()` | Whether it exited with status 0 |
 | `Child { pid, stdin, stdout, stderr }` | A program that was started. Its pipes are open where `Stdio.Piped` asked for them |
 | `c.wait(): Task<Result<Status>>`, `c.wait_blocking()` | Waits for the program to end. Close `stdin` first if it reads its input to the end. Waiting again gives the same status |
 | `c.try_wait(): Result<Status?>` | How it ended, or `None` while it runs; does not wait |
@@ -114,3 +114,11 @@ Errors name the program and the reason:
 - `the child's standard output is not a pipe here; ask for one with Stdio.Piped`, when
   reading a pipe that was not asked for.
 - `stdin_text` or `stdin_bytes` with `spawn` is an error; write to `child.stdin` instead.
+
+## Old names
+
+`s.success()` still works and warns (W0002), and `uni fix` writes `s.is_success()`; see
+[api-guidelines.md](api-guidelines.md). `process.run` and `process.output` were `@blocking`
+and are async now, as every other wait for a program is; code that is not async calls
+`process.run_blocking` and `process.output_blocking`. A call left as it was is an error that
+says so (E0704).

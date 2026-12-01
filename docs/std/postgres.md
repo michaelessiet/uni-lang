@@ -1,10 +1,5 @@
 # `postgres`: PostgreSQL databases
 
-> **Experimental.** This module is not covered by the stability guarantee yet and may change
-> in a minor release. Importing it warns (W0003) unless the import is written
-> `@experimental import postgres` or the package sets `experimental = true` under `[features]`
-> ([docs/stability.md](../stability.md)).
-
 `import postgres` connects to PostgreSQL servers, runs SQL with values bound to `$1`, `$2`
 placeholders, and reads the rows back as typed values. It is written in Uni
 ([`compiler/std/postgres.uni`](../../compiler/std/postgres.uni)) over [`net`](net.md): it
@@ -21,7 +16,7 @@ injection cannot happen through values.
 
 ```uni
 import os
-@experimental import postgres
+import postgres
 import sql
 
 async fn main(): Result<void> {
@@ -73,7 +68,9 @@ setting sent to the server when connecting, as `search_path=app`, `TimeZone=UTC`
 uses for files (`sslcert`, `passfile`, ...) are an error. Only TCP is supported, not Unix
 sockets, and one host.
 
-Or fill a `postgres.Config` and call `postgres.open(config)`:
+Or fill a `postgres.Config` and call `postgres.connect_with(config)`. Its fields are named as in
+the other database clients (`mysql`, `redis`, `mongodb`); the URL option each one comes from
+is given beside it:
 
 | `Config` field | Default | |
 |---|---|---|
@@ -82,9 +79,9 @@ Or fill a `postgres.Config` and call `postgres.open(config)`:
 | `user` | `"postgres"` | |
 | `password` | `""` | |
 | `database` | `""` | Empty for the one named like the user |
-| `sslmode` | `"prefer"` | See TLS below |
-| `sslrootcert` | `""` | A PEM file of the certificates to trust for `verify-ca` and `verify-full`, instead of the system's |
-| `application_name` | `""` | Shown in `pg_stat_activity` |
+| `tls` | `net.TlsMode.Prefer` | `sslmode`; see TLS below |
+| `ca_file` | `""` | `sslrootcert`: a PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the system's |
+| `app_name` | `""` | `application_name`: shown in `pg_stat_activity` |
 | `connect_timeout_ms` | `10000` | How long connecting and signing in may take; 0 for no limit |
 | `timeout_ms` | `0` | How long each read or write may wait once connected; past it the connection is closed. 0 for no limit |
 | `query_timeout_ms` | `0` | How long a statement may run; past it the client sends a cancel request (below). 0 for no limit |
@@ -94,7 +91,7 @@ Or fill a `postgres.Config` and call `postgres.open(config)`:
 | `max_lifetime_ms` | `3600000` (1 h) | How long a connection may live; then it is closed when next given back or taken |
 | `settings` | empty | `Map<String, String>` of settings sent when connecting |
 
-`connect` and `open` open one connection at once, so a wrong address or password is an error
+`connect` and `connect_with` open one connection at once, so a wrong address or password is an error
 there and not at the first query.
 
 ## Signing in
@@ -108,15 +105,15 @@ with a decomposed accent, may be refused. Kerberos, GSSAPI and SSPI are not supp
 
 ## TLS
 
-`sslmode` says whether to use TLS, as in libpq:
+`sslmode` says whether to use TLS, as in libpq; in a `Config` it is `tls`, a `net.TlsMode`:
 
-| `sslmode` | TLS | Certificate checked |
-|---|---|---|
-| `disable` | Never | |
-| `allow`, `prefer` (the default) | When the server offers it | No |
-| `require` | Always: an error if the server does not offer it | No: the connection is encrypted, but the server is not proved to be who it says |
-| `verify-ca` | Always | Signed by a trusted authority: the system's, `SSL_CERT_FILE`, or `sslrootcert` |
-| `verify-full` | Always | The same, and valid for the host name, which is also sent in the handshake (SNI) |
+| `sslmode` | `tls` | TLS | Certificate checked |
+|---|---|---|---|
+| `disable` | `Disable` | Never | |
+| `allow`, `prefer` (the default) | `Prefer` | When the server offers it | No |
+| `require` | `Require` | Always: an error if the server does not offer it | No: the connection is encrypted, but the server is not proved to be who it says |
+| `verify-ca` | `VerifyCa` | Always | Signed by a trusted authority: the system's, `SSL_CERT_FILE`, or `sslrootcert` (`ca_file`) |
+| `verify-full` | `VerifyFull` | Always | The same, and valid for the host name, which is also sent in the handshake (SNI) |
 
 For a server whose certificate a private authority signed, name that authority's certificate
 file in `sslrootcert` (or `SSL_CERT_FILE`), then use `verify-full`. Client certificates are not
@@ -154,9 +151,11 @@ as a plain `main`, a `test` or a closure given to `spawn`. Both kinds may use th
 
 | | |
 |---|---|
-| `postgres.connect(url): Task<Result<Database>>` | Reads `url` with `config` and opens a pool; `connect_blocking` waits on this thread |
-| `postgres.open(c: Config): Task<Result<Database>>` | A pool on the server `c` names; `open_blocking` |
-| `postgres.config(text): Result<Config>` | Reads a URL or `key=value` words |
+| `postgres.connect(url): Task<Result<Database>>` | Reads `url` with `parse_url` and opens a pool; `connect_blocking` waits on this thread |
+| `postgres.connect_with(c: Config): Task<Result<Database>>` | A pool on the server `c` names; `connect_with_blocking` |
+| `postgres.parse_url(text): Result<Config>` | Reads a URL or `key=value` words; an error starts `invalid PostgreSQL URL:` |
+| `postgres.is_timeout(e: Error): bool` | Whether an error is a time limit that ran out: `query_timeout_ms`, `acquire_timeout_ms` or `timeout_ms` |
+| `postgres.is_duplicate_key(e: Error): bool` | Whether an error is a unique index or constraint broken (SQLSTATE 23505) |
 | `postgres.sqlstate(e: Error): String?` | The SQLSTATE of an error from the server, as `"23505"`, or `None` |
 | `postgres.int(n)`, `real(x)`, `text(s)`, `blob(bytes)`, `boolean(b)` | The same as `sql.int` and the others |
 | `postgres.Scram` | The client side of a SCRAM-SHA-256 login: `Scram.new(user, password, nonce)`, `s.client_first()`, `s.client_final(server_first)`, `s.verify(server_final)`; for tests and other protocols |
@@ -175,9 +174,10 @@ A pool of connections. Copies refer to the same pool. Close it when done.
 | `db.transaction<T>(body)` | Runs `body: fn(Tx): Task<Result<T>>` in a transaction on one connection: committed when it returns `Ok`, rolled back when it returns an error. Gives back what `body` returns. If a statement in it failed, PostgreSQL has rolled it back even when `body` returns `Ok`, and `transaction` gives an error |
 | `db.listen(channel): Task<Result<Listener>>` | Waits for `NOTIFY` on `channel`, on a connection of its own outside the pool |
 | `db.notify(channel, payload = "")` | Sends a notification |
+| `db.ping()` | Checks that the server answers, on a connection from the pool |
 | `db.close()` | Closes the connections, saying goodbye; those in use close when their statement ends. Afterwards every operation on a copy is an error. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped, without a goodbye to the server |
 | `db.config(): Config` | The settings of the pool |
-| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
+| `db.exec_blocking`, `query_blocking`, `transaction_blocking`, `listen_blocking`, `notify_blocking`, `ping_blocking`, `close_blocking` | The same on this thread; `transaction_blocking<T>` takes `body: fn(Tx): Result<T>` |
 
 `T` is what the body returns, `void` when it returns nothing, and may be written out:
 `db.transaction<i64>(...)`. Through `sql.Database` the body returns `Result<void>`.
@@ -248,7 +248,8 @@ cannot connect to PostgreSQL at localhost:5432: the server does not offer TLS, w
 
 `postgres.is_timeout(e)` tells whether an error is a time limit that ran out (any of those
 above). `postgres.sqlstate(e)` gives the code alone, to tell kinds of errors apart, as `"23505"`
-(unique violation) or `"40001"` (serialization failure, worth running again). Network errors
+(unique violation, which `postgres.is_duplicate_key(e)` also tells) or `"40001"` (serialization
+failure, worth running again). Network errors
 are those of `net`, and `net.is_timeout(e)` recognizes a read or write that ran past
 `timeout_ms`; the connection is then closed and the pool opens another. Notices from the
 server (`RAISE NOTICE`) are not errors and are dropped.
@@ -265,3 +266,14 @@ server (`RAISE NOTICE`) are not errors and are dropped.
   server ends it when its connection closes, and the pool goes on with the others. A task
   cancelled while it waits for a connection, or while one is being opened, gives its place
   in the pool back.
+
+## Old names
+
+These still work and warn (W0002), and `uni fix` writes the new name; see
+[api-guidelines.md](api-guidelines.md).
+
+| Old | New |
+|---|---|
+| `postgres.open(config)`, `open_blocking` | `postgres.connect_with(config)`, `connect_with_blocking` |
+| `postgres.config(text)` | `postgres.parse_url(text)` |
+| `Config.sslmode` (text), `sslrootcert`, `application_name` | `Config.tls` (a `net.TlsMode`), `ca_file`, `app_name`. Fields cannot keep an old name, so these were renamed outright |

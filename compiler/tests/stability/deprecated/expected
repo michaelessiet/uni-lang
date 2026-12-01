@@ -80,3 +80,15 @@ warning[W0002]: variant `Poly` is deprecated: use `Polygon`
  39 |     Poly
     |     ---- deprecated here
 fix: use `Polygon` instead
+
+warning[W0002]: type `Square` is deprecated: use `Shape`
+   --> compiler/tests/stability/deprecated/main.uni:19:24
+    |
+ 19 |     const sq: geometry.Square = geometry.Shape { sides: 4 }
+    |                        ^^^^^^ deprecated
+    |
+   --> compiler/tests/stability/deprecated/geometry.uni:50:10
+    |
+ 50 | pub type Square = Shape
+    |          ------ deprecated here
+fix: use `Shape` instead

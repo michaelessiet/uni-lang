@@ -1,7 +1,7 @@
 //! TOML 1.0 configuration files: reading them into values, and writing values back.
 //!
 //! A document is a table of keys to values. Tables keep the order their keys were written in.
-//! Dates and times are kept as text in RFC 3339 form; `as_date` reads one into a
+//! Dates and times are kept as text in RFC 3339 form; `to_date` reads one into a
 //! `date.DateTime`.
 //!
 //! ```uni
@@ -122,11 +122,19 @@ pub enum Value implements Display {
 
     /// A date with a time and an offset, a local date and time (taken as UTC), or a date alone
     /// (midnight UTC), as a `date.DateTime`; an error for a time alone or another value.
-    pub fn as_date(self): Result<date.DateTime> {
+    /// It reads text, so it is `to_date` and gives a `Result`, where the `as_` methods give an
+    /// optional.
+    pub fn to_date(self): Result<date.DateTime> {
         return match self {
             Date(t) => if t.len >= 10 { date.parse(t) } else { error("the TOML time {t} has no date") },
             _ => error("the TOML value is not a date"),
         }
+    }
+
+    /// The old name of `to_date`.
+    @deprecated("use `to_date`: it reads text and can fail, so it gives a `Result`", replace: "to_date")
+    pub fn as_date(self): Result<date.DateTime> {
+        return self.to_date()
     }
 
     /// The keys of a table, in order; empty for other values.

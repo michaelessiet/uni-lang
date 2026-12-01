@@ -76,7 +76,7 @@ async fn fake(l: net.Listener, reply: [u8]): Result<void> {
 fn look(res: http.Response) {
     fuzzlib.check_text("display", res.display())
     fuzzlib.check_text("text", res.text())
-    _ = res.ok()
+    _ = res.is_success()
     _ = res.header("content-type")
     _ = res.json()
     for c in res.cookies {

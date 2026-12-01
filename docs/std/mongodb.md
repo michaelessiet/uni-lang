@@ -12,7 +12,7 @@ SCRAM-SHA-256 or SCRAM-SHA-1, uses TLS when the URL asks, and keeps a pool of co
 that any number of tasks and threads may share.
 
 ```uni
-@experimental import bson
+import bson
 @experimental import mongodb
 
 async fn main(): Result<void> {
@@ -68,30 +68,35 @@ User names and passwords are percent-encoded where they hold `:`, `/`, `?`, `#`,
 `@` or `%`. An IPv6 address goes in brackets: `[::1]:27017`. The database in the path is
 `client.default_database()` and, without `authSource`, where the user is looked up.
 
-| Option | |
-|---|---|
-| `authSource` | The database the user is defined in; else the URL's database; else `admin` |
-| `authMechanism` | `SCRAM-SHA-256` or `SCRAM-SHA-1`; without it, SCRAM-SHA-256 when the server offers it for the user |
-| `tls`, `ssl` | `true` to use TLS |
-| `appName` | Sent to the server in `hello`, shown in its logs |
-| `replicaSet`, `directConnection` | See below |
-| `connectTimeoutMS` | How long connecting and logging in may take; 10000 by default |
-| `socketTimeoutMS`, `timeoutMS` | How long each read and write may wait; none by default |
-| `maxPoolSize` | How many connections may be open at once; 0 means 1000 |
-| `waitQueueTimeoutMS` | How long an operation may wait for a connection when all are in use; 30000 by default, 0 for ever. Then an error `mongodb.is_timeout` recognizes |
-| `maxIdleTimeMS` | How long a connection may wait unused before it is closed rather than used; 600000 (10 min) by default, 0 for no limit |
-| `tlsCAFile` | A PEM file of the certificates to trust instead of the system's |
-| `tlsAllowInvalidCertificates`, `tlsInsecure` | `true` to accept any certificate: encrypted, but the server is not proved to be who it says. For tests only |
-| `tlsAllowInvalidHostnames` | `true` to accept a valid certificate for another host name |
-| `readPreference` | Sent as `$readPreference` with reads when not `primary`, for a direct connection to a secondary |
-| `w`, `journal`, `wTimeoutMS` | The write concern, sent with every write |
+`mongodb.parse_url(url)` reads a URL into a `Config`, and `mongodb.connect_with(config)`
+connects with one. The URL options keep the names of MongoDB's connection strings; the `Config`
+fields are named as in the other database clients (`postgres`, `mysql`, `redis`): `hosts`,
+`user`, `password`, `database`, and the fields below.
+
+| Option | `Config` field | |
+|---|---|---|
+| `authSource` | `auth_source` | The database the user is defined in; else the URL's database; else `admin` |
+| `authMechanism` | `auth_mechanism` | `SCRAM-SHA-256` or `SCRAM-SHA-1`; without it, SCRAM-SHA-256 when the server offers it for the user |
+| `tls`, `ssl` | `tls` | `true` to use TLS: `net.TlsMode.VerifyFull`, or as the next options say |
+| `appName` | `app_name` | Sent to the server in `hello`, shown in its logs |
+| `replicaSet`, `directConnection` | `replica_set`, `direct_connection` | See below |
+| `connectTimeoutMS` | `connect_timeout_ms` | How long connecting and logging in may take; 10000 by default |
+| `socketTimeoutMS`, `timeoutMS` | `timeout_ms` | How long each read and write may wait; none by default |
+| `maxPoolSize` | `max_connections` | How many connections may be open at once; 10 by default, and 0 means 1000 |
+| `waitQueueTimeoutMS` | `acquire_timeout_ms` | How long an operation may wait for a connection when all are in use; 30000 by default, 0 for ever. Then an error `mongodb.is_timeout` recognizes |
+| `maxIdleTimeMS` | `idle_timeout_ms` | How long a connection may wait unused before it is closed rather than used; 600000 (10 min) by default, 0 for no limit |
+| `tlsCAFile` | `ca_file` | A PEM file of the certificates to trust instead of the system's |
+| `tlsAllowInvalidCertificates`, `tlsInsecure` | `tls` | `true` to accept any certificate (`TlsMode.Require`): encrypted, but the server is not proved to be who it says. For tests only |
+| `tlsAllowInvalidHostnames` | `tls` | `true` to accept a valid certificate for another host name (`TlsMode.VerifyCa`) |
+| `readPreference` | `read_preference` | Sent as `$readPreference` with reads when not `primary`, for a direct connection to a secondary |
+| `w`, `journal`, `wTimeoutMS` | `write_concern` | The write concern, sent with every write |
 
 Other options, such as `retryWrites` or `compressors`, are ignored. `tlsCertificateKeyFile`,
 `loadBalanced=true` and authentication mechanisms other than SCRAM are errors, since the client
 cannot do what they ask.
 
 **The pool.** A connection that waited over 10 s in the pool is checked with a `ping` before
-it is used; one that waited `maxIdleTimeMS` or lived `max_lifetime_ms` (an `Options` field, 1 h
+it is used; one that waited `maxIdleTimeMS` or lived `max_lifetime_ms` (a `Config` field, 1 h
 by default) is closed instead. A connection whose command failed on the network is closed, not
 given back. Every connection has TCP keep-alive, so a server that vanishes is noticed within
 about two minutes even with no `socketTimeoutMS`. A server that asks for more than 1,000,000
@@ -114,9 +119,11 @@ certificate checked against the system's trusted certificates (or `SSL_CERT_FILE
 | Async | Blocking | |
 |---|---|---|
 | `mongodb.connect(url): Task<Result<Client>>` | `connect_blocking` | Connects and logs in, keeping the connection in the new client's pool |
-| `mongodb.parse_url(url): Result<Options>` | | What a URL says, without connecting |
+| `mongodb.connect_with(config: Config): Task<Result<Client>>` | `connect_with_blocking` | The same with a `Config` |
+| `mongodb.parse_url(url): Result<Config>` | | What a URL says, without connecting; an error starts `invalid MongoDB URL:` |
 | `mongodb.error_code(e: Error): i64?` | | The server's code in an error from it |
 | `mongodb.is_duplicate_key(e)` | | Whether the code is 11000 |
+| `mongodb.is_timeout(e)` | | Whether an error is a time limit that ran out |
 
 ## `Client`
 
@@ -126,9 +133,10 @@ Copies share the pool. Close it when done.
 |---|---|---|
 | `c.database(name): Database`, `c.default_database()` | | `default_database` is the URL's database, or `test` |
 | `c.list_database_names()` | `_blocking` | |
+| `c.ping()` | `_blocking` | Checks that the server answers, with the `ping` command |
 | `c.close()` | | Closes the pooled connections; later operations on a copy are errors. It takes the value, so using it afterwards is a compile error; copies see the close. Without `close`, the connections are closed when the last copy is dropped |
 | `c.server(): Host?` | | The server in use |
-| `c.options: shared Options` | | What the URL said; `print(c)` hides the password |
+| `c.config: shared Config` | | What the URL said; `print(c)` hides the password |
 
 ## `Database`
 
@@ -240,3 +248,19 @@ against a small server in the same file, which logs it in with SCRAM-SHA-256 and
 reply in pieces with a checksum. `compiler/tests/databases/mongodb.uni` runs against a real
 server when `UNI_TEST_MONGODB_URL` is set (`cargo test --test databases`); CI starts MongoDB 7
 for it. It was also run against MongoDB 8.0 with SCRAM-SHA-256, SCRAM-SHA-1, and TLS.
+
+## Old names
+
+`mongodb.Options` is the old name of `mongodb.Config`; it still works and warns (W0002), and
+`uni fix` writes the new one (see [api-guidelines.md](api-guidelines.md)). Fields cannot keep an
+old name, so these changed outright, to the names the other database clients use:
+
+| Before | Now |
+|---|---|
+| `client.options` | `client.config` |
+| `username` | `user` |
+| `tls: bool`, `tls_allow_invalid_certificates`, `tls_allow_invalid_hostnames` | `tls: net.TlsMode` |
+| `tls_ca_file` | `ca_file` |
+| `max_pool_size` (100 by default) | `max_connections` (10 by default, as in the other clients) |
+| `wait_queue_timeout_ms` | `acquire_timeout_ms` |
+| `max_idle_time_ms` | `idle_timeout_ms` |

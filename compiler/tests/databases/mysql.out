@@ -30,7 +30,7 @@ true true 70000
 -- transactions
 inside: 5
 Err(Error { message: "changed my mind" })
-Some(1062)
+Some(1062) true
 id true: fifth
 title: first
 title: second

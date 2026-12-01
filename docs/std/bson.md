@@ -1,10 +1,5 @@
 # `bson`
 
-> **Experimental.** This module is not covered by the stability guarantee yet and may change
-> in a minor release. Importing it warns (W0003) unless the import is written
-> `@experimental import bson` or the package sets `experimental = true` under `[features]`
-> ([docs/stability.md](../stability.md)).
-
 BSON documents, the binary form MongoDB keeps and sends, written in Uni
 ([`compiler/std/bson.uni`](../../compiler/std/bson.uni)). A `Document` keeps its fields in the
 order they were added. Documents turn into bytes and back, and into Extended JSON and back.
@@ -13,7 +8,7 @@ read: a bad document gives an error naming the byte where reading stopped, never
 [`mongodb`](mongodb.md) is built on this.
 
 ```uni
-@experimental import bson
+import bson
 
 fn main(): Result<void> {
     var ada = bson.doc([("name", bson.text("Ada")), ("born", bson.int(1815)), ("tags", bson.array([bson.text("math")]))])
@@ -69,7 +64,7 @@ Err(Error { message: "invalid BSON at byte 4: a document does not end with a zer
 | | |
 |---|---|
 | `v.type_name(): str`, `v.type_code(): u8` | The name `$type` uses (`"string"`, `"int"`, `"long"`, `"objectId"`, ...) and the type's byte |
-| `v.as_text()`, `as_int()`, `as_f64()`, `as_bool()`, `as_doc()`, `as_array()`, `as_object_id()`, `as_datetime()`, `as_date()`, `as_binary()` | The value when it has that type, as an optional copy. `as_int` takes `Int32`, `Int64` and a whole `Double`; `as_f64` any of the three; `as_date` gives a `date.DateTime` |
+| `v.as_text()`, `as_int()`, `as_number()`, `as_bool()`, `as_doc()`, `as_array()`, `as_object_id()`, `as_datetime()`, `as_date()`, `as_binary()` | The value when it has that type, as an optional copy. `as_int` takes `Int32`, `Int64` and a whole `Double`; `as_number` any of the three, as `json.Value.as_number` does; `as_date` gives a `date.DateTime` |
 | `v.is_null()`, `v.get(key)`, `v.at(index)` | A document's field or an array's element, as an optional copy |
 | `v.to_json(): json.Value`, `v.to_ext_json(canonical = false)` | Extended JSON; `print(v)` is the relaxed text |
 
@@ -134,3 +129,9 @@ MongoDB specifications, shortened and randomly changed bytes, and Extended JSON.
 corpus (986 cases: valid documents both ways in bytes and in canonical and relaxed Extended
 JSON, documents that must not decode, and text that must not parse) passed when this module
 was written; it is not kept in this repository.
+
+## Old names
+
+`v.as_f64()` still works and warns (W0002), and `uni fix` writes `v.as_number()`, the name
+`json.Value` and `Document.number` use for the same thing
+([api-guidelines.md](api-guidelines.md)).

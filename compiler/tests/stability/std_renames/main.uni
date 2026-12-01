@@ -1,0 +1,52 @@
+// Standard library names that changed before 1.0 (docs/std/api-guidelines.md): each old name
+// still works, warns, and `uni fix` writes the new one.
+import bson
+import http
+import log
+import mongodb
+import mongodb.{Options}
+import mysql
+import postgres
+import process
+import redis
+import signal
+import toml
+
+fn first_host(o: Options): String {
+    return o.hosts[0].host.copy()
+}
+
+async fn connections(): Result<void> {
+    const pg = await postgres.open(postgres.config("host=localhost")?)?
+    await pg.close()
+    const my = await mysql.open("mysql://root@localhost/shop")?
+    await my.close()
+    const r = await redis.open(redis.Config {})?
+    const sub = await r.subscriber()?
+    print(await sub.next(100)?)
+    const stop = signal.shutdown()?
+    print(stop.try_next())
+    print(await stop.next()?)
+}
+
+@blocking
+fn blocking(): Result<void> {
+    const pg = postgres.open_blocking(postgres.Config {})?
+    pg.close_blocking()
+    const my = mysql.open_blocking("mysql://root@localhost/shop")?
+    my.close_blocking()
+    const r = redis.open_blocking(redis.Config {})?
+    print(r.subscriber_blocking()?.next_blocking()?)
+    print(signal.shutdown()?.next_blocking()?)
+}
+
+fn main() {
+    print(http.Response { status: 204 }.ok())
+    print(process.Status { code: 0 }.success())
+    print(log.memory().enabled(log.Level.Info))
+    print(bson.int(3).as_f64())
+    const c: mongodb.Options = mongodb.parse_url("mongodb://db.example.com") ?? mongodb.Config {}
+    print(first_host(c))
+    const doc = toml.parse("born = 1979-05-27") ?? toml.Value.Bool(false)
+    print(doc.get("born")?.as_date())
+}

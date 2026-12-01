@@ -1493,8 +1493,8 @@ whose message names the operation, the path and the reason:
 
 | `process` | <!--§13/process--> |
 |---|---|
-| `process.run(program, args): Result<i64>` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it. `@blocking` |
-| `process.output(program, args): Result<String>` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0. `@blocking` |
+| `process.run(program, args): Task<Result<i64>>`, `process.run_blocking` | Runs `program` (found on `PATH`) with the same standard input and output, and returns its exit status; 128 plus the signal number if a signal stopped it |
+| `process.output(program, args): Task<Result<String>>`, `process.output_blocking` | Runs it with standard output captured; an error if it cannot start or exits with a status other than 0 |
 | `process.command(program, args): Command` | A program to set up with the methods below, which each give back the command, so they chain |
 | `cmd.arg(a)`, `cmd.cwd(dir)`, `cmd.env(name, value)`, `cmd.env_remove(name)`, `cmd.clear_env()` | One more argument, the folder, and the environment, which starts as this program's |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
@@ -1504,7 +1504,7 @@ whose message names the operation, the path and the reason:
 | `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
-| `Status { code, signal }`, `s.success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
+| `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
@@ -1599,7 +1599,7 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 |---|---|
 | `log.new(level, json, time)`, `log.from_env()`, `log.memory()` | A `Logger` writing to standard error; set from `UNI_LOG` and `UNI_LOG_FORMAT`; keeping lines for tests |
 | `l.debug(msg, fields)`, `l.info`, `l.warn`, `l.error`, `l.log(level, msg, fields)` | `fields` are `[(str, str)]`; lines are text with `key=value` or JSON |
-| `l.with(fields)`, `l.enabled(level)`, `l.set_level(level)`, `l.lines()` | Copies share where lines go, from any thread |
+| `l.with(fields)`, `l.is_enabled(level)`, `l.set_level(level)`, `l.lines()` | Copies share where lines go, from any thread |
 
 | `template` | <!--§13/template--> |
 |---|---|
@@ -1626,14 +1626,14 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 
 | `signal` | <!--§13/signal--> |
 |---|---|
-| `signal.listen(signals)`, `signal.shutdown()` | A `Listener` that catches the signals: `next()` (async), `next_blocking()`, `try_next()`, `close()` |
+| `signal.listen(signals)`, `signal.shutdown()` | A `Listener` that catches the signals: `receive()` (async), `receive_blocking()`, `try_receive()`, `close()` |
 | `enum Signal { Interrupt, Terminate, Hangup, Quit, User1, User2, WindowChange, Alarm }` | `s.number()` is this system's number |
 | `signal.ignore(s)`, `signal.reset(s)`, `signal.raise(s)`, `signal.send(pid, s)`, `signal.pid()` | |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
 | `csv.parse(text, options)`, `csv.parse_table`, `csv.open(path)`, `csv.decoder()`, `csv.format_row(fields)`, `csv.format(rows)`, `csv.create(path)` | RFC 4180; `Options { delimiter, quote, comment, trim_leading_space, same_length, max_record, crlf }` |
-| `toml.parse(text): Result<Value>`, `toml.encode(v)` | TOML 1.0; `enum Value { Text, Int, Float, Bool, Date, Array, Table }` with `get`, `get_path`, `at`, `as_*`, `to_json` |
+| `toml.parse(text): Result<Value>`, `toml.encode(v)` | TOML 1.0; `enum Value { Text, Int, Float, Bool, Date, Array, Table }` with `get`, `get_path`, `at`, `as_*`, `to_date`, `to_json` |
 | `uuid.v4()`, `uuid.v7()`, `uuid.v5(ns, name)`, `uuid.parse(text)` | `Uuid { bytes: [u8; 16] }`, plain, ordered, usable as a key |
 | `hash.fnv1a_32`, `hash.fnv1a_64`, `hash.xxh64`, `hash.crc32`, `hash.crc32c`, `hash.bucket(key, n)` | Not for security; each has a `_text` form |
 | `sync.semaphore(n)`, `sync.wait_group()` | Handles: `acquire()`, `release()`; `add(n)`, `done()`, `wait()`, each wait with a `_blocking` form |
@@ -1647,12 +1647,12 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
 | `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
-| `l.accept(timeout_ms)`, `l.close()` | `Task<Result<Conn>>`; `close` takes `l` and stops listening for every copy |
+| `l.accept(timeout_ms, handshake_timeout_ms)`, `l.close()` | `Task<Result<Conn>>`; `close` takes `l` and stops listening for every copy |
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
 | `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
-| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
+| `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so
 programs need no TLS library to build and run without one until they use TLS.
@@ -1715,12 +1715,12 @@ answered, and responses carry `date`, `content-length` or chunked encoding. <!--
 
 | `http` client | <!--§13/http-client--> |
 |---|---|
-| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, body)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
+| `http.get(url)`, `http.post(url, body, content_type)`, `http.send(method, url, headers, bytes)` | `Task<Result<Response>>`, on a new connection each time; `get_blocking`, `post_blocking` and `send_blocking` wait on this thread |
 | `Client { timeout_ms, connect_timeout_ms, tls_timeout_ms, total_timeout_ms, max_body, max_header, max_redirects, allow_downgrade, headers, keep_alive, max_per_host, max_idle_per_host, idle_timeout_ms, verify, ca_file }` | Reuses connections to a server for later requests; defaults: 30 s per read or write, 10 s to connect, 10 s for TLS, 120 s in all, 64 MiB of body, 64 KiB of headers, 5 redirects and none from `https` to `http`, keep-alive on, 64 connections and 8 kept per server, kept for 60 s, certificates checked. `c.get`, `c.post`, `c.send(method, url, headers, bytes)`, their `_blocking` versions, and `c.close()` |
-| `Response { status, headers, body }`, `r.ok()`, `r.header(name)`, `r.text()`, `r.json()` | Header names are lower case; lookups ignore case |
+| `Response { status, headers, body }`, `r.is_success()`, `r.header(name)`, `r.text()`, `r.json()` | Header names are lower case; lookups ignore case |
 | `http.websocket(url, timeout_ms)` | Opens a `ws://` or `wss://` WebSocket |
 | `ws.receive(): Task<Result<Message?>>`, `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()`, `ws.close(code)` | `enum Message { Text, Binary }`; `receive` answers pings and gives `None` once the connection has closed |
-| `http.encode(text)`, `http.decode(text)`, `http.content_type_for(name)`, `http.http_date(ms)`, `http.reason(status)` | |
+| `http.content_type_for(name)`, `http.http_date(ms)`, `http.reason(status)`, `http.is_timeout(e)` | |
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `GET` where HTTP says to. A body sent with `content-encoding: gzip` or
@@ -1779,6 +1779,19 @@ the interfaces. Placeholders stay each database's own (`?`, `$1`);
 | `Changes { rows, rowid }`, `c.count()`, `c.last_insert_id()` | `rowid` is 0 where the database does not tell it |
 | `interface Database`, `interface Executor`, `Tx` | `Box<any sql.Database>` or `T: sql.Database`; a `Tx` and every `Database` are `Executor`s |
 
+**Network database clients in common.** `postgres`, `mysql`, `redis` and `mongodb` are
+made alike, following [docs/std/api-guidelines.md](docs/std/api-guidelines.md): `connect(url)`
+and `connect_with(config)` give a pool, with `_blocking` versions; `parse_url(url)` reads a
+URL into a `Config`, whose errors start `invalid <server> URL:`; `ping()` checks the server;
+and `is_timeout(e)` tells a time limit that ran out, as `is_duplicate_key(e)` tells a unique
+key broken in the three that have keys. The URL options keep each server's own names, but
+the `Config` fields that mean the same are named the same, with the same type and default:
+`user`, `password`, `tls` (a `net.TlsMode`: `Disable`, `Prefer`, `Require`, `VerifyCa`,
+`VerifyFull`), `ca_file`, `connect_timeout_ms` (10 s), `timeout_ms` (each read or write),
+`max_connections` (10), `acquire_timeout_ms` (30 s), `idle_timeout_ms` (10 min) and
+`max_lifetime_ms` (1 h). Redis and MongoDB cannot agree on TLS after connecting, so they
+refuse `Prefer`. <!--§13/db-clients-->
+
 **PostgreSQL.** `import postgres` speaks PostgreSQL's protocol (version 3) over
 `net`, with no libpq: SCRAM-SHA-256, MD5 and cleartext logins, TLS by
 `sslmode`, values bound to `$1`, `$2` and sent apart from the statement.
@@ -1788,11 +1801,11 @@ A `Database` is a pool that opens connections as needed, up to
 
 | `postgres` | <!--§13/postgres--> |
 |---|---|
-| `postgres.connect(url)`, `postgres.open(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
-| `Config { host, port, user, password, database, sslmode, application_name, connect_timeout_ms, timeout_ms, max_connections, settings }` | `postgres.config(text)` reads one |
-| `db.exec`, `db.query`, `db.transaction`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
+| `postgres.connect(url)`, `postgres.connect_with(config)` and their `_blocking` versions | `Result<Database>`; `postgres://user:pw@host:5432/db?sslmode=require` or `host=h dbname=d` words; other options are settings sent to the server |
+| `Config { host, port, user, password, database, tls, ca_file, app_name, connect_timeout_ms, timeout_ms, query_timeout_ms, max_connections, ..., settings }` | `postgres.parse_url(text)` reads one; `sslmode` is `tls` |
+| `db.exec`, `db.query`, `db.transaction`, `db.ping`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
 | `db.listen(channel)`, `db.notify(channel, payload)`; `l.receive()`, `l.close()` | `LISTEN` and `NOTIFY` |
-| `postgres.sqlstate(e)` | The SQLSTATE of an error from the server; messages also give its position, detail and hint |
+| `postgres.sqlstate(e)`, `postgres.is_duplicate_key(e)`, `postgres.is_timeout(e)` | The SQLSTATE of an error from the server; messages also give its position, detail and hint |
 
 **MySQL.** `import mysql` speaks the MySQL client protocol (4.1) over `net`, with no
 client library, to MySQL 5.7 and later and MariaDB: `mysql_native_password`,
@@ -1803,10 +1816,10 @@ go in the binary protocol, apart from the statement. A `Database` is a pool, up 
 
 | `mysql` | <!--§13/mysql--> |
 |---|---|
-| `mysql.open(url)`, `mysql.connect(config)` and their `_blocking` versions | `Result<Database>`; `mysql://user:pw@host:3306/db?ssl-mode=verify-identity&ssl-ca=ca.pem&timeout=5000` |
-| `Config { host, port, user, password, database, ssl_mode, ssl_ca, connect_timeout_ms, timeout_ms, max_connections }`, `mysql.parse_url(url)` | `SslMode { Disabled, Preferred, Required, VerifyCa, VerifyIdentity }` |
+| `mysql.connect(url)`, `mysql.connect_with(config)` and their `_blocking` versions | `Result<Database>`; `mysql://user:pw@host:3306/db?ssl-mode=verify-identity&ssl-ca=ca.pem&timeout=5000` |
+| `Config { host, port, user, password, database, tls, ca_file, connect_timeout_ms, timeout_ms, query_timeout_ms, max_connections, ... }`, `mysql.parse_url(url)` | `ssl-mode` is `tls`; `verify-identity` is `VerifyFull` |
 | `db.exec`, `db.query`, `db.transaction`, `db.ping`, `db.close`, `_blocking` versions | As in `sql.Database`; `exec` without values runs several statements |
-| `mysql.error_code(e)`, `mysql.sqlstate(e)` | The server's error number and SQLSTATE of an error |
+| `mysql.error_code(e)`, `mysql.sqlstate(e)`, `mysql.is_duplicate_key(e)`, `mysql.is_timeout(e)` | The server's error number and SQLSTATE of an error |
 
 **Redis.** `import redis` is a client for Redis and the servers that speak its protocol,
 over `net`: RESP2, or RESP3 with protocol 3. A `Client` keeps a pool of connections, so
@@ -1815,12 +1828,12 @@ See [docs/std/redis.md](docs/std/redis.md). <!--§13/redis-intro-->
 
 | `redis` | <!--§13/redis--> |
 |---|---|
-| `redis.connect(url)`, `redis.open(config)`, and `_blocking` | `Result<Client>`; `redis://user:pass@host:6379/2`, `rediss://` for TLS; `Config { host, port, tls, username, password, db, name, protocol, timeout_ms, max_connections }` |
+| `redis.connect(url)`, `redis.connect_with(config)`, and `_blocking` | `Result<Client>`; `redis://user:pass@host:6379/2`, `rediss://` for TLS; `Config { host, port, tls, ca_file, user, password, db, app_name, protocol, connect_timeout_ms, timeout_ms, max_connections, ... }`; `redis.is_timeout(e)` |
 | `r.cmd(args)`, `r.run(redis.command(args).arg_bytes(data))` | `Result<Reply>`, for any command; `enum Reply { Simple, Error, Int, Bulk, Nil, Array, Double, Bool, Big, Map, Set, Push }` |
 | `r.get`, `set(key, value, ex, px, nx, xx)`, `del`, `exists`, `incr`, `incrby`, `decr`, `decrby`, `mget`, `mset`, `expire`, `ttl`, `keys`, `scan`, `scan_all`; `get_bytes`, `set_bytes` | Strings |
 | `r.hget`, `hset`, `hgetall`, `hdel`, `hincrby`; `lpush`, `rpush`, `lpop`, `rpop`, `lrange`, `llen`, `blpop`, `brpop`; `sadd`, `srem`, `smembers`, `sismember`; `zadd`, `zrange`, `zrange_withscores`, `zrem`, `zscore`, `zincrby`; `publish` | Hashes, lists, sets and sorted sets, typed alike over RESP2 and RESP3 |
 | `r.pipeline(p)`, `r.multi(p)`, `r.transaction(body)` | A `Pipeline` sent in one round trip; the same in `MULTI`/`EXEC`; `WATCH` on one connection, `None` when a watched key changed |
-| `r.subscriber()`, `sub.subscribe(channels)`, `sub.psubscribe(patterns)`, `sub.next(timeout_ms)` | Publish and subscribe on a connection of its own; `next` gives `Message { channel, pattern, data }`, or `None` once closed |
+| `r.subscriber()`, `sub.subscribe(channels)`, `sub.psubscribe(patterns)`, `sub.receive(timeout_ms)` | Publish and subscribe on a connection of its own; `receive` gives `Message { channel, pattern, data }`, or `None` once closed |
 
 **MongoDB.** `import bson` holds BSON documents, which keep their fields in order, and
 `import mongodb` is a client for MongoDB 3.6 and later over `net`: OP_MSG, SCRAM-SHA-256 and
@@ -1833,10 +1846,10 @@ primary. An error the server reports keeps its message and code. See
 | `bson.doc([(name, value), ...])`, `bson.document().with(name, value)`, `bson.text(s)`, `bson.int(n)`, `bson.object(fields)`, `bson.array(items)`, ... | Building; `enum Value` has a variant for each BSON type |
 | `d.get(name)`, `d.text(name)`, `d.int(name)`, `d.doc(name)`, `d.path("a.b.0")`, `d.set(name, v)`, `d.fields()` | Reading and changing |
 | `bson.encode(d)`, `bson.decode(bytes)`, `bson.parse_json(text)`, `d.to_json()`, `d.to_ext_json(canonical)`, `bson.object_id()` | Bytes, Extended JSON, new ObjectIds; decoding checks every length and string |
-| `mongodb.connect(url)`, `connect_blocking` | `Result<Client>`; `mongodb://user:pw@host:27017/db?authSource=admin&tls=true` |
-| `client.database(name)`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop_database()` | |
+| `mongodb.connect(url)`, `mongodb.connect_with(config)`, and `_blocking` | `Result<Client>`; `mongodb://user:pw@host:27017/db?authSource=admin&tls=true` |
+| `client.database(name)`, `client.ping()`, `db.collection(name)`, `db.run_command(cmd)`, `db.list_collections()`, `db.drop_database()` | |
 | `c.insert_one`, `insert_many`, `find(filter, FindOptions { sort, projection, skip, limit, batch_size, max_time_ms })`, `find_one`, `update_one`, `update_many`, `replace_one`, `delete_one`, `delete_many`, `count_documents`, `distinct`, `aggregate`, `create_index`, `drop_index`, `list_indexes`, `drop`, and `_blocking` versions | A `Cursor` fetches more with `getMore`: `while const d = await cur.next()? { }`, or `to_list()` |
-| `mongodb.error_code(e)`, `mongodb.is_duplicate_key(e)` | The server's code from an error |
+| `mongodb.error_code(e)`, `mongodb.is_duplicate_key(e)`, `mongodb.is_timeout(e)` | The server's code from an error |
 
 ## 14. Unsafe code and C interop [core]
 
@@ -1938,8 +1951,8 @@ other attribute, or one with the wrong arguments, is E0006. Arguments are
 numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
-where it is used: a whole module (`bench`, `dev`, `postgres`, `mysql`,
-`redis`, `mongodb`, `bson`, `template`) at its import, an item marked
+where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
+`signal`, `sync`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that

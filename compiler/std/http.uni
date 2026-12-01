@@ -223,8 +223,14 @@ pub struct Response implements Display {
     }
 
     /// Whether the status is 2xx.
-    pub fn ok(self): bool {
+    pub fn is_success(self): bool {
         return self.status >= 200 && self.status < 300
+    }
+
+    /// The old name of `is_success`.
+    @deprecated("use `is_success`; `ok()` on a `Result` gives an optional", replace: "is_success")
+    pub fn ok(self): bool {
+        return self.is_success()
     }
 
     /// The body as text; bytes that are not UTF-8 become U+FFFD.
@@ -749,7 +755,7 @@ pub struct Server {
     @blocking
     pub fn handle_one_blocking(self, handler: fn(Request): Response): Result<void> {
         const cfg = self.config
-        const conn = self.listener.accept_blocking(handshake_ms: cfg.tls_timeout_ms)?.with_timeout(cfg.write_timeout_ms)
+        const conn = self.listener.accept_blocking(handshake_timeout_ms: cfg.tls_timeout_ms)?.with_timeout(cfg.write_timeout_ms)
         var rd = Reader { started_ms: time.now_ms() }
         var idle_since = time.now_ms()
         var sent_continue = false
@@ -2643,9 +2649,9 @@ pub async fn post(url: str, body: str, content_type: str = "application/json"): 
     return await one_shot().post(url, body, content_type)
 }
 
-/// Any request on a connection of its own.
-pub async fn send(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
-    return await one_shot().send(method, url, headers, body.bytes().to_list())
+/// Any request on a connection of its own; the body is bytes, as `Client.send` takes them.
+pub async fn send(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+    return await one_shot().send(method, url, headers, body)
 }
 
 /// `get` for code that is not async.
@@ -2667,8 +2673,8 @@ pub fn post_blocking(url: str, body: str, content_type: str = "application/json"
 
 /// `send` for code that is not async.
 @blocking
-pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: str): Result<Response> {
-    return one_shot().send_blocking(method, url, headers, body.bytes().to_list())
+pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
+    return one_shot().send_blocking(method, url, headers, body)
 }
 
 fn is_redirect(status: i64): bool {
@@ -2760,6 +2766,13 @@ fn header_line(mut head: String, name: str, value: str): Result<void> {
 
 // ---------- shared helpers ----------
 
+/// Whether an error is a time limit that ran out: a client's `timeout_ms`,
+/// `connect_timeout_ms`, `tls_timeout_ms` or `total_timeout_ms`, a WebSocket that stopped
+/// answering, or a read or write of the server past its limits.
+pub fn is_timeout(e: Error): bool {
+    return net.is_timeout(e)
+}
+
 /// The usual text for a status code.
 pub fn reason(status: i64): str {
     return match status {
@@ -2807,7 +2820,8 @@ pub fn reason(status: i64): str {
     }
 }
 
-/// `%41` and `+` in a query back to text.
+/// `%41` and `+` in a query back to text; a bad escape is kept as it is.
+@deprecated("use `url.decode_form`, which reports a bad escape")
 pub fn decode(text: str): String {
     var out = List<u8>.new()
     var i = 0
@@ -2828,6 +2842,7 @@ pub fn decode(text: str): String {
 }
 
 /// Text made safe for a query: everything but letters, digits and `-_.~` as `%XX`.
+@deprecated("use `url.encode`, which is the same")
 pub fn encode(text: str): String {
     const digits = "0123456789ABCDEF"
     var out = String.new()

@@ -1,7 +1,7 @@
 // MongoDB's wire messages: decode_message on any bytes, a Framer fed them in pieces, and what
 // decodes written back with to_bytes and decoded again. The first byte is the size of pieces.
 // dict: \xdd\x07\x00\x00 \xdc\x07\x00\x00 \x00\x00\x00\x00 \x01\x00\x00\x00 \x02\x00\x00\x00 \x00\x00\x01\x00 documents\x00 ok
-@experimental import bson
+import bson
 import fuzzlib
 @experimental import mongodb
 

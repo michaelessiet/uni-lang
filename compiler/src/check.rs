@@ -2700,6 +2700,7 @@ impl<'a> Checker<'a> {
                     return t.clone();
                 }
                 if let Some(Sym::Alias(i)) = self.globals.get(n).copied() {
+                    self.add_ref(Sym::Alias(i), name.span);
                     return self.alias_type(i, args, *span);
                 }
                 let arity = |c: &mut Self, want: usize| -> bool {
@@ -5648,7 +5649,10 @@ impl<'a> Checker<'a> {
         };
         let Some(sym) = self.module_item(idx, n) else { return Ty::Poison };
         match sym {
-            Sym::Alias(i) => self.alias_type(i, args, span),
+            Sym::Alias(i) => {
+                self.add_ref(Sym::Alias(i), n.span);
+                self.alias_type(i, args, span)
+            }
             Sym::Struct(id) => {
                 self.add_ref(Sym::Struct(id), n.span);
                 let want = self.structs[id].tparams.len();
@@ -6645,7 +6649,17 @@ impl<'a> Checker<'a> {
             }
             (other, _) => {
                 let shown = self.show(other);
-                self.err(Diagnostic::new("E0101", format!("`?` needs an optional or a `Result`, found `{}`", shown), span, "this always has a value"));
+                // A task is waited for first: `(await t)?`, or with the `_blocking` version
+                // of the call outside async code.
+                let label = if matches!(other, Ty::Task(_)) {
+                    match &v.kind {
+                        K::Call(f, _, _) if self.blocking_twin(*f).is_some() => format!("a task: `await` it in an async function, or call `{}` outside async code", self.blocking_twin(*f).unwrap_or_default()),
+                        _ => "a task: `await` it in an async function".to_string(),
+                    }
+                } else {
+                    "this always has a value".to_string()
+                };
+                self.err(Diagnostic::new("E0101", format!("`?` needs an optional or a `Result`, found `{}`", shown), span, label));
                 return ir::Expr::poison(span);
             }
         };
@@ -8431,17 +8445,35 @@ impl<'a> Checker<'a> {
                     return ir::Expr::poison(span);
                 }
                 let fname = self.fns[f].name.clone();
-                self.err(Diagnostic::new(
-                    "E0704",
-                    format!("`{}` is async, so it can only be called from an async function", fname),
-                    span,
-                    "make the calling function `async fn` and `await` the result",
-                ));
+                // The standard library pairs an async `x` with a `@blocking` `x_blocking`
+                // (docs/std/api-guidelines.md); name it when there is one.
+                let label = match self.blocking_twin(f) {
+                    Some(twin) => format!("make the calling function `async fn` and `await` the result, or call `{}`, which waits on this thread", twin),
+                    None => "make the calling function `async fn` and `await` the result".to_string(),
+                };
+                self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", fname), span, label));
                 return ir::Expr::poison(span);
             }
             return self.mk(K::Call(f, targs, a), Ty::Task(Box::new(ret)), span);
         }
         self.mk(K::Call(f, targs, a), ret, span)
+    }
+
+    /// The `@blocking` function or method `x_blocking` declared beside the async `x` that
+    /// `f` is, if there is one that may be called from here.
+    fn blocking_twin(&self, f: usize) -> Option<String> {
+        let name = format!("{}_blocking", self.fns[f].name);
+        let twin = match &self.fns[f].owner {
+            Some(Ty::Struct(id)) => self.structs[*id].methods.get(&name).copied(),
+            Some(Ty::Enum(id)) => self.enums[*id].methods.get(&name).copied(),
+            Some(_) => None,
+            None => match self.own_items.get(self.module_at(self.fns[f].span))?.get(&name) {
+                Some((Sym::Fn(t), true, _)) => Some(*t),
+                _ => None,
+            },
+        }?;
+        let callable = self.fns[f].owner.is_none() || self.fns[twin].public || self.module_at(self.fns[twin].span) == self.cur_module;
+        (self.fns[twin].blocking && callable).then_some(name)
     }
 
     /// A call to something that may wait on I/O.

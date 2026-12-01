@@ -3,7 +3,7 @@
 // dict: r= s= i= v= e= , = ==  c=biws n,, 4096 0 -1 99999999999 fyko+d2lbbFgONRv9qkxdawL
 import fuzzlib
 @experimental import mongodb
-@experimental import postgres
+import postgres
 
 // A server can ask for any number of PBKDF2 iterations, each of which takes time; more than a
 // few thousand would make each input slow.

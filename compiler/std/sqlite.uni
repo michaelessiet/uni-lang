@@ -302,6 +302,17 @@ pub fn open_blocking(path: str): Result<Database> {
     return database(sys.sqlite_open(path)?)
 }
 
+/// Whether an error is a lock that another connection held for longer than the 5 seconds a
+/// statement waits for it (`database is locked`).
+pub fn is_timeout(e: Error): bool {
+    return e.message.contains("database is locked")
+}
+
+/// Whether an error is a duplicate key in a unique index or primary key.
+pub fn is_duplicate_key(e: Error): bool {
+    return e.message.contains("UNIQUE constraint failed") || e.message.contains("PRIMARY KEY must be unique")
+}
+
 fn database(handle: i64): Database {
     const gate = Channel<bool>.new()
     gate.send(true)

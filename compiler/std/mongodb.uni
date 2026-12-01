@@ -33,12 +33,14 @@ pub struct Host implements Display {
     }
 }
 
-/// What a connection URL says. `parse_url` makes one; `connect` reads it from the URL.
-pub struct Options implements Display {
+/// Where the servers are, how to log in, and the pool's limits: what a connection URL says.
+/// `parse_url` makes one from a URL; `connect_with` connects with one. The fields are named as
+/// in the other database clients; the URL's own option names are given with each.
+pub struct Config implements Display {
     /// The servers the URL names.
     pub hosts: List<Host> = List<Host>.new()
     /// The user to log in as; empty for none.
-    pub username: String = ""
+    pub user: String = ""
     /// The password.
     pub password: String = ""
     /// The database in the URL's path, or "".
@@ -47,17 +49,14 @@ pub struct Options implements Display {
     pub auth_source: String = ""
     /// "SCRAM-SHA-256", "SCRAM-SHA-1", or "" to take SCRAM-SHA-256 when the server offers it.
     pub auth_mechanism: String = ""
-    /// Whether to connect with TLS: `tls=true`, or a `mongodb+srv://` URL.
-    pub tls: bool = false
+    /// Whether to use TLS and how far to check the server's certificate. `tls=true` gives
+    /// `VerifyFull`; with `tlsAllowInvalidHostnames=true`, `VerifyCa`; with
+    /// `tlsAllowInvalidCertificates=true` (or `tlsInsecure`), `Require`, which encrypts but does
+    /// not prove the server is who it says, for tests only. A MongoDB server cannot offer TLS
+    /// after connecting, so `Prefer` is refused.
+    pub tls: net.TlsMode = net.TlsMode.Disable
     /// A PEM file of the certificates to trust instead of the system's: `tlsCAFile`.
-    pub tls_ca_file: String = ""
-    /// Whether to accept any certificate: `tlsAllowInvalidCertificates` (or `tlsInsecure`).
-    /// The connection is encrypted but the server is not proved to be who it says; for tests
-    /// only.
-    pub tls_allow_invalid_certificates: bool = false
-    /// Whether to accept a valid certificate for another host name:
-    /// `tlsAllowInvalidHostnames`.
-    pub tls_allow_invalid_hostnames: bool = false
+    pub ca_file: String = ""
     /// The name the server logs for the connections: `appName`.
     pub app_name: String = ""
     /// The replica set's name: `replicaSet`.
@@ -69,15 +68,15 @@ pub struct Options implements Display {
     /// How long each read and write may wait once connected; 0 for no limit.
     pub timeout_ms: i64 = 0
     /// The most connections open at once: `maxPoolSize`.
-    pub max_pool_size: i64 = 100
-    /// How long an operation may wait for a connection when `max_pool_size` are in use:
+    pub max_connections: i64 = 10
+    /// How long an operation may wait for a connection when `max_connections` are in use:
     /// `waitQueueTimeoutMS`. Then it fails with an error `mongodb.is_timeout` recognizes. 0
     /// waits for ever.
-    pub wait_queue_timeout_ms: i64 = 30000
+    pub acquire_timeout_ms: i64 = 30000
     /// How long a connection may wait unused in the pool before it is closed rather than used
     /// again: `maxIdleTimeMS`. 0 for no limit. One that waited over 10 s is checked with a
     /// `ping` before it is used.
-    pub max_idle_time_ms: i64 = 600000
+    pub idle_timeout_ms: i64 = 600000
     /// How long a connection may live; after that it is closed when next given back or taken.
     /// 0 for no limit.
     pub max_lifetime_ms: i64 = 3600000
@@ -89,8 +88,8 @@ pub struct Options implements Display {
     /// The URL with the password hidden.
     pub fn display(self): String {
         var out = "mongodb://".copy()
-        if self.username.len > 0 {
-            out.push("{encode_part(self.username)}:****@")
+        if self.user.len > 0 {
+            out.push("{encode_part(self.user)}:****@")
         }
         for i, h in self.hosts {
             if i > 0 {
@@ -103,18 +102,22 @@ pub struct Options implements Display {
     }
 }
 
+/// The old name of `Config`.
+@deprecated("use `mongodb.Config`, named as in the other database clients", replace: "Config")
+pub type Options = Config
+
 /// Reads a connection URL: `mongodb://user:pass@host:27017,host2/db?authSource=admin&tls=true`.
 /// User names and passwords must be percent-encoded where they hold `:`, `/`, `?`, `#`, `[`,
 /// `]`, `@` or `%`. Options the client does not use are ignored; those it cannot honour, such as
 /// `tlsCertificateKeyFile`, are errors.
-pub fn parse_url(url: str): Result<Options> {
+pub fn parse_url(url: str): Result<Config> {
     if url.starts_with("mongodb+srv://") {
         return error("cannot use a \"mongodb+srv://\" URL: it needs DNS SRV lookups, which this client does not make; list the hosts in a \"mongodb://\" URL instead")
     }
     if !url.starts_with("mongodb://") {
         return error("invalid MongoDB URL: it must start with \"mongodb://\"")
     }
-    var o = Options {}
+    var o = Config {}
     const rest = url[10..url.len]
     var end = rest.len
     for i in 0..rest.len {
@@ -151,9 +154,9 @@ pub fn parse_url(url: str): Result<Options> {
         if pass.contains(":") {
             return error("invalid MongoDB URL: `:` in the password must be written %3A")
         }
-        o.username = percent_decode(info[0..colon])?
+        o.user = percent_decode(info[0..colon])?
         o.password = percent_decode(pass)?
-        if o.username.len == 0 {
+        if o.user.len == 0 {
             return error("invalid MongoDB URL: the user name is empty")
         }
     }
@@ -170,6 +173,9 @@ pub fn parse_url(url: str): Result<Options> {
         }
     }
     var tls_seen = String.new()
+    var tls_on = false
+    var any_cert = false
+    var any_host = false
     var w = bson.Value.Null
     var journal = bson.Value.Null
     var wtimeout = bson.Value.Null
@@ -197,7 +203,7 @@ pub fn parse_url(url: str): Result<Options> {
                     return error("invalid MongoDB URL: tls and ssl disagree")
                 }
                 tls_seen = v.copy()
-                o.tls = b
+                tls_on = b
             } else if key == "appname" {
                 o.app_name = v
             } else if key == "replicaset" {
@@ -209,12 +215,12 @@ pub fn parse_url(url: str): Result<Options> {
             } else if key == "sockettimeoutms" || key == "timeoutms" {
                 o.timeout_ms = count(pair[0..eq], v)?
             } else if key == "waitqueuetimeoutms" {
-                o.wait_queue_timeout_ms = count(pair[0..eq], v)?
+                o.acquire_timeout_ms = count(pair[0..eq], v)?
             } else if key == "maxidletimems" {
-                o.max_idle_time_ms = count(pair[0..eq], v)?
+                o.idle_timeout_ms = count(pair[0..eq], v)?
             } else if key == "maxpoolsize" {
                 const n = count(pair[0..eq], v)?
-                o.max_pool_size = if n == 0 { 1000 } else { n }
+                o.max_connections = if n == 0 { 1000 } else { n }
             } else if key == "readpreference" {
                 if v != "primary" && v != "primaryPreferred" && v != "secondary" && v != "secondaryPreferred" && v != "nearest" {
                     return error("invalid MongoDB URL: unknown readPreference \"{v}\"")
@@ -230,19 +236,22 @@ pub fn parse_url(url: str): Result<Options> {
             } else if key == "wtimeoutms" {
                 wtimeout = bson.int(count(pair[0..eq], v)?)
             } else if key == "tlscafile" {
-                o.tls_ca_file = v
+                o.ca_file = v
             } else if key == "tlscertificatekeyfile" {
                 return error("cannot use {pair[0..eq]}: client certificates are not supported")
             } else if key == "tlsallowinvalidcertificates" || key == "tlsinsecure" {
-                o.tls_allow_invalid_certificates = flag(pair[0..eq], v)?
+                any_cert = flag(pair[0..eq], v)?
             } else if key == "tlsallowinvalidhostnames" {
-                o.tls_allow_invalid_hostnames = flag(pair[0..eq], v)?
+                any_host = flag(pair[0..eq], v)?
             } else if key == "loadbalanced" {
                 if flag(pair[0..eq], v)? {
                     return error("cannot use loadBalanced=true: load balancers are not supported")
                 }
             }
         }
+    }
+    if tls_on {
+        o.tls = if any_cert { net.TlsMode.Require } else if any_host { net.TlsMode.VerifyCa } else { net.TlsMode.VerifyFull }
     }
     if !w.is_null() {
         o.write_concern.set("w", w)
@@ -1080,7 +1089,7 @@ struct State {
 /// use at once. Copies share the pool. Make one with `mongodb.connect(url)`.
 pub struct Client implements Display {
     /// What the URL said.
-    pub options: shared Options
+    pub config: shared Config
     state: Mutex<State> = Mutex.new(State {})
     /// One value for each connection that may be in use; taking one waits when all are.
     slots: Channel<bool>
@@ -1092,7 +1101,7 @@ pub struct Client implements Display {
 
     /// The database named in the URL, or "test".
     pub fn default_database(self): Database {
-        const name = if self.options.database.len > 0 { self.options.database.copy() } else { "test".copy() }
+        const name = if self.config.database.len > 0 { self.config.database.copy() } else { "test".copy() }
         return Database { client: self.copy(), name: name }
     }
 
@@ -1103,7 +1112,7 @@ pub struct Client implements Display {
 
     /// `mongodb://` and the servers in use, without the password.
     pub fn display(self): String {
-        return "mongodb.Client({self.options})"
+        return "mongodb.Client({self.config})"
     }
 
     /// Closes the connections in the pool. Operations already running finish and close theirs;
@@ -1128,6 +1137,17 @@ pub struct Client implements Display {
         return database_names(r)
     }
 
+    /// Checks that the server answers, with the `ping` command on a connection from the pool.
+    pub async fn ping(self): Result<void> {
+        await self.command("admin", bson.doc([("ping", bson.int(1))]))?
+    }
+
+    /// `ping` for code that is not async.
+    @blocking
+    pub fn ping_blocking(self): Result<void> {
+        self.command_blocking("admin", bson.doc([("ping", bson.int(1))]))?
+    }
+
     fn take_slot_back(self) {
         self.slots.send(true)
     }
@@ -1136,7 +1156,7 @@ pub struct Client implements Display {
     /// lived too long.
     fn checkin(self, p: Pooled, healthy: bool) {
         const closed = self.state.lock().closed
-        const old = self.options.max_lifetime_ms > 0 && time.now_ms() - p.born_ms > self.options.max_lifetime_ms
+        const old = self.config.max_lifetime_ms > 0 && time.now_ms() - p.born_ms > self.config.max_lifetime_ms
         if healthy && !closed && !old {
             self.state.lock().idle.push(Pooled { conn: p.conn.copy(), born_ms: p.born_ms, since_ms: time.now_ms() })
         } else {
@@ -1150,8 +1170,8 @@ pub struct Client implements Display {
     fn kept(self): (Pooled, bool)? {
         while const p = self.state.lock().idle.pop() {
             const now = time.now_ms()
-            const old = self.options.max_lifetime_ms > 0 && now - p.born_ms > self.options.max_lifetime_ms
-            const idle = self.options.max_idle_time_ms > 0 && now - p.since_ms > self.options.max_idle_time_ms
+            const old = self.config.max_lifetime_ms > 0 && now - p.born_ms > self.config.max_lifetime_ms
+            const idle = self.config.idle_timeout_ms > 0 && now - p.since_ms > self.config.idle_timeout_ms
             if old || idle {
                 p.conn.copy().close()
                 continue
@@ -1162,7 +1182,7 @@ pub struct Client implements Display {
     }
 
     fn busy_message(self): String {
-        return "cannot get a connection to MongoDB: all {self.options.max_pool_size} are in use, and none came free within waitQueueTimeoutMS ({self.options.wait_queue_timeout_ms} ms): timed out"
+        return "cannot get a connection to MongoDB: all {self.config.max_connections} are in use, and none came free within acquire_timeout_ms (the URL's waitQueueTimeoutMS, {self.config.acquire_timeout_ms} ms): timed out"
     }
 
     fn request_id(self): i64 {
@@ -1173,23 +1193,23 @@ pub struct Client implements Display {
         var cmd = bson.doc([("hello", bson.int(1)), ("helloOk", bson.boolean(true))])
         if first {
             var meta = bson.doc([("driver", bson.object([("name", bson.text("uni-mongodb")), ("version", bson.text(DRIVER_VERSION))])), ("os", bson.object([("type", bson.text(sys.os_type()))])), ("platform", bson.text("Uni"))])
-            if self.options.app_name.len > 0 {
-                meta.prepend("application", bson.object([("name", bson.text(self.options.app_name))]))
+            if self.config.app_name.len > 0 {
+                meta.prepend("application", bson.object([("name", bson.text(self.config.app_name))]))
             }
             cmd.set("client", bson.Value.Doc(meta))
         }
-        if self.options.username.len > 0 && self.options.auth_mechanism.len == 0 {
-            cmd.set("saslSupportedMechs", bson.text("{self.auth_source()}.{self.options.username}"))
+        if self.config.user.len > 0 && self.config.auth_mechanism.len == 0 {
+            cmd.set("saslSupportedMechs", bson.text("{self.auth_source()}.{self.config.user}"))
         }
         return cmd
     }
 
     fn auth_source(self): String {
-        if self.options.auth_source.len > 0 {
-            return self.options.auth_source.copy()
+        if self.config.auth_source.len > 0 {
+            return self.config.auth_source.copy()
         }
-        if self.options.database.len > 0 {
-            return self.options.database.copy()
+        if self.config.database.len > 0 {
+            return self.config.database.copy()
         }
         return "admin".copy()
     }
@@ -1207,8 +1227,8 @@ pub struct Client implements Display {
 
     /// The mechanism to log in with: the URL's, else SCRAM-SHA-256 when the server offers it.
     fn mechanism(self, hello: bson.Document): String {
-        if self.options.auth_mechanism.len > 0 {
-            return self.options.auth_mechanism.copy()
+        if self.config.auth_mechanism.len > 0 {
+            return self.config.auth_mechanism.copy()
         }
         if const mechs = hello.array("saslSupportedMechs") {
             for m in mechs {
@@ -1236,10 +1256,10 @@ pub struct Client implements Display {
 
     /// Whether a server that answered `hello` is the one to use.
     fn suitable(self, hello: bson.Document): bool {
-        if self.options.direct_connection || (self.options.hosts.len == 1 && self.options.replica_set.len == 0) {
+        if self.config.direct_connection || (self.config.hosts.len == 1 && self.config.replica_set.len == 0) {
             return true
         }
-        if self.options.replica_set.len > 0 && hello.text("setName") != Some(self.options.replica_set.copy()) {
+        if self.config.replica_set.len > 0 && hello.text("setName") != Some(self.config.replica_set.copy()) {
             return false
         }
         if const primary = hello.bool("isWritablePrimary") {
@@ -1271,10 +1291,10 @@ pub struct Client implements Display {
     async fn login(self, conn: net.Conn, hello: bson.Document): Result<void> {
         const mech = self.mechanism(hello)
         const source = self.auth_source()
-        var s = scram(mech, self.options.username, self.options.password)?
+        var s = scram(mech, self.config.user, self.config.password)?
         const first = s.client_first()
         const start = bson.doc([("saslStart", bson.int(1)), ("mechanism", bson.text(mech)), ("payload", bson.binary(first.bytes().to_list())), ("autoAuthorize", bson.int(1)), ("options", bson.object([("skipEmptyExchange", bson.boolean(true))]))])
-        const r1 = check_login(self.options.username, source, await self.roundtrip(conn, source, start, "", List<u8>.new())?)?
+        const r1 = check_login(self.config.user, source, await self.roundtrip(conn, source, start, "", List<u8>.new())?)?
         const server_first = payload_text(r1)?
         const key = self.salt_key(mech, server_first)
         const cached = self.state.lock().salted.get(key)?.copy() ?? List<u8>.new()
@@ -1284,13 +1304,13 @@ pub struct Client implements Display {
         }
         const conversation = r1.get("conversationId") ?? bson.int(1)
         const next = bson.doc([("saslContinue", bson.int(1)), ("conversationId", conversation.copy()), ("payload", bson.binary(client_final.bytes().to_list()))])
-        const r2 = check_login(self.options.username, source, await self.roundtrip(conn, source, next, "", List<u8>.new())?)?
+        const r2 = check_login(self.config.user, source, await self.roundtrip(conn, source, next, "", List<u8>.new())?)?
         s.verify(payload_text(r2)?)?
         if !(r2.bool("done") ?? false) {
             const last = bson.doc([("saslContinue", bson.int(1)), ("conversationId", conversation), ("payload", bson.binary(List<u8>.new()))])
-            const r3 = check_login(self.options.username, source, await self.roundtrip(conn, source, last, "", List<u8>.new())?)?
+            const r3 = check_login(self.config.user, source, await self.roundtrip(conn, source, last, "", List<u8>.new())?)?
             if !(r3.bool("done") ?? false) {
-                return error("cannot log in as \"{self.options.username}\" on {source}: the server did not finish the conversation")
+                return error("cannot log in as \"{self.config.user}\" on {source}: the server did not finish the conversation")
             }
         }
     }
@@ -1298,9 +1318,9 @@ pub struct Client implements Display {
     /// A new connection to `host`, with `hello` sent and the login done, and the server's reply
     /// to `hello`.
     async fn open(self, host: Host): Result<(net.Conn, bson.Document)> {
-        const limit = self.options.connect_timeout_ms
+        const limit = self.config.connect_timeout_ms
         const plain = (await net.connect(host.host, host.port, limit)?).with_timeout(limit)
-        const conn = if self.options.tls { await net.start_tls(plain, host.host, !self.options.tls_allow_invalid_certificates, self.options.tls_allow_invalid_hostnames, self.options.tls_ca_file)? } else { plain }
+        const conn = if self.config.tls != net.TlsMode.Disable { await net.start_tls(plain, host.host, self.config.tls.is_verified(), self.config.tls == net.TlsMode.VerifyCa, self.config.ca_file)? } else { plain }
         var hello = await self.roundtrip(conn, "admin", self.hello_command(true), "", List<u8>.new())
         if failed_code(hello) == Some(59) {
             // Servers before 4.4.2 know only `isMaster`.
@@ -1320,14 +1340,14 @@ pub struct Client implements Display {
             conn.close()
             return error("cannot connect to {host}: {checked.err()!.message}")
         }
-        if self.options.username.len > 0 {
+        if self.config.user.len > 0 {
             const logged = await self.login(conn, h)
             if logged.is_error() {
                 conn.close()
                 return Err(logged.err()!)
             }
         }
-        return (conn.with_timeout(self.options.timeout_ms), h)
+        return (conn.with_timeout(self.config.timeout_ms), h)
     }
 
     /// A new connection to the server in use, choosing it first from the URL's hosts.
@@ -1337,7 +1357,7 @@ pub struct Client implements Display {
             return conn
         }
         var tried = List<String>.new()
-        var candidates = self.options.hosts.copy()
+        var candidates = self.config.hosts.copy()
         var i = 0
         while i < candidates.len {
             const host = candidates[i].copy()
@@ -1372,7 +1392,7 @@ pub struct Client implements Display {
         if self.state.lock().closed {
             return error("the MongoDB client is closed")
         }
-        if !(await take_slot(self.slots, self.options.wait_queue_timeout_ms)) {
+        if !(await take_slot(self.slots, self.config.acquire_timeout_ms)) {
             return error(self.busy_message())
         }
         var handed = false
@@ -1433,10 +1453,10 @@ pub struct Client implements Display {
     fn login_blocking(self, conn: net.Conn, hello: bson.Document): Result<void> {
         const mech = self.mechanism(hello)
         const source = self.auth_source()
-        var s = scram(mech, self.options.username, self.options.password)?
+        var s = scram(mech, self.config.user, self.config.password)?
         const first = s.client_first()
         const start = bson.doc([("saslStart", bson.int(1)), ("mechanism", bson.text(mech)), ("payload", bson.binary(first.bytes().to_list())), ("autoAuthorize", bson.int(1)), ("options", bson.object([("skipEmptyExchange", bson.boolean(true))]))])
-        const r1 = check_login(self.options.username, source, self.roundtrip_blocking(conn, source, start, "", List<u8>.new())?)?
+        const r1 = check_login(self.config.user, source, self.roundtrip_blocking(conn, source, start, "", List<u8>.new())?)?
         const server_first = payload_text(r1)?
         const key = self.salt_key(mech, server_first)
         const cached = self.state.lock().salted.get(key)?.copy() ?? List<u8>.new()
@@ -1446,22 +1466,22 @@ pub struct Client implements Display {
         }
         const conversation = r1.get("conversationId") ?? bson.int(1)
         const next = bson.doc([("saslContinue", bson.int(1)), ("conversationId", conversation.copy()), ("payload", bson.binary(client_final.bytes().to_list()))])
-        const r2 = check_login(self.options.username, source, self.roundtrip_blocking(conn, source, next, "", List<u8>.new())?)?
+        const r2 = check_login(self.config.user, source, self.roundtrip_blocking(conn, source, next, "", List<u8>.new())?)?
         s.verify(payload_text(r2)?)?
         if !(r2.bool("done") ?? false) {
             const last = bson.doc([("saslContinue", bson.int(1)), ("conversationId", conversation), ("payload", bson.binary(List<u8>.new()))])
-            const r3 = check_login(self.options.username, source, self.roundtrip_blocking(conn, source, last, "", List<u8>.new())?)?
+            const r3 = check_login(self.config.user, source, self.roundtrip_blocking(conn, source, last, "", List<u8>.new())?)?
             if !(r3.bool("done") ?? false) {
-                return error("cannot log in as \"{self.options.username}\" on {source}: the server did not finish the conversation")
+                return error("cannot log in as \"{self.config.user}\" on {source}: the server did not finish the conversation")
             }
         }
     }
 
     @blocking
     fn open_blocking(self, host: Host): Result<(net.Conn, bson.Document)> {
-        const limit = self.options.connect_timeout_ms
+        const limit = self.config.connect_timeout_ms
         const plain = net.connect_blocking(host.host, host.port, limit)?.with_timeout(limit)
-        const conn = if self.options.tls { net.start_tls_blocking(plain, host.host, !self.options.tls_allow_invalid_certificates, self.options.tls_allow_invalid_hostnames, self.options.tls_ca_file)? } else { plain }
+        const conn = if self.config.tls != net.TlsMode.Disable { net.start_tls_blocking(plain, host.host, self.config.tls.is_verified(), self.config.tls == net.TlsMode.VerifyCa, self.config.ca_file)? } else { plain }
         var hello = self.roundtrip_blocking(conn, "admin", self.hello_command(true), "", List<u8>.new())
         if failed_code(hello) == Some(59) {
             hello = self.roundtrip_blocking(conn, "admin", bson.doc([("isMaster", bson.int(1))]), "", List<u8>.new())
@@ -1480,14 +1500,14 @@ pub struct Client implements Display {
             conn.close()
             return error("cannot connect to {host}: {checked.err()!.message}")
         }
-        if self.options.username.len > 0 {
+        if self.config.user.len > 0 {
             const logged = self.login_blocking(conn, h)
             if logged.is_error() {
                 conn.close()
                 return Err(logged.err()!)
             }
         }
-        return (conn.with_timeout(self.options.timeout_ms), h)
+        return (conn.with_timeout(self.config.timeout_ms), h)
     }
 
     @blocking
@@ -1497,7 +1517,7 @@ pub struct Client implements Display {
             return conn
         }
         var tried = List<String>.new()
-        var candidates = self.options.hosts.copy()
+        var candidates = self.config.hosts.copy()
         var i = 0
         while i < candidates.len {
             const host = candidates[i].copy()
@@ -1531,7 +1551,7 @@ pub struct Client implements Display {
         if self.state.lock().closed {
             return error("the MongoDB client is closed")
         }
-        if !take_slot_blocking(self.slots, self.options.wait_queue_timeout_ms) {
+        if !take_slot_blocking(self.slots, self.config.acquire_timeout_ms) {
             return error(self.busy_message())
         }
         var handed = false
@@ -1693,30 +1713,55 @@ fn read_message_blocking(conn: net.Conn): Result<List<u8>> {
     return buf
 }
 
-fn new_client(own options: Options): Client {
+fn new_client(own config: Config): Client {
     const slots = Channel<bool>.new()
-    for _ in 0..options.max_pool_size {
+    for _ in 0..config.max_connections {
         slots.send(true)
     }
-    return Client { options: shared options, slots: slots }
+    return Client { config: shared config, slots: slots }
 }
 
 /// Connects to the server a URL names and logs in, keeping the connection in the new client's
 /// pool. With several hosts, the first that is the primary of its replica set is used.
 pub async fn connect(url: str): Result<Client> {
-    const c = new_client(parse_url(url)?)
-    const conn = await c.checkout()?
-    c.checkin(conn, true)
-    return c
+    return await connect_with(parse_url(url)?)
 }
 
 /// `connect` for code that is not async.
 @blocking
 pub fn connect_blocking(url: str): Result<Client> {
-    const c = new_client(parse_url(url)?)
+    return connect_with_blocking(parse_url(url)?)
+}
+
+/// As `connect`, from a `Config`.
+pub async fn connect_with(config: Config): Result<Client> {
+    check_config(config)?
+    const c = new_client(config.copy())
+    const conn = await c.checkout()?
+    c.checkin(conn, true)
+    return c
+}
+
+/// `connect_with` for code that is not async.
+@blocking
+pub fn connect_with_blocking(config: Config): Result<Client> {
+    check_config(config)?
+    const c = new_client(config.copy())
     const conn = c.checkout_blocking()?
     c.checkin(conn, true)
     return c
+}
+
+fn check_config(c: Config): Result<void> {
+    if c.hosts.len == 0 {
+        return error("cannot connect to MongoDB: the configuration names no host")
+    }
+    if c.tls == net.TlsMode.Prefer {
+        return error("cannot connect to MongoDB: a MongoDB server cannot offer TLS after connecting, so TlsMode.Prefer is refused; use Disable, Require, VerifyCa or VerifyFull")
+    }
+    if c.max_connections < 1 {
+        return error("cannot connect to MongoDB: max_connections must be at least 1")
+    }
 }
 
 // ---------- databases ----------
@@ -1788,25 +1833,25 @@ pub struct Database {
     /// Makes a collection; `options` may hold `capped`, `size`, `validator` and the others
     /// `create` takes.
     pub async fn create_collection(self, name: str, options: bson.Document = bson.Document {}): Result<void> {
-        await self.client.command(self.name, create_command(name, options, self.client.options.write_concern))?
+        await self.client.command(self.name, create_command(name, options, self.client.config.write_concern))?
     }
 
     /// `create_collection` for code that is not async.
     @blocking
     pub fn create_collection_blocking(self, name: str, options: bson.Document = bson.Document {}): Result<void> {
-        self.client.command_blocking(self.name, create_command(name, options, self.client.options.write_concern))?
+        self.client.command_blocking(self.name, create_command(name, options, self.client.config.write_concern))?
     }
 
     /// Drops the database and everything in it. (Not `drop`, which a type with `drop` runs when
     /// a value of it is dropped.)
     pub async fn drop_database(self): Result<void> {
-        await self.client.command(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
+        await self.client.command(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.config.write_concern))?
     }
 
     /// `drop_database` for code that is not async.
     @blocking
     pub fn drop_database_blocking(self): Result<void> {
-        self.client.command_blocking(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.options.write_concern))?
+        self.client.command_blocking(self.name, with_concern(bson.doc([("dropDatabase", bson.int(1))]), self.client.config.write_concern))?
     }
 }
 
@@ -1991,7 +2036,7 @@ pub struct Collection {
     }
 
     fn insert_command(self, ordered: bool): bson.Document {
-        return with_concern(bson.doc([("insert", bson.text(self.name)), ("ordered", bson.boolean(ordered))]), self.client.options.write_concern)
+        return with_concern(bson.doc([("insert", bson.text(self.name)), ("ordered", bson.boolean(ordered))]), self.client.config.write_concern)
     }
 
     /// The documents matching `filter`, as a cursor that fetches more from the server as it is
@@ -2054,7 +2099,7 @@ pub struct Collection {
 
     fn read_preference(self, own cmd: bson.Document): bson.Document {
         var c = cmd
-        const mode = self.client.options.read_preference
+        const mode = self.client.config.read_preference
         if mode.len > 0 && mode != "primary" {
             c.set("$readPreference", bson.object([("mode", bson.text(mode))]))
         }
@@ -2102,7 +2147,7 @@ pub struct Collection {
     }
 
     fn update_command(self): bson.Document {
-        return with_concern(bson.doc([("update", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.options.write_concern)
+        return with_concern(bson.doc([("update", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.config.write_concern)
     }
 
     /// Deletes the first document matching `filter`; gives how many were deleted.
@@ -2132,7 +2177,7 @@ pub struct Collection {
     }
 
     fn delete_command(self): bson.Document {
-        return with_concern(bson.doc([("delete", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.options.write_concern)
+        return with_concern(bson.doc([("delete", bson.text(self.name)), ("ordered", bson.boolean(true))]), self.client.config.write_concern)
     }
 
     /// Updates the first document matching `filter` and gives it as it was before, or after with
@@ -2173,7 +2218,7 @@ pub struct Collection {
             cmd.set("new", bson.boolean(return_new))
             cmd.set("upsert", bson.boolean(upsert))
         }
-        return with_concern(cmd, self.client.options.write_concern)
+        return with_concern(cmd, self.client.config.write_concern)
     }
 
     /// How many documents match `filter`, skipping `skip` and counting at most `limit` (0 for
@@ -2292,18 +2337,18 @@ pub struct Collection {
         if o.expire_after_seconds >= 0 {
             index.set("expireAfterSeconds", bson.int(o.expire_after_seconds))
         }
-        return with_concern(bson.doc([("createIndexes", bson.text(self.name)), ("indexes", bson.array([bson.Value.Doc(index)]))]), self.client.options.write_concern)
+        return with_concern(bson.doc([("createIndexes", bson.text(self.name)), ("indexes", bson.array([bson.Value.Doc(index)]))]), self.client.config.write_concern)
     }
 
     /// Removes the index called `name`.
     pub async fn drop_index(self, name: str): Result<void> {
-        await self.client.command(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
+        await self.client.command(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.config.write_concern))?
     }
 
     /// `drop_index` for code that is not async.
     @blocking
     pub fn drop_index_blocking(self, name: str): Result<void> {
-        self.client.command_blocking(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.options.write_concern))?
+        self.client.command_blocking(self.database, with_concern(bson.doc([("dropIndexes", bson.text(self.name)), ("index", bson.text(name))]), self.client.config.write_concern))?
     }
 
     /// The indexes' descriptions: `v`, `key`, `name` and their options.
@@ -2323,14 +2368,14 @@ pub struct Collection {
 
     /// Drops the collection and its indexes; a collection that is not there is fine.
     pub async fn drop_collection(self): Result<void> {
-        const r = await self.client.command(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
+        const r = await self.client.command(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.config.write_concern))
         return drop_result(r)
     }
 
     /// `drop_collection` for code that is not async.
     @blocking
     pub fn drop_collection_blocking(self): Result<void> {
-        const r = self.client.command_blocking(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.options.write_concern))
+        const r = self.client.command_blocking(self.database, with_concern(bson.doc([("drop", bson.text(self.name))]), self.client.config.write_concern))
         return drop_result(r)
     }
 }

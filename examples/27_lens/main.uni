@@ -109,7 +109,7 @@ fn separator(name: str, text: str): Result<u8> {
 
 @blocking
 fn sh(command: str): Result<String> {
-    return process.output("sh", ["-c", command])
+    return process.output_blocking("sh", ["-c", command])
 }
 
 @blocking

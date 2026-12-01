@@ -1,4 +1,4 @@
-page: 200 Some("text/html; charset=utf-8") true
+page: 200 true Some("text/html; charset=utf-8") true
 without a session: 401 {"error":"log in first"}
 bad name: 400 {"error":"a name is 1 to 20 letters, digits or _"}
 login: 200 {"user":"ada"}

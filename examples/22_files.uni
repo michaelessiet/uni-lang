@@ -45,9 +45,9 @@ fn main(): Result<void> {
         Err(e) => print("missing file reported: {e.message.starts_with("cannot read")}"),
     }
 
-    const greeting = process.output("echo", ["hello from", "echo"])?
+    const greeting = process.output_blocking("echo", ["hello from", "echo"])?
     print(greeting.trim())
-    print("exit status {process.run("sh", ["-c", "exit 3"])?}")
+    print("exit status {process.run_blocking("sh", ["-c", "exit 3"])?}")
     const counted = process.command("wc", ["-l"]).stdin_text("one\ntwo\n").output_blocking()?
     print("{counted.text().trim()} lines, {counted.status}")
 }

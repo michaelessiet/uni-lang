@@ -3,13 +3,13 @@ postgres://postgres@localhost:5432/postgres?sslmode=prefer user=postgres passwor
 postgres://u@[::1]:5433/d?sslmode=prefer user=u password= app= connect=3000 timeout=250 pool=4 settings={}
 postgres://me@h:1/x?sslmode=prefer user=me password=pw app= connect=10000 timeout=0 pool=10 settings={}
 postgres://app@db:5444/main?sslmode=verify-full user=app password=it's a secret app= connect=10000 timeout=0 pool=10 settings={}
-error: cannot read the PostgreSQL URL: the port "99999" is not a number from 1 to 65535
-error: sslmode "sometimes" is not one of disable, allow, prefer, require, verify-ca, verify-full
-error: max_connections must be at least 1
-error: cannot read the PostgreSQL URL: several hosts are not supported
-error: the option sslcert is not supported: client certificates, revocation lists, password files, services and Kerberos are not
-error: cannot read the connection options: the value of "password" has no closing quote
-error: cannot read the connection options: "user" has no `=`
+error: invalid PostgreSQL URL: the port "99999" is not a number from 1 to 65535
+error: invalid PostgreSQL URL: sslmode "sometimes" is not one of disable, allow, prefer, require, verify-ca, verify-full
+error: invalid PostgreSQL URL: max_connections must be at least 1
+error: invalid PostgreSQL URL: several hosts are not supported
+error: invalid PostgreSQL URL: the option sslcert is not supported: client certificates, revocation lists, password files, services and Kerberos are not
+error: invalid PostgreSQL URL: the value of "password" has no closing quote
+error: invalid PostgreSQL URL: "user" has no `=`
 postgres://app@db:5432/?sslmode=prefer
 n,,n=user,r=rOprNGfwEbeRWgbNEkqO
 c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=

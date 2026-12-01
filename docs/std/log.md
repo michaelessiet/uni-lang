@@ -78,7 +78,7 @@ and so on.
 |---|---|
 | `l.debug(message, fields = [])`, `l.info`, `l.warn`, `l.error` | Writes a line at that level, if it is at least the minimum. `fields` are pairs: `[("port", "{port}")]` |
 | `l.log(level, message, fields = [])` | The same, with the level as a value |
-| `l.enabled(level): bool` | Whether a line at `level` would be written, to skip work that only the line needs |
+| `l.is_enabled(level): bool` | Whether a line at `level` would be written, to skip work that only the line needs |
 | `l.level(): Level`, `l.set_level(level)` | The minimum level |
 | `l.with(fields): Logger` | A logger that adds `fields` to every line, as for a request and its id |
 | `l.lines(): List<String>` | The lines a logger from `log.memory` has kept, oldest first |
@@ -90,3 +90,8 @@ Only text is written as a field's value; put numbers in with interpolation, as i
 
 Writing a line cannot fail. `parse_level` returns
 `unknown log level "loud"; the levels are debug, info, warn, error and off`.
+
+## Old names
+
+`l.enabled(level)` still works and warns (W0002), and `uni fix` writes `l.is_enabled(level)`:
+a method that answers yes or no starts with `is_` ([api-guidelines.md](api-guidelines.md)).

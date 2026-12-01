@@ -45,3 +45,6 @@ pub enum Kind {
 pub fn unit_square(): Figure {
     return Figure { sides: UNIT * 4 }
 }
+
+@deprecated("use `Shape`", replace: "Shape")
+pub type Square = Shape

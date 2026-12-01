@@ -344,4 +344,4 @@ Some("yes")
 OK
 -- errors
 Some("cannot connect to Redis at 127.0.0.1:1: Connection refused")
-Some("a Redis URL starts with redis:// or rediss://")
+Some("invalid Redis URL: it must start with redis:// or rediss://")

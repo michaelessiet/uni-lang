@@ -73,13 +73,17 @@ fn fetch(port: i64): Result<String> {
 | `net.listen_tls(host, port, cert_file, key_file): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files |
 | `net.is_timeout(e: Error): bool` | | Whether an error is an operation that ran out of time |
 
+## `TlsMode`
+
+`enum TlsMode { Disable, Prefer, Require, VerifyCa, VerifyFull }` says how a client uses TLS. It is the `tls` field of every database client's `Config` (`postgres`, `mysql`, `redis`, `mongodb`), whatever their URLs call the option. `Prefer` uses TLS when the server offers it, without checking the certificate, and only PostgreSQL and MySQL can offer it; `Require` always uses TLS without checking; `VerifyCa` checks that a trusted authority signed the certificate; `VerifyFull` also checks that it is for the host. `print` shows `disable`, `prefer`, `require`, `verify-ca`, `verify-full`. `mode.is_verified()` is `start_tls`'s `verify`, and `mode == TlsMode.VerifyCa` its `any_host`.
+
 ## `Listener`
 
 | Async | Blocking | Does |
 |---|---|---|
-| `l.accept(timeout_ms = 0, handshake_ms = 30000): Task<Result<Conn>>` | `l.accept_blocking(timeout_ms = 0, handshake_ms = 30000)` | The next connection; with a limit above 0, an error when none arrives in time. With TLS, the handshake may take `handshake_ms` |
-| `l.accept_plain(timeout_ms = 0): Task<Result<Conn>>` | | The next connection before its TLS handshake |
-| `l.handshake(conn, timeout_ms = 30000): Task<Result<Conn>>` | | The TLS handshake of a connection from `accept_plain`; it takes `conn`. Without TLS it gives `conn` back. A server that accepts many clients does the handshake in each connection's own task, so that a client that never finishes its handshake holds up no other |
+| `l.accept(timeout_ms = 0, handshake_timeout_ms = 30000): Task<Result<Conn>>` | `l.accept_blocking(timeout_ms = 0, handshake_timeout_ms = 30000)` | The next connection; with a limit above 0, an error when none arrives in time. With TLS, the handshake may take `handshake_timeout_ms` |
+| `l.accept_plain(timeout_ms = 0): Task<Result<Conn>>` | `l.accept_plain_blocking(timeout_ms = 0)` | The next connection before its TLS handshake |
+| `l.handshake(conn, timeout_ms = 30000): Task<Result<Conn>>` | `l.handshake_blocking(conn, timeout_ms = 30000)` | The TLS handshake of a connection from `accept_plain`; it takes `conn`. Without TLS it gives `conn` back. A server that accepts many clients does the handshake in each connection's own task, so that a client that never finishes its handshake holds up no other |
 | `l.close()` | | Stops listening now, for every copy: a waiting `accept` ends with an error. It takes `l` |
 | `l.port` | | The port it listens on, a field; useful after port 0 |
 

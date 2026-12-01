@@ -39,7 +39,7 @@ the server sees the types: 1
 collections: ["capped", "indexed", "numbers", "people", "types"]
 capped: Some(true)
 after drops: ["indexed", "numbers", "people", "types"]
-databases include ours: true
+databases include ours: true, ping Ok()
 ping: {"ok": 1.0}
 unknown command: code Some(59)
 20 inserts at once; 20 stored

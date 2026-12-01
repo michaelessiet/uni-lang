@@ -5,8 +5,8 @@ import args
 import compress
 import http
 import net
-@experimental import postgres
-@experimental import redis
+import postgres
+import redis
 import regex
 @experimental import template
 
@@ -76,7 +76,7 @@ async fn main(): Result<void> {
     print(failed(regex.compile("(a)(b)(?<c>c)\\w\{100\}")))
 
     // `%` and one digit at the end of a PostgreSQL URL.
-    print(shown(postgres.config("postgres://u:p@h/d%2")))
+    print(shown(postgres.parse_url("postgres://u:p@h/d%2")))
 
     // A short option that is a character of several bytes.
     var p = args.parser("tool")

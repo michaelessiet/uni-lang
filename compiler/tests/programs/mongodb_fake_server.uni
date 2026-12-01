@@ -3,7 +3,7 @@
 // documents in memory for insert, find, getMore, update, delete and count. It sends each reply
 // in three pieces, with a checksum, so the client reads messages that arrive split.
 @experimental import mongodb
-@experimental import bson
+import bson
 import net
 import crypto
 import encoding
@@ -406,6 +406,7 @@ async fn main(): Result<void> {
     print(await people.count_documents()?)
 
     print(await client.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?)
+    print(await client.ping())
     print(await client.database("shop").run_command(bson.doc([("frobnicate", bson.int(1))])))
 
     // Six tasks at once share the pool's two connections.
@@ -433,6 +434,9 @@ async fn main(): Result<void> {
     print(await people.count_documents())
     print(s.store.lock().seen)
     print(s.store.lock().connections <= 3)
+    const again = await mongodb.connect_with(mongodb.parse_url("{base}/shop?authSource=admin")?)?
+    print("connect_with: {await again.ping()}")
+    again.close()
 
     // The pool: with its one connection busy, an operation gives up after waitQueueTimeoutMS.
     const one = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&waitQueueTimeoutMS=100")?

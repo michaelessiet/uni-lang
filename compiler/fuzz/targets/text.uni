@@ -1,15 +1,15 @@
 // The small text parsers: date.parse, base64 and hex, URL decoding, and the database URLs
 // (redis, mysql, postgres, mongodb).
 // dict: T Z : - + . % %zz %00 %ff @ // :// / ? & = [ ] [::1] redis:// rediss:// mysql:// postgres:// postgresql:// mongodb:// mongodb+srv:// host= port= user= sslmode= dbname= ?protocol= &timeout_ms= ssl-mode= authSource= replicaSet= ==
-@experimental import bson
+import bson
 import date
 import encoding
 import fuzzlib
-import http
+import url
 @experimental import mongodb
-@experimental import mysql
-@experimental import postgres
-@experimental import redis
+import mysql
+import postgres
+import redis
 
 fn one(data: [u8]) {
     const t = fuzzlib.text(data)
@@ -39,20 +39,22 @@ fn one(data: [u8]) {
         }
         Err(_) => {}
     }
-    const dec = http.decode(t)
-    fuzzlib.check_text("http.decode", dec)
-    if http.decode(http.encode(t)) != t {
-        panic("FUZZ: http.decode(http.encode(t)) is not t")
+    match url.decode_form(t) {
+        Ok(d) => fuzzlib.check_text("url.decode_form", d),
+        Err(_) => {}
+    }
+    if (url.decode(url.encode(t)) ?? "".copy()) != t {
+        panic("FUZZ: url.decode(url.encode(t)) is not t")
     }
     match redis.parse_url(t) {
-        Ok(c) => fuzzlib.check_text("redis url", "{c.host} {c.username} {c.password} {c.name}"),
+        Ok(c) => fuzzlib.check_text("redis url", "{c.host} {c.user} {c.password} {c.app_name}"),
         Err(_) => {}
     }
     match mysql.parse_url(t) {
         Ok(c) => fuzzlib.check_text("mysql url", c.display()),
         Err(_) => {}
     }
-    match postgres.config(t) {
+    match postgres.parse_url(t) {
         Ok(c) => fuzzlib.check_text("postgres config", c.display()),
         Err(_) => {}
     }

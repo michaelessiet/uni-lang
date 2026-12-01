@@ -2,7 +2,7 @@
 // More URLs (other users, plugins or TLS modes), separated by spaces, may be given in
 // UNI_TEST_MYSQL_MORE_URLS; each is logged in to and checked for TLS as its ssl-mode says.
 // The output is the same on both servers. `compiler/tests/databases.rs` runs this.
-@experimental import mysql
+import mysql
 import net
 import os
 import sql
@@ -26,10 +26,10 @@ async fn main(): Result<void> {
         print("UNI_TEST_MYSQL_URL is not set")
         return
     }
-    const db = await mysql.open(url)?
+    const db = await mysql.connect(url)?
     print("version known: {db.server_version().len > 0}")
     await db.ping()?
-    await check_tls(db, mysql.parse_url(url)?.ssl_mode)?
+    await check_tls(db, mysql.parse_url(url)?.tls)?
 
     print("-- a schema script, as several statements")
     _ = await db.exec("drop table if exists uni_types; drop table if exists uni_notes")?
@@ -116,7 +116,7 @@ async fn main(): Result<void> {
         _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("first")])?
         return
     })
-    print(mysql.error_code(failed.err()!))
+    print("{mysql.error_code(failed.err()!)} {mysql.is_duplicate_key(failed.err()!)}")
     // A transaction gives back what its body returns.
     const id = await db.transaction(async (tx) => {
         const added = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("fifth")])?
@@ -145,7 +145,7 @@ async fn main(): Result<void> {
     print("-- the pool")
     var cfg = mysql.parse_url(url)?
     cfg.max_connections = 2
-    const pool = await mysql.connect(cfg)?
+    const pool = await mysql.connect_with(cfg)?
     var tasks: List<Task<Result<List<mysql.Row>>>> = []
     for _ in 0..6 {
         tasks.push(pool.query("select connection_id() as id, sleep(0.05) as s"))
@@ -161,7 +161,7 @@ async fn main(): Result<void> {
     // A cancelled statement gives its connection back, closed, so the pool keeps its size.
     var one = mysql.parse_url(url)?
     one.max_connections = 1
-    const single = await mysql.connect(one)?
+    const single = await mysql.connect_with(one)?
     const slow = single.query("select sleep(2)")
     await time.sleep(200)
     slow.cancel()
@@ -172,7 +172,7 @@ async fn main(): Result<void> {
     print("-- time limits")
     var quick = mysql.parse_url(url)?
     quick.timeout_ms = 300
-    const limited = await mysql.connect(quick)?
+    const limited = await mysql.connect_with(quick)?
     const late = await limited.query("select sleep(3)")
     print("{late.is_error()} {net.is_timeout(late.err()!)}")
     print((await limited.query("select 4 as n")?)[0])
@@ -181,7 +181,7 @@ async fn main(): Result<void> {
     var capped_cfg = mysql.parse_url(url)?
     capped_cfg.query_timeout_ms = 300
     capped_cfg.max_connections = 1
-    const capped = await mysql.connect(capped_cfg)?
+    const capped = await mysql.connect_with(capped_cfg)?
     const t0 = time.now_ms()
     const cut = await capped.query("select count(*) as n from information_schema.columns a, information_schema.columns b, information_schema.columns c where sleep(0.001) = 0")
     print("stopped: {cut.is_error()} {mysql.is_timeout(cut.err()!)} {cut.err()!.message.contains("error 1317")} in time: {time.now_ms() - t0 < 5000}")
@@ -190,7 +190,7 @@ async fn main(): Result<void> {
     var one_cfg = mysql.parse_url(url)?
     one_cfg.max_connections = 1
     one_cfg.acquire_timeout_ms = 100
-    const one_pool = await mysql.connect(one_cfg)?
+    const one_pool = await mysql.connect_with(one_cfg)?
     const busy = one_pool.query("select sleep(0.5) as s")
     await time.sleep(50)
     const starved = await one_pool.query("select 1")
@@ -207,7 +207,7 @@ async fn main(): Result<void> {
         } else {
             short_cfg.max_lifetime_ms = 50
         }
-        const short = await mysql.connect(short_cfg)?
+        const short = await mysql.connect_with(short_cfg)?
         const c1 = (await short.query("select connection_id() as c")?)[0].int("c")
         await time.sleep(150)
         const c2 = (await short.query("select connection_id() as c")?)[0].int("c")
@@ -222,18 +222,18 @@ async fn main(): Result<void> {
     print("-- logging in")
     var wrong = mysql.parse_url(url)?
     wrong.password = "not the password".copy()
-    match await mysql.connect(wrong) {
+    match await mysql.connect_with(wrong) {
         Ok(_) => print("logged in with a wrong password?"),
         Err(e) => print("{mysql.error_code(e)} {mysql.sqlstate(e)}"),
     }
     for (i, extra) in (os.env("UNI_TEST_MYSQL_MORE_URLS") ?? String.new()).split(" ").enumerate() {
         if extra.len > 0 {
-            const other = await mysql.open(extra)
+            const other = await mysql.connect(extra)
             if const e = other.err() {
                 return error("UNI_TEST_MYSQL_MORE_URLS, URL {i + 1}: {e.message}")
             }
             const o = other?
-            await check_tls(o, mysql.parse_url(extra)?.ssl_mode)?
+            await check_tls(o, mysql.parse_url(extra)?.tls)?
             if (await o.query("select 1 + 1 as two")?)[0].int("two") != 2 {
                 return error("UNI_TEST_MYSQL_MORE_URLS, URL {i + 1}: a wrong answer")
             }
@@ -278,12 +278,12 @@ fn show_error<T>(r: Result<T>) {
 }
 
 // Whether the connection uses TLS, as its ssl-mode says it must or must not.
-async fn check_tls(db: mysql.Database, mode: mysql.SslMode): Result<void> {
+async fn check_tls(db: mysql.Database, mode: net.TlsMode): Result<void> {
     const rows = await db.query("show session status like 'Ssl_cipher'")?
     const tls = rows.len > 0 && rows[0].text("Value").len > 0
     const ok = match mode {
-        Disabled => !tls,
-        Preferred => true,
+        Disable => !tls,
+        Prefer => true,
         _ => tls,
     }
     if !ok {
@@ -293,7 +293,7 @@ async fn check_tls(db: mysql.Database, mode: mysql.SslMode): Result<void> {
 
 @blocking
 fn blocking(url: str): Result<String> {
-    const db = mysql.open_blocking(url)?
+    const db = mysql.connect_blocking(url)?
     defer db.close_blocking()
     db.ping_blocking()?
     _ = db.exec_blocking("create table uni_blocking (n int)")?
