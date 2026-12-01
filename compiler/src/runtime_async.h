@@ -55,6 +55,8 @@ UNI_GLOBAL pthread_cond_t uni_work_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL pthread_cond_t uni_done_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
 UNI_GLOBAL int uni_workers;
+/* Workers waiting on another job (a blocking receive, `wait()`), under `uni_mu`. */
+UNI_GLOBAL int uni_workers_waiting;
 
 /* The event loop sleeps in `poll()`; a byte written here wakes it from another thread. */
 UNI_GLOBAL int uni_wake_fds[2] UNI_INIT({-1, -1});
@@ -306,6 +308,8 @@ static uni_task *uni_sleep(int64_t ms) {
 /* ---------- worker threads ---------- */
 
 UNI_GLOBAL _Thread_local bool uni_is_worker;
+/* The thread running the event loop, while it runs it. */
+UNI_GLOBAL _Thread_local bool uni_is_loop;
 
 static void *uni_worker_main(void *arg) {
     (void)arg;
@@ -328,23 +332,46 @@ static void *uni_worker_main(void *arg) {
     return NULL;
 }
 
+/* One more worker thread; under `uni_mu`. */
+static bool uni_worker_start(void) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, uni_worker_main, NULL) != 0) return false;
+    pthread_detach(th);
+    uni_workers++;
+    return true;
+}
+
+/* A worker is about to wait for something another job does: if every worker is waiting so and
+ * jobs are queued, one more worker starts, so that jobs waiting on each other (consumers that
+ * receive what queued producers will send) cannot take every thread and wait for ever. */
+static void uni_worker_wait_begin(void) {
+    if (!uni_is_worker) return;
+    pthread_mutex_lock(&uni_mu);
+    uni_workers_waiting++;
+    if (uni_jobs_head && uni_workers_waiting >= uni_workers) uni_worker_start();
+    pthread_mutex_unlock(&uni_mu);
+}
+
+static void uni_worker_wait_end(void) {
+    if (!uni_is_worker) return;
+    pthread_mutex_lock(&uni_mu);
+    uni_workers_waiting--;
+    pthread_mutex_unlock(&uni_mu);
+}
+
 /* `spawn`: queues a job for the worker pool, which starts on first use with one thread per core. */
 static void uni_job_submit(uni_task *j) {
     pthread_mutex_lock(&uni_mu);
     if (uni_workers == 0) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         if (n < 1) n = 1;
-        for (long i = 0; i < n; i++) {
-            pthread_t th;
-            if (pthread_create(&th, NULL, uni_worker_main, NULL) == 0) {
-                pthread_detach(th);
-                uni_workers++;
-            }
-        }
+        for (long i = 0; i < n; i++) uni_worker_start();
         if (uni_workers == 0) {
             fputs("panic: cannot start a worker thread\n", stderr);
             exit(101);
         }
+    } else if (uni_workers_waiting >= uni_workers) {
+        uni_worker_start();
     }
     j->next = NULL;
     if (uni_jobs_tail) uni_jobs_tail->next = j;
@@ -423,6 +450,12 @@ static bool uni_cancel_detached(void) {
 static void uni_task_wait(uni_task *t, int line, int col) {
     if (!t->run_job) uni_trap(line, col, "`wait()` works on tasks from `spawn`");
     pthread_mutex_lock(&uni_mu);
+    if (!t->job_done && uni_is_worker) {
+        uni_workers_waiting++;
+        if (uni_jobs_head && uni_workers_waiting >= uni_workers) uni_worker_start();
+        while (!t->job_done) pthread_cond_wait(&uni_done_cv, &uni_mu);
+        uni_workers_waiting--;
+    }
     while (!t->job_done) pthread_cond_wait(&uni_done_cv, &uni_mu);
     pthread_mutex_unlock(&uni_mu);
 }
@@ -808,10 +841,23 @@ static void uni_run(uni_task *main_task) {
         const char *sp = getenv("UNI_RUNTIME_STATS");
         if (sp && *sp) uni_stats_path = strdup(sp);
     }
+    uni_is_loop = true;
+    int steps = 0;
     for (;;) {
-        uni_task *t = uni_pop_ready();
+        uni_task *t = steps < 256 ? uni_pop_ready() : NULL;
         if (t) {
+            steps++;
             if (!t->done && t->poll) uni_task_step(t);
+            continue;
+        }
+        steps = 0;
+        if (uni_ready_head) {
+            /* 256 tasks ran and more are ready: timers, other threads and sockets get a look
+             * without waiting, so tasks that keep waking each other cannot starve them. */
+            if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+            int64_t now = uni_now_ms();
+            while (uni_timer_count && uni_timers[0]->deadline <= now) uni_task_finish(uni_timer_pop());
+            if (uni_io_count) uni_io_wait(0);
             continue;
         }
         /* Once `main` is done the detached tasks are cancelled, and only cancelled tasks still
@@ -848,6 +894,7 @@ static void uni_run(uni_task *main_task) {
         if (uni_stats_path && (timeout < 0 || timeout > 1000)) timeout = 1000;
         uni_io_wait(timeout);
     }
+    uni_is_loop = false;
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
     /* Timers nobody waits for any more. */
     while (uni_timer_count) uni_task_finish(uni_timer_pop());

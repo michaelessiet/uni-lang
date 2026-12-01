@@ -1,0 +1,33 @@
+// Spawned jobs that wait for each other do not take every worker thread for ever. Consumers
+// that block on a channel used to fill the pool (one thread per core), so the producers
+// spawned after them never ran and the program hung. A worker that waits on another job now
+// lets the pool start one more thread when jobs are queued.
+
+async fn main() {
+    const ch = Channel<i64>.new()
+    const total = Mutex.new(0)
+    var consumers: List<Task<void>> = []
+    for c in 0..64 {
+        consumers.push(spawn(() => {
+            while const v = ch.receive_blocking() {
+                total.lock() += v
+            }
+        }))
+    }
+    var producers: List<Task<void>> = []
+    for p in 0..4 {
+        producers.push(spawn(() => {
+            for i in 1..1001 {
+                ch.send(i)
+            }
+        }))
+    }
+    while const t = producers.pop() {
+        await t
+    }
+    ch.close()
+    while const t = consumers.pop() {
+        await t
+    }
+    print("received {total.lock()}")
+}

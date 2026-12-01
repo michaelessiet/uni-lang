@@ -141,8 +141,13 @@ static void uni_chan_pop(uni_chan *c, void *out) {
     c->len--;
 }
 
-/* Hands a finished async receive to the event loop, from any thread. */
+/* Hands a finished async receive to the event loop, from any thread. On the loop's own thread
+ * the receiving task is simply made ready, without a lock or a write to the wake pipe. */
 static void uni_chan_wake(uni_task *t) {
+    if (uni_is_loop) {
+        uni_task_finish(t);
+        return;
+    }
     pthread_mutex_lock(&uni_mu);
     t->next = uni_done_head;
     uni_done_head = t;
@@ -209,10 +214,22 @@ static bool uni_chan_try_recv(uni_chan *c, void *out) {
 
 static bool uni_chan_recv_blocking(uni_chan *c, void *out) {
     pthread_mutex_lock(&c->mu);
-    while (c->len == 0 && !c->closed) pthread_cond_wait(&c->cv, &c->mu);
+    bool counted = false;
+    while (c->len == 0 && !c->closed) {
+        if (uni_is_worker && !counted) {
+            /* Waiting on what other jobs send: counted, so the pool can grow (see uni_worker_wait_begin). */
+            pthread_mutex_unlock(&c->mu);
+            uni_worker_wait_begin();
+            counted = true;
+            pthread_mutex_lock(&c->mu);
+            continue;
+        }
+        pthread_cond_wait(&c->cv, &c->mu);
+    }
     bool got = c->len > 0;
     if (got) uni_chan_pop(c, out);
     pthread_mutex_unlock(&c->mu);
+    if (counted) uni_worker_wait_end();
     return got;
 }
 
