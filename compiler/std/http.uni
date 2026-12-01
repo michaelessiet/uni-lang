@@ -709,6 +709,9 @@ pub struct Server {
                     open.push(connection(self, r, conn, id))
                 }
                 Err(e) => {
+                    // Quiet for a moment: let go of the connections that have finished.
+                    open.retain((t) => !t.is_done())
+                    prune_at = open.len * 2 + 64
                     if !net.is_timeout(e) {
                         // Out of files, say: give the open connections a moment.
                         await time.sleep(10)
