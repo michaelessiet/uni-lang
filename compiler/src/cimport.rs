@@ -79,7 +79,9 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
             src.push_str("}\n");
             std::fs::write(&file, &src).map_err(|e| format!("cannot write {}: {}", file.display(), e))?;
             let mut cmd = Command::new(clang());
-            cmd.args(["-x", "c", "-std=gnu11", "-fsyntax-only", "-w", "-ferror-limit=0"]);
+            // Blocks are on, as Apple's clang has them, so that a header declaring one (`int (^)(int)`)
+            // still parses on other systems; only what uses one is out of reach.
+            cmd.args(["-x", "c", "-std=gnu11", "-fsyntax-only", "-w", "-ferror-limit=0", "-fblocks"]);
             cmd.arg(format!("-I{}", include_dir.display()));
             if let Ok(extra) = std::env::var("UNI_CFLAGS") {
                 cmd.args(extra.split_whitespace().filter(|f| f.starts_with("-I") || f.starts_with("-D") || f.starts_with("-isystem")));
@@ -143,10 +145,91 @@ fn decl_name(line: &str) -> Option<&str> {
 }
 
 /// The first quoted type of a dump line, as written (the sugared form): `'CGFloat':'double'`
-/// gives `CGFloat`.
-fn written_type(line: &str) -> Option<&str> {
+/// gives `CGFloat`. Annotations that do not change the type are taken out (`plain_type`).
+fn written_type(line: &str) -> Option<String> {
     let q = line.find('\'')?;
-    line[q..].split('\'').nth(1)
+    line[q..].split('\'').nth(1).map(plain_type)
+}
+
+/// Nullability qualifiers, which say whether a pointer may be null but leave its type as it is.
+const NULLABILITY: [&str; 7] = ["_Nonnull", "_Nullable", "_Null_unspecified", "_Nullable_result", "__nonnull", "__nullable", "__null_unspecified"];
+
+/// The words of C's own types and qualifiers: in a type clang prints, any other word is a
+/// typedef's name, a struct's, union's or enum's tag, or a macro that stands for an attribute.
+const C_TYPE_WORDS: [&str; 39] = [
+    "void", "char", "short", "int", "long", "signed", "unsigned", "float", "double", "_Bool", "bool", "_Complex", "_Imaginary", "__int128", "_Float16", "__fp16", "__bf16", "_Float32", "_Float64", "_Float128", "__float128", "__ibm128", "_BitInt", "_Atomic", "_Decimal32", "_Decimal64", "_Decimal128", "const", "volatile", "restrict", "__restrict", "__restrict__", "__unaligned", "struct", "union", "enum", "typeof", "__typeof__", "__attribute__",
+];
+
+/// Bounds annotations with arguments, which say how long the memory behind a pointer is.
+const BOUNDS: [&str; 6] = ["__counted_by", "__counted_by_or_null", "__sized_by", "__sized_by_or_null", "__ended_by", "__terminated_by"];
+
+/// Bounds annotations without arguments.
+const BOUNDS_WORDS: [&str; 5] = ["__single", "__unsafe_indexable", "__indexable", "__bidi_indexable", "__null_terminated"];
+
+/// How clang prints a function type that does not return.
+const NORETURN: &str = "__attribute__((noreturn))";
+
+/// Calling conventions: a function pointer with one is called differently, so it keeps the
+/// attribute, which Uni then cannot express.
+const CALLING_CONVENTIONS: [&str; 18] = [
+    "ms_abi", "sysv_abi", "stdcall", "fastcall", "thiscall", "vectorcall", "regcall", "pascal", "pcs", "regparm", "preserve_most", "preserve_all", "swiftcall", "swiftasynccall", "intel_ocl_bicc", "aarch64_vector_pcs", "aarch64_sve_pcs", "preserve_none",
+];
+
+/// A type as clang prints it, without what does not change it: nullability qualifiers
+/// (`int (* _Nonnull)(const void *)`, as Apple's headers write them) and attributes
+/// (`__attribute__((noescape)) void (*)(void)`), except those of a function's type: a calling
+/// convention and `noreturn`. What is left is C that any C compiler reads.
+pub fn plain_type(t: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < t.len() {
+        let c = t[i..].chars().next().unwrap_or(' ');
+        if !(c.is_ascii_alphabetic() || c == '_') {
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        let word: String = t[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let after = i + word.len();
+        // A word with arguments: from it to the parenthesis that closes the first.
+        let open = after + (t[after..].len() - t[after..].trim_start().len());
+        let args_end = if t[open..].starts_with('(') { matching(t, open).map(|e| e + 1) } else { None };
+        match (word.as_str(), args_end) {
+            ("__attribute__", Some(end)) => {
+                let name: String = t[open..end].trim_start_matches(|c: char| c == '(' || c.is_whitespace()).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                // `noreturn` is part of a function's type too: C passes a function where one
+                // that does not return is expected only by a cast.
+                let name = name.trim_matches('_');
+                if CALLING_CONVENTIONS.contains(&name) || name == "noreturn" {
+                    out.push_str(&t[i..end]);
+                }
+                out.push(' ');
+                i = end;
+            }
+            // Bounds annotations, as Apple's newer headers write them: `char * __counted_by(n)`.
+            (w, Some(end)) if BOUNDS.contains(&w) => {
+                out.push(' ');
+                i = end;
+            }
+            (w, _) if NULLABILITY.contains(&w) || BOUNDS_WORDS.contains(&w) => {
+                out.push(' ');
+                i = after;
+            }
+            _ => {
+                out.push_str(&word);
+                i = after;
+            }
+        }
+    }
+    // One space between words, none inside parentheses: `int (* )(void *)` is `int (*)(void *)`.
+    let mut clean = String::new();
+    for w in out.split_whitespace() {
+        if !clean.is_empty() && !clean.ends_with('(') && !w.starts_with([')', ',']) {
+            clean.push(' ');
+        }
+        clean.push_str(w);
+    }
+    clean
 }
 
 /// What the dump says about structs, unions and typedefs.
@@ -199,7 +282,7 @@ fn parse_dump(dump: &str, out: &mut Probed) {
             let fnode = &lines[j][fc..];
             if fc == col + 2 && fnode.starts_with("FieldDecl ") && !fnode.contains(" implicit ") {
                 let name = decl_name(fnode).unwrap_or("").to_string();
-                let ty = written_type(fnode).unwrap_or("").to_string();
+                let ty = written_type(fnode).unwrap_or_default();
                 // A bit-field's width follows it, one level down.
                 let bits = lines.get(j + 1).map(|n| node_col(n) > fc && n.contains("ConstantExpr")).unwrap_or(false);
                 fields.push((name, if bits { Err("a bit-field, which Uni cannot reach".to_string()) } else { Ok(ty) }));
@@ -215,6 +298,7 @@ fn parse_dump(dump: &str, out: &mut Probed) {
             continue;
         }
         let (Some(name), Some(written)) = (decl_name(node), written_type(node)) else { continue };
+        let written = written.as_str();
         let mut record = None;
         if !written.contains(['*', '[', '(', '^']) {
             let mut j = i + 1;
@@ -274,9 +358,11 @@ fn parse_dump(dump: &str, out: &mut Probed) {
         let rest = &rest[1..];
         let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         let Some(ty) = written_type(rest) else { continue };
+        let ty = ty.as_str();
         if kind == "v" {
             if let Some(Ok((_, args))) = fn_ptr_parts(ty) {
-                out.fn_params.insert(name.clone(), args.iter().map(|a| d.fn_ptr_spelling(a, 0)).collect());
+                // A function pointer that does not return takes a Uni function by a cast.
+                out.fn_params.insert(name.clone(), args.iter().map(|a| d.fn_ptr_spelling(a, 0).filter(|s| !s.contains("__attribute__"))).collect());
             }
         }
         let item = if kind == "v" {
@@ -304,33 +390,56 @@ fn parse_dump(dump: &str, out: &mut Probed) {
 /// parameter (`...` for the variadic part; none for `(void)`). `None` if the type is not a
 /// pointer to a function; an error if it is one Uni cannot read.
 pub fn fn_ptr_parts(t: &str) -> Option<Result<(String, Vec<String>), String>> {
-    let at = t.find("(*")?;
-    let mut depth = 0;
-    let mut close = None;
-    for (i, ch) in t[at..].char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(at + i);
-                    break;
-                }
-            }
-            _ => {}
-        }
+    // The declarator is the first parenthesis: `R (*)(A)`, or a block, `R (^)(A)`.
+    let at = t.find('(')?;
+    match t[at + 1..].trim_start().chars().next() {
+        Some('*') => {}
+        Some('^') => return Some(Err(format!("uses `{}`, a block, which Uni cannot express", t))),
+        // Clang writes a function with a calling convention as `R ((*))(A) __attribute__((ms_abi))`.
+        Some('(') if t.contains("__attribute__") => return Some(Err(format!("uses `{}`, a function with another calling convention, which Uni cannot express", t))),
+        _ => return None,
     }
-    let Some(close) = close else { return Some(Err(format!("has a type Uni cannot read: `{}`", t))) };
+    let Some(close) = matching(t, at) else { return Some(Err(format!("has a type Uni cannot read: `{}`", t))) };
     if t[at + 1..close].trim() != "*" {
         return Some(Err(format!("uses `{}`, which Uni cannot express", t)));
     }
-    let args = t[close + 1..].trim();
-    let Some(inner) = args.strip_prefix('(').and_then(|a| a.strip_suffix(')')) else { return Some(Err(format!("has a type Uni cannot read: `{}`", t))) };
+    let open = close + 1 + (t[close + 1..].len() - t[close + 1..].trim_start().len());
+    let (inner, tail) = match matching(t, open) {
+        Some(end) if t[open..].starts_with('(') => (&t[open + 1..end], t[end + 1..].trim()),
+        _ => return Some(Err(format!("has a type Uni cannot read: `{}`", t))),
+    };
+    // The function's own attributes follow its parameters: one that does not return is
+    // called as any other; one with another calling convention is not.
+    let tail = tail.replace(NORETURN, "");
+    if tail.contains("__attribute__") {
+        return Some(Err(format!("uses `{}`, a function with another calling convention, which Uni cannot express", t)));
+    }
+    if !tail.trim().is_empty() {
+        return Some(Err(format!("has a type Uni cannot read: `{}`", t)));
+    }
     let mut params: Vec<String> = split_args(inner).iter().map(|p| p.trim().to_string()).collect();
     if params.len() == 1 && params[0] == "void" {
         params.clear();
     }
     Some(Ok((t[..at].trim().to_string(), params)))
+}
+
+/// The index of the parenthesis that closes the one at `open`.
+fn matching(t: &str, open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (i, ch) in t.get(open..)?.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A C argument list without its parentheses, split at the commas outside parentheses.
@@ -372,6 +481,59 @@ impl Decls {
         }
     }
 
+    /// A type without the macros that stand for attributes in it. Clang prints an attribute
+    /// a header writes through a macro as the macro's name (`__sort_noescape int (*)(...)`),
+    /// and every other word of a type it prints is a keyword, a typedef's name or a tag.
+    fn without_macros(&self, t: &str) -> String {
+        // An unnamed struct is printed with where it is (`struct (unnamed at x.h:3:5)`). An
+        // attribute's arguments are parts of their own, and kept.
+        if t.contains("(unnamed") || t.contains("(anonymous") {
+            return t.to_string();
+        }
+        // Each part between parentheses and commas is one type: a word there that is not
+        // known is a macro if the part has a type besides it, and otherwise the type itself.
+        let mut out = String::new();
+        let mut dropped = false;
+        for part in t.split_inclusive(['(', ')', ',']) {
+            let words: Vec<&str> = part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+            let mut known = vec![];
+            let mut tag = false;
+            for w in &words {
+                known.push(tag || w.starts_with(|c: char| c.is_ascii_digit()) || C_TYPE_WORDS.contains(w) || self.typedefs.contains_key(*w));
+                tag = matches!(*w, "struct" | "union" | "enum");
+            }
+            let has_type = words.iter().zip(&known).any(|(w, k)| *k && !matches!(*w, "const" | "volatile" | "restrict" | "__restrict" | "__restrict__" | "__unaligned"));
+            if !has_type || known.iter().all(|k| *k) {
+                out.push_str(part);
+                continue;
+            }
+            dropped = true;
+            let mut word = String::new();
+            let mut i = 0;
+            for ch in part.chars().chain(['\0']) {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    word.push(ch);
+                    continue;
+                }
+                if !word.is_empty() {
+                    if known[i] {
+                        out.push_str(&word);
+                    }
+                    i += 1;
+                    word.clear();
+                }
+                if ch != '\0' {
+                    out.push(ch);
+                }
+            }
+        }
+        if dropped {
+            plain_type(&out)
+        } else {
+            t.to_string()
+        }
+    }
+
     fn defined(&self, spelling: &str) -> bool {
         self.names.iter().any(|(k, n)| n == spelling && self.records.get(k).map(|r| r.is_some()).unwrap_or(false))
     }
@@ -402,6 +564,7 @@ impl Decls {
     /// The spelling of a function pointer type as `R (*)(A, B)`, through its typedefs, so that a
     /// function of exactly that type can be written; `None` if it is not one.
     fn fn_ptr_spelling(&self, t: &str, level: u32) -> Option<String> {
+        let t = self.without_macros(t);
         let t = t.trim();
         if t.contains("(*") {
             return Some(t.to_string());
@@ -415,6 +578,7 @@ impl Decls {
 
     /// Maps a C type to Uni, following the table in SPEC.md section 14.
     fn c_type(&self, t: &str, level: u32) -> Result<Ty, String> {
+        let t = self.without_macros(t);
         let t = t.trim();
         if level > 16 {
             return Err(format!("uses the C type `{}`, which Uni cannot express", t));
@@ -436,7 +600,7 @@ impl Decls {
         for w in spaced.split_whitespace() {
             match w {
                 "*" => depth += 1,
-                "const" | "volatile" | "restrict" | "__restrict" | "__restrict__" | "_Nonnull" | "_Nullable" | "__unaligned" => {}
+                "const" | "volatile" | "restrict" | "__restrict" | "__restrict__" | "__unaligned" => {}
                 w if depth == 0 => words.push(w),
                 _ => {}
             }
@@ -498,4 +662,88 @@ pub fn names_used(text: &str, alias: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dump line of a probe, as clang writes it.
+    fn probe_line(name: &str, ty: &str) -> String {
+        format!("    | `-VarDecl 0x1 <col:1, col:29> col:13 uni_probe_v_{} '{}' cinit\n", name, ty)
+    }
+
+    #[test]
+    fn annotations_are_taken_out() {
+        assert_eq!(plain_type("int (* _Nonnull)(const void *, const void *)"), "int (*)(const void *, const void *)");
+        assert_eq!(plain_type("char * _Nullable * _Nonnull"), "char * *");
+        assert_eq!(plain_type("void * _Null_unspecified"), "void *");
+        assert_eq!(plain_type("int * _Nullable_result"), "int *");
+        assert_eq!(plain_type("void (*)(__attribute__((noescape)) void (*)(void))"), "void (*)(void (*)(void))");
+        // As do a calling convention and `noreturn`, which change a function's type.
+        assert_eq!(plain_type("void (* _Nonnull)(int) __attribute__((noreturn))"), "void (*)(int) __attribute__((noreturn))");
+        assert_eq!(plain_type("int __attribute__((aligned(8)))"), "int");
+        assert_eq!(plain_type("char * __counted_by(n) _Nullable"), "char *");
+        assert_eq!(plain_type("const char * __single __terminated_by(0)"), "const char *");
+        // A name that only starts like a qualifier is a name.
+        assert_eq!(plain_type("_Nonnull_t *"), "_Nonnull_t *");
+        assert_eq!(plain_type("void ((*))(int) __attribute__((ms_abi))"), "void ((*))(int) __attribute__((ms_abi))");
+    }
+
+    #[test]
+    fn function_pointers_blocks_and_conventions() {
+        let parts = fn_ptr_parts("void (*)(void *, size_t, size_t, int (*)(const void *, const void *))").unwrap().unwrap();
+        assert_eq!(parts, ("void".to_string(), vec!["void *".to_string(), "size_t".into(), "size_t".into(), "int (*)(const void *, const void *)".into()]));
+        assert_eq!(fn_ptr_parts("int"), None);
+        assert_eq!(fn_ptr_parts("_Atomic(int)"), None);
+        assert!(fn_ptr_parts("void (^)(int)").unwrap().unwrap_err().contains("a block"));
+        // A block's parameters may hold a function pointer: it is still a block.
+        assert!(fn_ptr_parts("int (^)(int (*)(void))").unwrap().unwrap_err().contains("a block"));
+        assert!(fn_ptr_parts("void ((*))(int) __attribute__((ms_abi))").unwrap().unwrap_err().contains("calling convention"));
+        assert!(fn_ptr_parts("void (*)(int) __attribute__((ms_abi))").unwrap().unwrap_err().contains("calling convention"));
+        assert_eq!(fn_ptr_parts("void (*)(int) __attribute__((noreturn))"), Some(Ok(("void".to_string(), vec!["int".to_string()]))));
+        assert!(fn_ptr_parts("int (*)(int) junk").unwrap().is_err());
+    }
+
+    /// What clang prints for Apple's `qsort`, `qsort_b` and `atexit_b`, and for attributes
+    /// written through macros: each reads as what it is, and a block spoils only its own.
+    #[test]
+    fn apple_declarations() {
+        let mut dump = String::new();
+        dump.push_str("|-TypedefDecl 0x2 <line:1:1, col:23> col:23 referenced size_t 'unsigned long'\n");
+        dump.push_str("| `-BuiltinType 0x3 'unsigned long'\n");
+        dump.push_str("|-TypedefDecl 0x4 <line:2:1, col:26> col:26 referenced cmp_t 'int (* _Nullable)(const void * _Nonnull, const void * _Nonnull)':'int (*)(const void * _Nonnull, const void * _Nonnull)'\n");
+        dump.push_str(&probe_line("qsort", "void (*)(void * _Nonnull, size_t, size_t, int (* _Nonnull)(const void *, const void *))"));
+        dump.push_str(&probe_line("qsort_b", "void (*)(void * _Nonnull, size_t, size_t, __attribute__((noescape)) int (^ _Nonnull)(const void *, const void *))"));
+        dump.push_str(&probe_line("sort_with", "int (*)(void *, cmp_t)"));
+        dump.push_str(&probe_line("sort_noescape", "void (*)(void *, __sort_noescape int (*)(const void *, const void *))"));
+        dump.push_str(&probe_line("first", "char * _Nullable (*)(char * _Nullable * _Nonnull)"));
+        dump.push_str(&probe_line("on_fail", "void (*)(void (* _Nonnull)(int) __attribute__((noreturn)))"));
+        dump.push_str(&probe_line("exit", "void (*)(int) __attribute__((noreturn))"));
+        dump.push_str(&probe_line("win", "void (*)(MSABI void ((* _Nonnull))(int) __attribute__((ms_abi)))"));
+        let mut out = Probed::default();
+        parse_dump(&dump, &mut out);
+        let func = |name: &str| match &out.items[name] {
+            Ok(CItem::Func { params, ret, .. }) => (params.clone(), ret.clone()),
+            other => panic!("{}: {:?}", name, other),
+        };
+        let compare = Ty::CFn(vec![Ty::Ptr(Box::new(Ty::Void)), Ty::Ptr(Box::new(Ty::Void))], Box::new(Ty::Int(IntKind::I32)));
+        let u64t = Ty::Int(IntKind::U64);
+        let vp = Ty::Ptr(Box::new(Ty::Void));
+        assert_eq!(func("qsort"), (vec![vp.clone(), u64t.clone(), u64t.clone(), compare.clone()], Ty::Void));
+        assert_eq!(out.fn_params["qsort"][3].as_deref(), Some("int (*)(const void *, const void *)"));
+        assert_eq!(func("sort_with"), (vec![vp.clone(), compare.clone()], Ty::Int(IntKind::I32)));
+        assert_eq!(out.fn_params["sort_with"][1].as_deref(), Some("int (*)(const void *, const void *)"));
+        assert_eq!(func("sort_noescape"), (vec![vp.clone(), compare.clone()], Ty::Void));
+        assert_eq!(out.fn_params["sort_noescape"][1].as_deref(), Some("int (*)(const void *, const void *)"));
+        let byte_ptr = Ty::Ptr(Box::new(Ty::Int(IntKind::U8)));
+        assert_eq!(func("first"), (vec![Ty::Ptr(Box::new(byte_ptr.clone()))], byte_ptr));
+        // A function that does not return is called as any other; a Uni function given for one
+        // that does not return is passed with a cast, not through a function of its spelling.
+        assert_eq!(func("exit"), (vec![Ty::Int(IntKind::I32)], Ty::Void));
+        assert_eq!(func("on_fail").0, vec![Ty::CFn(vec![Ty::Int(IntKind::I32)], Box::new(Ty::Void))]);
+        assert_eq!(out.fn_params["on_fail"], vec![None]);
+        assert!(out.items["qsort_b"].as_ref().unwrap_err().contains("a block"));
+        assert!(out.items["win"].as_ref().unwrap_err().contains("calling convention"));
+    }
 }

@@ -1,0 +1,74 @@
+// §14/c-annotations §14/c-fn-convert: a header written as Apple's are, with nullability
+// qualifiers on pointers and function pointers, attributes on a parameter, and blocks declared
+// beside the functions used. The qualifiers and attributes do not change the types: a Uni
+// function sorts as a comparator, a struct's nullable function pointer field holds one, and
+// nullable pointers are plain pointers. A function that does not return, `exit`, is called as
+// any other, and a Uni function is given where C wants one.
+import c "c_annotations.h"
+
+fn ascending(a: *void, b: *void): i32 {
+    unsafe {
+        const x = (a as *i64).*
+        const y = (b as *i64).*
+        return if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+}
+
+fn descending(a: *void, b: *void): i32 {
+    return ascending(b, a)
+}
+
+fn twice(cookie: *void, n: i64): i64 {
+    unsafe {
+        return (cookie as *i64).* * n
+    }
+}
+
+fn fail(status: i32) {
+    print("failed with {status}")
+    unsafe {
+        c.exit(status)
+    }
+}
+
+fn show(p: *i64, n: i64): String {
+    var parts: List<String> = []
+    unsafe {
+        for i in 0..n {
+            parts.push("{p[i]}")
+        }
+    }
+    return parts.join(" ")
+}
+
+fn main() {
+    const values = [5, -2, 9, 0, 3]
+    const n = values.len
+    unsafe {
+        const p = alloc<i64>(n)
+        defer free(p)
+        for i in 0..n {
+            p[i] = values[i]
+        }
+        c.ann_sort(p, n as u64, size_of<i64>() as u64, ascending)
+        print(show(p, n))
+        print(c.ann_sort_with(p, n as u64, size_of<i64>() as u64, descending))
+        print(show(p, n))
+        var none: extern fn(*void, *void): i32 = null
+        print(c.ann_sort_with(p, n as u64, size_of<i64>() as u64, none))
+
+        var factor = 21
+        const names = alloc<*u8>(2)
+        defer free(names)
+        names[0] = c"first"
+        names[1] = c"second"
+        var s = c.AnnStream { cookie: &factor, names: names, count: 2 }
+        print(c.ann_pull(&s, 2))
+        s.read = twice
+        print(c.ann_pull(&s, 2))
+        print(c.ann_cookie(&s) == &factor as *void)
+        print(c.ann_name(&s, 1) != null)
+        print(c.ann_name(&s, 2) == null)
+        print(c.ann_check(0, fail))
+    }
+}

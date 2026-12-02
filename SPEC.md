@@ -1950,6 +1950,15 @@ fn open_db(path: str): Result<*c.sqlite3> {
   `size_of<c.name>` work because C knows the size. A name whose type Uni
   cannot express, such as `long double` or a pointer to a variadic function, is
   E0603 where it is used. <!--§14/mapping-->
+- What a header writes about a type without changing it is ignored:
+  nullability qualifiers (`_Nonnull`, `_Nullable`, `_Null_unspecified`), as
+  Apple's headers write them, and attributes such as `noescape`, written
+  directly or through a macro. `int (* _Nonnull)(const void *, const void *)`
+  is `extern fn(*void, *void): i32`. A function that does not return, such as
+  `exit`, is called as any other. A block (`int (^)(int)`) and a function
+  pointer with another calling convention (`ms_abi`) cannot be expressed: E0603
+  where they are used, while the header's other declarations still
+  work. <!--§14/c-annotations-->
 - A C struct or union the headers define is a plain value, like a plain Uni
   struct: it is passed to and returned from C functions by value, kept in
   variables, fields and collections, and copied by assignment. Its fields are
