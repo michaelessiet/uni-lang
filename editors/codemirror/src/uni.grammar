@@ -141,8 +141,9 @@ TypeParam { TypeDefinition (":" type ("+" type)*)? }
 
 Implements { kw<"implements"> type ("," type)* }
 
+// `extern struct Vec2 { x: f32 }` is laid out as C lays it out.
 StructDeclaration {
-  modifiers? kw<"struct"> TypeDefinition TypeParams? Implements? StructBody
+  modifiers? kw<"extern">? kw<"struct"> TypeDefinition TypeParams? Implements? StructBody
 }
 
 StructBody { braceL members<FieldDeclaration | FunctionDeclaration> braceR }
@@ -221,7 +222,7 @@ type {
   OptionalType { type !typeop "?" } |
   ArrayType { bracketL type (";" expression)? bracketR } |
   TupleType { parenL commaSep<type> parenR } |
-  FunctionType { kw<"fn"> parenL commaSep<type> parenR (!typeop ":" type)? } |
+  FunctionType { kw<"extern">? kw<"fn"> parenL commaSep<type> parenR (!typeop ":" type)? } |
   PointerType { "*" type } |
   HandleType { (kw<"shared"> | kw<"weak">) kw<"mut">? type } |
   AnyType { kw<"any"> (TypeName | QualifiedType) } |

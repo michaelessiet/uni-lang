@@ -269,3 +269,33 @@ test("attributes with arguments, on fields, variants and imports; pub fields; mu
   assert.deepEqual(nodeNames(text, ["ImportDeclaration", "FieldDeclaration", "Variant", "VariableDeclaration"]),
     ["ImportDeclaration", "FieldDeclaration", "FieldDeclaration", "Variant", "Variant", "VariableDeclaration"])
 })
+
+test("C interop: @export, extern struct, C function pointer types and C struct literals", () => {
+  const text = [
+    "@export(\"lib_scale\")",
+    "fn scale(value: i64): i64 { return value }",
+    "extern struct Span {",
+    "    start: i64",
+    "    end: i64 = -1",
+    "    fn len(self): i64 { return self.end - self.start }",
+    "}",
+    "extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)",
+    "fn main() {",
+    "    unsafe {",
+    "        var compare: extern fn(*void, *void): i32 = null",
+    "        const r = c.CGRect { size: c.CGSize { width: 4.0 } }",
+    "        h.* = Handler { run: run }",
+    "        print((a as *i64).*)",
+    "    }",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  const spans = highlight(text)
+  const cls = token => spans.find(s => s.text == token).cls
+  assert.equal(cls("export"), "attribute")
+  assert.equal(cls("extern"), "keyword definition")
+  assert.equal(cls("Span"), "type-definition")
+  assert.equal(cls("start"), "field-definition")
+  assert.deepEqual(nodeNames(text, ["StructDeclaration", "ExternDeclaration", "FunctionType", "StructLiteral"]),
+    ["StructDeclaration", "ExternDeclaration", "FunctionType", "FunctionType", "StructLiteral", "StructLiteral", "StructLiteral"])
+})
