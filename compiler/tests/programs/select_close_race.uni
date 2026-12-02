@@ -1,0 +1,52 @@
+// A value a losing `select` arm gives back to a closed channel is still received: until it is
+// back, the channel does not tell other receives it is closed and empty. Before the fix, a
+// taker could see "closed" while another's lost value was on its way back, and that value
+// was never received (about one round in ten with two worker threads).
+
+async fn collect(a: Channel<i64>, b: Channel<i64>, results: Channel<i64>) {
+    var open = 2
+    while open > 0 {
+        select {
+            const x = await a.receive() => if const v = x { results.send(v) } else { open = 0 }
+            const y = await b.receive() => if const v = y { results.send(v) }
+        }
+    }
+    while const v = await b.receive() {
+        results.send(v)
+    }
+}
+
+async fn round(): i64 {
+    const a = Channel<i64>.new()
+    const b = Channel<i64>.new()
+    const results = Channel<i64>.new()
+    var takers: List<Task<void>> = []
+    for _ in 0..4 {
+        takers.push(collect(a, b, results))
+    }
+    const senders = spawn(() => {
+        for i in 0..100 {
+            if i % 2 == 0 { a.send(i) } else { b.send(i) }
+        }
+        a.close()
+        b.close()
+    })
+    await senders
+    while const taker = takers.pop() {
+        await taker
+    }
+    results.close()
+    var count = 0
+    while const r = await results.receive() {
+        count += 1
+    }
+    return count
+}
+
+async fn main() {
+    var lost = 0
+    for _ in 0..200 {
+        lost += 100 - await round()
+    }
+    print("values lost in 200 rounds: {lost}")
+}

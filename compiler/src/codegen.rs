@@ -2123,7 +2123,7 @@ impl<'a> Gen<'a> {
             let otherwise = if rdrop == "NULL" { String::new() } else { format!("\n    else {}(res);", rdrop) };
             self.helper(&back, format!("static void {}(void *res)", back), move |_| {
                 format!(
-                    "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n",
+                    "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n    uni_chan_settle(&r->r);\n",
                     tk, tk, tk, has, value, otherwise
                 )
             });
@@ -2160,7 +2160,7 @@ impl<'a> Gen<'a> {
         let otherwise = if rdrop == "NULL" { String::new() } else { format!("\n    else {}(res);", rdrop) };
         self.helper(&back, format!("static void {}(void *res)", back), move |_| {
             format!(
-                "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && !r->result.is_err && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n",
+                "    struct {} *r = (struct {} *)((char *)res - offsetof(struct {}, result));\n    if (!r->r.hdr.awaited && r->r.hdr.aux && !r->result.is_err && {}) uni_chan_unrecv((uni_chan *)r->r.hdr.aux, {});{}\n    uni_chan_settle(&r->r);\n",
                 tk, tk, tk, has, value, otherwise
             )
         });

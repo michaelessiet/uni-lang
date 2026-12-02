@@ -260,6 +260,7 @@ struct uni_recv {
     void (*expire)(uni_recv *);   /* a receive with a time limit: gives its result when time is up */
     uni_select *sel;              /* an arm of a blocking `select`, or NULL */
     int arm;
+    bool lent;                    /* an async receive holding a value that may yet come back */
 };
 
 /* A blocking `select`: the first arm to get a value, or the end of its time, wins. */
@@ -278,8 +279,17 @@ typedef struct uni_chan {
     unsigned char *buf;
     int64_t head, len, cap;
     uni_recv *waiters_head, *waiters_tail;
+    /* Values async receives hold that may come back: a receive a `select` lost, or one whose
+     * task was cancelled, gives its value back. Until they settle, a closed channel is not yet
+     * empty, so no receive is told it is. */
+    int64_t lent;
     bool closed;
 } uni_chan;
+
+/* Closed with nothing left to give, now or later. */
+static bool uni_chan_ended(uni_chan *c) {
+    return c->closed && c->len == 0 && c->lent == 0;
+}
 
 static uni_chan *uni_chan_new(size_t esize, void (*drop)(void *)) {
     uni_chan *c = (uni_chan *)uni_alloc_zeroed(1, sizeof(uni_chan));
@@ -344,6 +354,10 @@ static void uni_chan_pop(uni_chan *c, void *out) {
 /* Moves the first value, or the news that the channel is closed, to a receive. */
 static void uni_chan_pop_to(uni_chan *c, uni_recv *r) {
     if (c->len > 0) {
+        if (!r->sel) {
+            r->lent = true;
+            c->lent++;
+        }
         r->deliver(r, c->buf + (size_t)c->head * c->esize);
         c->head = (c->head + 1) % c->cap;
         c->len--;
@@ -420,6 +434,10 @@ static uni_task *uni_chan_hand(uni_chan *c, void *e, bool *taken) {
             *taken = true;
             return NULL;
         }
+        if (e) {
+            w->lent = true;
+            c->lent++;
+        }
         w->deliver(w, e);
         *taken = true;
         return &w->hdr;
@@ -448,7 +466,7 @@ static void uni_chan_close(uni_chan *c) {
     pthread_mutex_lock(&c->mu);
     c->closed = true;
     uni_task *wake = NULL;
-    for (;;) {
+    for (; uni_chan_ended(c);) {
         bool taken;
         uni_task *w = uni_chan_hand(c, NULL, &taken);
         if (!taken) break;
@@ -486,7 +504,7 @@ static bool uni_chan_try_recv(uni_chan *c, void *out) {
 static bool uni_chan_recv_blocking(uni_chan *c, void *out) {
     pthread_mutex_lock(&c->mu);
     bool counted = false;
-    while (c->len == 0 && !c->closed) {
+    while (c->len == 0 && !uni_chan_ended(c)) {
         if (uni_is_worker && !counted) {
             /* Waiting on what other jobs send: counted, so the pool can grow (see uni_worker_wait_begin). */
             pthread_mutex_unlock(&c->mu);
@@ -509,10 +527,10 @@ static bool uni_chan_recv_blocking(uni_chan *c, void *out) {
 static int uni_chan_recv_timeout_blocking(uni_chan *c, void *out, int64_t ms) {
     int64_t deadline = uni_now_ms() + (ms > 0 ? ms : 0);
     pthread_mutex_lock(&c->mu);
-    while (c->len == 0 && !c->closed) {
+    while (c->len == 0 && !uni_chan_ended(c)) {
         if (!uni_cond_wait_until(&c->cv, &c->mu, deadline)) break;
     }
-    int got = c->len > 0 ? 1 : c->closed ? 0 : -1;
+    int got = c->len > 0 ? 1 : uni_chan_ended(c) ? 0 : -1;
     if (got == 1) uni_chan_pop(c, out);
     pthread_mutex_unlock(&c->mu);
     return got;
@@ -555,6 +573,38 @@ static void uni_chan_recv_expired(uni_task *t) {
     }
 }
 
+/* An async receive's value is settled: taken, or given back. Once a closed channel has nothing
+ * left and nothing lent, the receives still waiting are told it is closed. */
+static void uni_chan_settle(uni_recv *r) {
+    uni_chan *c = (uni_chan *)r->hdr.aux;
+    if (!r->lent || !c) return;
+    r->lent = false;
+    pthread_mutex_lock(&c->mu);
+    c->lent--;
+    uni_task *wake = NULL;
+    while (uni_chan_ended(c)) {
+        bool taken;
+        uni_task *w = uni_chan_hand(c, NULL, &taken);
+        if (!taken) break;
+        if (w) {
+            w->next = wake;
+            wake = w;
+        }
+    }
+    if (uni_chan_ended(c)) pthread_cond_broadcast(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+    while (wake) {
+        uni_task *next = wake->next;
+        wake->next = NULL;
+        uni_chan_wake(wake);
+        wake = next;
+    }
+}
+
+static void uni_chan_recv_taken(uni_task *t) {
+    uni_chan_settle((uni_recv *)t);
+}
+
 /* A value an async receive got and nobody took, because the task waiting for it was cancelled
  * or the receive dropped, goes back to the channel, ahead of the others. */
 static void uni_chan_unrecv(uni_chan *c, void *e) {
@@ -570,6 +620,7 @@ static void uni_chan_unrecv(uni_chan *c, void *e) {
 }
 
 static void uni_chan_recv_release(uni_task *t) {
+    uni_chan_settle((uni_recv *)t);
     uni_chan *c = (uni_chan *)t->aux;
     t->aux = NULL;
     if (c) uni_chan_drop(&c);
@@ -583,8 +634,9 @@ static uni_task *uni_chan_recv(uni_chan *c, uni_recv *r, int64_t ms) {
     pthread_mutex_lock(&c->mu);
     /* The task keeps the channel until its value is taken or given back. */
     t->aux = uni_chan_inc(c);
-    if (c->len > 0 || c->closed || ms == 0) {
-        if (c->len > 0 || c->closed) uni_chan_pop_to(c, r);
+    t->on_take = uni_chan_recv_taken;
+    if (c->len > 0 || uni_chan_ended(c) || ms == 0) {
+        if (c->len > 0 || uni_chan_ended(c)) uni_chan_pop_to(c, r);
         else r->expire(r);
         pthread_mutex_unlock(&c->mu);
         uni_task_finish(t);
@@ -605,6 +657,16 @@ static uni_task *uni_chan_recv(uni_chan *c, uni_recv *r, int64_t ms) {
 /* `select` in async code: the first of `n` tasks that has finished, in the order written, or -1
  * once each will wake `me` when it does. */
 static int uni_select_await(uni_task **ts, int n, uni_task *me) {
+    /* A `select` that finds an arm finished every time never lets the event loop run, so what
+     * other tasks and threads finished would never reach their tasks: one that may be about to
+     * give a value back, or close a channel this one waits on. Every so often it yields once. */
+    static _Thread_local int streak;
+    if (++streak >= 1024) {
+        streak = 0;
+        for (int i = 0; i < n; i++) ts[i]->waiter = NULL;
+        uni_ready(me);
+        return -1;
+    }
     for (int i = 0; i < n; i++) {
         if (ts[i]->done) {
             for (int j = 0; j < n; j++) ts[j]->waiter = NULL;
@@ -612,6 +674,7 @@ static int uni_select_await(uni_task **ts, int n, uni_task *me) {
             return i;
         }
     }
+    streak = 0;
     for (int i = 0; i < n; i++) ts[i]->waiter = me;
     return -1;
 }
@@ -648,7 +711,7 @@ static int uni_select_blocking(uni_chan **chans, uni_recv **arms, int n, int64_t
         pthread_mutex_lock(&c->mu);
         pthread_mutex_lock(&s.mu);
         bool over = s.won >= 0;
-        if (!over && (c->len > 0 || c->closed)) {
+        if (!over && (c->len > 0 || uni_chan_ended(c))) {
             s.won = i;
             uni_chan_pop_to(c, arms[i]);
             over = true;
