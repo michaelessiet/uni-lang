@@ -1055,6 +1055,7 @@ impl Coverage {
         } else {
             String::new()
         };
+        let mut seen: Vec<String> = vec![];
         for g in gcdas {
             let o = match Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).output() {
                 Ok(o) => o,
@@ -1075,6 +1076,9 @@ impl Coverage {
                 let (count, num) = (count.trim(), num.trim());
                 if num == "0" {
                     if let Some(src) = rest.and_then(|r| r.strip_prefix("Source:")) {
+                        if seen.len() < 8 && !seen.iter().any(|x| x == src) {
+                            seen.push(src.to_string());
+                        }
                         file = if src.ends_with(".uni") && !src.starts_with("<std>") { Some(src.to_string()) } else { None };
                     }
                     continue;
@@ -1087,6 +1091,9 @@ impl Coverage {
                 let c = if count.starts_with('#') || count.starts_with('=') { 0 } else { count.trim_end_matches('*').parse::<u64>().unwrap_or(0) };
                 *out.entry(f.clone()).or_default().entry(n).or_insert(0) += c;
             }
+        }
+        if why.is_empty() && out.is_empty() {
+            why = format!("`{}` counted no line of a .uni file, only of {}", self.gcov, seen.join(", "));
         }
         (out, why)
     }
