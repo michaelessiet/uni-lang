@@ -1,8 +1,24 @@
-// A to-do list: add, toggle, delete (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the syntax
-// features of section 5.1: children blocks (F1), implicit members (F2), integer literals for
-// floats (F3) and `mut` and `own` parameters in function types (F4).
+// A to-do list: add, toggle, delete, with a `TodoRow` component (docs/proposals/ui.md, section 2.3).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
+// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
+// and `own` in function types, component calls, `@state`, calling event fields).
 @experimental import ui
+
+// One row: its props come from the list, and it tells the list what happened.
+struct TodoRow implements ui.Component {
+    title: String
+    done: bool
+    on_toggle: ui.Event<void>
+    on_delete: ui.Event<void>
+
+    fn view(self): ui.View<TodoRow> {
+        return Row(gap: 8, align: Center) {
+            Checkbox(self.done, label: self.title, on_toggle: (me) => me.on_toggle())
+            Spacer()
+            IconButton(Trash, label: "Delete {self.title}", on_click: (me) => me.on_delete())
+        }
+    }
+}
 
 struct Item {
     id: i64
@@ -10,44 +26,54 @@ struct Item {
     done: bool = false
 }
 
-struct Todo {
+struct Todo implements ui.Component {
     items: List<Item> = []
     draft: String = ""
     next_id: i64 = 1
-}
 
-fn add(mut s: Todo) {
-    const title = s.draft.trim().copy()
-    if title.len > 0 {
-        s.items.push(Item { id: s.next_id, title: title })
-        s.next_id += 1
-        s.draft = ""
+    fn add(mut self) {
+        const title = self.draft.trim().copy()
+        if title.len > 0 {
+            self.items.push(Item { id: self.next_id, title: title })
+            self.next_id += 1
+            self.draft = ""
+        }
     }
-}
 
-fn view(s: Todo): ui.View<Todo> {
-    const left = s.items.iter().filter((item) => !item.done).count()
-    return Window("To do", width: 360, height: 480) {
-        Column(gap: 12, padding: 16) {
-            Text("To do", style: Title)
-            Row(gap: 8) {
-                TextField(s.draft, placeholder: "New item", grow: 1,
-                    on_change: (mut s, text) => s.draft = text, on_submit: add)
-                Button("Add", on_click: add)
+    fn toggle(mut self, id: i64) {
+        for mut item in self.items {
+            if item.id == id {
+                item.done = !item.done
             }
-            for i, item in s.items {
-                Row(key: item.id, gap: 8, align: Center) {
-                    Checkbox(item.done, label: item.title,
-                        on_toggle: (mut s) => s.items[i].done = !s.items[i].done)
-                    Spacer()
-                    IconButton(Trash, label: "Delete {item.title}", on_click: (mut s) => s.items.remove(i))
+        }
+    }
+
+    fn delete(mut self, id: i64) {
+        self.items.retain((item) => item.id != id)
+    }
+
+    fn view(self): ui.View<Todo> {
+        const left = self.items.iter().filter((item) => !item.done).count()
+        return Window("To do", width: 360, height: 480) {
+            Column(gap: 12, padding: 16) {
+                Text("To do", style: Title)
+                Row(gap: 8) {
+                    TextField(self.draft, placeholder: "New item", grow: 1,
+                        on_change: (mut app, text) => app.draft = text, on_submit: Todo.add)
+                    Button("Add", on_click: Todo.add)
                 }
+                for item in self.items {
+                    const id = item.id
+                    TodoRow(key: id, title: item.title, done: item.done,
+                        on_toggle: (mut app) => app.toggle(id),
+                        on_delete: (mut app) => app.delete(id))
+                }
+                Text("{left} left", color: Muted)
             }
-            Text("{left} left", color: Muted)
         }
     }
 }
 
 fn main() {
-    ui.run(Todo {}, view)
+    ui.run(Todo {})
 }

@@ -1,57 +1,88 @@
-// A command palette in Vitre's style (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the syntax
-// features of section 5.1: children blocks (F1), implicit members (F2), integer literals for
-// floats (F3) and `mut` and `own` parameters in function types (F4).
+// A command palette in Vitre's style, as a component (docs/proposals/ui.md, section 2.3).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
+// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
+// and `own` in function types, component calls, `@state`, calling event fields).
+@experimental import fuzzy
 @experimental import ui
 
-struct Command {
+pub struct Command {
     title: String
     detail: String
 }
 
-struct App {
-    commands: List<Command> = []
-    open: bool = false
-    query: String = ""
-    matches: List<i64> = []         // indexes into `commands` that match `query`
-    selected: i64 = 0               // an index into `matches`
-    last_run: String = ""
-}
+// The palette: the program gives it the commands, and hears which one ran.
+pub struct CommandPalette implements ui.Component {
+    commands: shared List<Command>      // a handle: passing it copies nothing
+    on_run: ui.Event<i64>               // the index of the command chosen
+    on_close: ui.Event<void>
+    @state query: String = ""
+    @state selected: i64 = 0            // a row of the matches
 
-fn set_query(mut s: App, own query: String) {
-    s.query = query
-    s.matches.clear()
-    for i, c in s.commands {
-        if c.title.contains(s.query) || c.detail.contains(s.query) {
-            s.matches.push(i)
+    // Indexes of the commands that match the query, in order.
+    fn matching(self): List<i64> {
+        var matcher = fuzzy.matcher(self.query)
+        var found: List<i64> = []
+        for i, c in self.commands {
+            if self.query.len == 0 {
+                found.push(i)
+            } else if const _ = matcher.score(c.title) {
+                found.push(i)
+            }
+        }
+        return found
+    }
+
+    fn move_by(mut self, by: i64) {
+        const count = self.matching().len
+        if count > 0 {
+            self.selected = (self.selected + by + count) % count
         }
     }
-    s.selected = 0
-}
 
-fn move_by(mut s: App, by: i64) {
-    if s.matches.len > 0 {
-        s.selected = (s.selected + by + s.matches.len) % s.matches.len
+    fn run(self, row: i64) {
+        const found = self.matching()
+        if row < found.len {
+            self.on_run(found[row])
+        }
+    }
+
+    fn command_row(self, index: i64, row: i64): ui.View<CommandPalette> {
+        const c = self.commands[index]
+        return Pressable(padding: 8, radius: 8, selected: row == self.selected,
+            on_click: (me) => me.run(row)) {
+            Text(c.title)
+            Text(c.detail, style: Caption, color: Muted)
+        }
+    }
+
+    fn view(self): ui.View<CommandPalette> {
+        const found = self.matching()
+        const count = found.len
+        return Popover(width: 576, top: 72, blur: 24, on_dismiss: (me) => me.on_close()) {
+            TextField(self.query, placeholder: "Search commands", autofocus: true,
+                on_change: (mut me, text) => {
+                    me.query = text
+                    me.selected = 0
+                },
+                on_submit: (me) => me.run(me.selected))
+            if count == 0 {
+                Text("No matching commands", color: Muted, padding: 16)
+            } else {
+                ListView(count: count, row_height: 44, max_height: 300, scroll_to: self.selected,
+                    row: (me, row) => me.command_row(found[row], row))
+            }
+            Row(gap: 12, padding: 8) {
+                Text("↑↓ to move", style: Caption, color: Muted)
+                Text("↵ to run", style: Caption, color: Muted)
+                Text("esc to close", style: Caption, color: Muted)
+            }
+        }
+            .on_key("up", (mut me) => me.move_by(-1))
+            .on_key("down", (mut me) => me.move_by(1))
     }
 }
 
-fn run_selected(mut s: App) {
-    if s.selected < s.matches.len {
-        s.last_run = s.commands[s.matches[s.selected]].title.copy()
-        s.open = false
-    }
-}
-
-fn pick(mut s: App, row: i64) {
-    s.selected = row
-    run_selected(mut s)
-}
-
-fn loaded(mut s: App, own commands: List<Command>) {
-    s.commands = commands
-    const query = s.query.copy()
-    set_query(mut s, query)
-}
+// ---- The program around it.
 
 async fn load_commands(): List<Command> {
     // In Vitre this asks the sidecar; any async function will do.
@@ -61,53 +92,37 @@ async fn load_commands(): List<Command> {
     ]
 }
 
-// One row of the list, built only while it is on screen.
-fn command_row(s: App, row: i64): ui.View<App> {
-    const c = s.commands[s.matches[row]]
-    return Pressable(padding: 8, radius: 8, selected: row == s.selected,
-        on_click: (mut s) => pick(mut s, row)) {
-        Text(c.title)
-        Text(c.detail, style: Caption, color: Muted)
-    }
-}
+struct App implements ui.Component {
+    commands: shared List<Command> = shared []
+    palette_open: bool = false
+    last_run: String = ""
 
-fn palette(s: App): ui.View<App> {
-    return Popover(open: s.open, width: 576, top: 72, blur: 24,
-        on_dismiss: (mut s) => s.open = false) {
-        TextField(s.query, placeholder: "Search commands", autofocus: true,
-            on_change: set_query, on_submit: run_selected)
-        if s.matches.len == 0 {
-            Text("No matching commands", color: Muted, padding: 16)
-        } else {
-            ListView(count: s.matches.len, row_height: 44, max_height: 300,
-                scroll_to: s.selected, row: command_row)
-        }
-        Row(gap: 12, padding: 8) {
-            Text("↑↓ to move", style: Caption, color: Muted)
-            Text("↵ to run", style: Caption, color: Muted)
-            Text("esc to close", style: Caption, color: Muted)
-        }
-        if s.commands.len == 0 {
-            Effect(key: "commands", run: () => load_commands(), then: loaded)
-        }
+    fn run_command(mut self, index: i64) {
+        self.last_run = self.commands[index].title.copy()
+        self.palette_open = false
     }
-        .on_key("up", (mut s) => move_by(mut s, -1))
-        .on_key("down", (mut s) => move_by(mut s, 1))
-}
 
-fn view(s: App): ui.View<App> {
-    return Window("Palette", width: 800, height: 600) {
-        Stack() {
-            Column(padding: 16, gap: 8) {
-                Button("Commands", on_click: (mut s) => s.open = true)
-                Text("Last run: {s.last_run}", color: Muted)
+    fn view(self): ui.View<App> {
+        return Window("Palette", width: 800, height: 600) {
+            Stack() {
+                Column(padding: 16, gap: 8) {
+                    Button("Commands", on_click: (mut app) => app.palette_open = true)
+                    Text("Last run: {self.last_run}", color: Muted)
+                }
+                if self.palette_open {
+                    CommandPalette(commands: self.commands, on_run: App.run_command,
+                        on_close: (mut app) => app.palette_open = false)
+                }
             }
-            palette(s)
+            if self.commands.len == 0 {
+                Effect(key: "commands", run: () => load_commands(),
+                    then: (mut app, list) => app.commands = shared list)
+            }
         }
+            .on_key("cmd-k", (mut app) => app.palette_open = !app.palette_open)
     }
-        .on_key("cmd-k", (mut s) => s.open = !s.open)
 }
 
 fn main() {
-    ui.run(App {}, view)
+    ui.run(App {})
 }

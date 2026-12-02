@@ -1,22 +1,39 @@
-// A form with validation, sending it with an `Effect` (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the syntax
-// features of section 5.1: children blocks (F1), implicit members (F2), integer literals for
-// floats (F3) and `mut` and `own` parameters in function types (F4).
+// A form with validation, with a `Field` component and an `Effect` (docs/proposals/ui.md, section 2.3).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
+// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
+// and `own` in function types, component calls, `@state`, calling event fields).
 @experimental import ui
 import http
+
+// A labelled field that shows its problem once the person has left it, or when the form asks.
+struct Field implements ui.Component {
+    label: String
+    value: String
+    problem: String? = None
+    show_errors: bool = false
+    kind: ui.FieldKind = Plain
+    on_change: ui.Event<String>
+    @state touched: bool = false
+
+    fn view(self): ui.View<Field> {
+        return Column(gap: 4) {
+            TextField(self.value, label: self.label, kind: self.kind,
+                on_change: (me, text) => me.on_change(text),
+                on_blur: (mut me) => me.touched = true)
+            if self.touched || self.show_errors {
+                if const problem = self.problem {
+                    Text(problem, style: Caption, color: Danger)
+                }
+            }
+        }
+    }
+}
 
 enum Status {
     Editing
     Sending
     Sent
     Failed(reason: String)
-}
-
-struct Signup {
-    name: String = ""
-    email: String = ""
-    show_errors: bool = false
-    status: Status = Editing
 }
 
 fn name_problem(name: str): String? {
@@ -33,20 +50,6 @@ fn email_problem(email: str): String? {
     return None
 }
 
-fn submit(mut s: Signup) {
-    s.show_errors = true
-    if name_problem(s.name) == None && email_problem(s.email) == None {
-        s.status = Sending
-    }
-}
-
-fn finish(mut s: Signup, own result: Result<void>) {
-    s.status = match result {
-        Ok(_) => Sent
-        Err(e) => Failed("{e}")
-    }
-}
-
 async fn send_signup(name: str, email: str): Result<void> {
     const body = "name={name}&email={email}"
     const r = await http.post("https://example.com/signup", body, "application/x-www-form-urlencoded")?
@@ -55,39 +58,51 @@ async fn send_signup(name: str, email: str): Result<void> {
     }
 }
 
-fn view(s: Signup): ui.View<Signup> {
-    return Window("Sign up", width: 400, height: 380) {
-        Column(gap: 12, padding: 24) {
-            Text("Create an account", style: Title)
-            TextField(s.name, label: "Name", on_change: (mut s, text) => s.name = text)
-            if s.show_errors {
-                if const problem = name_problem(s.name) {
-                    Text(problem, style: Caption, color: Danger)
+struct Signup implements ui.Component {
+    name: String = ""
+    email: String = ""
+    show_errors: bool = false
+    status: Status = Editing
+
+    fn submit(mut self) {
+        self.show_errors = true
+        if name_problem(self.name) == None && email_problem(self.email) == None {
+            self.status = Sending
+        }
+    }
+
+    fn finish(mut self, own result: Result<void>) {
+        self.status = match result {
+            Ok(_) => Sent
+            Err(e) => Failed("{e}")
+        }
+    }
+
+    fn view(self): ui.View<Signup> {
+        return Window("Sign up", width: 400, height: 380) {
+            Column(gap: 12, padding: 24) {
+                Text("Create an account", style: Title)
+                Field(label: "Name", value: self.name, problem: name_problem(self.name),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.name = text)
+                Field(label: "Email", value: self.email, kind: Email, problem: email_problem(self.email),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.email = text)
+                Button("Sign up", style: Primary, disabled: self.status == Sending, on_click: Signup.submit)
+                match self.status {
+                    Editing => {}
+                    Sending => {
+                        Spinner()
+                        const name = self.name.copy()
+                        const email = self.email.copy()
+                        Effect(key: "signup", run: () => send_signup(name, email), then: Signup.finish)
+                    }
+                    Sent => Text("Thanks! Check your inbox.", color: Success)
+                    Failed(reason) => Text("Could not sign up: {reason}", color: Danger)
                 }
-            }
-            TextField(s.email, label: "Email", kind: Email,
-                on_change: (mut s, text) => s.email = text, on_submit: submit)
-            if s.show_errors {
-                if const problem = email_problem(s.email) {
-                    Text(problem, style: Caption, color: Danger)
-                }
-            }
-            Button("Sign up", style: Primary, disabled: s.status == Sending, on_click: submit)
-            match s.status {
-                Editing => {}
-                Sending => {
-                    Spinner()
-                    const name = s.name.copy()
-                    const email = s.email.copy()
-                    Effect(key: "signup", run: () => send_signup(name, email), then: finish)
-                }
-                Sent => Text("Thanks! Check your inbox.", color: Success)
-                Failed(reason) => Text("Could not sign up: {reason}", color: Danger)
             }
         }
     }
 }
 
 fn main() {
-    ui.run(Signup {}, view)
+    ui.run(Signup {})
 }

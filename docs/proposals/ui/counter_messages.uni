@@ -1,8 +1,7 @@
-// The counter with messages and `update`, the option for larger programs (docs/proposals/ui.md,
-// section 2.11). Written in the proposed syntax: today's compiler cannot check it. It needs the
-// syntax features of section 5.1: children blocks (F1), implicit members (F2), integer literals
-// for floats (F3), `mut` and `own` parameters in function types (F4), and generic interfaces with
-// inference from a bound, for `ui.send` (F5).
+// The counter with messages and `update`, the option for larger programs (docs/proposals/ui.md, section 2.11).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
+// section 5.1: F1 to F4 (children blocks, implicit members, integer literals for floats, `mut`
+// and `own` in function types), and F5's component types, and F8 (generic interfaces) for `ui.send`.
 @experimental import ui
 
 enum Msg {
@@ -11,7 +10,7 @@ enum Msg {
     Reset(to: i64)
 }
 
-struct Counter implements ui.Update<Msg> {
+struct Counter implements ui.Component, ui.Update<Msg> {
     count: i64 = 0
 
     fn update(mut self, msg: Msg) {
@@ -21,19 +20,19 @@ struct Counter implements ui.Update<Msg> {
             Reset(to) => self.count = to
         }
     }
-}
 
-fn view(s: Counter): ui.View<Counter> {
-    return Column(gap: 12, padding: 16) {
-        Text("Count: {s.count}", size: 20)
-        Row(gap: 8) {
-            Button("-", on_click: ui.send(Decrement))
-            Button("+", on_click: ui.send(Increment))
-            Button("Reset", on_click: ui.send(Reset(0)))
+    fn view(self): ui.View<Counter> {
+        return Column(gap: 12, padding: 16) {
+            Text("Count: {self.count}", size: 20)
+            Row(gap: 8) {
+                Button("-", on_click: ui.send(Decrement))
+                Button("+", on_click: ui.send(Increment))
+                Button("Reset", on_click: ui.send(Reset(0)))
+            }
         }
     }
 }
 
 fn main() {
-    ui.run(Counter {}, view)
+    ui.run(Counter {})
 }

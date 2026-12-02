@@ -1,8 +1,9 @@
 // A sketch of the proposed `ui` module's signatures (docs/proposals/ui.md), with stub bodies, for
 // the examples beside it. Written in the proposed syntax: today's compiler cannot check it. It
-// uses capitalised constructors (F2), integer literals for floats in defaults (F3) and `mut` and
-// `own` parameters in function types (F4); the examples also use children blocks (F1). Not the
-// whole module: section 3.5 of the proposal lists the rest.
+// uses capitalised constructors (F2), integer literals for floats in defaults (F3), `mut` and
+// `own` parameters in function types (F4) and a generic interface (F8); the examples also use
+// children blocks (F1), component calls (F5), `@state` (F6) and calls of event fields (F7). Not
+// the whole module: section 3.5 of the proposal lists the rest.
 
 // ---- Tokens, resolved by the window's theme when it paints (section 2.5).
 
@@ -31,7 +32,7 @@ pub enum Align { Start, Center, End, Stretch, Baseline }
 pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround }
 pub enum ButtonStyle { Primary, Secondary, Ghost, Outline, Danger }
 pub enum FieldKind { Plain, Email, Password, Number, Search }
-pub enum Symbol { Trash, Star, Search, Plus, Close, Chevron, Folder, File, Terminal, Globe }
+pub enum Symbol { Trash, Pencil, Star, Search, Plus, Close, Chevron, Folder, File, Terminal, Globe }
 pub enum Curve { Spring, Smooth, Snappy }
 pub enum Transition { Fade, Rise, Scale, SlideLeft, SlideRight }
 pub enum Anchor { Top, Bottom }
@@ -52,7 +53,22 @@ pub struct Painter {
     pub time: f64 = 0
 }
 
-// ---- Views. `S` is the program's state type: handlers change an `S`.
+// ---- Components (section 2.4). The compiler knows this interface, as it knows `Display`: a type
+// that implements it must have `fn view(self): View<C>` with `C` itself (F5), and may be called
+// like an element where a `View<P>` is expected.
+
+pub interface Component {}
+
+// A parent's handler, as the component sees it: calling it queues the parent's handler with a
+// copy of the value. The parent gives a `fn(mut P, own T)` (F5). `Event<void>` is `fn()` (F4).
+pub type Event<T> = fn(T)
+
+// The views a parent gave in the block after a component call; placed with `Slot`.
+pub struct Children {
+    nodes: i64 = 0
+}
+
+// ---- Views. `S` is the component whose handlers they hold: handlers change an `S`.
 
 pub struct View<S> {
     node: i64 = 0
@@ -96,7 +112,7 @@ pub struct View<S> {
     // Paints with a function given the state, a painter and the size; `animating` asks for frames.
     pub fn Canvas(paint: fn(S, mut Painter, Size), animating: bool = false, grow: f64 = 0): View<S> { panic("stub") }
 
-    // ---- Controls. Handlers get the state to change; events with a value get the value too.
+    // ---- Controls. Handlers get the component to change; events with a value get the value too.
 
     pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary,
         disabled: bool = false, key: i64? = None): View<S> { panic("stub") }
@@ -112,9 +128,15 @@ pub struct View<S> {
     // Controlled: shows `value`, and each edit calls `on_change` with the new text.
     pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "",
         placeholder: str = "", kind: FieldKind = Plain, own on_submit: fn(mut S)? = None,
-        autofocus: bool = false, grow: f64 = 0, key: i64? = None): View<S> { panic("stub") }
+        own on_blur: fn(mut S)? = None, autofocus: bool = false, grow: f64 = 0,
+        key: i64? = None): View<S> { panic("stub") }
 
-    // ---- Lazy content: functions the framework calls later get the state as a parameter.
+    pub fn Switch(on: bool, label: str, own on_toggle: fn(mut S), disabled: bool = false): View<S> { panic("stub") }
+
+    // Where a component places the children its parent gave it.
+    pub fn Slot(children: Children): View<S> { panic("stub") }
+
+    // ---- Lazy content: functions the framework calls later get the component as a parameter.
 
     pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64? = None,
         estimated_height: f64? = None, max_height: f64? = None, scroll_to: i64? = None,
@@ -124,7 +146,7 @@ pub struct View<S> {
 
     // ---- Layers.
 
-    pub fn Popover(open: bool, own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None,
+    pub fn Popover(own on_dismiss: fn(mut S), open: bool = true, width: f64? = None, top: f64? = None,
         blur: f64 = 0, own children: List<View<S>> = []): View<S> { panic("stub") }
 
     // ---- Async work, started while the element is in the view and cancelled when it leaves or
@@ -141,16 +163,13 @@ pub struct View<S> {
     pub fn animated(own self, curve: Curve): View<S> { panic("stub") }
     pub fn transition(own self, kind: Transition): View<S> { panic("stub") }
     pub fn context_menu(own self, own items: List<View<S>>): View<S> { panic("stub") }
-
-    // Places a view of a part of the state inside a view of the whole (section 2.11).
-    pub fn inside<P>(own self, own at: fn(mut P, fn(mut S))): View<P> { panic("stub") }
 }
 
 // ---- Running.
 
-// Opens the windows `view` describes, runs handlers on `state`, and returns when the last window
-// closes.
-pub fn run<S>(own state: S, view: fn(S): View<S>) {}
+// Opens the windows the program's view describes, runs handlers, and returns when the last window
+// closes. Every field of the root component is its state.
+pub fn run<C: Component>(own app: C) {}
 
 // ---- Messages, the option for larger programs (F5).
 
@@ -158,5 +177,5 @@ pub interface Update<M> {
     fn update(mut self, msg: M)
 }
 
-// The handler `(mut s) => s.update(msg)`.
+// The handler `(mut app) => app.update(msg)`.
 pub fn send<S: Update<M>, M>(own msg: M): fn(mut S) { panic("stub") }

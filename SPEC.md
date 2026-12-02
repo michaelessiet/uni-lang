@@ -2983,7 +2983,7 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 ## 22. User interfaces
 
 Not part of this specification. A `ui` module that draws its own interface
-on the GPU, from state the program owns, a `view` function and handlers, is
+on the GPU, from components with props, state, a `view` method and handlers, is
 being designed and built as an experimental module (decisions 0013 and
 0014); its design is in [docs/proposals/ui.md](docs/proposals/ui.md). It will
 come back here when its API has settled, without breaking anything written
