@@ -111,6 +111,8 @@
         if (afterFn) return "def"
         if (stream.match(/^[ \t]*:(?!:)/, false) && (keywords.propertyIsEnumerable(word) || state.inType)) return "property"
         if (keywords.propertyIsEnumerable(word)) return "keyword"
+        // `select` is a keyword only before the `{` of a select statement.
+        if (word == "select" && stream.match(/^[ \t]*\{/, false)) return "keyword"
         if (atoms.propertyIsEnumerable(word)) return "atom"
         if (builtinTypes.propertyIsEnumerable(word)) return "type"
         if (/^[A-Z][A-Z0-9_]+$/.test(word)) return "variable-2"

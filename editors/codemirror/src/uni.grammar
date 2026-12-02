@@ -5,6 +5,9 @@
 // The context-sensitive parts live in tokens.js:
 //   - newline: a statement end, only where the grammar can take one and the
 //     next line does not start with `.`, `??`, `&&`, `||` or `else`
+//   - closureOpen is never taken in the header of `if`, `while`, `for` or
+//     `match`, nor in a match guard, which ends at the arm's `=>`, so
+//     `Some(x) if (x > 3) =>` is a guard in parentheses, not a closure
 //   - fieldName / memberKw: a name before `:` or after `.`, keywords included
 //   - structBrace / blockBrace: `{` of a struct literal or a trailing block,
 //     never in the header of `if`, `while`, `for` or `match`
@@ -32,6 +35,7 @@
   coalesce @left,
   else @right,
   closure,
+  leave,
   statement
 }
 
@@ -77,16 +81,25 @@ statement {
   AssertStatement { kw<"assert"> expression } |
   DeferStatement { kw<"defer"> expression } |
   UnsafeBlock { kw<"unsafe"> Block } |
-  AssignStatement { expression AssignOp expression } |
+  SelectStatement |
+  AssignStatement |
   ExpressionStatement { expression }
 }
 
+AssignStatement { expression AssignOp expression }
+
 modifiers { (Attribute | kw<"pub"> | kw<"export">)+ }
 
-Attribute { "@" AttributeName { identifier | capIdent | memberKw } }
+Attribute { "@" AttributeName { identifier | capIdent | memberKw } AttributeArgs? }
 
+// `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
+AttributeArgs { parenL commaSep<AttributeArg> parenR }
+
+AttributeArg { (ArgumentName { fieldName } ":")? (ArithOp<"-">? (Integer | Float) | String) }
+
+// `@experimental import mongodb`
 ImportDeclaration {
-  kw<"import"> (
+  modifiers? kw<"import"> (
     ckw<"pkg">? ImportPath |
     ckw<"c"> String (ckw<"link"> String)?
   ) (kw<"as"> ImportAlias { identifier | capIdent | constIdent })?
@@ -134,7 +147,7 @@ StructDeclaration {
 
 StructBody { braceL members<FieldDeclaration | FunctionDeclaration> braceR }
 
-FieldDeclaration { FieldName ":" type ("=" expression)? }
+FieldDeclaration { modifiers? FieldName ":" type ("=" expression)? }
 
 FieldName { fieldName }
 
@@ -144,7 +157,7 @@ EnumDeclaration {
 
 EnumBody { braceL members<Variant | FunctionDeclaration> braceR }
 
-Variant { VariantName { capIdent | constIdent | noneKw } VariantFields? }
+Variant { modifiers? VariantName { capIdent | constIdent | noneKw } VariantFields? }
 
 VariantFields { parenL commaSep<FieldDeclaration> parenR }
 
@@ -156,10 +169,10 @@ InterfaceBody { braceL members<FunctionSignature> braceR }
 
 TypeAlias { modifiers? kw<"type"> TypeDefinition TypeParams? "=" type }
 
-TestDeclaration { kw<"test"> String Block }
+TestDeclaration { modifiers? kw<"test"> String Block }
 
 VariableDeclaration {
-  modifiers? (kw<"const"> | kw<"var">) binding (":" type)? "=" expression
+  modifiers? (kw<"const"> | kw<"var"> | kw<"mut">) binding (":" type)? "=" expression
 }
 
 binding { VariableDefinition | ConstDefinition { constIdent | capIdent } | TupleBinding }
@@ -171,6 +184,27 @@ WhileStatement { kw<"while"> condition Block }
 ForStatement { kw<"for"> kw<"mut">? binding ("," binding)? kw<"in"> expression Block }
 
 ReturnStatement { kw<"return"> expression? }
+
+// `select { const v = await ch.receive() => body }`. `select` is a keyword
+// only at the start of a statement, before `{`; elsewhere it is a name.
+SelectStatement { ckw<"select"> SelectBody }
+
+SelectBody { braceL members<SelectArm> braceR }
+
+SelectArm { (kw<"const"> binding "=" | VariableDefinition "=")? expression arrow armBody }
+
+// The body of a match or select arm: `Some(x) => total += x`, `None => return 0`.
+armBody {
+  expression | Block | AssignStatement |
+  ReturnStatement | BreakStatement { kw<"break"> } | ContinueStatement { kw<"continue"> }
+}
+
+// `opt ?? return 0`: the right side of `??` may leave instead of giving a value.
+leave {
+  ReturnStatement { kw<"return"> (!leave expression)? } |
+  BreakStatement { kw<"break"> } |
+  ContinueStatement { kw<"continue"> }
+}
 
 condition { expression | LetCondition { kw<"const"> binding "=" expression } }
 
@@ -255,7 +289,7 @@ BinaryExpression {
   expression !compare (CompareOp<"==" | "!=" | "<" | "<=" | ">" | greaterEqual>) expression |
   expression !and LogicOp<"&&"> expression |
   expression !or LogicOp<"||"> expression |
-  expression !coalesce LogicOp<"??"> expression
+  expression !coalesce LogicOp<"??"> (expression | leave)
 }
 
 ArgList { parenL commaSep<Argument> parenR }
@@ -277,7 +311,7 @@ MatchExpression { kw<"match"> expression MatchBody }
 
 MatchBody { braceL members<MatchArm> braceR }
 
-MatchArm { pattern ("|" pattern)* (kw<"if"> expression)? "=>" (expression | Block) }
+MatchArm { pattern ("|" pattern)* (kw<"if"> expression)? arrow armBody }
 
 pattern {
   VariableDefinition |
@@ -290,7 +324,7 @@ pattern {
 PatternArgs { parenL commaSep<pattern> parenR }
 
 ClosureExpression {
-  kw<"async">? ClosureParams "=>" (expression !closure | Block)
+  kw<"async">? ClosureParams arrow (expression !closure | Block)
 }
 
 ClosureParams { closureOpen commaSep<ClosureParam> parenR }
@@ -355,7 +389,7 @@ AssignOp { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" |
   space { $[ \t\r]+ }
   lineBreak { "\n" }
   LineComment { "//" ![\n]* }
-  DocComment { "///" ![\n]* }
+  DocComment { ("///" | "//!") ![\n]* }
 
   identifier { $[a-z_] $[a-zA-Z0-9_]* }
   capIdent { $[A-Z] $[a-zA-Z0-9_]* }
@@ -381,9 +415,10 @@ AssignOp { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" |
   parenR[@name=")"] { ")" }
   bracketL[@name="["] { "[" }
   bracketR[@name="]"] { "]" }
+  arrow[@name="=>"] { "=>" }
 
   "<" ">"
-  "." "," ":" ";" "@" "=>" "?" "!"
+  "." "," ":" ";" "@" "?" "!"
 
   @precedence { DocComment, LineComment, "/" }
   @precedence { cStringStart, identifier }

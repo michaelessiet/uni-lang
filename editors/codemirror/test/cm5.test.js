@@ -98,6 +98,11 @@ test("a multi-line string runs to its closing quotes", () => {
   assert.deepEqual(ts.filter(t => t.text == "const").map(t => t.style), ["keyword", "keyword"])
 })
 
+test("`select` is a keyword only before `{`", () => {
+  const ts = tokens("select {\n    await quit.receive() => return\n}\nconst select = 1\n")
+  assert.deepEqual(ts.filter(t => t.text == "select").map(t => t.style), ["keyword", "variable"])
+})
+
 test("indentation follows the braces", () => {
   const mode = CodeMirror.getMode({indentUnit: 4}, "uni")
   const state = CodeMirror.startState(mode)
