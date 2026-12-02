@@ -64,7 +64,8 @@ Paths default to the current folder. `uni help` lists everything.
 
 Debug builds check for bugs as they happen: an index out of bounds, an integer overflow,
 `opt!` on `None`. The program stops with a message and the place in your source. Release
-builds leave the checks out, as C does.
+builds keep the bounds checks, which cost almost nothing, and leave the others out, as C
+does.
 
 ```
 uni build hello.uni                  # ./hello, a debug build

@@ -471,6 +471,10 @@ struct Gen<'a> {
     /// once it is worked out, until `late_after` runs.
     late_parts: Vec<(usize, usize)>,
     late_after: String,
+    /// Inside a release build's `for i in a..b` loop: a variable indexed by `i` whose length
+    /// the loop cannot change, the loop's variable, and the C variable that says, worked out
+    /// once before the loop, whether every `i` of the loop is in bounds (`in_range_bases`).
+    in_range: Vec<(usize, usize, String)>,
     /// How many places holding a handle a view in this function can depend on, the view's own
     /// included: the length of each `var` view's chain of guards (`guard_local`).
     handle_depth: Option<usize>,
@@ -625,6 +629,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         handle_vars: HashMap::new(),
         late_parts: vec![],
         late_after: String::new(),
+        in_range: vec![],
         handle_depth: None,
         sites: vec![],
         kept_checks: HashSet::new(),
@@ -822,6 +827,15 @@ fn computed_handle(e: &ir::Expr) -> bool {
         K::Coerce(Coerce::SharedDeref, h) => !is_simple(h) || computed_handle(h),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => computed_handle(b),
         K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast | Builtin::StrTrim, args) => computed_handle(&args[0].expr),
+        _ => false,
+    }
+}
+
+/// A variable, or a field of one: reading it twice reads nothing more than once.
+fn plain_path(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Local(_) => true,
+        K::Field(b, _) | K::TupleField(b, _) => plain_path(b),
         _ => false,
     }
 }
@@ -3837,6 +3851,62 @@ impl<'a> Gen<'a> {
         !self.opts.release
     }
 
+    /// The variables a release build's `for` loop over `var` may test the bounds of once,
+    /// before the loop (`in_range`): a list, array, slice or text in a variable the body
+    /// indexes by `var`, which nothing the loop runs can make longer or shorter. A `const` one
+    /// cannot change; a `var` one qualifies when the body uses it only to index it and to read
+    /// its length. Neither may have its address taken, or a `var` one be borrowed by a closure,
+    /// anywhere in the function. The loop's variable cannot change either.
+    fn in_range_bases(&self, var: usize, kind: IntKind, body: &ir::Block) -> Vec<ir::Expr> {
+        let Some(f) = self.f else { return vec![] };
+        if !self.opts.release || kind != IntKind::I64 || self.local(var).mutable {
+            return vec![];
+        }
+        let mut bases: Vec<ir::Expr> = vec![];
+        ir::walk_block(body, &mut |e| {
+            if let K::Index(b, i) = &e.kind {
+                if let (K::Local(x), K::Local(v)) = (&b.kind, &i.kind) {
+                    if *v == var && matches!(b.ty, Ty::List(_) | Ty::Array(..) | Ty::Slice(_) | Ty::Str | Ty::String) && !bases.iter().any(|y| matches!(y.kind, K::Local(z) if z == *x)) {
+                        bases.push((**b).clone());
+                    }
+                }
+            }
+        });
+        let is = |e: &ir::Expr, x: usize| matches!(e.kind, K::Local(y) if y == x);
+        bases.retain(|b| {
+            let K::Local(x) = b.kind else { return false };
+            let local = self.local(x);
+            // A view into a `shared mut` object or a locked value is left to its own checks.
+            if matches!(local.kind, LocalKind::Capture(_)) || local.sources.iter().any(|s| matches!(s, ir::ViewSource::SharedMut | ir::ViewSource::Locked)) || self.uses_checked_view(b) {
+                return false;
+            }
+            // Anywhere in the function: an address taken, or a closure that borrows it.
+            let mut escapes = false;
+            ir::walk_block(&f.body, &mut |e| match &e.kind {
+                K::AddrOf(_) => {
+                    ir::walk_expr(e, &mut |y| escapes |= is(y, x));
+                }
+                K::Closure(c) if local.mutable => escapes |= c.captures.iter().any(|y| is(y, x)),
+                _ => {}
+            });
+            if escapes {
+                return false;
+            }
+            if !local.mutable {
+                return true;
+            }
+            // In the loop: every use indexes it or reads its length.
+            let (mut uses, mut reads) = (0, 0);
+            ir::walk_block(body, &mut |e| match &e.kind {
+                K::Local(y) if *y == x => uses += 1,
+                K::Index(b, _) | K::Len(b) if is(b, x) => reads += 1,
+                _ => {}
+            });
+            uses == reads
+        });
+        bases
+    }
+
     fn block(&mut self, b: &ir::Block, loop_body: bool) {
         let drops = self.pending_drop.take().into_iter().collect();
         self.scopes.push(Scope { drops, loop_body, temp_depth: self.temps.len() });
@@ -4255,24 +4325,49 @@ impl<'a> Gen<'a> {
                 };
                 let cmp = if *inclusive { "<=" } else { "<" };
                 let max = format!("{}_MAX", ct.trim_end_matches("_t").to_uppercase());
+                // Each variable the body indexes by the loop's variable, whose length the loop
+                // cannot change, gets a test worked out once, before the first pass: whether
+                // every value of the variable is in bounds. Its index checks test that first.
+                // It does not change in the loop, so the C compiler makes a copy of the loop
+                // without them for when it holds, and the checks cost nothing there; when it
+                // does not, they stop the program exactly where they would have.
+                let mut guards = String::new();
+                let mut in_range = vec![];
+                if let (Some(var), false) = (var, self.async_mode) {
+                    for base in self.in_range_bases(*var, *kind, body) {
+                        let K::Local(id) = base.kind else { continue };
+                        let len = match &base.ty {
+                            Ty::Array(_, n) => format!("INT64_C({})", n),
+                            _ => format!("{}.len", self.borrow(&base)),
+                        };
+                        // The last index is below `end`, or `end` itself when inclusive.
+                        let below = if *inclusive { "<" } else { "<=" };
+                        let g = self.fresh_name("inr");
+                        guards.push_str(&format!(", {g} = ({v} >= 0 && {end} {below} {len})"));
+                        in_range.push((id, *var, g));
+                    }
+                }
                 let (head, last) = match &step_v {
                     // `for (i = a; i < b; i++)`, exactly as C (section 17).
-                    None if !*inclusive => (format!("for ({d}{v} = {l}, {end} = {h}; {v} < {end}; {v}++) {{"), None),
+                    None if !*inclusive => (format!("for ({d}{v} = {l}, {end} = {h}{guards}; {v} < {end}; {v}++) {{"), None),
                     // Only an end at the largest value can wrap; the test of that does not change
                     // in the loop, so the C compiler makes a copy of the loop without it.
-                    None => (format!("for ({d}{v} = {l}, {end} = {h}; {v} <= {end}; {v}++) {{"), Some(format!("{end} == {max} && {v} == {end}"))),
+                    None => (format!("for ({d}{v} = {l}, {end} = {h}{guards}; {v} <= {end}; {v}++) {{"), Some(format!("{end} == {max} && {v} == {end}"))),
                     // No next pass when the distance left, counted without overflow, is less
                     // than the step (or no more than it, for an exclusive range).
                     Some(sv) => {
                         let none = if *inclusive { "<" } else { "<=" };
-                        (format!("for ({d}{v} = {l}, {end} = {h}, {st} = {sv}; {v} {cmp} {end}; {v} += {st}) {{"), Some(format!("{end} > {max} - {st} && ({ut}){end} - ({ut}){v} {none} ({ut}){st}")))
+                        (format!("for ({d}{v} = {l}, {end} = {h}, {st} = {sv}{guards}; {v} {cmp} {end}; {v} += {st}) {{"), Some(format!("{end} > {max} - {st} && ({ut}){end} - ({ut}){v} {none} ({ut}){st}")))
                     }
                 };
                 self.line(&head);
                 let label = last.as_ref().map(|_| self.fresh_name("next"));
                 self.next_continue = label.clone();
                 self.ind += 1;
+                let depth = self.in_range.len();
+                self.in_range.extend(in_range);
                 self.block(body, true);
+                self.in_range.truncate(depth);
                 if let (Some(label), Some(last)) = (label, last) {
                     self.line(&format!("{}: if ({}) break;", label, last));
                 }
@@ -6520,6 +6615,9 @@ impl<'a> Gen<'a> {
             let k = self.borrow(i);
             return format!("(*{}(&{}, {}, {}))", f, m, k, self.loc(span));
         }
+        // Every build checks the index, but a release build leaves out the check of
+        // `get_unchecked` (section 14).
+        let check = !(self.opts.release && matches!(i.kind, K::Coerce(Coerce::Unchecked, _)));
         let idx = self.expr(i);
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
@@ -6527,7 +6625,25 @@ impl<'a> Gen<'a> {
         let late = self.late_parts.iter().any(|(p, _)| *p == b as *const ir::Expr as usize);
         if !self.debug() && !late {
             let base = if matches!(b.ty, Ty::Slice(_)) && !is_lvalue(self.p, b) && !self.fresh(b) { format!("({})", self.expr(b)) } else { self.borrow(b) };
-            return format!("{}.{}[{}]", base, field, idx);
+            if !check {
+                return format!("{}.{}[{}]", base, field, idx);
+            }
+            // A base that is a variable or a field of one is read twice, for its length and
+            // for the element, which reads nothing more than once in C and keeps the access a
+            // plain one the C compiler can see through.
+            if plain_path(b) {
+                let len = match &b.ty {
+                    Ty::Array(_, n) => format!("INT64_C({})", n),
+                    _ => format!("{}.len", base),
+                };
+                // Indexed by a loop's variable, with the loop's range tested once before it.
+                if let (K::Local(x), K::Local(v)) = (&b.kind, &i.kind) {
+                    if let Some((_, _, g)) = self.in_range.iter().rev().find(|(bx, bv, _)| bx == x && bv == v) {
+                        return format!("{}.{}[uni_check_loop_index({}, {}, {}, {})]", base, field, idx, len, g, self.loc(span));
+                    }
+                }
+                return format!("{}.{}[uni_check_index({}, {}, {})]", base, field, idx, len, self.loc(span));
+            }
         }
         let bt = self.c_type(&b.ty);
         let lv = self.lvalue(b);
@@ -6536,7 +6652,7 @@ impl<'a> Gen<'a> {
             Ty::Array(_, n) => format!("INT64_C({})", n),
             _ => format!("{}->len", p),
         };
-        if !self.debug() {
+        if !check {
             return format!("(*({{ {} *{} = &{}; &{}->{}[{}]; }}))", bt, p, lv, p, field, idx);
         }
         format!("(*({{ {} *{} = &{}; &{}->{}[uni_check_index({}, {}, {})]; }}))", bt, p, lv, p, field, idx, len, self.loc(span))
@@ -6558,7 +6674,9 @@ impl<'a> Gen<'a> {
         let ct = self.c_type(rt);
         let lo_n = self.fresh_name("lo");
         let hi_n = self.fresh_name("hi");
-        let check = if self.debug() { format!("uni_check_slice({}, {}, {}, {}); ", lo_n, hi_n, len, self.loc(span)) } else { String::new() };
+        // Checked in every build but for `get_unchecked` in a release build (section 14).
+        let unchecked = self.opts.release && matches!(lo.kind, K::Coerce(Coerce::Unchecked, _));
+        let check = if !unchecked { format!("uni_check_slice({}, {}, {}, {}); ", lo_n, hi_n, len, self.loc(span)) } else { String::new() };
         let cast = if *rt == Ty::Str { "(const uint8_t *)" } else { "" };
         format!(
             "({{ {} *{} = &{}; int64_t {} = {}, {} = {}; {}({}){{ {}({} + {}), {} - {} }}; }})",
@@ -6724,6 +6842,7 @@ impl<'a> Gen<'a> {
 
     fn coerce(&mut self, c: Coerce, x: &ir::Expr, to: &Ty) -> String {
         match c {
+            Coerce::Unchecked => self.expr(x),
             Coerce::Some => {
                 let v = self.expr(x);
                 if to.is_nullable_ptr_option() {
@@ -6849,7 +6968,6 @@ impl<'a> Gen<'a> {
         let lt = self.c_type(list);
         let et = self.c_type(&elem);
         let name = format!("uni_{}_{}", self.mangle(list), op);
-        let debug = self.debug();
         match op {
             "push" => self.helper(&name, format!("static inline void {}({} *l, {} v)", name, lt, et), |_| {
                 "    if (l->len == l->cap) uni_grow((void **)&l->ptr, &l->cap, l->len + 1, sizeof *l->ptr);\n    l->ptr[l->len++] = v;\n".into()
@@ -6899,15 +7017,14 @@ impl<'a> Gen<'a> {
                 format!("    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {{ {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t; }}\n", et)
             }),
             "swap" => self.helper(&name, format!("static void {}({} *l, int64_t i, int64_t j, int line, int col)", name, lt), move |_| {
-                let chk = if debug { "    uni_check_index(i, l->len, line, col);\n    uni_check_index(j, l->len, line, col);\n" } else { "    (void)line; (void)col;\n" };
-                format!("{}    {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t;\n", chk, et)
+                format!("    uni_check_index(i, l->len, line, col);\n    uni_check_index(j, l->len, line, col);\n    {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t;\n", et)
             }),
             "insert" => self.helper(&name, format!("static void {}({} *l, int64_t i, {} v, int line, int col)", name, lt, et), move |_| {
-                let chk = if debug { "    if (i < 0 || i > l->len) uni_trap(line, col, \"insert position %lld is out of bounds for length %lld\", (long long)i, (long long)l->len);\n" } else { "    (void)line; (void)col;\n" };
+                let chk = "    if (__builtin_expect((uint64_t)i > (uint64_t)l->len, 0)) uni_trap(line, col, \"insert position %lld is out of bounds for length %lld\", (long long)i, (long long)l->len);\n";
                 format!("{}    if (l->len == l->cap) uni_grow((void **)&l->ptr, &l->cap, l->len + 1, sizeof *l->ptr);\n    memmove(&l->ptr[i + 1], &l->ptr[i], sizeof *l->ptr * (size_t)(l->len - i));\n    l->ptr[i] = v;\n    l->len++;\n", chk)
             }),
             "remove" => self.helper(&name, format!("static {} {}({} *l, int64_t i, int line, int col)", et, name, lt), move |_| {
-                let chk = if debug { "    uni_check_index(i, l->len, line, col);\n" } else { "    (void)line; (void)col;\n" };
+                let chk = "    uni_check_index(i, l->len, line, col);\n";
                 format!("{}    {} v = l->ptr[i];\n    memmove(&l->ptr[i], &l->ptr[i + 1], sizeof *l->ptr * (size_t)(l->len - i - 1));\n    l->len--;\n    return v;\n", chk, et)
             }),
             "sort_by" => {

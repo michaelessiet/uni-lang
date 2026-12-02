@@ -5995,6 +5995,11 @@ impl<'a> Checker<'a> {
     fn index(&mut self, base: &ast::Expr, idx: &ast::Expr, span: Span) -> ir::Expr {
         let b = self.expr(base, None);
         let b = self.auto_deref(b);
+        self.index_of(b, base.span, idx, span)
+    }
+
+    /// `b[idx]`, where `b` has been worked out already.
+    fn index_of(&mut self, b: ir::Expr, base_span: Span, idx: &ast::Expr, span: Span) -> ir::Expr {
         let range = match &idx.kind {
             ast::ExprKind::Range { lo, hi, inclusive } => Some((lo, hi, *inclusive)),
             ast::ExprKind::Paren(inner) => match &inner.kind {
@@ -6012,7 +6017,7 @@ impl<'a> Checker<'a> {
                 Ty::Poison => return ir::Expr::poison(span),
                 other => {
                     let shown = self.show(other);
-                    self.err(Diagnostic::new("E0104", format!("`{}` cannot be sliced", shown), base.span, "expected text, a list, an array or a slice"));
+                    self.err(Diagnostic::new("E0104", format!("`{}` cannot be sliced", shown), base_span, "expected text, a list, an array or a slice"));
                     return ir::Expr::poison(span);
                 }
             };
@@ -6036,7 +6041,7 @@ impl<'a> Checker<'a> {
             Ty::Poison => return ir::Expr::poison(span),
             other => {
                 let shown = self.show(other);
-                self.err(Diagnostic::new("E0104", format!("`{}` cannot be indexed", shown), base.span, "expected text, a list, an array or a slice"));
+                self.err(Diagnostic::new("E0104", format!("`{}` cannot be indexed", shown), base_span, "expected text, a list, an array or a slice"));
                 return ir::Expr::poison(span);
             }
         };
@@ -10011,6 +10016,30 @@ impl<'a> Checker<'a> {
         if let Ty::Param(p) = &rty {
             return self.param_method_call(*p, recv, base, name, args, span);
         }
+        // `x.get_unchecked(i)` and `x.get_unchecked(a..b)`: `x[i]` and `x[a..b]`, the same
+        // place or view, which a release build does not check (section 14).
+        if m == "get_unchecked" && matches!(rty, Ty::List(_) | Ty::Array(..) | Ty::Slice(_) | Ty::Str | Ty::String) {
+            let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
+            if !self.cur.unsafe_ok {
+                let (open, close) = (Span { lo: base.span.hi, hi: a.value.span.lo }, Span { lo: a.value.span.hi, hi: span.hi });
+                self.err(
+                    Diagnostic::new("E0601", "`get_unchecked` needs `unsafe`", span, "put it inside an `unsafe { }` block, or in an `unsafe fn`")
+                        .suggestion("index with `[ ]`, which every build checks", vec![edit(open, "["), edit(close, "]")]),
+                );
+            }
+            let mut e = self.index_of(recv, base.span, &a.value, span);
+            let mark = |i: &mut Box<ir::Expr>| {
+                let s = i.span;
+                let inner = std::mem::replace(&mut **i, ir::Expr::poison(s));
+                let (ty, s) = (inner.ty.clone(), inner.span);
+                **i = ir::Expr { kind: K::Coerce(Coerce::Unchecked, Box::new(inner)), ty, span: s };
+            };
+            match &mut e.kind {
+                K::Index(_, i) | K::SliceRange(_, i, _, _) => mark(i),
+                _ => {}
+            }
+            return e;
+        }
         if let Ty::Iter(_) = &rty {
             let ret = match targs {
                 Some((ta, tspan)) if ta.len() != 1 => {
@@ -11517,6 +11546,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("push", "fn push(text: str)"),
             ("push_char", "fn push_char(c: char)"),
             ("clear", "fn clear()"),
+            ("get_unchecked", "unsafe fn get_unchecked(index: i64): u8"),
         ],
         Ty::List(_) => &[
             ("len", "len: i64"),
@@ -11537,6 +11567,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("iter", "fn iter(): iterator of T"),
             ("join", "fn join(separator: str): String"),
             ("copy", "fn copy(): List<T>"),
+            ("get_unchecked", "unsafe fn get_unchecked(index: i64): &mut T"),
         ],
         Ty::Slice(_) | Ty::Array(..) => &[
             ("len", "len: i64"),
@@ -11550,6 +11581,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("reverse", "fn reverse()"),
             ("swap", "fn swap(a: i64, b: i64)"),
             ("copy", "fn copy(): List<T>"),
+            ("get_unchecked", "unsafe fn get_unchecked(index: i64): &mut T"),
         ],
         Ty::Map(..) => &[
             ("len", "len: i64"),

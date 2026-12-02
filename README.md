@@ -98,14 +98,21 @@ The [guide](docs/guide/getting-started.md) goes on from there.
 ## Safety in release builds
 
 A debug build (`uni run`, `uni test`) checks bounds, overflow and `opt!`, and stops with a
-file and line. A plain `uni build --release` leaves these checks out, as C would (SPEC.md
-section 15); `uni build --release --checked` keeps them.
+file and line. A plain `uni build --release` leaves the overflow and `opt!` checks out, as C
+would (SPEC.md section 15); `uni build --release --checked` keeps them.
 
-One check stays in every build: changing `shared mut` data while a view of it is in use.
-The compiler follows one handle at a time, so a change made through one handle while a view
-made through another is in use can only be caught at run time, and missing it would let safe
-code read freed memory. A release build leaves out each such check the compiler can show
-cannot fail, which is usually all of them, so it costs nothing where nothing is shared.
+Two checks stay in every build, because missing them would let safe code read or write
+memory it does not own. An index or slice out of bounds stops the program with the same
+message as a debug build. The check is one comparison, and a `for i in a..b` loop over a
+list it indexes tests its range once, before the loop, so the loop runs as fast as C's; for
+the rare loop where a check still costs time, `unsafe { xs.get_unchecked(i) }` leaves it out
+of a release build ([decision 0011](docs/decisions/0011-release-bounds-checks.md)).
+
+The other is changing `shared mut` data while a view of it is in use. The compiler follows
+one handle at a time, so a change made through one handle while a view made through another
+is in use can only be caught at run time, and missing it would let safe code read freed
+memory. A release build leaves out each such check the compiler can show cannot fail, which
+is usually all of them, so it costs nothing where nothing is shared.
 
 ## Helping
 

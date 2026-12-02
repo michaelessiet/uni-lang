@@ -255,6 +255,16 @@ fn apply_edits(src: &str, edits: &[Json]) -> String {
     lines.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
+/// The value of a `// KEY: value` line among the comments at the top of a source.
+fn directive(src: &str, key: &str) -> Option<String> {
+    let prefix = format!("// {}: ", key);
+    src.lines().take_while(|l| l.starts_with("//") || l.trim().is_empty()).find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_string()))
+}
+
+/// Each program runs (`uni run`) and prints its `.out`. As in the conformance suite, a
+/// `// uni: ARGS` line at the top replaces the command (`// uni: run --release`), a `.err`
+/// beside it is what it must write to standard error, and `// exit: N` its exit status (a
+/// panic is 101).
 #[test]
 fn regression_programs() {
     let dir = root().join("compiler/tests/programs");
@@ -266,11 +276,20 @@ fn regression_programs() {
             continue;
         }
         let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
-        let out = uni(&["run", &rel]);
+        let src = std::fs::read_to_string(if path.is_dir() { path.join("main.uni") } else { path.clone() }).unwrap_or_default();
+        let words = directive(&src, "uni").unwrap_or_else(|| "run".to_string());
+        let mut args: Vec<&str> = words.split_whitespace().collect();
+        args.push(&rel);
+        let out = uni(&args);
         let want = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        let want_err = std::fs::read_to_string(path.with_extension("err")).ok();
+        let want_code: i32 = directive(&src, "exit").map(|c| c.parse().expect("exit status")).unwrap_or(0);
         let got = String::from_utf8_lossy(&out.stdout);
-        if got != want || !out.status.success() {
-            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, String::from_utf8_lossy(&out.stderr)));
+        // A release build reports itself on standard error; only the program's own text counts.
+        let got_err: String = String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.starts_with("built ")).map(|l| format!("{}\n", l)).collect();
+        let err_differs = want_err.as_ref().is_some_and(|w| *w != got_err);
+        if got != want || out.status.code() != Some(want_code) || err_differs {
+            failures.push(format!("{}: exit {:?}, want {}\n--- got\n{}--- want\n{}--- stderr\n{}", rel, out.status.code(), want_code, got, want, got_err));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
@@ -513,6 +532,99 @@ fn debug_traps() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(101), "{}", stderr);
     assert!(stderr.contains(cases[10].1), "{}", stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §15/traps §15/bounds: every build stops on an index or slice out of bounds, with the same
+/// message at the same place: a debug build, a plain release build and a `--checked` one. A
+/// release build's `for` loop that tests its range once, before the loop, still stops at the
+/// index that is out of bounds, after the passes before it.
+#[test]
+fn bounds_traps_in_every_build() {
+    let dir = std::env::temp_dir().join(format!("uni-bounds-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    const items = List<i64>.filled(0, 3)\n    var i = 3\n    print(items[i])\n}\n", "index 3 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var items = [1, 2, 3]\n    var i = -1\n    items[i] = 4\n}\n", "index -1 is out of bounds for length 3", ":4:5"),
+        ("fn at(items: [i64], i: i64): i64 {\n    return items[i]\n}\nfn main() {\n    print(at([1, 2], 2))\n}\n", "index 2 is out of bounds for length 2", ":2:12"),
+        ("fn main() {\n    const text = \"abc\"\n    var i = 5\n    print(text[i])\n}\n", "index 5 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var name = String.new()\n    name.push(\"ab\")\n    print(name[2])\n}\n", "index 2 is out of bounds for length 2", ":4:11"),
+        ("fn main() {\n    const items = List<i64>.filled(0, 3)\n    var hi = 4\n    print(items[1..hi])\n}\n", "slice 1..4 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    const text = \"abc\"\n    var lo = 2\n    print(text[lo..1])\n}\n", "slice 2..1 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    const items = [1, 2, 3]\n    var hi = 3\n    print(items[0..=hi])\n}\n", "slice 0..4 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    items.swap(0, 3)\n}\n", "index 3 is out of bounds for length 3", ":3:5"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    items.insert(4, 1)\n}\n", "insert position 4 is out of bounds for length 3", ":3:5"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    print(items.remove(3))\n}\n", "index 3 is out of bounds for length 3", ":3:11"),
+        // Loops over the indexes, whose range a release build tests before the loop.
+        ("fn main() {\n    const items = [1, 2, 3]\n    var n = 3\n    for i in 0..=n {\n        print(items[i])\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:15"),
+        ("fn main() {\n    var items = List<i64>.filled(7, 3)\n    var n = 5\n    for i in (1..n).step(2) {\n        items[i] += 1\n        print(items.len)\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:9"),
+        ("fn sum(items: [i64], lo: i64): i64 {\n    var s = 0\n    for i in lo..items.len {\n        s += items[i]\n    }\n    return s\n}\nfn main() {\n    print(sum([1, 2], -1))\n}\n", "index -1 is out of bounds for length 2", ":4:14"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("bounds{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release"], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+        }
+    }
+    // What ran before the index out of bounds ran, in a release build too.
+    let out = uni(&["run", "--release", dir.join("bounds11.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n2\n3\n");
+    let out = uni(&["run", "--release", dir.join("bounds12.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §14/get-unchecked-builds: `get_unchecked` out of bounds stops a debug build, `uni test`
+/// and a `--checked` build as `x[i]` does; a plain release build leaves its check out of the C
+/// and keeps the one of `x[i]` beside it.
+#[test]
+fn get_unchecked_is_checked_outside_release() {
+    let dir = std::env::temp_dir().join(format!("uni-unchecked-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    var items = [1, 2, 3]\n    var i = 3\n    unsafe {\n        print(items.get_unchecked(i))\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:15"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 2)\n    var i = 2\n    unsafe {\n        items.get_unchecked(i) = 1\n    }\n}\n", "index 2 is out of bounds for length 2", ":5:9"),
+        ("fn main() {\n    const text = \"abc\"\n    var hi = 4\n    unsafe {\n        print(text.get_unchecked(1..hi))\n    }\n}\n", "slice 1..4 is out of bounds for length 3", ":5:15"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("unchecked{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+        }
+    }
+    let path = dir.join("unchecked_test.uni");
+    std::fs::write(&path, "fn third(items: [i64]): i64 {\n    unsafe {\n        return items.get_unchecked(2)\n    }\n}\n\ntest \"third\" {\n    assert third([1, 2]) == 0\n}\n").unwrap();
+    let out = uni(&["test", path.to_str().unwrap()]);
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success() && all.contains("index 2 is out of bounds for length 2"), "{}", all);
+    // The C of a release build: `items[i]` is checked, `items.get_unchecked(j)` is not.
+    let path = dir.join("emit.uni");
+    std::fs::write(&path, "fn pick(items: [i64], i: i64, j: i64): i64 {\n    unsafe {\n        return items[i] + items.get_unchecked(j)\n    }\n}\n\nfn main() {\n    print(pick([1, 2, 3], 0, 2))\n}\n").unwrap();
+    for (release, checks) in [(true, 1), (false, 2)] {
+        let c = dir.join("emit.c");
+        let mut args = vec!["build", "--emit-c", path.to_str().unwrap(), "-o", c.to_str().unwrap()];
+        if release {
+            args.insert(1, "--release");
+        }
+        let built = uni(&args);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let text = std::fs::read_to_string(&c).unwrap();
+        let start = text.find("fn_pick(uni_Slice_i64 items_, int64_t i_, int64_t j_) {").expect("pick");
+        let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
+        assert_eq!(body.matches("uni_check_index(").count(), checks, "release {}:\n{}", release, body);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

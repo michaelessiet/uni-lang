@@ -18,6 +18,7 @@ replaces.
 | [0007](0007-user-interfaces-after-1.0.md) | User interfaces move out of the 1.0 specification into a proposal | 2026-11-30 |
 | [0008](0008-select-rwlock-atomic.md) | `select`, receives with a time limit, `RwLock<T>` and `Atomic<T>` are part of the language | 2026-11-30 |
 | [0009](0009-std-api-guidelines.md) | The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable | 2026-12-01 |
+| [0011](0011-release-bounds-checks.md) | Release builds check indexes and slices, and `unsafe { x.get_unchecked(i) }` is the opt-out | 2026-12-02 |
 
 ## Writing one
 

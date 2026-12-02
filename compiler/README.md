@@ -417,9 +417,16 @@ Generated code follows the rules that make C parity possible:
   leaves that order unspecified, so the generator sequences them.
 - `@reorder` enables reassociation and contraction for one function
   (`#pragma clang fp`, or `optimize` attributes under GCC).
-- Debug checks are emitted only in debug builds, except the `shared mut` checks
-  of section 15, which every build keeps. They are written between markers and
-  decided once the whole program is generated (`decide_sites` in `codegen.rs`):
+- Debug checks are emitted only in debug builds, except the bounds checks and the
+  `shared mut` checks of section 15, which every build keeps. A bounds check is
+  `uni_check_index` or `uni_check_slice` (one unsigned compare, the trap a cold function);
+  `get_unchecked`'s index is wrapped in `Coerce::Unchecked`, which a release build reads as
+  "no check". A release build's `for i in a..b` loop that indexes a variable by `i` whose
+  length it cannot change (`in_range_bases`) works out `a >= 0 && b <= x.len` once in the
+  loop's head, and each such index calls `uni_check_loop_index`, which tests that first, so
+  clang unswitches the loop into a copy without checks. The `shared mut` checks are
+  written between markers and decided once the whole program is generated
+  (`decide_sites` in `codegen.rs`):
   a release build keeps a check only if something that may run while it is in
   force can change what it depends on, from a summary of what each function,
   loop and call may change, and a counter only if a kept check reads it.

@@ -1,0 +1,20 @@
+// §14/get-unchecked: inside `unsafe`, `x.get_unchecked(i)` is `x[i]` and
+// `x.get_unchecked(a..b)` is `x[a..b]`, on lists, arrays, slices and text.
+// §14/get-unchecked-builds: the element may be read, assigned, changed with `+=` and named with
+// `mut`; a debug build checks it as it checks `x[i]` (compiler/tests/examples.rs,
+// `get_unchecked_is_checked_outside_release`, and compiler/tests/programs/get_unchecked.uni for
+// a release build).
+fn main() {
+    var counts = List<i64>.filled(0, 4)
+    const word = "uni"
+    unsafe {
+        counts.get_unchecked(0) = 3
+        counts.get_unchecked(3) += 2
+        mut second = counts.get_unchecked(1)
+        second = 7
+        print(counts)
+        print(counts.get_unchecked(1..=2))
+        print(word.get_unchecked(0))
+        print(word.get_unchecked(1..3))
+    }
+}

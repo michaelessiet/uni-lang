@@ -48,7 +48,9 @@ Interpolation takes a format after a colon: `{x:.2}` (two decimals), `{n:5}` or 
 ## `str` and `String`
 
 `str` is a view of UTF-8 text; `String` owns its text and can grow. Every `str` method works
-on a `String`. Lengths and offsets are in bytes, and `text[i]` is the byte at `i`.
+on a `String`. Lengths and offsets are in bytes, and `text[i]` is the byte at `i`. An index
+or slice out of bounds stops the program in every build; `get_unchecked(i)` and
+`get_unchecked(a..b)` are the forms a release build does not check (see lists, below).
 
 | Method | Gives |
 |---|---|
@@ -96,7 +98,9 @@ of consecutive elements, the form a function takes to accept either.
 |---|---|
 | `List<T>.new()`, `List<T>.with_capacity(n)` | An empty list |
 | `List<T>.filled(value, count)` | `count` copies of `value` |
-| `len`, `list[i]` | The length (a field) and an element; out of bounds stops a debug build |
+| `len`, `list[i]` | The length (a field) and an element; out of bounds stops the program, in every build |
+| `list[a..b]`, `list[a..=b]` | A view of the elements from `a` up to `b`; out of bounds stops the program |
+| `get_unchecked(i)`, `get_unchecked(a..b)` | The same element or view, which a release build does not check; needs `unsafe` (below) |
 | `push(x)`, `pop()` | Add at the end; take from the end as `T?` |
 | `insert(i, x)`, `remove(i)` | Put in at `i`; take out the element at `i` |
 | `swap(i, j)`, `reverse()` | Reorder in place |
@@ -111,6 +115,23 @@ of consecutive elements, the form a function takes to accept either.
 A fixed array also has `contains`, `sort`, `sort_by`, `reverse` and `swap`, and arrays and
 slices have `first` and `last`. Elements cannot be moved out by indexing; use `pop`,
 `remove` or `swap`.
+
+Indexing and slicing are checked in every build, and so are the positions given to `insert`,
+`remove` and `swap`. In a release build a `for i in a..b` loop that indexes a list, array or
+slice by `i` tests its range once, before the loop, so the loop has no checks when the range
+is in bounds. Where a check still shows up in a profile, `get_unchecked` leaves it out of a
+release build. It needs `unsafe`, because an index out of bounds is then undefined, as in C;
+a debug build and `uni test` still check it, so tests catch the mistake.
+
+```uni
+fn scale(mut xs: List<f64>, order: [i64], k: f64) {
+    for i in order {
+        unsafe {
+            xs.get_unchecked(i) *= k     // read, assign, `+=`, as `xs[i]`
+        }
+    }
+}
+```
 
 ## `Map<K, V>` and `Set<T>`
 
