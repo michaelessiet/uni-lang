@@ -1041,14 +1041,33 @@ impl Coverage {
     }
 
     /// The count of every line of every Uni file the programs ran, from `gcov`.
-    fn counts(&self) -> BTreeMap<String, BTreeMap<usize, u64>> {
+    /// Also gives, when no Uni line was counted, what went wrong, to say so.
+    fn counts(&self) -> (BTreeMap<String, BTreeMap<usize, u64>>, String) {
         let mut out: BTreeMap<String, BTreeMap<usize, u64>> = BTreeMap::new();
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return out };
-        let mut gcdas: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gcda")).collect();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return (out, format!("the coverage folder {} is missing", self.dir.display())) };
+        let names: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        let mut gcdas: Vec<PathBuf> = names.iter().filter(|p| p.extension().is_some_and(|x| x == "gcda")).cloned().collect();
         gcdas.sort();
+        let mut why = if gcdas.is_empty() {
+            let mut listed: Vec<String> = names.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+            listed.sort();
+            format!("the tests wrote no .gcda files into {} (it holds: {})", self.dir.display(), listed.join(", "))
+        } else {
+            String::new()
+        };
         for g in gcdas {
-            let Ok(o) = Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).stderr(Stdio::null()).output() else { continue };
+            let o = match Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).output() {
+                Ok(o) => o,
+                Err(e) => {
+                    why = format!("cannot run `{}`: {}", self.gcov, e);
+                    continue;
+                }
+            };
             let text = String::from_utf8_lossy(&o.stdout);
+            if !text.contains("Source:") {
+                let first: Vec<&str> = text.lines().take(3).collect();
+                why = format!("`{} -t {}` exited with {} and printed {:?}, {:?}", self.gcov, g.file_name().unwrap().to_string_lossy(), o.status, first.join(" / "), String::from_utf8_lossy(&o.stderr).trim());
+            }
             let mut file: Option<String> = None;
             for line in text.lines() {
                 let mut parts = line.splitn(3, ':');
@@ -1069,13 +1088,14 @@ impl Coverage {
                 *out.entry(f.clone()).or_default().entry(n).or_insert(0) += c;
             }
         }
-        out
+        (out, why)
     }
 
     /// Prints a line per file and writes the lcov file asked for.
     fn report(&self, o: &Options) -> bool {
         let mut files: Vec<(String, Vec<(usize, u64)>)> = vec![];
-        for (path, lines) in self.counts() {
+        let (counts, why) = self.counts();
+        for (path, lines) in counts {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let src: Vec<&str> = text.lines().collect();
             // Lines that hold only a closing bracket, a comment or nothing are not statements.
@@ -1090,6 +1110,10 @@ impl Coverage {
             if !counted.is_empty() {
                 files.push((display(&path), counted));
             }
+        }
+        if files.is_empty() {
+            let why = if why.is_empty() { format!("`{}` counted no line of a .uni file", self.gcov) } else { why };
+            ui::warning(&format!("no line was counted: {}", why));
         }
         let _ = std::fs::remove_dir_all(&self.dir);
         let (mut all, mut hit) = (0, 0);
