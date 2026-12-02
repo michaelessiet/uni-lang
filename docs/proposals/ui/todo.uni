@@ -1,55 +1,77 @@
-// A to-do list, in the user interface API of docs/proposals/ui.md, a future direction.
+// A to-do list with a text field (docs/proposals/ui.md, section 2.9).
+// `uni check docs/proposals/ui` checks it against ui.uni, a stub of the proposed signatures.
 import ui
 
 struct Item {
     id: i64
     title: String
-    done: bool
+    done: bool = false
 }
 
 struct Todo {
-    items: List<Item>
-    draft: String
-    next_id: i64
+    items: List<Item> = []
+    draft: ui.TextInput = ui.TextInput.new("")
+    next_id: i64 = 1
 }
 
-fn remaining(items: [Item]): i64 {
-    return items.iter().filter((item) => !item.done).count()
+enum Msg {
+    Add
+    Toggle(id: i64)
+    Delete(id: i64)
 }
 
-fn view(mut state: Todo) {
-    ui.column(spacing: 12, padding: 16) {
-        ui.heading("To do")
-
-        ui.row(spacing: 8) {
-            ui.text_field(mut state.draft, label: "New item")
-            if ui.button("Add") && !state.draft.is_empty() {
-                state.items.push(Item { id: state.next_id, title: state.draft.copy(), done: false })
-                state.next_id += 1
-                state.draft.clear()
+fn update(mut s: Todo, msg: Msg) {
+    match msg {
+        Add => {
+            if !s.draft.is_empty() {
+                s.items.push(Item { id: s.next_id, title: s.draft.text() })
+                s.next_id += 1
+                s.draft.clear()
             }
         }
-
-        var removed: i64? = None
-        for mut item in state.items {
-            ui.row(key: item.id, spacing: 8) {              // `key` keeps each row's identity between frames
-                ui.checkbox(mut item.done, label: item.title)
-                ui.spacer()
-                // A button with no text must say what it does, for screen readers.
-                if ui.icon_button(ui.icons.trash, label: "Delete {item.title}") {
-                    removed = item.id
+        Toggle(id) => {
+            for mut item in s.items {
+                if item.id == id {
+                    item.done = !item.done
                 }
             }
         }
-        if const id = removed {
-            state.items.retain((item) => item.id != id)
-        }
-
-        ui.text("{remaining(state.items)} remaining")
+        Delete(id) => s.items.retain((item) => item.id != id)
     }
 }
 
-fn main() {
-    const state = Todo { items: [], draft: "", next_id: 1 }
-    ui.run(title: "To do", state: state, view: view)
+fn view(s: Todo, mut f: ui.Frame<Msg>): ui.El {
+    const theme = f.theme()
+    var rows: List<ui.El> = []
+    for item in s.items {
+        rows.push(f.row(ui.style().gap(8.0), key: item.id, children: [
+            f.checkbox(item.done, label: item.title, on_toggle: Msg.Toggle(item.id)),
+            f.spacer(),
+            f.icon_button("trash", label: "Delete {item.title}", on_click: Msg.Delete(item.id)),
+        ]))
+    }
+    const left = s.items.iter().filter((item) => !item.done).count()
+    return f.column(ui.style().gap(12.0).padding(16.0), [
+        f.text("To do", ui.style().text_size(22.0)),
+        f.row(ui.style().gap(8.0), [
+            f.text_field(s.draft, placeholder: "New item", on_submit: Msg.Add),
+            f.button("Add", Msg.Add),
+        ]),
+        f.column(ui.style().gap(4.0), rows),
+        f.text("{left} left", ui.style().color(theme.muted)),
+    ])
+}
+
+async fn main(): Result<void> {
+    const win = ui.Window<Msg>.open(title: "To do", width: 360.0, height: 480.0)?
+    var state = Todo {}
+    while win.is_open() {
+        var f = win.frame()
+        const root = view(state, mut f)
+        win.present(f, root)
+        await win.wait()
+        while const msg = win.take() {
+            update(mut state, msg)
+        }
+    }
 }

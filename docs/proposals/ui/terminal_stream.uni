@@ -1,0 +1,36 @@
+// A stream of terminal output reaching the interface as messages (docs/proposals/ui.md,
+// section 2.6). `uni check docs/proposals/ui` checks it against ui.uni.
+import ui
+import http
+
+enum Msg {
+    Output(text: String)
+    Ended(reason: String)
+}
+
+// Runs on the event loop beside the interface. Each chunk goes to the channel the
+// window listens to; the task's own result is the message that says it ended.
+async fn pump(own url: String, own out: Channel<String>): Msg {
+    const ws = match await http.websocket(url, 5000) {
+        Ok(ws) => ws
+        Err(e) => return Msg.Ended("{e}")
+    }
+    while true {
+        match await ws.receive() {
+            Ok(Some(Text(t))) => out.send(t.copy())
+            Ok(Some(Binary(_))) => {}
+            Ok(None) => return Msg.Ended("closed")
+            Err(e) => return Msg.Ended("{e}")
+        }
+    }
+    return Msg.Ended("closed")
+}
+
+fn connect(win: ui.Window<Msg>, url: str) {
+    const output = Channel<String>.new()
+    win.listen(output, (t) => Msg.Output(t.copy()))
+    const target = url.copy()
+    win.task_keyed("terminal", () => pump(target.copy(), output))
+}
+
+fn main() {}

@@ -1,6 +1,7 @@
 # 0007: User interfaces move out of the 1.0 specification into a proposal
 
-- Status: accepted
+- Status: accepted; its timing is replaced by [0013](0013-ui-framework-now.md), which starts the
+  work now as an experimental module
 - Date: 2026-11-30
 - Changes: SPEC.md sections 22 and 24; [docs/proposals/ui.md](../proposals/ui.md)
 

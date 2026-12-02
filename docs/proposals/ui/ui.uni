@@ -1,0 +1,181 @@
+// The proposed `ui` module's signatures, with stub bodies, so that `uni check
+// docs/proposals/ui` checks the examples beside it against the API docs/proposals/ui.md
+// describes. Nothing here draws anything. It is a sketch of the first milestone's surface,
+// not the whole module: section 3.5 of the proposal lists the rest.
+
+// The visible rows of a virtualised list, from the last layout.
+pub struct Rows {
+    pub first: i64
+    pub end: i64
+}
+
+// An element of the frame being built: an index into the frame's tables, a plain value.
+pub struct El {
+    id: u32
+}
+
+pub struct Color {
+    pub r: f64
+    pub g: f64
+    pub b: f64
+    pub a: f64 = 1.0
+}
+
+pub enum Align { Start, Center, End, Stretch }
+
+// A plain value: each method gives a changed copy, so styles chain and can be kept in
+// constants and themes.
+pub struct Style {
+    gap_: f64 = 0.0
+    padding_: f64 = 0.0
+    grow_: f64 = 0.0
+    width_: f64 = -1.0
+    height_: f64 = -1.0
+    radius_: f64 = 0.0
+    align_: Align = Align.Stretch
+    background_: Color? = None
+    text_size_: f64 = 0.0
+    color_: Color? = None
+
+    pub fn gap(self, v: f64): Style {
+        var s = self
+        s.gap_ = v
+        return s
+    }
+    pub fn padding(self, v: f64): Style {
+        var s = self
+        s.padding_ = v
+        return s
+    }
+    pub fn grow(self): Style {
+        var s = self
+        s.grow_ = 1.0
+        return s
+    }
+    pub fn width(self, v: f64): Style {
+        var s = self
+        s.width_ = v
+        return s
+    }
+    pub fn height(self, v: f64): Style {
+        var s = self
+        s.height_ = v
+        return s
+    }
+    pub fn radius(self, v: f64): Style {
+        var s = self
+        s.radius_ = v
+        return s
+    }
+    pub fn align(self, a: Align): Style {
+        var s = self
+        s.align_ = a
+        return s
+    }
+    pub fn background(self, c: Color): Style {
+        var s = self
+        s.background_ = c
+        return s
+    }
+    pub fn text_size(self, v: f64): Style {
+        var s = self
+        s.text_size_ = v
+        return s
+    }
+    pub fn color(self, c: Color): Style {
+        var s = self
+        s.color_ = c
+        return s
+    }
+}
+
+pub fn style(): Style { return Style {} }
+
+// Semantic tokens, as plain values (section 3.7).
+pub struct Theme {
+    pub foreground: Color
+    pub muted: Color
+    pub accent: Color
+    pub primary: Color
+    pub popover: Color
+    pub radius: f64 = 8.0
+    pub radius_large: f64 = 12.0
+}
+
+pub enum Key { Up, Down, Enter, Escape, Tab, Char(c: u32) }
+
+struct TextState {
+    text: String = ""
+    caret: i64 = 0
+}
+
+// Text being edited. The app and the platform's text system (IME, accessibility) both reach
+// it, so it is a handle to a `shared mut` value (section 2.10).
+pub struct TextInput {
+    state: shared mut TextState
+
+    pub fn new(text: str): TextInput { return TextInput { state: shared mut TextState { text: text.copy() } } }
+    pub fn text(self): String { return self.state.text.copy() }
+    pub fn clear(self) { self.state.text = "" }
+    pub fn is_empty(self): bool { return self.state.text.len == 0 }
+}
+
+pub struct Spring {
+    pub stiffness: f64 = 400.0
+    pub damping: f64 = 30.0
+}
+
+// The frame being built. `M` is the program's message type.
+pub struct Frame<M> {
+    msgs: List<M>
+    n: u32 = 0
+
+    fn next(mut self): El {
+        self.n += 1
+        return El { id: self.n }
+    }
+
+    pub fn theme(self): Theme { panic("stub") }
+    pub fn text(mut self, t: str, style: Style = Style {}): El { return self.next() }
+    pub fn row(mut self, style: Style, children: [El], key: i64 = 0): El { return self.next() }
+    pub fn column(mut self, style: Style, children: [El], key: i64 = 0): El { return self.next() }
+    pub fn stack(mut self, style: Style, children: [El]): El { return self.next() }
+    pub fn none(mut self): El { return self.next() }
+    pub fn spacer(mut self): El { return self.next() }
+    pub fn button(mut self, label: str, own on_click: M, style: Style = Style {}): El { return self.next() }
+    // An icon has no text, so the label for screen readers is a required argument.
+    pub fn icon_button(mut self, icon: str, label: str, own on_click: M): El { return self.next() }
+    pub fn checkbox(mut self, checked: bool, label: str, own on_toggle: M): El { return self.next() }
+    pub fn pressable(mut self, own on_click: M, style: Style, children: [El], key: i64 = 0): El { return self.next() }
+    pub fn text_field(mut self, input: TextInput, placeholder: str = "", own on_submit: M? = None, own on_change: M? = None): El { return self.next() }
+    pub fn on_key(mut self, key: Key, own msg: M) {}
+    pub fn visible_rows(mut self, id: str, count: i64, row_height: f64): Rows { return Rows { first: 0, end: count } }
+    pub fn list(mut self, id: str, count: i64, row_height: f64, rows: [El], style: Style = Style {}): El { return self.next() }
+    pub fn popover(mut self, style: Style, children: [El], blur: f64 = 0.0, own on_dismiss: M? = None): El { return self.next() }
+    // The current value of a spring moving toward `target`, kept by the window under `id`.
+    pub fn spring(mut self, id: str, target: f64, spring: Spring = Spring {}): f64 { return target }
+    pub fn hovered(self, id: str): bool { return false }
+}
+
+// A window: a handle, copied like a `Channel`, to an object on the main thread.
+pub struct Window<M> {
+    title: String
+
+    pub fn open(title: str, width: f64, height: f64): Result<Window<M>> { return Window<M> { title: title.copy() } }
+    pub fn is_open(self): bool { return true }
+    // A frame to build into, reusing the memory of the last one.
+    pub fn frame(self): Frame<M> { return Frame<M> { msgs: [] } }
+    // Lays out and paints the frame at the display's next refresh, and keeps its tables.
+    pub fn present(self, own f: Frame<M>, root: El) {}
+    // Waits until a message is waiting or a frame is due.
+    pub async fn wait(self) {}
+    // The oldest message waiting.
+    pub fn take(self): M? { return None }
+    // Starts a task whose result is a message.
+    pub fn task(self, own start: fn(): Task<M>) {}
+    // The same, cancelling the task started earlier under `key`, if it is still running.
+    pub fn task_keyed(self, key: str, own start: fn(): Task<M>) {}
+    pub fn focus(self, id: str) {}
+    // Each value sent on the channel becomes a message.
+    pub fn listen<T>(self, own ch: Channel<T>, own wrap: fn(T): M) {}
+}

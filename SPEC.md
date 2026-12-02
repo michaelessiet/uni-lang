@@ -2956,10 +2956,11 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 
 ## 22. User interfaces
 
-Not part of this specification. A `ui` module that draws its own widgets
-from one state value and a `view` function is a future direction, described
-in [docs/proposals/ui.md](docs/proposals/ui.md); it will come back here when
-its open questions are decided, without breaking anything written before.
+Not part of this specification. A `ui` module that draws its own interface
+on the GPU, from state the program owns, a `view` function and messages, is
+being designed and built as an experimental module (decision 0013); its design is in
+[docs/proposals/ui.md](docs/proposals/ui.md). It will come back here when its
+API has settled, without breaking anything written before.
 
 ## 23. Grammar summary [core]
 
@@ -3065,7 +3066,7 @@ bindings inside tuple bindings, and tuple bindings in `if const`. <!--§23/not-y
 
 None in this specification. Each question it used to list is decided, and the
 decision recorded in [docs/decisions/](docs/decisions/README.md); user
-interfaces, the one direction still open, are a proposal outside it
-([docs/proposals/ui.md](docs/proposals/ui.md)). A new question is raised as an
-issue or a proposal, not here, so that every section of this document says
-what Uni does.
+interfaces, the one direction still open, are an experimental module whose
+design is a proposal outside it ([docs/proposals/ui.md](docs/proposals/ui.md)).
+A new question is raised as an issue or a proposal, not here, so that every
+section of this document says what Uni does.

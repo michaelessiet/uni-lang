@@ -1,20 +1,43 @@
-// The smallest application, in the user interface API of docs/proposals/ui.md, a future direction.
+// A counter, in the user interface API of docs/proposals/ui.md (section 2.3).
+// `uni check docs/proposals/ui` checks it against ui.uni, a stub of the proposed signatures.
 import ui
 
 struct Counter {
-    count: i64
+    count: i64 = 0
 }
 
-fn view(mut state: Counter) {
-    ui.column(spacing: 12) {
-        ui.text("Count: {state.count}")
-        ui.row {
-            if ui.button("-") { state.count -= 1 }
-            if ui.button("+") { state.count += 1 }
-        }
+enum Msg {
+    Increment
+    Decrement
+}
+
+fn update(mut s: Counter, msg: Msg) {
+    match msg {
+        Increment => s.count += 1
+        Decrement => s.count -= 1
     }
 }
 
-fn main() {
-    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
+fn view(s: Counter, mut f: ui.Frame<Msg>): ui.El {
+    return f.column(ui.style().gap(12.0).padding(16.0), [
+        f.text("Count: {s.count}", ui.style().text_size(20.0)),
+        f.row(ui.style().gap(8.0), [
+            f.button("-", Msg.Decrement),
+            f.button("+", Msg.Increment),
+        ]),
+    ])
+}
+
+async fn main(): Result<void> {
+    const win = ui.Window<Msg>.open(title: "Counter", width: 320.0, height: 160.0)?
+    var state = Counter {}
+    while win.is_open() {
+        var f = win.frame()
+        const root = view(state, mut f)
+        win.present(f, root)
+        await win.wait()
+        while const msg = win.take() {
+            update(mut state, msg)
+        }
+    }
 }

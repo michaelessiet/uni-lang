@@ -7,5 +7,5 @@ says how).
 
 | Proposal | Status |
 |---|---|
-| [User interfaces](ui.md) | Future direction, after 1.0 |
+| [User interfaces](ui.md) | In development as the experimental module `ui` ([decision 0013](../decisions/0013-ui-framework-now.md)) |
 | [`Once` and lazily initialised constants](lazy-const.md) | Deferred: not needed for 1.0 |

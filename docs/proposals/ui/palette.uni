@@ -1,0 +1,190 @@
+// A command palette in the style of Vitre's (docs/proposals/ui.md, section 2.9): a search
+// field over a filtered, virtualised list, keyboard navigation and a footer, on a glass
+// popover, with its commands loaded by a task.
+// `uni check docs/proposals/ui` checks it against ui.uni, a stub of the proposed signatures.
+import ui
+
+struct Command {
+    title: String
+    detail: String
+    keywords: String
+}
+
+pub struct Palette {
+    open: bool = false
+    query: ui.TextInput = ui.TextInput.new("")
+    commands: List<Command> = []
+    matches: List<i64> = []             // indexes into `commands`, best first
+    selected: i64 = 0
+}
+
+pub enum PaletteMsg {
+    Toggle
+    QueryChanged
+    Move(by: i64)
+    Pick(row: i64)
+    Confirm
+    Dismiss
+    Loaded(commands: List<Command>)
+}
+
+// What the palette asks of the app: run a command, or nothing.
+pub enum Outcome {
+    Nothing
+    Run(index: i64)
+}
+
+fn matches_query(c: Command, q: str): bool {
+    return q.len == 0 || c.title.contains(q) || c.keywords.contains(q)
+}
+
+fn refilter(mut p: Palette) {
+    const q = p.query.text()
+    p.matches.clear()
+    for i in 0..p.commands.len {
+        if matches_query(p.commands[i], q) {
+            p.matches.push(i)
+        }
+    }
+    p.selected = 0
+}
+
+fn confirm(mut p: Palette): Outcome {
+    if p.selected >= p.matches.len {
+        return Outcome.Nothing
+    }
+    p.open = false
+    return Outcome.Run(p.matches[p.selected])
+}
+
+pub fn update(mut p: Palette, msg: PaletteMsg): Outcome {
+    match msg {
+        Toggle => {
+            p.open = !p.open
+            if p.open {
+                p.query.clear()
+                refilter(mut p)
+            }
+        }
+        QueryChanged => refilter(mut p)
+        Move(by) => {
+            if p.matches.len > 0 {
+                p.selected = (p.selected + by + p.matches.len) % p.matches.len
+            }
+        }
+        Pick(row) => {
+            p.selected = row
+            return confirm(mut p)
+        }
+        Confirm => return confirm(mut p)
+        Dismiss => p.open = false
+        Loaded(commands) => {
+            p.commands = commands.copy()   // see "moving out of a message"
+            refilter(mut p)
+        }
+    }
+    return Outcome.Nothing
+}
+
+const ROW: f64 = 44.0
+
+pub fn view<M>(p: Palette, mut f: ui.Frame<M>, wrap: fn(PaletteMsg): M): ui.El {
+    const t = f.theme()
+    // The popover fades and rises on a spring; with Reduce Motion it snaps.
+    const shown = f.spring("palette", if p.open { 1.0 } else { 0.0 })
+    if shown == 0.0 {
+        return f.none()
+    }
+    f.on_key(ui.Key.Up, wrap(PaletteMsg.Move(-1)))
+    f.on_key(ui.Key.Down, wrap(PaletteMsg.Move(1)))
+    f.on_key(ui.Key.Enter, wrap(PaletteMsg.Confirm))
+    f.on_key(ui.Key.Escape, wrap(PaletteMsg.Dismiss))
+
+    const visible = f.visible_rows("palette-rows", count: p.matches.len, row_height: ROW)
+    var rows: List<ui.El> = []
+    for i in visible.first..visible.end {
+        const c = p.commands[p.matches[i]]
+        var style = ui.style().padding(8.0).radius(t.radius)
+        if i == p.selected {
+            style = style.background(t.accent)
+        }
+        rows.push(f.pressable(wrap(PaletteMsg.Pick(i)), style, key: i, children: [
+            f.text(c.title),
+            f.text(c.detail, ui.style().color(t.muted).text_size(12.0)),
+        ]))
+    }
+    const body = if p.matches.len == 0 {
+        f.text("No matching commands", ui.style().color(t.muted).padding(16.0))
+    } else {
+        f.list("palette-rows", count: p.matches.len, row_height: ROW, rows: rows, style: ui.style().height(300.0))
+    }
+    return f.popover(
+        ui.style().width(576.0).radius(t.radius_large).background(t.popover),
+        blur: 24.0 * shown,
+        on_dismiss: wrap(PaletteMsg.Dismiss),
+        children: [
+            f.text_field(p.query, placeholder: "Search commands", on_change: wrap(PaletteMsg.QueryChanged)),
+            body,
+            f.row(ui.style().gap(12.0).padding(8.0), [
+                f.text("↑↓ to move", ui.style().color(t.muted).text_size(12.0)),
+                f.text("↵ to run", ui.style().color(t.muted).text_size(12.0)),
+                f.text("esc to close", ui.style().color(t.muted).text_size(12.0)),
+            ]),
+        ],
+    )
+}
+
+// ---- The app around it.
+
+struct App {
+    palette: Palette = Palette {}
+    log: List<String> = []
+}
+
+enum Msg {
+    Palette(m: PaletteMsg)
+}
+
+async fn load_commands(): Msg {
+    // In Vitre this asks the sidecar; any async work that ends in a message will do.
+    const list: List<Command> = [Command { title: "Open settings", detail: "⌘,", keywords: "preferences" }]
+    return Msg.Palette(PaletteMsg.Loaded(list))
+}
+
+fn update_app(mut s: App, msg: Msg, win: ui.Window<Msg>) {
+    match msg {
+        Palette(m) => {
+            const was_open = s.palette.open
+            match update(mut s.palette, m) {
+                Run(i) => s.log.push("ran {s.palette.commands[i].title}")
+                Nothing => {}
+            }
+            if s.palette.open && !was_open {
+                win.task_keyed("palette-commands", () => load_commands())
+            }
+        }
+    }
+}
+
+fn view_app(s: App, mut f: ui.Frame<Msg>): ui.El {
+    return f.stack(ui.style().grow(), [
+        f.column(ui.style().padding(16.0), [
+            f.button("Commands", Msg.Palette(PaletteMsg.Toggle)),
+        ]),
+        view(s.palette, mut f, (m) => Msg.Palette(m.copy())),
+    ])
+}
+
+async fn main(): Result<void> {
+    const win = ui.Window<Msg>.open(title: "Palette", width: 800.0, height: 600.0)?
+    var state = App {}
+    while win.is_open() {
+        var f = win.frame()
+        const root = view_app(state, mut f)
+        win.present(f, root)
+        await win.wait()
+        while const msg = win.take() {
+            update_app(mut state, msg, win)
+        }
+    }
+}

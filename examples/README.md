@@ -79,4 +79,5 @@ Applying a fix's edits to the file must make it compile.
 
 Programs for directions that are still being designed live with their proposals, as
 [docs/proposals/ui/](../docs/proposals/ui/) does for user interfaces. They are not expected
-to compile.
+to run; the user interface ones type-check against a stub of the proposed API, beside them
+(`uni check docs/proposals/ui`).
