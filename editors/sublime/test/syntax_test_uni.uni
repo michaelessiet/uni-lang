@@ -114,3 +114,29 @@ struct Token implements Show {
 test "tokens compare by type" {
 // <- keyword.declaration.uni
 //    ^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.uni
+
+// C interop: an exported function, an extern struct, a C function pointer type.
+@export("lib_scale")
+// <- variable.annotation.uni
+//^^^^^ variable.annotation.uni
+//       ^^^^^^^^^ string.quoted.double.uni
+
+extern struct Vec2 { x: f32 }
+// <- keyword.declaration.uni
+//     ^^^^^^ keyword.declaration.struct.uni
+//            ^^^^ entity.name.struct.uni
+//                      ^^^ support.type.uni
+
+extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)
+// <- keyword.declaration.uni
+//     ^^ keyword.declaration.function.uni
+//        ^^^^ entity.name.function.uni
+//                                ^^^^^^ keyword.declaration.uni
+//                                       ^^ keyword.declaration.uni - entity
+//                                                         ^^^ support.type.uni
+
+    const r = c.CGRect { origin: o }
+//              ^^^^^^ support.class.uni
+
+    h.* = p.*
+//      ^ keyword.operator.assignment.uni

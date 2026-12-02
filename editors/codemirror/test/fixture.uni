@@ -56,3 +56,21 @@ test "tokens compare by type" {
     const a = Token { type: "x" }
     assert a.any(a)
 }
+
+// C interop: an exported function, a struct laid out as C lays it out, a C function pointer.
+@export("lib_scale")
+fn scale(value: i64): i64 { return value * 10 }
+
+extern struct Vec2 {
+    x: f32
+    y: f32
+}
+
+extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)
+
+fn area(r: c.CGRect): f64 {
+    unsafe {
+        const half = c.CGRect { origin: c.CGPoint { x: 1.0 } }
+        return r.size.width * (&half).*.size.height
+    }
+}

@@ -119,6 +119,16 @@ test("select, if const, ?? return, own self, attributes with arguments", () => {
   assert.equal(scope("select", "select = 1"), null)
 })
 
+test("C interop: @export, extern struct, C function pointer types, C struct literals", () => {
+  assert.equal(scopeOf("@export", '@export("lib_scale")'), "hljs-meta")
+  assert.equal(scopeOf("extern", "extern struct Vec2"), "hljs-keyword")
+  assert.equal(scopeOf("Vec2", "extern struct Vec2"), "hljs-title")
+  assert.equal(scopeOf("extern", "cmp: extern fn"), "hljs-keyword")
+  assert.equal(scopeOf("fn", "cmp: extern fn"), "hljs-keyword")
+  assert.equal(scopeOf("i32", "*void): i32"), "hljs-type")
+  assert.equal(scopeOf("CGRect", "c.CGRect {"), "hljs-title")
+})
+
 test("the CommonJS build registers too", () => {
   const cjs = createRequire(import.meta.url)("../dist/uni.cjs")
   const other = hljs.newInstance()

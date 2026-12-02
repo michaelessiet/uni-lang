@@ -126,4 +126,15 @@ class UniLexerTest < Minitest::Test
     assert_equal Num::Integer, token_at('10', '0..10')
     assert_equal Name::Decorator, token_at('@inline')
   end
+
+  def test_c_interop
+    assert_equal Name::Decorator, token_at('@export', '@export("lib_scale")')
+    assert_equal Str::Double, token_at('lib_scale', '@export("lib_scale")')
+    assert_equal Keyword::Declaration, token_at('extern', 'extern struct Vec2')
+    assert_equal Name::Class, token_at('Vec2', 'extern struct Vec2')
+    assert_equal Keyword::Declaration, token_at('extern', 'cmp: extern fn')
+    assert_equal Keyword::Declaration, token_at('fn', 'cmp: extern fn')
+    assert_equal Keyword::Type, token_at('i32', '*void): i32')
+    assert_equal Name::Class, token_at('CGRect', 'c.CGRect {')
+  end
 end

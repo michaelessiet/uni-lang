@@ -167,6 +167,15 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.style("const", "const path"), keyword)
         self.assertEqual(self.style("const", "const double"), keyword)
 
+        # C interop: `@export(...)`, `extern struct`, `extern fn(...)` types.
+        self.assertEqual(self.style("@export", '@export("lib_scale")'), self.style("@inline"))
+        self.assertEqual(self.style("lib_scale", '@export("lib_scale")'), string)
+        self.assertEqual(self.style("extern", "extern struct Vec2"), keyword)
+        self.assertEqual(self.style("struct", "extern struct Vec2"), keyword)
+        self.assertEqual(self.style("extern", "cmp: extern fn"), keyword)
+        self.assertEqual(self.style("fn", "cmp: extern fn"), keyword)
+        self.assertNotEqual(self.style("i32", "*void): i32"), plain)
+
 
 if __name__ == "__main__":
     unittest.main()

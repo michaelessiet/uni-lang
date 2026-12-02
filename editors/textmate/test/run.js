@@ -332,6 +332,30 @@ const cases = [
         ],
     },
     {
+        name: 'C interop: @export, extern struct and C function pointers',
+        src: [
+            '@export("lib_scale")',
+            'extern struct Vec2 { x: f32 }',
+            'extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)',
+            'const r = c.CGRect { origin: o }',
+            'h.* = p.*',
+        ],
+        checks: [
+            ['@', ['punctuation.definition.attribute']],
+            ['export', ['entity.other.attribute-name'], ['storage.modifier']],
+            ['lib_scale', ['string.quoted.double']],
+            ['extern', ['storage.type']],
+            ['struct', ['storage.type.struct']],
+            ['Vec2', ['entity.name.type.struct']],
+            ['f32', ['support.type.primitive']],
+            ['sort', ['entity.name.function']],
+            ['extern#3', ['storage.type']],
+            ['fn#2', ['storage.type.function'], ['entity.name.function']],
+            ['i32', ['support.type.primitive']],
+            ['CGRect', ['entity.name.type'], ['entity.name.type.struct']],
+        ],
+    },
+    {
         name: 'imports',
         src: ['import notes.store as st // comment', 'import lib.geo.{Hidden as H}', 'import c "math.h" link "m"', 'import pkg colors'],
         checks: [

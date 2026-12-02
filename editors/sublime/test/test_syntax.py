@@ -205,6 +205,13 @@ class Bat(unittest.TestCase):
         self.assertEqual(self.colour("const", "const path"), self.colour("const", "const MAX_SIZE"))
         self.assertEqual(self.colour("const", "const double"), self.colour("const", "const MAX_SIZE"))
 
+        # C interop: `@export(...)`, `extern struct`, `extern fn(...)` types.
+        self.assertEqual(self.colour("@export", '@export("lib_scale")'), self.colour("@inline"))
+        self.assertEqual(self.colour("lib_scale", '@export("lib_scale")'), string)
+        self.assertEqual(self.colour("extern", "extern struct Vec2"), keyword)
+        self.assertEqual(self.colour("extern", "cmp: extern fn"), keyword)
+        self.assertEqual(self.colour("fn", "cmp: extern fn"), keyword)
+
 
 @unittest.skipUnless(SYNTEST, "syntect's syntest is not installed (set $SYNTEST or put it on the PATH)")
 class Syntest(unittest.TestCase):
