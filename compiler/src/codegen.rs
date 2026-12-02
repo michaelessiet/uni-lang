@@ -756,7 +756,7 @@ fn stmt_locks(s: &Stmt) -> bool {
 fn produces_new(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => false,
-        K::Call(f, _, _) if p.fns[*f].ret_ref => false,
+        K::Call(f, _, _, _) if p.fns[*f].ret_ref => false,
         K::Local(_)
         | K::TryErr
         | K::Field(..)
@@ -904,7 +904,7 @@ fn is_lvalue(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Local(_) | K::Index(..) | K::Coerce(Coerce::BoxDeref | Coerce::SharedDeref, _) | K::TryErr => true,
         K::Builtin(Builtin::MapSlot | Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => true,
-        K::Call(f, _, _) => p.fns[*f].ret_ref,
+        K::Call(f, _, _, _) => p.fns[*f].ret_ref,
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) => is_lvalue(p, b),
         K::Unwrap(b) => is_lvalue(p, b),
         _ => false,
@@ -3014,7 +3014,7 @@ impl<'a> Gen<'a> {
         name
     }
 
-    fn dyn_call(&mut self, i: usize, mi: usize, args: &[ir::Arg], ret: &Ty, span: Span) -> String {
+    fn dyn_call(&mut self, i: usize, mi: usize, args: &[ir::Arg], order: &[usize], ret: &Ty, span: Span) -> String {
         let bt = self.any_box_type(i);
         let mname = self.p.interfaces[i].methods[mi].name.clone();
         let d = self.fresh_name("d");
@@ -3028,8 +3028,12 @@ impl<'a> Gen<'a> {
             after.push_str(&self.late_holds(&given[..given.len().min(1)], &mut recv, region));
         }
         let mut pre = format!("{}{} {} = {}; ", before, bt, d, recv[0]);
-        let mut vals = vec![format!("{}.data", d)];
-        for a in &args[1..] {
+        let mut vals = vec![String::new(); args.len()];
+        vals[0] = format!("{}.data", d);
+        // The arguments after the receiver, as they are written (`ir::Order`).
+        let rest: Vec<usize> = if order.is_empty() { (1..args.len()).collect() } else { order.iter().copied().filter(|&k| k != 0).collect() };
+        for k in rest {
+            let a = &args[k];
             let v = match a.mode {
                 ParamMode::Mut => self.mut_arg(&a.expr),
                 ParamMode::Own => self.expr(&a.expr),
@@ -3039,10 +3043,10 @@ impl<'a> Gen<'a> {
             let h = self.fresh_name("h");
             let mut v = vec![v];
             if !given.is_empty() {
-                after.push_str(&self.late_holds(&[given[vals.len()]], &mut v, region));
+                after.push_str(&self.late_holds(&[given[k]], &mut v, region));
             }
             pre.push_str(&format!("{}{} {} = {}; ", t, if a.mode == ParamMode::Mut { " *" } else { "" }, h, v[0]));
-            vals.push(h);
+            vals[k] = h;
         }
         if let Some(r) = region {
             self.close_region(r);
@@ -3340,7 +3344,7 @@ impl<'a> Gen<'a> {
                 batch.push(i);
                 let mut found = vec![];
                 ir::walk_block(&self.p.fns[i].body, &mut |e| match &e.kind {
-                    K::Call(f, _, _) | K::FnRef(f, _) => found.push(*f),
+                    K::Call(f, _, _, _) | K::FnRef(f, _) => found.push(*f),
                     K::Closure(c) => found.push(c.fid),
                     _ => {}
                 });
@@ -5183,7 +5187,7 @@ impl<'a> Gen<'a> {
             K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return self.shared_origin(b),
             K::Builtin(Builtin::StrTrim, args) => return self.shared_origin(&args[0].expr),
             // A returned view points into what the function was given.
-            K::Call(f, _, args) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
+            K::Call(f, _, args, _) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
                 for a in args {
                     if a.mode != ParamMode::Own {
                         if let Some(o) = self.shared_origin(&a.expr) {
@@ -5615,7 +5619,7 @@ impl<'a> Gen<'a> {
             match &e.kind {
                 K::Coerce(Coerce::SharedDeref, h) => usize::from(matches!(h.ty, Ty::Shared(_, true))) + chain(h),
                 K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => chain(b),
-                K::Call(_, _, args) | K::Builtin(_, args) => args.iter().map(|a| chain(&a.expr)).max().unwrap_or(0),
+                K::Call(_, _, args, _) | K::Builtin(_, args) => args.iter().map(|a| chain(&a.expr)).max().unwrap_or(0),
                 _ => 0,
             }
         }
@@ -5910,13 +5914,29 @@ impl<'a> Gen<'a> {
     /// arguments and operands unspecified, so when two or more have side effects they are
     /// evaluated into temporaries first, in source order.
     fn operands(&mut self, items: &[(&ir::Expr, Pass)]) -> (String, Vec<String>) {
-        self.operands_in_order(items, false)
+        self.operands_forced(items, false)
     }
 
-    /// `operands`, with every operand worked out into a temporary first when `force`: the
-    /// values of a struct literal written in another order than its fields are declared,
-    /// which C would otherwise be free to work out in the order of the fields.
-    fn operands_in_order(&mut self, items: &[(&ir::Expr, Pass)], force: bool) -> (String, Vec<String>) {
+    /// `operands` for the arguments of a call, or the values of a struct literal or variant,
+    /// worked out in `order` (`ir::Order`): named ones as written. The values come back in
+    /// the order of `items`. When the order is not that of `items` and one of them has an
+    /// effect, every one is worked out into a temporary first, as C would otherwise be free
+    /// to work them out in the order they are passed.
+    fn operands_ordered(&mut self, items: &[(&ir::Expr, Pass)], order: &[usize]) -> (String, Vec<String>) {
+        if order.is_empty() {
+            return self.operands(items);
+        }
+        let ordered: Vec<(&ir::Expr, Pass)> = order.iter().map(|&i| items[i]).collect();
+        let force = items.iter().any(|(e, _)| !is_simple(e));
+        let (pre, xs) = self.operands_forced(&ordered, force);
+        let mut back = vec![String::new(); items.len()];
+        for (&i, x) in order.iter().zip(xs) {
+            back[i] = x;
+        }
+        (pre, back)
+    }
+
+    fn operands_forced(&mut self, items: &[(&ir::Expr, Pass)], force: bool) -> (String, Vec<String>) {
         // A value moved out of a variable before an operand that may leave (`?`, `return`)
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
@@ -6083,7 +6103,7 @@ impl<'a> Gen<'a> {
             },
             K::Index(b, i) => self.in_order_modes(&[(b, ParamMode::Read), (i, ParamMode::Read)], &e.ty, span, true, |g| g.index(b, i, span)),
             K::SliceRange(b, lo, hi, inclusive) => self.slice_range(b, lo, hi, *inclusive, span, &e.ty),
-            K::Call(fid, _, args) => {
+            K::Call(fid, _, args, order) => {
                 let f = &self.p.fns[*fid];
                 let items: Vec<(&ir::Expr, Pass)> = args
                     .iter()
@@ -6104,7 +6124,7 @@ impl<'a> Gen<'a> {
                 let given: Vec<(&ir::Expr, ParamMode)> = if f.is_async { vec![] } else { args.iter().map(|a| (&a.expr, a.mode)).collect() };
                 let (before, mut after, region) = self.call_guards(&given, span);
                 self.note(|r| r.calls.push(*fid));
-                let (prelude, mut out) = self.operands(&items);
+                let (prelude, mut out) = self.operands_ordered(&items, order);
                 after.push_str(&self.late_holds(&given, &mut out, region));
                 if let Some(r) = region {
                     self.close_region(r);
@@ -6321,18 +6341,13 @@ impl<'a> Gen<'a> {
                     }
                     return format!("(({}){{0}})", ct);
                 }
-                // The values are worked out in the order they come (as written), and then
-                // placed in the fields they belong to, in the order the type declares them.
                 let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
-                let reordered = order.windows(2).any(|w| w[0] > w[1]) && vals.iter().any(|v| !is_simple(v));
-                let (pre, xs) = self.operands_in_order(&items, reordered);
-                let mut placed: Vec<(usize, String)> = order.iter().copied().zip(xs).collect();
-                placed.sort_by_key(|(fi, _)| *fi);
-                let mut parts: Vec<String> = placed.into_iter().map(|(fi, x)| format!(".{} = {}", field_name(&s.fields[fi].name), x)).collect();
+                let (pre, xs) = self.operands_ordered(&items, order);
+                let mut parts: Vec<String> = s.fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
                 parts.extend(live);
                 wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
             }
-            K::Variant(eid, vi, vals) => {
+            K::Variant(eid, vi, vals, order) => {
                 let en = &self.p.enums[*eid];
                 let vname = &en.variants[*vi].name;
                 if en.is_plain() {
@@ -6344,7 +6359,7 @@ impl<'a> Gen<'a> {
                     return format!("(({}){{ .tag = {}_{}{} }})", ct, en.name, vname, live);
                 }
                 let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
-                let (pre, xs) = self.operands(&items);
+                let (pre, xs) = self.operands_ordered(&items, order);
                 let parts: Vec<String> = en.variants[*vi].fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
                 wrap(pre, format!("(({}){{ .tag = {}_{}, .u.{} = {{ {} }}{} }})", ct, en.name, vname, vname, parts.join(", "), live))
             }
@@ -6410,7 +6425,7 @@ impl<'a> Gen<'a> {
                 let v = self.expr(msg);
                 format!("uni_error_new({})", v)
             }
-            K::DynCall(i, mi, args) => self.dyn_call(*i, *mi, args, &e.ty, span),
+            K::DynCall(i, mi, args, order) => self.dyn_call(*i, *mi, args, order, &e.ty, span),
             K::Await(_) => unreachable!("`await` is lifted into statements by the checker"),
             K::Null => {
                 let ct = self.c_type(&e.ty);

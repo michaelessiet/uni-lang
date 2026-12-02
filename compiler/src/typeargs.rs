@@ -73,7 +73,7 @@ pub fn check(p: &Program, copied: &[Vec<bool>], names: &Names) -> Vec<Diagnostic
         }
         ir::walk_block(&f.body, &mut |e| {
             let (callee, targs) = match &e.kind {
-                K::Call(g, targs, _) | K::FnRef(g, targs) => (*g, targs),
+                K::Call(g, targs, _, _) | K::FnRef(g, targs) => (*g, targs),
                 K::Closure(lit) => (lit.fid, &lit.targs),
                 _ => return,
             };
@@ -202,7 +202,7 @@ fn direct_needs(p: &Program, fid: FnId, copied: &[bool], needs: &mut HashMap<(Fn
             }
         }
         // The copies an async function's task keeps of its arguments.
-        K::Call(g, _, args) if p.fns[*g].is_async => {
+        K::Call(g, _, args, _) if p.fns[*g].is_async => {
             for a in args {
                 if let K::Builtin(Builtin::Copy, inner) = &a.expr.kind {
                     let it = match inner.first().map(|x| &x.expr.kind) {

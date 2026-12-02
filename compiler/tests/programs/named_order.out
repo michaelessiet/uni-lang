@@ -26,8 +26,44 @@ await c
 a between
 await b
 Three { a: 1, b: 2, c: 3 }
-6000
+named c
+named a
+default b
+24
+named b
+named a
+default c
+303
+first
+then c
+then b
+6
+method b
+method a
+104
+generic b
+generic a
+121
+any b
+any a
+121
+y
+x
+Point(1, 2)
+moved:5
+2
+index
+default c
+330
+await c
+a between
+await b
+6
+12000
 Names { first: "b", second: "a" }
 Names { first: "b", second: "a" }
 Names { first: "b", second: "a" }
+b+a
+b+a
+Pair("b", "a")
 drop tag

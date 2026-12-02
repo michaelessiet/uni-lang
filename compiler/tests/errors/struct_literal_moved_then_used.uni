@@ -1,5 +1,5 @@
-// §6/struct-literal-order: the fields of a struct literal are worked out in the order they are
-// written, so a field may not use what a field written before it moved, whatever order the type
+// §6/named-order: the fields of a struct literal are worked out in the order they are written,
+// so a field may not use what a field written before it moved, whatever order the type
 // declares them in.
 
 struct Named {
