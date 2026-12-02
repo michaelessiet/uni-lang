@@ -766,6 +766,13 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "signal_poll") => (F::SysSignalPoll, vec![I64], I64, false),
         ("sys", "signal_set") => (F::SysSignalSet, vec![I64, I64], Ty::Void, false),
         ("sys", "signal_send") => (F::SysSignalSend, vec![I64, I64], res(Ty::Void), false),
+        // Watching files (`watch`): a watcher is a handle; reads wait up to a time in milliseconds
+        // (0 for none) and give the records found, an empty list when the time ran out.
+        ("sys", "watch_backend") => (F::SysWatchBackend, vec![], Ty::Str, false),
+        ("sys", "watch_open") => (F::SysWatchOpen, vec![Ty::Str, Ty::Bool], res(I64), true),
+        ("sys", "watch_read") => (F::SysWatchRead, vec![I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
+        ("sys", "watch_read_async") => (F::SysWatchReadAsync, vec![I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
+        ("sys", "watch_close") => (F::SysWatchClose, vec![I64], Ty::Void, false),
         // The last `i64` of a network operation is its timeout in milliseconds; 0 for none.
         ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64, I64], res(I64), true),
         ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), false),

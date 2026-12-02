@@ -1954,6 +1954,17 @@ impl<'a> Gen<'a> {
             F::SysSignalAdd => result(None, false, format!("uni_sys_signal_add({}, {}, {})", a[0], a[1], er)),
             F::SysSignalClose => format!("uni_sys_signal_close({}, {})", a[0], a[1]),
             F::SysSignalPoll => format!("uni_sys_signal_poll({})", a[0]),
+            F::SysWatchBackend => "uni_sys_watch_backend()".into(),
+            F::SysWatchOpen => result(Some("int64_t"), false, format!("uni_sys_watch_open({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysWatchRead => result(Some("uni_String"), true, format!("uni_sys_watch_read({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysWatchClose => format!("uni_sys_watch_close({})", a[0]),
+            F::SysWatchReadAsync => {
+                let (st, finish, rdrop) = self.net_task(ty);
+                format!(
+                    "({{ struct {} *_t = (struct {} *)uni_task_new(sizeof *_t, NULL); _t->op.io.hdr.result = &_t->result; _t->op.io.hdr.drop_result = {}; _t->op.finish = {}; uni_netop_watch(&_t->op, {}, {}); uni_netop_start(&_t->op, true); }})",
+                    st, st, rdrop, finish, a[0], a[1]
+                )
+            }
             F::SysSignalSet => format!("uni_sys_signal_set({}, {})", a[0], a[1]),
             F::SysSignalSend => result(None, false, format!("uni_sys_signal_send({}, {}, {})", a[0], a[1], er)),
             F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),

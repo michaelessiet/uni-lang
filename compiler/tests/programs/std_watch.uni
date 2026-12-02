@@ -1,0 +1,260 @@
+// The `watch` module: a folder with its subfolders, one folder, one file; coalescing, atomic
+// replacement, renames, a blocking receive on a thread, closing, and lost changes (Linux).
+// §13/watch
+@experimental import watch
+import file
+import fs
+import os
+import time
+
+/// FSEvents reports what happened less precisely than inotify (a file made and then renamed
+/// may be a rename or a creation), so elsewhere a change of any of these kinds counts.
+fn same_kind(want: str, got: str, strict: bool): bool {
+    if want == got {
+        return true
+    }
+    const changed = ["created", "modified", "renamed"]
+    return !strict && changed.contains(want) && changed.contains(got)
+}
+
+/// Checks a batch against the events wanted, written as `kind path` with `D` for the folder,
+/// and prints them; on Linux the batch must be exactly these, elsewhere it must have them.
+fn expect(step: str, batch: [watch.Event], root: str, wanted: [str]) {
+    const strict = watch.backend() == "inotify"
+    var got: List<String> = []
+    for e in batch {
+        got.push(e.display().replace(root, "D"))
+    }
+    var ok = !strict || got.len == wanted.len
+    for (i, w) in wanted.iter().enumerate() {
+        const want_kind = w.split(" ").to_list()[0].copy()
+        const want_rest = w[want_kind.len..w.len]
+        var found = false
+        for (j, g) in got.iter().enumerate() {
+            const got_kind = g.split(" ").to_list()[0].copy()
+            const got_rest = g[got_kind.len..g.len]
+            // A rename reported as a creation names only the new path.
+            const rest_ok = got_rest == want_rest || (!strict && want_rest.ends_with(got_rest))
+            if (!strict || i == j) && same_kind(want_kind, got_kind, strict) && rest_ok {
+                found = true
+            }
+        }
+        ok = ok && found
+    }
+    if !ok {
+        eprint("{step}: got {got}, wanted {wanted}")
+        os.exit(1)
+    }
+    print("{step}: {wanted}")
+}
+
+/// The next batch, or an exit after five seconds.
+async fn next(w: watch.Watcher, step: str): List<watch.Event> {
+    select {
+        const b = await w.receive() => {
+            match b {
+                Ok(batch) => return batch.copy(),
+                Err(e) => {
+                    eprint("{step}: {e.message}")
+                    os.exit(1)
+                }
+            }
+        }
+        await time.sleep(5000) => {
+            eprint("{step}: no changes came")
+            os.exit(1)
+        }
+    }
+    return []
+}
+
+/// Whether a batch comes within `ms`.
+async fn quiet(w: watch.Watcher, ms: i64): bool {
+    select {
+        const b = await w.receive() => {
+            if const batch = b.ok() {
+                eprint("unexpected: {batch.len} events, the first {batch[0]}")
+            }
+            return false
+        }
+        await time.sleep(ms) => return true
+    }
+    return true
+}
+
+// File work may wait, so async code does it on a worker thread.
+async fn put(own path: String, own text: String) {
+    await spawn(() => fs.write_text(path, text) ?? panic("cannot write {path}"))
+}
+
+async fn add(own path: String, own text: String) {
+    await spawn(() => fs.append_text(path, text) ?? panic("cannot append to {path}"))
+}
+
+async fn mv(own from: String, own to: String) {
+    await spawn(() => fs.rename(from, to) ?? panic("cannot rename {from}"))
+}
+
+async fn rm(own path: String) {
+    await spawn(() => fs.remove(path) ?? panic("cannot remove {path}"))
+}
+
+async fn mkdir(own path: String) {
+    await spawn(() => fs.create_dir(path) ?? panic("cannot make {path}"))
+}
+
+@blocking
+fn open(path: str, recursive: bool): watch.Watcher {
+    return watch.open(path, recursive: recursive, debounce_ms: 40) ?? panic("cannot watch {path}")
+}
+
+async fn main(): Result<void> {
+    print("backend known: {watch.backend() != ""}")
+    const root = await spawn(() => file.temp_dir("uni-watch-"))?
+    const r = root.copy()
+    await spawn(() => {
+        fs.create_dir("{r}/sub") ?? panic("mkdir")
+        fs.write_text("{r}/old.txt", "1") ?? panic("write")
+        fs.write_text("{r}/sub/deep.txt", "1") ?? panic("write")
+    })
+
+    // A folder and its subfolders.
+    const r1 = root.copy()
+    const w = await spawn(() => open(r1, true))
+    await time.sleep(200)
+    // FSEvents may still hand over the files made just before the stream started; they are
+    // taken here, and only inotify is held to having none.
+    const settled = await quiet(w, 300)
+    print("nothing yet: {settled || watch.backend() != "inotify"}")
+
+    await put("{root}/a.txt", "hello")
+    expect("create", await next(w, "create"), root, ["created D/a.txt"])
+
+    await add("{root}/old.txt", "2")
+    await add("{root}/old.txt", "3")
+    expect("modify twice", await next(w, "modify"), root, ["modified D/old.txt"])
+
+    await put("{root}/sub/deep.txt", "2")
+    expect("in a subfolder", await next(w, "deep"), root, ["modified D/sub/deep.txt"])
+
+    await mv("{root}/a.txt", "{root}/b.txt")
+    expect("rename", await next(w, "rename"), root, ["renamed D/a.txt to D/b.txt"])
+
+    await rm("{root}/b.txt")
+    expect("remove", await next(w, "remove"), root, ["removed D/b.txt"])
+
+    // Made and removed before the batch ends: nothing, then the marker alone.
+    await put("{root}/brief.txt", "x")
+    await rm("{root}/brief.txt")
+    await put("{root}/marker.txt", "x")
+    expect("made and removed", await next(w, "brief"), root, ["created D/marker.txt"])
+
+    // An atomic write: a temporary file renamed over the target.
+    await put("{root}/old.txt.tmp", "new")
+    await mv("{root}/old.txt.tmp", "{root}/old.txt")
+    expect("atomic replace", await next(w, "atomic"), root, ["created D/old.txt"])
+
+    // A new folder, filled at once: its contents are seen too.
+    await mkdir("{root}/new")
+    await put("{root}/new/inner.txt", "x")
+    const made = await next(w, "new folder")
+    var dirs = 0
+    var inner = false
+    for e in made {
+        if e.is_dir && e.path == "{root}/new" && e.kind == watch.Kind.Created {
+            dirs += 1
+        }
+        if e.path == "{root}/new/inner.txt" && e.kind == watch.Kind.Created {
+            inner = true
+        }
+    }
+    print("new folder: {dirs == 1}, its file: {inner}")
+    await put("{root}/new/inner.txt", "y")
+    expect("in the new folder", await next(w, "inner"), root, ["modified D/new/inner.txt"])
+    w.close()
+
+    // One folder only.
+    const r2 = root.copy()
+    const flat = await spawn(() => open(r2, false))
+    await time.sleep(200)
+    await put("{root}/sub/deep.txt", "3")
+    print("subfolders not watched: {await quiet(flat, 300)}")
+    await put("{root}/top.txt", "x")
+    expect("one folder", await next(flat, "flat"), root, ["created D/top.txt"])
+    flat.close()
+
+    // One file, followed through its replacement and its removal.
+    const target = "{root}/settings.json"
+    await put(target.copy(), "\{\}")
+    const t2 = target.copy()
+    const one = await spawn(() => open(t2, true))
+    await time.sleep(200)
+    await put("{root}/other.json", "x")
+    print("other files not watched: {await quiet(one, 300)}")
+    await put("{target}.tmp", "\{\"a\":1\}")
+    await mv("{target}.tmp", target.copy())
+    expect("file replaced", await next(one, "replaced"), root, ["created D/settings.json"])
+    await put(target.copy(), "\{\"a\":2\}")
+    expect("file written", await next(one, "written"), root, ["modified D/settings.json"])
+    await rm(target.copy())
+    expect("file removed", await next(one, "removed"), root, ["removed D/settings.json"])
+    await put(target.copy(), "\{\}")
+    expect("file made again", await next(one, "again"), root, ["created D/settings.json"])
+
+    // A receive that waits when the watcher is closed ends with an error.
+    const waiting = one.receive()
+    await time.sleep(50)
+    const copy = one
+    copy.close()
+    match await waiting {
+        Ok(_) => print("closed: no error"),
+        Err(e) => print("closed: {e.message}"),
+    }
+
+    // Blocking, on a thread.
+    const r3 = root.copy()
+    const job = spawn(() => {
+        const bw = open(r3, true)
+        const got = bw.receive_blocking() ?? panic("receive_blocking")
+        bw.close()
+        return got.len > 0 && got[0].path.ends_with("thread.txt")
+    })
+    await time.sleep(300)
+    await put("{root}/thread.txt", "x")
+    print("blocking: {await job}")
+
+    // Changes that come faster than they are taken are lost, and a rescan is asked for.
+    if watch.backend() == "inotify" {
+        const limit = i64.parse((await spawn(() => fs.read_text("/proc/sys/fs/inotify/max_queued_events")) ?? "16384").trim()) ?? 16384
+        if limit <= 100000 {
+            const r4 = root.copy()
+            const flood = await spawn(() => open(r4, false))
+            const r5 = root.copy()
+            // Each file is two events: made, then written.
+            await spawn(() => {
+                for i in 0..(limit / 2 + 200) {
+                    fs.write_text("{r5}/f{i}", "x") ?? panic("write")
+                }
+            })
+            const lost = await next(flood, "flood")
+            var rescan = false
+            for e in lost {
+                rescan = rescan || (e.kind == watch.Kind.Rescan && e.path == root)
+            }
+            print("rescan: {rescan}")
+            flood.close()
+        } else {
+            print("rescan: true")
+        }
+    } else {
+        print("rescan: true")
+    }
+
+    const r6 = root.copy()
+    match await spawn(() => watch.open("{r6}/missing")) {
+        Ok(_) => print("missing: opened"),
+        Err(e) => print("missing: {e.message.replace(root, "D")}"),
+    }
+    const r7 = root.copy()
+    await spawn(() => file.remove_all(r7) ?? panic("cleanup"))
+}
