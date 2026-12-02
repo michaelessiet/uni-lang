@@ -1,0 +1,33 @@
+c
+a
+b
+Three { a: 1, b: 2, c: 3 }
+second
+first
+Names { first: "first", second: "second" }
+c
+a
+default b
+Defaults { a: 1, b: 7, c: 3 }
+tail
+head
+Wrap { head: "head", tail: "tail" }
+inner b
+inner c
+inner a
+Square(Three { a: 1, b: 2, c: 3 })
+Named { name: "moved", size: 5 }
+Three { a: 2, b: 1, c: 1 }
+Three { a: 3, b: 3, c: 0 }
+n
+tag
+1
+await c
+a between
+await b
+Three { a: 1, b: 2, c: 3 }
+6000
+Names { first: "b", second: "a" }
+Names { first: "b", second: "a" }
+Names { first: "b", second: "a" }
+drop tag

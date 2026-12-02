@@ -1,0 +1,19 @@
+// §6/struct-literal-order: the fields of a struct literal are worked out in the order they are
+// written, so a field may not use what a field written before it moved, whatever order the type
+// declares them in.
+
+struct Named {
+    size: i64
+    name: String
+}
+
+fn main() {
+    // `size` is worked out first, so `name` may move `before` after it.
+    const before = "first".copy()
+    const fine = Named { size: before.len, name: before }
+    print(fine)
+    // `name` moves `after`, and `size` is worked out after it.
+    const after = "second".copy()
+    const moved = Named { name: after, size: after.len }
+    print(moved)
+}

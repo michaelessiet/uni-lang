@@ -5910,6 +5910,13 @@ impl<'a> Gen<'a> {
     /// arguments and operands unspecified, so when two or more have side effects they are
     /// evaluated into temporaries first, in source order.
     fn operands(&mut self, items: &[(&ir::Expr, Pass)]) -> (String, Vec<String>) {
+        self.operands_in_order(items, false)
+    }
+
+    /// `operands`, with every operand worked out into a temporary first when `force`: the
+    /// values of a struct literal written in another order than its fields are declared,
+    /// which C would otherwise be free to work out in the order of the fields.
+    fn operands_in_order(&mut self, items: &[(&ir::Expr, Pass)], force: bool) -> (String, Vec<String>) {
         // A value moved out of a variable before an operand that may leave (`?`, `return`)
         // would be lost if that operand left: the move waits until the others have their
         // values, so the variable still holds it and is dropped on the way out.
@@ -5919,7 +5926,7 @@ impl<'a> Gen<'a> {
             leaves_after[k] = leaves_after[k + 1] || may_leave(items[k + 1].0);
         }
         let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && leaves_after[k]);
-        let hoist = moves_wait || moves_read(items) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
+        let hoist = force || moves_wait || moves_read(items) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
         for (k, (e, p)) in items.iter().enumerate() {
@@ -6304,7 +6311,7 @@ impl<'a> Gen<'a> {
                     format!("({{ {} }})", self.one_line(&code))
                 }
             }
-            K::StructLit(sid, vals) => {
+            K::StructLit(sid, vals, order) => {
                 let ct = self.c_type(&e.ty);
                 let s = &self.p.structs[*sid];
                 let live = if s.has_drop() { vec![".uni_live = true".to_string()] } else { vec![] };
@@ -6314,9 +6321,14 @@ impl<'a> Gen<'a> {
                     }
                     return format!("(({}){{0}})", ct);
                 }
+                // The values are worked out in the order they come (as written), and then
+                // placed in the fields they belong to, in the order the type declares them.
                 let items: Vec<(&ir::Expr, Pass)> = vals.iter().map(|v| (v, Pass::Value)).collect();
-                let (pre, xs) = self.operands(&items);
-                let mut parts: Vec<String> = s.fields.iter().zip(xs).map(|(f, x)| format!(".{} = {}", field_name(&f.name), x)).collect();
+                let reordered = order.windows(2).any(|w| w[0] > w[1]) && vals.iter().any(|v| !is_simple(v));
+                let (pre, xs) = self.operands_in_order(&items, reordered);
+                let mut placed: Vec<(usize, String)> = order.iter().copied().zip(xs).collect();
+                placed.sort_by_key(|(fi, _)| *fi);
+                let mut parts: Vec<String> = placed.into_iter().map(|(fi, x)| format!(".{} = {}", field_name(&s.fields[fi].name), x)).collect();
                 parts.extend(live);
                 wrap(pre, format!("(({}){{ {} }})", ct, parts.join(", ")))
             }

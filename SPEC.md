@@ -334,10 +334,17 @@ Precedence, highest first. Binary operators of one level group to the left,
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function. <!--§6/float-exact-->
 - Operands, arguments and the parts of a tuple or list literal are worked out
-  from left to right. The fields of a struct literal and arguments passed by
-  name are worked out in the order the type declares its fields and the
-  function its parameters, whatever order they are written in. `&&`, `||`
-  and `??` work out their right side only when it is needed. <!--§6/evaluation-order-->
+  from left to right. Arguments passed by name are worked out in the order
+  the function declares its parameters, whatever order they are written in.
+  `&&`, `||` and `??` work out their right side only when it is needed. <!--§6/evaluation-order-->
+- The fields of a struct literal are worked out in the order they are
+  written, as a call's arguments are, whatever order the type declares them
+  in; the fields left to their defaults are worked out after them, in the
+  order they are declared. `Pair { b: next(), a: next() }` calls `next` for
+  `b` first. The value is the same struct whatever the order. A field
+  written after another may not use what it moved: `Named { name: n, size:
+  n.len }` is an error (E0301), and `Named { size: n.len, name: n }` is
+  not. <!--§6/struct-literal-order-->
 - `==` and `!=` compare structurally and work on any type whose parts are
   comparable: numbers by value (floats as IEEE, so a NaN is not equal to
   itself and `0.0 == -0.0`), text byte by byte, arrays, lists, slices and

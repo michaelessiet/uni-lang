@@ -1,7 +1,7 @@
 // §6/evaluation-order: operands, arguments and the parts of a tuple or list are worked out
-// from left to right; the fields of a struct literal and arguments passed by name in the order
-// the type declares its fields and the function its parameters. `&&`, `||` and `??` work out
-// their right side only when it is needed.
+// from left to right; arguments passed by name in the order the function declares its
+// parameters. `&&`, `||` and `??` work out their right side only when it is needed.
+// §6/struct-literal-order: the fields of a struct literal are worked out as they are written.
 // §6/assignment: assignment is a statement, not an expression. The value is worked out before
 // the place it is assigned to, the index or key of the place included, so
 // `lists[0][1] = refill(mut lists)` writes into the list as `refill` left it.

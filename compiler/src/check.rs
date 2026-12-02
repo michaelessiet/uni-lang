@@ -7469,7 +7469,11 @@ impl<'a> Checker<'a> {
                 None => return ir::Expr::poison(span),
             },
         };
-        let mut given: HashMap<String, (Span, ir::Expr)> = HashMap::new();
+        // The fields are worked out in the order they are written (SPEC.md section 6), and
+        // those left to their defaults after them.
+        let mut given: HashMap<String, Span> = HashMap::new();
+        let mut values = vec![];
+        let mut order = vec![];
         for (name, value) in fields {
             let Some(fi) = self.structs[sid].fields.iter().position(|f| f.name == name.name) else {
                 let candidates: Vec<(String, Option<Span>)> = self.structs[sid].fields.iter().map(|f| (f.name.clone(), Some(f.span))).collect();
@@ -7488,7 +7492,7 @@ impl<'a> Checker<'a> {
             };
             self.add_ref(Sym::Field(sid, fi), name.span);
             self.check_field_visible(sid, fi, name.span);
-            if let Some((prev, _)) = given.get(&name.name) {
+            if let Some(prev) = given.get(&name.name) {
                 let prev = *prev;
                 self.err(Diagnostic::new("E0112", format!("field `{}` is given twice", name.name), name.span, "given again here").related(prev, "first given here"));
                 continue;
@@ -7496,17 +7500,19 @@ impl<'a> Checker<'a> {
             let fty = self.structs[sid].fields[fi].ty.clone();
             let v = self.expr_as(value, &fty);
             let v = self.consume(v);
-            given.insert(name.name.clone(), (name.span, v));
+            given.insert(name.name.clone(), name.span);
+            values.push(v);
+            order.push(fi);
         }
-        let mut values = vec![];
         let mut missing = vec![];
         let mut hidden: Vec<(String, Span)> = vec![];
         let nfields = self.structs[sid].fields.len();
         for fi in 0..nfields {
             let fname = self.structs[sid].fields[fi].name.clone();
-            if let Some((_, v)) = given.remove(&fname) {
-                values.push(v);
-            } else if let Some(def) = self.structs[sid].fields[fi].default {
+            if given.contains_key(&fname) {
+                continue;
+            }
+            if let Some(def) = self.structs[sid].fields[fi].default {
                 let fty = self.structs[sid].fields[fi].ty.clone();
                 // A default is written where the struct is, and checked there.
                 let saved = std::mem::replace(&mut self.cur, Ctx::global());
@@ -7517,13 +7523,13 @@ impl<'a> Checker<'a> {
                 self.cur = saved;
                 v.span = span;
                 values.push(v);
+                order.push(fi);
             } else {
                 let decl = self.structs[sid].fields[fi].span;
                 if !self.member_visible(decl, self.field_public(sid, fi)) {
                     hidden.push((fname.clone(), decl));
                 }
                 missing.push(fname);
-                values.push(ir::Expr::poison(span));
             }
         }
         if !hidden.is_empty() {
@@ -7557,7 +7563,7 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new("E0106", msg, span, "every field without a default must be given").related(decl_span, "declared here"));
             return ir::Expr::poison(span);
         }
-        self.mk(K::StructLit(sid, values), Ty::Struct(sid), span)
+        self.mk(K::StructLit(sid, values, order), Ty::Struct(sid), span)
     }
 
     fn map_literal(&mut self, t: Ty, entries: &[(&ast::Expr, Option<&ast::Expr>)], span: Span) -> ir::Expr {
@@ -11377,7 +11383,7 @@ impl<'a> Checker<'a> {
                         .collect(),
                 )
             }
-            K::StructLit(id, vals) => K::StructLit(id, self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
+            K::StructLit(id, vals, fields) => K::StructLit(id, self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out), fields),
             K::Variant(e2, v2, vals) => K::Variant(e2, v2, self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::Tuple(vals) => K::Tuple(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::Array(vals) => K::Array(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),

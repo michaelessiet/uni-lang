@@ -1,0 +1,7 @@
+error[E0301]: `after` was moved and can no longer be used
+   --> compiler/tests/errors/struct_literal_moved_then_used.uni:17:46
+    |
+ 17 |     const moved = Named { name: after, size: after.len }
+    |                                              ^^^^^ used here after the move
+    |                                 ----- moved here
+suggestion: keep both: change `after` to `after.copy()` on line 17

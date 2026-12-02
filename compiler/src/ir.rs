@@ -560,7 +560,9 @@ pub enum ExprKind {
     Match(Box<Match>),
     /// Statements followed by an optional value.
     Block(Box<Block>, Option<Box<Expr>>),
-    StructLit(usize, Vec<Expr>),
+    /// A struct literal. The values are in the order they are worked out: the fields as
+    /// written, then those left to their defaults. The second list gives each value's field.
+    StructLit(usize, Vec<Expr>, Vec<usize>),
     Variant(usize, usize, Vec<Expr>),
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
@@ -880,7 +882,7 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
         }
         ExprKind::Match(m) => vec![&m.scrut],
         ExprKind::Block(_, tail) => tail.iter().map(|t| &**t).collect(),
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => items.iter().collect(),
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => items.iter().collect(),
         _ => vec![],
     }
 }
@@ -957,7 +959,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
                 walk_expr_mut(t, f);
             }
         }
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
             for i in items {
                 walk_expr_mut(i, f);
             }
@@ -1114,7 +1116,7 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 walk_expr(t, f);
             }
         }
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
             for i in items {
                 walk_expr(i, f);
             }

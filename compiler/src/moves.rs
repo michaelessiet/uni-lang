@@ -715,7 +715,7 @@ impl<'a> Mc<'a> {
                     }
                 }
             }
-            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items) | K::Variant(_, _, items) => {
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items, _) | K::Variant(_, _, items) => {
                 for i in items {
                     self.refs(i, st, false, out);
                 }
@@ -1506,7 +1506,7 @@ impl<'a> Mc<'a> {
                     self.consumed(t, st, None, None);
                 }
             }
-            K::StructLit(_, items) | K::Variant(_, _, items) | K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
+            K::StructLit(_, items, _) | K::Variant(_, _, items) | K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
                 let parts: Vec<&ir::Expr> = items.iter().collect();
                 self.in_order(&parts, st);
             }
