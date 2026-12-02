@@ -1,6 +1,7 @@
 // §21/rwlock-fairness: a writer that waits keeps new readers out, so readers that keep coming
 // cannot starve it. Here four readers each hold the lock for a while, and always overlap: a lock
 // that let readers in past a waiting writer would never let the writer in, and this would hang.
+// The writer starts only once every reader has read, so all four are reading when it asks.
 import time
 
 @blocking
@@ -12,19 +13,27 @@ fn hold(n: i64): i64 {
 fn main() {
     const lock = RwLock.new(0)
     const done = Atomic.new(false)
+    const started = Atomic.new(0)
     var readers: List<Task<i64>> = []
     for _ in 0..4 {
         const l = lock
         const d = done
+        const s = started
         readers.push(spawn(() => {
             var reads = 0
             while !d.load() {
                 // The lock is held while `hold` runs.
                 _ = hold(l.read())
+                if reads == 0 {
+                    _ = s.fetch_add(1)
+                }
                 reads += 1
             }
             return reads
         }))
+    }
+    while started.load() < 4 {
+        time.sleep_blocking(1)
     }
     time.sleep_blocking(20)
     lock.write() = 1

@@ -1057,7 +1057,9 @@ impl Coverage {
         };
         let mut seen: Vec<String> = vec![];
         for g in gcdas {
-            let o = match Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).output() {
+            // Run from the folder the `#line` paths are relative to: LLVM's gcov (macOS)
+            // prints no counts for a source file it cannot open. `-o` finds the notes file.
+            let o = match Command::new(&self.gcov).arg("-t").arg("-o").arg(&self.dir).arg(&g).output() {
                 Ok(o) => o,
                 Err(e) => {
                     why = format!("cannot run `{}`: {}", self.gcov, e);
