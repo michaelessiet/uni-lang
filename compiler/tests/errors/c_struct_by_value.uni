@@ -1,6 +1,6 @@
-import c "dirent.h"
+import c "c_struct_by_value.h"
 
-fn first(dir: c.DIR): i64 {
+fn first(h: c.handle): i64 {
     return 0
 }
 

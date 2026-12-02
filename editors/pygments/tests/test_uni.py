@@ -138,6 +138,16 @@ class Fixture(unittest.TestCase):
         self.assertIs(token_at("@inline"), Name.Decorator)
         self.assertIs(token_at("{", "fn main() {"), Punctuation)
 
+    def test_c_interop(self):
+        self.assertIs(token_at("@export", '@export("lib_scale")'), Name.Decorator)
+        self.assertIs(token_at("lib_scale", '@export("lib_scale")'), String.Double)
+        self.assertIs(token_at("extern", "extern struct Vec2"), Keyword.Declaration)
+        self.assertIs(token_at("Vec2", "extern struct Vec2"), Name.Class)
+        self.assertIs(token_at("extern", "cmp: extern fn"), Keyword.Declaration)
+        self.assertIs(token_at("fn", "cmp: extern fn"), Keyword.Declaration)
+        self.assertIs(token_at("i32", "*void): i32"), Keyword.Type)
+        self.assertIs(token_at("CGRect", "c.CGRect {"), Name.Class)
+
 
 class Registration(unittest.TestCase):
     """Needs the package installed (`pip install -e .`): Pygments finds the lexer by entry point."""

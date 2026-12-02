@@ -1,0 +1,5 @@
+error[E0603]: `each_b` cannot be used from Uni
+   --> compiler/tests/errors/c_block.uni:11:11
+    |
+ 11 |         c.each_b(2, show)
+    |           ^^^^^^ uses `void (^)(int)`, a block, which Uni cannot express

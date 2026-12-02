@@ -1,5 +1,5 @@
-error[E0606]: `c.DIR` is a C struct the headers only declare, so Uni uses it behind a pointer
-  --> compiler/tests/errors/c_struct_by_value.uni:3:15
+error[E0606]: `c.handle` is a C struct the headers only declare, so Uni uses it behind a pointer
+  --> compiler/tests/errors/c_struct_by_value.uni:3:13
    |
- 3 | fn first(dir: c.DIR): i64 {
-   |               ^^^^^ C does not know its fields or size; write `*c.DIR` for a pointer to it
+ 3 | fn first(h: c.handle): i64 {
+   |             ^^^^^^^^ C does not know its fields or size; write `*c.handle` for a pointer to it

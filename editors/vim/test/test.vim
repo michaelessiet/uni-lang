@@ -109,6 +109,16 @@ try
   call s:Group("'\\n'", "letter = '\\n'", 'uniCharacter+uniEscape')
   call s:Group("'\"'", "quote = '\"'", 'uniCharacter')
   call s:Group('const', 'const double', 'uniStorage')
+  " C interop: `@export(...)`, `extern struct`, `extern fn(...)` types
+  call s:Group('@export', '@export("lib_scale")', 'uniAttribute')
+  call s:Group('lib_scale', '@export("lib_scale")', 'uniString')
+  call s:Group('extern', 'extern struct Vec2', 'uniStorage')
+  call s:Group('struct', 'extern struct Vec2', 'uniStructure')
+  call s:Group('Vec2', 'extern struct Vec2', 'uniTypeDef')
+  call s:Group('extern', 'cmp: extern fn', 'uniStorage')
+  call s:Group('fn', 'cmp: extern fn', 'uniKeyword')
+  call s:Group('i32', '*void): i32', 'uniBuiltinType')
+  call s:Group('CGRect', 'c.CGRect {', 'uniType')
 
   " --- every real file: no string or interpolation is still open at the end of a line
   let s:files = []

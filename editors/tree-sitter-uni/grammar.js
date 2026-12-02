@@ -210,7 +210,13 @@ export default grammar({
         $.extern_declaration,
       ),
 
-    attribute: $ => seq('@', field('name', $.identifier), optional(field('arguments', $.attribute_arguments))),
+    // `@export` names an attribute with what is elsewhere a keyword (another spelling of `pub`).
+    attribute: $ =>
+      seq(
+        '@',
+        field('name', choice($.identifier, alias('export', $.identifier))),
+        optional(field('arguments', $.attribute_arguments)),
+      ),
 
     // `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
     attribute_arguments: $ => seq(token.immediate('('), commaSep($.attribute_argument), ')'),
@@ -324,6 +330,8 @@ export default grammar({
     struct_declaration: $ =>
       seq(
         optional($._modifiers),
+        // `extern struct Vec2 { x: f32 }`: laid out as C lays it out.
+        optional('extern'),
         'struct',
         field('name', $.identifier),
         optional(field('type_parameters', $.type_parameters)),
@@ -425,7 +433,13 @@ export default grammar({
     function_type: $ =>
       prec.right(
         PREC.type,
-        seq('fn', field('parameters', $.parameter_types), optional(seq(':', field('return_type', $._type)))),
+        // `extern fn(*void, *void): i32` is a C function pointer.
+        seq(
+          optional('extern'),
+          'fn',
+          field('parameters', $.parameter_types),
+          optional(seq(':', field('return_type', $._type))),
+        ),
       ),
 
     parameter_types: $ => seq('(', commaSep($._type), ')'),

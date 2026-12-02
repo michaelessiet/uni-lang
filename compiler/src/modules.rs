@@ -50,12 +50,14 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("sync", include_str!("../std/sync.uni")),
     ("hash", include_str!("../std/hash.uni")),
     ("watch", include_str!("../std/watch.uni")),
+    ("ignore", include_str!("../std/ignore.uni")),
+    ("fuzzy", include_str!("../std/fuzzy.uni")),
 ];
 
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "fuzzy"];
 
 pub fn std_source(name: &str) -> Option<&'static str> {
     STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)

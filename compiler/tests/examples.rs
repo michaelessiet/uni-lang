@@ -308,7 +308,7 @@ fn sanitized_programs() {
     let mut failures = vec![];
     let mut built = vec![];
     for cc in ["clang", "gcc"] {
-        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_user_data", "c_structs", "c_threads", "std_watch"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch"] {
             let rel = format!("compiler/tests/programs/{}.uni", name);
             let out = Command::new(env!("CARGO_BIN_EXE_uni"))
                 .args(["run", "--sanitize=address,undefined", &rel])

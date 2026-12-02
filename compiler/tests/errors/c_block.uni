@@ -1,0 +1,13 @@
+// §14/c-annotations: a block cannot be expressed; the header's other declarations still work.
+import c "c_block.h"
+
+fn show(i: i32) {
+    print(i)
+}
+
+fn main() {
+    unsafe {
+        c.each(2, show)
+        c.each_b(2, show)
+    }
+}

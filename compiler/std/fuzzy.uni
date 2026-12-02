@@ -1,0 +1,1037 @@
+//! Fuzzy matching of text as typed against names and paths, as file finders and command
+//! palettes do: `mn` finds `main.uni`, and a typo or two is forgiven.
+//!
+//! A `Matcher` scores one needle against many haystacks with Smith-Waterman alignment and
+//! affine gaps, the algorithm of fzf and of the frizbee library, whose scores it gives: a
+//! point score for each character matched, bonuses for the first character, for a character
+//! after a delimiter (`_`, `/`, `.` and every other byte that is not a letter or digit) and
+//! for an uppercase letter after a lowercase one, penalties for gaps and mismatches, and a
+//! bonus for an exact match. With `max_typos`, a haystack still matches when that many needle
+//! characters are missing from it. Matching ignores case; the needle's case can earn bonuses.
+//!
+//! `find` ranks the files and directories of a project for a query, as the fff file finder
+//! does: the query's words must all match (`src main`), `*.ext` keeps files with that
+//! extension, `!word` and `!*.ext` leave paths out, a glob keeps the paths it matches, and a
+//! `:line` suffix is left out of the match. A match in the file name, an exact file name and a
+//! file with uncommitted changes rank higher.
+//!
+//! ```uni
+//! var m = fuzzy.matcher("mn")
+//! const a = m.score("main.uni")!
+//! assert a.score > m.score("domain.uni")!.score
+//! assert m.score("readme") == None
+//!
+//! const files = [fuzzy.Item { path: "src/main.uni" }, fuzzy.Item { path: "docs/manual.md" }]
+//! const found = fuzzy.find("main", files, [], 10)
+//! // `manual.md` matches too, with one letter missing, below `main.uni`.
+//! assert found.total == 2 && found.hits[0].index == 0
+//! ```
+
+/// The points a `Matcher` gives and takes; the defaults are frizbee's.
+pub struct Scoring {
+    /// For each needle character matched.
+    pub match_score: i64 = 12
+    /// For a character of the needle aligned with a different one.
+    pub mismatch_penalty: i64 = 6
+    /// For starting a gap in the alignment.
+    pub gap_open_penalty: i64 = 5
+    /// For each character a gap goes on.
+    pub gap_extend_penalty: i64 = 1
+    /// For matching the haystack's first character.
+    pub prefix_bonus: i64 = 12
+    /// For matching a character just after a delimiter.
+    pub delimiter_bonus: i64 = 4
+    /// For matching an uppercase letter just after a lowercase one.
+    pub capitalization_bonus: i64 = 4
+    /// For matching a character in the needle's own case.
+    pub matching_case_bonus: i64 = 4
+    /// For a haystack that is the needle exactly.
+    pub exact_match_bonus: i64 = 8
+}
+
+/// How a `Matcher` matches.
+pub struct Options {
+    /// How many needle characters may be missing from a haystack that still matches; -1 for
+    /// any number, so that every haystack with one character in common matches.
+    pub max_typos: i64 = 0
+    pub scoring: Scoring = Scoring {}
+}
+
+/// A haystack that matched.
+pub struct Match {
+    /// Higher is better.
+    pub score: i64
+    /// The byte offset in the haystack where the best alignment ends.
+    pub end: i64
+    /// The haystack is the needle, case included.
+    pub exact: bool
+}
+
+/// The longest haystack aligned in full; a longer one is matched greedily, from its start.
+const MAX_ALIGNED: i64 = 512
+
+/// The width of a column of the alignment matrix, as frizbee's SIMD registers hold 16 lanes:
+/// some of its scores depend on where these columns fall.
+const LANES: i64 = 16
+
+/// One needle, matched against many haystacks. Its buffers are reused, so `score` takes it as
+/// `mut`.
+pub struct Matcher {
+    needle: List<u8>
+    /// Each needle byte with the case of an ASCII letter flipped.
+    flipped: List<u8>
+    options: Options
+    scores: List<i64>
+    masks: List<bool>
+    /// Columns of 16 in the matrix of the last haystack, the first all zero.
+    cols: i64
+
+    /// How `needle` matches `haystack`, or `None` when it does not.
+    ///
+    /// ```uni
+    /// var m = fuzzy.matcher("mn")
+    /// assert m.score("main.uni")!.score > m.score("domain.uni")!.score
+    /// assert m.score("readme") == None
+    /// var exact = fuzzy.matcher("foo")
+    /// assert exact.score("foo")!.exact
+    /// ```
+    pub fn score(mut self, haystack: str): Match? {
+        const m = self.needle.len
+        const n = haystack.len
+        if m == 0 {
+            return Match { score: 0, end: 0, exact: false }
+        }
+        const max_typos = self.options.max_typos
+        if max_typos >= 0 {
+            if n < m - max_typos {
+                return None
+            }
+            if !self.prefilter(haystack, max_typos) {
+                return None
+            }
+        }
+        if n == 0 {
+            return None
+        }
+        // Without typos, frizbee starts at the first 16-byte piece that holds the needle's
+        // first character, which moves where the prefix bonus falls.
+        var skipped = 0
+        if max_typos == 0 {
+            skipped = self.first_piece(haystack)
+        }
+        const rest = haystack[skipped * LANES..n]
+        if rest.len > MAX_ALIGNED {
+            return self.greedy(haystack)
+        }
+        var score = self.align(rest)
+        if score == 0 {
+            return None
+        }
+        if max_typos >= 0 && !self.has_path(score, max_typos) {
+            return None
+        }
+        const end = self.end_of(score) + skipped * LANES
+        const exact = n <= LANES && n == m && haystack == String.from_utf8_lossy(self.needle)
+        if exact {
+            score += self.options.scoring.exact_match_bonus
+        }
+        return Match { score: score, end: end, exact: exact }
+    }
+
+    fn has_char(self, haystack: str, from: i64, to: i64, k: i64): bool {
+        for i in from..to {
+            const b = haystack[i]
+            if b == self.needle[k] || b == self.flipped[k] {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The 16-byte piece of the haystack where the needle's first character first appears.
+    fn first_piece(self, haystack: str): i64 {
+        const n = haystack.len
+        var c = 0
+        while c * LANES < n {
+            const to = if (c + 1) * LANES < n { (c + 1) * LANES } else { n }
+            if self.has_char(haystack, c * LANES, to, 0) {
+                return c
+            }
+            c += 1
+        }
+        return 0
+    }
+
+    /// frizbee's quick test before the alignment: each needle character must be in the
+    /// haystack, in order from one 16-byte piece to the next but in any order within one; up
+    /// to `max_typos` of them may be missing, and with 3 or more anything passes.
+    fn prefilter(self, haystack: str, max_typos: i64): bool {
+        const n = haystack.len
+        const m = self.needle.len
+        if n == 0 {
+            return true
+        }
+        if max_typos >= 3 {
+            return true
+        }
+        const pieces = (n + LANES - 1) / LANES
+        var k = 0
+        if max_typos == 0 {
+            for c in 0..pieces {
+                const to = if (c + 1) * LANES < n { (c + 1) * LANES } else { n }
+                while k < m && self.has_char(haystack, c * LANES, to, k) {
+                    k += 1
+                }
+                if k >= m {
+                    return true
+                }
+            }
+            return k >= m
+        }
+        var typos = 0
+        while true {
+            for c in 0..pieces {
+                const to = if (c + 1) * LANES < n { (c + 1) * LANES } else { n }
+                while k < m && self.has_char(haystack, c * LANES, to, k) {
+                    k += 1
+                }
+                if k >= m {
+                    return true
+                }
+            }
+            typos += 1
+            if typos > max_typos {
+                return false
+            }
+            k += 1
+            if k >= m {
+                return true
+            }
+        }
+        return true
+    }
+
+    /// The best alignment's score, filling the matrix: a row for each needle character and
+    /// one of zeros above, and columns of 16 haystack bytes, the bytes past the end zero, with
+    /// a column of zeros in front. Gaps along a row reach across 1, 2, 4 and 8 places within a
+    /// column at a time, and from the column before, as frizbee's registers do.
+    fn align(mut self, haystack: str): i64 {
+        const s = self.options.scoring
+        const m = self.needle.len
+        const n = haystack.len
+        const pieces = (n + LANES - 1) / LANES
+        const cols = pieces + 1
+        const stride = cols * LANES
+        self.cols = cols
+        const size = (m + 1) * stride
+        if self.scores.len < size {
+            self.scores = List<i64>.filled(0, size)
+            self.masks = List<bool>.filled(false, size)
+        }
+        for i in 0..stride {
+            self.scores[i] = 0
+            self.masks[i] = false
+        }
+        for r in 1..=m {
+            for l in 0..LANES {
+                self.scores[r * stride + l] = 0
+                self.masks[r * stride + l] = false
+            }
+        }
+        const gap_open = s.gap_open_penalty - s.gap_extend_penalty
+        var best = 0
+        var prev_lower = false
+        var prev_delim = false
+        var bytes = List<i64>.filled(0, LANES)
+        var bonus = List<i64>.filled(0, LANES)
+        var prev_row = List<i64>.filled(0, LANES)
+        var up_gap = List<bool>.filled(false, LANES)
+        var row = List<i64>.filled(0, LANES)
+        var next = List<i64>.filled(0, LANES)
+        var mm = List<bool>.filled(false, LANES)
+        var lower = List<bool>.filled(false, LANES)
+        var delim = List<bool>.filled(false, LANES)
+        for c in 1..cols {
+            for l in 0..LANES {
+                const pos = (c - 1) * LANES + l
+                const b = if pos < n { haystack[pos] as i64 } else { 0 }
+                bytes[l] = b
+                const is_upper = b >= 65 && b <= 90
+                lower[l] = b >= 97 && b <= 122
+                const is_digit = b >= 48 && b <= 57
+                delim[l] = !(is_upper || lower[l] || is_digit || b > 127)
+                const before_lower = if l > 0 { lower[l - 1] } else { prev_lower }
+                const before_delim = if l > 0 { delim[l - 1] } else { prev_delim }
+                var x = s.match_score + s.mismatch_penalty
+                if is_upper && before_lower {
+                    x += s.capitalization_bonus
+                }
+                if before_delim && !delim[l] {
+                    x += s.delimiter_bonus
+                }
+                if c == 1 && l == 0 {
+                    x += s.prefix_bonus
+                }
+                bonus[l] = x
+            }
+            prev_lower = lower[LANES - 1]
+            prev_delim = delim[LANES - 1]
+            for l in 0..LANES {
+                prev_row[l] = 0
+                up_gap[l] = false
+            }
+            for r in 1..=m {
+                const c1 = self.needle[r - 1] as i64
+                const c2 = self.flipped[r - 1] as i64
+                const here = r * stride + c * LANES
+                const left = r * stride + (c - 1) * LANES
+                const diag_left = (r - 1) * stride + (c - 1) * LANES + LANES - 1
+                for l in 0..LANES {
+                    mm[l] = bytes[l] == c1 || bytes[l] == c2
+                    var d = if l > 0 { prev_row[l - 1] } else { self.scores[diag_left] }
+                    if mm[l] {
+                        d += bonus[l]
+                    }
+                    d = sat(d - s.mismatch_penalty)
+                    if bytes[l] == c1 {
+                        d += s.matching_case_bonus
+                    }
+                    var u = sat(prev_row[l] - s.gap_extend_penalty)
+                    if up_gap[l] {
+                        u = sat(u - gap_open)
+                    }
+                    row[l] = if d > u { d } else { u }
+                }
+                var k = 1
+                while k < LANES {
+                    const extend = s.gap_extend_penalty * k
+                    for l in 0..LANES {
+                        var src = 0
+                        var src_mask = false
+                        if l >= k {
+                            src = row[l - k]
+                            src_mask = mm[l - k]
+                        } else {
+                            src = self.scores[left + LANES - k + l]
+                            src_mask = self.masks[left + LANES - k + l]
+                        }
+                        const pen = extend + if src_mask { gap_open } else { 0 }
+                        const decayed = sat(src - pen)
+                        next[l] = if decayed > row[l] { decayed } else { row[l] }
+                    }
+                    for l in 0..LANES {
+                        row[l] = next[l]
+                    }
+                    k *= 2
+                }
+                for l in 0..LANES {
+                    self.scores[here + l] = row[l]
+                    self.masks[here + l] = mm[l]
+                    prev_row[l] = row[l]
+                    up_gap[l] = mm[l]
+                }
+            }
+            for l in 0..LANES {
+                if row[l] > best {
+                    best = row[l]
+                }
+            }
+        }
+        return best
+    }
+
+    /// The first place in the last row that holds `score`, counted from the first column of
+    /// zeros.
+    fn place_of(self, score: i64): i64 {
+        const stride = self.cols * LANES
+        const last = self.needle.len * stride
+        for c in 1..self.cols {
+            for l in 0..LANES {
+                if self.scores[last + c * LANES + l] == score {
+                    return c * LANES + l
+                }
+            }
+        }
+        return 0
+    }
+
+    fn end_of(self, score: i64): i64 {
+        const p = self.place_of(score)
+        return if p >= LANES { p - LANES } else { 0 }
+    }
+
+    /// Walks the best alignment back from its end, counting needle characters skipped or
+    /// mismatched; whether there are no more than `max_typos`.
+    fn has_path(self, score: i64, max_typos: i64): bool {
+        const stride = self.cols * LANES
+        var row = self.needle.len
+        var col = self.place_of(score)
+        var typos = 0
+        var current = score
+        while true {
+            if row == 0 {
+                return true
+            }
+            if typos > max_typos {
+                return false
+            }
+            if col < LANES || current == 0 {
+                return typos + row <= max_typos
+            }
+            if self.masks[row * stride + col] {
+                row -= 1
+                col -= 1
+                current = self.scores[row * stride + col]
+                continue
+            }
+            const diag = self.scores[(row - 1) * stride + col - 1]
+            const left = self.scores[row * stride + col - 1]
+            const up = self.scores[(row - 1) * stride + col]
+            if diag >= left && diag >= up {
+                row -= 1
+                col -= 1
+                if diag >= current {
+                    typos += 1
+                }
+                current = diag
+            } else if left >= up {
+                col -= 1
+                current = left
+            } else {
+                typos += 1
+                row -= 1
+                current = up
+            }
+        }
+        return true
+    }
+
+    /// frizbee's matching for long haystacks: each needle character at its first place.
+    fn greedy(self, haystack: str): Match? {
+        const s = self.options.scoring
+        const m = self.needle.len
+        const n = haystack.len
+        var score = 0
+        var at = 0
+        var last = 0
+        var delim_on = false
+        var prev_lower = false
+        var prev_delim = false
+        for k in 0..m {
+            const start = at
+            var found = false
+            while at <= n - m + k {
+                const b = haystack[at]
+                const is_delim = b == ' ' || b == '/' || b == '.' || b == ',' || b == '_' || b == '-' || b == ':'
+                const is_upper = b >= 'A' && b <= 'Z'
+                const is_lower = b >= 'a' && b <= 'z'
+                if !is_delim {
+                    delim_on = true
+                }
+                if b != self.needle[k] && b != self.flipped[k] {
+                    prev_delim = delim_on && is_delim
+                    prev_lower = is_lower
+                    at += 1
+                    continue
+                }
+                score += s.match_score
+                if at != start && k != 0 {
+                    const gap = at - start - 1
+                    score = sat(score - (s.gap_open_penalty + s.gap_extend_penalty * (if gap > 0 { gap } else { 0 })))
+                }
+                if b == self.needle[k] {
+                    score += s.matching_case_bonus
+                }
+                if is_upper && prev_lower {
+                    score += s.capitalization_bonus
+                }
+                if at == 0 {
+                    score += s.prefix_bonus
+                }
+                if prev_delim && !is_delim {
+                    score += s.delimiter_bonus
+                }
+                prev_delim = delim_on && is_delim
+                prev_lower = is_lower
+                last = at
+                at += 1
+                found = true
+                break
+            }
+            if !found {
+                return None
+            }
+        }
+        return Match { score: score, end: last, exact: false }
+    }
+}
+
+fn lower_byte(b: u8): u8 {
+    return if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+fn sat(x: i64): i64 {
+    return if x < 0 { 0 } else { x }
+}
+
+/// A matcher for `needle`.
+pub fn matcher(needle: str, options: Options = Options {}): Matcher {
+    var bytes = List<u8>.new()
+    var flipped = List<u8>.new()
+    for b in needle.bytes() {
+        bytes.push(b)
+        if b >= 'a' && b <= 'z' {
+            flipped.push(b - 32)
+        } else if b >= 'A' && b <= 'Z' {
+            flipped.push(b + 32)
+        } else {
+            flipped.push(b)
+        }
+    }
+    return Matcher { needle: bytes, flipped: flipped, options: options.copy(), scores: [], masks: [], cols: 0 }
+}
+
+/// A file or directory for `find`.
+pub struct Item {
+    /// Its path in the project, with `/` between names; a directory's without `/` at its end.
+    pub path: String
+    /// When it last changed, in milliseconds since 1970-01-01T00:00:00Z. Of two files with the
+    /// same score, the one changed in a later second ranks first.
+    pub modified_ms: i64 = 0
+    /// It has changes git has not committed, or git does not track it: it ranks a little
+    /// higher.
+    pub changed: bool = false
+}
+
+/// One result of `find`.
+pub struct Hit {
+    /// Its place in the list it came from.
+    pub index: i64
+    /// It came from the directories, not the files.
+    pub is_dir: bool
+    pub score: i64
+}
+
+/// What `find` found.
+pub struct Found {
+    /// The best, best first, as many as asked for.
+    pub hits: List<Hit>
+    /// How many files and directories matched in all.
+    pub total: i64
+}
+
+/// A query as `find` reads it.
+struct Query {
+    /// The words to match; empty when only constraints were given.
+    parts: List<String>
+    /// `*.ext`: a file passes with any of them.
+    extensions: List<String>
+    /// The other constraints, all of which must hold: `(negated, kind, text)` where kind is
+    /// `"ext"`, `"glob"` or `"text"`.
+    rest: List<(bool, String, String)>
+}
+
+fn has_wildcards(s: str): bool {
+    return s.contains("*") || s.contains("?") || s.contains("[") || s.contains("\{")
+}
+
+/// A constraint in a word of the query: `"ext"`, `"glob"`, or `"none"` for one that is
+/// recognized and dropped.
+struct Constraint {
+    kind: String
+    text: String
+}
+
+fn constraint(kind: str, text: str): Constraint? {
+    return Constraint { kind: kind.copy(), text: text.copy() }
+}
+
+fn constraint_of(token: str): Constraint? {
+    if token.starts_with("\\") && token.len > 1 {
+        return None
+    }
+    if token.starts_with("*") {
+        if token == "*" || token == "*." {
+            return None
+        }
+        if token.len > 2 && token.starts_with("*.") && !has_wildcards(token[2..token.len]) {
+            return constraint("ext", token[2..token.len])
+        }
+        return constraint("glob", token)
+    }
+    if has_wildcards(token) {
+        return constraint("glob", token)
+    }
+    if const colon = token.find(":") {
+        const key = token[0..colon]
+        if key == "type" || key == "status" || key == "st" || key == "g" || key == "git" {
+            // Filters by file type and git status are not supported: the word is dropped.
+            return constraint("none", "")
+        }
+    }
+    return None
+}
+
+/// The word without a location at its end: `main.uni:12`, `main.uni:12:4`, `main.uni:3-9`
+/// or `main.uni(12)` is `main.uni`.
+fn without_location(word: str): str {
+    var q = word
+    while q.len > 0 && (q.ends_with(":") || q.ends_with("-") || q.ends_with("(")) {
+        q = q[0..q.len - 1]
+    }
+    if const colon = q.find(":") {
+        const loc = q[colon + 1..q.len]
+        if is_location(loc) {
+            return q[0..colon]
+        }
+    }
+    if q.ends_with(")") {
+        var i = q.len - 1
+        while i > 0 && q[i] != '(' {
+            i -= 1
+        }
+        if q[i] == '(' {
+            const inner = q[i + 1..q.len - 1]
+            const parts = inner.split(",").to_list()
+            if parts.len <= 2 && parts.iter().all((p) => is_number(p)) {
+                return q[0..i]
+            }
+        }
+    }
+    return q
+}
+
+fn is_number(s: str): bool {
+    return i64.parse(s).is_ok()
+}
+
+fn is_location(loc: str): bool {
+    if const dash = loc.find("-") {
+        const a = loc[0..dash]
+        const b = loc[dash + 1..loc.len]
+        if b.contains("-") {
+            return false
+        }
+        if a.contains(":") && b.contains(":") {
+            return is_pair(a) && is_pair(b)
+        }
+        if a.contains(":") {
+            return is_pair(a) && is_number(b)
+        }
+        return is_number(a) && is_number(b)
+    }
+    if loc.contains(":") {
+        return is_pair(loc)
+    }
+    return is_number(loc)
+}
+
+fn is_pair(s: str): bool {
+    const parts = s.split(":").to_list()
+    return parts.len == 2 && is_number(parts[0]) && is_number(parts[1])
+}
+
+fn parse_query(text: str): Query {
+    var q = Query { parts: [], extensions: [], rest: [] }
+    const t = text.trim()
+    var words = List<String>.new()
+    for w in t.split(" ") {
+        for x in w.split("\t") {
+            if x.len > 0 {
+                words.push(x.copy())
+            }
+        }
+    }
+    if words.len == 0 {
+        return q
+    }
+    for w in words {
+        if w.starts_with("!") && w.len > 1 {
+            const inner = w[1..w.len]
+            if const c = constraint_of(inner) {
+                if c.kind != "none" {
+                    q.rest.push((true, c.kind.copy(), c.text.copy()))
+                }
+            } else {
+                q.rest.push((true, "text".copy(), inner.copy()))
+            }
+            continue
+        }
+        if const c = constraint_of(w) {
+            if c.kind == "ext" {
+                q.extensions.push(c.text.copy())
+            } else if c.kind == "glob" {
+                q.rest.push((false, c.kind.copy(), c.text.copy()))
+            }
+            continue
+        }
+        q.parts.push(w.copy())
+    }
+    if q.parts.len > 0 {
+        const last = q.parts.len - 1
+        q.parts[last] = without_location(q.parts[last]).copy()
+        if q.parts.iter().all((p) => p.len == 0) {
+            q.parts.clear()
+        }
+    }
+    return q
+}
+
+/// Whether a glob matches a whole path, `*` and `**` matching any run of characters, `/`
+/// included, as fff's globs do.
+fn glob_path(p: str, n: str): bool {
+    var pi = 0
+    var ni = 0
+    var star_p = -1
+    var star_n = 0
+    while ni < n.len {
+        if pi < p.len && p[pi] == '*' {
+            while pi < p.len && p[pi] == '*' {
+                pi += 1
+            }
+            star_p = pi
+            star_n = ni
+            continue
+        }
+        if pi < p.len && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1
+            ni += 1
+            continue
+        }
+        if star_p >= 0 {
+            star_n += 1
+            ni = star_n
+            pi = star_p
+            continue
+        }
+        return false
+    }
+    while pi < p.len && p[pi] == '*' {
+        pi += 1
+    }
+    return pi == p.len
+}
+
+fn has_extension(name: str, ext: str): bool {
+    return name.len > ext.len && name.ends_with(ext) && name[name.len - ext.len - 1] == '.'
+}
+
+fn contains_ignoring_case(hay: str, needle: str): bool {
+    return hay.to_lower().contains(needle.to_lower())
+}
+
+fn base_of(p: str): str {
+    var i = p.len
+    while i > 0 && p[i - 1] != '/' {
+        i -= 1
+    }
+    return p[i..p.len]
+}
+
+fn passes(q: Query, p: str, is_dir: bool): bool {
+    if q.extensions.len > 0 {
+        if is_dir {
+            return false
+        }
+        var found_ext = false
+        for e in q.extensions {
+            if has_extension(base_of(p), e) {
+                found_ext = true
+            }
+        }
+        if !found_ext {
+            return false
+        }
+    }
+    for (negated, kind, value) in q.rest {
+        var raw = false
+        if kind == "glob" {
+            raw = glob_path(value, p)
+        } else if kind == "ext" {
+            raw = !is_dir && has_extension(base_of(p), value)
+        } else {
+            raw = contains_ignoring_case(p, value)
+        }
+        if raw == negated {
+            return false
+        }
+    }
+    return true
+}
+
+/// The file names that get a small bonus as a folder's entry point.
+fn is_entry_point(name: str): bool {
+    const names = ["mod.rs", "lib.rs", "main.rs", "index.js", "index.jsx", "index.ts", "index.tsx", "index.mjs", "index.cjs", "index.vue", "__init__.py", "__main__.py", "main.go", "main.c", "index.php", "main.rb", "index.rb"]
+    return names.contains(name)
+}
+
+/// A candidate's match against every word: the average score, where the first word's match
+/// ended, and whether every word matched exactly.
+struct Scored {
+    index: i64
+    score: i64
+    end: i64
+    exact: bool
+}
+
+fn match_words(parts: [String], haystacks: [String], options: Options): List<Scored> {
+    var out = List<Scored>.new()
+    var valid = List<String>.new()
+    for p in parts {
+        if p.len >= 2 {
+            valid.push(p.copy())
+        }
+    }
+    if valid.len == 0 {
+        return out
+    }
+    var first = matcher(valid[0], options)
+    for i, h in haystacks {
+        if const m = first.score(h) {
+            out.push(Scored { index: i, score: m.score, end: m.end, exact: m.exact })
+        }
+    }
+    const total = valid.len
+    for k in 1..valid.len {
+        var o = options.copy()
+        if o.max_typos > valid[k].len as i64 {
+            o.max_typos = valid[k].len as i64
+        }
+        var mk = matcher(valid[k], o)
+        var next = List<Scored>.new()
+        for prev in out {
+            if const m = mk.score(haystacks[prev.index]) {
+                next.push(Scored { index: prev.index, score: (prev.score + m.score) / total, end: prev.end, exact: prev.exact && m.exact })
+            }
+        }
+        if next.len == 0 {
+            return next
+        }
+        out = next
+    }
+    return out
+}
+
+/// A hit with what ties are broken by.
+struct Ranked {
+    hit: Hit
+    seconds: i64
+}
+
+/// Ranks `files` and `dirs` for `query` as the fff file finder does, and gives the best
+/// `limit` of them with the number that matched. Each word of the query must match a path
+/// (words shorter than two characters are left out of the matching), and the score is the
+/// average of the words'. A file scores more when the first word matches in its name (40 %
+/// more when it is the whole name) and when it has changes (15 %); a directory, matched as
+/// its path with `/` at the end, when the word matches in its last name. Up to a quarter of the
+/// query's length in characters, from 2 to 6, may be missing from a match. A query of
+/// constraints alone keeps every path that passes them, scored 0. Files and directories with
+/// the same score keep their order, files first.
+///
+/// ```uni
+/// const files = [
+///     fuzzy.Item { path: "src/util/strings.uni" },
+///     fuzzy.Item { path: "src/main.uni" },
+///     fuzzy.Item { path: "docs/main.md" },
+/// ]
+/// const dirs = [fuzzy.Item { path: "src" }, fuzzy.Item { path: "src/util" }]
+/// const found = fuzzy.find("main *.uni", files, dirs, 5)
+/// assert found.hits[0].index == 1
+/// assert fuzzy.find("util", files, dirs, 1).hits[0].is_dir
+/// ```
+pub fn find(query: str, files: [Item], dirs: [Item], limit: i64): Found {
+    const q = parse_query(query)
+    var file_paths = List<String>.new()
+    var file_index = List<i64>.new()
+    for i, f in files {
+        if passes(q, f.path, false) {
+            file_paths.push(f.path.copy())
+            file_index.push(i)
+        }
+    }
+    var dir_paths = List<String>.new()
+    var dir_index = List<i64>.new()
+    for i, d in dirs {
+        const p = if d.path.len == 0 { String.new() } else { "{d.path}/" }
+        if passes(q, p, true) {
+            dir_paths.push(p)
+            dir_index.push(i)
+        }
+    }
+    var ranked_files = List<Ranked>.new()
+    var ranked_dirs = List<Ranked>.new()
+    var valid_words = 0
+    for p in q.parts {
+        if p.len >= 2 {
+            valid_words += 1
+        }
+    }
+    if valid_words == 0 {
+        // Constraints alone, or nothing: every path that passes, scored 0.
+        for j in 0..file_paths.len {
+            ranked_files.push(Ranked { hit: Hit { index: file_index[j], is_dir: false, score: 0 }, seconds: files[file_index[j]].modified_ms / 1000 })
+        }
+        for j in 0..dir_paths.len {
+            ranked_dirs.push(Ranked { hit: Hit { index: dir_index[j], is_dir: true, score: 0 }, seconds: 0 })
+        }
+    } else {
+        // fff allows a quarter of the first word's length, from 2 to 6.
+        var typos = q.parts[0].len / 4
+        if typos < 2 {
+            typos = 2
+        }
+        if typos > 6 {
+            typos = 6
+        }
+        var uppercase = false
+        for p in q.parts {
+            if p.to_lower() != p {
+                uppercase = true
+            }
+        }
+        const options = Options {
+            max_typos: typos,
+            scoring: Scoring { capitalization_bonus: if uppercase { 8 } else { 0 }, matching_case_bonus: if uppercase { 4 } else { 0 } },
+        }
+        // Files take the first word as fff does, directories the first word matched.
+        const main = q.parts[0].copy()
+        const main_len = main.len
+        var dir_main = String.new()
+        for p in q.parts {
+            if p.len >= 2 && dir_main.len == 0 {
+                dir_main = p.copy()
+            }
+        }
+        const has_slash = q.parts.iter().any((p) => p.contains("/"))
+        const matches = match_words(q.parts, file_paths, options)
+        // The matches that ended before the file name: does the first word match the name too?
+        var name_matcher = matcher(main, options)
+        for sm in matches {
+            const p = file_paths[sm.index]
+            const item = files[file_index[sm.index]]
+            const base = sm.score
+            const name_start = p.len - base_of(p).len
+            // Where the first word's match starts, as fff estimates it (never before 0).
+            const start = sat(sm.end - (main_len - 1))
+            var in_name = start >= name_start
+            var fallback: Match? = None
+            if !in_name && !has_slash && matches.len <= 15000 {
+                fallback = name_matcher.score(base_of(p))
+                in_name = fallback != None
+            }
+            const name_len = p.len - name_start
+            var exact_name = false
+            if fallback != None {
+                exact_name = base_of(p) == main
+            } else if in_name && main_len == name_len {
+                exact_name = base_of(p).to_lower() == main.to_lower()
+            }
+            var name_bonus = 0
+            if exact_name {
+                name_bonus = base / 5 * 2
+            } else if in_name {
+                var most = base / 6
+                if most > 30 {
+                    most = 30
+                }
+                if const f = fallback {
+                    const possible = main_len * 16
+                    const quality = if f.score < possible { f.score } else { possible }
+                    name_bonus = most * quality / possible
+                } else {
+                    name_bonus = most
+                }
+            } else if name_len >= 5 && name_len <= 11 && is_entry_point(base_of(p)) {
+                name_bonus = base * 5 / 100
+            }
+            const changed_bonus = if item.changed { base * 15 / 100 } else { 0 }
+            var path_bonus = 0
+            if has_slash {
+                var common = 0
+                while common < main_len && common < p.len && lower_byte(main[main_len - 1 - common]) == lower_byte(p[p.len - 1 - common]) {
+                    common += 1
+                }
+                if common > 10 && main_len > 0 {
+                    const coverage = common * 100 / main_len
+                    if coverage >= 30 {
+                        path_bonus = base * coverage / 100
+                    }
+                }
+            }
+            const total = base + changed_bonus + name_bonus + path_bonus
+            ranked_files.push(Ranked { hit: Hit { index: file_index[sm.index], is_dir: false, score: total }, seconds: item.modified_ms / 1000 })
+        }
+        const dir_matches = match_words(q.parts, dir_paths, options)
+        for sm in dir_matches {
+            const p = dir_paths[sm.index]
+            const base = sm.score
+            const trimmed = p[0..p.len - 1]
+            const last_start = trimmed.len - base_of(trimmed).len
+            const start = sat(sm.end - (dir_main.len - 1))
+            const in_name = start >= last_start
+            const name = p[last_start..p.len]
+            const exact_name = in_name && dir_main.len == name.len && name.to_lower() == dir_main.to_lower()
+            var name_bonus = 0
+            if exact_name {
+                name_bonus = base / 5 * 2
+            } else if in_name {
+                name_bonus = base / 6
+            }
+            ranked_dirs.push(Ranked { hit: Hit { index: dir_index[sm.index], is_dir: true, score: base + name_bonus }, seconds: 0 })
+        }
+    }
+    const total = ranked_files.len + ranked_dirs.len
+    ranked_files.sort_by((a, b) => a.hit.score > b.hit.score || (a.hit.score == b.hit.score && a.seconds > b.seconds))
+    ranked_dirs.sort_by((a, b) => a.hit.score > b.hit.score)
+    var merged = List<Hit>.new()
+    var keep = (limit * 2)
+    var i = 0
+    while i < ranked_files.len && i < keep {
+        merged.push(ranked_files[i].hit.copy())
+        i += 1
+    }
+    i = 0
+    while i < ranked_dirs.len && i < keep {
+        merged.push(ranked_dirs[i].hit.copy())
+        i += 1
+    }
+    merged.sort_by((a, b) => a.score > b.score)
+    var hits = List<Hit>.new()
+    for h in merged {
+        if hits.len >= limit {
+            break
+        }
+        hits.push(h.copy())
+    }
+    return Found { hits: hits, total: total }
+}
+
+test "frizbee's scores: prefix, delimiter and gap" {
+    var m = matcher("foo")
+    // Each character: 12, and 4 in the needle's case; the first with the prefix bonus (12),
+    // and the exact match +8. The same values as frizbee's.
+    const exact = m.score("foo")!
+    assert exact.score == 68 && exact.exact && exact.end == 2
+    // After the delimiter `/`, 4 instead of the prefix bonus.
+    const later = m.score("a/foo")!
+    assert later.score == 52 && later.end == 4 && !later.exact
+    assert m.score("bar") == None
+}
+
+test "typos are forgiven up to the limit" {
+    var strict = matcher("main")
+    assert strict.score("man") == None
+    var loose = matcher("main", Options { max_typos: 2 })
+    assert loose.score("man") != None
+    assert loose.score("xyz") == None
+}
+
+test "queries: words, extensions, negation and locations" {
+    const q = parse_query("src main.uni:12 *.uni !test")
+    assert q.parts == ["src", "main.uni"]
+    assert q.extensions == ["uni"]
+    assert q.rest.len == 1
+    assert without_location("a.rs:3:4") == "a.rs" && without_location("a.rs(7)") == "a.rs"
+    assert without_location("a:b") == "a:b"
+    assert glob_path("src/**/*.uni", "src/a/b.uni") && !glob_path("*.md", "a.uni")
+}

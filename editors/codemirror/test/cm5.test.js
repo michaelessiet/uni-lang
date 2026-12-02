@@ -63,6 +63,16 @@ test("fixture tokens", () => {
   assert.equal(styleOf('c"/tmp/file"'.slice(0, 2), 'c"/tmp/file"'), "string")
 })
 
+test("C interop: @export, extern struct, C function pointer types, C struct literals", () => {
+  assert.equal(styleOf("@export", '@export("lib_scale")'), "meta")
+  assert.equal(styleOf("extern", "extern struct Vec2"), "keyword")
+  assert.equal(styleOf("Vec2", "extern struct Vec2"), "type")
+  assert.equal(styleOf("extern", "cmp: extern fn"), "keyword")
+  assert.equal(styleOf("fn", "cmp: extern fn"), "keyword")
+  assert.equal(styleOf("i32", "*void): i32"), "type")
+  assert.equal(styleOf("CGRect", "c.CGRect {"), "type")
+})
+
 test("a keyword after a dot or before a colon is a name", () => {
   assert.equal(styleOf("type", "type: str"), "property")
   assert.equal(styleOf("type", "self.type"), "property")

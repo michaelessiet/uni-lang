@@ -174,6 +174,22 @@
           (types (mapcar #'car (cdr (assoc "Types" index)))))
      (should (member "main" functions))
      (should (member "describe" functions))
-     (should (member "Token" types)))))
+     (should (member "Token" types))
+     (should (member "scale" functions))
+     (should (member "sort" functions))
+     (should (member "Vec2" types)))))
+
+(ert-deftest uni-test-c-interop ()
+  (uni-test-with-fixture
+   (should (eq (uni-test-face "@export" "@export(\"lib_scale\")") 'uni-attribute-face))
+   (should (eq (uni-test-face "lib_scale" "@export(\"lib_scale\")") 'font-lock-string-face))
+   (should (eq (uni-test-face "extern" "extern struct Vec2") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "struct" "extern struct Vec2") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "Vec2" "extern struct Vec2") 'font-lock-type-face))
+   (should (eq (uni-test-face "sort" "extern fn sort") 'font-lock-function-name-face))
+   (should (eq (uni-test-face "extern" "cmp: extern fn") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "fn" "cmp: extern fn") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "i32" "*void): i32") 'font-lock-type-face))
+   (should (eq (uni-test-face "CGRect" "c.CGRect {") 'font-lock-type-face))))
 
 ;;; uni-mode-test.el ends here

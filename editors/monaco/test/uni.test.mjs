@@ -144,3 +144,14 @@ test("comments, numbers, attributes", () => {
   assert.equal(typeOf("10", "0..10"), "number")
   assert.equal(typeOf("@inline"), "annotation")
 })
+
+test("C interop: @export, extern struct, C function pointer types, C struct literals", () => {
+  assert.equal(typeOf("@export", '@export("lib_scale")'), "annotation")
+  assert.equal(typeOf("lib_scale", '@export("lib_scale")'), "string")
+  assert.equal(typeOf("extern", "extern struct Vec2"), "keyword")
+  assert.equal(typeOf("Vec2", "extern struct Vec2"), "type.declaration")
+  assert.equal(typeOf("extern", "cmp: extern fn"), "keyword")
+  assert.equal(typeOf("fn", "cmp: extern fn"), "keyword")
+  assert.equal(typeOf("i32", "*void): i32"), "type")
+  assert.equal(typeOf("CGRect", "c.CGRect {"), "type")
+})

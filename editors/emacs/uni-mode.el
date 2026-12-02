@@ -304,8 +304,8 @@ the buffer is saved and `uni fmt' rewrites its file."
   "Keymap for `uni-mode'.")
 
 (defvar uni-imenu-generic-expression
-  `(("Functions" ,(concat "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:unsafe\\s-+\\)?\\(?:async\\s-+\\)?fn\\s-+\\(" uni--name-regexp "\\)") 1)
-    ("Types" "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:struct\\|enum\\|interface\\|type\\)\\s-+\\([A-Z][A-Za-z0-9_]*\\)" 1)
+  `(("Functions" ,(concat "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:extern\\s-+\\)?\\(?:unsafe\\s-+\\)?\\(?:async\\s-+\\)?fn\\s-+\\(" uni--name-regexp "\\)") 1)
+    ("Types" "^\\s-*\\(?:\\(?:pub\\|export\\)\\s-+\\)?\\(?:extern\\s-+\\)?\\(?:struct\\|enum\\|interface\\|type\\)\\s-+\\([A-Z][A-Za-z0-9_]*\\)" 1)
     ("Tests" "^test\\s-+\"\\([^\"\n]*\\)\"" 1))
   "How imenu finds the declarations of a Uni file.")
 
