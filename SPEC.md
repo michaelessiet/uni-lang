@@ -1885,11 +1885,21 @@ Inside an `unsafe { }` block or an `unsafe fn` you may additionally: <!--§14/un
   `arena.release()`, which frees everything at once; <!--§14/arena-ops-->
 - call C functions and `extern` functions; <!--§14/c-calls-->
 - cast between pointer types, and between pointers and `u64` or `i64`, with
-  `as`. <!--§14/casts-->
+  `as`; <!--§14/casts-->
+- index a list, array, slice or text without a release build's bounds check,
+  with `x.get_unchecked(i)` and `x.get_unchecked(a..b)`. <!--§14/get-unchecked-->
 
 Raw pointers are never checked, in any build. Calling an `unsafe fn` requires
 an `unsafe` block (E0602); the operations above outside one are E0601. Pointer
 types, `null` and comparing pointers need no `unsafe`. <!--§14/unchecked-->
+
+`x.get_unchecked(i)` is `x[i]` and `x.get_unchecked(a..b)` (or `a..=b`) is
+`x[a..b]`: the same element, which may be read, assigned, changed with `+=` or
+named with `mut` wherever `x[i]` may, and the same view. A release build does not
+check their bounds, and one out of bounds is undefined behaviour, as in C. A debug
+build, `uni test` and a `--checked` build check them exactly as they check
+`x[i]`, so tests still stop on the mistake. They are for the few loops where the
+check costs time the compiler cannot remove (section 15). <!--§14/get-unchecked-builds-->
 
 - `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
   (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
@@ -1970,13 +1980,14 @@ declares an item never warn, and neither do warnings in the standard library
 ## 15. Debug and release builds [core]
 
 Uni treats the following as bugs. A debug build stops with a message naming
-the file, line and values involved. A release build does not check the first
-five, and their behaviour is undefined, exactly as in C. It does check the
-last, which would otherwise let safe code read freed memory. <!--§15/bugs-->
+the file, line and values involved. A release build stops in the same way, with
+the same message, on the first and the last, which would otherwise let safe code
+read or write memory it does not own. It does not check the four between them,
+whose behaviour is then undefined, exactly as in C, and it leaves out `assert`. <!--§15/bugs-->
 
 | Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
-| Index or slice out of bounds | Trap | Unchecked |
+| Index or slice out of bounds | Trap | Trap |
 | Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
 | A shift by a negative amount or by the type's width or more | Trap | Unchecked |
 | `as` to a type that cannot hold the value | Trap | Unchecked |
@@ -1986,6 +1997,17 @@ last, which would otherwise let safe code read freed memory. <!--§15/bugs-->
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
+
+**Bounds.** Every build checks `x[i]` and `x[a..b]` on lists, arrays, slices
+and text, and the positions given to `insert`, `remove` and `swap`, and stops
+with "index 4 is out of bounds for length 4" or "slice 1..5 is out of bounds for
+length 4". The check is one comparison. In a release build, a `for i in a..b`
+loop that indexes a variable by `i`, where nothing in the loop can change that
+variable's length, tests the whole range once before the first pass; when it is
+in bounds the loop runs without checks, and when it is not the program still
+stops exactly where an index goes out of bounds, after everything before it has
+run. `x.get_unchecked(i)` (section 14) is the one form a release build does not
+check. <!--§15/bounds-->
 
 **`shared mut` and views.** The compiler follows one handle at a time, so it
 cannot see an object changed through one handle while something made through
@@ -2035,7 +2057,8 @@ and a change to it costs nothing. Leaving out a check that cannot fail changes
 nothing a program does. <!--§15/release-checks-->
 
 `uni build --release --checked` (and `uni run --release --checked`) makes an
-optimised program that keeps every check in the table above. <!--§15/checked-->
+optimised program that keeps every check in the table above, those of
+`get_unchecked` included. <!--§15/checked-->
 
 `uni run` and `uni test` build in debug mode. `uni build --release` produces
 the optimised program. <!--§15/modes-->
@@ -2062,6 +2085,7 @@ costs what the equivalent C costs. <!--§16/costs-intro-->
 | `shared mut` checks (section 15) | Where a view could be left behind: a counter update per change, a compare where the view is used, and a count around a call given part of the object | One 32-bit counter per kind of place that needs one; none otherwise |
 | `any Interface` | One indirect call per method call | One method-table pointer |
 | `.copy()` | A deep copy | A second copy |
+| Index and slice bounds checks (section 15) | One compare and branch; none in a `for i in a..b` loop that indexes a variable by `i`, whose range is tested once before the loop | None |
 | Other debug checks | None in release | None in release |
 
 ## 17. How Uni becomes C [core]
@@ -2093,8 +2117,8 @@ one file per source file, each compiled only when its C changes
 Release builds compile with full optimisation (`-O3`), and since a release
 build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
-6 promises. Debug builds add the checks in section 15 and line information
-that maps back to `.uni` files. <!--§17/release-flags-->
+6 promises. Debug builds add the checks section 15 leaves out of a release
+build, and line information that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
 written in both C and Uni, both are built with the same optimisation flags,

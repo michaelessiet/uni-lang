@@ -330,7 +330,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("import random\n\nfn main() {\n    var rng = random.seeded(7)\n    print(rng.a)\n}\n"),
       Some("import random\n\nfn main() {\n    var rng = random.seeded(7)\n    print(rng.int(1, 6))\n}\n")),
     e("E0601", "an unsafe operation outside `unsafe`",
-      "Raw pointers (`&x`, `p.*`, `p[i]`), `alloc`, `free`, `Arena` and calls to C are never checked, so they are written inside `unsafe { }` or an `unsafe fn`.",
+      "Raw pointers (`&x`, `p.*`, `p[i]`), `alloc`, `free`, `Arena` and calls to C are never checked, and `x.get_unchecked(i)` is not checked in a release build, so they are written inside `unsafe { }` or an `unsafe fn`.",
       Some("fn main() {\n    var x = 1\n    const p = &x\n    print(x)\n}\n"),
       Some("fn main() {\n    var x = 1\n    unsafe {\n        const p = &x\n        p.* = 2\n    }\n    print(x)\n}\n")),
     e("E0602", "calling an `unsafe fn` outside `unsafe`",

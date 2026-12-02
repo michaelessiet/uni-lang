@@ -1,0 +1,11 @@
+fn sum(xs: [i64]): i64 {
+    var total = 0
+    for i in 0..xs.len {
+        total += xs.get_unchecked(i)
+    }
+    return total
+}
+
+fn main() {
+    print(sum([1, 2, 3]))
+}

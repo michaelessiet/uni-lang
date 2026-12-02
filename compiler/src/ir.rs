@@ -194,6 +194,10 @@ pub enum Coerce {
     ToAny(usize),
     /// `shared T` to the `T` it holds
     SharedDeref,
+    /// The index of `x.get_unchecked(i)`, or the start of `x.get_unchecked(a..b)`: the same
+    /// `i64`, marking the `Index` or `SliceRange` it is part of as one a release build does not
+    /// check. Every other build checks it as it checks `x[i]`.
+    Unchecked,
 }
 
 impl Builtin {

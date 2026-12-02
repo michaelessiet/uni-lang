@@ -21,6 +21,12 @@ Baselines: Go 1.24 `net/http` for the server and client (bench/load/go), libpq t
 `pgbench`, `redis-benchmark` and `mariadb-slap` for the databases. Rust hyper was not
 installed.
 
+The numbers below were measured before release builds checked indexes and slices
+([decision 0011](decisions/0011-release-bounds-checks.md)). They were not measured again
+after it: the standard library's parsing indexes text much as the CSV benchmark does, and
+that benchmark ([bench/csv](../bench/csv/README.md), 5 MB, counted by valgrind) ran
+776,705,146 instructions before the change and 776,709,957 after, 0.0006% more.
+
 ## The http server
 
 `bench/load/server.uni` has four routes: `GET /plaintext` (13 bytes), `POST /echo` (parses a

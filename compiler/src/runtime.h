@@ -319,13 +319,33 @@ static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
     *cap = c;
 }
 
+/* Bounds checks, in every build. The test is one unsigned comparison (a length is never
+   negative, so a negative index compares as a huge one), marked unlikely, and the trap is a
+   separate cold function, so the code in a loop is a compare and a branch the C compiler can
+   move out of the loop or drop when it can prove the index is in range. */
+static UNI_NORETURN UNI_COLD void uni_trap_index(int64_t i, int64_t len, int line, int col) {
+    uni_trap(line, col, "index %lld is out of bounds for length %lld", (long long)i, (long long)len);
+}
+
+static UNI_NORETURN UNI_COLD void uni_trap_slice(int64_t lo, int64_t hi, int64_t len, int line, int col) {
+    uni_trap(line, col, "slice %lld..%lld is out of bounds for length %lld", (long long)lo, (long long)hi, (long long)len);
+}
+
 static inline int64_t uni_check_index(int64_t i, int64_t len, int line, int col) {
-    if (__builtin_expect(i < 0 || i >= len, 0)) uni_trap(line, col, "index %lld is out of bounds for length %lld", (long long)i, (long long)len);
+    if (__builtin_expect((uint64_t)i >= (uint64_t)len, 0)) uni_trap_index(i, len, line, col);
+    return i;
+}
+
+/* An index check in a `for` loop over the indexes: `in_range` was worked out once, before the
+   loop, and says every index the loop gives is in bounds. It does not change in the loop, so
+   the C compiler makes a copy of the loop without the check for when it holds. */
+static inline int64_t uni_check_loop_index(int64_t i, int64_t len, int64_t in_range, int line, int col) {
+    if (__builtin_expect(!in_range && (uint64_t)i >= (uint64_t)len, 0)) uni_trap_index(i, len, line, col);
     return i;
 }
 
 static inline void uni_check_slice(int64_t lo, int64_t hi, int64_t len, int line, int col) {
-    if (lo < 0 || hi < lo || hi > len) uni_trap(line, col, "slice %lld..%lld is out of bounds for length %lld", (long long)lo, (long long)hi, (long long)len);
+    if (__builtin_expect((uint64_t)hi > (uint64_t)len || (uint64_t)lo > (uint64_t)hi, 0)) uni_trap_slice(lo, hi, len, line, col);
 }
 
 static inline int64_t uni_check_step(int64_t step, int line, int col) {
