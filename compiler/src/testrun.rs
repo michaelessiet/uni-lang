@@ -997,31 +997,77 @@ impl Coverage {
             }
         }
         self.built += 1;
-        let exe = self.dir.join(format!("t{}", self.built));
-        let mut extra = vec!["--coverage".to_string()];
+        let name = format!("t{}", self.built);
+        let exe = self.dir.join(&name);
+        // Compiled to a named object, then linked: gcc and clang both name the counts files
+        // after the object (`t1.gcno`, `t1.gcda`), here in the coverage folder. Compiling and
+        // linking in one step, clang names them after a temporary object somewhere else.
+        let c_path = self.dir.join(format!("{}.c", name));
+        let obj = self.dir.join(format!("{}.o", name));
+        if let Err(e) = std::fs::write(&c_path, &fixed) {
+            ui::error(&format!("cannot write {}: {}", c_path.display(), e));
+            return None;
+        }
+        let cc = crate::cc_of(opts);
+        let mut compile = Command::new(&cc);
+        compile.args(crate::c_flags(opts)).arg("--coverage");
         if !program.c_headers.is_empty() {
             let d = Path::new(&l.src.path).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
-            extra.push(format!("-I{}", d.canonicalize().unwrap_or(d.to_path_buf()).display()));
+            compile.arg(format!("-I{}", d.canonicalize().unwrap_or(d.to_path_buf()).display()));
         }
+        compile.arg("-c").arg(&c_path).arg("-o").arg(&obj);
+        let mut link = Command::new(&cc);
+        link.args(crate::c_flags(opts)).arg("--coverage").arg(&obj).arg("-o").arg(&exe);
         for lib in &program.c_links {
-            extra.push(format!("-l{}", lib));
+            link.arg(format!("-l{}", lib));
         }
-        if crate::compile_c(&fixed, &exe, opts, &extra) {
-            Some(exe)
-        } else {
-            None
+        link.arg("-lm");
+        for (what, cmd) in [("compile", &mut compile), ("link", &mut link)] {
+            match cmd.output() {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    ui::error(&format!("internal error: the generated C did not {} for coverage. This is a compiler bug.", what));
+                    eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                    eprintln!("the generated C was kept at {}", c_path.display());
+                    return None;
+                }
+                Err(e) => {
+                    ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", cc, e));
+                    return None;
+                }
+            }
         }
+        Some(exe)
     }
 
     /// The count of every line of every Uni file the programs ran, from `gcov`.
-    fn counts(&self) -> BTreeMap<String, BTreeMap<usize, u64>> {
+    /// Also gives, when no Uni line was counted, what went wrong, to say so.
+    fn counts(&self) -> (BTreeMap<String, BTreeMap<usize, u64>>, String) {
         let mut out: BTreeMap<String, BTreeMap<usize, u64>> = BTreeMap::new();
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return out };
-        let mut gcdas: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gcda")).collect();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return (out, format!("the coverage folder {} is missing", self.dir.display())) };
+        let names: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        let mut gcdas: Vec<PathBuf> = names.iter().filter(|p| p.extension().is_some_and(|x| x == "gcda")).cloned().collect();
         gcdas.sort();
+        let mut why = if gcdas.is_empty() {
+            let mut listed: Vec<String> = names.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+            listed.sort();
+            format!("the tests wrote no .gcda files into {} (it holds: {})", self.dir.display(), listed.join(", "))
+        } else {
+            String::new()
+        };
         for g in gcdas {
-            let Ok(o) = Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).stderr(Stdio::null()).output() else { continue };
+            let o = match Command::new(&self.gcov).arg("-t").arg(g.file_name().unwrap()).current_dir(&self.dir).output() {
+                Ok(o) => o,
+                Err(e) => {
+                    why = format!("cannot run `{}`: {}", self.gcov, e);
+                    continue;
+                }
+            };
             let text = String::from_utf8_lossy(&o.stdout);
+            if !text.contains("Source:") {
+                let first: Vec<&str> = text.lines().take(3).collect();
+                why = format!("`{} -t {}` exited with {} and printed {:?}, {:?}", self.gcov, g.file_name().unwrap().to_string_lossy(), o.status, first.join(" / "), String::from_utf8_lossy(&o.stderr).trim());
+            }
             let mut file: Option<String> = None;
             for line in text.lines() {
                 let mut parts = line.splitn(3, ':');
@@ -1042,13 +1088,14 @@ impl Coverage {
                 *out.entry(f.clone()).or_default().entry(n).or_insert(0) += c;
             }
         }
-        out
+        (out, why)
     }
 
     /// Prints a line per file and writes the lcov file asked for.
     fn report(&self, o: &Options) -> bool {
         let mut files: Vec<(String, Vec<(usize, u64)>)> = vec![];
-        for (path, lines) in self.counts() {
+        let (counts, why) = self.counts();
+        for (path, lines) in counts {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let src: Vec<&str> = text.lines().collect();
             // Lines that hold only a closing bracket, a comment or nothing are not statements.
@@ -1063,6 +1110,10 @@ impl Coverage {
             if !counted.is_empty() {
                 files.push((display(&path), counted));
             }
+        }
+        if files.is_empty() {
+            let why = if why.is_empty() { format!("`{}` counted no line of a .uni file", self.gcov) } else { why };
+            ui::warning(&format!("no line was counted: {}", why));
         }
         let _ = std::fs::remove_dir_all(&self.dir);
         let (mut all, mut hit) = (0, 0);

@@ -281,7 +281,7 @@ fn profile_keeps_symbols_and_strip_removes_them() {
     assert!(text(&out.stderr).contains("(profile, "), "{}", text(&out.stderr));
     let nm = Command::new("nm").arg(dir.join("fib")).output().unwrap();
     let symbols = text(&nm.stdout);
-    let fib = symbols.lines().find(|l| l.ends_with(" fn_fib")).unwrap_or_else(|| panic!("no fn_fib symbol:\n{}", symbols));
+    let fib = symbols.lines().find(|l| l.ends_with(" fn_fib") || l.ends_with(" _fn_fib")).unwrap_or_else(|| panic!("no fn_fib symbol:\n{}", symbols));
     // Inside the function, the debug information names the Uni line.
     if have("addr2line") && cfg!(target_os = "linux") {
         let addr = u64::from_str_radix(fib.split_whitespace().next().unwrap(), 16).unwrap();

@@ -565,7 +565,7 @@ fn coverage() {
     }
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{}{}", stdout, text(&out.stderr));
-    assert!(stdout.contains("coverage\n") && stdout.contains("lib.uni ") && stdout.contains("80.0%  4/5 lines"), "{}", stdout);
+    assert!(stdout.contains("coverage\n") && stdout.contains("lib.uni ") && stdout.contains("80.0%  4/5 lines"), "{}{}", stdout, text(&out.stderr));
     let lcov = s.read("cov.lcov");
     let lib_record = lcov.split("end_of_record").find(|r| r.contains("SF:lib.uni")).unwrap_or_else(|| panic!("{}", lcov));
     for want in ["DA:2,2", "DA:3,1", "DA:5,1", "DA:6,0", "DA:8,1", "LF:5", "LH:4"] {

@@ -16,7 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux is pinned: the database steps install PostgreSQL 16 and MySQL 8.0 by name, which newer
+        # Ubuntu images do not carry.
+        os: [ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +64,7 @@ jobs:
           echo "UNI_TEST_MONGODB_URL=mongodb://root:example@127.0.0.1:27017/?authSource=admin" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: compiler
-        run: cargo test --release
+        run: cargo test --release --no-fail-fast
       # Compile time on a generated 50,000-line project, as ratios to a small build on the same
       # runner, so that checking or building a large program cannot become quadratic again
       # unnoticed (docs/compile-performance.md).
