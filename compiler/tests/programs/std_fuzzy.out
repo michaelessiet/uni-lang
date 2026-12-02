@@ -1,0 +1,19 @@
+foo in foo: 68 2 true
+foo in a/foo: 52 4 false
+foo in foo: 56 2 true
+mn in main.uni: 30 3 false
+mn in domain.uni: 18 5 false
+fbr in fooBar: 49 5 false
+comp in empty.txt: 24 2 false
+str in src/: 31 1 false
+main in index.html: 36 1 false
+main in man: 43 2 false
+main in xyz: none
+btn in package.json: 12 11 false
+main: 7 ["src/main.ts=60", "src/utils/main_helper.ts=60", "index.html=47", "docs/manual.md=38"]
+main.ts:12: 3 ["src/main.ts=128", "src/utils/main_helper.ts=94", "src/index.ts=71"]
+comp: 5 ["src/components/=60", "src/components/Button.tsx=52", "src/utils/main_helper.ts=19", "src/main.ts=17"]
+*.ts: 3 ["src/main.ts=0", "src/index.ts=0", "src/utils/main_helper.ts=0"]
+main !utils: 6 ["src/main.ts=60", "index.html=47", "docs/manual.md=38", "src/index.ts=30"]
+src main: 6 ["src/main.ts=51", "src/utils/main_helper.ts=51", "src/index.ts=38", "src/components/Button.tsx=32"]
+xyzzy: 0 []

@@ -1947,6 +1947,7 @@ impl<'a> Gen<'a> {
             F::SysFileChmod => result(None, false, format!("uni_sys_file_chmod({}, {}, {})", a[0], a[1], er)),
             F::SysFileSymlink => result(None, false, format!("uni_sys_file_symlink({}, {}, {})", a[0], a[1], er)),
             F::SysFileReadLink => result(Some("uni_String"), false, format!("uni_sys_file_read_link({}, {}, {})", a[0], vr, er)),
+            F::SysFileRealPath => result(Some("uni_String"), false, format!("uni_sys_file_real_path({}, {}, {})", a[0], vr, er)),
             F::SysTempMake => result(Some("uni_String"), false, format!("uni_sys_temp_make({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysPid => "uni_sys_pid()".into(),
             F::SysSignalNumber => format!("uni_sys_signal_number({})", a[0]),

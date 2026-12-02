@@ -103,6 +103,7 @@ A `Writer` that is dropped without `flush` or `close` loses what its buffer hold
 | `file.link_info(path): Result<Info>` | The details of a link itself |
 | `file.set_mode(path, mode)` | Changes the permission bits |
 | `file.symlink(target, link)`, `file.read_link(path): Result<String>` | Makes or reads a symbolic link |
+| `file.real_path(path): Result<String>` | The absolute path with every symbolic link, `.` and `..` resolved (`realpath`); an error if it or a directory on the way is missing |
 | `file.copy(from, to): Result<i64>` | Copies contents and permission bits; gives the bytes copied |
 | `file.remove_all(path)` | Removes a file or a whole tree, not following links; a missing path is not an error |
 | `file.temp_dir(prefix = "uni-"): Result<String>` | Makes a new private directory in `TMPDIR` (or `/tmp`) |
@@ -111,6 +112,15 @@ A `Writer` that is dropped without `flush` or `close` loses what its buffer hold
 
 `Info` has `kind` (`Kind.File`, `Dir`, `Symlink` or `Other`), `size`, `modified_ms` (since
 1970-01-01T00:00:00Z) and `mode`, and the methods `is_file()`, `is_dir()` and `is_symlink()`.
+
+## Classifying errors
+
+| Function | Whether the error says |
+|---|---|
+| `file.is_not_found(e)` | The file or directory is not there (`ENOENT`) |
+| `file.is_permission_denied(e)` | The program may not do it (`EACCES` or `EPERM`) |
+
+They read errors of `file`, `fs` and `path` alike, which all end in the system's reason.
 
 ## Blocking and errors
 

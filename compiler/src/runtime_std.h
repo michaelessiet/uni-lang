@@ -1928,6 +1928,21 @@ static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *er
     return true;
 }
 
+/* The absolute path of `path` with every symbolic link, `.` and `..` resolved (realpath). */
+static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *err) {
+    char *p = uni_cpath(path);
+    char *r = realpath(p, NULL);
+    int code = errno;
+    free(p);
+    if (!r) {
+        *err = uni_io_error("resolve", path, code);
+        return false;
+    }
+    *out = uni_str_to_string((uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    free(r);
+    return true;
+}
+
 /* A new directory, or an empty file when `dir` is false, named `prefix` and six random
  * characters; gives its path. */
 static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_String *err) {

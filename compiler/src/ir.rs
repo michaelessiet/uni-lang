@@ -406,6 +406,7 @@ pub enum StdFn {
     SysFileChmod,
     SysFileSymlink,
     SysFileReadLink,
+    SysFileRealPath,
     SysTempMake,
     SysPid,
     SysSignalNumber,

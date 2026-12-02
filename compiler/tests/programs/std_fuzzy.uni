@@ -1,0 +1,50 @@
+// The `fuzzy` module: frizbee's scores (the matcher agrees with neo_frizbee 0.10.2 on thousands of pairs),
+// typos, and finding paths as the fff file finder ranks them.
+// §13/fuzzy
+@experimental import fuzzy
+
+fn show(m: fuzzy.Match?): String {
+    if const x = m {
+        return "{x.score} {x.end} {x.exact}"
+    }
+    return "none"
+}
+
+fn main() {
+    const case_on = fuzzy.Scoring {}
+    const case_off = fuzzy.Scoring { capitalization_bonus: 0, matching_case_bonus: 0 }
+    const cases = [
+        ("foo", "foo", 0, true),
+        ("foo", "a/foo", 0, true),
+        ("foo", "foo", -1, false),
+        ("mn", "main.uni", 0, false),
+        ("mn", "domain.uni", 0, false),
+        ("fbr", "fooBar", 0, true),
+        ("comp", "empty.txt", 2, false),
+        ("str", "src/", 2, false),
+        ("main", "index.html", 2, false),
+        ("main", "man", 2, false),
+        ("main", "xyz", 2, false),
+        ("btn", "package.json", 2, false),
+    ]
+    for (needle, hay, typos, case) in cases {
+        var m = fuzzy.matcher(needle, fuzzy.Options { max_typos: typos, scoring: if case { case_on.copy() } else { case_off.copy() } })
+        print("{needle} in {hay}: {show(m.score(hay))}")
+    }
+
+    var files: List<fuzzy.Item> = []
+    for p in ["README.md", "src/main.ts", "src/index.ts", "src/utils/main_helper.ts", "src/components/Button.tsx", "docs/manual.md", "index.html"] {
+        files.push(fuzzy.Item { path: p.copy(), modified_ms: 1767225600000 })
+    }
+    files[6].changed = true
+    const dirs = [fuzzy.Item { path: "docs" }, fuzzy.Item { path: "src" }, fuzzy.Item { path: "src/components" }, fuzzy.Item { path: "src/utils" }]
+    for q in ["main", "main.ts:12", "comp", "*.ts", "main !utils", "src main", "xyzzy"] {
+        const found = fuzzy.find(q, files, dirs, 4)
+        var hits: List<String> = []
+        for h in found.hits {
+            const p = if h.is_dir { "{dirs[h.index].path}/" } else { files[h.index].path.copy() }
+            hits.push("{p}={h.score}")
+        }
+        print("{q}: {found.total} {hits}")
+    }
+}
