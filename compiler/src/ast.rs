@@ -69,6 +69,8 @@ pub enum TypeExpr {
     Any(Ident, Span),
     /// `fn(A, B): R`
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// `extern fn(A, B): R`, a C function pointer
+    CFn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
     /// `shared T`, `shared mut T`, `weak T`, `weak mut T`
     Handle { weak: bool, mutable: bool, inner: Box<TypeExpr>, span: Span },
     /// `*T`, a raw pointer
@@ -88,6 +90,7 @@ impl TypeExpr {
             | TypeExpr::Void(span)
             | TypeExpr::Any(_, span)
             | TypeExpr::Fn(_, _, span)
+            | TypeExpr::CFn(_, _, span)
             | TypeExpr::Handle { span, .. }
             | TypeExpr::Ptr(_, span)
             | TypeExpr::Qualified(_, _, _, span)
@@ -254,6 +257,8 @@ pub struct StructDecl {
     pub fields: Vec<Field>,
     pub methods: Vec<FnDecl>,
     pub doc: Option<Doc>,
+    /// `extern struct`: laid out as C lays out the same fields, so C can take it by value.
+    pub is_extern: bool,
 }
 
 #[derive(Clone, Debug)]

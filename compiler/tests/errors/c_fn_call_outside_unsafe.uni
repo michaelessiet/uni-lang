@@ -1,0 +1,9 @@
+// §14/c-fn-call: calling a C function pointer needs `unsafe`.
+fn twice(n: i32): i32 {
+    return n * 2
+}
+
+fn main() {
+    const f: extern fn(i32): i32 = twice
+    print(f(21))
+}

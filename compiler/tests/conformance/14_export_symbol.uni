@@ -1,0 +1,10 @@
+// §14/export: an exported function's symbol is a C identifier that the generated C does not
+// use itself: not `main`, and not starting with `uni_` or `fn_`.
+@export("uni_area")
+fn area(w: f64, h: f64): f64 {
+    return w * h
+}
+
+fn main() {
+    print(area(2.0, 3.0))
+}

@@ -103,6 +103,15 @@ and `bench/uni/bench.uni`:
   written in C, so they cost nothing extra. An `extern fn` gets its own C
   name bound to the symbol with an assembler label, so it never conflicts
   with a header's declaration of the same function.
+- C callbacks and structs (SPEC.md section 14, decision 0012): `extern fn(A): R`
+  function pointer types, read from headers too; a function's name or a closure
+  that captures nothing where one is expected; calls through them in `unsafe`;
+  `@export fn` and `@export("symbol")`; C structs and unions by value, with
+  field access, literals and printing (the dump also lists every record the
+  headers define, with its fields); and `extern struct`. An exported function,
+  or one used as a C function pointer, gets a small C function with C's
+  conventions that calls it (`uni_export_NAME`, bound to the symbol with an
+  assembler label, or `uni_cfn_NAME`), so a large struct reaches it by value.
 - Programs of several files (`import shapes.circle`, `import a.b as x`,
   `import a.b.{p, q as r}`, `pub` items, fields and methods), found from the project root (the folder
   with `uni.toml`, or the entry file's folder) by `modules.rs`. All files are
@@ -185,8 +194,7 @@ and `bench/uni/bench.uni`:
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
 interfaces, the `Iterator` interface, `&mut T` returns,
-nested tuple bindings, `@export`, fields of C structs, function pointers to
-and from C, and Windows. Every runnable example compiles. Trailing blocks need
+nested tuple bindings, array fields and bit-fields of C structs, and Windows. Every runnable example compiles. Trailing blocks need
 parentheses before them (`ui.row { }` without `()` is part of the UI draft).
 
 Known gaps in checking:
@@ -289,12 +297,13 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0506 | A private item used from another file (safe fix: add `pub`, for files of the project) |
 | E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
 | E0508 | A private field, method or static function of a type used from another file (safe fix: add `pub`), or a struct literal there that cannot give a private field |
-| E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
+| E0601 | A raw pointer operation, `alloc`, `free`, `Arena` or a call through a C function pointer outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
-| E0603 | A C name the headers do not declare, or whose type Uni cannot express |
+| E0603 | A C name the headers do not declare, or whose type Uni cannot express; a field of a C struct Uni cannot reach |
 | E0604 | C headers that cannot be read (missing header, or clang not installed) |
-| E0605 | A type an `extern fn` or a variadic C argument cannot take |
-| E0606 | A C struct used by value instead of behind a pointer |
+| E0605 | A type an `extern fn`, `@export fn`, `extern fn(...)` type, `extern struct` or variadic C argument cannot take |
+| E0606 | A C struct the headers only declare, used by value instead of behind a pointer |
+| E0607 | A closure that captures, a `fn` value, or a function C cannot call, where a C function pointer is expected |
 | E0701 | `await` outside an `async fn`, or inside a closure |
 | E0702 | Calling a blocking function from one not marked `@blocking` (safe fix) |
 | E0703 | An `async fn` that blocks, or is marked `@blocking` |

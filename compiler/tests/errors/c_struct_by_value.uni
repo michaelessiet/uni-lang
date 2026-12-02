@@ -1,6 +1,6 @@
-import c "stdio.h"
+import c "dirent.h"
 
-fn first(file: c.FILE): i64 {
+fn first(dir: c.DIR): i64 {
     return 0
 }
 

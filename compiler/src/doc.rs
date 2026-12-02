@@ -738,7 +738,7 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
                 nav.push_str(&format!("<li><a href=\"#{}\">{}</a></li>\n", escape(&anchor), escape(&name)));
                 let (kind, sig) = match item {
                     Item::Fn(f) => ("function", m.fn_sig(f, true)),
-                    Item::Struct(s) => ("struct", format!("pub struct {}{}{}", s.name.name, m.generics(&s.generics), m.implements(&s.implements))),
+                    Item::Struct(s) => ("struct", format!("pub {}struct {}{}{}", if s.is_extern { "extern " } else { "" }, s.name.name, m.generics(&s.generics), m.implements(&s.implements))),
                     Item::Enum(e) => ("enum", format!("pub enum {}{}{}", e.name.name, m.generics(&e.generics), m.implements(&e.implements))),
                     Item::Interface(i) => ("interface", format!("pub interface {}{}", i.name.name, m.generics(&i.generics))),
                     Item::Alias(a) => ("type", format!("pub type {}{} = {}", a.name.name, m.generics(&a.generics), m.ty(&a.ty))),

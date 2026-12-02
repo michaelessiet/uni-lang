@@ -876,6 +876,43 @@ fn main() {
 to C are made exactly as written, and need `unsafe`. Raw pointers, `alloc` and `free` are
 there too, inside `unsafe` (SPEC.md section 14).
 
+C can call Uni back. A function's name where C wants a function pointer (an `extern fn`
+type) is one, and `@export` gives a function a C symbol that C code calls by name. C structs
+pass by value, and `extern struct` declares one whose header Uni cannot read:
+
+```uni
+import c "stdlib.h"
+
+fn ascending(a: *void, b: *void): i32 {
+    unsafe {
+        return ((a as *i64).* - (b as *i64).*) as i32
+    }
+}
+
+@export("app_version")
+fn version(): i32 {
+    return 3
+}
+
+fn main() {
+    unsafe {
+        const p = alloc<i64>(3)
+        defer free(p)
+        p[0] = 30
+        p[1] = 10
+        p[2] = 20
+        c.qsort(p, 3, 8, ascending)
+        print("{p[0]} {p[1]} {p[2]}")
+        const half = c.div(7, 2)
+        print(half)
+    }
+}
+```
+
+A callback's data travels as the `*void` user-data argument C APIs have; a closure that
+captures variables cannot be a C function pointer. SPEC.md section 14 shows the pattern,
+and what a callback may do on a thread that C started.
+
 ## Where next
 
 - [The standard library](../std/README.md): files, processes, time, JSON, HTTP and the rest.

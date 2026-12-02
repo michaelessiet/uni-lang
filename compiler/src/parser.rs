@@ -539,6 +539,10 @@ impl<'a> Parser<'a> {
                 let ty = self.ty()?;
                 Ok(Item::Alias(AliasDecl { attrs, name, generics, ty, doc: None }))
             }
+            Tok::Extern if self.peek_at(1) == &Tok::Struct => {
+                self.advance();
+                Ok(Item::Struct(StructDecl { attrs, is_extern: true, ..self.struct_decl()? }))
+            }
             Tok::Extern => {
                 let lo = self.advance().span;
                 let mut f = self.fn_decl_body(attrs, false)?;
@@ -716,7 +720,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None })
+        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None, is_extern: false })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -827,8 +831,9 @@ impl<'a> Parser<'a> {
                 self.advance();
                 TypeExpr::Void(lo)
             }
-            Tok::Fn => {
-                self.advance();
+            Tok::Fn | Tok::Extern => {
+                let c = self.eat(&Tok::Extern);
+                self.expect(Tok::Fn)?;
                 self.expect(Tok::LParen)?;
                 let mut params = vec![];
                 while !self.at(&Tok::RParen) {
@@ -839,7 +844,11 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(Tok::RParen)?;
                 let ret = if self.eat(&Tok::Colon) { Some(Box::new(self.ty()?)) } else { None };
-                TypeExpr::Fn(params, ret, lo.to(self.prev_span()))
+                if c {
+                    TypeExpr::CFn(params, ret, lo.to(self.prev_span()))
+                } else {
+                    TypeExpr::Fn(params, ret, lo.to(self.prev_span()))
+                }
             }
             Tok::Star => {
                 self.advance();

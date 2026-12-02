@@ -502,8 +502,9 @@ static void uni_task_wait(uni_task *t, int line, int col) {
 static void uni_task_wait_done(uni_task *t) {
     t->result_taken = true;
     uni_task_release(t);
-    /* Outside a worker, nothing else frees finished jobs when no event loop runs. */
-    if (!uni_is_worker) uni_take_completions();
+    /* On the main thread, nothing else frees finished jobs when no event loop runs. Only that
+     * thread takes them: a worker, or a thread C started, leaves them to it. */
+    if (uni_is_main) uni_take_completions();
 }
 
 static bool uni_task_is_done(uni_task *t) {

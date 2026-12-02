@@ -612,7 +612,7 @@ impl<'a> Mc<'a> {
     /// Whether a value of this type holds a pointer to data, its own or someone else's.
     fn holds_pointer(&self, t: &Ty, seen: &mut Vec<usize>) -> bool {
         match t {
-            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Void | Ty::Never | Ty::Range(_) | Ty::Ptr(_) | Ty::Arena | Ty::CNamed(_) | Ty::Poison => false,
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Void | Ty::Never | Ty::Range(_) | Ty::Ptr(_) | Ty::CFn(..) | Ty::Arena | Ty::CNamed(_) | Ty::Poison => false,
             Ty::Array(e, _) | Ty::Option(e) => self.holds_pointer(e, seen),
             Ty::Result(a, b) => self.holds_pointer(a, seen) || self.holds_pointer(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.holds_pointer(t, seen)),

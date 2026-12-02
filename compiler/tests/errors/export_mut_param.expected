@@ -1,0 +1,5 @@
+error[E0605]: an `@export fn` cannot take `mut n`
+  --> compiler/tests/errors/export_mut_param.uni:4:13
+   |
+ 4 | fn bump(mut n: i64) {
+   |             ^ C passes every argument by value; pass a pointer to change the caller's value

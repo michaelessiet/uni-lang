@@ -1,0 +1,9 @@
+// §14/export-signature: an `@export fn` takes and returns only what C can take by value.
+@export
+fn greet(name: String): i32 {
+    return name.len as i32
+}
+
+fn main() {
+    print(greet("uni"))
+}

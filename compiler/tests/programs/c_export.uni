@@ -1,0 +1,63 @@
+// §14/export §14/export-signature §14/export-panic: C code in a header calls Uni functions
+// by the C symbols `@export` gives them, with numbers, `bool`, pointers and an `extern struct`
+// by value; a function exported under another symbol; and an exported function, and one that
+// is not exported, given to C as function pointers.
+import c "c_export.h"
+
+// Laid out as the header's `vec2f`.
+extern struct Vec2 {
+    x: f32
+    y: f32
+}
+
+@export
+fn square(n: i32): i32 {
+    return n * n
+}
+
+@export("lib_scale")
+fn scale(value: i64): i64 {
+    return value * 10
+}
+
+@export
+fn midpoint(a: Vec2, b: Vec2): Vec2 {
+    return Vec2 { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+}
+
+@export
+fn is_even(n: i32): bool {
+    return n % 2 == 0
+}
+
+@export
+fn note(text: *u8) {
+    var out = String.new()
+    unsafe {
+        var i = 0
+        while text[i] != 0 {
+            out.push_char(text[i] as char)
+            i += 1
+        }
+    }
+    print("note: {out}")
+}
+
+fn add_one(n: i32): i32 {
+    return n + 1
+}
+
+fn main() {
+    // Uni calls an exported function as any other.
+    print(square(7))
+    print(scale(4))
+    unsafe {
+        print(c.sum_of_squares(4))
+        print(c.scale_all(1, 2))
+        print(c.mid_length())
+        print(c.count_even(10))
+        c.say_hello()
+        print(c.apply_twice(square, 3))
+        print(c.apply_twice(add_one, 3))
+    }
+}
