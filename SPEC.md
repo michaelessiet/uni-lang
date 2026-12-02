@@ -1698,7 +1698,7 @@ async fn main(): Result<void> {
 
 | `http` server | <!--§13/http-server--> |
 |---|---|
-| `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
+| `http.listen(port, config, host)`, `http.listen_tls(port, cert_file, key_file, config, host)` | `Result<Server>`; every address, or `host` alone |
 | `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns |
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
@@ -1706,7 +1706,7 @@ async fn main(): Result<void> {
 | `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `any`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
-| `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
+| `r.websocket(pattern, h)`, `r.websocket_with_request(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake; with `_with_request`, `h: fn(Request, WebSocket): Task<void>` also gets the request that asked for it |
 | `r.cors(origin)`, `r.otherwise(h)` | CORS headers and preflight answers; the handler for paths no route matches (else 404) |
 | `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |

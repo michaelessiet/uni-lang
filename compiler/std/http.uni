@@ -345,7 +345,8 @@ struct Route {
 
 struct SocketRoute {
     parts: List<String>
-    handler: fn(WebSocket): Task<void>
+    /// Gets the request that asked for the upgrade, and the connection.
+    handler: fn(Request, WebSocket): Task<void>
 }
 
 struct Static {
@@ -401,6 +402,14 @@ pub struct Router {
 
     /// A WebSocket endpoint: `handler` gets the connection once the handshake is done.
     pub fn websocket(mut self, pattern: str, own handler: fn(WebSocket): Task<void>) {
+        self.sockets.push(SocketRoute { parts: split_path(pattern), handler: (req, ws) => handler(ws) })
+    }
+
+    /// A WebSocket endpoint whose handler also gets the request that asked for the upgrade,
+    /// with its query, headers and cookies, as sent before any middleware ran. Middleware
+    /// still runs first and may refuse the upgrade by answering itself, as a `401` for a
+    /// missing credential; the handler then reads what it needs from the same request.
+    pub fn websocket_with_request(mut self, pattern: str, own handler: fn(Request, WebSocket): Task<void>) {
         self.sockets.push(SocketRoute { parts: split_path(pattern), handler: handler })
     }
 
@@ -899,15 +908,17 @@ pub struct Server {
     }
 }
 
-/// Listens on `port` of every address; port 0 picks a free port.
-pub fn listen(port: i64, config: Config = Config {}): Result<Server> {
-    const l = net.listen("", port)?
+/// Listens on `port` of every address, or of `host` alone, as `"127.0.0.1"` for a server only
+/// this computer may reach; port 0 picks a free port.
+pub fn listen(port: i64, config: Config = Config {}, host: str = ""): Result<Server> {
+    const l = net.listen(host, port)?
     return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
-/// Listens for `https` with a certificate chain and its private key, as PEM files.
-pub fn listen_tls(port: i64, cert_file: str, key_file: str, config: Config = Config {}): Result<Server> {
-    const l = net.listen_tls("", port, cert_file, key_file)?
+/// Listens for `https` with a certificate chain and its private key, as PEM files, on every
+/// address or on `host` alone.
+pub fn listen_tls(port: i64, cert_file: str, key_file: str, config: Config = Config {}, host: str = ""): Result<Server> {
+    const l = net.listen_tls(host, port, cert_file, key_file)?
     return Server { listener: l, config: config, state: Mutex.new(State {}) }
 }
 
@@ -996,7 +1007,7 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                             if cfg.log {
                                 print("{req.method} {req.target} 101 websocket")
                             }
-                            await h(ws)
+                            await h(req, ws)
                         }
                         Err(_) => {}
                     }

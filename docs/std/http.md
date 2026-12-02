@@ -75,8 +75,8 @@ built with `uni build --release --checked` (see [the guide](../guide/getting-sta
 
 | Function | Does |
 |---|---|
-| `http.listen(port, config = Config {}): Result<Server>` | Listens on `port` of every address; port 0 picks a free one |
-| `http.listen_tls(port, cert_file, key_file, config = Config {}): Result<Server>` | The same with TLS, given PEM files |
+| `http.listen(port, config = Config {}, host = ""): Result<Server>` | Listens on `port` of every address, or of `host` alone (`"127.0.0.1"` for a server only this computer may reach); port 0 picks a free one |
+| `http.listen_tls(port, cert_file, key_file, config = Config {}, host = ""): Result<Server>` | The same with TLS, given PEM files |
 
 ### `Server`
 
@@ -157,6 +157,7 @@ another method gets 405 with `allow`; `HEAD` uses the `GET` routes.
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`: runs around every request, in the order added. It may answer by itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir` for paths under `prefix`, with content types by extension. A folder serves its `index.html`; `..` and hidden names are refused |
 | `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection once the handshake is done |
+| `r.websocket_with_request(pattern, h)` | `h: fn(Request, WebSocket): Task<void>` also gets the request that asked for the upgrade, as sent, to read its query, headers or cookies. Middleware runs first and may refuse the upgrade by answering itself |
 | `r.cors(origin)` | Lets pages from `origin` (`"*"` for any) call this server: answers preflight requests and adds `access-control-allow-origin` |
 | `r.otherwise(h)` | Answers requests that match no route; by default they get 404 |
 

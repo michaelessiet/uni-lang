@@ -1,0 +1,4 @@
+Ok(Some(hello, ada))
+Ok(Some(echo: hi))
+Ok(None)
+true
