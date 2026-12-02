@@ -15,7 +15,7 @@ hidden: [".env", ".gitignore", "a.txt", "keep.log", "src/", "src/.gitignore", "s
 exclude: ["a.log", "a.txt", "keep.log"]
 depth 0: ["a.txt", "keep.log", "src/"]
 below: ["main.uni"]
-plain: ["a.log"]
+plain: true
 real path: D/repo
 cannot resolve "D/missing": No such file or directory: not found true, denied false
 walk of a missing root fails: true

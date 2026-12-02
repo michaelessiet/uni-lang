@@ -5,6 +5,7 @@
 @experimental import ignore
 import file
 import fs
+import path
 
 @blocking
 fn names(root: str, options: ignore.Options): List<String> {
@@ -13,6 +14,23 @@ fn names(root: str, options: ignore.Options): List<String> {
         out.push("{e.rel}{if e.kind == file.Kind.Dir { "/" } else { "" }}")
     }
     return out
+}
+
+// Whether `d` or a folder above it holds `.git`.
+@blocking
+fn in_repository(d: str): bool {
+    var at = d.copy()
+    while true {
+        if fs.exists(path.join(at, ".git")) {
+            return true
+        }
+        const up = path.dir(at).copy()
+        if up == at || up.is_empty() {
+            return false
+        }
+        at = up
+    }
+    return false
 }
 
 @blocking
@@ -45,13 +63,20 @@ fn main(): Result<void> {
     print("depth 0: {names(repo, ignore.Options { max_depth: 0, git_global: false })}")
     // From a directory below the top: the top's .gitignore still counts.
     print("below: {names("{repo}/src", plain)}")
-    // Outside a repository, .gitignore does not count and .ignore does.
+    // Outside a repository, .gitignore does not count and .ignore does. The temporary folder
+    // may itself be inside a repository (the tests' TMPDIR is under compiler/target), and then
+    // that repository's ignore files count too.
     fs.create_dir("{dir}/plain")?
     fs.write_text("{dir}/plain/.gitignore", "*.log\n")?
     fs.write_text("{dir}/plain/.ignore", "*.tmp\n")?
     fs.write_text("{dir}/plain/a.log", "x")?
     fs.write_text("{dir}/plain/b.tmp", "x")?
-    print("plain: {names("{dir}/plain", plain)}")
+    const got = names("{dir}/plain", plain)
+    if in_repository(dir) {
+        print("plain: {!got.contains("a.log") && !got.contains("b.tmp")}")
+    } else {
+        print("plain: {got.len == 1 && got[0] == "a.log"}")
+    }
 
     file.symlink(repo, "{dir}/link")?
     print("real path: {(file.real_path("{dir}/link/src/..")?).replace(dir, "D")}")
