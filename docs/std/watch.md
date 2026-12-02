@@ -103,8 +103,14 @@ A `Kind` prints in lower case: `created`.
 
 ## Differences between systems
 
-inotify says exactly what happened to each path. FSEvents gives a set of flags per path that
-may gather several changes, so a file made and renamed in quick succession may be reported as
-created on Linux and as renamed on macOS, and a change on macOS is decided in part by whether
-the path exists when the event is read. Both report a rename within the tree as `Renamed` when
-they see both of its names.
+The batches are the same on Linux and macOS, though the systems report differently. inotify
+says exactly what happened to each path. FSEvents gives a set of flags per path that gathers
+what happened to it lately (a file made a moment ago is still "created" when it is next
+written), and may hand over changes from just before the watch began. So on macOS `watch`
+decides each change by what is on disk when the event is read and by what it reported before:
+a path it reported that still has the same file was modified; a path new to it was created if
+its file was made after `open`, and modified if it changed since; a change from before `open`
+is not reported. A file made and removed, or made and moved away, before its event is read is
+not reported either, as inotify's events would cancel out in the batch.
+
+A change made in the moment `open` starts may be reported or not, on either system.

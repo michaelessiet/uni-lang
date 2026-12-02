@@ -1,5 +1,6 @@
 // The `watch` module: a folder with its subfolders, one folder, one file; coalescing, atomic
-// replacement, renames, a blocking receive on a thread, closing, and lost changes (Linux).
+// replacement, renames, a blocking receive on a thread, closing, and lost changes (Linux). The
+// batches are the same with inotify and FSEvents.
 // §13/watch
 @experimental import watch
 import file
@@ -7,45 +8,23 @@ import fs
 import os
 import time
 
-/// FSEvents reports what happened less precisely than inotify (a file made and then renamed
-/// may be a rename or a creation), so elsewhere a change of any of these kinds counts.
-fn same_kind(want: str, got: str, strict: bool): bool {
-    if want == got {
-        return true
-    }
-    const changed = ["created", "modified", "renamed"]
-    return !strict && changed.contains(want) && changed.contains(got)
-}
-
 /// Checks a batch against the events wanted, written as `kind path` with `D` for the folder,
-/// and prints them; on Linux the batch must be exactly these, elsewhere it must have them.
-fn expect(step: str, batch: [watch.Event], root: str, wanted: [str]) {
-    const strict = watch.backend() == "inotify"
+/// and prints them. Every system gives the same batches. A batch that differs is reported, and
+/// the program fails at the end, so that one run shows every difference.
+fn expect(step: str, batch: [watch.Event], root: str, wanted: [str]): bool {
     var got: List<String> = []
     for e in batch {
         got.push(e.display().replace(root, "D"))
     }
-    var ok = !strict || got.len == wanted.len
+    var ok = got.len == wanted.len
     for (i, w) in wanted.iter().enumerate() {
-        const want_kind = w.split(" ").to_list()[0].copy()
-        const want_rest = w[want_kind.len..w.len]
-        var found = false
-        for (j, g) in got.iter().enumerate() {
-            const got_kind = g.split(" ").to_list()[0].copy()
-            const got_rest = g[got_kind.len..g.len]
-            // A rename reported as a creation names only the new path.
-            const rest_ok = got_rest == want_rest || (!strict && want_rest.ends_with(got_rest))
-            if (!strict || i == j) && same_kind(want_kind, got_kind, strict) && rest_ok {
-                found = true
-            }
-        }
-        ok = ok && found
+        ok = ok && got[i] == w
     }
     if !ok {
         eprint("{step}: got {got}, wanted {wanted}")
-        os.exit(1)
     }
     print("{step}: {wanted}")
+    return ok
 }
 
 /// The next batch, or an exit after five seconds.
@@ -122,37 +101,38 @@ async fn main(): Result<void> {
     const r1 = root.copy()
     const w = await spawn(() => open(r1, true))
     await time.sleep(200)
-    // FSEvents may still hand over the files made just before the stream started; they are
-    // taken here, and only inotify is held to having none.
+    // FSEvents may still hand over the files made just before the stream started, which
+    // `watch` leaves out.
     const settled = await quiet(w, 300)
-    print("nothing yet: {settled || watch.backend() != "inotify"}")
+    var ok = settled
+    print("nothing yet: {settled}")
 
     await put("{root}/a.txt", "hello")
-    expect("create", await next(w, "create"), root, ["created D/a.txt"])
+    ok = expect("create", await next(w, "create"), root, ["created D/a.txt"]) && ok
 
     await add("{root}/old.txt", "2")
     await add("{root}/old.txt", "3")
-    expect("modify twice", await next(w, "modify"), root, ["modified D/old.txt"])
+    ok = expect("modify twice", await next(w, "modify"), root, ["modified D/old.txt"]) && ok
 
     await put("{root}/sub/deep.txt", "2")
-    expect("in a subfolder", await next(w, "deep"), root, ["modified D/sub/deep.txt"])
+    ok = expect("in a subfolder", await next(w, "deep"), root, ["modified D/sub/deep.txt"]) && ok
 
     await mv("{root}/a.txt", "{root}/b.txt")
-    expect("rename", await next(w, "rename"), root, ["renamed D/a.txt to D/b.txt"])
+    ok = expect("rename", await next(w, "rename"), root, ["renamed D/a.txt to D/b.txt"]) && ok
 
     await rm("{root}/b.txt")
-    expect("remove", await next(w, "remove"), root, ["removed D/b.txt"])
+    ok = expect("remove", await next(w, "remove"), root, ["removed D/b.txt"]) && ok
 
     // Made and removed before the batch ends: nothing, then the marker alone.
     await put("{root}/brief.txt", "x")
     await rm("{root}/brief.txt")
     await put("{root}/marker.txt", "x")
-    expect("made and removed", await next(w, "brief"), root, ["created D/marker.txt"])
+    ok = expect("made and removed", await next(w, "brief"), root, ["created D/marker.txt"]) && ok
 
     // An atomic write: a temporary file renamed over the target.
     await put("{root}/old.txt.tmp", "new")
     await mv("{root}/old.txt.tmp", "{root}/old.txt")
-    expect("atomic replace", await next(w, "atomic"), root, ["created D/old.txt"])
+    ok = expect("atomic replace", await next(w, "atomic"), root, ["created D/old.txt"]) && ok
 
     // A new folder, filled at once: its contents are seen too.
     await mkdir("{root}/new")
@@ -170,7 +150,7 @@ async fn main(): Result<void> {
     }
     print("new folder: {dirs == 1}, its file: {inner}")
     await put("{root}/new/inner.txt", "y")
-    expect("in the new folder", await next(w, "inner"), root, ["modified D/new/inner.txt"])
+    ok = expect("in the new folder", await next(w, "inner"), root, ["modified D/new/inner.txt"]) && ok
     w.close()
 
     // One folder only.
@@ -180,7 +160,7 @@ async fn main(): Result<void> {
     await put("{root}/sub/deep.txt", "3")
     print("subfolders not watched: {await quiet(flat, 300)}")
     await put("{root}/top.txt", "x")
-    expect("one folder", await next(flat, "flat"), root, ["created D/top.txt"])
+    ok = expect("one folder", await next(flat, "flat"), root, ["created D/top.txt"]) && ok
     flat.close()
 
     // One file, followed through its replacement and its removal.
@@ -193,13 +173,13 @@ async fn main(): Result<void> {
     print("other files not watched: {await quiet(one, 300)}")
     await put("{target}.tmp", "\{\"a\":1\}")
     await mv("{target}.tmp", target.copy())
-    expect("file replaced", await next(one, "replaced"), root, ["created D/settings.json"])
+    ok = expect("file replaced", await next(one, "replaced"), root, ["created D/settings.json"]) && ok
     await put(target.copy(), "\{\"a\":2\}")
-    expect("file written", await next(one, "written"), root, ["modified D/settings.json"])
+    ok = expect("file written", await next(one, "written"), root, ["modified D/settings.json"]) && ok
     await rm(target.copy())
-    expect("file removed", await next(one, "removed"), root, ["removed D/settings.json"])
+    ok = expect("file removed", await next(one, "removed"), root, ["removed D/settings.json"]) && ok
     await put(target.copy(), "\{\}")
-    expect("file made again", await next(one, "again"), root, ["created D/settings.json"])
+    ok = expect("file made again", await next(one, "again"), root, ["created D/settings.json"]) && ok
 
     // A receive that waits when the watcher is closed ends with an error.
     const waiting = one.receive()
@@ -257,4 +237,7 @@ async fn main(): Result<void> {
     }
     const r7 = root.copy()
     await spawn(() => file.remove_all(r7) ?? panic("cleanup"))
+    if !ok {
+        os.exit(1)
+    }
 }
