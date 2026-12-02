@@ -1,36 +1,44 @@
-// A stream of terminal output reaching the interface as messages (docs/proposals/ui.md,
-// section 2.6). `uni check docs/proposals/ui` checks it against ui.uni.
-import ui
+// Terminal output streamed into the state with a `Stream` element (docs/proposals/ui.md,
+// section 2.10). Written in the proposed syntax: today's compiler cannot check it. It needs the
+// syntax features of section 5.1: children blocks (F1), implicit members (F2), integer literals
+// for floats (F3) and `mut` and `own` parameters in function types (F4).
+@experimental import ui
 import http
 
-enum Msg {
-    Output(text: String)
-    Ended(reason: String)
+struct Session {
+    url: String = "ws://127.0.0.1:3774/terminal"
+    output: String = ""
 }
 
-// Runs on the event loop beside the interface. Each chunk goes to the channel the
-// window listens to; the task's own result is the message that says it ended.
-async fn pump(own url: String, own out: Channel<String>): Msg {
+// Runs on the event loop beside the interface, sending each chunk on `out`.
+async fn pump(own url: String, own out: Channel<String>) {
     const ws = match await http.websocket(url, 5000) {
         Ok(ws) => ws
-        Err(e) => return Msg.Ended("{e}")
+        Err(_) => return
     }
     while true {
         match await ws.receive() {
             Ok(Some(Text(t))) => out.send(t.copy())
             Ok(Some(Binary(_))) => {}
-            Ok(None) => return Msg.Ended("closed")
-            Err(e) => return Msg.Ended("{e}")
+            Ok(None) => break
+            Err(_) => break
         }
     }
-    return Msg.Ended("closed")
+    out.close()
 }
 
-fn connect(win: ui.Window<Msg>, url: str) {
-    const output = Channel<String>.new()
-    win.listen(output, (t) => Msg.Output(t.copy()))
-    const target = url.copy()
-    win.task_keyed("terminal", () => pump(target.copy(), output))
+fn view(s: Session): ui.View<Session> {
+    const url = s.url.copy()
+    return Window("Terminal", width: 720, height: 480) {
+        Column(padding: 12, gap: 8) {
+            Scroll(grow: 1) {
+                Text(s.output, style: Code)
+            }
+            Stream(key: s.url, run: (out) => pump(url.copy(), out), each: (mut s, chunk) => s.output.push(chunk))
+        }
+    }
 }
 
-fn main() {}
+fn main() {
+    ui.run(Session {}, view)
+}

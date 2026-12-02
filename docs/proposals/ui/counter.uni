@@ -1,43 +1,25 @@
-// A counter, in the user interface API of docs/proposals/ui.md (section 2.3).
-// `uni check docs/proposals/ui` checks it against ui.uni, a stub of the proposed signatures.
-import ui
+// A counter, the first program (docs/proposals/ui.md, section 2.1).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the syntax
+// features of section 5.1: children blocks (F1), implicit members (F2), integer literals for
+// floats (F3) and `mut` and `own` parameters in function types (F4).
+@experimental import ui
 
 struct Counter {
     count: i64 = 0
 }
 
-enum Msg {
-    Increment
-    Decrement
-}
-
-fn update(mut s: Counter, msg: Msg) {
-    match msg {
-        Increment => s.count += 1
-        Decrement => s.count -= 1
-    }
-}
-
-fn view(s: Counter, mut f: ui.Frame<Msg>): ui.El {
-    return f.column(ui.style().gap(12.0).padding(16.0), [
-        f.text("Count: {s.count}", ui.style().text_size(20.0)),
-        f.row(ui.style().gap(8.0), [
-            f.button("-", Msg.Decrement),
-            f.button("+", Msg.Increment),
-        ]),
-    ])
-}
-
-async fn main(): Result<void> {
-    const win = ui.Window<Msg>.open(title: "Counter", width: 320.0, height: 160.0)?
-    var state = Counter {}
-    while win.is_open() {
-        var f = win.frame()
-        const root = view(state, mut f)
-        win.present(f, root)
-        await win.wait()
-        while const msg = win.take() {
-            update(mut state, msg)
+fn view(s: Counter): ui.View<Counter> {
+    return Window("Counter") {
+        Column(gap: 12, padding: 16) {
+            Text("Count: {s.count}", size: 20)
+            Row(gap: 8) {
+                Button("-", on_click: (mut s) => s.count -= 1)
+                Button("+", on_click: (mut s) => s.count += 1)
+            }
         }
     }
+}
+
+fn main() {
+    ui.run(Counter {}, view)
 }

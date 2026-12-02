@@ -22,6 +22,7 @@ replaces.
 | [0011](0011-release-bounds-checks.md) | Release builds check indexes and slices, and `unsafe { x.get_unchecked(i) }` is the opt-out | 2026-12-02 |
 | [0012](0012-c-callbacks-and-structs.md) | C can call Uni through `@export fn` and `extern fn` pointers, and C structs pass by value | 2026-12-02 |
 | [0013](0013-ui-framework-now.md) | Uni gets its own GPU-drawn user interface framework, developed now as an experimental module (replaces the timing of 0007) | 2026-12-02 |
+| [0014](0014-ui-syntax.md) | Interfaces are written with element constructors, children blocks and handlers that get the state (replaces the model of 0013) | 2026-12-02 |
 
 ## Writing one
 

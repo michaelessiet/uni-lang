@@ -9,15 +9,14 @@ section 22, in a minor release, without breaking anything.
 
 This document is the design: the programming model, the layers, the platforms, the language
 features the work needs, what the first application needs, and the order to build it in. Nothing
-here is built yet. The example programs in [ui/](ui/) are written against the proposed API and
-type-check against [ui/ui.uni](ui/ui.uni), a stub of its signatures: `uni check docs/proposals/ui`.
-(They write `import ui` where this document writes `@experimental import ui`, because they import
-the stub beside them.)
+here is built yet. The example programs in [ui/](ui/) are written in the proposed syntax, against
+[ui/ui.uni](ui/ui.uni), a sketch of the module's signatures. Today's compiler cannot check them: they
+use the four syntax features of section 5.1, and each file says so at its top.
 
 ## Contents
 
 1. [Goals and the first application](#1-goals-and-the-first-application)
-2. [Programming model](#2-programming-model)
+2. [Programming model and syntax](#2-programming-model-and-syntax)
 3. [Layers and modules](#3-layers-and-modules)
 4. [Platforms](#4-platforms)
 5. [Language and tooling features needed](#5-language-and-tooling-features-needed)
@@ -31,16 +30,16 @@ the stub beside them.)
 | Question | Choice |
 |---|---|
 | Drawing | Uni draws every pixel itself on the GPU, as Zed's GPUI does. No webview, no native widgets, except embedded native views where a platform engine is the point (a web page, a video). |
-| Model | State is ordinary Uni values the program owns. Each frame a `view` function builds an element tree from it; the framework lays out, paints and hit-tests that tree. Input becomes **messages**, plain values the program handles in `update`. No callbacks are stored, no entity map, no garbage collector. |
-| The loop | Written in the program's `async fn main`, six lines long: build, present, wait, handle. Async work, live reload and tests all use the same loop. |
-| Retained state | The framework keeps what the program should not have to: hover, press, focus, scroll offsets, animation springs, text layout caches, in tables keyed by element identity. Text being edited is a `shared mut` handle both sides reach. |
+| Model | The program's state is one ordinary value. A `view` function describes the screen for it, and the framework lays out, paints and hit-tests that description. Handlers are closures given the state to change: `on_click: (mut s) => s.count += 1`. Messages and `update` are an option for larger programs, not a requirement. No entity map, no frame parameter, no garbage collector. |
+| Syntax | Elements are capitalised constructors with named arguments, as Flutter's widgets are (`Text("Hi", size: 20, color: Accent)`); children are a block after the call, one per line, with `if`, `for` and `match` inside, as in JSX. `ui.run(state, view)` runs it. Decision [0014](../decisions/0014-ui-syntax.md). |
+| Retained state | The framework keeps what belongs to the screen: hover, press, focus, scroll offsets, text selection and composition, animations, text layout caches, keyed by an element's position and optional `key:`. |
 | Layout | Flexbox, written in Uni, checked against Yoga as an oracle in tests. |
 | Renderer | One scene format (quads, shadows, paths, underlines, glyph and image sprites, surfaces, backdrop blur), two GPU backends: Metal (macOS, iOS) and Vulkan (Android, and headless Linux on Mesa's software Vulkan). |
 | Text | HarfBuzz shapes everywhere; CoreText rasterises and finds fonts on Apple systems, FreeType elsewhere; SheenBidi for bidirectional text, libunibreak for line breaks. All bound through Uni's C interop. |
 | Written in Uni | Element tree, layout, styles, text layout and caches, atlases, scene building, both renderers' logic, animation, theming, widgets, the editor, the terminal, accessibility trees, and the platform layers (through new Objective-C and JNI interop). |
 | Bound from C | HarfBuzz, FreeType, SheenBidi, libunibreak, tree-sitter, md4c, stb_image, libwebp, an SVG rasteriser, the Vulkan loader; Apple frameworks through the Objective-C runtime; the Android NDK. |
 | Platforms | macOS first (Vitre), then iOS and Android. A headless Linux backend renders to PNG so most of the work is built and tested in Linux CI. |
-| Language work | Objective-C interop, JNI interop, the event loop as a guest of a platform run loop, main-thread rules, C, C++ and Objective-C sources in packages, `uni build --app`, iOS and Android targets, build-time shaders, and five smaller changes the examples ran into (section 5.5). |
+| Language work | Four syntax features, each useful beyond UI (section 5.1): children blocks, implicit members with capitalised constructors, integer literals for floats, `mut` and `own` parameters in function types; generic interfaces for the messages option. Then Objective-C interop, JNI interop, the event loop as a guest of a platform run loop, main-thread rules, C, C++ and Objective-C sources in packages, `uni build --app`, iOS and Android targets, build-time shaders. |
 | First production test | Rewriting Vitre, today about 108,000 lines of Rust on GPUI, panel by panel (section 7.3). |
 
 ## 1. Goals and the first application
@@ -78,74 +77,15 @@ Licensing stays as Vitre's firewall has it: GPUI and gpui-component are Apache-2
 studied for architecture; Zed's GPL crates (`editor`, `terminal`, `ui`, `workspace`, `markdown` and
 their query files) are not read for this work, and no code is copied from any of them.
 
-## 2. Programming model
+## 2. Programming model and syntax
 
-### 2.1 Three models, and Uni's rules
+The aim, in the words of the request that shaped this section: as clean as Flutter, as easy to pick
+up as JSX, and easy to understand by people, beginners above all, not only by tools. Decision
+[0014](../decisions/0014-ui-syntax.md) records the choices below.
 
-A UI framework decides who owns the state, how input reaches the code that changes it, and when the
-screen is redrawn. The three families, measured against Uni's rules (single owners, short-lived
-views, owned closures that cannot change what they captured, no mutable globals, async on one
-thread):
+### 2.1 A first UI program
 
-**Retained widget objects** (AppKit, UIKit, Android Views, Qt). A tree of long-lived widget objects,
-each holding state and callbacks; the program mutates the tree. In Uni every widget would be a
-`shared mut` object, parents and children would hold handles to each other (with `weak` for back
-references), and every callback would be an owned closure capturing handles, since an owned closure
-cannot change a captured variable (E0209). The program's state then lives in two places, the
-model and the widget tree, kept in sync by hand. It works, but it is the model Uni's ownership makes
-most expensive and least checkable.
-
-**Immediate mode** (Dear ImGui, egui, and the earlier version of this proposal). The program owns
-one state value; each frame `view(mut state)` describes the interface, and widgets return whether
-they were activated (`if ui.button("+") { state.count += 1 }`). No callbacks, no second tree. Its
-problems are known and two of them are fatal at Vitre's size. Layout: a widget is placed when it is
-called, before its siblings exist, so flexbox (centring, `flex-grow`, wrapping) needs the previous
-frame's sizes or a second pass, and popovers, z-order and hit-testing of overlapping layers need the
-whole tree anyway. Identity: everything that persists inside a widget (scroll offset, caret,
-animation) is kept by the library under an implicit id, so the state the program "owns" is half of
-it. And in Uni specifically, nested containers written as trailing blocks do not compile: the block
-uses the frame its call is changing (section 2.5).
-
-**GPUI's hybrid.** GPUI keeps state in *entities* owned by one `App` and reached through
-reference-counted handles; *views* are entities that render, each frame, to a fresh tree of
-*elements*; the framework lays the tree out with Taffy, prepaints, paints into a scene and
-hit-tests; event handlers are closures stored in elements for one frame, capturing weak entity
-handles and given `&mut App` to update them. Element-level state that persists (scroll, hover) lives
-in the window keyed by element id. It is the right architecture for a large, fast application, and
-most of this design keeps it: trees rebuilt each frame, flexbox layout over the whole tree, a scene
-of GPU primitives, retained per-element state keyed by identity, views cached when unchanged. What
-does not carry over is the entity map: handles that give access only through a context, closures
-capturing them, `update(cx, |this, cx| ...)` everywhere. In Uni those closures would be owned,
-unable to change anything they captured, and every entity would be a `shared mut` object with
-runtime alias checks. It is a Rust idiom built on `&mut App` threading, and Uni has better tools for
-the same job.
-
-### 2.2 The model: state, view, messages, update
-
-The model keeps GPUI's rendering architecture and replaces its entities with the program's own
-values and messages, as Elm and iced do:
-
-- **State** is ordinary Uni values. The program owns them, usually as one struct whose fields are
-  the state of each part of the interface. Nothing in the framework holds a reference to them.
-- **`view(state, mut f): ui.El`** builds the frame: it reads the state (read-only) and calls methods
-  on the frame `f` to make elements, nesting them, and returns the root. It changes nothing but the
-  frame.
-- **Messages** are values of a type the program declares, usually an enum. An element that reacts
-  carries the message to send: `f.button("+", Msg.Increment)`. The frame stores it; nothing else
-  is stored, and in particular no closure.
-- The framework lays out, paints and hit-tests the tree. When input lands on an element with a
-  message, that message is queued.
-- **`update(mut state, msg)`** changes the state. It is the only place state changes, apart from
-  text being edited (section 2.10).
-- **The loop** is the program's own, in `async fn main`: build a frame, present it, wait for
-  messages, handle them, repeat.
-
-Async work fits the same shape: a task whose result is a message (section 2.6). The framework never
-calls the program; the program calls the framework.
-
-### 2.3 A counter
-
-[ui/counter.uni](ui/counter.uni):
+This is a whole program. It opens a window with a number and two buttons.
 
 ```uni
 @experimental import ui
@@ -154,456 +94,1058 @@ struct Counter {
     count: i64 = 0
 }
 
-enum Msg {
-    Increment
-    Decrement
-}
-
-fn update(mut s: Counter, msg: Msg) {
-    match msg {
-        Increment => s.count += 1
-        Decrement => s.count -= 1
-    }
-}
-
-fn view(s: Counter, mut f: ui.Frame<Msg>): ui.El {
-    return f.column(ui.style().gap(12.0).padding(16.0), [
-        f.text("Count: {s.count}", ui.style().text_size(20.0)),
-        f.row(ui.style().gap(8.0), [
-            f.button("-", Msg.Decrement),
-            f.button("+", Msg.Increment),
-        ]),
-    ])
-}
-
-async fn main(): Result<void> {
-    const win = ui.Window<Msg>.open(title: "Counter", width: 320.0, height: 160.0)?
-    var state = Counter {}
-    while win.is_open() {
-        var f = win.frame()                 // reuses the last frame's memory
-        const root = view(state, mut f)
-        win.present(f, root)                // laid out and painted at the next refresh
-        await win.wait()                    // a message, or a frame due for an animation
-        while const msg = win.take() {
-            update(mut state, msg)
+fn view(s: Counter): ui.View<Counter> {
+    return Window("Counter") {
+        Column(gap: 12, padding: 16) {
+            Text("Count: {s.count}", size: 20)
+            Row(gap: 8) {
+                Button("-", on_click: (mut s) => s.count -= 1)
+                Button("+", on_click: (mut s) => s.count += 1)
+            }
         }
     }
 }
+
+fn main() {
+    ui.run(Counter {}, view)
+}
 ```
 
-What each line costs: `win.frame()` moves the frame's tables out of the window, with their capacity
-from the last frame, so building allocates nothing in steady state. `f.text` copies the text into
-the frame's arena (one bump allocation and a copy, freed all at once when the frame is replaced).
-`ui.El` is an index into the frame's tables, a plain value. `ui.style()` returns a plain `Style`
-struct; each method returns a changed copy, so styles chain, and can be constants and theme fields.
-`present` takes the frame back. An idle program sits in `await win.wait()` and does nothing.
+Read it from the top:
 
-### 2.4 Who owns what
+1. **The state.** `Counter` is an ordinary struct. Everything the program remembers lives in it:
+   here, one number.
+2. **The view.** `view` takes the state and returns a description of the screen, a
+   `ui.View<Counter>`: a view whose buttons change a `Counter`. It does not draw anything and it
+   does not change the state; it only says what should be on screen *for this state*.
+3. **Elements.** `Window`, `Column`, `Text`, `Row` and `Button` are the framework's elements. Their
+   names start with a capital letter, so they never clash with your variables, and you do not have to
+   import them: where a view is expected, the compiler looks them up in `ui.View` (section 5.1, F2).
+   Each takes named arguments, like a Flutter widget: `gap: 12` is the space between children,
+   `padding: 16` the space inside the edge, `size: 20` the text size.
+4. **Children.** The block after `Column(...)` holds its children, one per line, top to bottom, like
+   tags nested in JSX. A `Row` puts its children side by side.
+5. **Handlers.** `(mut s) => s.count += 1` is what happens on a click. The framework calls it with
+   the state, which the handler may change (`mut`). This `s` is a new name: the `s` of `view` is the
+   state as it was when the screen was described, and it cannot be changed.
+6. **Running.** `ui.run` opens the window, shows `view(state)`, and waits. When a button is clicked
+   it runs the handler on the state, calls `view` again with the changed state, and updates the
+   screen. When the window closes, `ui.run` returns and the program ends.
 
-| Data | Owner | Lifetime |
-|---|---|---|
-| Program state | A local in `main` (or a value inside it) | The program's |
-| Messages | The window's queue, then `update`, by move | Until handled |
-| The frame being built (element tables, text arena, messages per element) | The window, lent to `view` by moving it out and back | One frame, memory reused |
-| The last laid-out tree, for hit-testing, IME and accessibility queries | The window | Until the next `present` |
-| Interaction state: hover, press, focus, scroll offsets, springs, selection in non-editable text | The window, keyed by element identity | While the element keeps appearing |
-| Text and glyph caches, atlases, GPU buffers | The window and the renderer | Evicted when unused for a frame (text) or by size (atlases) |
-| Text being edited, an editor buffer | A `ui.TextInput` or `editor.Buffer` handle in program state; the frame keeps a copy of the handle | Last handle |
-| Tasks started by `update` | The window, optionally under a key | Until they finish or are cancelled |
-| Native objects (NSWindow, CAMetalLayer, WKWebView) | Uni values whose `drop` releases them (section 5.1) | Their owner's |
+That is the whole model. Bigger programs add more fields to the state, more elements, and functions
+that build parts of the view. The rest of this section shows how each of those reads.
 
-There are no cycles to break and nothing for a collector to find: every arrow points from the window
-or from `main` downwards.
+Two mistakes beginners make, and what the compiler says:
 
-### 2.5 Building a frame, and why children are lists
+- Changing the state in `view`: `s.count += 1` there is an error, because `view`'s parameter is
+  read-only (E0204). State changes only in handlers.
+- Using a loop variable in a handler: in `for item in s.items { Button("x", on_click: (mut s) =>
+  remove(mut s, item)) }`, the handler would keep `item`, a view into the state, after the state
+  changed. The compiler refuses it (E0307) and suggests the index instead: `for i, item in s.items`
+  and `(mut s) => s.items.remove(i)`.
 
-`view` gets the state read-only and the frame `mut`. Element constructors are methods on the frame
-returning `ui.El`, and containers take their children as a list:
+### 2.2 The model
 
-```uni
-f.row(ui.style().gap(8.0), [
-    f.button("-", Msg.Decrement),
-    f.button("+", Msg.Increment),
-])
-```
+- **State** is one ordinary value the program owns, passed to `ui.run`. The framework holds it and
+  is the only thing that changes it, by running handlers.
+- **`view(s): View<S>`** describes the screen for a state. Views are ordinary owned values, made by
+  element constructors and nested in children blocks. Your own parts of the screen are ordinary
+  functions returning `View<S>`.
+- **Handlers** are closures of type `fn(mut S)` (or `fn(mut S, own T)` when the event carries a
+  value, such as the new text of a field). The framework calls them one at a time, on the main
+  thread, then calls `view` again.
+- **Retained state** that belongs to the screen rather than the program (hover, press, focus, scroll
+  offsets, a text field's selection and composing text, animations in flight) is kept by the
+  framework, keyed by the element's position in the tree and its optional `key:`.
+- **Async work** is an element too: `Effect(key: ..., run: ..., then: ...)` starts a task while it
+  is on screen and applies its result with a handler (section 2.10).
+- **Messages** (`enum Msg` and an `update` method) are the option for larger programs, not a
+  requirement: `on_click: send(Increment)` (section 2.11).
 
-The arguments are worked out in order (SPEC.md section 6), so the children are made, each a plain
-index, before `row` runs. This compiles today against the stub. The earlier proposal's trailing
-blocks do not: in `f.row() { f.text("x") }` the block uses `f` while the call changes it, and the
-checker refuses it with E0208 ("`f` is changed by this call while a closure passed to it uses
-`f`"). An implicit global context would avoid the error, but Uni has no mutable globals, and a
-context made explicit is what design rule 4 asks for anyway.
+**Why it is sound without a garbage collector.** The state has one owner, the framework's loop. A
+view borrows it read-only while it is built, and holds no reference to it afterwards: a `View` is
+an owned value, and its handlers are owned closures, which cannot capture views (SPEC.md section
+10.3, rule 1) and cannot change what they capture (E0209). So a handler captures only copies, such
+as a row's index, and gets the state as its parameter when it runs, by which time no view of the
+state is in use. There is no frame parameter to thread through every function, no entity map, no
+handle with a reference count, and no cycle.
 
-Two consequences:
+**What it costs.** Building a view allocates its tree, as building a Flutter widget tree does: one
+node per element, a list per children block, a copy of each text shown, and one allocation for each
+handler that captures something (a capture-free handler is a plain function pointer, SPEC.md section
+8.2). A window shows a few thousand elements at most, because long lists build only their visible
+rows (section 2.8); the framework recycles node memory between frames, and `Memo` skips subtrees
+whose inputs have not changed. `view` runs after every change of state, not every frame: an
+animation or a scroll moves retained state and repaints without calling it. An idle program does
+nothing.
 
-- **Conditional children** are `if ... { a } else { f.none() }`, or a `List<ui.El>` built with
-  `push` in a loop and passed as the children.
-- **Building that depends on layout** (only the visible rows of a list, a canvas that draws to its
-  size) cannot be a callback the framework calls with the frame, because a `fn` type cannot have a
-  `mut` parameter. Instead the frame answers from the last layout and the program loops:
+### 2.3 Side by side
 
-  ```uni
-  const visible = f.visible_rows("tracks", count: s.tracks.len, row_height: 44.0)
-  var rows: List<ui.El> = []
-  for i in visible.first..visible.end {
-      rows.push(row(s.tracks[i], i, s.selected == Some(i), mut f))
-  }
-  f.list("tracks", count: s.tracks.len, row_height: 44.0, rows: rows)
-  ```
+The same four screens in Flutter, React with JSX, and Uni. The Uni versions are complete programs,
+also in [ui/](ui/); the others are written the way their documentation teaches.
 
-  `present` lays the frame out at once. If the layout shows the guess was wrong (the window was
-  resized, the list grew), that frame is not painted: `wait` returns at once with a frame due, the
-  loop builds again with the new answer, and that frame is painted. Two builds in a row at most;
-  the second one's guesses are accepted.
+#### The counter
 
-**Text in elements.** An element is a struct in the frame's tables, and a struct cannot hold a view
-(SPEC.md section 10.3, rule 1), so `f.text(s.title)` copies the bytes into the frame's arena. The
-cost is one copy of the visible text per frame, a few kilobytes for a full window; the shaping
-cache is keyed by content, so shaping is not repeated. Large text that must not be copied (an
-editor's buffer) is reached through a handle (section 2.10).
+Flutter:
 
-**Why `view` is read-only.** All changes happen in `update`, from messages, so a test can drive the
-program with messages alone, `uni dev` can carry the state across a reload at one well-defined point,
-and `view` can be run twice for one painted frame (above) or skipped for a cached subtree without
-changing anything. Time enters `view` only through the frame: `f.spring(id, target)` returns where an
-animation is now, which the window advanced before the frame began, so `view` stays a function of
-the state and the frame.
-
-### 2.6 Async work and messages
-
-Uni's tasks already run on one thread, taking turns at each `await` (SPEC.md section 21). With the
-event loop running on the main thread as a guest of the platform's run loop (section 5.3), the
-program's `main`, its network I/O, its timers and the interface all share that thread, and the
-interface needs no locks.
-
-`update` is synchronous: an `async fn` cannot take `mut` parameters (E0705), and the state must not
-change while a task waits. So `update` starts work and the work ends in a message:
-
-```uni
-async fn load_commands(): Msg {
-    const list = await sidecar.commands()        // any async work
-    return Msg.Palette(PaletteMsg.Loaded(list))
+```dart
+class Counter extends StatefulWidget {
+  const Counter({super.key});
+  @override
+  State<Counter> createState() => _CounterState();
 }
 
-// in update:
-win.task_keyed("palette-commands", () => load_commands())
-```
+class _CounterState extends State<Counter> {
+  int count = 0;
 
-- **`win.task(start)`** starts a task from a closure (`update` is not async, so it cannot call
-  `load_commands()` itself, E0704) and queues its result as a message.
-- **`win.task_keyed(key, start)`** cancels the task started earlier under the same key. This is the
-  structural answer to a bug Vitre fixed by hand: a file read for tab A finishing after the user
-  went A, B, A again and landing on the wrong tab. Keyed tasks make the stale result impossible:
-  cancelling a task stops it at its `await` and its result never arrives.
-- **Streams** (terminal output, a chat stream, sidecar events) are a task that sends on a channel
-  the window listens to, and whose own result says the stream ended
-  ([ui/terminal_stream.uni](ui/terminal_stream.uni)):
-
-  ```uni
-  async fn pump(own url: String, own out: Channel<String>): Msg {
-      const ws = match await http.websocket(url, 5000) {
-          Ok(ws) => ws
-          Err(e) => return Msg.Ended("{e}")
-      }
-      while true {
-          match await ws.receive() {
-              Ok(Some(Text(t))) => out.send(t.copy())
-              Ok(Some(Binary(_))) => {}
-              Ok(None) => return Msg.Ended("closed")
-              Err(e) => return Msg.Ended("{e}")
-          }
-      }
-      return Msg.Ended("closed")
-  }
-
-  fn connect(win: ui.Window<Msg>, url: str) {
-      const output = Channel<String>.new()
-      win.listen(output, (t) => Msg.Output(t.copy()))
-      const target = url.copy()
-      win.task_keyed("terminal", () => pump(target.copy(), output))
-  }
-  ```
-- **Worker threads.** CPU-heavy work (parsing a large file, laying out a graph, encoding a GIF)
-  runs under `spawn` inside such a task: `return Msg.Parsed(await spawn(() => parse(text)))`. The
-  thread rules (E0706) already keep interface values off workers.
-- **C callbacks on other threads** (a display link, a WebKit completion handler) send on a
-  `Channel`, which is safe from any thread and wakes the loop (SPEC.md section 14).
-
-The window's messages are batched: `await win.wait()` returns when at least one message is waiting
-or a frame is due, and the program handles every waiting message before building the next frame, so
-a burst of terminal output costs one frame, not one per chunk.
-
-### 2.7 Event handlers without closures
-
-The message an element sends is a value stored in the frame. Plain messages (`Msg.Select(i)`,
-`Msg.Toggle(id)`) are copied into the frame's tables and cost nothing to make. Events that carry
-data the program needs take a function from the data to a message: `on_scroll: (y) => Msg.Scrolled(y)`,
-`on_change: (v) => Msg.Volume(v)`. A closure that captures nothing becomes a function pointer and
-allocates nothing (SPEC.md section 8.2); one that captures, such as `(v) => Msg.Rename(item.id, v)`,
-allocates once per frame for each element that has it, which the documentation will say, and which
-virtualised lists keep small.
-
-Messages should carry identifiers, not data: `Msg.Open(index)` rather than
-`Msg.Open(path.copy())`, so that building a frame allocates nothing for them.
-
-### 2.8 Identity, keys and retained state
-
-The framework needs to know that the button under the pointer this frame is the one that was there
-last frame, to keep its hover and press state, a list's scroll offset, an animation's spring. Each
-element's identity is the path of child positions from the root, with explicit keys replacing
-positions where the program gives them: `key: item.id` on rows of a dynamic list, string ids such as
-`"palette-rows"` on lists and springs. Retained state lives in typed tables in the window
-(`hover`, `press`, `focus`, `scroll`, `spring`, `selection`), keyed by identity, and is dropped when
-its element does not appear in a frame. There is no type-erased "any state" store: each kind of
-retained state is a table the framework defines, so nothing needs a downcast.
-
-Subtrees can be cached as GPUI caches views: `f.cached(key, version, ...)` reuses last frame's
-elements, layout and scene for the subtree when `version` (a number the program bumps in `update`)
-has not changed. It is an optimisation to add when a profile asks for it, not part of the model.
-
-### 2.9 Components, and three more examples
-
-A component is a struct, a message enum, an `update` and a `view`. Its parent keeps its state as a
-field, wraps its messages in one variant, and gets back from its `update` what the parent must act
-on. A reusable component's `view` is generic over the parent's message type and takes the
-wrapping function:
-
-```uni
-pub fn view<M>(p: Palette, mut f: ui.Frame<M>, wrap: fn(PaletteMsg): M): ui.El { ... }
-
-// in the parent's view:
-view(s.palette, mut f, (m) => Msg.Palette(m.copy()))
-```
-
-`wrap` is a borrowed closure, called while the palette builds its elements and never stored. The
-`.copy()` is there because a `fn` type's parameter is read-only; section 5.5 proposes `own` in `fn`
-types, which removes it. Application-specific panels (most of Vitre) skip the wrapping and take the
-application's `Frame<Msg>` directly.
-
-**A list with selection** ([ui/selection.uni](ui/selection.uni)):
-
-```uni
-fn row(t: Track, i: i64, selected: bool, mut f: ui.Frame<Msg>): ui.El {
-    const theme = f.theme()
-    var style = ui.style().padding(8.0).radius(theme.radius)
-    if selected {
-        style = style.background(theme.accent)
-    }
-    return f.pressable(Msg.Select(i), style, key: i, children: [
-        f.text(t.title),
-        f.text(t.artist, ui.style().color(theme.muted)),
-    ])
-}
-
-fn view(s: Library, mut f: ui.Frame<Msg>): ui.El {
-    f.on_key(ui.Key.Up, Msg.Move(-1))
-    f.on_key(ui.Key.Down, Msg.Move(1))
-    const visible = f.visible_rows("tracks", count: s.tracks.len, row_height: 44.0)
-    var rows: List<ui.El> = []
-    for i in visible.first..visible.end {
-        rows.push(row(s.tracks[i], i, s.selected == Some(i), mut f))
-    }
-    return f.column(ui.style().padding(12.0).gap(8.0), [
-        f.list("tracks", count: s.tracks.len, row_height: 44.0, rows: rows, style: ui.style().grow()),
-        f.row(ui.style().gap(8.0), [
-            f.spacer(),
-            f.button("Remove", Msg.Remove),
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(children: [
+        Text('Count: $count', style: const TextStyle(fontSize: 20)),
+        const SizedBox(height: 12),
+        Row(children: [
+          ElevatedButton(onPressed: () => setState(() => count--), child: const Text('-')),
+          const SizedBox(width: 8),
+          ElevatedButton(onPressed: () => setState(() => count++), child: const Text('+')),
         ]),
-    ])
+      ]),
+    );
+  }
 }
 ```
 
-**A text input** ([ui/todo.uni](ui/todo.uni)). The draft is a `ui.TextInput` handle in the state;
-the field edits it directly, and `update` reads and clears it:
+React:
+
+```jsx
+function Counter() {
+  const [count, setCount] = useState(0);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 16 }}>
+      <span style={{ fontSize: 20 }}>Count: {count}</span>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button onClick={() => setCount(count - 1)}>-</button>
+        <button onClick={() => setCount(count + 1)}>+</button>
+      </div>
+    </div>
+  );
+}
+```
+
+Uni ([ui/counter.uni](ui/counter.uni)): the program of section 2.1.
+
+#### A to-do list: add, toggle, delete
+
+Flutter:
+
+```dart
+class Item { Item(this.id, this.title); final int id; final String title; bool done = false; }
+
+class Todo extends StatefulWidget {
+  const Todo({super.key});
+  @override
+  State<Todo> createState() => _TodoState();
+}
+
+class _TodoState extends State<Todo> {
+  final items = <Item>[];
+  final draft = TextEditingController();
+  int nextId = 1;
+
+  void add() {
+    final title = draft.text.trim();
+    if (title.isEmpty) return;
+    setState(() { items.add(Item(nextId++, title)); draft.clear(); });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final left = items.where((i) => !i.done).length;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('To do', style: Theme.of(context).textTheme.titleLarge),
+        Row(children: [
+          Expanded(child: TextField(controller: draft, onSubmitted: (_) => add(),
+              decoration: const InputDecoration(hintText: 'New item'))),
+          ElevatedButton(onPressed: add, child: const Text('Add')),
+        ]),
+        for (final item in items)
+          Row(key: ValueKey(item.id), children: [
+            Checkbox(value: item.done, onChanged: (v) => setState(() => item.done = v!)),
+            Text(item.title),
+            const Spacer(),
+            IconButton(icon: const Icon(Icons.delete), tooltip: 'Delete ${item.title}',
+                onPressed: () => setState(() => items.remove(item))),
+          ]),
+        Text('$left left'),
+      ]),
+    );
+  }
+}
+```
+
+React:
+
+```jsx
+function Todo() {
+  const [items, setItems] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [nextId, setNextId] = useState(1);
+
+  function add() {
+    const title = draft.trim();
+    if (!title) return;
+    setItems([...items, { id: nextId, title, done: false }]);
+    setNextId(nextId + 1);
+    setDraft("");
+  }
+
+  const left = items.filter((i) => !i.done).length;
+  return (
+    <div className="column gap-12 p-16">
+      <h1>To do</h1>
+      <div className="row gap-8">
+        <input value={draft} placeholder="New item"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && add()} />
+        <button onClick={add}>Add</button>
+      </div>
+      {items.map((item) => (
+        <div key={item.id} className="row gap-8">
+          <input type="checkbox" checked={item.done}
+            onChange={() => setItems(items.map((i) => i.id === item.id ? { ...i, done: !i.done } : i))} />
+          <span>{item.title}</span>
+          <button aria-label={`Delete ${item.title}`}
+            onClick={() => setItems(items.filter((i) => i.id !== item.id))}>🗑</button>
+        </div>
+      ))}
+      <p>{left} left</p>
+    </div>
+  );
+}
+```
+
+Uni ([ui/todo.uni](ui/todo.uni)):
 
 ```uni
+@experimental import ui
+
+struct Item {
+    id: i64
+    title: String
+    done: bool = false
+}
+
 struct Todo {
     items: List<Item> = []
-    draft: ui.TextInput = ui.TextInput.new("")
+    draft: String = ""
     next_id: i64 = 1
 }
 
-fn update(mut s: Todo, msg: Msg) {
-    match msg {
-        Add => {
-            if !s.draft.is_empty() {
-                s.items.push(Item { id: s.next_id, title: s.draft.text() })
-                s.next_id += 1
-                s.draft.clear()
+fn add(mut s: Todo) {
+    const title = s.draft.trim().copy()
+    if title.len > 0 {
+        s.items.push(Item { id: s.next_id, title: title })
+        s.next_id += 1
+        s.draft = ""
+    }
+}
+
+fn view(s: Todo): ui.View<Todo> {
+    const left = s.items.iter().filter((item) => !item.done).count()
+    return Window("To do", width: 360, height: 480) {
+        Column(gap: 12, padding: 16) {
+            Text("To do", style: Title)
+            Row(gap: 8) {
+                TextField(s.draft, placeholder: "New item", grow: 1,
+                    on_change: (mut s, text) => s.draft = text, on_submit: add)
+                Button("Add", on_click: add)
             }
-        }
-        Toggle(id) => {
-            for mut item in s.items {
-                if item.id == id {
-                    item.done = !item.done
+            for i, item in s.items {
+                Row(key: item.id, gap: 8, align: Center) {
+                    Checkbox(item.done, label: item.title,
+                        on_toggle: (mut s) => s.items[i].done = !s.items[i].done)
+                    Spacer()
+                    IconButton(Trash, label: "Delete {item.title}", on_click: (mut s) => s.items.remove(i))
                 }
             }
+            Text("{left} left", color: Muted)
         }
-        Delete(id) => s.items.retain((item) => item.id != id)
     }
 }
 
-fn view(s: Todo, mut f: ui.Frame<Msg>): ui.El {
-    const theme = f.theme()
-    var rows: List<ui.El> = []
-    for item in s.items {
-        rows.push(f.row(ui.style().gap(8.0), key: item.id, children: [
-            f.checkbox(item.done, label: item.title, on_toggle: Msg.Toggle(item.id)),
-            f.spacer(),
-            // An icon has no text, so `label` is a required argument: screen readers read it.
-            f.icon_button("trash", label: "Delete {item.title}", on_click: Msg.Delete(item.id)),
-        ]))
-    }
-    const left = s.items.iter().filter((item) => !item.done).count()
-    return f.column(ui.style().gap(12.0).padding(16.0), [
-        f.text("To do", ui.style().text_size(22.0)),
-        f.row(ui.style().gap(8.0), [
-            f.text_field(s.draft, placeholder: "New item", on_submit: Msg.Add),
-            f.button("Add", Msg.Add),
+fn main() {
+    ui.run(Todo {}, view)
+}
+```
+
+`add` is an ordinary function with a `mut` parameter, given by name where a handler is expected
+(`on_submit: add`), so logic longer than a line lives in a function you can test without a window.
+`key: item.id` keeps each row's identity when rows above it are removed. `IconButton` has no text,
+so its `label` is a required argument: screen readers read it.
+
+#### A form with validation
+
+Flutter:
+
+```dart
+class Signup extends StatefulWidget {
+  const Signup({super.key});
+  @override
+  State<Signup> createState() => _SignupState();
+}
+
+class _SignupState extends State<Signup> {
+  final form = GlobalKey<FormState>();
+  final name = TextEditingController();
+  final email = TextEditingController();
+  bool sending = false;
+  String? result;
+
+  Future<void> submit() async {
+    if (!form.currentState!.validate()) return;
+    setState(() => sending = true);
+    final ok = await api.signup(name.text, email.text);
+    setState(() { sending = false; result = ok ? 'Thanks! Check your inbox.' : 'Could not sign up'; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Form(
+      key: form,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(children: [
+          Text('Create an account', style: Theme.of(context).textTheme.titleLarge),
+          TextFormField(controller: name, decoration: const InputDecoration(labelText: 'Name'),
+              validator: (v) => v!.isEmpty ? 'Enter your name' : null),
+          TextFormField(controller: email, decoration: const InputDecoration(labelText: 'Email'),
+              validator: (v) => v!.isEmpty ? 'Enter your email address'
+                  : !v.contains('@') ? 'An email address has an @ in it' : null),
+          ElevatedButton(onPressed: sending ? null : submit, child: const Text('Sign up')),
+          if (sending) const CircularProgressIndicator(),
+          if (result != null) Text(result!),
         ]),
-        f.column(ui.style().gap(4.0), rows),
-        f.text("{left} left", ui.style().color(theme.muted)),
-    ])
+      ),
+    );
+  }
 }
 ```
 
-**A Vitre-like panel** ([ui/palette.uni](ui/palette.uni)): the command palette, with a search field
-over a filtered, virtualised list, arrow keys, Enter and Escape, a keyboard footer, a glass popover
-that blurs what is behind it and rises on a spring, and commands loaded by a keyed task when it
-opens. Its `view`:
+React:
 
-```uni
-pub fn view<M>(p: Palette, mut f: ui.Frame<M>, wrap: fn(PaletteMsg): M): ui.El {
-    const t = f.theme()
-    // The popover fades and rises on a spring; with Reduce Motion it snaps.
-    const shown = f.spring("palette", if p.open { 1.0 } else { 0.0 })
-    if shown == 0.0 {
-        return f.none()
-    }
-    f.on_key(ui.Key.Up, wrap(PaletteMsg.Move(-1)))
-    f.on_key(ui.Key.Down, wrap(PaletteMsg.Move(1)))
-    f.on_key(ui.Key.Enter, wrap(PaletteMsg.Confirm))
-    f.on_key(ui.Key.Escape, wrap(PaletteMsg.Dismiss))
+```jsx
+function Signup() {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [showErrors, setShowErrors] = useState(false);
+  const [status, setStatus] = useState("editing");
 
-    const visible = f.visible_rows("palette-rows", count: p.matches.len, row_height: ROW)
-    var rows: List<ui.El> = []
-    for i in visible.first..visible.end {
-        const c = p.commands[p.matches[i]]
-        var style = ui.style().padding(8.0).radius(t.radius)
-        if i == p.selected {
-            style = style.background(t.accent)
-        }
-        rows.push(f.pressable(wrap(PaletteMsg.Pick(i)), style, key: i, children: [
-            f.text(c.title),
-            f.text(c.detail, ui.style().color(t.muted).text_size(12.0)),
-        ]))
-    }
-    const body = if p.matches.len == 0 {
-        f.text("No matching commands", ui.style().color(t.muted).padding(16.0))
-    } else {
-        f.list("palette-rows", count: p.matches.len, row_height: ROW, rows: rows, style: ui.style().height(300.0))
-    }
-    return f.popover(
-        ui.style().width(576.0).radius(t.radius_large).background(t.popover),
-        blur: 24.0 * shown,
-        on_dismiss: wrap(PaletteMsg.Dismiss),
-        children: [
-            f.text_field(p.query, placeholder: "Search commands", on_change: wrap(PaletteMsg.QueryChanged)),
-            body,
-            f.row(ui.style().gap(12.0).padding(8.0), [
-                f.text("↑↓ to move", ui.style().color(t.muted).text_size(12.0)),
-                f.text("↵ to run", ui.style().color(t.muted).text_size(12.0)),
-                f.text("esc to close", ui.style().color(t.muted).text_size(12.0)),
-            ]),
-        ],
-    )
+  const nameError = name ? null : "Enter your name";
+  const emailError = !email ? "Enter your email address"
+    : !email.includes("@") ? "An email address has an @ in it" : null;
+
+  async function submit() {
+    setShowErrors(true);
+    if (nameError || emailError) return;
+    setStatus("sending");
+    const ok = await api.signup(name, email);
+    setStatus(ok ? "sent" : "failed");
+  }
+
+  return (
+    <form className="column gap-12 p-24" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <h1>Create an account</h1>
+      <label>Name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
+      {showErrors && nameError && <p className="error">{nameError}</p>}
+      <label>Email <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+      {showErrors && emailError && <p className="error">{emailError}</p>}
+      <button disabled={status === "sending"}>Sign up</button>
+      {status === "sending" && <Spinner />}
+      {status === "sent" && <p>Thanks! Check your inbox.</p>}
+      {status === "failed" && <p className="error">Could not sign up</p>}
+    </form>
+  );
 }
 ```
 
-and the application around it handles the palette's outcome and starts the load:
+Uni ([ui/form.uni](ui/form.uni)):
 
 ```uni
-fn update_app(mut s: App, msg: Msg, win: ui.Window<Msg>) {
-    match msg {
-        Palette(m) => {
-            const was_open = s.palette.open
-            match update(mut s.palette, m) {
-                Run(i) => s.log.push("ran {s.palette.commands[i].title}")
-                Nothing => {}
+@experimental import ui
+import http
+
+enum Status {
+    Editing
+    Sending
+    Sent
+    Failed(reason: String)
+}
+
+struct Signup {
+    name: String = ""
+    email: String = ""
+    show_errors: bool = false
+    status: Status = Editing
+}
+
+fn name_problem(name: str): String? {
+    return if name.trim().len == 0 { "Enter your name" } else { None }
+}
+
+fn email_problem(email: str): String? {
+    if email.trim().len == 0 {
+        return "Enter your email address"
+    }
+    if !email.contains("@") {
+        return "An email address has an @ in it"
+    }
+    return None
+}
+
+fn submit(mut s: Signup) {
+    s.show_errors = true
+    if name_problem(s.name) == None && email_problem(s.email) == None {
+        s.status = Sending
+    }
+}
+
+fn finish(mut s: Signup, own result: Result<void>) {
+    s.status = match result {
+        Ok(_) => Sent
+        Err(e) => Failed("{e}")
+    }
+}
+
+async fn send_signup(name: str, email: str): Result<void> {
+    const body = "name={name}&email={email}"
+    const r = await http.post("https://example.com/signup", body, "application/x-www-form-urlencoded")?
+    if !r.is_success() {
+        return error("the server said {r.status}")
+    }
+}
+
+fn view(s: Signup): ui.View<Signup> {
+    return Window("Sign up", width: 400, height: 380) {
+        Column(gap: 12, padding: 24) {
+            Text("Create an account", style: Title)
+            TextField(s.name, label: "Name", on_change: (mut s, text) => s.name = text)
+            if s.show_errors {
+                if const problem = name_problem(s.name) {
+                    Text(problem, style: Caption, color: Danger)
+                }
             }
-            if s.palette.open && !was_open {
-                win.task_keyed("palette-commands", () => load_commands())
+            TextField(s.email, label: "Email", kind: Email,
+                on_change: (mut s, text) => s.email = text, on_submit: submit)
+            if s.show_errors {
+                if const problem = email_problem(s.email) {
+                    Text(problem, style: Caption, color: Danger)
+                }
             }
+            Button("Sign up", style: Primary, disabled: s.status == Sending, on_click: submit)
+            match s.status {
+                Editing => {}
+                Sending => {
+                    Spinner()
+                    const name = s.name.copy()
+                    const email = s.email.copy()
+                    Effect(key: "signup", run: () => send_signup(name, email), then: finish)
+                }
+                Sent => Text("Thanks! Check your inbox.", color: Success)
+                Failed(reason) => Text("Could not sign up: {reason}", color: Danger)
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Signup {}, view)
+}
+```
+
+The validation rules are plain functions of the text, used by the view to show problems and by
+`submit` to decide; nothing about them is special to the framework. The request is an `Effect`
+that exists while the status is `Sending`: it starts when it first appears, and its result goes to
+`finish`. The two `copy()` calls are what the task keeps: a task outlives the frame, so it cannot
+hold views of the state.
+
+#### A command palette, in Vitre's style
+
+A search field over a filtered, virtualised list; arrow keys, Enter and Escape; a keyboard footer;
+a glass popover that blurs what is behind it and rises in on a spring; the commands loaded when it
+first opens.
+
+Flutter (abridged: the list rows and footer as in the Uni version):
+
+```dart
+class _PaletteState extends State<Palette> {
+  final query = TextEditingController();
+  List<Command> commands = [];
+  List<int> matches = [];
+  int selected = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    api.commands().then((c) => setState(() { commands = c; filter(''); }));
+  }
+
+  void filter(String q) => setState(() {
+    matches = [for (var i = 0; i < commands.length; i++)
+      if (commands[i].title.contains(q) || commands[i].detail.contains(q)) i];
+    selected = 0;
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => move(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => move(1),
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: SizedBox(width: 576, child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: query, autofocus: true, onChanged: filter, onSubmitted: (_) => run()),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: ListView.builder(
+                itemCount: matches.length,
+                itemExtent: 44,
+                itemBuilder: (context, row) => CommandRow(commands[matches[row]],
+                    selected: row == selected, onTap: () => pick(row)),
+              ),
+            ),
+            const PaletteFooter(),
+          ])),
+        ),
+      ),
+    );
+  }
+}
+```
+
+React (abridged likewise):
+
+```jsx
+function Palette({ open, onClose, onRun }) {
+  const [commands, setCommands] = useState([]);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(0);
+  useEffect(() => { if (open && commands.length === 0) api.commands().then(setCommands); }, [open]);
+
+  const matches = useMemo(() => commands
+    .map((c, i) => [c, i])
+    .filter(([c]) => c.title.includes(query) || c.detail.includes(query))
+    .map(([, i]) => i), [commands, query]);
+
+  function onKeyDown(e) {
+    if (e.key === "ArrowUp") setSelected((selected - 1 + matches.length) % matches.length);
+    if (e.key === "ArrowDown") setSelected((selected + 1) % matches.length);
+    if (e.key === "Enter") onRun(commands[matches[selected]]);
+    if (e.key === "Escape") onClose();
+  }
+
+  if (!open) return null;
+  return (
+    <div className="popover glass" style={{ width: 576 }} onKeyDown={onKeyDown}>
+      <input autoFocus value={query} placeholder="Search commands"
+        onChange={(e) => { setQuery(e.target.value); setSelected(0); }} />
+      <FixedSizeList height={300} itemCount={matches.length} itemSize={44}>
+        {({ index, style }) => (
+          <CommandRow style={style} command={commands[matches[index]]}
+            selected={index === selected} onClick={() => onRun(commands[matches[index]])} />
+        )}
+      </FixedSizeList>
+      <Footer />
+    </div>
+  );
+}
+```
+
+Uni ([ui/palette.uni](ui/palette.uni)):
+
+```uni
+@experimental import ui
+
+struct Command {
+    title: String
+    detail: String
+}
+
+struct App {
+    commands: List<Command> = []
+    open: bool = false
+    query: String = ""
+    matches: List<i64> = []         // indexes into `commands` that match `query`
+    selected: i64 = 0               // an index into `matches`
+    last_run: String = ""
+}
+
+fn set_query(mut s: App, own query: String) {
+    s.query = query
+    s.matches.clear()
+    for i, c in s.commands {
+        if c.title.contains(s.query) || c.detail.contains(s.query) {
+            s.matches.push(i)
+        }
+    }
+    s.selected = 0
+}
+
+fn move_by(mut s: App, by: i64) {
+    if s.matches.len > 0 {
+        s.selected = (s.selected + by + s.matches.len) % s.matches.len
+    }
+}
+
+fn run_selected(mut s: App) {
+    if s.selected < s.matches.len {
+        s.last_run = s.commands[s.matches[s.selected]].title.copy()
+        s.open = false
+    }
+}
+
+fn pick(mut s: App, row: i64) {
+    s.selected = row
+    run_selected(mut s)
+}
+
+fn loaded(mut s: App, own commands: List<Command>) {
+    s.commands = commands
+    const query = s.query.copy()
+    set_query(mut s, query)
+}
+
+async fn load_commands(): List<Command> {
+    // In Vitre this asks the sidecar; any async function will do.
+    return [
+        Command { title: "Open settings", detail: "⌘," },
+        Command { title: "New thread", detail: "⌘N" },
+    ]
+}
+
+// One row of the list, built only while it is on screen.
+fn command_row(s: App, row: i64): ui.View<App> {
+    const c = s.commands[s.matches[row]]
+    return Pressable(padding: 8, radius: 8, selected: row == s.selected,
+        on_click: (mut s) => pick(mut s, row)) {
+        Text(c.title)
+        Text(c.detail, style: Caption, color: Muted)
+    }
+}
+
+fn palette(s: App): ui.View<App> {
+    return Popover(open: s.open, width: 576, top: 72, blur: 24,
+        on_dismiss: (mut s) => s.open = false) {
+        TextField(s.query, placeholder: "Search commands", autofocus: true,
+            on_change: set_query, on_submit: run_selected)
+        if s.matches.len == 0 {
+            Text("No matching commands", color: Muted, padding: 16)
+        } else {
+            ListView(count: s.matches.len, row_height: 44, max_height: 300,
+                scroll_to: s.selected, row: command_row)
+        }
+        Row(gap: 12, padding: 8) {
+            Text("↑↓ to move", style: Caption, color: Muted)
+            Text("↵ to run", style: Caption, color: Muted)
+            Text("esc to close", style: Caption, color: Muted)
+        }
+        if s.commands.len == 0 {
+            Effect(key: "commands", run: () => load_commands(), then: loaded)
+        }
+    }
+        .on_key("up", (mut s) => move_by(mut s, -1))
+        .on_key("down", (mut s) => move_by(mut s, 1))
+}
+
+fn view(s: App): ui.View<App> {
+    return Window("Palette", width: 800, height: 600) {
+        Stack() {
+            Column(padding: 16, gap: 8) {
+                Button("Commands", on_click: (mut s) => s.open = true)
+                Text("Last run: {s.last_run}", color: Muted)
+            }
+            palette(s)
+        }
+    }
+        .on_key("cmd-k", (mut s) => s.open = !s.open)
+}
+
+fn main() {
+    ui.run(App {}, view)
+}
+```
+
+The list is lazy: `ListView` calls `command_row(state, row)` only for the rows on screen, with
+the state as a parameter, so 50,000 rows cost what 10 do. Escape and clicks outside close the
+popover through `on_dismiss`; the popover's entrance, its blur and Reduce Motion are the element's
+own behaviour.
+
+### 2.4 How layout reads
+
+Layout is flexbox (section 3.4), spelled with four containers and a few arguments:
+
+| You want | You write |
+|---|---|
+| Children top to bottom | `Column(gap: 8) { ... }` |
+| Children side by side | `Row(gap: 8) { ... }` |
+| Children on top of each other (a badge on an icon, a popover over the page) | `Stack() { ... }` |
+| One box around one child, with padding, a background or a border | `Box(padding: 12, background: Surface, radius: 8) { ... }` |
+| Push the rest to the far end | `Spacer()` |
+| A child that takes the space left | `grow: 1` on the child |
+| Line children up across the row or column | `align: Center` (or `Start`, `End`, `Stretch`, `Baseline`) |
+| Spread them along it | `justify: SpaceBetween` (or `Start`, `Center`, `End`, `SpaceAround`) |
+| Space inside an element | `padding: 16`, or `padding_x: 12, padding_y: 8`, or `padding_top: 4` |
+| A fixed or limited size | `width: 576`, `height: 44`, `min_width: 200`, `max_height: 300` |
+| Scrolling | `Scroll() { ... }` for a little content, `ListView(...)` for a lot |
+
+Every element is a box, so the box arguments (`padding`, `width` and its relatives, `grow`,
+`background`, `border`, `radius`, `opacity`, `key`) work on all of them, `Text` included. That is
+one way to do each thing: there is no `Padding` wrapper and no `.padding()` modifier.
+
+Numbers are logical pixels, and integer literals stand for them: `gap: 12`, not `gap: 12.0`
+(section 5.1, F3).
+
+### 2.5 How styles and theming read
+
+Styling is named arguments, with values that name a role rather than a colour:
+
+```uni
+Text("Hi", size: 20, weight: Bold, color: Accent)
+Text("Updated 2 minutes ago", style: Caption, color: Muted)
+Box(background: Surface, border: Subtle, radius: 12, padding: 16) { ... }
+Button("Delete", style: Danger, on_click: delete)
+```
+
+- **Colours are theme tokens**: `Foreground`, `Muted`, `Accent`, `Primary`, `Danger`, `Success`,
+  `Warning`, `Border`, `Subtle`, `Surface`, `Elevated`, `Popover`. They are members of `ui.Color`,
+  written without the type name where a colour is expected (F2). The window's theme turns them into
+  colours when it paints, so switching between light and dark, or changing Vitre's glass opacity,
+  repaints without calling `view`. A colour that is not a token is `Rgb(0.2, 0.4, 1)` or
+  `Hex("#366ffb")`.
+- **Text styles are tokens too**: `Title`, `Heading`, `Body`, `Caption`, `Code`, each a font, size,
+  weight and line height from the theme; `size:`, `weight:` and `font:` adjust one.
+- **Widget styles** are named variants: `Button(style: Primary)`, `Ghost`, `Outline`, `Danger`; sizes
+  `size: Small`.
+- **The theme** is a plain struct of token values, chosen per window:
+  `Window("Vitre", theme: vitre_theme(s.dark, s.glass_opacity)) { ... }`, where `vitre_theme` is
+  your function returning a `ui.Theme` (Vitre's loads `themes/vitre.json`). There is no cascade and
+  no inheritance between styles, except that text arguments (`style`, `color`, `font`) set on a
+  container apply to the text inside it, as in CSS.
+- **A style you reuse** is a function: `fn card(title: str): ui.View<App> { return Box(background:
+  Surface, radius: 12, padding: 16) { Text(title, style: Heading) } }`. Your function, your name.
+
+**Modifiers** are kept for the few things that wrap behaviour around any view, including one your
+own function returned, where a named argument would have to be added to every function:
+
+| Modifier | Does |
+|---|---|
+| `.on_key(chord, handler)` | Runs the handler when the keys are pressed while focus is inside this view: `"up"`, `"escape"`, `"cmd-k"`, `"cmd-k cmd-s"` (checked when the view is first built in a debug build) |
+| `.context_menu() { items }` | A menu on right-click or Control-click |
+| `.tooltip(text)` | A tooltip on hover |
+| `.animated(curve)` | Changes to this view's size, position, opacity and colours move on `curve` (`Spring`, `Smooth`, `Snappy`) instead of jumping |
+| `.transition(kind)` | How the view enters and leaves (`Fade`, `Rise`, `Slide(Left)`, `Scale`) |
+
+### 2.6 Conditions, loops, keys
+
+Inside a children block (F1), `if`, `match` and `for` decide which children exist, as `{cond &&
+...}`, ternaries and `.map` do in JSX:
+
+```uni
+Column(gap: 8) {
+    if s.loading {
+        Spinner()
+    } else if s.items.len == 0 {
+        Text("Nothing yet", color: Muted)
+    }
+    for i, item in s.items {
+        Row(key: item.id) {
+            Text(item.title, grow: 1)
+            if item.starred {
+                Icon(Star, label: "Starred")
+            }
+        }
+    }
+    match s.status {
+        Offline => Text("Offline", color: Warning)
+        Online => {}
+    }
+}
+```
+
+An element's identity is its position among its parent's children, so the framework can keep its
+hover, focus, scroll position and text selection from one `view` to the next. In a list whose rows
+can be added, removed or reordered, give each row `key:` with something unique to it (an `i64` id,
+never the index), so its identity follows the row and not the position. `const` and `var` may appear in a
+children block, to name a value used by the elements after it.
+
+### 2.7 Your own components
+
+A part of the screen you use twice is a function returning a view:
+
+```uni
+fn stat(label: str, value: i64): ui.View<Dashboard> {
+    return Column(gap: 2, padding: 12, background: Surface, radius: 8) {
+        Text(label, style: Caption, color: Muted)
+        Text("{value}", style: Heading)
+    }
+}
+
+// used like any element:
+Row(gap: 8) {
+    stat("Open", s.open_count)
+    stat("Closed", s.closed_count)
+}
+```
+
+Elements start with a capital letter and your functions do not: in a children block you can always
+tell what the framework draws from what you wrote, and a variable called `text` or `row` never
+hides an element. Components are ordinary functions, so they take any parameters, may be generic,
+and are tested by calling them.
+
+### 2.8 Lazy content: long lists and canvases
+
+A children block is built at once. Content that is built later, or only in part, takes a function
+that is given the state as a parameter instead of capturing it:
+
+```uni
+ListView(count: s.threads.len, row_height: 28, row: thread_row)
+
+fn thread_row(s: Sidebar, i: i64): ui.View<Sidebar> { ... }
+```
+
+`ListView` calls `row` for the visible rows only, after layout has decided which they are, with the
+state the framework holds. Variable-height rows give `estimated_height:` instead and are measured
+as they appear; `anchor: Bottom` keeps a chat at its newest message while messages stream in.
+`Canvas(paint: draw_orb)` works the same way, with a painter, the size and the time:
+`fn draw_orb(s: Chat, mut p: ui.Painter, size: ui.Size, time: f64)`. And `Memo(version:
+s.feed_version, build: feed)` builds `feed(s)` only when `version` changes, for subtrees that are
+expensive and rarely change.
+
+The rule is the same everywhere: *functions the framework calls later get the state as a parameter
+(read-only to build, `mut` to change it) and capture only copies*.
+
+### 2.9 Text fields
+
+`TextField(value, on_change: ...)` is controlled, as in React: it shows `value`, and each edit calls
+`on_change` with the new text, which the handler usually stores:
+
+```uni
+TextField(s.query, placeholder: "Search", on_change: (mut s, text) => s.query = text)
+```
+
+The handler may also refuse or rewrite the edit (`s.code = text.to_upper()`), and the field shows
+what the state holds next time. The editing state that is not the text (the selection, the
+composing text of an input method, undo history) is retained by the framework under the field's
+identity, which is also where the platform's input method asks its questions: in the middle of a
+key press, synchronously, it reads the selected range, the text around it and the rectangle of a
+character, and the framework answers from its own copy of the last value. The program never sees
+any of it.
+
+The editor of a large document is the exception (section 6.1): copying a 100,000-line file on each
+keystroke would not do, so `Editor(s.document)` takes an `editor.Buffer`, a handle to a `shared
+mut` rope that both the program and the editor element reach.
+
+### 2.10 Async work: `Effect` and `Stream`
+
+Async work is declared in the view, as SwiftUI's `.task` and React's `useEffect` do, and its result
+comes back through a handler:
+
+```uni
+if s.open_path != "" {
+    const path = s.open_path.copy()
+    Effect(key: s.open_path, run: () => load_file(path), then: (mut s, result) => s.file = result)
+}
+```
+
+where `load_file` is any `async fn`, here one that reads on a worker thread:
+
+```uni
+async fn load_file(own path: String): Result<String> {
+    return await spawn(() => fs.read_text(path))
+}
+```
+
+- An `Effect` starts its task the first time it appears with its `key` (any value with `Hash`: a
+  path, an id, a string), and its `then` handler receives the task's result (by `own`, so it moves
+  into the state without a copy).
+- When the `Effect` leaves the view, or its `key` changes, the task is cancelled: it stops at its
+  `await` and its result never arrives. In Vitre, a file read for tab A finishing after the user
+  went A, B, A again landed on the wrong tab, and was fixed by hand; here the key makes it
+  impossible.
+- `Stream(key:, run: (out) => pump(url, out), each: (mut s, chunk) => s.terminal.feed(chunk))` is
+  the same for a task that produces many values: it sends each on the channel `out`, and `each`
+  applies them in order, batched so that a burst of terminal output costs one call of `view`
+  ([ui/terminal_stream.uni](ui/terminal_stream.uni)).
+- Uni's tasks run on the main thread, taking turns at each `await`, with the event loop running
+  inside the platform's run loop (section 5.5), so the interface needs no locks. Blocking and
+  CPU-heavy work runs under `spawn` inside the task, as `load_file` does.
+- What a task keeps, it owns: `run` captures copies (`path` above), since the task outlives the
+  view that started it.
+
+### 2.11 Growing up: messages, methods, components
+
+The handlers above are the whole model, and they scale further than they look, because a handler
+is just a function of the state: `on_click: add`, `on_change: set_query`. Larger programs have
+three more tools, none required.
+
+**Methods as handlers.** A `mut self` method is a `fn(mut S)`: `Button("+", on_click:
+Counter.increment)`. The program's logic then reads as the state's API, tested by calling it.
+
+**Messages and `update`**, as in Elm. When a program wants every change to be a value it can log,
+replay, test or send from a task, it declares a message enum, implements `ui.Update<Msg>` on its
+state, and sends messages instead of writing closures:
+
+```uni
+enum Msg {
+    Increment
+    Decrement
+    Reset(to: i64)
+}
+
+struct Counter implements ui.Update<Msg> {
+    count: i64 = 0
+
+    fn update(mut self, msg: Msg) {
+        match msg {
+            Increment => self.count += 1
+            Decrement => self.count -= 1
+            Reset(to) => self.count = to
+        }
+    }
+}
+
+fn view(s: Counter): ui.View<Counter> {
+    return Column(gap: 12, padding: 16) {
+        Text("Count: {s.count}", size: 20)
+        Row(gap: 8) {
+            Button("-", on_click: ui.send(Decrement))
+            Button("+", on_click: ui.send(Increment))
+            Button("Reset", on_click: ui.send(Reset(0)))
         }
     }
 }
 ```
 
-### 2.10 `shared` handles, and when to use them
+`ui.send(msg)` makes the handler `(mut s) => s.update(msg)`; the message type is the one the state's
+`Update` names, which is how the bare `Decrement` is understood (F2, F5). Messages and closures mix
+freely in one view, so a program can move to messages one screen at a time. The view's type does
+not change: it is always `View` of the state.
 
-The default is no handles: state is owned values, read by `view`, changed by `update`. Handles are
-for data that something outside `update` must reach synchronously:
-
-- **Text being edited.** The platform's input method asks, in the middle of a key press, for the
-  selected range, the text around it and the rectangle of a character, and sends marked
-  (composing) text that must be applied before its next question. Those calls come from AppKit,
-  UIKit or GameTextInput into the window, not through the program's loop. So `ui.TextInput` is a
-  handle to a `shared mut` value holding the text, the selections, the marked range and the undo
-  history; the field edits it directly and sends `on_change` as a plain message afterwards.
-- **Editor buffers.** The same, plus a buffer shown in two panes, and the editor element reading
-  only the visible lines at paint time instead of the frame copying them.
-- **Images and other large immutable data** shared between elements and frames: `shared Image`,
-  whose handle copies cost a count update, not a decode.
-- **Snapshots for worker threads.** An editor buffer is a persistent rope of `shared` chunks; a
-  snapshot for a background parse is a handle, and the counts become atomic because the snapshot
-  crosses to a worker (SPEC.md section 21).
-
-A `shared mut` value changed through another handle while a view into it is in use stops the program
-(SPEC.md section 15), so the framework never holds a view across a call into the program.
-
-### 2.11 Live reload
-
-`uni dev` (docs/live-reload.md) carries the state across a reload at a checkpoint. The loop gives it
-the obvious place:
+**Reusable components with their own state.** A component written for one program uses that
+program's state (`fn palette(s: App): ui.View<App>`), which is what Vitre's panels do. A component
+meant for many programs is written against its own state type and placed inside a bigger one with
+`.inside`, which says where its state lives:
 
 ```uni
-var state = dev.keep(App {})
-while win.is_open() {
-    ...
-    while const msg = win.take() {
-        update_app(mut state, msg, win)
-    }
-    dev.checkpoint(mut state)
+// A library's component, which knows only `Palette`:
+pub fn palette(p: Palette): ui.View<Palette> { ... }
+
+// The program places it, and its handlers then change `app.palette`:
+palette(s.palette).inside((mut app, change) => change(mut app.palette))
+```
+
+`.inside` turns each of the component's handlers into one on the program's state, by calling
+`change` on the part the program chose. It is the one line in this section a beginner would find
+hard, and it is needed only for libraries of components with state.
+
+### 2.12 Retained state and animation
+
+The framework keeps, keyed by identity (position and `key:`), what belongs to the screen: hover and
+press, focus, scroll offsets, text selection and composition, the measured size of each element,
+and animations in flight. It is dropped when its element leaves the view.
+
+Animation is declared, so `view` never sees time:
+
+- `.animated(Spring)` makes changes to a view's size, position, opacity and colours move, from
+  whatever they were to what the new `view` says. The dock sliding open is `Column(width: if s.dock
+  { 320 } else { 0 }) { ... }.animated(Spring)`; a dialog growing to fit its content is
+  `.animated(Spring)` on the dialog, which animates to its measured size.
+- `.transition(Rise)` says how a view appears and disappears; a view leaving is kept on screen,
+  inert, until its transition ends.
+- Springs keep their velocity when a target changes mid-flight; Reduce Motion makes every animation
+  arrive at once; a hidden window advances nothing.
+- Continuous motion (Vitre's orbs) is a `Canvas` whose paint function gets the time, with
+  `animating: s.thinking` to say when frames are needed.
+
+### 2.13 Accessibility
+
+Every element has a role (button, text, list, row, text field, image, group) that it sets itself,
+and its label is its text. Elements with no text require one: `IconButton(Trash, label: "Delete")`
+and `Image(src, label: ...)` take `label` as a required argument, so leaving it out is an ordinary
+missing-argument error, with no rule special to `ui` in the compiler. The framework keeps the
+accessibility tree from the laid-out view and answers the platform's queries from it; a screen
+reader's action (press, increment, focus, scroll) runs the same handler a click or key would. Tests
+find elements by role and label (section 3.9), which keeps labels honest.
+
+### 2.14 Live reload and tests
+
+`ui.run` hands its state to `uni dev` (docs/live-reload.md) after each change, so saving a file
+changes the running program with everything in place: the text typed, the row selected, the scroll
+position. A test runs the same `view` without a screen:
+
+```uni
+test "the counter counts" {
+    var app = ui.testing.start(Counter {}, view)
+    app.click(role: Button, label: "+")
+    app.click(role: Button, label: "+")
+    assert app.state.count == 2
+    app.expect_text("Count: 2")
+    app.expect_png("golden/counter.png")
 }
 ```
 
-Changing a `view` function takes effect at the next frame with everything in place: the thread
-selected, the text typed, the scroll position (which the window keeps, keyed by identity). This is
-the reason live reload was built before the interface work.
+### 2.15 What else was considered
 
-### 2.12 Accessibility in the model
-
-Every element that a person can perceive has a role (button, text, list, row, text field, image,
-group) and widgets set it themselves. Elements with no text require a label: `icon_button` and
-`image` take `label` as a required argument, so leaving it out is an ordinary missing-argument
-error, with no rule special to `ui` in the compiler. The laid-out tree carries the role, label,
-value, state (selected, checked, expanded, disabled, focused) and the actions each element supports.
-The window keeps it and answers the platform's accessibility queries from it, and an action from a
-screen reader (press, increment, scroll, set value, focus) is turned into the same message the
-pointer or keyboard would send. Tests find elements by role and label (section 3.9), which keeps
-the labels honest.
+- **A markup literal, as JSX** (`<Column gap={12}><Text>Hi</Text></Column>`). It reads well to web
+  developers, but it is a second grammar inside expressions, with its own rules for attributes,
+  escapes, whitespace and closing tags, its own error messages, and its own support in `uni fmt`,
+  the language server and every tool that reads Uni. Children blocks give the same shape with
+  Uni's own grammar: a call, named arguments, a block.
+- **Children as list literals, as Flutter** (`Column(children: [Text("a"), Text("b")])`). It works
+  today, but brackets and commas are noise, and `if` and `for` cannot appear inside (Flutter added
+  collection-`if` and collection-`for` to Dart for exactly this).
+- **A frame parameter, immediate-mode style** (`f.column(...)`, as this proposal first had it).
+  Every function that builds part of the screen needs `mut f`, nested blocks that use `f` do not
+  compile (E0208: the call changes `f` while the block uses it), and beginners must learn the frame
+  before the first button.
+- **Elements as lowercase functions** (`column(gap: 12) { text("Hi") }`). No language change for
+  names, but a variable called `text`, `row`, `list` or `title` hides the element of that name in
+  its block, and Uni has no `import ui.*`, so every element would be imported by name or written
+  `ui.text`.
+- **Elements as variants of an enum.** Capitalised and found by type already, but a variant's fields
+  must own their data, so every displayed string would need `.copy()` (`Text(item.title.copy())`),
+  and a variant cannot be generic in a type of its own (an `Effect` over the task's result type).
+- **Messages required, as Elm and iced** (`View<Msg>`, `update` for every program). Scales well,
+  but a counter needs an enum, a function and a `match` before it counts; kept as the option in
+  section 2.11.
+- **Turning a message into a handler implicitly** (`on_click: Increment` with no `send`). Shorter,
+  but a conversion the reader cannot see, which design rule 2 forbids.
+- **Hooks and property wrappers** (React's `useState`, SwiftUI's `@State`). State hidden in the
+  order of calls, with rules (no hooks in conditions or loops) that beginners break first. The state
+  here is one visible struct.
+- **Two-way bindings** (SwiftUI's `$name`, `TextField(bind: s.name)`). Shorter for forms, but a
+  binding is a reference to a place in the state that outlives the view, which needs `&mut` returns
+  or lenses; the explicit `on_change` is one line. A later addition if forms prove it worth it
+  (section 8).
 
 ## 3. Layers and modules
 
 ```
-   program:   state, update, view                              (Uni)
+   program:   state, view, handlers                            (Uni)
  ─────────────────────────────────────────────────────────────────────
    ui.widgets  buttons, fields, lists, menus, dialogs, tabs…     (Uni)
    ui.editor   rope, selections, highlighting, editing           (Uni + tree-sitter)
    ui.term     VT parser, grid, rendering                        (Uni)
    ui.markdown document model and rendering                      (Uni + md4c)
  ─────────────────────────────────────────────────────────────────────
-   ui core     Window, Frame, El, Style, identity, retained state,
+   ui core     View and elements, identity, retained state,
                input routing, focus, keymap, animation, theming,
                accessibility tree, tests                         (Uni)
    ui.layout   flexbox                                           (Uni)
@@ -632,9 +1174,9 @@ Uni:
 | Concern | What the core needs |
 |---|---|
 | Windows | Create, close, size and position, scale factor, full screen, title bar style (transparent, inset traffic lights for Vitre), minimum size, restoration, multiple windows, behind-window material |
-| Run loop | Integration with the platform's loop (section 5.3); a frame clock from the display (CADisplayLink, AChoreographer) that runs only while something animates or a frame is due |
+| Run loop | Integration with the platform's loop (section 5.5); a frame clock from the display (CADisplayLink, AChoreographer) that runs only while something animates or a frame is due |
 | Input | Pointer (move, buttons, modifiers, click count, pressure), scroll with phases and momentum, trackpad gestures (magnify, rotate, swipe), touch on iOS and Android, keys with physical and logical values, modifier changes, key repeat |
-| Text input | The platform's IME protocol (NSTextInputClient, UITextInput, GameTextInput) answered from the focused `TextInput` handle: marked text, selected range, character rectangles, dictation, the emoji picker, autocorrect on mobile |
+| Text input | The platform's IME protocol (NSTextInputClient, UITextInput, GameTextInput) answered from the focused field's retained editing state: marked text, selected range, character rectangles, dictation, the emoji picker, autocorrect on mobile |
 | Clipboard | Text, images, file URLs, custom types; reading lazily |
 | Menus | The application menu bar on macOS (NSMenu, with standard editing roles), context menus native or drawn, the Dock menu |
 | Cursor | Standard shapes, hide while typing |
@@ -690,9 +1232,9 @@ snapshots.
 **Flexbox written in Uni**, not a binding. The choice was between writing it and binding Yoga (C++
 with a C API) or Taffy (Rust, no stable C API):
 
-- Layout runs every frame over thousands of nodes and calls back into text measurement. In Uni it
-  works directly on the frame's tables (style and result arrays indexed by `ui.El`), with no
-  per-node C allocations and no callbacks crossing a language boundary with user data.
+- Layout runs over thousands of nodes and calls back into text measurement. In Uni it works on flat
+  arrays built from the view tree, with no per-node C allocations and no callbacks crossing a
+  language boundary with user data.
 - It caches by identity across frames (a subtree whose style and constraints did not change keeps
   its sizes), which needs to know the framework's identities.
 - The algorithm is specified by CSS Flexible Box Layout; what Vitre uses is a well-defined subset:
@@ -707,46 +1249,53 @@ Yoga is used as a **test oracle**: a differential test builds random trees, lays
 and compares rectangles. It is linked only into that test. If the Uni implementation slips badly,
 binding Yoga behind the same interface is the fallback.
 
-Lengths are logical pixels as `f64` in the API, so `gap(12.0)` needs no conversion (Uni has none
-implicitly, and a float literal is `f64`); the scene converts to `f32` device pixels, rounding edges
-to the pixel grid as GPUI does.
+Lengths are logical pixels as `f64` in the API, written as integer literals where they are whole
+(`gap: 12`, F3); the scene converts to `f32` device pixels, rounding edges to the pixel grid as GPUI
+does.
 
 ### 3.5 Elements and widgets
 
-**Elements**, the primitives the core paints: `row`, `column`, `stack` (children on top of each
-other), `box`, `text` (rich text with runs), `image`, `icon`, `svg`, `canvas` (paths and quads drawn
-by the program into its rectangle, from the last layout's size), `scroll`, `list` (virtualised:
-uniform rows, and variable rows with measured heights and anchoring), `native` (a platform view),
-`layer` (a new stacking context: popovers, tooltips, dialogs, with focus trapping and outside-click
-dismissal), `spacer`, `divider`, `none`.
+Every element is a constructor of `ui.View<S>` (F2), with named arguments and defaults, so the list
+below is also what a program can write without an import.
 
-**Widgets**, built from elements in Uni, the first set chosen by what Vitre uses from
+**Primitives**, which the core lays out and paints itself: `Window`, `Column`, `Row`, `Stack`, `Box`,
+`Spacer`, `Divider`, `Text` (rich text with runs: `Text() { Span("a") Span("b", weight: Bold) }`),
+`Image`, `Icon`, `Svg`, `Canvas` (a paint function given the state, a painter, the size and the
+time), `Scroll`, `ListView` (virtualised: uniform rows, and variable rows with measured heights and
+anchoring), `Native` (a platform view), `Popover`, `Dialog`, `Sheet` and `Tooltip` (layers: new
+stacking contexts with focus trapping and outside-click dismissal), `Memo`, and the two
+non-visual ones, `Effect` and `Stream`.
+
+**Widgets**, written in Uni from the primitives, the first set chosen by what Vitre uses from
 gpui-component:
 
 | Group | Widgets |
 |---|---|
-| Actions | Button (variants: primary, ghost, outline; sizes), icon button, toggle, segmented control, link |
-| Choice | Checkbox, radio, switch, select, combo box, slider, stepper |
-| Text | Label, text field, text area, search field, number field, rich text view with selection |
-| Collections | Virtual list, tree (the file explorer), table with resizable columns, tabs, accordion, breadcrumb |
-| Overlays | Popover, menu and context menu, tooltip, dialog, sheet, notification toasts, hover card |
-| Structure | Sidebar, split view with draggable dividers, dock with tab strip, title bar, status bar, settings page layout |
-| Feedback | Progress bar, spinner, skeleton, badge, avatar |
-| Large | Editor (`ui.editor`), terminal (`ui.term`), Markdown view (`ui.markdown`), diff view, chart and plot (for Vitre's inline visuals), command palette family |
+| Actions | `Button` (styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes), `IconButton`, `Toggle`, `Segmented`, `Link`, `Pressable` (any content that can be clicked and selected) |
+| Choice | `Checkbox`, `Radio`, `Switch`, `Select`, `ComboBox`, `Slider`, `Stepper` |
+| Text | `TextField` (kinds `Plain`, `Email`, `Password`, `Number`, `Search`), `TextArea`, selectable rich text |
+| Collections | `ListView`, `Tree` (the file explorer), `Table` with resizable columns, `Tabs`, `Accordion`, `Breadcrumb` |
+| Overlays | `Popover`, `Menu` and `.context_menu`, `Tooltip`, `Dialog`, `Sheet`, `Toast`, `HoverCard` |
+| Structure | `Sidebar`, `Split` with draggable dividers, `Dock` with a tab strip, `TitleBar`, `StatusBar`, `SettingsPage` |
+| Feedback | `Progress`, `Spinner`, `Skeleton`, `Badge`, `Avatar` |
+| Large | `Editor` (`ui.editor`), `Terminal` (`ui.term`), `Markdown` (`ui.markdown`), `Diff`, `Chart` (for Vitre's inline visuals) |
+
+The large widgets live in submodules but are constructors of `View` like the rest, so a program
+writes `Editor(s.document)` with no import beyond `ui`.
 
 ### 3.6 Animation
 
-Animations are retained state the frame reads:
+Section 2.12 gives the program's side: `.animated(curve)`, `.transition(kind)`, and a `Canvas` that
+gets the time. Underneath, animations are retained state keyed by identity:
 
-- `f.spring(id, target, spring)` returns the current value of a damped spring moving toward
-  `target`. The window advances every live spring before the frame starts, from the display's
-  timestamp, and keeps asking for frames until each settles. A spring keeps its velocity when its
-  target changes mid-flight, which is what makes interrupted transitions look right.
-- `f.tween(id, target, duration, curve)` for fixed-duration easing.
-- `f.measured(id)` returns an element's size from the last layout, so content can animate to its
-  natural height (Vitre's dialogs animate width and measured body height; its dock and sidebar keep
-  their content while sliding).
-- Reduce Motion makes springs and tweens arrive at once; the program does nothing for it.
+- For each animated element, the window keeps the presented value of each animatable property
+  (bounds, opacity, colours, offset) and moves it toward what the latest `view` asked for, on a
+  damped spring or an eased curve, from the display's timestamp. A spring keeps its velocity when
+  its target changes mid-flight, which is what makes interrupted transitions look right.
+- Measured sizes are targets too, so content can animate to its natural height (Vitre's dialogs
+  animate width and measured body height; its dock and sidebar keep their content while sliding).
+- Moving an animation repaints; it does not call `view`.
+- Reduce Motion makes every animation arrive at once; the program does nothing for it.
 - A window that is hidden or occluded stops advancing animations and asks for no frames.
 
 The display link runs only while something animates, a frame was requested, or a task needs a
@@ -754,58 +1303,52 @@ redraw; at rest nothing runs.
 
 ### 3.7 Theming
 
-A theme is a plain Uni struct of semantic tokens (background, foreground, muted, accent, primary,
-danger, border, popover, sidebar, and their paired foregrounds), radii, spacing steps, and font ids
-registered with the window. It is a plain value, so `f.theme()` returns a copy. The program sets it
-(`win.set_theme(t)`), usually choosing light or dark from the appearance the platform reports, and
-can load it from JSON with `std json` (Vitre's `themes/vitre.json` maps directly). Styles derived
-from the theme are functions returning `ui.Style` (`card(t)`, `toolbar_button(t)`), not a cascade:
-the only inherited properties are the text ones (font, size, weight, colour, line height), which flow
-down the element tree as in CSS and GPUI. Glass is a theme concern too: surface tokens carry an
-alpha that follows the user's transparency setting, computed as Vitre's `glass.rs` does.
+A `ui.Theme` is a plain Uni struct: a colour for each token of section 2.5 (with paired
+foregrounds), the text styles, radii, spacing steps, and the fonts. A `Window` takes one
+(`theme:`), defaulting to the platform's light or dark appearance; a program builds its own, and can
+load it from JSON with `std json` (Vitre's `themes/vitre.json` maps directly). Tokens are resolved
+when the window paints, so changing the theme repaints without calling `view`. The only inherited
+properties are the text ones (style, font, size, weight, colour), which flow down the tree as in CSS
+and GPUI. Glass is a theme concern too: surface tokens carry an alpha that follows the user's
+transparency setting, computed as Vitre's `glass.rs` does.
 
 ### 3.8 Input, focus and the keymap
 
 Pointer input is hit-tested against the laid-out tree, topmost layer first, honouring clips. Focus
-is an element identity the window keeps; `win.focus(id)` moves it from `update`, Tab and
-Shift-Tab follow tab order, a layer traps focus while open and gives it back when closed. Keys go to
-the keymap before the focused element's own handlers, as in GPUI: a binding maps a chord (`cmd-k
-cmd-s`) in a key context (`Editor`, `Terminal`, `Palette`, set by elements with `f.key_context`) to
-an action name, and elements map action names to messages with `f.on_action("editor::save",
-Msg.Save)`. Bindings are data, loaded from JSON and editable at run time, which Vitre's settings
-need. Unbound keys reach the focused element (`f.on_key`) and then the text input.
+is an element identity the window keeps: Tab and Shift-Tab follow tab order, `autofocus: true` takes
+focus when an element first appears, `focused: s.editing == Name` moves it when the expression
+becomes true, and a layer traps focus while open and gives it back when closed. Keys go to the
+keymap before the focused element, as in GPUI: `.on_key("cmd-k", handler)` binds a chord within a
+subtree, and an application keymap loaded from JSON maps chords to named actions in key contexts
+(`Editor`, `Terminal`, `Palette`, set with `key_context:` on an element), which `.on_action("save",
+handler)` connects to handlers. Bindings are data, editable at run time, which Vitre's settings
+need. Unbound keys reach the focused element and then the text input.
 
 ### 3.9 Testing
 
-`ui.testing` runs a window with the headless platform, in-process, inside a `test` block:
+`ui.testing` runs a program's state and `view` with the headless platform, in-process, inside a
+`test` block (section 2.14):
 
 ```uni
-fn draw(t: ui.testing.Window<Msg>, s: Counter) {
-    var f = t.frame()
-    const root = view(s, mut f)
-    t.present(f, root)
-}
-
-test "the counter counts" {
-    const t = ui.testing.Window<Msg>.new(width: 320.0, height: 160.0)
-    var state = Counter {}
-    draw(t, state)
-    t.click(role: ui.Role.Button, label: "+")
-    while const msg = t.take() {
-        update(mut state, msg)
-    }
-    draw(t, state)
-    t.expect_text("Count: 1")
-    t.expect_png("golden/counter.png")
+test "deleting the first item keeps the second" {
+    var app = ui.testing.start(Todo {}, view)
+    app.type_text(role: TextField, label: "New item", text: "milk\n")
+    app.type_text(role: TextField, label: "New item", text: "bread\n")
+    app.click(role: IconButton, label: "Delete milk")
+    assert app.state.items.len == 1
+    app.expect_text("bread")
+    app.expect_png("golden/todo-after-delete.png")
 }
 ```
 
-- **Messages**: the cheapest tests feed messages to `update` and check the state, no window needed.
+- **State**: the cheapest tests call the handler functions (`add(mut s)`) and check the state, no
+  window needed.
 - **Interaction**: `click`, `type_text`, `press("cmd-k")`, `scroll`, `drag`, `compose` (marked text,
-  as an input method sends it) against elements found by role and label, or by id.
-- **Time**: the test window's clock moves only when the test says (`t.advance(ms: 16)`), so springs
-  and debounces are deterministic.
-- **Layout snapshots**: the rectangle of every element with an id, as text.
+  as an input method sends it) against elements found by role and label, or by key.
+- **Time**: the test's clock moves only when the test says (`app.advance(ms: 16)`), so animations,
+  debounces and effects are deterministic; an `Effect`'s task can be replaced by a value with
+  `app.finish_effect("signup", Ok(()))`.
+- **Layout snapshots**: the rectangle of every element, as text.
 - **Scene snapshots**: the scene's primitives as text, rounded to device pixels. Exact, readable in a
   diff, and the same on every platform, so most rendering tests are these.
 - **Accessibility snapshots**: the tree of roles, labels and states.
@@ -825,7 +1368,7 @@ or GPU state leaks between tests.
 | Layout | All (flexbox) | Yoga, in one differential test only |
 | Text | Caches, line layout, wrapping, hit-testing, selection, glyph atlas packing | HarfBuzz (shaping), SheenBidi (bidi), libunibreak (breaks), CoreText (Apple raster and fonts), FreeType (raster elsewhere), fontconfig (Linux fonts) |
 | Scene and renderer | Scene, batching, atlases, pass structure, both backends' logic | Metal (through Objective-C), Vulkan (C, through the loader) |
-| Shaders | Written once in GLSL | glslang and SPIRV-Cross at build time (section 5.9) |
+| Shaders | Written once in GLSL | glslang and SPIRV-Cross at build time (section 5.10) |
 | Images | Caching, scaling, atlas upload | stb_image (PNG, JPEG, GIF), libwebp, an SVG rasteriser (plutosvg or nanosvg; section 8) |
 | Platform layers | All, over generated bindings | AppKit, UIKit, QuartzCore, WebKit, Foundation (Objective-C runtime); Android NDK and JNI; GameTextInput (C, from the Android Game Development Kit) |
 | Accessibility | Tree, diffing, actions | Platform protocols only |
@@ -847,7 +1390,7 @@ or GPU state leaks between tests.
 | IME | NSTextInputClient | UITextInput | GameTextInput (C) over the Java IME | Simulated composition |
 | Clipboard | NSPasteboard | UIPasteboard | ClipboardManager through JNI | In memory |
 | Accessibility | NSAccessibility elements | UIAccessibility elements | AccessibilityNodeProvider through a small Java class and JNI | Tree snapshots |
-| Run loop | CFRunLoop (section 5.3) | CFRunLoop | ALooper | Uni's own loop |
+| Run loop | CFRunLoop (section 5.5) | CFRunLoop | ALooper | Uni's own loop |
 | Glass | NSVisualEffectView behind the Metal layer for behind-window blur (NSGlassEffectView where the system has it); in-window blur in the renderer | In-window blur only | In-window blur; window background blur where the system offers it (API 31) | In-window blur |
 | Embedded views | WKWebView, AVPlayerLayer, NSView | WKWebView, UIView | android.webkit.WebView through JNI (later) | Placeholders |
 | Packaging | `.app`, signed, notarised | `.app`, `.ipa`, provisioning profile | `.apk`, `.aab`, signed | None |
@@ -865,7 +1408,7 @@ Notes per platform:
   long-press, pan with momentum, pinch) replace pointer input; safe areas and the software keyboard
   become layout inputs; the app lifecycle (background, memory warnings, state restoration) becomes
   messages. No processes may be started, and libraries cannot be loaded at run time, which matters
-  to the standard library (section 5.8).
+  to the standard library (section 5.9).
 - **Android.** GameActivity rather than NativeActivity because NativeActivity has no usable IME:
   GameActivity comes with GameTextInput, a C API over the Java input connection, and handles insets
   and configuration changes. Its Java part ships with the standard library as a prebuilt `.dex`, so
@@ -880,7 +1423,145 @@ Notes per platform:
 
 ## 5. Language and tooling features needed
 
-### 5.1 Objective-C interop
+### 5.1 The syntax features
+
+Section 2's syntax needs four changes to the language, and the messages option one more. Each is
+general: none mentions `ui`, and each is useful elsewhere. Today's compiler refuses all five, which
+is why the examples in [ui/](ui/) are not checked yet.
+
+**F1. Children blocks.** SPEC.md section 8.2 lets a block after a call stand for a last parameter of
+type `fn()`. The same block may stand for a last parameter of type `List<T>`:
+
+```uni
+Column(gap: 12) {
+    Text("a")
+    if wide { Text("b") }
+    for name in names { Text(name) }
+}
+// is Column(gap: 12, children: <a List<View<S>> of the elements above, in order>)
+```
+
+- The block is a *children block* when the last parameter of the function called has type
+  `List<T>` (by any mode); the existing rule applies when it has type `fn()`. A block after a call
+  whose last parameter is a list is an error today, so no program changes meaning. The call keeps its
+  parentheses, even when empty (`Stack() { ... }`), as the grammar of section 23 already requires
+  for trailing blocks; so `Name { ... }` stays a struct literal and nothing is ambiguous.
+- Each expression statement of type `T` adds its value to the list, in the order the statements
+  run. An expression statement of type `void` runs and adds nothing (a `print` while debugging). Any
+  other type is an error (a new code in the E04xx range), which names `T`.
+- `if`, `else if`, `else`, `match` arms, `for` and `while` bodies are children blocks too, adding
+  whatever their statements add, zero or more. `break` and `continue` work in loops. `const` and
+  `var` declare names for the statements after them.
+- Assignments, `return`, `defer` and `await` are not allowed in a children block (E0405, as in a
+  trailing block): it describes a list; it does not run a function.
+- The values are worked out in the order written (decision 0003), the list is made with the
+  capacity of the elements written outside loops, and it is passed as the argument. The cost is
+  the list, as with a list literal.
+- **Beyond UI**: any builder of a list reads better with it. `List.of`, a new function in the
+  standard library taking `own items: List<T>`, makes it available everywhere:
+
+  ```uni
+  const args = List.of {
+      "build"
+      if release { "--release" }
+      for f in files { f.copy() }
+  }
+  ```
+
+  and so do menus, HTML and XML writers, SQL builders, `bson.doc`, test tables and command-line
+  definitions.
+
+**F2. Implicit members, and constructors that read like variants.** Today a variant is written
+`Type.Variant` in expressions and bare only in `match` patterns (SPEC.md section 9.2).
+
+- Where an expression's expected type is known to be a type `T`, or `T?`, a PascalCase name may be
+  written without `T.` when it names a member of `T`: a variant of the enum `T`, or a constructor of
+  `T`. `align: Center`, `color: Muted`, `return Sent`, `take(Increment)`, `Text("Hi")` where a
+  `View<S>` is expected. The expected type comes from where the expression is: a parameter, a field,
+  a declared variable, a return, a children block, the other operand of `==` and `!=`, a `match` arm
+  whose result type is known. For a chain (`Text("a").tooltip("b")`), the chain's first name is
+  looked up in the type the chain is expected to produce, when every call in it returns that type
+  (Swift's rule for implicit member chains).
+- The member is looked up before names in scope. A PascalCase name used as a value (not followed
+  by `.`, `<` or `{`, which make it a type) can otherwise only be a variant of the prelude (`Some`,
+  `None`, `Ok`, `Err`), since functions and locals are snake_case; and where an optional is expected,
+  those four keep their meaning. So the lookup changes no program that compiles today. Generic types take their arguments from the expected type: `Text("Hi")`
+  where a `View<Counter>` is expected is `View<Counter>.Text("Hi")`.
+- **Constructors.** A static function declared in a type's body whose result type is that type (with
+  its type arguments) is a *constructor*, and may be named in PascalCase, which SPEC.md section 3
+  otherwise reserves for types and variants. It is called like a variant: `ui.View.Column(...)`, or
+  `Column(...)` where the type is known. The naming rule stays checked: a PascalCase static function
+  that does not return its own type is an error, with a fix that renames it.
+- **Beyond UI**: `align: Center`, `level: Warning`, `kind: Email`, `return Ok(Done)` everywhere
+  an enum is expected; and constructors that hide a representation behind something that reads
+  like a variant: `Duration.Seconds(5)`, `Color.Hex("#fff")`, `Edges.All(8)`, `Version.Parse("1.2")`
+  for library types that are structs inside.
+
+**F3. Integer literals where a float is expected.** An integer literal whose expected type is `f32`
+or `f64` is a literal of that type: `gap: 12`, `const x: f64 = 1`, `scale(v, 2)`. It must be exact
+in the type (up to 2^53 for `f64`, 2^24 for `f32`), or it is E0101 as today. This is the type of a
+literal, not a conversion: `const n = 12` is still an `i64`, an `i64` value never becomes a float
+without `as`, and design rule 2's "no implicit numeric conversions" stands. **Beyond UI**: all
+numeric code, where `x * 2.0` and `f(1.0)` are today's spelling.
+
+**F4. `mut` and `own` parameters in function types.** Today a `fn` type's parameters are read-only,
+so a function value cannot change its argument or take it, and functions with `mut` or `own`
+parameters cannot be used as values (E0139).
+
+- **Types**: `fn(mut S)`, `fn(mut S, own T): R`. Modes are part of the type, and a function value
+  has them when called: `handler(mut state)`, `then(mut state, result)`. The call follows the rules
+  of named calls (section 8.1): `mut` written at the call site, no overlap between a `mut` argument
+  and any other (E0208), an `own` argument moved.
+- **Closures**: a closure parameter is written `mut s` or `own x` (or with types, `mut s: Counter`)
+  where the expected type has that mode; `mut` must be written, as at call sites (E0202), so that
+  the change is visible, and `own` may be left out, as at call sites. Where the expected type says
+  `mut` and the closure does not, the error's fix adds it.
+- **Bodies**: a closure body may be an assignment, `(mut s) => s.count += 1`, as a `match` arm may
+  be. Where the expected result is `void`, an expression body's value is dropped, so
+  `(mut s) => s.items.remove(i)` is a handler.
+- **Named functions**: a function or method with `mut` or `own` parameters is a value of the
+  matching type, `on_click: add`, `on_click: Counter.increment` (a `mut self` method with no other
+  parameters is a `fn(mut Counter)`). E0139 keeps the rest of its cases (extern and `@blocking`
+  functions, functions returning a view).
+- What does not change: an owned closure still cannot change what it captured (E0209) or capture a
+  view; its `mut` parameter is a mutable view (section 10.3) for the length of the call, and cannot
+  be kept. A `fn` value still never moves to another thread (E0706).
+- **Beyond UI**: `map.update(key, (mut v) => v.count += 1)`, `items.for_each_mut((mut x) => x *= 2)`,
+  `db.transaction` bodies that change a value passed in, visitors that edit a tree, sorting with a
+  key that moves out, and passing methods such as `Stack.clear` where a function is wanted.
+
+**F5, for messages only: generic interfaces, and type arguments from an implementation.** `ui.send`
+needs `interface Update<M> { fn update(mut self, msg: M) }`, a generic interface, which SPEC.md
+section 11 designs and the compiler refuses (E0900). Building it is the first part. The second is
+inference: `fn send<S: Update<M>, M>(own msg: M): fn(mut S)` is called as `send(Increment)` where a
+`fn(mut Counter)` is expected, so `S` is `Counter` from the expected type, and `M` is taken from the
+one `Update<M>` that `Counter` implements; then `Increment` is a member of `M` (F2). The rule: a type
+parameter that appears only in another one's bound is taken from the single implementation of that
+bound, and naming it (`send<Counter, Msg>(...)`) is needed only when there are several. **Beyond
+UI**: generic interfaces are SPEC.md's own `Iterator<T>` and `Source<T>`. Without F5, the messages
+option still works, spelled `(mut s) => s.update(Increment)`.
+
+**What the syntax does not need.** No macros, no markup grammar, no hidden context or global, no
+special case for `ui` in the compiler, no implicit conversion, no new keyword. Each element is an
+ordinary constructor function with named arguments and defaults; each handler an ordinary closure.
+
+### 5.2 Other small changes found while writing the examples
+
+Writing the first version of the examples against a stub found more rough edges; the syntax above
+absorbs most (F3 is one; F4 removes the copies a read-only `fn` parameter forced). Two remain:
+
+1. **Moving parts out of a matched value.** An `update(mut self, own msg: Msg)` would like to move a
+   payload into the state: `Loaded(commands) => self.commands = commands`. Today that is E0303
+   ("`commands` is a view of data owned elsewhere"), even for an `own` parameter. Proposal: a
+   `match` on an owned local that is not used afterwards may move the parts its arms bind, as a
+   `match` on a temporary may (SPEC.md section 10.2) and as a field may be moved out of a local.
+2. **Channels of a type parameter.** Generic code cannot make a `Channel<T>` (E0706, "a `Channel<T>`
+   cannot hold `T`"), which `Stream` needs internally. Proposal: treat sending like keeping and
+   copying in SPEC.md section 11: generic code that sends values of `T` to another thread can only
+   be given a type that is safe to send, and the error points at the call that gives the type
+   argument.
+
+### 5.3 Objective-C interop
 
 Every Apple API the framework needs (AppKit, UIKit, Metal, QuartzCore, CoreText's object parts,
 WebKit) is Objective-C, reached by sending messages through the runtime. Decision 0012 made the
@@ -975,7 +1656,7 @@ whose captured data is the closure, with an invoke function for the signature an
 helpers that move and drop the closure, and copies it to the heap with `_Block_copy`. Apple calls
 completion handlers on queues of its choosing, so a closure made into a block may capture only what
 a spawned closure may (E0706): `Channel` and `Mutex` handles, owned data. Its usual job is to send a
-message to the window.
+value on a channel that a `Stream` element applies to the state.
 
 **Generating the bindings.** `uni objc-bindgen` reads clang's JSON AST of a framework's headers (the
 same way `cimport.rs` reads C headers) and writes `extern objc` declarations, with nullability,
@@ -990,7 +1671,7 @@ the compiler small and the API greppable.
 tests run against it in Linux CI, with small classes defined in Objective-C test files; macOS CI
 repeats them against Apple's runtime.
 
-### 5.2 JNI interop for Android
+### 5.4 JNI interop for Android
 
 Android's IME, clipboard, accessibility, WebView and intents are Java. The C side of JNI is a
 header, `jni.h`, and after decision 0012 it can almost be used directly: `JNIEnv` is a pointer to a
@@ -1017,7 +1698,7 @@ AccessibilityNodeProvider that asks native code, a clipboard helper), so program
 of their own. JNI is tested on Linux against a desktop JVM through `JNI_CreateJavaVM`, which needs
 no device.
 
-### 5.3 The event loop inside the platform's run loop
+### 5.5 The event loop inside the platform's run loop
 
 Uni's scheduler owns its thread: it runs ready tasks, then sleeps in `epoll_wait` (Linux) or
 `poll` (elsewhere) until a socket is ready, a timer is due, or another thread writes to its wake
@@ -1044,20 +1725,22 @@ The hosts:
   deadlines.
 - **Linux headless and `uni test`.** Uni's own loop, unchanged.
 
-`main` starts differently with `ui`: the runtime calls `NSApplicationMain`, `UIApplicationMain` or
-the GameActivity entry point, and starts the program's `async fn main` as a task when the
-application has finished launching. From the program's side nothing changes: `main` is async code
-on the main thread, as before. `uni dev`'s checks for new code hook into the same turn.
+`ui.run`, called from `main` on the main thread, starts the platform's application (`NSApplication`'s
+run loop, `UIApplicationMain`, or the GameActivity entry point, which the runtime routes to `main`)
+and returns when the last window closes; on iOS it never returns, as UIKit applications do not.
+The program's async tasks run in the same turns. `uni dev`'s checks for new code hook into the same
+turn.
 
-### 5.4 Main-thread rules
+### 5.6 Main-thread rules
 
 AppKit and UIKit objects may be used only on the main thread, and Metal presentation, IME and
 accessibility calls arrive there. Most of the rule falls out of rules Uni has:
 
-- All async code runs on the thread that runs `main`, which with `ui` is the process's main thread.
-  So `view`, `update` and every task are main-thread code by construction.
+- All async code runs on the thread that runs `main`, which with `ui` is the process's main thread,
+  and `ui.run` calls `view` and the handlers there. So all of them are main-thread code by
+  construction.
 - Spawned closures and worker threads are not, and the thread rules already keep interface values
-  away from them: a `ui.Window` holds `shared mut` state and closures, which E0706 refuses to send.
+  away from them: a `ui.View` holds closures, which E0706 refuses to send.
 - What is left is C calling in. `@main_thread` on a function or an `extern objc` method (the
   bindings generator sets it from the headers' main-actor marks) means it may be called only from
   main-thread code: async code, `main`, other `@main_thread` functions, and methods of `objc class`
@@ -1066,39 +1749,7 @@ accessibility calls arrive there. Most of the rule falls out of rules Uni has:
   `@main_thread` to call one, and a debug build checks `pthread_main_np()` (or `gettid() ==
   getpid()` on Android) when it is entered.
 
-### 5.5 Smaller changes the examples ran into
-
-Writing the examples against the stub, with today's compiler, found five rough edges. None blocks
-the framework; each makes interface code shorter or cheaper.
-
-1. **Moving parts out of a matched message.** `update` would like to take a message by `own` and
-   move its payload into the state: `Loaded(commands) => p.commands = commands`. Today that is
-   E0303 ("`commands` is a view of data owned elsewhere"), even for an `own` parameter, so the
-   palette example copies the list. Proposal: a `match` on an owned local that is not used
-   afterwards may move the parts its arms bind, as a `match` on a temporary may (SPEC.md section
-   10.2) and as a field may be moved out of a local.
-2. **`own` and `mut` parameters in `fn` types.** A `fn(T): R` parameter is read-only, so a wrapping
-   function `(m) => Msg.Palette(m)` must copy `m` (E0303), and `fn(mut Frame<M>, i64): El` cannot
-   be written at all (E0001), which is why rows are built in a loop. Proposal: `fn(own T): R` and
-   `fn(mut T): R` types, with the same rules as named parameters, and named functions with such
-   parameters usable as values of those types (lifting part of E0139).
-3. **Channels of a type parameter.** Generic code cannot make a `Channel<M>` (E0706, "a `Channel<M>`
-   cannot hold `M`"), so the window cannot make the channel its messages arrive on. Proposal: treat
-   sending like keeping and copying in SPEC.md section 11: generic code that sends values of `T` to
-   another thread can only be given a type that is safe to send, and the error points at the call
-   that gives the type argument.
-4. **List literals given to read-only slice parameters.** `f.row(style, [a, b, c])` makes a `List`
-   on the heap for the call. The callee cannot keep it, so the compiler can put it on the stack.
-   This is an optimisation, invisible in the language.
-5. **Integer literals for floats.** `gap(12)` is E0101 and must be written `gap(12.0)`. Using `f64`
-   in the API (section 3.4) keeps the `.0` the only cost; letting an integer literal stand where a
-   float is expected would remove it. This one is an open question (section 8), since "no implicit
-   numeric conversions" is a design rule, and a literal's type is arguably not a conversion.
-
-Generic interfaces (`interface App<M>`), designed but not built (SPEC.md section 11), are **not**
-needed: the program's own loop replaces the `ui.run(app)` entry point that would have required one.
-
-### 5.6 Native code in packages
+### 5.7 Native code in packages
 
 The framework links C and C++ libraries (HarfBuzz is C++; tree-sitter grammars are C) that do not
 exist on iOS or Android as system libraries, and Apple frameworks. `import c "x.h" link "x"` links an
@@ -1122,7 +1773,7 @@ target's C compiler, cached per target and flags in the build cache, and linked.
 library's `ui` uses the same mechanism for its vendored libraries, so a program that imports `ui`
 needs no libraries installed, on any target.
 
-### 5.7 App bundles and signing: `uni build --app`
+### 5.8 App bundles and signing: `uni build --app`
 
 `uni build --app` packages a program for its target, from an `[app]` table:
 
@@ -1163,7 +1814,7 @@ keystore = "android/release.jks"        # default: the debug keystore
 - `uni run --app` builds, installs and launches: open the app on macOS, `simctl` on the iOS
   simulator, `adb` on Android, streaming its output back.
 
-### 5.8 Cross-compiling to iOS and Android
+### 5.9 Cross-compiling to iOS and Android
 
 `compiler/src/toolchain.rs` refuses both today ("Uni cannot build for Android", "of Apple's systems it
 builds only for macOS"). The changes:
@@ -1186,7 +1837,7 @@ builds only for macOS"). The changes:
 - **Tests**: `uni test --target aarch64-linux-android` runs on a connected device or emulator over
   `adb`; iOS tests run on the simulator through `simctl`.
 
-### 5.9 Shaders at build time
+### 5.10 Shaders at build time
 
 The renderer has about eight pipelines (quads, shadows, underlines, path rasterisation, path
 compositing, monochrome sprites, polychrome sprites, surfaces) plus the blur passes. They are written
@@ -1223,13 +1874,13 @@ line. `ui.editor` provides the base; Vitre's language features stay Vitre code.
 - **tree-sitter through C**: `ts_parser_parse` with a `TSInput` whose read callback walks the rope's
   chunks (the user-data pattern of decision 0012), on a worker with a snapshot; `ts_tree_edit` for
   incremental re-parses; highlight queries run with a byte range limited to the visible lines, on
-  the main thread. Grammars are C sources compiled into the program (section 5.6). Highlight queries
+  the main thread. Grammars are C sources compiled into the program (section 5.7). Highlight queries
   come from gpui-component's Apache-2.0 set and the grammars' own repositories, never from Zed's GPL
   query files.
 - **Display**: soft wrap, folds and inlays as a display map over the buffer; only visible lines are
   shaped, cached by line content and style.
-- **Input**: the editor element is a `TextInput`-style handle the IME queries directly, with the
-  text near the caret, not the whole buffer.
+- **Input**: the editor element answers the IME's questions directly from its buffer handle, with
+  the text near the caret, not the whole buffer.
 
 ### 6.2 The terminal
 
@@ -1247,14 +1898,15 @@ The PTY stays in the sidecar, and the app parses the byte stream it sends, as Vi
   style with the monospace font, cached by row content; the cursor and selection as quads.
 - **Tests**: byte streams in, grid snapshots out, on Linux, including the escape-sequence suites the
   terminal community publishes, where their licences allow; the IME and link detection Vitre lacks
-  today come with `TextInput` and the hyperlink parser.
+  today come with the framework's text input and the hyperlink parser.
 
 ### 6.3 The browser preview: WKWebView
 
-A `ui.web.WebView` (`native` element plus a wrapper) on macOS and iOS, over generated WebKit
+A `WebView` element (a `Native` element plus a wrapper, in `ui.web`) on macOS and iOS, over generated WebKit
 bindings: create with a WKWebViewConfiguration (user scripts, a script message handler defined as an
 `objc class`, a website data store, the custom user agent), load a URL, stop, reload, back and
-forward, evaluate JavaScript with a block completion handler that sends a message to the window,
+forward, evaluate JavaScript with a block completion handler whose result reaches the state through a
+handler,
 take a snapshot (`takeSnapshotWithConfiguration:completionHandler:`) into an image, set the
 appearance, and report navigation, title, progress and process termination through a navigation
 delegate. Vitre's automation host, element picker, GIF recording and mini player are built on these
@@ -1290,7 +1942,7 @@ hand in GPUI.
   laid out and kept in a sum tree keyed by row key, estimated until measured; the scroll position is
   anchored to a row and offset so that rows growing above (a streaming message) do not move what the
   reader sees; "follow the end" while streaming.
-- Both build only the visible rows plus a margin, with the loop of section 2.5.
+- Both build only the visible rows plus a margin, calling the row function of section 2.8.
 
 ### 6.7 Markdown
 
@@ -1299,7 +1951,7 @@ back for each block and span; the callbacks build a Uni document tree. A streame
 is re-parsed from the start of its last block only, so a long message costs per chunk only what
 changed. Rendering maps blocks to elements: paragraphs as rich text with inline code chips,
 headings, lists, quotes, tables, rules, images, and code blocks highlighted with tree-sitter;
-selection across blocks; links routed to messages. Vitre's `vitre-visual` fences render as native
+selection across blocks; links routed to handlers. Vitre's `vitre-visual` fences render as native
 charts.
 
 ### 6.8 Diffs
@@ -1330,15 +1982,17 @@ gutter decorations; syntax colouring in diffs, which Vitre still lacks.
 Each milestone ends with a demo and with tests in CI. The first four are built and tested entirely
 on Linux; Mac hardware enters at U5 for a short spike and at U7 for real.
 
-**U0: the core, headless, no text (Linux).**
-Frames, elements, styles, identity and keys, the flexbox layout with the Yoga differential test,
-hit-testing, messages, the program's loop, retained hover, press and focus, the scene with quads
-and shadows, the headless platform, `ui.testing` with layout and scene snapshots. Placeholder boxes
-for text.
+**U0: the syntax, then the core, headless, no text (Linux).**
+First the four syntax features of section 5.1 in the compiler, each with its SPEC.md text, tests and
+decision record, since every line of interface code is written in them. Then views, the element
+constructors, identity and keys, the flexbox layout with the Yoga differential test, hit-testing,
+handlers and `ui.run`, retained hover, press and focus, the scene with quads and shadows, the
+headless platform, `ui.testing` with layout and scene snapshots. Placeholder boxes for text.
 *Demo*: the counter and the to-do list driven by scripted clicks in `uni test`, layout and scene
-snapshots. *Tests*: layout conformance cases (hand-written plus differential against Yoga),
-message-level tests, scene snapshots. *Language*: none required; native sources in packages
-(section 5.6) are started here for the Yoga test.
+snapshots; the examples in [ui/](ui/) pass `uni check`. *Tests*: the compiler's tests for F1 to F4;
+layout conformance cases (hand-written plus differential against Yoga), state-level tests, scene
+snapshots. *Language*: F1 to F4; native sources in packages (section 5.7) are started here for the
+Yoga test.
 
 **U1: text (Linux).**
 Native sources in packages; HarfBuzz, FreeType, SheenBidi and libunibreak bound; fonts from files;
@@ -1357,15 +2011,15 @@ popover over content. *Tests*: pixel goldens with tolerance; the transparent-ble
 test; a frame-time benchmark of the kitchen sink on lavapipe to catch regressions.
 
 **U3: widgets and interaction (Linux).**
-`TextInput` with editing, selections, undo, clipboard, simulated composition; buttons, checkboxes,
+`TextField` and `TextArea` with editing, selections, undo, clipboard, simulated composition; buttons, checkboxes,
 switches, sliders, selects; scroll views with momentum; uniform and variable virtual lists with
 anchoring; layers, popovers, menus, dialogs, tooltips; focus, tab order, the keymap and actions;
-springs, tweens, measured sizes, Reduce Motion; themes from JSON; the accessibility tree.
+`.animated` and `.transition` with springs and measured sizes, Reduce Motion; `Effect` and `Stream`;
+themes from JSON; the accessibility tree; messages with `ui.send` once generic interfaces (F5) land.
 *Demo*: the command palette ([ui/palette.uni](ui/palette.uni)) and a widget gallery, fully
 interactive under `ui.testing`, rendered as PNGs in light and dark with Vitre's theme tokens.
 *Tests*: scripted interaction tests found by role and label; accessibility snapshots; time-stepped
-animation snapshots; the five changes of section 5.5 land here, where the widget code shows their
-worth.
+animation snapshots.
 
 **U4: Vitre's building blocks (Linux).**
 The rope, `ui.editor` (selections, multi-cursor, undo, soft wrap, tree-sitter highlighting with a
@@ -1399,7 +2053,7 @@ emulator through `uni test --target`.
 
 **U7: the macOS backend (Mac).**
 AppKit windows with Vitre's title bar, the full Metal backend (MSL from U2, the metallib build),
-CoreText fonts and rasterisation, NSTextInputClient against `TextInput`, NSPasteboard, the menu bar,
+CoreText fonts and rasterisation, NSTextInputClient against the retained editing state, NSPasteboard, the menu bar,
 cursors, appearance and accessibility settings, the display link, NSVisualEffectView glass, the
 accessibility adapter, native views, drag and drop, file dialogs; `uni build --app` with signing,
 `--dmg`, `--notarize`.
@@ -1446,7 +2100,7 @@ headless tests, then a native pass on macOS compared with screenshots of the GPU
 2. **Shell**: the window, title bar, glass and theme, sidebar with project groups and threads
    (virtualised), the menu bar, the keymap with Vitre's default bindings, settings persistence.
 3. **Chat**: the thread feed (variable virtual list, streamed Markdown, code blocks, plan cards,
-   activity rows, agent cards), the composer (multi-line `TextInput`, `/` `#` `$` `@` command menus,
+   activity rows, agent cards), the composer (multi-line `TextArea`, `/` `#` `$` `@` command menus,
    attachments, chips), the model picker popover, banners and toasts, the orbs. This is the
    daily-driver milestone: someone can use the Uni Vitre for its main job.
 4. **Command palette and quick search**, with the preview column.
@@ -1508,12 +2162,15 @@ its own if the next one is late.
 
 **Open questions.**
 
-- Whether the frame's methods (`f.button(...)`) or free functions taking the frame
-  (`ui.button(mut f, ...)`) read better at Vitre's size. The methods are proposed; a free-function
-  style lets third-party widgets look like built-in ones.
-- Styles as chained methods on a plain `Style` (proposed) or named arguments on every element. Named
-  arguments read well for three properties and badly for twelve.
-- Integer literals where a float is expected (section 5.5, item 5).
+- Two-way bindings for forms (`TextField(bind: s.name)`), which need `&mut` returns or lenses
+  (SPEC.md lists `&mut` returns as designed, not built). The same feature would shorten `.inside`
+  to `.inside((mut app) => app.palette)`.
+- Whether libraries may declare capitalised components of their own (a constructor of their own
+  type that converts to `View`), so that third-party widgets read like built-in ones. Proposed: no
+  for now; the capital letter tells a reader the element is the framework's.
+- How many arguments elements take before a style value is clearer: `Text` and the containers take
+  a dozen box and text arguments, which reads well in practice (Flutter's `Container` takes more),
+  but `Button`'s styles may want a `ButtonStyle` value as well as the named variants.
 - The SVG rasteriser: plutosvg (fuller, MIT) or nanosvg (smaller, zlib), or converting icons to
   paths at build time.
 - TLS in shipped Apple apps: a vendored OpenSSL, or Network.framework behind `std net` on Apple
@@ -1521,28 +2178,30 @@ its own if the next one is late.
 - GLES as a fallback for Android devices whose Vulkan drivers are poor.
 - Windows and desktop Linux as shipping targets: the platform interface allows them, and the
   headless backend is most of desktop Linux already. Not planned.
-- A `ui.run` entry point that hides the loop, once generic interfaces exist. The explicit loop is
-  short, testable and works with live reload; sugar over it would be a second way to do one thing.
+- Multiple windows from one `view` (a `Group() { Window(...) Window(...) }` root, as SwiftUI's
+  scenes), and how a window's identity follows the state.
 - How much of gpui-component's widget behaviour Vitre's 1:1 parity requires to be reproduced
   exactly (focus restoration rules, scroll physics), and how much may follow the platform.
 
 ## 9. What changed from the earlier direction
 
-The earlier version of this proposal (immediate mode, one state value) set a direction most of
-which stands:
+This proposal has had two earlier versions: an immediate-mode one (one state value, `view(mut
+state)`, widgets returning whether they were activated) and a first version of this design, with a
+frame parameter (`f.column(ui.style().gap(12.0), [...])`), messages required and the loop in the
+program's `main`. Decision 0014 records the move to the syntax of section 2.
 
-- **Kept**: Uni draws its own widgets on a thin per-platform layer; the program owns its state;
-  no callbacks are stored; frame data comes from a per-frame arena; frames are driven by the
-  display, and an idle program does no work; `view` cannot block, which the existing rules enforce
-  with no rule of its own: `view` and `update` are called from the async `main`, and async code
-  cannot call a `@blocking` function (E0703); every widget reports its role, label and state, and widgets
-  with no text require a label; items in dynamic lists take a `key`.
-- **Changed**: widgets no longer return whether they were activated; they carry a message, so
-  layout can see the whole tree before anything is placed, and state changes in one place,
-  `update`. Module functions with an implicit context became methods on an explicit frame, because
-  Uni has no mutable globals and trailing blocks that use the frame do not compile (section 2.5).
-  The platform order is macOS, then iOS and Android, as Vitre needs, rather than three desktop
+- **Kept from both**: Uni draws its own widgets on a thin per-platform layer; the program owns its
+  state; frames are driven by the display, and an idle program does no work; `view` cannot block
+  (a `@blocking` function cannot be a value, E0139, so `ui.run` cannot be given one); every widget
+  reports its role, label and state, and widgets with no text require a label; items in dynamic
+  lists take a `key`.
+- **Kept from the first version of this design**: the whole tree described before layout, so
+  flexbox and layers see everything; retained state keyed by identity; messages and `update`, now
+  an option.
+- **Changed**: no frame parameter; elements are values made by capitalised constructors with
+  named arguments; children are a block; integer literals for lengths; handlers are closures given
+  the state, so a counter needs no message type; async work is an `Effect` element; `ui.run` owns
+  the loop, and live reload hooks into it. The earlier version's trailing blocks needed an implicit
+  context, which Uni does not have; children blocks need none, because elements are values.
+- **The platform order** is macOS, then iOS and Android, as Vitre needs, rather than three desktop
   systems first.
-- **Answered**: the open questions it listed are answered in sections 2.5 (context value),
-  3.4 (layout), 3.7 (theming), 3.6 (animation, as time read from the frame), 2.5 (trailing blocks)
-  and 3.9 (testing).

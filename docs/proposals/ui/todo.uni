@@ -1,6 +1,8 @@
-// A to-do list with a text field (docs/proposals/ui.md, section 2.9).
-// `uni check docs/proposals/ui` checks it against ui.uni, a stub of the proposed signatures.
-import ui
+// A to-do list: add, toggle, delete (docs/proposals/ui.md, section 2.3).
+// Written in the proposed syntax: today's compiler cannot check it. It needs the syntax
+// features of section 5.1: children blocks (F1), implicit members (F2), integer literals for
+// floats (F3) and `mut` and `own` parameters in function types (F4).
+@experimental import ui
 
 struct Item {
     id: i64
@@ -10,68 +12,42 @@ struct Item {
 
 struct Todo {
     items: List<Item> = []
-    draft: ui.TextInput = ui.TextInput.new("")
+    draft: String = ""
     next_id: i64 = 1
 }
 
-enum Msg {
-    Add
-    Toggle(id: i64)
-    Delete(id: i64)
+fn add(mut s: Todo) {
+    const title = s.draft.trim().copy()
+    if title.len > 0 {
+        s.items.push(Item { id: s.next_id, title: title })
+        s.next_id += 1
+        s.draft = ""
+    }
 }
 
-fn update(mut s: Todo, msg: Msg) {
-    match msg {
-        Add => {
-            if !s.draft.is_empty() {
-                s.items.push(Item { id: s.next_id, title: s.draft.text() })
-                s.next_id += 1
-                s.draft.clear()
+fn view(s: Todo): ui.View<Todo> {
+    const left = s.items.iter().filter((item) => !item.done).count()
+    return Window("To do", width: 360, height: 480) {
+        Column(gap: 12, padding: 16) {
+            Text("To do", style: Title)
+            Row(gap: 8) {
+                TextField(s.draft, placeholder: "New item", grow: 1,
+                    on_change: (mut s, text) => s.draft = text, on_submit: add)
+                Button("Add", on_click: add)
             }
-        }
-        Toggle(id) => {
-            for mut item in s.items {
-                if item.id == id {
-                    item.done = !item.done
+            for i, item in s.items {
+                Row(key: item.id, gap: 8, align: Center) {
+                    Checkbox(item.done, label: item.title,
+                        on_toggle: (mut s) => s.items[i].done = !s.items[i].done)
+                    Spacer()
+                    IconButton(Trash, label: "Delete {item.title}", on_click: (mut s) => s.items.remove(i))
                 }
             }
+            Text("{left} left", color: Muted)
         }
-        Delete(id) => s.items.retain((item) => item.id != id)
     }
 }
 
-fn view(s: Todo, mut f: ui.Frame<Msg>): ui.El {
-    const theme = f.theme()
-    var rows: List<ui.El> = []
-    for item in s.items {
-        rows.push(f.row(ui.style().gap(8.0), key: item.id, children: [
-            f.checkbox(item.done, label: item.title, on_toggle: Msg.Toggle(item.id)),
-            f.spacer(),
-            f.icon_button("trash", label: "Delete {item.title}", on_click: Msg.Delete(item.id)),
-        ]))
-    }
-    const left = s.items.iter().filter((item) => !item.done).count()
-    return f.column(ui.style().gap(12.0).padding(16.0), [
-        f.text("To do", ui.style().text_size(22.0)),
-        f.row(ui.style().gap(8.0), [
-            f.text_field(s.draft, placeholder: "New item", on_submit: Msg.Add),
-            f.button("Add", Msg.Add),
-        ]),
-        f.column(ui.style().gap(4.0), rows),
-        f.text("{left} left", ui.style().color(theme.muted)),
-    ])
-}
-
-async fn main(): Result<void> {
-    const win = ui.Window<Msg>.open(title: "To do", width: 360.0, height: 480.0)?
-    var state = Todo {}
-    while win.is_open() {
-        var f = win.frame()
-        const root = view(state, mut f)
-        win.present(f, root)
-        await win.wait()
-        while const msg = win.take() {
-            update(mut state, msg)
-        }
-    }
+fn main() {
+    ui.run(Todo {}, view)
 }
