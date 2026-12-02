@@ -2717,8 +2717,8 @@ impl<'a> Gen<'a> {
                 setup.push(format!("if ({}.len == 0) uni_trap({}, \"`split` needs a separator that is not empty\");", q, self.loc(sep.span)));
                 (
                     format!("for ({p} = 0; {p} <= {s}.len; {p} = {n} + {q}.len)"),
-                    format!("{{ int64_t _f = uni_str_find((uni_str){{ {s}.ptr + {p}, {s}.len - {p} }}, {q}); {n} = _f < 0 ? {s}.len : {p} + _f; }}"),
-                    format!("((uni_str){{ {s}.ptr + {p}, {n} - {p} }})"),
+                    format!("{{ int64_t _f = uni_str_find((uni_str){{ UNI_PADD({s}.ptr, {p}), {s}.len - {p} }}, {q}); {n} = _f < 0 ? {s}.len : {p} + _f; }}"),
+                    format!("((uni_str){{ UNI_PADD({s}.ptr, {p}), {n} - {p} }})"),
                     Ty::Str,
                 )
             }
@@ -6706,7 +6706,7 @@ impl<'a> Gen<'a> {
         let check = if !unchecked { format!("uni_check_slice({}, {}, {}, {}); ", lo_n, hi_n, len, self.loc(span)) } else { String::new() };
         let cast = if *rt == Ty::Str { "(const uint8_t *)" } else { "" };
         format!(
-            "({{ {} *{} = &{}; int64_t {} = {}, {} = {}; {}({}){{ {}({} + {}), {} - {} }}; }})",
+            "({{ {} *{} = &{}; int64_t {} = {}, {} = {}; {}({}){{ {}UNI_PADD({}, {}), {} - {} }}; }})",
             bt, p, lv, lo_n, l, hi_n, h, check, ct, cast, ptr, lo_n, hi_n, lo_n
         )
     }

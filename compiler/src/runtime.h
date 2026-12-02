@@ -39,6 +39,15 @@
  * call to a cold function for the case where it is not called. */
 #define UNI_COLD __attribute__((cold, noinline))
 #define UNI_UNUSED __attribute__((unused))
+/* `p + n` where `p` may be NULL because it points into nothing: the buffer of an empty String,
+ * List or Bytes is NULL. C leaves even NULL + 0 undefined (clang's UBSan reports "applying zero
+ * offset to null pointer"), so every offset into such a buffer that can be 0 on an empty one is
+ * written with this. Testing `n` first makes it defined, and an optimising clang compiles it to
+ * the plain addition (gcc does for a byte pointer). `n` is read twice: it is a name or a constant.
+ * The same goes for the C library's `memcpy`, `memmove`, `memcmp`, `memchr` and `memset`: their
+ * pointers must not be NULL even for a length of 0, so a call that can be given an empty buffer
+ * tests the length first. */
+#define UNI_PADD(p, n) ((n) ? (p) + (n) : (p))
 
 /* The runtime's own state. In a reloadable build (`uni dev`) it lives in the host program,
  * and the libraries loaded into it use the host's. In a program compiled as several C files
@@ -577,7 +586,7 @@ static uni_str uni_str_trim(uni_str a) {
     int64_t lo = 0, hi = a.len;
     while (lo < hi && (a.ptr[lo] == ' ' || a.ptr[lo] == '\t' || a.ptr[lo] == '\n' || a.ptr[lo] == '\r')) lo++;
     while (hi > lo && (a.ptr[hi - 1] == ' ' || a.ptr[hi - 1] == '\t' || a.ptr[hi - 1] == '\n' || a.ptr[hi - 1] == '\r')) hi--;
-    return (uni_str){a.ptr + lo, hi - lo};
+    return (uni_str){UNI_PADD(a.ptr, lo), hi - lo};
 }
 
 static uni_String uni_str_to_upper(uni_str a) {
@@ -604,7 +613,7 @@ static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
             i++;
         }
     }
-    uni_string_push(&s, (uni_str){a.ptr + start, a.len - start});
+    uni_string_push(&s, (uni_str){UNI_PADD(a.ptr, start), a.len - start});
     return s;
 }
 
@@ -623,7 +632,7 @@ static uni_String uni_str_to_lower(uni_str a) {
 
 static inline uni_str uni_str_slice(uni_str a, int64_t lo, int64_t hi, bool check, int line, int col) {
     if (check) uni_check_slice(lo, hi, a.len, line, col);
-    return (uni_str){a.ptr + lo, hi - lo};
+    return (uni_str){UNI_PADD(a.ptr, lo), hi - lo};
 }
 
 /* ---------- output ---------- */
@@ -872,7 +881,7 @@ static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, boo
             start = 1;
         }
         for (int64_t i = 0; i < pad; i++) uni_write(o, "0", 1);
-        uni_write(o, s.ptr + start, s.len - start);
+        uni_write(o, UNI_PADD(s.ptr, start), s.len - start);
     } else {
         for (int64_t i = 0; i < pad; i++) uni_write(o, " ", 1);
         uni_write(o, s.ptr, s.len);

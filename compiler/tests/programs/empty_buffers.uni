@@ -1,0 +1,84 @@
+// Empty strings, lists and byte lists, whose buffers are NULL: slicing them, searching them and
+// handing them to the standard library's parsers. C leaves even NULL + 0 and `memcpy(NULL, p, 0)`
+// undefined; clang's UBSan reports both, so this runs under `--sanitize=address,undefined` with
+// clang as well as gcc (`sanitized_programs` in tests/examples.rs).
+import compress
+import csv
+import encoding
+import hash
+import json
+import path
+import regex
+import toml
+import url
+
+fn failed<T>(r: Result<T>): String {
+    return match r {
+        Ok(_) => "ok",
+        Err(e) => "error: {e.message}",
+    }
+}
+
+fn main(): Result<void> {
+    // Text.
+    const s = String.new()
+    const t = s[0..0]
+    const u = s[0..s.len]
+    const w = t[0..0]
+    print("{t.len} {u.len} {w.len} [{s.trim()}] {s.find("a")} {s.starts_with("")} {s.ends_with("")}")
+    print("[{s.replace("a", "b")}] [{s.replace("", "b")}] [{s.repeat(3)}] [{s.to_upper()}] {s.contains("")}")
+    var parts = 0
+    for p in s.split(",") {
+        parts += p.len + 1
+    }
+    for _ in s.lines() {
+        parts += 100
+    }
+    for _ in s.chars() {
+        parts += 1000
+    }
+    for _ in s.bytes() {
+        parts += 10000
+    }
+    print("parts {parts}")
+    print("[{s:>3}] [{s:<3}] [{s:03}]")
+    var grown = String.new()
+    grown.push(t)
+    grown.push(s)
+    grown.push("x")
+    print("{grown} {grown[1..1].len} {s == t} {s < "a"}")
+    const empty_words: List<String> = []
+    print("[{empty_words.join(", ")}] {i64.parse(s) ?? -1} {f64.parse(s) ?? -1.0}")
+
+    // Lists and byte lists.
+    var xs: List<i64> = []
+    const v = xs[0..0]
+    const v2 = v[0..v.len]
+    print("{v.len} {v2.len} {xs.contains(1)} {xs.first() ?? -1} {xs.last() ?? -1} {xs.pop() ?? -1}")
+    xs.sort()
+    xs.reverse()
+    const zs: List<i64> = []
+    xs.extend(zs[0..0])
+    xs.retain((x) => x > 0)
+    var ys = xs.copy()
+    ys.extend(xs)
+    ys.insert(0, 7)
+    print("{xs.len} {ys.len} {ys[1..ys.len].len} {ys.remove(0)} {ys.len} {ys[0..0].len}")
+    const b: List<u8> = []
+    const bv = b[0..0]
+    print("{String.from_utf8_lossy(b).len} {String.from_utf8_lossy(bv).len} {failed(String.from_utf8(b))}")
+    print("[{encoding.base64(b)}] [{encoding.hex(bv)}] {(encoding.base64_decode(s) ?? [1 as u8]).len} {(encoding.hex_decode(s) ?? [1 as u8]).len}")
+    print("{hash.fnv1a_64(b)} {hash.crc32(b)} {hash.crc32c(bv)} {hash.xxh64(b)}")
+    const zipped = compress.gzip(b)?
+    print("{compress.gzip_decode(zipped)?.len} {failed(compress.gzip_decode(b))} {failed(compress.zlib_decode(bv))}")
+    var counts = Map<String, i64>.new()
+    counts[s.copy()] = 1
+    print("{counts[""]} {counts.len}")
+
+    // The standard library's parsers, given nothing.
+    print("json {failed(json.parse(s))} toml {failed(toml.parse(s))} url {failed(url.parse(s))}")
+    print("csv {(csv.parse(s) ?? []).len} query {failed(url.parse_query(s))} decode [{url.decode(s) ?? "?"}] [{url.encode(s)}]")
+    print("path [{path.normalize(s)}] [{path.base(s)}] [{path.dir(s)}] [{path.ext(s)}] {path.parts(s).len}")
+    const re = regex.compile("a*")?
+    print("regex {re.is_match(s)} [{regex.escape(s)}]")
+}

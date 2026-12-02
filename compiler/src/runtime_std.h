@@ -1445,7 +1445,7 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             int64_t eq = 0;
             while (eq < e.len && e.ptr[eq] != '=') eq++;
             for (int64_t k = 0; k < n_env;) {
-                if ((int64_t)strlen(envp[k]) > eq && envp[k][eq] == '=' && memcmp(envp[k], e.ptr, (size_t)eq) == 0) {
+                if ((int64_t)strlen(envp[k]) > eq && envp[k][eq] == '=' && (eq == 0 || memcmp(envp[k], e.ptr, (size_t)eq) == 0)) {
                     memmove(&envp[k], &envp[k + 1], sizeof(char *) * (size_t)(n_env - k - 1));
                     n_env--;
                 } else {

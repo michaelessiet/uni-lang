@@ -297,31 +297,41 @@ fn regression_programs() {
 
 /// Programs about freeing and copying, under AddressSanitizer and its leak checker: cancelled
 /// tasks free what they hold, and generic code is never given what it cannot keep or copy.
-/// Skipped where no C compiler here can build with `--sanitize=address,undefined`.
+/// Each is built with clang and with gcc, whichever of them can build with
+/// `--sanitize=address,undefined` here: their UBSans check different things (only clang's
+/// reports `NULL + 0` and `memcpy(NULL, p, 0)`, which `empty_buffers` makes). Skipped where
+/// neither can.
 #[test]
 fn sanitized_programs() {
     let mut failures = vec![];
-    for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order"] {
-        let rel = format!("compiler/tests/programs/{}.uni", name);
-        let out = Command::new(env!("CARGO_BIN_EXE_uni"))
-            .args(["run", "--sanitize=address,undefined", &rel])
-            .current_dir(root())
-            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
-            .env_remove("UNI_CC")
-            .env_remove("UNI_CFLAGS")
-            .output()
-            .expect("run uni");
-        let got = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if stderr.contains("cannot build with `--sanitize") {
-            eprintln!("skipped: {}", stderr);
-            return;
-        }
-        let want = read(&format!("compiler/tests/programs/{}.out", name));
-        if got != want || !out.status.success() || stderr.contains("Sanitizer") || stderr.contains("runtime error") {
-            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, stderr));
+    let mut built = vec![];
+    for cc in ["clang", "gcc"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers"] {
+            let rel = format!("compiler/tests/programs/{}.uni", name);
+            let out = Command::new(env!("CARGO_BIN_EXE_uni"))
+                .args(["run", "--sanitize=address,undefined", &rel])
+                .current_dir(root())
+                .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+                .env("UNI_CC", cc)
+                .env_remove("UNI_CFLAGS")
+                .output()
+                .expect("run uni");
+            let got = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("cannot build with `--sanitize") {
+                eprintln!("skipped {}: {}", cc, stderr);
+                break;
+            }
+            if !built.contains(&cc) {
+                built.push(cc);
+            }
+            let want = read(&format!("compiler/tests/programs/{}.out", name));
+            if got != want || !out.status.success() || stderr.contains("Sanitizer") || stderr.contains("runtime error") {
+                failures.push(format!("{} ({}):\n--- got\n{}--- want\n{}--- stderr\n{}", rel, cc, got, want, stderr));
+            }
         }
     }
+    eprintln!("built with: {:?}", built);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
