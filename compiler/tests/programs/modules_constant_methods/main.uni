@@ -1,0 +1,12 @@
+// A method called on a constant of another module, `limits.NAMES.contains(x)`, is a call on
+// the constant's value, not a static call on a type; `limits.Limit.of(2)` still is one.
+import lib.limits
+
+fn main() {
+    print(limits.NAMES.contains("ben"))
+    print(limits.NAMES.contains("dee"))
+    print(limits.GREETING.to_upper())
+    print(limits.GREETING.len)
+    print(limits.NAMES.len)
+    print(limits.Limit.of(limits.MAX).twice())
+}

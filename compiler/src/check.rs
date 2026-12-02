@@ -5762,7 +5762,12 @@ impl<'a> Checker<'a> {
     fn type_of_name(&mut self, base: &ast::Expr) -> Option<Ty> {
         match &base.kind {
             // `shapes.Circle` and `shapes.Stack<i64>`
-            ast::ExprKind::Field(b, n) | ast::ExprKind::GenericField(b, n, _) if self.imported_module(b).is_some() && n.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) => {
+            // `shapes.LIMIT.min(x)` and `shapes.area.x` name a constant or a function: not a type.
+            ast::ExprKind::Field(b, n) | ast::ExprKind::GenericField(b, n, _)
+                if self.imported_module(b).is_some()
+                    && n.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+                    && !matches!(self.imported_module(b).and_then(|m| self.own_items[m].get(&n.name)).map(|v| v.0), Some(Sym::Const(_)) | Some(Sym::Fn(_))) =>
+            {
                 let args: &[ast::TypeExpr] = match &base.kind {
                     ast::ExprKind::GenericField(_, _, a) => a,
                     _ => &[],
