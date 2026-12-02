@@ -276,7 +276,8 @@ fixed, each with a regression test, and the example no longer works around them.
     - SPEC.md: the fields of a struct literal and arguments passed by name are worked out in
       the order of the declaration, as the compiler did, not as written. Written order would
       read better; it would need the move checker and code generation to agree on a new
-      order, and is left for later.
+      order, and is left for later. (Both were changed to written order later:
+      [decision 0010](decisions/0010-struct-literal-evaluation-order.md).)
     - SPEC.md: one error per problem, for an operand already reported (comparing arrays of
       two lengths gave two errors). Better errors for `let`, a top-level `var`, `x++`, a
       struct literal in the header of an `if`, a variant written with its type in a pattern,

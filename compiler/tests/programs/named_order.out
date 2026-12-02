@@ -1,0 +1,69 @@
+c
+a
+b
+Three { a: 1, b: 2, c: 3 }
+second
+first
+Names { first: "first", second: "second" }
+c
+a
+default b
+Defaults { a: 1, b: 7, c: 3 }
+tail
+head
+Wrap { head: "head", tail: "tail" }
+inner b
+inner c
+inner a
+Square(Three { a: 1, b: 2, c: 3 })
+Named { name: "moved", size: 5 }
+Three { a: 2, b: 1, c: 1 }
+Three { a: 3, b: 3, c: 0 }
+n
+tag
+1
+await c
+a between
+await b
+Three { a: 1, b: 2, c: 3 }
+named c
+named a
+default b
+24
+named b
+named a
+default c
+303
+first
+then c
+then b
+6
+method b
+method a
+104
+generic b
+generic a
+121
+any b
+any a
+121
+y
+x
+Point(1, 2)
+moved:5
+2
+index
+default c
+330
+await c
+a between
+await b
+6
+12000
+Names { first: "b", second: "a" }
+Names { first: "b", second: "a" }
+Names { first: "b", second: "a" }
+b+a
+b+a
+Pair("b", "a")
+drop tag

@@ -683,12 +683,12 @@ impl<'a> Mc<'a> {
                 }
             }
             K::Block(_, Some(tail)) => self.refs(tail, st, false, out),
-            K::Call(f, _, args) => {
+            K::Call(f, _, args, _) => {
                 if is_view_type(&e.ty) || self.p.fns[*f].ret_ref {
                     args_of(args, out);
                 }
             }
-            K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
+            K::IfaceCall(_, args, _) | K::DynCall(_, _, args, _) | K::CCall(_, args) => {
                 if is_view_type(&e.ty) {
                     args_of(args, out);
                 }
@@ -715,7 +715,7 @@ impl<'a> Mc<'a> {
                     }
                 }
             }
-            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items) | K::Variant(_, _, items) => {
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items, _) | K::Variant(_, _, items, _) => {
                 for i in items {
                     self.refs(i, st, false, out);
                 }
@@ -919,7 +919,7 @@ impl<'a> Mc<'a> {
 
     /// Works out a call's arguments in order. A view given as one argument must still be
     /// good when the call starts, so a later argument may not change what it points into.
-    fn arguments(&mut self, args: &[ir::Arg], fname: Option<String>, st: &mut State) {
+    fn arguments(&mut self, args: &[&ir::Arg], fname: Option<String>, st: &mut State) {
         self.arg_views.push(vec![]);
         for a in args {
             let into = if a.mode == ParamMode::Own { fname.clone() } else { None };
@@ -1440,7 +1440,7 @@ impl<'a> Mc<'a> {
                 self.expr(f, st);
                 // A function value is given its arguments to read, as a function is.
                 let args: Vec<ir::Arg> = args.iter().map(|a| ir::Arg { expr: a.clone(), mode: ParamMode::Read }).collect();
-                self.arguments(&args, None, st);
+                self.arguments(&ir::in_order(&args, &[]), None, st);
                 self.call_changes(None, &args, e.span, st);
             }
             K::Iter(l) => {
@@ -1471,17 +1471,21 @@ impl<'a> Mc<'a> {
                     }
                 });
             }
-            K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
-                self.arguments(args, None, st);
+            K::IfaceCall(_, args, order) | K::DynCall(_, _, args, order) => {
+                self.arguments(&ir::in_order(args, order), None, st);
                 self.call_changes(None, args, e.span, st);
             }
-            K::Call(fid, _, args) => {
+            K::CCall(_, args) => {
+                self.arguments(&ir::in_order(args, &[]), None, st);
+                self.call_changes(None, args, e.span, st);
+            }
+            K::Call(fid, _, args, order) => {
                 let fname = self.p.fns[*fid].name.clone();
-                self.arguments(args, Some(fname), st);
+                self.arguments(&ir::in_order(args, order), Some(fname), st);
                 self.call_changes(None, args, e.span, st);
             }
             K::Builtin(b, args) => {
-                self.arguments(args, None, st);
+                self.arguments(&ir::in_order(args, &[]), None, st);
                 self.call_changes(Some(*b), args, e.span, st);
             }
             K::Coalesce(a, b, _) => {
@@ -1506,7 +1510,10 @@ impl<'a> Mc<'a> {
                     self.consumed(t, st, None, None);
                 }
             }
-            K::StructLit(_, items) | K::Variant(_, _, items) | K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
+            K::StructLit(_, items, order) | K::Variant(_, _, items, order) => {
+                self.in_order(&ir::in_order(items, order), st);
+            }
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
                 let parts: Vec<&ir::Expr> = items.iter().collect();
                 self.in_order(&parts, st);
             }

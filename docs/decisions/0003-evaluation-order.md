@@ -1,6 +1,7 @@
 # 0003: Operands, arguments and assignments are worked out in the order written
 
-- Status: accepted
+- Status: accepted; the order of named fields and arguments is replaced by
+  [0010](0010-struct-literal-evaluation-order.md)
 - Date: 2026-11-30
 - Changes: SPEC.md sections 6 and 10.3; commits 63cf164, 3ce215d and f782463;
   [dogfooding.md](../dogfooding.md) items 14, 16, 17 and 19

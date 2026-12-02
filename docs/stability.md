@@ -6,6 +6,16 @@ same machinery is in use, but a minor release may still break programs; each suc
 written down in [decisions/](decisions/README.md) and, where it can be, comes with a
 `uni fix`.
 
+Changes of behaviour made so far before 1.0 that `uni fix` cannot migrate:
+
+- Named fields and arguments are worked out in the order they are written, no longer in the
+  order they are declared: the fields of a struct literal, the fields of a variant given by
+  name, and arguments passed by name
+  ([decision 0010](decisions/0010-struct-literal-evaluation-order.md)). Code that writes them
+  with side effects out of the declared order now does those effects in the written order,
+  and code that moves a value in one written before another that uses it is now an error
+  (E0301).
+
 ## Versions
 
 The language, the compiler and the standard library are released together under one

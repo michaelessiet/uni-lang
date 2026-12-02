@@ -351,7 +351,7 @@ impl Mono {
         let mut visit = |e: &mut ir::Expr| {
             e.ty = self.subst(&e.ty, map);
             match &mut e.kind {
-                K::Call(callee, targs, _) if !targs.is_empty() => {
+                K::Call(callee, targs, _, _) if !targs.is_empty() => {
                     let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
                     *callee = self.fn_instance(*callee, concrete);
                     targs.clear();
@@ -366,12 +366,13 @@ impl Mono {
                     c.fid = self.fn_instance(c.fid, concrete);
                     c.targs.clear();
                 }
-                K::IfaceCall(name, args) => {
+                K::IfaceCall(name, args, order) => {
                     let recv = args[0].expr.ty.clone();
                     let name = name.clone();
                     let target = self.method_of(&recv, &name).expect("bounds were checked");
                     let args = std::mem::take(args);
-                    e.kind = K::Call(target, vec![], args);
+                    let order = std::mem::take(order);
+                    e.kind = K::Call(target, vec![], args, order);
                 }
                 K::Coerce(Coerce::ToAny(i), x) => {
                     let i = *i;
@@ -387,7 +388,7 @@ impl Mono {
                 K::Match(m) => m.ty = self.subst(&m.ty, map),
                 // `Wrap<T>.Failed(...)` in generic code names the enum's abstract instance; its
                 // type, substituted above, is the concrete one.
-                K::Variant(eid, _, _) => {
+                K::Variant(eid, _, _, _) => {
                     if let Ty::Enum(id) = e.ty {
                         *eid = id;
                     }

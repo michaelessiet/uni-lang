@@ -139,6 +139,35 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// The order the values of a call, a struct literal or a variant are worked out in, as
+/// indexes into its list of values, which is in the order of the parameters or fields. Named
+/// arguments and fields are worked out in the order they are written, and those left to
+/// their defaults after them (SPEC.md section 6). Empty when it is the order of the list.
+pub type Order = Vec<usize>;
+
+/// The order for values written as `written` (indexes into a list of `n`), the others after
+/// them in the order of the list: empty when that is the order of the list.
+pub fn order_of(written: &[usize], n: usize) -> Order {
+    let mut order: Vec<usize> = vec![];
+    for &i in written.iter().chain(&(0..n).collect::<Vec<_>>()) {
+        if i < n && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    if order.iter().enumerate().all(|(k, &i)| k == i) {
+        return vec![];
+    }
+    order
+}
+
+/// `items` in the order `order` says they are worked out in.
+pub fn in_order<'a, T>(items: &'a [T], order: &[usize]) -> Vec<&'a T> {
+    if order.is_empty() {
+        return items.iter().collect();
+    }
+    order.iter().map(|&i| &items[i]).collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct Arg {
     pub expr: Expr,
@@ -535,11 +564,13 @@ pub enum ExprKind {
     /// `a[lo..hi]`; the bool is `..=`.
     SliceRange(Box<Expr>, Box<Expr>, Box<Expr>, bool),
     /// A call; the types are the function's type arguments, empty when it is not generic.
-    Call(FnId, Vec<Ty>, Vec<Arg>),
+    /// The arguments are in the order of the parameters; the last list is the order they
+    /// are worked out in (see `Order`).
+    Call(FnId, Vec<Ty>, Vec<Arg>, Order),
     /// A method of an interface called on a type parameter; resolved during monomorphization.
-    IfaceCall(String, Vec<Arg>),
+    IfaceCall(String, Vec<Arg>, Order),
     /// A method of an interface called through `Box<any I>`, by method index.
-    DynCall(usize, usize, Vec<Arg>),
+    DynCall(usize, usize, Vec<Arg>, Order),
     Builtin(Builtin, Vec<Arg>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -560,8 +591,12 @@ pub enum ExprKind {
     Match(Box<Match>),
     /// Statements followed by an optional value.
     Block(Box<Block>, Option<Box<Expr>>),
-    StructLit(usize, Vec<Expr>),
-    Variant(usize, usize, Vec<Expr>),
+    /// A struct literal: the values in the order of the fields, and the order they are
+    /// worked out in (see `Order`).
+    StructLit(usize, Vec<Expr>, Order),
+    /// A variant of an enum: the values in the order of its fields, and the order they are
+    /// worked out in (see `Order`).
+    Variant(usize, usize, Vec<Expr>, Order),
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
     ListLit(Vec<Expr>),
@@ -866,7 +901,7 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::ErrorNew(b) => vec![b],
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::Range(a, b) | ExprKind::Coalesce(a, b, _) | ExprKind::Try(a, Some(b)) => vec![a, b],
         ExprKind::SliceRange(a, b, c, _) | ExprKind::If(a, b, c) => vec![a, b, c],
-        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => args.iter().map(|a| &a.expr).collect(),
+        ExprKind::Call(_, _, args, _) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args, _) | ExprKind::DynCall(_, _, args, _) | ExprKind::CCall(_, args) => args.iter().map(|a| &a.expr).collect(),
         ExprKind::Closure(c) => c.captures.iter().collect(),
         ExprKind::CallValue(callee, args) => std::iter::once(&**callee).chain(args.iter()).collect(),
         ExprKind::Iter(l) => {
@@ -880,7 +915,7 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
         }
         ExprKind::Match(m) => vec![&m.scrut],
         ExprKind::Block(_, tail) => tail.iter().map(|t| &**t).collect(),
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => items.iter().collect(),
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items, _) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => items.iter().collect(),
         _ => vec![],
     }
 }
@@ -920,7 +955,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             walk_expr_mut(b, f);
             walk_expr_mut(c, f);
         }
-        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => {
+        ExprKind::Call(_, _, args, _) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args, _) | ExprKind::DynCall(_, _, args, _) | ExprKind::CCall(_, args) => {
             for a in args {
                 walk_expr_mut(&mut a.expr, f);
             }
@@ -957,7 +992,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
                 walk_expr_mut(t, f);
             }
         }
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items, _) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
             for i in items {
                 walk_expr_mut(i, f);
             }
@@ -1077,7 +1112,7 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk_expr(b, f);
             walk_expr(c, f);
         }
-        ExprKind::Call(_, _, args) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args) | ExprKind::DynCall(_, _, args) | ExprKind::CCall(_, args) => {
+        ExprKind::Call(_, _, args, _) | ExprKind::Builtin(_, args) | ExprKind::IfaceCall(_, args, _) | ExprKind::DynCall(_, _, args, _) | ExprKind::CCall(_, args) => {
             for a in args {
                 walk_expr(&a.expr, f);
             }
@@ -1114,7 +1149,7 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 walk_expr(t, f);
             }
         }
-        ExprKind::StructLit(_, items) | ExprKind::Variant(_, _, items) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
+        ExprKind::StructLit(_, items, _) | ExprKind::Variant(_, _, items, _) | ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::ListLit(items) => {
             for i in items {
                 walk_expr(i, f);
             }

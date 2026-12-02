@@ -3860,7 +3860,7 @@ impl<'a> Checker<'a> {
             // Reported already.
         } else if !nameable_place(&init) || is_view_type(&init.ty) {
             let text = self.text(value.span);
-            let ref_call = matches!(&init.kind, K::Call(f, _, _) if self.fns[*f].ret_ref);
+            let ref_call = matches!(&init.kind, K::Call(f, _, _, _) if self.fns[*f].ret_ref);
             let view = is_view_type(&init.ty) || ref_call || through_view(&init);
             let mut d = if view {
                 Diagnostic::new("E0213", format!("`mut {}` cannot name `{}`, which is reached through a view", name.name, text), value.span, "a view cannot change what it refers to; name the owner's place instead, or take a `mut` parameter")
@@ -4542,7 +4542,7 @@ impl<'a> Checker<'a> {
                 _ => Cat::View,
             },
             K::Coalesce(_, _, true) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _) | K::SliceRange(..) => Cat::View,
-            K::Call(f, _, _) if self.fns[*f].ret_ref => Cat::View,
+            K::Call(f, _, _, _) if self.fns[*f].ret_ref => Cat::View,
             K::Coerce(Coerce::SharedDeref, _) | K::Deref(_) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => Cat::View,
             // The slot of a value inside a map.
             K::Builtin(Builtin::MapSlot, args) => match self.category(&args[0].expr) {
@@ -4730,7 +4730,7 @@ impl<'a> Checker<'a> {
                     out.push(ViewSource::Temp);
                 }
             }
-            K::Call(f, _, args) => {
+            K::Call(f, _, args, _) => {
                 if is_view_type(&e.ty) || self.fns[*f].ret_ref {
                     for a in args {
                         if a.mode != ParamMode::Own && (is_view_type(&a.expr.ty) || self.is_owned(&a.expr.ty)) {
@@ -4758,7 +4758,7 @@ impl<'a> Checker<'a> {
         if e.ty.is_poison() {
             return;
         }
-        let is_ref_call = matches!(&e.kind, K::Call(f, _, _) if self.fns[*f].ret_ref);
+        let is_ref_call = matches!(&e.kind, K::Call(f, _, _, _) if self.fns[*f].ret_ref);
         if !is_place(e) && !is_ref_call {
             let fname = self.cur.fn_name.clone();
             self.err(Diagnostic::new(
@@ -4999,7 +4999,7 @@ impl<'a> Checker<'a> {
         if let Ty::Result(v, _) = &e.ty {
             if self.can_coerce(v, target) {
                 let mut d = Diagnostic::new("E0118", format!("expected `{}`, found `{}`", want, found), span, format!("{} `{}` is needed here", article(&want), want));
-                if let K::Call(fid, _, _) = &e.kind {
+                if let K::Call(fid, _, _, _) = &e.kind {
                     if let Some(rs) = self.fns[*fid].ret_span {
                         let fname = self.fns[*fid].name.clone();
                         d = d.related(rs, format!("`{}` can fail, so it returns `{}`", fname, found));
@@ -5900,7 +5900,7 @@ impl<'a> Checker<'a> {
                         ));
                         return ir::Expr::poison(span);
                     }
-                    return self.mk(K::Variant(*eid, vi, vec![]), Ty::Enum(*eid), span);
+                    return self.mk(K::Variant(*eid, vi, vec![], vec![]), Ty::Enum(*eid), span);
                 }
                 return self.unknown_variant(*eid, name);
             }
@@ -6653,7 +6653,7 @@ impl<'a> Checker<'a> {
                 // of the call outside async code.
                 let label = if matches!(other, Ty::Task(_)) {
                     match &v.kind {
-                        K::Call(f, _, _) if self.blocking_twin(*f).is_some() => format!("a task: `await` it in an async function, or call `{}` outside async code", self.blocking_twin(*f).unwrap_or_default()),
+                        K::Call(f, _, _, _) if self.blocking_twin(*f).is_some() => format!("a task: `await` it in an async function, or call `{}` outside async code", self.blocking_twin(*f).unwrap_or_default()),
                         _ => "a task: `await` it in an async function".to_string(),
                     }
                 } else {
@@ -6852,7 +6852,7 @@ impl<'a> Checker<'a> {
         }
         let targs: Vec<Ty> = self.fns[f].tparams.iter().map(|p| subst.get(p).cloned().unwrap_or(Ty::Param(*p))).collect();
         let ret = self.subst(&self.fns[f].ret.clone(), &subst);
-        self.mk(K::Call(f, targs, args), ret, span)
+        self.mk(K::Call(f, targs, args, vec![]), ret, span)
     }
 
     fn block_value(&mut self, b: &ast::Block, exp: Option<&Ty>) -> ir::Expr {
@@ -7469,7 +7469,10 @@ impl<'a> Checker<'a> {
                 None => return ir::Expr::poison(span),
             },
         };
+        // The fields are worked out in the order they are written (SPEC.md section 6), and
+        // those left to their defaults after them.
         let mut given: HashMap<String, (Span, ir::Expr)> = HashMap::new();
+        let mut written = vec![];
         for (name, value) in fields {
             let Some(fi) = self.structs[sid].fields.iter().position(|f| f.name == name.name) else {
                 let candidates: Vec<(String, Option<Span>)> = self.structs[sid].fields.iter().map(|f| (f.name.clone(), Some(f.span))).collect();
@@ -7497,6 +7500,7 @@ impl<'a> Checker<'a> {
             let v = self.expr_as(value, &fty);
             let v = self.consume(v);
             given.insert(name.name.clone(), (name.span, v));
+            written.push(fi);
         }
         let mut values = vec![];
         let mut missing = vec![];
@@ -7557,7 +7561,8 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new("E0106", msg, span, "every field without a default must be given").related(decl_span, "declared here"));
             return ir::Expr::poison(span);
         }
-        self.mk(K::StructLit(sid, values), Ty::Struct(sid), span)
+        let order = ir::order_of(&written, values.len());
+        self.mk(K::StructLit(sid, values, order), Ty::Struct(sid), span)
     }
 
     fn map_literal(&mut self, t: Ty, entries: &[(&ast::Expr, Option<&ast::Expr>)], span: Span) -> ir::Expr {
@@ -8383,7 +8388,7 @@ impl<'a> Checker<'a> {
     /// instance or written out); the rest are inferred from the arguments.
     fn call_expr(&mut self, f: usize, args: &[ast::Arg], span: Span, receiver: Option<ir::Arg>, mut subst: HashMap<u32, Ty>) -> ir::Expr {
         let recv_text = receiver.as_ref().map(|r| self.text(r.expr.span).to_string());
-        let a = self.call_args(f, args, span, receiver, &mut subst);
+        let (a, order) = self.call_args(f, args, span, receiver, &mut subst);
         let fname = self.fns[f].name.clone();
         let mut targs = vec![];
         let all = self.fns[f].tparams.clone();
@@ -8454,9 +8459,9 @@ impl<'a> Checker<'a> {
                 self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", fname), span, label));
                 return ir::Expr::poison(span);
             }
-            return self.mk(K::Call(f, targs, a), Ty::Task(Box::new(ret)), span);
+            return self.mk(K::Call(f, targs, a, order), Ty::Task(Box::new(ret)), span);
         }
-        self.mk(K::Call(f, targs, a), ret, span)
+        self.mk(K::Call(f, targs, a, order), ret, span)
     }
 
     /// The `@blocking` function or method `x_blocking` declared beside the async `x` that
@@ -8977,9 +8982,9 @@ impl<'a> Checker<'a> {
         if self.index.is_some() {
             self.index_iface_refs.push((i, mi, name.span));
         }
-        let (out, ret) = self.iface_args(i, mi, recv, base, args, span, false);
+        let (out, ret, order) = self.iface_args(i, mi, recv, base, args, span, false);
         let mname = name.name.clone();
-        self.mk(K::IfaceCall(mname, out), ret, span)
+        self.mk(K::IfaceCall(mname, out, order), ret, span)
     }
 
     fn dyn_method_call(&mut self, i: usize, recv: ir::Expr, base: &ast::Expr, name: &ast::Ident, args: &[ast::Arg], span: Span) -> ir::Expr {
@@ -9000,11 +9005,11 @@ impl<'a> Checker<'a> {
         if self.index.is_some() {
             self.index_iface_refs.push((i, mi, name.span));
         }
-        let (out, ret) = self.iface_args(i, mi, recv, base, args, span, true);
-        self.mk(K::DynCall(i, mi, out), ret, span)
+        let (out, ret, order) = self.iface_args(i, mi, recv, base, args, span, true);
+        self.mk(K::DynCall(i, mi, out, order), ret, span)
     }
 
-    fn iface_args(&mut self, i: usize, mi: usize, recv: ir::Expr, base: &ast::Expr, args: &[ast::Arg], span: Span, dynamic: bool) -> (Vec<ir::Arg>, Ty) {
+    fn iface_args(&mut self, i: usize, mi: usize, recv: ir::Expr, base: &ast::Expr, args: &[ast::Arg], span: Span, dynamic: bool) -> (Vec<ir::Arg>, Ty, ir::Order) {
         let mname = self.ifaces[i].methods[mi].name.clone();
         let self_mode = self.ifaces[i].methods[mi].self_mode;
         let params = self.ifaces[i].methods[mi].params.clone();
@@ -9039,21 +9044,27 @@ impl<'a> Checker<'a> {
             ir::Arg { expr: recv, mode: self_mode }
         };
         let mut out = vec![recv];
-        // Arguments in order, then by name; defaults fill the rest.
+        // Arguments in order, then by name; defaults fill the rest. They are worked out as
+        // they are written, the receiver first and the defaults last.
         let mut slots: Vec<Option<&ast::Arg>> = vec![None; params.len()];
+        let mut written = vec![0];
         let mut pos = 0;
         for a in args {
             match &a.name {
                 None => {
                     if pos >= params.len() {
                         self.arity_error(&format!("`{}`", mname), params.len(), args.len(), span);
-                        return (out, ret);
+                        return (out, ret, vec![]);
                     }
                     slots[pos] = Some(a);
+                    written.push(pos + 1);
                     pos += 1;
                 }
                 Some(n) => match params.iter().position(|p| p.0 == n.name) {
-                    Some(k) if slots[k].is_none() => slots[k] = Some(a),
+                    Some(k) if slots[k].is_none() => {
+                        slots[k] = Some(a);
+                        written.push(k + 1);
+                    }
                     Some(_) => self.err(Diagnostic::new("E0102", format!("`{}` is given twice", n.name), n.span, "given again here")),
                     None => self.err(Diagnostic::new("E0103", format!("`{}` has no parameter named `{}`", mname, n.name), n.span, "unknown parameter").related(mspan, "declared here")),
                 },
@@ -9095,16 +9106,20 @@ impl<'a> Checker<'a> {
             };
             out.push(arg);
         }
-        (out, ret)
+        let order = ir::order_of(&written, out.len());
+        (out, ret, order)
     }
 
-    /// Matches arguments to a user function's parameters, checking each in its mode.
-    fn call_args(&mut self, f: usize, args: &[ast::Arg], span: Span, receiver: Option<ir::Arg>, subst: &mut HashMap<u32, Ty>) -> Vec<ir::Arg> {
+    /// Matches arguments to a user function's parameters, checking each in its mode, and
+    /// gives the order they are worked out in: as written, the receiver first and the
+    /// defaults last.
+    fn call_args(&mut self, f: usize, args: &[ast::Arg], span: Span, receiver: Option<ir::Arg>, subst: &mut HashMap<u32, Ty>) -> (Vec<ir::Arg>, ir::Order) {
         let own_params = self.fns[f].tparams.clone();
         let fname = self.fns[f].name.clone();
         let skip = if receiver.is_some() { 1 } else { 0 };
         let nparams = self.fns[f].params.len() - skip.min(self.fns[f].params.len());
         let mut slots: Vec<Option<&ast::Arg>> = vec![None; nparams];
+        let mut written: Vec<usize> = (0..skip).collect();
         let mut pos = 0;
         let mut ok = true;
         for a in args {
@@ -9115,12 +9130,16 @@ impl<'a> Checker<'a> {
                         break;
                     }
                     slots[pos] = Some(a);
+                    written.push(skip + pos);
                     pos += 1;
                 }
                 Some(n) => {
                     let idx = self.fns[f].params[skip..].iter().position(|p| p.name == n.name);
                     match idx {
-                        Some(i) if slots[i].is_none() => slots[i] = Some(a),
+                        Some(i) if slots[i].is_none() => {
+                            slots[i] = Some(a);
+                            written.push(skip + i);
+                        }
                         Some(_) => {
                             self.err(Diagnostic::new("E0102", format!("`{}` is given twice", n.name), n.span, "given again here"));
                         }
@@ -9142,7 +9161,7 @@ impl<'a> Checker<'a> {
         }
         if !ok {
             self.arity_error(&format!("`{}`", fname), nparams, args.len(), span);
-            return vec![];
+            return (vec![], vec![]);
         }
         let mut out: Vec<ir::Arg> = vec![];
         if let Some(r) = receiver {
@@ -9262,7 +9281,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        out
+        let order = ir::order_of(&written, out.len());
+        (out, order)
     }
 
     /// Reports each parameter of closure argument `a` that has no written type and whose
@@ -9901,7 +9921,9 @@ impl<'a> Checker<'a> {
                         self.arity_error(&format!("`{}`", name.name), ftys.len(), args.len(), span);
                         return ir::Expr::poison(span);
                     }
+                    // The fields are worked out as they are written.
                     let mut slots: Vec<Option<ir::Expr>> = vec![None; ftys.len()];
+                    let mut written = vec![];
                     for (i, a) in args.iter().enumerate() {
                         let idx = match &a.name {
                             Some(n) => match ftys.iter().position(|(fname, _)| *fname == n.name) {
@@ -9916,9 +9938,11 @@ impl<'a> Checker<'a> {
                         let x = self.expr_as(&a.value, &ftys[idx].1);
                         let x = self.consume(x);
                         slots[idx] = Some(x);
+                        written.push(idx);
                     }
+                    let order = ir::order_of(&written, slots.len());
                     let vals = slots.into_iter().map(|s| s.unwrap_or_else(|| ir::Expr::poison(span))).collect();
-                    return self.mk(K::Variant(eid, vi, vals), Ty::Enum(eid), span);
+                    return self.mk(K::Variant(eid, vi, vals, order), Ty::Enum(eid), span);
                 }
                 if let Some(&f) = self.enums[eid].methods.get(&name.name) {
                     let list = if name.name == "from" { self.from_functions(&Ty::Enum(eid)) } else { vec![] };
@@ -11285,10 +11309,25 @@ impl<'a> Checker<'a> {
         res
     }
 
-    fn lift_args(&mut self, args: Vec<ir::Arg>, out: &mut Vec<ir::Stmt>) -> Vec<ir::Arg> {
+    /// `lift_list` for children worked out in `order` (`ir::Order`), given and given back in
+    /// the order of their list.
+    fn lift_ordered(&mut self, kids: Vec<(ir::Expr, bool)>, order: &[usize], out: &mut Vec<ir::Stmt>) -> Vec<ir::Expr> {
+        if order.is_empty() {
+            return self.lift_list(kids, out);
+        }
+        let mut slots: Vec<Option<(ir::Expr, bool)>> = kids.into_iter().map(Some).collect();
+        let ordered = order.iter().map(|&i| slots[i].take().unwrap()).collect();
+        let mut back: Vec<Option<ir::Expr>> = order.iter().map(|_| None).collect();
+        for (&i, e) in order.iter().zip(self.lift_list(ordered, out)) {
+            back[i] = Some(e);
+        }
+        back.into_iter().map(|e| e.unwrap()).collect()
+    }
+
+    fn lift_args(&mut self, args: Vec<ir::Arg>, order: &[usize], out: &mut Vec<ir::Stmt>) -> Vec<ir::Arg> {
         let modes: Vec<ParamMode> = args.iter().map(|a| a.mode).collect();
         let kids = args.into_iter().map(|a| { let p = a.mode == ParamMode::Mut; (a.expr, p) }).collect();
-        self.lift_list(kids, out).into_iter().zip(modes).map(|(expr, mode)| ir::Arg { expr, mode }).collect()
+        self.lift_ordered(kids, order, out).into_iter().zip(modes).map(|(expr, mode)| ir::Arg { expr, mode }).collect()
     }
 
     fn lift_expr(&mut self, e: ir::Expr, out: &mut Vec<ir::Stmt>) -> ir::Expr {
@@ -11308,10 +11347,10 @@ impl<'a> Checker<'a> {
                 out.push(ir::Stmt::Await { dest: Some(id), task: op });
                 return self.lifted_value(id, &ty, span);
             }
-            K::Call(f, t, args) => K::Call(f, t, self.lift_args(args, out)),
-            K::Builtin(b, args) => K::Builtin(b, self.lift_args(args, out)),
-            K::IfaceCall(n, args) => K::IfaceCall(n, self.lift_args(args, out)),
-            K::DynCall(i, m, args) => K::DynCall(i, m, self.lift_args(args, out)),
+            K::Call(f, t, args, order) => K::Call(f, t, self.lift_args(args, &order, out), order),
+            K::Builtin(b, args) => K::Builtin(b, self.lift_args(args, &[], out)),
+            K::IfaceCall(n, args, order) => K::IfaceCall(n, self.lift_args(args, &order, out), order),
+            K::DynCall(i, m, args, order) => K::DynCall(i, m, self.lift_args(args, &order, out), order),
             K::CallValue(f, args) => {
                 let mut kids = vec![(*f, false)];
                 kids.extend(args.into_iter().map(|a| (a, false)));
@@ -11377,8 +11416,8 @@ impl<'a> Checker<'a> {
                         .collect(),
                 )
             }
-            K::StructLit(id, vals) => K::StructLit(id, self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
-            K::Variant(e2, v2, vals) => K::Variant(e2, v2, self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
+            K::StructLit(id, vals, order) => K::StructLit(id, self.lift_ordered(vals.into_iter().map(|v| (v, false)).collect(), &order, out), order),
+            K::Variant(e2, v2, vals, order) => K::Variant(e2, v2, self.lift_ordered(vals.into_iter().map(|v| (v, false)).collect(), &order, out), order),
             K::Tuple(vals) => K::Tuple(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::Array(vals) => K::Array(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),
             K::ListLit(vals) => K::ListLit(self.lift_list(vals.into_iter().map(|v| (v, false)).collect(), out)),

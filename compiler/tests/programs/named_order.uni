@@ -1,0 +1,237 @@
+// §6/named-order: the fields of a struct literal, the fields of a variant given by name and
+// arguments passed by name are worked out in the order they are written, and those left to
+// their defaults after them. The value is built, and the function given its arguments, in the
+// declared order. A later one that leaves with `?` or `return` frees the owned values the ones
+// before it made. `sanitized_programs` runs this under the leak checker.
+
+struct Three {
+    a: i64
+    b: i64
+    c: i64
+}
+
+struct Names {
+    first: String
+    second: String
+}
+
+struct Defaults {
+    a: i64
+    b: i64 = say("default b", 7)
+    c: i64
+}
+
+struct Wrap<T> {
+    head: T
+    tail: T
+}
+
+struct Named {
+    name: String
+    size: i64
+}
+
+struct Loud {
+    tag: String
+    n: i64
+
+    fn drop(mut self) {
+        print("drop {self.tag}")
+    }
+}
+
+enum Shape {
+    Square(sides: Three)
+    Pair(first: String, second: String)
+    Point(x: i64, y: i64)
+}
+
+interface Adder {
+    fn add(self, a: i64, b: i64 = 0): i64
+}
+
+struct Base implements Adder {
+    n: i64
+
+    fn add(self, a: i64, b: i64 = 0): i64 {
+        return self.n + a * 10 + b
+    }
+
+    fn minus(self, a: i64, b: i64): i64 {
+        return self.n + a - b
+    }
+}
+
+fn say(s: str, n: i64): i64 {
+    print(s)
+    return n
+}
+
+fn text(s: str): String {
+    print(s)
+    return s.copy()
+}
+
+fn check(s: str): Result<String> {
+    if s.is_empty() {
+        return error("empty")
+    }
+    return s.copy()
+}
+
+fn three(a: i64, b: i64 = say("default b", 20), c: i64 = say("default c", 300)): i64 {
+    return a + b + c
+}
+
+fn joined(own first: String, own second: String): String {
+    return "{first}+{second}"
+}
+
+fn sized(size: i64, own name: String): String {
+    return "{name}:{size}"
+}
+
+fn added<T: Adder>(x: T): i64 {
+    return x.add(b: say("generic b", 1), a: say("generic a", 2))
+}
+
+fn pick(xs: [i64], at: i64): i64 {
+    return xs[at]
+}
+
+// `second` is made before `first`, whose `?` may leave: it is freed then.
+fn made_first(big: str, s: str): Result<Names> {
+    return Names { second: big.copy(), first: check(s)? }
+}
+
+// A value moved in waits for the fields written after it, so it is freed with its owner.
+fn moved_first(own big: String, s: str): Result<Names> {
+    return Names { second: big, first: check(s)? }
+}
+
+// `return` from a later field frees what the earlier ones made.
+fn returned(big: str, s: str): Names {
+    return Names {
+        second: big.copy(),
+        first: if s.is_empty() {
+            return Names { first: "none".copy(), second: "none".copy() }
+        } else {
+            s.copy()
+        },
+    }
+}
+
+// The same for arguments passed by name, and the fields of a variant.
+fn call_made_first(big: str, s: str): Result<String> {
+    return joined(second: big.copy(), first: check(s)?)
+}
+
+fn call_moved_first(own big: String, s: str): Result<String> {
+    return joined(second: big, first: check(s)?)
+}
+
+fn variant_made_first(big: str, s: str): Result<Shape> {
+    return Shape.Pair(second: big.copy(), first: check(s)?)
+}
+
+fn counted(mut n: i64): i64 {
+    n += 1
+    return n
+}
+
+async fn later(s: str, n: i64): i64 {
+    print(s)
+    return n
+}
+
+async fn awaited(): Three {
+    return Three { c: await later("await c", 3), a: say("a between", 1), b: await later("await b", 2) }
+}
+
+async fn awaited_call(): i64 {
+    return three(c: await later("await c", 3), a: say("a between", 1), b: await later("await b", 2))
+}
+
+async fn main(): Result<void> {
+    // Written in an order that is not the declared one.
+    const t = Three { c: say("c", 3), a: say("a", 1), b: say("b", 2) }
+    print(t)
+    const n = Names { second: text("second"), first: text("first") }
+    print(n)
+    // Defaults come after the written fields.
+    const d = Defaults { c: say("c", 3), a: say("a", 1) }
+    print(d)
+    // A generic struct, and a literal inside another.
+    const w = Wrap { tail: text("tail"), head: text("head") }
+    print(w)
+    const s = Shape.Square(Three { b: say("inner b", 2), c: say("inner c", 3), a: say("inner a", 1) })
+    print(s)
+    // A field may use a value that a field written after it moves.
+    const x = "moved".copy()
+    const named = Named { size: x.len, name: x }
+    print(named)
+    // A field written later sees what an earlier one changed.
+    var k = 0
+    const changed = Three { c: counted(mut k), b: k, a: counted(mut k) }
+    print(changed)
+    const once = Three { b: counted(mut k), a: k, c: 0 }
+    print(once)
+    // A struct with `drop`.
+    const loud = Loud { n: say("n", 1), tag: text("tag") }
+    print(loud.n)
+    print(await awaited())
+
+    // Arguments passed by name, and the defaults after them.
+    print(three(c: say("named c", 3), a: say("named a", 1)))
+    print(three(b: say("named b", 2), a: say("named a", 1)))
+    print(three(say("first", 1), c: say("then c", 3), b: say("then b", 2)))
+    // A method: its receiver first.
+    const base = Base { n: 100 }
+    print(base.minus(b: say("method b", 1), a: say("method a", 5)))
+    // A method of an interface, on a type parameter and through `any`.
+    print(added(base))
+    const any_base: Box<any Adder> = Box.new(base)
+    print(any_base.add(b: say("any b", 1), a: say("any a", 2)))
+    // The fields of a variant given by name.
+    print(Shape.Point(y: say("y", 2), x: say("x", 1)))
+    // An argument may use a value that an argument written after it moves.
+    const y = "moved".copy()
+    print(sized(size: y.len, name: y))
+    // An argument written later sees what an earlier one changed.
+    var j = 0
+    print(three(c: counted(mut j), a: j, b: 0))
+    // A view argument and a call that may stop the program, written out of order.
+    const xs = [10, 20, 30]
+    print(three(b: pick(xs, say("index", 1)), a: xs[0]))
+    print(await awaited_call())
+
+    const big = "x".repeat(4096)
+    var failed = 0
+    for _ in 0..2000 {
+        if made_first(big, "").is_error() {
+            failed += 1
+        }
+        if moved_first(big.copy(), "").is_error() {
+            failed += 1
+        }
+        if returned(big, "").first == "none" {
+            failed += 1
+        }
+        if call_made_first(big, "").is_error() {
+            failed += 1
+        }
+        if call_moved_first(big.copy(), "").is_error() {
+            failed += 1
+        }
+        if variant_made_first(big, "").is_error() {
+            failed += 1
+        }
+    }
+    print(failed)
+    print(made_first("a", "b")?)
+    print(moved_first("a".copy(), "b")?)
+    print(returned("a", "b"))
+    print(call_made_first("a", "b")?)
+    print(call_moved_first("a".copy(), "b")?)
+    print(variant_made_first("a", "b")?)
+}
