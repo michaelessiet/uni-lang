@@ -1902,8 +1902,13 @@ build, `uni test` and a `--checked` build check them exactly as they check
 check costs time the compiler cannot remove (section 15). <!--§14/get-unchecked-builds-->
 
 - `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
-  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
-  free what you stored with `free`, or by hand for owned fields. <!--§14/alloc-->
+  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there,
+  and the new value moves in: free what you stored with `free`, or by hand for
+  owned fields. <!--§14/alloc-->
+- `p.*` given to an `own` parameter, or returned, moves the value out of the
+  memory, which then holds nothing: `free` it, or assign it a new value. This is
+  how an owned value stored behind a pointer, such as a closure kept for a C
+  callback (below), is taken back and dropped. <!--§14/pointer-move-->
 - `p.field` and `p.method()` reach the value behind a pointer to a struct. <!--§14/through-pointer-->
 - `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
   from it and adds blocks as needed. Nothing is freed before `release()`. <!--§14/arena-->
@@ -1933,23 +1938,162 @@ fn open_db(path: str): Result<*c.sqlite3> {
   Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
-  `*void`, enums are `i32`, and C structs keep their layout. A C struct is
-  named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
-  `size_of<c.name>` work because C knows its size (E0606 for a struct by
-  value). A name whose type Uni cannot express, such as a function pointer
-  or `long double`, is E0603 where it is used. <!--§14/mapping-->
+  `*void`, enums are `i32`, a pointer to a function is an `extern fn` type
+  (below), and C structs and unions keep their layout and are named `c.name`
+  (a typedef's name, or the tag's). `const` is dropped. `alloc<c.name>` and
+  `size_of<c.name>` work because C knows the size. A name whose type Uni
+  cannot express, such as `long double` or a pointer to a variadic function, is
+  E0603 where it is used. <!--§14/mapping-->
+- A C struct or union the headers define is a plain value, like a plain Uni
+  struct: it is passed to and returned from C functions by value, kept in
+  variables, fields and collections, and copied by assignment. Its fields are
+  read and written as `r.origin.x` or `r.origin.x = 0.0`, nested ones too, and
+  through a pointer in `unsafe` (`p.size.width`). A field Uni cannot reach (a
+  bit-field, an array) is E0603 where it is used, and the others still work. It
+  prints as a Uni struct does, `CGPoint { x: 1.0, y: 2.0 }`, and has no `==`
+  (E0104). A struct the headers only declare (`typedef struct sqlite3
+  sqlite3;`) has no known fields or size and is used behind a pointer
+  (`*c.sqlite3`; E0606 by value). <!--§14/c-struct-value-->
+- `c.CGRect { origin: o, size: s }` makes one. A field left out is zero, as in
+  C, so `c.CGRect {}` is all zeros. The values are worked out in the order they
+  are written (section 6). <!--§14/c-struct-literal-->
 - Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
   variadic function such as `printf` are passed as they are: numbers, `bool`
   and pointers. <!--§14/void-pointer-->
 - Calling a C function requires `unsafe`. Reading a constant from a header,
   such as `c.INT_MAX`, does not. <!--§14/c-unsafe-->
 - Function-like macros are not imported. Declare what you need by hand:
-  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
-  numbers, `bool` and pointers (E0605), and needs `unsafe` to call. <!--§14/extern-->
+  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only what
+  C passes by value: numbers, `bool`, raw pointers, `extern fn` pointers and C
+  structs (a header's, or an `extern struct`); it takes no `mut` or `own`
+  parameters and is not generic or `async` (E0605). It needs `unsafe` to
+  call. <!--§14/extern-->
+- `extern struct Name { ... }` declares a struct that C lays out, for the C
+  structs of an API whose headers Uni cannot read, such as Objective-C's or a
+  library's that is linked but not installed with headers. Its fields are laid
+  out in the order written, as the same declaration in C would be, so it can be
+  passed to and returned from an `extern fn` and an `@export fn` by value, and
+  sits inside another C struct. It is a Uni struct in every other way (field
+  defaults, methods, literals, printing), but its fields are only what C can
+  hold: the types an `extern fn` takes, and fixed arrays of them (`[u8; 16]`).
+  It is not generic and has no `drop` or `copy` (E0605). <!--§14/extern-struct-->
 - Headers are found beside the source file and on the C compiler's search
   path (`-I` flags in `UNI_CFLAGS` are honoured). <!--§14/header-search-->
-- **[later]** `@export fn` gives a Uni function a C symbol so C can call it.
-  It is not built yet: the compiler refuses it with E0900. <!--§14/export-->
+
+**Callbacks: C calling Uni.** <!--info-->
+
+```uni
+import c "stdlib.h"
+
+fn ascending(a: *void, b: *void): i32 {
+    unsafe {
+        const x = (a as *i64).*
+        const y = (b as *i64).*
+        return if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+}
+
+@export("Java_com_example_App_onDraw")
+fn on_draw(env: *void, this: *void, time: f64) {
+    print("frame at {time}")
+}
+
+fn sort(p: *i64, n: i64) {
+    unsafe {
+        c.qsort(p, n as u64, 8, ascending)
+    }
+}
+```
+
+- `@export fn name(...)` gives a function declared at the top level of a file
+  the C symbol `name`, and `@export("symbol")` another one, such as a JNI name
+  that is not a Uni name. C declares and calls it as any C function, and the
+  program defines the symbol; Uni calls it as any function. The symbol is a C
+  identifier, not `main` and not starting with `uni_` or `fn_`, which the
+  generated C uses (E0006), and no two functions export the same one
+  (E0112). <!--§14/export-->
+- Its parameters and result are what an `extern fn` takes, by value, and it is
+  not generic or `async` and does not return a view (E0605). C reaches it with
+  C's conventions even where Uni passes a large struct by pointer: the symbol is
+  a small C function that calls the Uni one. <!--§14/export-signature-->
+- A function C calls is synchronous: C waits for it to return. It is
+  `@blocking` if it may block, as any function is (section 21), and it may
+  `spawn` work and collect it with `task.wait()`, but it does not reach the
+  event loop, since only async code calls async functions (E0704). A panic in it,
+  or in anything it calls, ends the whole program with status 101 as a panic
+  anywhere does: nothing unwinds through C's frames. A function C calls reports
+  failure as C expects, with a status it returns, rather than with a
+  panic. <!--§14/export-panic-->
+- `extern fn(i32, *void): i32` is the type of a C function pointer: one word
+  that may be `null`, compared with `==` and printed as an address, as a raw
+  pointer is. Its parameters and result are what an `extern fn` takes. A
+  header's function pointers (`int (*)(const void *, const void *)`, or a
+  typedef of one) have this type, in parameters, variables and struct fields, and
+  a header's function named without a call, as in `c.free`, is
+  one. <!--§14/c-fn-type-->
+- Where an `extern fn` type is expected, a function's name, or a closure
+  literal, becomes a C function pointer, as `ascending` above. C calls it with
+  nothing but its arguments, so it may not carry data: a closure that captures
+  variables cannot become one, nor can a `fn` value held in a variable, which may
+  hold captured data, nor a function that is generic or `async`, takes `mut` or
+  `own` parameters or returns a view (E0607). Any such function qualifies,
+  exported or not. <!--§14/c-fn-convert-->
+- Calling a C function pointer, as `compare(a, b)`, needs `unsafe` (E0601):
+  nothing checks that it is not `null`, or that the function behind it has its
+  type. <!--§14/c-fn-call-->
+- A callback's data travels as C's user-data argument, a `*void` that C hands
+  back to it. The pattern: give C a pointer to the data (`&totals` for a callback
+  that runs before the call returns; memory from `alloc` for one that C keeps)
+  and turn it back into its type with `as` in a function that captures nothing.
+  A closure travels the same way, inside a struct, which is how a callback gets
+  state that a C function pointer cannot capture: <!--§14/c-fn-user-data-->
+
+  ```uni
+  struct Listener {
+      run: fn(i32)
+  }
+
+  // The one C function for every closure: the closure is the user data.
+  fn call_listener(data: *void, event: i32) {
+      unsafe {
+          const listener = data as *Listener
+          const run = listener.run
+          run(event)
+      }
+  }
+
+  fn listen(e: *c.emitter, own run: fn(i32)) {
+      unsafe {
+          const listener = alloc<Listener>(1)
+          listener.* = Listener { run: run }
+          c.emitter_listen(e, call_listener, listener, release_listener)
+      }
+  }
+
+  // C is done with it: the listener moves out, its closure is dropped, and the
+  // memory is freed.
+  fn release_listener(data: *void) {
+      unsafe {
+          const listener = data as *Listener
+          end(listener.*)
+          free(listener)
+      }
+  }
+
+  fn end(own listener: Listener) {}
+  ```
+- A callback may come on a thread Uni did not start, such as a display link's
+  or a file watcher's. There a Uni function is synchronous code, as on a worker
+  thread (section 21): it may allocate, build text, print, call `@blocking`
+  functions, `spawn` and `wait()`, and use `Mutex`, `RwLock`, `Atomic` and
+  `Channel` handles, which is how it hands work to the rest of the program. The
+  runtime keeps no per-thread state that needs setting up: a thread's starts
+  empty, and is ready on C's first call. What it reaches through user data must
+  be safe for threads: those handles, and plain values no other thread uses at
+  the same time. A `shared` handle's count is atomic only where the compiler sees
+  it cross threads (section 21), so a `shared` value reached through a pointer is
+  not copied or dropped on C's thread. A callback must not run after `main` has
+  returned. <!--§14/c-threads-->
 
 **Attributes.** <!--info-->
 
@@ -1957,7 +2101,7 @@ fn open_db(path: str): Result<*c.sqlite3> {
 |---|---|
 | `@reorder` | Lets the compiler reorder floating-point arithmetic in this function, which enables vectorising sums. Results may differ in the last digits |
 | `@inline`, `@noinline` | Inlining hints |
-| `@export` | Expose the function to C |
+| `@export`, `@export("symbol")` | Gives a top-level function a C symbol, its own name or the one given, so C can call it (above) |
 | `@blocking` | Marks a function that may wait on I/O (section 21) |
 | `@bench` | A benchmark for `uni bench`: a function with no parameters that returns nothing (section 20) |
 | `@deprecated("message")`, `@deprecated("message", replace: "name")` | On any declaration, method, field or variant: each use in another file warns (W0002) with the message. With `replace`, the warning's safe fix writes `name`, which must be declared beside it (a function, type or constant of the same file, or a method, field or variant of the same type), and `uni fix` applies it. Matching a deprecated variant does not warn |
@@ -2086,6 +2230,7 @@ costs what the equivalent C costs. <!--§16/costs-intro-->
 | `any Interface` | One indirect call per method call | One method-table pointer |
 | `.copy()` | A deep copy | A second copy |
 | Index and slice bounds checks (section 15) | One compare and branch; none in a `for i in a..b` loop that indexes a variable by `i`, whose range is tested once before the loop | None |
+| A Uni function called by C (`@export`, or as an `extern fn` value) | One direct call from the small C function with C's conventions to the Uni one, which the C compiler may inline | None |
 | Other debug checks | None in release | None in release |
 
 ## 17. How Uni becomes C [core]
@@ -2113,6 +2258,9 @@ one file per source file, each compiled only when its C changes
 | `x?` | `if (r.is_err) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
 | `@reorder` function | The same function with floating-point reordering enabled for its body only |
+| `extern fn(A): R` | A pointer to a C function `R (*)(A)`; a Uni function given to a header's function is a small C function of exactly the header's type that calls it |
+| `@export("name") fn` | The function, and a C function bound to the symbol `name` with an assembler label that calls it, taking every parameter by value |
+| `extern struct`, a header's struct | `struct` with the same field order; a header's by its own C name |
 
 Release builds compile with full optimisation (`-O3`), and since a release
 build is one C file the C compiler sees the whole program at once.
@@ -2210,7 +2358,7 @@ Code ranges: <!--info-->
 | `E03xx` | Ownership, moves and views |
 | `E04xx` | Patterns and control flow |
 | `E05xx` | Modules and imports |
-| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
+| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value that the headers only declare, E0607 a function value that cannot be a C function pointer |
 | `E07xx` | Async rules |
 | `W0xxx` | Warnings |
 
@@ -2842,7 +2990,7 @@ interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 signature    = { attribute } [ "async" ] "fn" NAME "(" [ param { "," param } ] ")" [ ":" return_type ]
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
-extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
+extern       = "extern" ( "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ] | struct )
 attribute    = "@" NAME [ "(" attr_arg { "," attr_arg } ")" ]
 attr_arg     = [ NAME ":" ] ( NUMBER | STRING )
 
@@ -2850,7 +2998,7 @@ type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]
              | "[" type "]" | "[" type ";" expr "]"
              | "(" type { "," type } ")"
-             | "fn" "(" [ type { "," type } ] ")" [ ":" type ]
+             | [ "extern" ] "fn" "(" [ type { "," type } ] ")" [ ":" type ]
              | ( "shared" | "weak" ) [ "mut" ] type_atom
              | "*" type_atom | "any" path | "void"
 

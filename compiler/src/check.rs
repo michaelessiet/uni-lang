@@ -107,6 +107,8 @@ struct FnInfo<'a> {
     /// `unsafe fn`: callable only from unsafe code.
     is_unsafe: bool,
     is_extern: bool,
+    /// `@export`: the C symbol C calls it by.
+    export: Option<String>,
     /// A method marked `pub`, or one that implements an interface: other modules may call it.
     public: bool,
 }
@@ -1139,7 +1141,28 @@ impl<'a> Checker<'a> {
         let benches = (0..self.fns.len()).filter(|&i| self.fns[i].owner.is_none() && self.src.file_index(self.fns[i].span.lo) == 0 && self.fns[i].decl.is_some_and(|d| d.attrs.iter().any(|a| a.name == "bench"))).collect();
         let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
-        let program = ir::Program { structs, enums, fns, tests, benches, main, interfaces, param_names, vtables: vec![], method_targs: self.method_targs.clone(), uses_async: self.uses_async, c_headers: self.c_headers.clone(), c_links: self.c_links.clone() };
+        let c_records = match &self.c_items {
+            Some(p) => p.records.iter().map(|(n, r)| (n.clone(), r.fields.iter().filter_map(|(f, t)| t.as_ref().ok().map(|t| (f.clone(), t.clone()))).collect())).collect(),
+            None => HashMap::new(),
+        };
+        let c_fn_params = self.c_items.as_ref().map(|p| p.fn_params.clone()).unwrap_or_default();
+        let program = ir::Program {
+            structs,
+            enums,
+            fns,
+            tests,
+            benches,
+            main,
+            interfaces,
+            param_names,
+            vtables: vec![],
+            method_targs: self.method_targs.clone(),
+            uses_async: self.uses_async,
+            c_headers: self.c_headers.clone(),
+            c_links: self.c_links.clone(),
+            c_records,
+            c_fn_params,
+        };
         crate::timings::add("check", check_started.elapsed());
         let mut targs = crate::timings::time("typeargs", || crate::typeargs::check(&program, &copied, &names));
         if !targs.is_empty() {
@@ -2032,6 +2055,7 @@ impl<'a> Checker<'a> {
                         blocking: false,
                         is_unsafe: false,
                         is_extern: false,
+                        export: None,
                         public: false,
                     });
                     let _ = id;
@@ -2134,15 +2158,14 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if a.name == "export" {
-                // Designed in SPEC.md section 14, not built yet.
-                self.err(unsupported("`@export`", a.span));
+                // Checked once the function is listed, in `check_export`.
             } else if !matches!(a.name.as_str(), "reorder" | "inline" | "noinline" | "blocking" | "bench") {
-                let msg = if a.name == "export" {
-                    format!("the `@{}` attribute is not supported by this compiler yet", a.name)
-                } else {
-                    format!("unknown attribute `@{}`", a.name)
-                };
-                self.err(Diagnostic::new("E0006", msg, a.span, "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`, `@deprecated(\"...\")` and `@experimental`"));
+                self.err(Diagnostic::new(
+                    "E0006",
+                    format!("unknown attribute `@{}`", a.name),
+                    a.span,
+                    "attributes are `@reorder`, `@inline`, `@noinline`, `@blocking`, `@bench`, `@export`, `@deprecated(\"...\")` and `@experimental`",
+                ));
             } else if a.arg.is_some() {
                 self.err(Diagnostic::new("E0006", format!("the `@{}` attribute takes no argument", a.name), a.span, format!("write `@{}`", a.name)));
             } else if a.name == "bench" && (owner.is_some() || !f.params.is_empty() || f.ret.is_some() || f.is_async || !f.generics.is_empty()) {
@@ -2156,6 +2179,7 @@ impl<'a> Checker<'a> {
             None => format!("fn_{}{}", prefix, f.name.name),
         };
         let id = self.fns.len();
+        let owner_is_some = owner.is_some();
         self.fns.push(FnInfo {
             name: f.name.name.clone(),
             span: f.name.span,
@@ -2174,8 +2198,12 @@ impl<'a> Checker<'a> {
             // Calling C needs `unsafe`, as for an `unsafe fn`.
             is_unsafe: f.is_unsafe || f.is_extern,
             is_extern: f.is_extern,
+            export: None,
             public: f.public,
         });
+        if let Some(a) = f.attrs.iter().find(|a| a.name == "export") {
+            self.check_export(f, a, owner_is_some, id);
+        }
         if f.is_extern {
             if !f.generics.is_empty() {
                 self.err(Diagnostic::new("E0605", "an `extern fn` cannot be generic", f.name.span, "C functions have one signature"));
@@ -2194,6 +2222,79 @@ impl<'a> Checker<'a> {
             }
         }
         id
+    }
+
+    /// `extern struct`: C lays it out, so its fields are what C can hold by value (fixed arrays
+    /// of those included), and it is a plain value that C may copy.
+    fn check_extern_struct(&mut self, sid: usize) {
+        let decl = self.structs[sid].decl;
+        if !decl.generics.is_empty() {
+            self.err(Diagnostic::new("E0605", "an `extern struct` cannot be generic", decl.name.span, "C lays out one struct with one set of fields"));
+        }
+        if decl.fields.is_empty() {
+            self.err(Diagnostic::new("E0605", "an `extern struct` needs at least one field", decl.name.span, "C has no empty structs"));
+        }
+        for m in &decl.methods {
+            if m.name.name == "drop" || m.name.name == "copy" {
+                self.err(Diagnostic::new("E0605", format!("an `extern struct` cannot have `{}`", m.name.name), m.name.span, "C copies it byte for byte, so it is a plain value"));
+            }
+        }
+        let fields: Vec<(Ty, Span)> = self.structs[sid].fields.iter().map(|f| (f.ty.clone(), f.ty_span)).collect();
+        for (t, span) in fields {
+            let mut inner = &t;
+            while let Ty::Array(e, n) = inner {
+                if *n == 0 {
+                    self.err(Diagnostic::new("E0605", "an `extern struct` cannot hold an empty array", span, "C has no arrays of no elements"));
+                }
+                inner = e;
+            }
+            let inner = inner.clone();
+            self.c_type_check(&inner, span, "an `extern struct`", "hold");
+        }
+    }
+
+    /// `@export` or `@export("symbol")` on a function: C calls it by that symbol, so it must
+    /// have one C signature (SPEC.md section 14). Its parameters and result are checked with
+    /// its body.
+    fn check_export(&mut self, f: &ast::FnDecl, a: &ast::Attr, method: bool, id: usize) {
+        let symbol = match (&a.arg, a.args.as_deref()) {
+            (None, _) => f.name.name.clone(),
+            (Some(_), Some([ast::AttrArg { name: None, value: ast::AttrValue::Str(s, true), .. }])) => s.clone(),
+            _ => {
+                self.err(Diagnostic::new("E0006", "`@export` takes the C symbol as a string, if anything", a.span, "write `@export` or `@export(\"symbol\")`"));
+                return;
+            }
+        };
+        let valid = symbol.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let why = if !valid {
+            Some(format!("`{}` is not a C identifier", symbol))
+        } else if symbol == "main" || symbol.starts_with("uni_") || symbol.starts_with("fn_") {
+            Some(format!("`{}` is reserved: `main` and names starting with `uni_` or `fn_` belong to the generated C", symbol))
+        } else if method {
+            Some("`@export` is for a function declared at the top level of a file".to_string())
+        } else if f.is_extern {
+            Some("an `extern fn` is a C function already".to_string())
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.err(Diagnostic::new("E0006", format!("this function cannot be exported as `{}`", symbol), a.span, why));
+            return;
+        }
+        if !f.generics.is_empty() {
+            self.err(Diagnostic::new("E0605", "an `@export fn` cannot be generic", f.name.span, "C calls one function with one signature"));
+        }
+        if f.is_async {
+            self.err(Diagnostic::new("E0605", "an `@export fn` cannot be `async`", f.name.span, "C calls it and waits for it to return"));
+        }
+        if f.ret_ref.is_some() {
+            self.err(Diagnostic::new("E0605", "an `@export fn` cannot return a view", f.name.span, "C would keep a pointer that nothing keeps valid"));
+        }
+        if let Some(prev) = self.fns.iter().find(|g| g.export.as_deref() == Some(symbol.as_str())).map(|g| g.span) {
+            self.err(Diagnostic::new("E0112", format!("two functions are exported as `{}`", symbol), a.span, "exported again here").related(prev, "first exported here"));
+            return;
+        }
+        self.fns[id].export = Some(symbol);
     }
 
     fn resolve_fields(&mut self) {
@@ -2217,6 +2318,9 @@ impl<'a> Checker<'a> {
                 fields.push(FieldInfo { name: f.name.name.clone(), span: f.name.span, ty, ty_span: f.ty.span(), default: f.default.as_ref() });
             }
             self.structs[sid].fields = fields;
+            if decl.is_extern {
+                self.check_extern_struct(sid);
+            }
             for m in &decl.methods {
                 let tname = decl.name.name.clone();
                 self.check_special_method(m, &tname, &decl.methods);
@@ -2673,6 +2777,23 @@ impl<'a> Checker<'a> {
                     None => Ty::Void,
                 };
                 Ty::Fn(ps, Box::new(r))
+            }
+            ast::TypeExpr::CFn(params, ret, _) => {
+                let mut ps = vec![];
+                for p in params {
+                    let t = self.resolve_type(p);
+                    self.c_type_check(&t, p.span(), "a C function pointer", "take");
+                    ps.push(t);
+                }
+                let r = match ret {
+                    Some(r) => {
+                        let t = self.resolve_type(r);
+                        self.c_type_check(&t, r.span(), "a C function pointer", "return");
+                        t
+                    }
+                    None => Ty::Void,
+                };
+                Ty::CFn(ps, Box::new(r))
             }
             ast::TypeExpr::Handle { weak, mutable, inner, span } => {
                 let t = self.resolve_type(inner);
@@ -3158,10 +3279,27 @@ impl<'a> Checker<'a> {
                 None => (p.name.clone(), p.mode, p.ty.clone(), p.name_span),
             })
             .collect();
+        // C calls an exported function, and an `extern fn` is a C function: both have C's
+        // signature, of types C can take, passed by value.
+        let c_side = if is_extern {
+            Some("an `extern fn`")
+        } else if self.fns[fid].export.is_some() {
+            Some("an `@export fn`")
+        } else {
+            None
+        };
+        if let Some(what) = c_side {
+            let rs = ret_span.unwrap_or(self.fns[fid].span);
+            self.c_type_check(&ret, rs, what, "return");
+        }
         for (pname, mode, ty, span) in pinfo {
-            if is_extern && (mode != ParamMode::Read || !c_compatible(&ty)) && !ty.is_poison() {
-                let shown = self.show(&ty);
-                self.err(Diagnostic::new("E0605", format!("an `extern fn` cannot take `{}`", shown), span, "C functions take numbers, `bool` and raw pointers, passed by value"));
+            if let Some(what) = c_side {
+                if mode != ParamMode::Read {
+                    let m = if mode == ParamMode::Mut { "mut" } else { "own" };
+                    self.err(Diagnostic::new("E0605", format!("{} cannot take `{} {}`", what, m, pname), span, "C passes every argument by value; pass a pointer to change the caller's value"));
+                } else {
+                    self.c_type_check(&ty, span, what, "take");
+                }
             }
             // A task keeps its arguments until it finishes, after its caller may have moved on.
             // (An async `drop` is E0141.)
@@ -3252,6 +3390,7 @@ impl<'a> Checker<'a> {
             closure: None,
             is_async,
             is_extern,
+            export: self.fns[fid].export.clone(),
         });
     }
 
@@ -4576,6 +4715,12 @@ impl<'a> Checker<'a> {
             let (ty, span) = (e.ty.clone(), e.span);
             return self.mk(K::HandleCopy(Box::new(e), may_move), ty, span);
         }
+        if let K::Deref(_) = e.kind {
+            // Memory behind a raw pointer belongs to no variable: the value moves out of it,
+            // which is left holding nothing (SPEC.md section 14).
+            let (span, ty) = (e.span, e.ty.clone());
+            return ir::Expr { kind: K::Move(Box::new(e)), ty, span };
+        }
         match self.category(&e) {
             Cat::Owned => e,
             Cat::Place { root, indexed, .. } => {
@@ -4861,7 +5006,7 @@ impl<'a> Checker<'a> {
             (Ty::String, Ty::Str) => true,
             // As in C, any pointer converts to `*void`, and `null` to any pointer.
             (Ty::Ptr(_), Ty::Ptr(v)) if **v == Ty::Void => true,
-            (Ty::Ptr(n), Ty::Ptr(_)) if **n == Ty::Never => true,
+            (Ty::Ptr(n), Ty::Ptr(_) | Ty::CFn(..)) if **n == Ty::Never => true,
             (Ty::List(a), Ty::Slice(b)) | (Ty::Array(a, _), Ty::Slice(b)) => a == b,
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => true,
             (f, Ty::Option(inner)) => self.can_coerce(f, inner),
@@ -4951,7 +5096,18 @@ impl<'a> Checker<'a> {
             (Ty::String, Ty::Str) => return self.mk(K::Coerce(Coerce::StrView, Box::new(e)), Ty::Str, span),
             (Ty::List(a), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ListSlice, Box::new(e)), target.clone(), span),
             (Ty::Ptr(_), Ty::Ptr(v)) if **v == Ty::Void => return self.mk(K::Cast(Box::new(e)), target.clone(), span),
-            (Ty::Ptr(n), Ty::Ptr(_)) if **n == Ty::Never => return ir::Expr { ty: target.clone(), ..e },
+            (Ty::Ptr(n), Ty::Ptr(_) | Ty::CFn(..)) if **n == Ty::Never => return ir::Expr { ty: target.clone(), ..e },
+            (Ty::Fn(..), Ty::CFn(..)) => {
+                // A `fn` value that is neither a named function nor a closure literal: it may
+                // carry captured data, which a C function pointer cannot.
+                self.err(Diagnostic::new(
+                    "E0607",
+                    "this `fn` value cannot be a C function pointer",
+                    span,
+                    "write the function's name, or a closure that captures nothing, where the `extern fn` is expected",
+                ));
+                return ir::Expr::poison(span);
+            }
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => {
                 // A box's copy used where its value is wanted: copy just the value.
@@ -5200,7 +5356,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::CStr(text) => self.mk(K::CStr(text.clone()), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), span),
             ast::ExprKind::Null => {
                 let t = match exp {
-                    Some(t @ Ty::Ptr(_)) => t.clone(),
+                    Some(t @ (Ty::Ptr(_) | Ty::CFn(..))) => t.clone(),
                     _ => Ty::Ptr(Box::new(Ty::Never)),
                 };
                 self.mk(K::Null, t, span)
@@ -5293,7 +5449,18 @@ impl<'a> Checker<'a> {
                 }
                 self.mk(K::Tuple(out), Ty::Tuple(tys), span)
             }
-            ast::ExprKind::Closure { params, body, trailing } => self.closure(params, body, *trailing, span, exp),
+            ast::ExprKind::Closure { params, body, trailing } => match exp {
+                // A closure where a C function pointer is expected: checked as a `fn` of the
+                // same signature, then made one if it captures nothing.
+                Some(Ty::CFn(ps, r)) => {
+                    let fty = Ty::Fn(ps.clone(), r.clone());
+                    // Checked as borrowed, so that capturing anything is the one error.
+                    self.borrow_closure = true;
+                    let c = self.closure(params, body, *trailing, span, Some(&fty));
+                    self.closure_to_c_fn(c)
+                }
+                _ => self.closure(params, body, *trailing, span, exp),
+            },
             ast::ExprKind::AsyncClosure(c) => match &c.kind {
                 ast::ExprKind::Closure { params, body, .. } => self.async_closure(params, body, span, exp),
                 _ => ir::Expr::poison(span),
@@ -5521,8 +5688,63 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A named function where a C function pointer (`extern fn` type) is expected, as in
+    /// `c.qsort(items, n, 8, compare)`. C calls it with C's conventions, so it takes read-only
+    /// parameters and has one signature.
+    fn c_fn_value(&mut self, f: usize, id: &ast::Ident, span: Span) -> ir::Expr {
+        let info = &self.fns[f];
+        let why = if !info.tparams.is_empty() {
+            Some("it is generic, and a C function pointer has one signature")
+        } else if info.is_async {
+            Some("it is `async`, and C cannot wait for a task")
+        } else if info.ret_ref {
+            Some("it returns a view (`&T`)")
+        } else if info.params.iter().any(|p| p.mode != ParamMode::Read) {
+            Some("it has a `mut` or `own` parameter, and C passes every argument by value")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.err(Diagnostic::new("E0607", format!("`{}` cannot be a C function pointer", id.name), span, why));
+            return ir::Expr::poison(span);
+        }
+        let params: Vec<Ty> = info.params.iter().map(|p| p.ty.clone()).collect();
+        let ret = info.ret.clone();
+        self.mk(K::CFnRef(f), Ty::CFn(params, Box::new(ret)), span)
+    }
+
+    /// A closure literal checked where a C function pointer is expected. A C function pointer
+    /// carries no data, so the closure may not capture anything; the data goes through a
+    /// `*void` argument instead (SPEC.md section 14).
+    fn closure_to_c_fn(&mut self, c: ir::Expr) -> ir::Expr {
+        let span = c.span;
+        let (ps, r) = match &c.ty {
+            Ty::Fn(ps, r) => (ps.clone(), r.clone()),
+            _ => return c,
+        };
+        let K::Closure(lit) = &c.kind else { return c };
+        if !lit.captures.is_empty() {
+            self.err(Diagnostic::new(
+                "E0607",
+                "a closure that captures variables cannot be a C function pointer",
+                span,
+                "it uses variables from around it; a C function pointer carries no data, so pass a `*void` to them as C's user data instead",
+            ));
+            return ir::Expr::poison(span);
+        }
+        if !lit.targs.is_empty() {
+            self.err(Diagnostic::new("E0607", "a closure in a generic function cannot be a C function pointer", span, "C calls one function with one signature; declare a function at the top level"));
+            return ir::Expr::poison(span);
+        }
+        let fid = lit.fid;
+        self.mk(K::CFnRef(fid), Ty::CFn(ps, r), span)
+    }
+
     /// A named function used as a value, as in `items.sort_by(shorter)`.
     fn fn_value(&mut self, f: usize, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        if let Some(Ty::CFn(..)) = exp {
+            return self.c_fn_value(f, id, span);
+        }
         let info = &self.fns[f];
         let why = if info.is_async && info.params.iter().any(|p| p.mode != ParamMode::Read || (p.copied.is_none() && !is_plain_copy(&p.ty, self))) {
             Some("it is `async` and takes an argument it cannot copy for its task; wrap the call in a closure")
@@ -5845,8 +6067,10 @@ impl<'a> Checker<'a> {
         if self.c_namespace(base).is_some() {
             return match self.c_item(name) {
                 Some(crate::cimport::CItem::Value(t)) => self.mk(K::CValue(name.name.clone()), t, span),
+                // A C function as a value is a C function pointer.
+                Some(crate::cimport::CItem::Func { params, ret, variadic: false }) => self.mk(K::CValue(name.name.clone()), Ty::CFn(params, Box::new(ret)), span),
                 Some(crate::cimport::CItem::Func { .. }) => {
-                    self.err(Diagnostic::new("E0101", format!("`{}` is a C function", name.name), name.span, "call it, as in `c.name(...)`"));
+                    self.err(Diagnostic::new("E0101", format!("`{}` is a variadic C function, which is not a value", name.name), name.span, "call it, as in `c.name(...)`"));
                     ir::Expr::poison(span)
                 }
                 Some(crate::cimport::CItem::Type(_)) => {
@@ -5962,6 +6186,16 @@ impl<'a> Checker<'a> {
                         ir::Expr::poison(span)
                     }
                 }
+            }
+            Ty::CNamed(spelling) => self.c_field(b, spelling, name, span),
+            Ty::Ptr(inner) if matches!(**inner, Ty::CNamed(_)) => {
+                // `p.field` reads through the pointer.
+                self.need_unsafe("reading through a pointer", span);
+                let t = (**inner).clone();
+                let bs = b.span;
+                let d = self.mk(K::Deref(Box::new(b)), t.clone(), bs);
+                let Ty::CNamed(spelling) = t else { unreachable!() };
+                self.c_field(d, &spelling, name, span)
             }
             Ty::Poison => ir::Expr::poison(span),
             other => {
@@ -6344,7 +6578,7 @@ impl<'a> Checker<'a> {
 
     fn comparable(&self, t: &Ty) -> bool {
         match t {
-            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) => false,
+            Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CNamed(_) => false,
             Ty::Shared(e, _) => self.comparable(e),
             Ty::Param(p) => self.tparams[*p as usize].bounds.iter().any(|b| matches!(b, Bound::Eq | Bound::Ord | Bound::Hash)),
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.comparable(e),
@@ -6393,7 +6627,94 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `c.name` in a type. A C struct is only known by name, so it is used behind a pointer.
+    /// `value.field` on a C struct or union the headers define, by its C spelling. The field's
+    /// index counts only the fields Uni can reach, as `ir::Program::c_records` lists them.
+    fn c_field(&mut self, b: ir::Expr, spelling: &str, name: &ast::Ident, span: Span) -> ir::Expr {
+        let shown = format!("c.{}", crate::types::c_display(spelling));
+        let Some(rec) = self.c_record(spelling) else {
+            self.err(Diagnostic::new("E0606", format!("`{}` is a C struct the headers only declare, so its fields are unknown", shown), name.span, "C does not know its fields either"));
+            return ir::Expr::poison(span);
+        };
+        let mut i = 0;
+        let mut found: Option<Result<(usize, Ty), String>> = None;
+        for (f, t) in &rec.fields {
+            match t {
+                Ok(t) => {
+                    if *f == name.name {
+                        found = Some(Ok((i, t.clone())));
+                        break;
+                    }
+                    i += 1;
+                }
+                Err(why) if *f == name.name => {
+                    found = Some(Err(why.clone()));
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        let names: Vec<(String, Option<Span>)> = rec.fields.iter().map(|(f, _)| (f.clone(), None)).collect();
+        match found {
+            Some(Ok((i, t))) => self.mk(K::Field(Box::new(b), i), t, span),
+            Some(Err(why)) => {
+                self.err(Diagnostic::new("E0603", format!("the field `{}` of `{}` cannot be used from Uni", name.name, shown), name.span, why));
+                ir::Expr::poison(span)
+            }
+            None => {
+                let mut d = Diagnostic::new("E0103", format!("`{}` has no field `{}`", shown, name.name), name.span, "unknown field");
+                if let Some((best, _)) = closest(&name.name, &names) {
+                    d = d.suggestion(format!("change `{}` to `{}`", name.name, best), vec![edit(name.span, best.clone())]);
+                }
+                self.err(d);
+                ir::Expr::poison(span)
+            }
+        }
+    }
+
+    /// `c.CGRect { origin: o, size: s }`: a C struct the headers define. A field left out is
+    /// zero, as in C. The values are worked out in the order they are written (SPEC.md section
+    /// 6), so the literal is a block that fills a zeroed value one field at a time.
+    fn c_struct_lit(&mut self, m: &ast::Ident, n: &ast::Ident, fields: &[(ast::Ident, ast::Expr)], span: Span) -> ir::Expr {
+        let t = self.c_type_name(m, n, n.span, false);
+        let Ty::CNamed(spelling) = t.clone() else {
+            if !t.is_poison() {
+                self.err(Diagnostic::new("E0101", format!("`{}.{}` is not a struct", m.name, n.name), n.span, "a struct literal needs a struct type"));
+            }
+            for (_, v) in fields {
+                self.expr(v, None);
+            }
+            return ir::Expr::poison(span);
+        };
+        let zero = self.mk(K::Empty, t.clone(), span);
+        if fields.is_empty() {
+            return zero;
+        }
+        let id = self.lift_local(t.clone(), LocalKind::Owning, span);
+        self.cur.locals[id].mutable = true;
+        let mut stmts = vec![ir::Stmt::Let { local: id, init: zero }];
+        let mut seen: HashSet<String> = HashSet::new();
+        for (fname, v) in fields {
+            if !seen.insert(fname.name.clone()) {
+                self.err(Diagnostic::new("E0112", format!("field `{}` is given twice", fname.name), fname.span, "given again here"));
+                self.expr(v, None);
+                continue;
+            }
+            let base = self.mk(K::Local(id), t.clone(), span);
+            let place = self.c_field(base, &spelling, fname, fname.span);
+            if place.ty.is_poison() {
+                self.expr(v, None);
+                continue;
+            }
+            let ft = place.ty.clone();
+            let x = self.expr_as(v, &ft);
+            stmts.push(ir::Stmt::Assign { place, op: None, value: x, span: v.span });
+        }
+        let tail = self.mk(K::Local(id), t.clone(), span);
+        self.mk(K::Block(Box::new(ir::Block { stmts }), Some(Box::new(tail))), t, span)
+    }
+
+    /// `c.name` in a type. A C struct the headers only declare, without its fields, is used
+    /// behind a pointer.
     fn c_type_name(&mut self, m: &ast::Ident, n: &ast::Ident, span: Span, behind_pointer: bool) -> Ty {
         if !self.c_aliases.contains_key(&m.name) {
             self.err(Diagnostic::new("E0501", format!("`{}` is not an imported module", m.name), m.span, "types from other modules are not supported yet; C types need `import c \"header.h\"`"));
@@ -6401,9 +6722,16 @@ impl<'a> Checker<'a> {
         }
         match self.c_item(n) {
             Some(crate::cimport::CItem::Type(t)) => {
-                if matches!(t, Ty::CNamed(_)) && !behind_pointer {
-                    self.err(Diagnostic::new("E0606", format!("`{}.{}` is a C struct, which Uni only uses behind a pointer", m.name, n.name), span, "write `*{}` for a pointer to it".replace("{}", &format!("{}.{}", m.name, n.name))));
-                    return Ty::Poison;
+                if let Ty::CNamed(spelling) = &t {
+                    if !behind_pointer && self.c_record(spelling).is_none() {
+                        self.err(Diagnostic::new(
+                            "E0606",
+                            format!("`{}.{}` is a C struct the headers only declare, so Uni uses it behind a pointer", m.name, n.name),
+                            span,
+                            format!("C does not know its fields or size; write `*{}.{}` for a pointer to it", m.name, n.name),
+                        ));
+                        return Ty::Poison;
+                    }
                 }
                 t
             }
@@ -6441,12 +6769,12 @@ impl<'a> Checker<'a> {
                 Err(msg) => {
                     let at = self.c_aliases.values().next().copied().unwrap_or(name.span);
                     self.err(Diagnostic::new("E0604", msg, at, "imported here"));
-                    self.c_items = Some(HashMap::new());
+                    self.c_items = Some(Default::default());
                     return None;
                 }
             }
         }
-        match self.c_items.as_ref().unwrap().get(&name.name).cloned() {
+        match self.c_items.as_ref().unwrap().items.get(&name.name).cloned() {
             Some(Ok(item)) => Some(item),
             Some(Err(why)) => {
                 self.err(Diagnostic::new("E0603", format!("`{}` cannot be used from Uni", name.name), name.span, why));
@@ -6486,7 +6814,7 @@ impl<'a> Checker<'a> {
                 Some(t) => self.expr_as(&a.value, t),
                 None => {
                     let x = self.expr(&a.value, None);
-                    if !c_compatible(&x.ty) && !x.ty.is_poison() {
+                    if !matches!(x.ty, Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Ptr(_) | Ty::Poison) {
                         let shown = self.show(&x.ty);
                         self.err(Diagnostic::new("E0605", format!("`{}` cannot be passed to C", shown), a.value.span, "pass numbers, `bool` or raw pointers; `text.to_c().ptr` gives a C string"));
                     }
@@ -6496,6 +6824,37 @@ impl<'a> Checker<'a> {
             out.push(ir::Arg { expr: x, mode: ParamMode::Read });
         }
         self.mk(K::CCall(name.name.clone(), out), ret, span)
+    }
+
+    /// What C takes and returns by value (SPEC.md section 14): numbers, `bool`, raw pointers,
+    /// C function pointers, the structs a C header defines and `extern struct`s.
+    fn c_compatible(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Ptr(_) | Ty::CFn(..) | Ty::Poison => true,
+            Ty::CNamed(n) => self.c_record(n).is_some(),
+            Ty::Struct(id) => self.structs[*id].decl.is_extern,
+            _ => false,
+        }
+    }
+
+    /// A struct or union the imported C headers define, by its C spelling.
+    fn c_record(&self, spelling: &str) -> Option<&crate::cimport::CRecord> {
+        self.c_items.as_ref().and_then(|p| p.records.get(spelling))
+    }
+
+    /// Reports E0605 when `what` (a C function, a function C calls, or an `extern struct`)
+    /// cannot `verb` (take, return or hold) a `t`. Only a function may return nothing.
+    fn c_type_check(&mut self, t: &Ty, span: Span, what: &str, verb: &str) {
+        if self.c_compatible(t) || (verb == "return" && *t == Ty::Void) {
+            return;
+        }
+        let shown = self.show(t);
+        self.err(Diagnostic::new(
+            "E0605",
+            format!("{} cannot {} `{}`", what, verb, shown),
+            span,
+            "C takes numbers, `bool`, raw pointers, `extern fn` pointers and C structs (a header's, or an `extern struct`), by value",
+        ));
     }
 
     /// Reports E0601 unless the code is inside `unsafe`.
@@ -7378,6 +7737,11 @@ impl<'a> Checker<'a> {
     }
 
     fn struct_lit(&mut self, ty: &ast::Expr, fields: &[(ast::Ident, ast::Expr)], span: Span, exp: Option<&Ty>) -> ir::Expr {
+        if let ast::ExprKind::Field(base, n) = &ty.kind {
+            if let (ast::ExprKind::Name(m), Some(_)) = (&base.kind, self.c_namespace(base)) {
+                return self.c_struct_lit(m, n, fields, span);
+            }
+        }
         let sid = match &ty.kind {
             ast::ExprKind::Name(n) if matches!(self.globals.get(&n.name), Some(Sym::Alias(_))) => match self.type_of_name(ty) {
                 Some(Ty::Struct(id)) => id,
@@ -7898,6 +8262,11 @@ impl<'a> Checker<'a> {
         let f = if matches!(&f.ty, Ty::Shared(t, _) | Ty::Boxed(t) if matches!(**t, Ty::Fn(..))) { self.auto_deref(f) } else { f };
         let (params, ret) = match &f.ty {
             Ty::Fn(ps, r) => (ps.clone(), (**r).clone()),
+            Ty::CFn(ps, r) => {
+                // C code, through a pointer nothing checks: it may be null, or wrong.
+                self.need_unsafe("calling a C function pointer", span);
+                (ps.clone(), (**r).clone())
+            }
             Ty::Poison => {
                 for a in args {
                     self.expr(&a.value, None);
@@ -8013,6 +8382,7 @@ impl<'a> Checker<'a> {
             blocking: false,
             is_unsafe: false,
             is_extern: false,
+            export: None,
             public: false,
         });
         self.out.push(None);
@@ -8128,6 +8498,7 @@ impl<'a> Checker<'a> {
             closure: None,
             is_async: true,
             is_extern: false,
+            export: None,
         });
         if refused {
             return ir::Expr::poison(span);
@@ -8211,6 +8582,7 @@ impl<'a> Checker<'a> {
             blocking: false,
             is_unsafe: false,
             is_extern: false,
+            export: None,
             public: false,
         });
         self.out.push(None);
@@ -8321,6 +8693,7 @@ impl<'a> Checker<'a> {
             closure: Some(caps),
             is_async: false,
             is_extern: false,
+            export: None,
         });
         let targs = tparams.iter().map(|p| Ty::Param(*p)).collect();
         let ty = Ty::Fn(ptys, Box::new(ret));
@@ -8598,6 +8971,8 @@ impl<'a> Checker<'a> {
             Ty::Tuple(ts) => ts.iter().all(|t| self.sendable(t, seen)),
             Ty::Struct(id) => !seen.insert(*id) || self.structs[*id].fields.iter().all(|f| self.sendable(&f.ty, seen)),
             Ty::Enum(id) => !seen.insert(usize::MAX - *id) || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.sendable(&f.ty, seen))),
+            // A C struct, like a Uni one, by its fields: one holding a raw pointer stays put.
+            Ty::CNamed(n) => self.c_record(n).is_some_and(|r| r.fields.iter().all(|(_, t)| t.as_ref().is_ok_and(|t| self.sendable(t, seen)))),
             _ => true,
         }
     }
@@ -10845,10 +11220,6 @@ fn is_plain_copy(t: &Ty, c: &Checker) -> bool {
     !c.is_owned(t) && !is_view_type(t)
 }
 
-/// What an `extern fn` can take and return.
-fn c_compatible(t: &Ty) -> bool {
-    matches!(t, Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Ptr(_) | Ty::Void | Ty::Char)
-}
 
 pub fn is_place(e: &ir::Expr) -> bool {
     match &e.kind {

@@ -1,0 +1,2 @@
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/c_thread_panic.uni:9:11

@@ -1,0 +1,10 @@
+// §14/extern-struct: an `extern struct` holds only what C can hold by value.
+extern struct Named {
+    id: i32
+    name: String
+}
+
+fn main() {
+    const n = Named { id: 1, name: "a" }
+    print(n.id)
+}

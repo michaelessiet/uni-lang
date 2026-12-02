@@ -1,0 +1,5 @@
+error[E0607]: a closure that captures variables cannot be a C function pointer
+  --> compiler/tests/errors/c_fn_capturing_closure.uni:7:16
+   |
+ 7 |         atexit(() => print(name))
+   |                ^^^^^^^^^^^^^^^^^ it uses variables from around it; a C function pointer carries no data, so pass a `*void` to them as C's user data instead

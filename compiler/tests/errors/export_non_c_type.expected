@@ -1,0 +1,5 @@
+error[E0605]: an `@export fn` cannot take `String`
+  --> compiler/tests/errors/export_non_c_type.uni:3:10
+   |
+ 3 | fn greet(name: String): i32 {
+   |          ^^^^ C takes numbers, `bool`, raw pointers, `extern fn` pointers and C structs (a header's, or an `extern struct`), by value

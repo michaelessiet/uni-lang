@@ -1,0 +1,5 @@
+error[E0601]: calling a C function pointer needs `unsafe`
+  --> compiler/tests/errors/c_fn_call_outside_unsafe.uni:8:11
+   |
+ 8 |     print(f(21))
+   |           ^^^^^ put it inside an `unsafe { }` block, or in an `unsafe fn`

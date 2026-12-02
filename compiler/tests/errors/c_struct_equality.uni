@@ -1,0 +1,11 @@
+// §14/c-struct-value: a C struct is a plain value, returned here by value from the C library,
+// but it has no `==`.
+import c "stdlib.h"
+
+fn main() {
+    unsafe {
+        const a = c.div(7, 2)
+        print(a.quot)
+        print(a == c.div(7, 2))
+    }
+}

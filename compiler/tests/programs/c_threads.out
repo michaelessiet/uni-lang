@@ -1,0 +1,15 @@
+0
+spawned on C's thread: 5050
+0
+hits 1000, total 499500, longest w0-w1-w2-w3
+tick 103: w0-w1-w2
+tick 203: w0-w1-w2
+tick 303: w0-w1-w2
+tick 3: w0-w1-w2
+tick 403: w0-w1-w2
+tick 503: w0-w1-w2
+tick 603: w0-w1-w2
+tick 703: w0-w1-w2
+tick 803: w0-w1-w2
+tick 903: w0-w1-w2
+worker 0 done

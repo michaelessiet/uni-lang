@@ -1,0 +1,68 @@
+// §14/c-threads: Uni functions called on threads that C started, several at once: they
+// allocate, build text, print, change state through a `Mutex`, an `Atomic` and a `Channel`
+// reached through the user data, spawn work and wait for it, and the main thread receives
+// what they sent.
+import c "c_threads.h"
+
+struct Shared {
+    hits: Mutex<i64>
+    total: Atomic<i64>
+    longest: Mutex<String>
+    lines: Channel<String>
+}
+
+fn on_tick(data: *void, tick: i32) {
+    // Owned values made and freed on C's thread.
+    var words: List<String> = []
+    for i in 0..(tick % 5) {
+        words.push("w{i}")
+    }
+    const line = words.join("-")
+    unsafe {
+        const s = data as *Shared
+        s.hits.lock() += 1
+        s.total.fetch_add(tick as i64)
+        if line.len > s.longest.lock().len {
+            s.longest.lock() = line.copy()
+        }
+        if tick % 100 == 3 {
+            s.lines.send("tick {tick}: {line}")
+        }
+    }
+}
+
+@blocking
+fn on_worker(data: *void, tick: i32) {
+    // Work spawned from C's thread, and waited for there.
+    const task = spawn(() => {
+        var sum = 0
+        for i in 1..=100 {
+            sum += i
+        }
+        return sum
+    })
+    const sum = task.wait()
+    print("spawned on C's thread: {sum}")
+    unsafe {
+        const s = data as *Shared
+        s.lines.send("worker {tick} done")
+    }
+}
+
+fn main() {
+    const state = Shared { hits: Mutex.new(0), total: Atomic.new(0), longest: Mutex.new(String.new()), lines: Channel<String>.new() }
+    unsafe {
+        print(c.tick_on_threads(4, 250, on_tick, &state))
+        print(c.run_on_new_thread(on_worker, &state))
+    }
+    print("hits {state.hits.lock()}, total {state.total.load()}, longest {state.longest.lock()}")
+    state.lines.close()
+    var got: List<String> = []
+    while const line = state.lines.try_receive() {
+        got.push(line)
+    }
+    got.sort()
+    for line in got {
+        print(line)
+    }
+}

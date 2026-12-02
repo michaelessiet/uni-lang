@@ -108,6 +108,8 @@ pub enum Ty {
     Any(usize),
     /// `fn(A, B): R`: a function or closure value.
     Fn(Vec<Ty>, Box<Ty>),
+    /// `extern fn(A, B): R`: a C function pointer, which may be null; calling one needs `unsafe`.
+    CFn(Vec<Ty>, Box<Ty>),
     /// An unfinished iterator chain, such as `items.iter().map(f)`; never a stored value.
     Iter(Box<Ty>),
     /// `shared T` and `shared mut T` (the bool): a strong reference-counted handle.
@@ -133,7 +135,8 @@ pub enum Ty {
     Ptr(Box<Ty>),
     /// `Arena`: memory freed all at once by `release()`.
     Arena,
-    /// A struct or union from a C header, known only by its C spelling; used behind pointers.
+    /// A struct or union from a C header, by its C spelling (`CGRect`, `struct stat`): behind
+    /// a pointer, or by value when the header defines it.
     CNamed(String),
     /// `text.to_c()`: an owned, NUL-terminated copy of text for C.
     CString,
@@ -159,7 +162,7 @@ impl Ty {
             Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.is_poison(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
-            Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
+            Ty::Fn(ps, r) | Ty::CFn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
             _ => false,
         }
     }
@@ -184,7 +187,7 @@ impl Ty {
             Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
-            Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
+            Ty::Fn(ps, r) | Ty::CFn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
             _ => false,
         }
     }
@@ -235,6 +238,14 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
                 format!("fn({}): {}", ps.join(", "), show(r, names))
             }
         }
+        Ty::CFn(ps, r) => {
+            let ps: Vec<String> = ps.iter().map(|t| show(t, names)).collect();
+            if **r == Ty::Void {
+                format!("extern fn({})", ps.join(", "))
+            } else {
+                format!("extern fn({}): {}", ps.join(", "), show(r, names))
+            }
+        }
         Ty::Iter(e) => format!("iterator of {}", show(e, names)),
         Ty::Shared(e, m) => format!("shared {}{}", if *m { "mut " } else { "" }, show(e, names)),
         Ty::Weak(e, m) => format!("weak {}{}", if *m { "mut " } else { "" }, show(e, names)),
@@ -247,8 +258,13 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Set(e) => format!("Set<{}>", show(e, names)),
         Ty::Ptr(e) => format!("*{}", show(e, names)),
         Ty::Arena => "Arena".into(),
-        Ty::CNamed(n) => format!("c.{}", n.trim_start_matches("struct ").trim_start_matches("union ")),
+        Ty::CNamed(n) => format!("c.{}", c_display(n)),
         Ty::CString => "CString".into(),
         Ty::Poison => "?".into(),
     }
+}
+
+/// A C struct's name as Uni shows it: `CGRect`, or `stat` for `struct stat`.
+pub fn c_display(spelling: &str) -> &str {
+    spelling.trim_start_matches("struct ").trim_start_matches("union ")
 }

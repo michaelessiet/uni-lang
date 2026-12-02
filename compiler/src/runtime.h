@@ -117,6 +117,12 @@ UNI_GLOBAL uni_Slice_str uni_args;
 UNI_GLOBAL void *volatile uni_args_root UNI_INIT(NULL);
 UNI_GLOBAL jmp_buf uni_test_jmp;
 UNI_GLOBAL int uni_test_active;
+/* Set on the thread that started the program, which runs `main`, the tests and the event loop.
+ * Every other thread (a worker, or one C started and calls Uni on through an `@export fn` or an
+ * `extern fn` pointer) starts with all of the runtime's thread-local state zero, which is what
+ * each part of it expects of a thread it has not seen: nothing to set up when C's thread first
+ * calls in (SPEC.md section 14). */
+UNI_GLOBAL _Thread_local bool uni_is_main;
 /* Set when one test runs alone for `uni test`: no result lines, only the exit status. */
 UNI_GLOBAL int uni_test_quiet;
 
@@ -217,7 +223,9 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
         line %= 1000000;
     }
     fprintf(stderr, color ? "\n  \x1b[94m-->\x1b[0m %s:%d:%d\n" : "\n  --> %s:%d:%d\n", file, line, col);
-    if (uni_test_active) longjmp(uni_test_jmp, 1);
+    /* A test's own failure goes back to the test; on any other thread the jump would land on a
+     * stack that is not this thread's, so a panic there ends the program. */
+    if (uni_test_active && uni_is_main) longjmp(uni_test_jmp, 1);
     exit(101);
 }
 
@@ -950,6 +958,7 @@ static bool uni_parse_float(uni_str s, double *out) {
 /* ---------- program start ---------- */
 
 static void uni_init(int argc, char **argv, const char *path) {
+    uni_is_main = true;
     uni_source_path = path;
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);

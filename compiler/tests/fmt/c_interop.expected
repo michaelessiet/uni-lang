@@ -1,0 +1,13 @@
+extern struct Pair { a: i32
+    b: i32 }
+
+extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)
+
+@export("pair_sum")
+fn sum(p: Pair): i32 {
+    return p.a + p.b
+}
+
+fn gap(a: *i64, b: *i64): i64 {
+    unsafe { return a.* - b.* }
+}

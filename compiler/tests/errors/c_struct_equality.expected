@@ -1,0 +1,5 @@
+error[E0104]: `==` cannot be used on `c.div_t`
+  --> compiler/tests/errors/c_struct_equality.uni:9:15
+   |
+ 9 |         print(a == c.div(7, 2))
+   |               ^^^^^^^^^^^^^^^^ `c.div_t` does not support `==`

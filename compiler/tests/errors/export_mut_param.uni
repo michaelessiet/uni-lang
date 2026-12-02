@@ -1,0 +1,12 @@
+// §14/export-signature: C passes every argument by value, so an `@export fn` cannot take
+// `mut` or `own` parameters.
+@export
+fn bump(mut n: i64) {
+    n += 1
+}
+
+fn main() {
+    var x: i64 = 1
+    bump(mut x)
+    print(x)
+}

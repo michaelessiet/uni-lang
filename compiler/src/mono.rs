@@ -123,6 +123,7 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::CNamed(n) => format!("C_{}", n.replace(' ', "_")),
         Ty::CString => "CString".into(),
         Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
+        Ty::CFn(ps, r) => format!("CFn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
 }
