@@ -75,7 +75,11 @@ async fn talk(port: i64, pieces: [String], gap: i64): String {
                 out.push(String.from_utf8_lossy(part))
             }
             Err(e) => {
-                out.push("[{e.message}]")
+                // A client that writes after the server has answered and closed is sent a
+                // reset. Linux ends the read quietly after the answer; macOS reports the reset.
+                if out.is_empty() || !e.message.contains("reset") {
+                    out.push("[{e.message}]")
+                }
                 break
             }
         }

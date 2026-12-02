@@ -997,20 +997,47 @@ impl Coverage {
             }
         }
         self.built += 1;
-        let exe = self.dir.join(format!("t{}", self.built));
-        let mut extra = vec!["--coverage".to_string()];
+        let name = format!("t{}", self.built);
+        let exe = self.dir.join(&name);
+        // Compiled to a named object, then linked: gcc and clang both name the counts files
+        // after the object (`t1.gcno`, `t1.gcda`), here in the coverage folder. Compiling and
+        // linking in one step, clang names them after a temporary object somewhere else.
+        let c_path = self.dir.join(format!("{}.c", name));
+        let obj = self.dir.join(format!("{}.o", name));
+        if let Err(e) = std::fs::write(&c_path, &fixed) {
+            ui::error(&format!("cannot write {}: {}", c_path.display(), e));
+            return None;
+        }
+        let cc = crate::cc_of(opts);
+        let mut compile = Command::new(&cc);
+        compile.args(crate::c_flags(opts)).arg("--coverage");
         if !program.c_headers.is_empty() {
             let d = Path::new(&l.src.path).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
-            extra.push(format!("-I{}", d.canonicalize().unwrap_or(d.to_path_buf()).display()));
+            compile.arg(format!("-I{}", d.canonicalize().unwrap_or(d.to_path_buf()).display()));
         }
+        compile.arg("-c").arg(&c_path).arg("-o").arg(&obj);
+        let mut link = Command::new(&cc);
+        link.args(crate::c_flags(opts)).arg("--coverage").arg(&obj).arg("-o").arg(&exe);
         for lib in &program.c_links {
-            extra.push(format!("-l{}", lib));
+            link.arg(format!("-l{}", lib));
         }
-        if crate::compile_c(&fixed, &exe, opts, &extra) {
-            Some(exe)
-        } else {
-            None
+        link.arg("-lm");
+        for (what, cmd) in [("compile", &mut compile), ("link", &mut link)] {
+            match cmd.output() {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    ui::error(&format!("internal error: the generated C did not {} for coverage. This is a compiler bug.", what));
+                    eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                    eprintln!("the generated C was kept at {}", c_path.display());
+                    return None;
+                }
+                Err(e) => {
+                    ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", cc, e));
+                    return None;
+                }
+            }
         }
+        Some(exe)
     }
 
     /// The count of every line of every Uni file the programs ran, from `gcov`.
