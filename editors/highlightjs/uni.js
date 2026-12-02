@@ -13,7 +13,7 @@ export default function uni(hljs) {
     "mut", "own", "pub", "return", "shared", "struct", "test", "type", "unsafe", "var",
     "void", "weak", "while"
   ]
-  const RELEVANT = {fn: 3, implements: 3, defer: 2, own: 3, shared: 2, weak: 2, mut: 2, unsafe: 2, test: 2}
+  const RELEVANT = {fn: 3, implements: 3, defer: 2, own: 3, shared: 2, weak: 2, mut: 2, unsafe: 2, test: 2, pub: 2}
   const LITERALS = ["true", "false", "null", "None"]
   const TYPES = [
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str",
@@ -69,7 +69,15 @@ export default function uni(hljs) {
     match: /\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/
   }
   const COMMENT = hljs.COMMENT(/\/\//, /$/, {relevance: 0})
-  const ATTRIBUTE = {scope: "meta", match: /@[A-Za-z_]\w*/}
+  // Uni's own attributes (SPEC.md section 14) count for more in auto-detection
+  // than the `@name` of an annotation or decorator.
+  const ATTRIBUTE = {
+    scope: "meta",
+    variants: [
+      {relevance: 4, match: /@(?:blocking|experimental|deprecated|reorder|noinline|inline|export|bench|serial|timeout)\b/},
+      {match: /@[A-Za-z_]\w*/}
+    ]
+  }
 
   // A name after a dot or before a colon is never a keyword:
   // `token.type`, `items.any(f)`, `Token { type: "x" }`.
@@ -100,6 +108,22 @@ export default function uni(hljs) {
     match: [/\btest/, /\s+/, /(?=")/],
     scope: {1: "keyword"}
   }
+  // `select` is a keyword only before the `{` of a select statement.
+  const SELECT = {
+    relevance: 5,
+    match: [/\bselect/, /(?=[ \t]*\{)/],
+    scope: {1: "keyword"}
+  }
+  // Forms no other common language has: `if const x = ...`, `while const`,
+  // `?? return`, and `self` taken as `own self` or `mut self`.
+  const DISTINCTIVE = {
+    relevance: 5,
+    variants: [
+      {match: [/\b(?:if|while)/, /[ \t]+/, /const\b/], scope: {1: "keyword", 3: "keyword"}},
+      {match: [/\?\?/, /[ \t]+/, /(?:return|break|continue)\b/], scope: {1: "operator", 3: "keyword"}},
+      {match: [/(?<=\()(?:own|mut)/, /[ \t]+/, /self\b/], scope: {1: "keyword", 3: "built_in"}}
+    ]
+  }
   const CALL = {
     relevance: 0,
     match: regex.concat(/\b/, NOT_KEYWORD, /[a-z_]\w*(?=\()/),
@@ -119,7 +143,7 @@ export default function uni(hljs) {
 
   const CODE = [
     COMMENT, C_STRING, MULTILINE_STRING, STRING, CHAR, NUMBER, ATTRIBUTE, RANGE, MEMBER, FIELD_NAMED_AS_KEYWORD,
-    FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, CALL, CONSTANT, TYPE_NAME, OPERATOR
+    FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, SELECT, DISTINCTIVE, CALL, CONSTANT, TYPE_NAME, OPERATOR
   ]
   BRACES.contains = [BRACES, ...CODE]
   INTERPOLATION.contains = [FORMAT_SPEC, BRACES, ...CODE]
