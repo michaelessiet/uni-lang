@@ -40,6 +40,8 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`process`](process.md) | Running other programs, with pipes, environment and working folder |
 | [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
 | [`watch`](watch.md) | Watching files and folders for changes, with inotify and FSEvents (experimental) |
+| [`ignore`](ignore.md) | `.gitignore` rules, and walking a tree without what they leave out (experimental) |
+| [`fuzzy`](fuzzy.md) | Fuzzy matching of what is typed against names and paths, as file finders rank them (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |

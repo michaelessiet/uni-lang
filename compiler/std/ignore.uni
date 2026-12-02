@@ -1,0 +1,648 @@
+//! Ignore rules as git writes them, in `.gitignore` files, and walking a directory tree
+//! without what they leave out.
+//!
+//! `rules` reads the text of one ignore file into `Rules`, which say of a path below the
+//! file's directory whether it is ignored, explicitly kept by a `!` pattern, or not named at
+//! all. `walk` lists a tree as `path.walk` does, leaving out what the ignore files in it say
+//! to leave out, as git, ripgrep and other tools do:
+//!
+//! - `.gitignore` in every directory of the tree, and in the directories above it up to the
+//!   top of its repository; `.git/info/exclude`; and the global file git reads
+//!   (`core.excludesFile`, or `~/.config/git/ignore`). By default these count only inside a
+//!   git repository, as git's own do.
+//! - `.ignore` in every directory, inside a repository or not, which wins over `.gitignore`.
+//! - Patterns given in `Options.exclude`, which win over every file.
+//! - Names that start with `.` unless `Options.hidden` is true or a `!` pattern keeps them.
+//!
+//! A deeper file's rules win over a shallower one's, and within a file the last pattern that
+//! matches wins. A directory that is ignored is not entered, so nothing below it can be kept.
+//! The repository's own `.git` directory is never listed.
+//!
+//! ```uni
+//! import file
+//! import fs
+//!
+//! const dir = file.temp_dir()?
+//! defer file.remove_all(dir) ?? print("not removed")
+//! fs.create_dir("{dir}/.git")?
+//! fs.create_dir("{dir}/build")?
+//! fs.write_text("{dir}/.gitignore", "build/\n*.log\n!keep.log\n")?
+//! fs.write_text("{dir}/a.log", "")?
+//! fs.write_text("{dir}/keep.log", "")?
+//! fs.write_text("{dir}/main.uni", "")?
+//! fs.write_text("{dir}/build/out.o", "")?
+//! var names: List<String> = []
+//! for e in ignore.walk(dir, ignore.Options { hidden: true })? {
+//!     names.push(e.rel.copy())
+//! }
+//! assert names == [".gitignore", "keep.log", "main.uni"]
+//! ```
+import file
+import fs
+import os
+import path
+
+/// What a set of rules says about one path.
+pub enum Verdict implements Display {
+    /// No pattern names it.
+    Unmatched
+    /// The last pattern that names it leaves it out.
+    Ignored
+    /// The last pattern that names it is a `!` pattern, which keeps it.
+    Kept
+
+    fn display(self): String {
+        return match self {
+            Unmatched => "unmatched".copy()
+            Ignored => "ignored".copy()
+            Kept => "kept".copy()
+        }
+    }
+}
+
+/// One line of an ignore file.
+struct Pattern {
+    /// The pattern's parts between `/`.
+    parts: List<String>
+    /// Written with `!` in front: keeps what it matches.
+    negated: bool
+    /// Written with `/` at the end: matches directories only.
+    dir_only: bool
+    /// Has a `/` before its end: matched against the whole path below the file's directory.
+    /// Otherwise it is matched against the last part of the path, at any depth.
+    anchored: bool
+}
+
+/// The patterns of one ignore file, read by `rules`.
+pub struct Rules {
+    patterns: List<Pattern>
+
+    /// How many patterns there are.
+    pub fn len(self): i64 {
+        return self.patterns.len
+    }
+
+    /// What the rules say about `rel`, a path below their file's directory written with `/`,
+    /// which is a directory when `is_dir` is true. Only the path itself is looked at, not the
+    /// directories above it.
+    ///
+    /// ```uni
+    /// const r = ignore.rules("*.log\n!keep.log\n/build/\n")
+    /// assert r.verdict("logs/a.log", false) == ignore.Verdict.Ignored
+    /// assert r.verdict("keep.log", false) == ignore.Verdict.Kept
+    /// assert r.verdict("build", true) == ignore.Verdict.Ignored
+    /// assert r.verdict("src/build", true) == ignore.Verdict.Unmatched
+    /// assert r.verdict("build", false) == ignore.Verdict.Unmatched
+    /// ```
+    pub fn verdict(self, rel: str, is_dir: bool): Verdict {
+        var i = self.patterns.len
+        while i > 0 {
+            i -= 1
+            const p = self.patterns[i]
+            if p.dir_only && !is_dir {
+                continue
+            }
+            if pattern_matches(p, rel) {
+                return if p.negated { Verdict.Kept } else { Verdict.Ignored }
+            }
+        }
+        return Verdict.Unmatched
+    }
+
+    /// Whether `rel` is ignored: it, or a directory above it, is `Ignored` by these rules.
+    /// A directory that is ignored keeps everything below it ignored.
+    ///
+    /// ```uni
+    /// const r = ignore.rules("out/\n")
+    /// assert r.is_ignored("out/a/b.txt", false)
+    /// assert !r.is_ignored("src/out.txt", false)
+    /// ```
+    pub fn is_ignored(self, rel: str, is_dir: bool): bool {
+        const parts = rel.split("/").to_list()
+        var prefix = String.new()
+        for i, part in parts {
+            if i > 0 {
+                prefix.push("/")
+            }
+            prefix.push(part)
+            const dir = i < parts.len - 1 || is_dir
+            if self.verdict(prefix, dir) == Verdict.Ignored {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+/// The rules of an ignore file, from its text, in git's syntax: one pattern a line; blank
+/// lines and lines starting with `#` are skipped; `!` in front keeps what an earlier pattern
+/// left out; `/` at the end matches directories only; a pattern with `/` at its start or in
+/// its middle is matched from the file's directory, and one without against a name at any
+/// depth. `*` matches any run of characters but `/`, `?` one character, `[a-z]` and `[!a-z]`
+/// one in or not in a set, `**` any number of directories, and `\` takes the next character
+/// as itself. Trailing spaces are dropped unless written `\ `.
+///
+/// ```uni
+/// const r = ignore.rules("# build output\nbuild/\n\n*.tmp\n")
+/// assert r.len() == 2
+/// ```
+pub fn rules(text: str): Rules {
+    var out = List<Pattern>.new()
+    for raw in text.lines() {
+        if const p = parse_line(raw) {
+            out.push(p)
+        }
+    }
+    return Rules { patterns: out }
+}
+
+fn parse_line(raw: str): Pattern? {
+    var line = raw
+    if line.ends_with("\r") {
+        line = line[0..line.len - 1]
+    }
+    // Trailing spaces go unless the last one is escaped.
+    var end = line.len
+    while end > 0 && line[end - 1] == ' ' && !(end >= 2 && line[end - 2] == '\\') {
+        end -= 1
+    }
+    line = line[0..end]
+    if line.len == 0 || line.starts_with("#") {
+        return None
+    }
+    var negated = false
+    if line.starts_with("!") {
+        negated = true
+        line = line[1..line.len]
+    }
+    var dir_only = false
+    if line.ends_with("/") && !line.ends_with("\\/") {
+        dir_only = true
+        line = line[0..line.len - 1]
+    }
+    var anchored = line.contains("/")
+    if line.starts_with("/") {
+        line = line[1..line.len]
+    }
+    if line.len == 0 {
+        return None
+    }
+    if line.starts_with("**/") && !line[3..line.len].contains("/") {
+        // `**/name` is `name` at any depth.
+        anchored = false
+        line = line[3..line.len]
+    }
+    var parts = List<String>.new()
+    for part in line.split("/") {
+        parts.push(part.copy())
+    }
+    return Pattern { parts: parts, negated: negated, dir_only: dir_only, anchored: anchored }
+}
+
+fn pattern_matches(p: Pattern, rel: str): bool {
+    if !p.anchored {
+        var i = rel.len
+        while i > 0 && rel[i - 1] != '/' {
+            i -= 1
+        }
+        return glob_part(p.parts[0], rel[i..rel.len])
+    }
+    const names = rel.split("/").to_list()
+    return match_parts(p.parts, 0, names, 0)
+}
+
+fn match_parts(ps: [String], pi: i64, ns: [str], ni: i64): bool {
+    if pi == ps.len {
+        return ni == ns.len
+    }
+    if ps[pi] == "**" {
+        // Any number of whole names; at the end, at least one (`dir/**` is what is inside).
+        const least = if pi == ps.len - 1 { 1 } else { 0 }
+        var k = ni + least
+        while k <= ns.len {
+            if match_parts(ps, pi + 1, ns, k) {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+    if ni == ns.len || !glob_part(ps[pi], ns[ni]) {
+        return false
+    }
+    return match_parts(ps, pi + 1, ns, ni + 1)
+}
+
+/// One part of a pattern against one name, backtracking over the last `*`.
+fn glob_part(p: str, n: str): bool {
+    var pi = 0
+    var ni = 0
+    var star_p = -1
+    var star_n = 0
+    while ni < n.len {
+        if pi < p.len && p[pi] == '*' {
+            star_p = pi
+            star_n = ni
+            pi += 1
+            continue
+        }
+        if pi < p.len {
+            const (ok, pw, nw) = match_one(p, pi, n, ni)
+            if ok {
+                pi += pw
+                ni += nw
+                continue
+            }
+        }
+        if star_p >= 0 {
+            star_n += char_width(n, star_n)
+            ni = star_n
+            pi = star_p + 1
+            continue
+        }
+        return false
+    }
+    while pi < p.len && p[pi] == '*' {
+        pi += 1
+    }
+    return pi == p.len
+}
+
+/// The number of bytes of the UTF-8 character starting at `i`.
+fn char_width(s: str, i: i64): i64 {
+    var j = i + 1
+    while j < s.len && (s[j] & 0xC0) == 0x80 {
+        j += 1
+    }
+    return j - i
+}
+
+/// Whether the pattern element at `pi` matches the character at `ni`, and the bytes each takes.
+fn match_one(p: str, pi: i64, n: str, ni: i64): (bool, i64, i64) {
+    const x = p[pi]
+    const w = char_width(n, ni)
+    if x == '?' {
+        return (true, 1, w)
+    }
+    if x == '\\' && pi + 1 < p.len {
+        const pw = char_width(p, pi + 1)
+        return (pw == w && p[pi + 1..pi + 1 + pw] == n[ni..ni + w], 1 + pw, w)
+    }
+    if x == '[' {
+        var i = pi + 1
+        var negate = false
+        if i < p.len && (p[i] == '!' || p[i] == '^') {
+            negate = true
+            i += 1
+        }
+        const c = n[ni]
+        var found = false
+        var first = true
+        while i < p.len && (first || p[i] != ']') {
+            first = false
+            var lo = p[i]
+            if lo == '\\' && i + 1 < p.len {
+                i += 1
+                lo = p[i]
+            }
+            var hi = lo
+            if i + 2 < p.len && p[i + 1] == '-' && p[i + 2] != ']' {
+                hi = p[i + 2]
+                i += 2
+            }
+            if c >= lo && c <= hi {
+                found = true
+            }
+            i += 1
+        }
+        if i >= p.len {
+            // No closing `]`: the `[` is itself.
+            return (c == '[', 1, 1)
+        }
+        return (found != negate, i + 1 - pi, w)
+    }
+    const pw = char_width(p, pi)
+    return (pw == w && p[pi..pi + pw] == n[ni..ni + w], pw, w)
+}
+
+/// How `walk` reads a tree.
+pub struct Options {
+    /// List names that start with `.` too.
+    pub hidden: bool = false
+    /// Read `.gitignore` files.
+    pub git_ignore: bool = true
+    /// Read the repository's `.git/info/exclude`.
+    pub git_exclude: bool = true
+    /// Read the global ignore file (`core.excludesFile`, or `~/.config/git/ignore`).
+    pub git_global: bool = true
+    /// Read `.ignore` files.
+    pub ignore_files: bool = true
+    /// Read git's files only when the tree is in a git repository.
+    pub require_git: bool = true
+    /// Read the ignore files of the directories above the tree, up to its repository's top.
+    pub parents: bool = true
+    /// More patterns, in ignore-file syntax, matched from the tree's root before every file.
+    pub exclude: List<String> = []
+    /// How far down to go: -1 for no limit, 0 for the root's own entries only.
+    pub max_depth: i64 = -1
+}
+
+/// One thing found by `walk`.
+pub struct Entry {
+    /// The root joined with the names below it.
+    pub path: String
+    /// The path below the root, with `/` between names.
+    pub rel: String
+    /// What it is; a symbolic link is `Symlink` and not followed.
+    pub kind: file.Kind
+    /// Its size in bytes.
+    pub size: i64
+    /// When it last changed, in milliseconds since 1970-01-01T00:00:00Z.
+    pub modified_ms: i64
+    /// How many directories below the root: 0 for the root's own entries.
+    pub depth: i64
+}
+
+/// The rules of one directory's ignore files.
+struct Layer {
+    /// The directory, below the walk's root (`""` for the root itself), with `/` at its end
+    /// unless empty; or, for a directory above the root, the root's path below it.
+    prefix: String
+    /// The directory is above the root, so `prefix` is put in front of a path, not taken off.
+    above: bool
+    git: Rules?
+    own: Rules?
+
+    fn local(self, rel: str): String? {
+        if self.above {
+            return "{self.prefix}{rel}"
+        }
+        if !rel.starts_with(self.prefix) {
+            return None
+        }
+        return rel[self.prefix.len..rel.len].copy()
+    }
+}
+
+/// What every directory of a walk shares.
+struct Walk {
+    options: Options
+    exclude: Rules
+    /// git's files count: the tree is in a repository, or `require_git` is false.
+    git: bool
+    /// `.git/info/exclude` and the global file, matched from the repository's top.
+    repo_rules: List<Rules>
+    /// The root's path below the repository's top, with `/` at its end unless empty.
+    repo_prefix: String
+}
+
+/// The top directory of the git repository that holds `dir`, which has `.git` in it; `None`
+/// outside a repository.
+///
+/// ```uni
+/// import file
+/// import fs
+///
+/// const dir = file.real_path(file.temp_dir()?)?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// fs.create_dir("{dir}/.git")?
+/// fs.create_dir("{dir}/src/app")?
+/// assert ignore.repository_root("{dir}/src/app") == Some(dir.copy())
+/// ```
+@blocking
+pub fn repository_root(dir: str): String? {
+    var d = path.absolute(dir).ok() ?? return None
+    while true {
+        if fs.exists(path.join(d, ".git")) {
+            return d
+        }
+        if d == "/" {
+            return None
+        }
+        d = path.dir(d).copy()
+    }
+    return None
+}
+
+@blocking
+fn read_rules(p: str): Rules? {
+    const text = fs.read_text(p).ok() ?? return None
+    const r = rules(text)
+    return if r.len() == 0 { None } else { Some(r) }
+}
+
+/// The global ignore file git reads: `core.excludesFile` from `~/.gitconfig` or
+/// `$XDG_CONFIG_HOME/git/config`, or else `$XDG_CONFIG_HOME/git/ignore`.
+@blocking
+fn global_ignore_path(): String? {
+    const home = os.env("HOME") ?? return None
+    const xdg = os.env("XDG_CONFIG_HOME") ?? "{home}/.config"
+    for config in ["{home}/.gitconfig", "{xdg}/git/config"] {
+        if const text = fs.read_text(config).ok() {
+            var in_core = false
+            for raw in text.lines() {
+                const line = raw.trim()
+                if line.starts_with("[") {
+                    in_core = line.to_lower().starts_with("[core")
+                    continue
+                }
+                if in_core && line.to_lower().starts_with("excludesfile") {
+                    if const eq = line.find("=") {
+                        var value = line[eq + 1..line.len].trim().copy()
+                        if value.starts_with("\"") && value.ends_with("\"") && value.len >= 2 {
+                            value = value[1..value.len - 1].copy()
+                        }
+                        if value.starts_with("~/") {
+                            return "{home}/{value[2..value.len]}"
+                        }
+                        return value
+                    }
+                }
+            }
+        }
+    }
+    return "{xdg}/git/ignore"
+}
+
+/// The repository's own directory: `.git`, or where a `.git` file points.
+@blocking
+fn git_dir(repo: str): String {
+    const dot = path.join(repo, ".git")
+    if fs.is_dir(dot) {
+        return dot
+    }
+    if const text = fs.read_text(dot).ok() {
+        const line = text.trim()
+        if line.starts_with("gitdir:") {
+            const target = line[7..line.len].trim()
+            return if path.is_absolute(target) { target.copy() } else { path.join(repo, target) }
+        }
+    }
+    return dot
+}
+
+/// Everything below the directory `root` that its ignore files keep, depth first, each
+/// directory before what it holds and names in sorted order, as `path.walk` lists them. See
+/// the module's documentation for the files read and how they combine. A directory below the
+/// root that cannot be read is left out; the root itself must be readable.
+@blocking
+pub fn walk(root: str, options: Options = Options {}): Result<List<Entry>> {
+    const names = fs.list_dir(root)?
+    const abs_root = path.absolute(root)?
+    const repo = repository_root(abs_root)
+    var w = Walk {
+        options: options.copy(),
+        exclude: rules(options.exclude.join("\n")),
+        git: repo != None || !options.require_git,
+        repo_rules: [],
+        repo_prefix: String.new(),
+    }
+    var layers = List<Layer>.new()
+    if const top = repo {
+        const below = path.relative(top, abs_root) ?? ".".copy()
+        if below != "." {
+            w.repo_prefix = "{below}/"
+        }
+        if w.git && options.git_exclude {
+            if const r = read_rules(path.join(git_dir(top), "info/exclude")) {
+                w.repo_rules.push(r)
+            }
+        }
+        if w.git && options.git_global {
+            if const g = global_ignore_path() {
+                if const r = read_rules(g) {
+                    w.repo_rules.push(r)
+                }
+            }
+        }
+        if options.parents && below != "." {
+            // The directories from the repository's top down to the root's parent.
+            const parts = below.split("/").to_list()
+            var d = top.copy()
+            for i in 0..parts.len {
+                const rest = parts[i..parts.len].join("/")
+                layers.push(load_layer(w, d, "{rest}/", true))
+                d = path.join(d, parts[i])
+            }
+        }
+    }
+    layers.push(load_layer(w, root, String.new(), false))
+    var out = List<Entry>.new()
+    walk_dir(w, root, String.new(), names, 0, mut layers, mut out)
+    return out
+}
+
+@blocking
+fn load_layer(w: Walk, dir: str, own prefix: String, above: bool): Layer {
+    var git: Rules? = None
+    if w.git && w.options.git_ignore {
+        git = read_rules(path.join(dir, ".gitignore"))
+    }
+    var own_rules: Rules? = None
+    if w.options.ignore_files {
+        own_rules = read_rules(path.join(dir, ".ignore"))
+    }
+    return Layer { prefix: prefix, above: above, git: git, own: own_rules }
+}
+
+/// What the rules of a walk say about one path, the most specific first.
+fn walk_verdict(w: Walk, layers: [Layer], rel: str, is_dir: bool): Verdict {
+    const first = w.exclude.verdict(rel, is_dir)
+    if first != Verdict.Unmatched {
+        return first
+    }
+    var i = layers.len
+    while i > 0 {
+        i -= 1
+        if const r = layers[i].own {
+            if const local = layers[i].local(rel) {
+                const found = r.verdict(local, is_dir)
+                if found != Verdict.Unmatched {
+                    return found
+                }
+            }
+        }
+    }
+    i = layers.len
+    while i > 0 {
+        i -= 1
+        if const r = layers[i].git {
+            if const local = layers[i].local(rel) {
+                const found = r.verdict(local, is_dir)
+                if found != Verdict.Unmatched {
+                    return found
+                }
+            }
+        }
+    }
+    const from_top = "{w.repo_prefix}{rel}"
+    for r in w.repo_rules {
+        const found = r.verdict(from_top, is_dir)
+        if found != Verdict.Unmatched {
+            return found
+        }
+    }
+    return Verdict.Unmatched
+}
+
+@blocking
+fn walk_dir(w: Walk, dir: str, prefix: str, names: [String], depth: i64, mut layers: List<Layer>, mut out: List<Entry>) {
+    for name in names {
+        if name == ".git" {
+            continue
+        }
+        const p = path.join(dir, name)
+        const info = file.link_info(p).ok() ?? continue
+        const is_dir = info.kind == file.Kind.Dir
+        const rel = "{prefix}{name}"
+        const v = walk_verdict(w, layers, rel, is_dir)
+        if v == Verdict.Ignored || (v == Verdict.Unmatched && !w.options.hidden && name.starts_with(".")) {
+            continue
+        }
+        out.push(Entry { path: p.copy(), rel: rel.copy(), kind: info.kind, size: info.size, modified_ms: info.modified_ms, depth: depth })
+        if is_dir && (w.options.max_depth < 0 || depth < w.options.max_depth) {
+            const children = fs.list_dir(p).ok() ?? continue
+            layers.push(load_layer(w, p, "{rel}/", false))
+            walk_dir(w, p, "{rel}/", children, depth + 1, mut layers, mut out)
+            _ = layers.pop()
+        }
+    }
+}
+
+test "patterns: names at any depth, anchored paths, directories and negation" {
+    const r = rules("*.o\n/top.txt\ndocs/*.md\nlogs/\n!important.o\na/**/z\nend/**\n**/deep\n\\#hash\nsp\\ \n")
+    assert r.verdict("x.o", false) == Verdict.Ignored
+    assert r.verdict("a/b/x.o", false) == Verdict.Ignored
+    assert r.verdict("important.o", false) == Verdict.Kept
+    assert r.verdict("top.txt", false) == Verdict.Ignored
+    assert r.verdict("sub/top.txt", false) == Verdict.Unmatched
+    assert r.verdict("docs/a.md", false) == Verdict.Ignored
+    assert r.verdict("docs/x/a.md", false) == Verdict.Unmatched
+    assert r.verdict("logs", true) == Verdict.Ignored
+    assert r.verdict("x/logs", true) == Verdict.Ignored
+    assert r.verdict("logs", false) == Verdict.Unmatched
+    assert r.verdict("a/z", false) == Verdict.Ignored
+    assert r.verdict("a/b/c/z", false) == Verdict.Ignored
+    assert r.verdict("end", true) == Verdict.Unmatched
+    assert r.verdict("end/x/y", false) == Verdict.Ignored
+    assert r.verdict("q/deep", false) == Verdict.Ignored
+    assert r.verdict("#hash", false) == Verdict.Ignored
+    assert r.verdict("sp ", false) == Verdict.Ignored
+}
+
+test "globs: stars, classes, escapes and characters of several bytes" {
+    assert glob_part("*", ".hidden")
+    assert glob_part("a?c", "abc") && glob_part("a?c", "aéc")
+    assert glob_part("[a-c]x", "bx") && !glob_part("[!a-c]x", "bx")
+    assert glob_part("*.t*t", "notes.txt") && !glob_part("*.md", "a.mdx")
+    assert glob_part("\\*", "*") && !glob_part("\\*", "a")
+    assert glob_part("é*", "école") && !glob_part("e*", "école")
+}
+
+test "is_ignored looks at the directories above a path" {
+    const r = rules("build/\n!build/keep\n")
+    assert r.is_ignored("build/keep", false)
+    assert !r.is_ignored("src/main.c", false)
+    assert rules("").len() == 0
+    assert rules("# only a comment\n\n   \n").len() == 0
+}

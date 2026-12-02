@@ -1,0 +1,21 @@
+6 patterns
+a.log: ignored
+x/keep.log: kept
+top.txt: ignored
+x/top.txt: unmatched
+build: ignored
+build: unmatched
+docs/a/b.md: ignored
+docs/b.md: ignored
+#hash: ignored
+build/out.o under build/: true
+repository: true
+default: ["a.txt", "keep.log", "src/", "src/main.uni"]
+hidden: [".env", ".gitignore", "a.txt", "keep.log", "src/", "src/.gitignore", "src/.ignore", "src/main.uni"]
+exclude: ["a.log", "a.txt", "keep.log"]
+depth 0: ["a.txt", "keep.log", "src/"]
+below: ["main.uni"]
+plain: ["a.log"]
+real path: D/repo
+cannot resolve "D/missing": No such file or directory: not found true, denied false
+walk of a missing root fails: true

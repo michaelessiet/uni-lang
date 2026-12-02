@@ -1527,7 +1527,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash` and `watch` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore` and `fuzzy` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1619,6 +1619,7 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `f.read(max)`, `f.read_all()`, `f.read_text()`, `f.write(text)`, `f.write_bytes(data)`, `f.seek(offset, from)`, `f.sync()`, `f.lock()`, `f.try_lock()`, `f.unlock()`, `f.info()` | |
 | `file.reader(f)`, `file.writer(f)` | Buffers: `r.read_line(): Result<String?>`; `w.write_line(text)`, `w.flush()`, `w.close()` |
 | `file.info(path)`, `file.link_info(path)`, `file.set_mode`, `file.symlink`, `file.read_link`, `file.copy`, `file.remove_all`, `file.temp_dir`, `file.temp_file` | `Info { kind, size, modified_ms, mode }` |
+| `file.real_path(path)`, `file.is_not_found(e)`, `file.is_permission_denied(e)` | The path with its links resolved; classifiers for errors of `file`, `fs` and `path` |
 
 | `path` | <!--§13/path--> |
 |---|---|
@@ -1643,6 +1644,16 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `watch.open(path, recursive = true, debounce_ms = 50): Result<Watcher>` | Watches a folder (with its subfolders unless `recursive` is false) or a file; `@blocking`. inotify on Linux, FSEvents on macOS (`watch.backend()`) |
 | `w.receive()`, `w.receive_blocking()`, `w.close()` | A batch of changes, `List<Event>`, once none has come for `debounce_ms`, one event per path; `close` takes `w` |
 | `Event { kind, path, from, is_dir }`, `enum Kind { Created, Modified, Removed, Renamed, Rescan }` | `from` is a rename's old path; `Rescan` means changes were lost and the path must be read again |
+
+| `ignore` | <!--§13/ignore--> |
+|---|---|
+| `ignore.rules(text): Rules`, `r.verdict(rel, is_dir): Verdict`, `r.is_ignored(rel, is_dir)` | git's ignore syntax; `enum Verdict { Unmatched, Ignored, Kept }`, the last pattern that matches decides |
+| `ignore.walk(root, Options): Result<List<Entry>>`, `ignore.repository_root(dir): String?` | `@blocking`; `.gitignore` (in a repository), `.ignore`, `.git/info/exclude`, the global file and `Options.exclude`; hidden names unless `Options.hidden`; `Entry { path, rel, kind, size, modified_ms, depth }` |
+
+| `fuzzy` | <!--§13/fuzzy--> |
+|---|---|
+| `fuzzy.matcher(needle, Options): Matcher`, `m.score(haystack): Match?` | Smith-Waterman with affine gaps, frizbee's scores; `Options { max_typos, scoring }`, `Match { score, end, exact }` |
+| `fuzzy.find(query, files, dirs, limit): Found` | Paths ranked as the fff file finder ranks them; `Item { path, modified_ms, changed }`, `Found { hits, total }`, `Hit { index, is_dir, score }` |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -2120,7 +2131,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `fuzzy`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
