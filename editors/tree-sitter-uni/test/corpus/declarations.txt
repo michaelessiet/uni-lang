@@ -284,6 +284,136 @@ extern fn strlen(s: *u8): i64
       (type_identifier))))
 
 ================================================================================
+C interop: exports, extern structs and C function pointers
+================================================================================
+
+@export
+fn square(n: i32): i32 {
+    return n * n
+}
+
+@export("lib_scale")
+pub fn scale(value: i64): i64 { return value }
+
+extern struct Span {
+    start: i64
+    end: i64 = -1
+    ends: [Quotient; 2]
+
+    fn len(self): i64 {
+        return self.end - self.start
+    }
+}
+
+pub extern struct Pair { a: i32, b: i32 }
+
+extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)
+
+extern fn atexit(callback: extern fn()): i32
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (attribute
+      (identifier))
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (attribute
+      (identifier)
+      (attribute_arguments
+        (attribute_argument
+          (string_literal
+            (string_content)))))
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (identifier))))
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier)
+        (unary_expression
+          (integer_literal)))
+      (field_declaration
+        (identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal)))
+      (function_declaration
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier)
+        (block
+          (return_statement
+            (binary_expression
+              (field_expression
+                (self)
+                (identifier))
+              (field_expression
+                (self)
+                (identifier))))))))
+  (struct_declaration
+    (visibility_modifier)
+    (identifier)
+    (struct_body
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))))
+  (extern_declaration
+    (function_signature
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (pointer_type
+            (void_type)))
+        (parameter
+          (identifier)
+          (function_type
+            (parameter_types
+              (pointer_type
+                (void_type))
+              (pointer_type
+                (void_type)))
+            (type_identifier))))))
+  (extern_declaration
+    (function_signature
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (function_type
+            (parameter_types))))
+      (type_identifier))))
+
+================================================================================
 Structs
 ================================================================================
 
