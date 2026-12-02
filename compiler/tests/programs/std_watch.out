@@ -1,0 +1,22 @@
+backend known: true
+nothing yet: true
+create: ["created D/a.txt"]
+modify twice: ["modified D/old.txt"]
+in a subfolder: ["modified D/sub/deep.txt"]
+rename: ["renamed D/a.txt to D/b.txt"]
+remove: ["removed D/b.txt"]
+made and removed: ["created D/marker.txt"]
+atomic replace: ["created D/old.txt"]
+new folder: true, its file: true
+in the new folder: ["modified D/new/inner.txt"]
+subfolders not watched: true
+one folder: ["created D/top.txt"]
+other files not watched: true
+file replaced: ["created D/settings.json"]
+file written: ["modified D/settings.json"]
+file removed: ["removed D/settings.json"]
+file made again: ["created D/settings.json"]
+closed: cannot watch for changes: the watcher was closed
+blocking: true
+rescan: true
+missing: cannot watch "D/missing": No such file or directory

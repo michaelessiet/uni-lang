@@ -1527,7 +1527,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash` and `watch` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1637,6 +1637,12 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `signal.listen(signals)`, `signal.shutdown()` | A `Listener` that catches the signals: `receive()` (async), `receive_blocking()`, `try_receive()`, `close()` |
 | `enum Signal { Interrupt, Terminate, Hangup, Quit, User1, User2, WindowChange, Alarm }` | `s.number()` is this system's number |
 | `signal.ignore(s)`, `signal.reset(s)`, `signal.raise(s)`, `signal.send(pid, s)`, `signal.pid()` | |
+
+| `watch` | <!--§13/watch--> |
+|---|---|
+| `watch.open(path, recursive = true, debounce_ms = 50): Result<Watcher>` | Watches a folder (with its subfolders unless `recursive` is false) or a file; `@blocking`. inotify on Linux, FSEvents on macOS (`watch.backend()`) |
+| `w.receive()`, `w.receive_blocking()`, `w.close()` | A batch of changes, `List<Event>`, once none has come for `debounce_ms`, one event per path; `close` takes `w` |
+| `Event { kind, path, from, is_dir }`, `enum Kind { Created, Modified, Removed, Renamed, Rescan }` | `from` is a rename's old path; `Rescan` means changes were lost and the path must be read again |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -2114,7 +2120,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`) at its import, an item marked
+`signal`, `sync`, `watch`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
