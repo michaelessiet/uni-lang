@@ -1,0 +1,11 @@
+error[E0110]: unknown name `first_unknown`
+  --> compiler/tests/conformance/18_two_errors.uni:5:11
+   |
+ 5 |     print(first_unknown)
+   |           ^^^^^^^^^^^^^ not declared in this scope
+
+error[E0110]: unknown name `second_unknown`
+  --> compiler/tests/conformance/18_two_errors.uni:6:11
+   |
+ 6 |     print(second_unknown)
+   |           ^^^^^^^^^^^^^^ not declared in this scope

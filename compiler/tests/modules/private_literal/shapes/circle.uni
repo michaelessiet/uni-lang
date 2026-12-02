@@ -1,0 +1,9 @@
+pub struct Circle {
+    pub radius: f64
+    area: f64
+    label: String = "circle"
+}
+
+pub fn make(radius: f64): Circle {
+    return Circle { radius: radius, area: 3.14 * radius * radius }
+}

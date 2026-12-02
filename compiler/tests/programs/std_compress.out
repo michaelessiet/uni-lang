@@ -1,0 +1,20 @@
+gzip: 4200 bytes to fewer than 210: true, magic 1f8b
+true
+zlib: smaller than gzip: true, header 78
+true
+true
+true
+level 0 is larger: true
+empty: 0
+one two
+50 lines, last: line 49
+Err(Error { message: "cannot decompress gzip data: incorrect header check" })
+Err(Error { message: "cannot decompress zlib data: incorrect header check" })
+Err(Error { message: "cannot decompress gzip data: the data ends too soon" })
+Err(Error { message: "cannot decompress gzip data: the data ends too soon" })
+bomb of true small size
+Err(Error { message: "cannot decompress gzip data: it decompresses to more than 1000000 bytes, the limit" })
+Err(Error { message: "cannot decompress compressed data: it decompresses to more than 1000000 bytes, the limit" })
+67108864
+67108864
+true: cannot decompress gzip data: it decompresses to more than 3000000 bytes, the limit

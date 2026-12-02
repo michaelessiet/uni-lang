@@ -1,0 +1,116 @@
+// Values with `drop` in lists, maps, optionals, boxes, `shared` handles, generic structs and
+// enums: each `drop` runs once, when the value leaves the last place that owns it.
+struct Res {
+    id: i64
+
+    fn drop(mut self) {
+        print("drop {self.id}")
+    }
+}
+
+// An enum with `drop`: it runs whatever the variant, before the payload is dropped.
+enum Slot {
+    Empty
+    Full(r: Res)
+
+    fn drop(mut self) {
+        match self {
+            Empty => print("drop empty slot"),
+            Full(r) => print("drop slot holding {r.id}"),
+        }
+    }
+}
+
+struct Stack<T> {
+    items: List<T> = []
+
+    fn push(mut self, own x: T) {
+        self.items.push(x)
+    }
+}
+
+// A generic struct with `drop` of its own.
+struct Guard<T> {
+    value: T
+
+    fn drop(mut self) {
+        print("guard done")
+    }
+}
+
+// Owns something that `close` gives back explicitly, or `drop` when it is not closed.
+struct Handle {
+    name: String
+
+    // Consumes the handle, so it cannot be used afterwards; `drop` runs at the end of `close`
+    // and does the work.
+    fn close(own self) {
+        print("close {self.name}")
+    }
+
+    fn drop(mut self) {
+        print("release {self.name}")
+    }
+}
+
+fn hold(own r: shared Res) {
+    print("holding {r.id}")
+}
+
+fn main() {
+    print("-- list")
+    var list: List<Res> = []
+    list.push(Res { id: 1 })
+    list.push(Res { id: 2 })
+    list.push(Res { id: 3 })
+    const removed = list.remove(0)
+    print("removed {removed.id}")
+    _ = list.pop()
+    print("popped")
+    list[0] = Res { id: 4 }
+    print("replaced")
+    list.clear()
+    print("cleared")
+
+    print("-- map")
+    var m = Map<String, Res>.new()
+    m["a"] = Res { id: 10 }
+    m["a"] = Res { id: 11 }
+    _ = m.remove("a")
+    print("map removed")
+    m["b"] = Res { id: 12 }
+
+    print("-- optional and box")
+    var o: Res? = Some(Res { id: 20 })
+    o = None
+    print("optional emptied")
+    const b = Box.new(Res { id: 21 })
+    print("box holds {b.id}")
+
+    print("-- shared")
+    const s = shared Res { id: 30 }
+    const s2 = s
+    const s3 = s2
+    print("handles {ref_count(s)}")
+    hold(s3)
+    print("after hold")
+
+    print("-- generic")
+    var st = Stack<Res> {}
+    st.push(Res { id: 40 })
+    st.push(Res { id: 41 })
+    const g = Guard<String> { value: "x" }
+
+    print("-- enum")
+    const e1 = Slot.Empty
+    var e2 = Slot.Full(Res { id: 50 })
+    e2 = Slot.Empty
+    print("slot replaced")
+
+    print("-- close")
+    const h = Handle { name: "h" }
+    h.close()
+    print("closed")
+    const h2 = Handle { name: "h2" }
+    print("end of main")
+}

@@ -48,6 +48,21 @@ pub fn monomorphize(p: Program) -> Program {
             m.rewrite(f, &subst);
         }
         let mut added = false;
+        // `drop`, and the `copy` that goes with it, are called by the generated code.
+        for id in 0..m.p.structs.len() {
+            if m.p.structs[id].has_drop() && m.p.structs[id].drop_fn.is_none() && !m.p.structs[id].is_abstract() {
+                m.p.structs[id].drop_fn = m.method_of(&Ty::Struct(id), "drop");
+                m.p.structs[id].copy_fn = m.method_of(&Ty::Struct(id), "copy");
+                added = true;
+            }
+        }
+        for id in 0..m.p.enums.len() {
+            if m.p.enums[id].has_drop() && m.p.enums[id].drop_fn.is_none() && !m.p.enums[id].is_abstract() {
+                m.p.enums[id].drop_fn = m.method_of(&Ty::Enum(id), "drop");
+                m.p.enums[id].copy_fn = m.method_of(&Ty::Enum(id), "copy");
+                added = true;
+            }
+        }
         for id in 0..m.p.structs.len() {
             if m.p.structs[id].display && m.p.structs[id].display_fn.is_none() && !m.p.structs[id].is_abstract() {
                 let f = m.method_of(&Ty::Struct(id), "display");
@@ -99,6 +114,8 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Task(e) => format!("Task_{}", mangle(p, e)),
         Ty::Mutex(e) => format!("Mutex_{}", mangle(p, e)),
         Ty::Channel(e) => format!("Chan_{}", mangle(p, e)),
+        Ty::RwLock(e) => format!("RwLock_{}", mangle(p, e)),
+        Ty::Atomic(e) => format!("Atomic_{}", mangle(p, e)),
         Ty::Map(k, v) => format!("Map_{}_{}", mangle(p, k), mangle(p, v)),
         Ty::Set(e) => format!("Set_{}", mangle(p, e)),
         Ty::Ptr(e) => format!("Ptr_{}", mangle(p, e)),
@@ -182,6 +199,8 @@ impl Mono {
             Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),
             Ty::Mutex(e) => Ty::Mutex(Box::new(self.subst(e, map))),
             Ty::Channel(e) => Ty::Channel(Box::new(self.subst(e, map))),
+            Ty::RwLock(e) => Ty::RwLock(Box::new(self.subst(e, map))),
+            Ty::Atomic(e) => Ty::Atomic(Box::new(self.subst(e, map))),
             Ty::Map(k, v) => Ty::Map(Box::new(self.subst(k, map)), Box::new(self.subst(v, map))),
             Ty::Set(e) => Ty::Set(Box::new(self.subst(e, map))),
             Ty::Ptr(e) => Ty::Ptr(Box::new(self.subst(e, map))),
@@ -223,6 +242,8 @@ impl Mono {
             methods: template.methods.clone(),
             display: template.display,
             display_fn: None,
+            drop_fn: None,
+            copy_fn: None,
         });
         let variants = template
             .variants
@@ -265,6 +286,8 @@ impl Mono {
             methods: template.methods.clone(),
             display: template.display,
             display_fn: None,
+            drop_fn: None,
+            copy_fn: None,
         });
         let fields = template.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: self.subst(&f.ty, &map) }).collect();
         self.p.structs[id].fields = fields;
@@ -296,18 +319,20 @@ impl Mono {
         match t {
             Ty::Struct(id) => {
                 let f = *self.p.structs[*id].methods.get(name)?;
-                let targs = match &self.p.structs[*id].template {
+                let mut targs = match &self.p.structs[*id].template {
                     Some((_, args)) => args.clone(),
                     None => vec![],
                 };
+                targs.extend(self.p.method_targs.get(&f).cloned().unwrap_or_default());
                 Some(self.fn_instance(f, targs))
             }
             Ty::Enum(id) => {
                 let f = *self.p.enums[*id].methods.get(name)?;
-                let targs = match &self.p.enums[*id].template {
+                let mut targs = match &self.p.enums[*id].template {
                     Some((t, args)) if *t != *id => args.clone(),
                     _ => vec![],
                 };
+                targs.extend(self.p.method_targs.get(&f).cloned().unwrap_or_default());
                 Some(self.fn_instance(f, targs))
             }
             _ => None,
@@ -315,6 +340,9 @@ impl Mono {
     }
 
     fn rewrite(&mut self, fid: FnId, map: &HashMap<u32, Ty>) {
+        // Rewritten in a copy rather than in place: the copy's vectors are exactly as long as
+        // they need, where the checker left room in each, so the program held from here on is
+        // smaller (6 MB of a 50,000-line build) for little time.
         let mut f = self.p.fns[fid].clone();
         for l in &mut f.locals {
             l.ty = self.subst(&l.ty, map);
@@ -323,7 +351,7 @@ impl Mono {
         let mut visit = |e: &mut ir::Expr| {
             e.ty = self.subst(&e.ty, map);
             match &mut e.kind {
-                K::Call(callee, targs, _) if !targs.is_empty() => {
+                K::Call(callee, targs, _, _) if !targs.is_empty() => {
                     let concrete: Vec<Ty> = targs.iter().map(|t| self.subst(t, map)).collect();
                     *callee = self.fn_instance(*callee, concrete);
                     targs.clear();
@@ -338,12 +366,13 @@ impl Mono {
                     c.fid = self.fn_instance(c.fid, concrete);
                     c.targs.clear();
                 }
-                K::IfaceCall(name, args) => {
+                K::IfaceCall(name, args, order) => {
                     let recv = args[0].expr.ty.clone();
                     let name = name.clone();
                     let target = self.method_of(&recv, &name).expect("bounds were checked");
                     let args = std::mem::take(args);
-                    e.kind = K::Call(target, vec![], args);
+                    let order = std::mem::take(order);
+                    e.kind = K::Call(target, vec![], args, order);
                 }
                 K::Coerce(Coerce::ToAny(i), x) => {
                     let i = *i;
@@ -357,6 +386,13 @@ impl Mono {
                     }
                 }
                 K::Match(m) => m.ty = self.subst(&m.ty, map),
+                // `Wrap<T>.Failed(...)` in generic code names the enum's abstract instance; its
+                // type, substituted above, is the concrete one.
+                K::Variant(eid, _, _, _) => {
+                    if let Ty::Enum(id) = e.ty {
+                        *eid = id;
+                    }
+                }
                 _ => {}
             }
         };

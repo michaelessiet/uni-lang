@@ -1,0 +1,46 @@
+// toml.parse on any text. A document it reads must write back, with toml.encode, to text that
+// reads back and writes again to the same text, and print and convert to JSON on the way.
+// dict: = [ ] [[ ]] { } " """ ' ''' \u \U . , # true false inf nan 0x 0o 0b 1979-05-27T07:32:00Z 07:32:00 _ \n
+import fuzzlib
+import toml
+
+fn one(data: [u8]) {
+    const t = fuzzlib.text(data)
+    match toml.parse(t) {
+        Ok(v) => {
+            const shown = v.display()
+            fuzzlib.check_text("toml display", shown)
+            _ = v.to_json().to_json()
+            _ = v.get_path("a.b")
+            _ = v.keys()
+            const text = toml.encode(v) ?? panic("FUZZ: toml cannot write a table it read")
+            fuzzlib.check_text("toml encode", text)
+            match toml.parse(text) {
+                Ok(w) => {
+                    // Tables move after plain keys when written, so the second writing must
+                    // give the same text as the first; `nan` never equals itself, so compare
+                    // text, not values.
+                    const again = toml.encode(w) ?? panic("FUZZ: toml cannot write a table it read")
+                    if again != text {
+                        panic("FUZZ: toml wrote {text} for {shown}, read it back, and wrote {again}")
+                    }
+                }
+                Err(e) => panic("FUZZ: toml wrote {text}, which it cannot read: {e.message}"),
+            }
+            for key in v.keys() {
+                if const d = v.get(key) {
+                    _ = d.to_date()
+                }
+            }
+        }
+        Err(e) => fuzzlib.check_text("toml error", e.message),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

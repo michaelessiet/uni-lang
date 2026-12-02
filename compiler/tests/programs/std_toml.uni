@@ -1,0 +1,92 @@
+// The `toml` module: the example document of toml.io, writing it back, and what TOML 1.0
+// forbids.
+// §13/csv-toml-uuid-hash-sync
+import toml
+
+fn show(text: str) {
+    match toml.parse(text) {
+        Ok(v) => print(v),
+        Err(e) => print("error: {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    const doc = toml.parse("""
+        # This is a TOML document
+        title = "TOML Example"
+
+        [owner]
+        name = "Tom Preston-Werner"
+        dob = 1979-05-27T07:32:00-08:00
+
+        [database]
+        enabled = true
+        ports = [ 8000, 8001, 8002 ]
+        data = [ ["delta", "phi"], [3.14] ]
+        temp_targets = \{ cpu = 79.5, case = 72.0 \}
+
+        [servers]
+
+        [servers.alpha]
+        ip = "10.0.0.1"
+        role = "frontend"
+
+        [servers.beta]
+        ip = "10.0.0.2"
+        role = "backend"
+
+        [[products]]
+        name = "Hammer"
+        sku = 738594937
+
+        [[products]]
+
+        [[products]]
+        name = "Nail"
+        sku = 284758393
+        color = "gray"
+        """)?
+    print(doc)
+    print(doc.get_path("owner.dob")!.to_date()?)
+    print(toml.encode(doc)?)
+    print(toml.parse(toml.encode(doc)?)?.display() == doc.display())
+    show("a = 1\na = 2")
+    show("[a]\n[a]")
+    show("a.b = 1\n[a.b]")
+    show("[a.b.c]\nz=1\n[a]\nb.c.t = 2")
+    show("[a.b.c]\n[a]\nb.d = 2")
+    show("x = \{a=1\}\n[x.b]")
+    show("x = [1]\n[[x]]")
+    show("int = 0xDEAD_BEEF\noct = 0o755\nbin = 0b1101\nbig = 9223372036854775807\nneg = -17\nus = 1_000")
+    show("big = 9223372036854775808")
+    show("lead = 012")
+    show("f = [1.0, -3.5e-2, 6.626e-34, 1e06, inf, -inf, nan, 224_617.445_991]")
+    show("bad = 1.")
+    show("bad = .5")
+    show("bad = 1__0")
+    show("s = \"tab\\there \\u00e9 \\U0001F600\"")
+    show("s = \"bad \\x\"")
+    show("s = 'C:\\Users\\nodejs'")
+    show("ml = \"\"\"\nRoses are red\nViolets are blue\"\"\"")
+    show("ml = \"\"\"\nThe quick brown \\\n\n   fox.\"\"\"")
+    show("ml = '''\nraw \\n here'''")
+    show("q = \"\"\"Here are two quotes: \"\". Simple.\"\"\"\nq2 = \"\"\"\"\"x\"\"\"\"\"")
+    show("d1 = 1979-05-27 07:32:00Z\nd2 = 1979-05-27T00:32:00.999999\nd3 = 1979-05-27\nt = 07:32:00")
+    show("d = 1979-02-30")
+    show("\"quoted key\" = 1\n'lit' = 2\na . b . c = 3\n\"\" = 4")
+    show("a = [\n  1, # one\n  2,\n]")
+    show("a = \{ b = 1, c = \{ d = 2 \} \}")
+    show("a = \{ b = 1, \}")
+    show("a = ")
+    show("a = 1 b = 2")
+    show("[[a]]\nx=1\n[a.b]\ny=2\n[[a]]\nx=3")
+    show("a = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1")
+    show("[x]\ny.z=1\n[x.y]")
+    show("[a]\n[a.b]\n[a.b.c]\n[a.b.d]\n")
+    show("k = \"a\u{1}\"")
+    // A tab in a string, as itself (found by uni-fuzz: it hung).
+    show("k = \"a\tb\"\nm = \"\"\"\tc\"\"\"")
+    // Headers and dotted keys count toward the nesting limit (found by uni-fuzz: the stack ran out).
+    show("[{"a.".repeat(200)}a]")
+    show("x = \{ {"b.".repeat(200)}b = 1 \}")
+}

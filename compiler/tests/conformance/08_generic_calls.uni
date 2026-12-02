@@ -1,0 +1,55 @@
+// §8.3/explicit: type arguments are passed explicitly after a name, `List<i64>.new()`; `name<`
+// is a type-argument list when its contents are types and it is followed by `(` or `.`.
+// §8.3/method-type-args: a method's own type arguments are written after its name; a type's
+// come from the value or are written after the type.
+// §8.3/inferred: type arguments may be left out when the arguments determine them.
+
+struct Holder<T> {
+    value: T
+
+    fn pair<U>(own a: T, own b: U): (T, U) {
+        return (a, b)
+    }
+
+    fn map<U>(self, f: fn(T): U): U {
+        return f(self.value)
+    }
+}
+
+fn largest<T: Ord>(items: [T]): T {
+    var best = items[0]
+    for x in items {
+        if x > best {
+            best = x
+        }
+    }
+    return best.copy()
+}
+
+fn zero<T>(): List<T> {
+    return List<T>.new()
+}
+
+fn half(n: i64): f64 {
+    return n as f64 / 2.0
+}
+
+fn main() {
+    var xs = List<i64>.new()
+    xs.push(3)
+    const empty = zero<str>()
+    print("{xs} {empty.len}")
+    const a = 1
+    const b = 2
+    print(a < b)
+    print([1, 3].iter().map<f64>(half).to_list())
+    print(Holder<i64>.pair<String>(1, "one".copy()))
+    const h = Holder { value: 20 }
+    print(h.map<String>((v) => "{v}!"))
+    print(h.map((v) => v + 1))
+    const scores: List<i64> = [3, 9, 4]
+    print(largest(scores))
+    print(largest(["b", "c", "a"]))
+    const boxed = Box.new(scores)
+    print(boxed.len)
+}

@@ -1,0 +1,5 @@
+error[E0001]: expected an expression, found `/`
+  --> compiler/tests/conformance/03_no_block_comments.uni:3:5
+   |
+ 3 |     /* not a comment */
+   |     ^ expected an expression here

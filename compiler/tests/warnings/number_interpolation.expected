@@ -1,0 +1,6 @@
+warning[W0001]: `{4}` puts the number 4 in the text, not the braces
+  --> compiler/tests/warnings/number_interpolation.uni:4:37
+   |
+ 4 |     const year = regex.compile("^\\d{4}$")?
+   |                                     ^^^ an interpolation of a number
+fix: write the braces: change `{4}` to `\{4\}`

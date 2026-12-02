@@ -1,0 +1,595 @@
+//! Files held open: reading and writing a piece at a time, buffered lines, seeking and locks.
+//! Also the details of a path, links, permissions, temporary files and directories, copying,
+//! and removing a whole tree.
+//!
+//! `fs` reads and writes whole files at once; this module is for files too large for
+//! that, logs written as a program runs, and lock files. Every function that touches the disk
+//! is `@blocking`; in async code, run the work in `spawn`.
+//!
+//! ```uni
+//! const dir = file.temp_dir()?
+//! defer file.remove_all(dir) ?? print("could not remove {dir}")
+//! const path = "{dir}/log.txt"
+//!
+//! var w = file.writer(file.create(path)?)
+//! w.write_line("first")?
+//! w.write_line("second")?
+//! w.close()?
+//!
+//! var r = file.reader(file.open(path)?)
+//! var lines = List<String>.new()
+//! while const line = r.read_line()? {
+//!     lines.push(line)
+//! }
+//! assert lines == ["first", "second"]
+//! assert file.info(path)?.size == 13
+//! ```
+import fs
+import os
+import sys
+
+/// How a file is opened, for `open_with`. `open`, `create` and `append` cover the usual cases.
+pub struct Options {
+    /// Reading is allowed.
+    pub read: bool = true
+    /// Writing is allowed.
+    pub write: bool = false
+    /// Every write goes to the end of the file, whatever the position; implies `write`.
+    pub append: bool = false
+    /// The file is made when it is missing.
+    pub create: bool = false
+    /// The file is emptied when it is opened.
+    pub truncate: bool = false
+    /// The file is made, and opening fails if it is already there: the way to take a lock file.
+    pub create_new: bool = false
+    /// The permission bits of a file that is made, before the umask; 420 is `0644`.
+    pub mode: i64 = 420
+}
+
+/// Where `seek` counts from.
+pub enum Seek {
+    /// The start of the file.
+    Start
+    /// The current position.
+    Current
+    /// The end of the file.
+    End
+}
+
+/// What a path names.
+pub enum Kind implements Display {
+    /// A regular file.
+    File
+    /// A directory.
+    Dir
+    /// A symbolic link, from `link_info`; `info` follows links.
+    Symlink
+    /// Anything else: a device, a pipe or a socket.
+    Other
+
+    /// `file`, `dir`, `symlink` or `other`.
+    pub fn display(self): String {
+        return match self {
+            File => "file",
+            Dir => "dir",
+            Symlink => "symlink",
+            Other => "other",
+        }
+    }
+}
+
+/// The details of a file, as `info` gives them.
+pub struct Info {
+    /// What the path names.
+    pub kind: Kind
+    /// The size in bytes.
+    pub size: i64
+    /// When the contents last changed, in milliseconds since 1970-01-01T00:00:00Z.
+    pub modified_ms: i64
+    /// The permission bits, as `0644` is 420.
+    pub mode: i64
+
+    /// Whether it is a regular file.
+    pub fn is_file(self): bool {
+        return self.kind == Kind.File
+    }
+
+    /// Whether it is a directory.
+    pub fn is_dir(self): bool {
+        return self.kind == Kind.Dir
+    }
+
+    /// Whether it is a symbolic link.
+    pub fn is_symlink(self): bool {
+        return self.kind == Kind.Symlink
+    }
+}
+
+/// An open file. It is closed by `close`, or when it is dropped. A `File` moves and is not
+/// copied, so one owner reads and writes it.
+pub struct File {
+    fd: i64
+    /// The path it was opened with, for messages.
+    pub path: String
+
+    /// Up to `max` bytes from the current position; an empty list at the end of the file.
+    @blocking
+    pub fn read(self, max: i64 = 65536): Result<List<u8>> {
+        return self.ctx(sys.file_read(self.fd, max))
+    }
+
+    /// Everything from the current position to the end.
+    @blocking
+    pub fn read_all(self): Result<List<u8>> {
+        var all = List<u8>.new()
+        while true {
+            const part = self.read()?
+            if part.len == 0 {
+                break
+            }
+            all.extend(part)
+        }
+        return all
+    }
+
+    /// Everything from the current position to the end, as UTF-8 text.
+    @blocking
+    pub fn read_text(self): Result<String> {
+        const all = self.read_all()?
+        return match String.from_utf8(all) {
+            Ok(s) => s,
+            Err(_) => error("cannot read \"{self.path}\" as text: it is not valid UTF-8"),
+        }
+    }
+
+    /// Writes all of `text` at the current position, or at the end when opened to append.
+    @blocking
+    pub fn write(self, text: str): Result<void> {
+        return self.ctx(sys.file_write(self.fd, text))
+    }
+
+    /// Writes all of `data`.
+    @blocking
+    pub fn write_bytes(self, data: [u8]): Result<void> {
+        return self.ctx(sys.file_write_bytes(self.fd, data))
+    }
+
+    /// Moves the position to `offset` bytes from `from`, and gives the new position from the
+    /// start.
+    @blocking
+    pub fn seek(self, offset: i64, from: Seek = Seek.Start): Result<i64> {
+        const whence = match from {
+            Start => 0,
+            Current => 1,
+            End => 2,
+        }
+        return self.ctx(sys.file_seek(self.fd, offset, whence))
+    }
+
+    /// The current position, in bytes from the start.
+    @blocking
+    pub fn position(self): Result<i64> {
+        return self.seek(0, Seek.Current)
+    }
+
+    /// Cuts the file to `size` bytes, or makes it longer with zero bytes.
+    @blocking
+    pub fn set_len(self, size: i64): Result<void> {
+        return self.ctx(sys.file_truncate(self.fd, size))
+    }
+
+    /// Waits until what was written is on the disk.
+    @blocking
+    pub fn sync(self): Result<void> {
+        return self.ctx(sys.file_sync(self.fd))
+    }
+
+    /// The file's details.
+    @blocking
+    pub fn info(self): Result<Info> {
+        const raw = self.ctx(sys.file_stat("", self.fd, true))?
+        return info_of(raw)
+    }
+
+    /// Waits until this program holds the file's lock: an exclusive one, or a shared one that
+    /// other shared holders may hold too. Locks are advisory: they keep out only programs that
+    /// also lock. Closing the file lets go of it.
+    @blocking
+    pub fn lock(self, exclusive: bool = true): Result<void> {
+        _ = self.ctx(sys.file_lock(self.fd, if exclusive { 2 } else { 1 }))?
+    }
+
+    /// Takes the lock if no other holder is in the way, without waiting; whether it did.
+    @blocking
+    pub fn try_lock(self, exclusive: bool = true): Result<bool> {
+        return self.ctx(sys.file_lock(self.fd, if exclusive { 6 } else { 5 }))
+    }
+
+    /// Lets go of the lock.
+    @blocking
+    pub fn unlock(self): Result<void> {
+        _ = self.ctx(sys.file_lock(self.fd, 0))?
+    }
+
+    /// Closes the file now; dropping it does the same.
+    pub fn close(own self) {}
+
+    /// The result, with the path in place of "the file" in an error.
+    fn ctx<T>(self, own r: Result<T>): Result<T> {
+        if const e = r.err() {
+            return error(e.message.replace("the file", "\"{self.path}\""))
+        }
+        return r
+    }
+
+    fn drop(mut self) {
+        if self.fd >= 0 {
+            sys.close(self.fd, 0)
+        }
+    }
+}
+
+/// Opens a file for reading.
+@blocking
+pub fn open(path: str): Result<File> {
+    return open_with(path, Options {})
+}
+
+/// Opens a file for writing, making it if it is missing and emptying it if it is not.
+@blocking
+pub fn create(path: str): Result<File> {
+    return open_with(path, Options { read: false, write: true, create: true, truncate: true })
+}
+
+/// Opens a file for writing at its end, making it if it is missing.
+@blocking
+pub fn append(path: str): Result<File> {
+    return open_with(path, Options { read: false, append: true, create: true })
+}
+
+/// Opens a file as `options` say.
+///
+/// ```uni
+/// const dir = file.temp_dir()?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// const lock = "{dir}/app.lock"
+/// const first = file.open_with(lock, file.Options { write: true, create_new: true })
+/// assert first.is_ok()
+/// const second = file.open_with(lock, file.Options { write: true, create_new: true })
+/// assert second.is_error()
+/// ```
+@blocking
+pub fn open_with(path: str, options: Options): Result<File> {
+    var flags = 0
+    if options.read {
+        flags |= 1
+    }
+    if options.write {
+        flags |= 2
+    }
+    if options.append {
+        flags |= 4
+    }
+    if options.create {
+        flags |= 8
+    }
+    if options.truncate {
+        flags |= 16
+    }
+    if options.create_new {
+        flags |= 32
+    }
+    if flags & 7 == 0 {
+        return error("cannot open \"{path}\": neither reading nor writing was asked for")
+    }
+    const fd = sys.file_open(path, flags, options.mode)?
+    return File { fd: fd, path: path.copy() }
+}
+
+/// Reads a file through a buffer, a line or a piece at a time.
+pub struct Reader {
+    file: File
+    buf: List<u8> = List<u8>.new()
+    at: i64 = 0
+    size: i64 = 65536
+    ended: bool = false
+
+    /// The next line, without its `\n` or `\r\n`, or `None` at the end of the file. A last line
+    /// without `\n` still counts. An error if the line is not UTF-8.
+    @blocking
+    pub fn read_line(mut self): Result<String?> {
+        const bytes = self.read_line_bytes()?
+        if const b = bytes {
+            return match String.from_utf8(b) {
+                Ok(s) => Some(s),
+                Err(_) => error("cannot read \"{self.file.path}\" as text: a line is not valid UTF-8"),
+            }
+        }
+        return None
+    }
+
+    /// The next line as bytes, without its `\n` or `\r\n`, or `None` at the end.
+    @blocking
+    pub fn read_line_bytes(mut self): Result<List<u8>?> {
+        var line = self.read_until(10)?
+        if const l = line {
+            var out = l.copy()
+            if out.len > 0 && out[out.len - 1] == 10 {
+                _ = out.pop()
+                if out.len > 0 && out[out.len - 1] == 13 {
+                    _ = out.pop()
+                }
+            }
+            return Some(out)
+        }
+        return None
+    }
+
+    /// The bytes up to and including the next `stop`, or to the end of the file when there is
+    /// none; `None` once everything has been read.
+    @blocking
+    pub fn read_until(mut self, stop: u8): Result<List<u8>?> {
+        var out = List<u8>.new()
+        while true {
+            var i = self.at
+            while i < self.buf.len {
+                if self.buf[i] == stop {
+                    out.extend(self.buf[self.at..i + 1])
+                    self.at = i + 1
+                    return Some(out)
+                }
+                i += 1
+            }
+            out.extend(self.buf[self.at..self.buf.len])
+            self.at = self.buf.len
+            if !self.fill()? {
+                break
+            }
+        }
+        if out.len == 0 {
+            return None
+        }
+        return Some(out)
+    }
+
+    /// Up to `max` bytes; an empty list at the end of the file.
+    @blocking
+    pub fn read(mut self, max: i64 = 65536): Result<List<u8>> {
+        if self.at >= self.buf.len {
+            if !self.fill()? {
+                return List<u8>.new()
+            }
+        }
+        const end = if self.buf.len - self.at > max { self.at + max } else { self.buf.len }
+        var out = List<u8>.new()
+        out.extend(self.buf[self.at..end])
+        self.at = end
+        return out
+    }
+
+    /// Everything left, as UTF-8 text.
+    @blocking
+    pub fn read_text(mut self): Result<String> {
+        var all = List<u8>.new()
+        all.extend(self.buf[self.at..self.buf.len])
+        self.at = self.buf.len
+        all.extend(self.file.read_all()?)
+        return match String.from_utf8(all) {
+            Ok(s) => s,
+            Err(_) => error("cannot read \"{self.file.path}\" as text: it is not valid UTF-8"),
+        }
+    }
+
+    /// Gives back the file; what the buffer held and was not read is lost.
+    pub fn into_file(own self): File {
+        return self.file
+    }
+
+    /// Reads the next piece into the buffer; false at the end of the file.
+    @blocking
+    fn fill(mut self): Result<bool> {
+        if self.ended {
+            return false
+        }
+        self.buf = self.file.read(self.size)?
+        self.at = 0
+        if self.buf.len == 0 {
+            self.ended = true
+            return false
+        }
+        return true
+    }
+}
+
+/// A `Reader` over `f`, reading `size` bytes at a time.
+pub fn reader(own f: File, size: i64 = 65536): Reader {
+    return Reader { file: f, size: if size > 0 { size } else { 65536 } }
+}
+
+/// Writes a file through a buffer, so that many small writes become few large ones. Call
+/// `flush` or `close` at the end: a `Writer` that is dropped loses what its buffer still holds.
+pub struct Writer {
+    file: File
+    buf: List<u8> = List<u8>.new()
+    size: i64 = 65536
+
+    /// Adds `text`; it reaches the file when the buffer is full, or at `flush`.
+    @blocking
+    pub fn write(mut self, text: str): Result<void> {
+        if self.buf.len + text.len > self.size {
+            self.flush()?
+        }
+        if text.len >= self.size {
+            return self.file.write(text)
+        }
+        for b in text.bytes() {
+            self.buf.push(b)
+        }
+    }
+
+    /// Adds `text` and a `\n`.
+    @blocking
+    pub fn write_line(mut self, text: str): Result<void> {
+        self.write(text)?
+        self.write("\n")?
+    }
+
+    /// Adds `data`.
+    @blocking
+    pub fn write_bytes(mut self, data: [u8]): Result<void> {
+        if self.buf.len + data.len > self.size {
+            self.flush()?
+        }
+        if data.len >= self.size {
+            return self.file.write_bytes(data)
+        }
+        self.buf.extend(data)
+    }
+
+    /// Writes what the buffer holds to the file.
+    @blocking
+    pub fn flush(mut self): Result<void> {
+        if self.buf.len > 0 {
+            self.file.write_bytes(self.buf)?
+            self.buf.clear()
+        }
+    }
+
+    /// Flushes and closes the file.
+    @blocking
+    pub fn close(own self): Result<void> {
+        var w = self
+        w.flush()?
+    }
+
+    /// Flushes, and gives back the file.
+    @blocking
+    pub fn into_file(own self): Result<File> {
+        var w = self
+        w.flush()?
+        return w.file
+    }
+}
+
+/// A `Writer` over `f`, holding up to `size` bytes before it writes.
+pub fn writer(own f: File, size: i64 = 65536): Writer {
+    return Writer { file: f, size: if size > 0 { size } else { 65536 } }
+}
+
+/// The details of what `path` names, following symbolic links.
+@blocking
+pub fn info(path: str): Result<Info> {
+    return info_of(sys.file_stat(path, -1, true)?)
+}
+
+/// The details of `path` itself: a symbolic link is described, not followed.
+@blocking
+pub fn link_info(path: str): Result<Info> {
+    return info_of(sys.file_stat(path, -1, false)?)
+}
+
+/// Changes the permission bits, as 493 for `0755`.
+@blocking
+pub fn set_mode(path: str, mode: i64): Result<void> {
+    return sys.file_chmod(path, mode)
+}
+
+/// Makes `link` a symbolic link to `target`.
+@blocking
+pub fn symlink(target: str, link: str): Result<void> {
+    return sys.file_symlink(target, link)
+}
+
+/// Where the symbolic link `path` points, as it was written.
+@blocking
+pub fn read_link(path: str): Result<String> {
+    return sys.file_read_link(path)
+}
+
+/// The directory for temporary files: `TMPDIR`, or `/tmp`.
+pub fn temp_root(): String {
+    var root = os.env("TMPDIR") ?? "/tmp".copy()
+    while root.len > 1 && root.ends_with("/") {
+        root = root[0..root.len - 1].copy()
+    }
+    if root.len == 0 {
+        return "/tmp"
+    }
+    return root
+}
+
+/// Makes a new, empty directory in `temp_root()` that only this user can use, named `prefix`
+/// and six random characters, and gives its path. Remove it with `remove_all` when done.
+@blocking
+pub fn temp_dir(prefix: str = "uni-"): Result<String> {
+    check_prefix(prefix)?
+    return sys.temp_make("{temp_root()}/{prefix}", true)
+}
+
+/// Makes a new, empty file in `temp_root()` that only this user can read, named `prefix` and six
+/// random characters, and gives its path.
+@blocking
+pub fn temp_file(prefix: str = "uni-"): Result<String> {
+    check_prefix(prefix)?
+    return sys.temp_make("{temp_root()}/{prefix}", false)
+}
+
+/// Copies a file's contents and permission bits to `to`, replacing it, and gives the number of
+/// bytes copied.
+@blocking
+pub fn copy(from: str, to: str): Result<i64> {
+    const src = open(from)?
+    const mode = src.info()?.mode
+    const dst = open_with(to, Options { read: false, write: true, create: true, truncate: true, mode: mode })?
+    var n = 0
+    while true {
+        const part = src.read(1048576)?
+        if part.len == 0 {
+            break
+        }
+        dst.write_bytes(part)?
+        n += part.len
+    }
+    set_mode(to, mode)?
+    return n
+}
+
+/// Removes a file, or a directory and everything in it. Symbolic links are removed, not
+/// followed. A path that is not there is not an error.
+@blocking
+pub fn remove_all(path: str): Result<void> {
+    const found = link_info(path)
+    if found.is_error() {
+        if !fs.exists(path) && !is_link(path) {
+            return
+        }
+    }
+    const i = found?
+    if i.kind == Kind.Dir {
+        for name in fs.list_dir(path)? {
+            remove_all("{path}/{name}")?
+        }
+    }
+    fs.remove(path)?
+}
+
+@blocking
+fn is_link(path: str): bool {
+    return sys.file_read_link(path).is_ok()
+}
+
+fn check_prefix(prefix: str): Result<void> {
+    if prefix.contains("/") || prefix.contains_char('\0') {
+        return error("invalid temporary name prefix \"{prefix}\": it holds a / or a zero byte")
+    }
+}
+
+fn info_of(raw: [i64]): Info {
+    const kind = match raw[0] {
+        0 => Kind.File,
+        1 => Kind.Dir,
+        2 => Kind.Symlink,
+        _ => Kind.Other,
+    }
+    return Info { kind: kind, size: raw[1], modified_ms: raw[2], mode: raw[3] }
+}

@@ -1,0 +1,8 @@
+@inline
+struct Point {
+    x: i64
+}
+
+fn main() {
+    print(Point { x: 1 }.x)
+}

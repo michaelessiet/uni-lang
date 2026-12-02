@@ -1,0 +1,7 @@
+// §3/newlines: a line that ends with `>` does not continue, since a type such as
+// `List<T>` may end a line; the next line starts a new statement.
+fn main() {
+    const a = 3 >
+    2
+    print(a)
+}

@@ -29,6 +29,7 @@ ace.define("ace/mode/uni_highlight_rules", ["require", "exports", "module", "ace
       {token: "comment.line.documentation", regex: /\/\/\/.*$/},
       {token: "comment.line.double-slash", regex: /\/\/.*$/},
       {token: "string.quoted.double", regex: /\bc"/, push: "cstring"},
+      {token: "string.quoted.triple", regex: /"""/, push: "multiline"},
       {token: "string.quoted.double", regex: /"/, push: "string"},
       {token: "string.quoted.single", regex: /'(?:[^'\\]|\\(?:u\{[0-9a-fA-F]*\}|.))'/},
       {token: "constant.numeric", regex: /\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/},
@@ -68,6 +69,13 @@ ace.define("ace/mode/uni_highlight_rules", ["require", "exports", "module", "ace
         {token: "paren.quasi.start", regex: /\{/, push: "interpolation"},
         {token: "string.quoted.double", regex: /$/, next: "pop"},
         {defaultToken: "string.quoted.double"}
+      ],
+      // A multi-line string runs to the next `"""`; `"` and `""` inside it are text.
+      multiline: [
+        {token: "string.quoted.triple", regex: /"""/, next: "pop"},
+        {token: "constant.language.escape", regex: escape},
+        {token: "paren.quasi.start", regex: /\{/, push: "interpolation"},
+        {defaultToken: "string.quoted.triple"}
       ],
       cstring: [
         {token: "string.quoted.double", regex: /"/, next: "pop"},

@@ -1,0 +1,62 @@
+fn total(xs: [str]): i64 {
+    var t = 0
+    for x in xs {
+        const n = i64.parse(x).ok() ?? continue
+        t += n
+    }
+    return t
+}
+
+fn until_bad(xs: [str]): i64 {
+    var t = 0
+    for x in xs {
+        t += i64.parse(x) ?? break
+    }
+    return t
+}
+
+fn find(xs: [i64]): i64 {
+    const f = xs.first() ?? return -1
+    return f
+}
+
+fn first_name(names: Map<String, String>, key: str): String {
+    const name = names.get(key) ?? return "nobody"
+    return name.to_upper()
+}
+
+fn parse_all(texts: [str]): Result<List<i64>> {
+    var out: List<i64> = []
+    for t in texts {
+        out.push(i64.parse(t) ?? return error("bad number: {t}"))
+    }
+    return out
+}
+
+fn owned(n: i64): String? {
+    if n > 0 {
+        return "n={n}"
+    }
+    return None
+}
+
+fn take(n: i64): String {
+    const s = owned(n) ?? return "none".copy()
+    return s
+}
+
+fn main() {
+    print(total(["1", "x", "3"]))
+    print(until_bad(["1", "2", "x", "3"]))
+    print(find([]))
+    print(find([7]))
+    const names = Map<String, String> { "a": "ana" }
+    print(first_name(names, "a"))
+    print(first_name(names, "b"))
+    print(parse_all(["1", "2"]))
+    print(parse_all(["1", "z"]))
+    print(take(2))
+    print(take(0))
+    const xs = [5, 6]
+    print(xs.first() ?? panic("empty"))
+}

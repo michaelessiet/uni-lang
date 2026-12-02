@@ -1,0 +1,10 @@
+// §5/top-level: a local array is the function's own value, so a slice of it cannot be
+// returned, even when it holds only literals.
+fn pair(): [i64] {
+    const xs = [1, 2]
+    return xs
+}
+
+fn main() {
+    print(pair())
+}

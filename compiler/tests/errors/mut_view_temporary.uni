@@ -1,0 +1,9 @@
+fn make(): List<i64> {
+    return [1]
+}
+
+fn main() {
+    mut items = make()
+    items.push(2)
+    print(items)
+}

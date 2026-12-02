@@ -1,0 +1,41 @@
+// Temporaries made inside a branch of an `if` or `match` live until the end of the statement,
+// and read-only arguments worked out ahead of a call are dropped once.
+enum Shape {
+    Dot
+    Line(length: i64, label: String)
+}
+
+fn total(xs: [i64]): i64 {
+    var acc: i64 = 0
+    for x in xs {
+        acc += x
+    }
+    return acc
+}
+
+fn mkadd(k: i64): fn(i64): i64 {
+    return (x) => x +% k
+}
+
+fn apply(f: fn(i64): i64, x: i64): i64 {
+    return f(x)
+}
+
+fn main() {
+    const c = true
+    // A literal array viewed as a slice, made in a branch.
+    print(total(if c { [1, 2] } else { [3] }))
+    print(total(match 2 { 1 => [4], _ => [5, 6, 7] }))
+    // A set made in a branch, searched for a value worked out by a call.
+    if (if c { Set<i64> { 1 } } else { Set<i64> { 2 } }).contains(apply(mkadd(0), 1)) {
+        print("found")
+    }
+    // A `match` on a temporary, inside a guard.
+    const n = 5
+    const s = match n {
+        1 => "a",
+        _ if (match Shape.Line(7, "x") { Dot => false, Line(k, _) => k > 6 }) => "b",
+        _ => "c",
+    }
+    print(s)
+}

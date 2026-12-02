@@ -1,0 +1,1 @@
+mysql://root:pw@db.local:3307/app?ssl-mode=required&timeout_ms=100

@@ -1,0 +1,6 @@
+// §6/equality: functions cannot be compared with `==`.
+fn main() {
+    const f = (x: i64) => x
+    const g = (x: i64) => x
+    print(f == g)
+}

@@ -1,0 +1,2 @@
+panic: shift by 8 is out of range for `u8`
+  --> compiler/tests/conformance/15_trap_shift.uni:8:11

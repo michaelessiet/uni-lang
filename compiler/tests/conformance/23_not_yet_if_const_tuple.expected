@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support tuple bindings in `if const` yet
+  --> compiler/tests/conformance/23_not_yet_if_const_tuple.uni:4:14
+   |
+ 4 |     if const (a, b) = pair {
+   |              ^^^^^^ not supported yet

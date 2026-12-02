@@ -153,6 +153,14 @@ test("strings, interpolation and escapes", () => {
   assert.equal(classOf("label", "const label"), "variable-definition")
 })
 
+test("multi-line strings and match guards", () => {
+  const text = 'fn main() {\n    const s = """\n        say "hi" to {name}\n        """\n    match n {\n        Some(x) if x > 1 => print(s)\n        _ => {}\n    }\n}\n'
+  assert.deepEqual(errorNodes(text), [])
+  const strings = []
+  parser.parse(text).iterate({enter(node) { if (node.name == "String") strings.push(text.slice(node.from, node.to)) }})
+  assert.equal(strings[0], '"""\n        say "hi" to {name}\n        """')
+})
+
 test("comments, numbers, attributes, constants", () => {
   assert.equal(classOf("// Tricky lines"), "comment")
   assert.equal(classOf("/// A documentation comment."), "doc-comment")
@@ -185,4 +193,79 @@ test("a `{` in the header of if/while/for/match opens the body", () => {
   const names = []
   parser.parse(text).iterate({enter(node) { if (node.name == "StructLiteral" || node.name == "Block") names.push(node.name) }})
   assert.deepEqual(names, ["Block", "Block", "Block", "StructLiteral", "Block"])
+})
+
+// The names of the nodes of `text` that are in `wanted`, in order.
+function nodeNames(text, wanted) {
+  const names = []
+  parser.parse(text).iterate({enter(node) { if (wanted.includes(node.name)) names.push(node.name) }})
+  return names
+}
+
+test("select statements, and arms that assign or leave", () => {
+  const text = [
+    "async fn f() {",
+    "    select {",
+    "        const job = await jobs.receive() => { handle(job) }",
+    "        _ = await quit.receive() => return",
+    "        await time.sleep(30_000) => print(\"idle\")",
+    "    }",
+    "    match o {",
+    "        Some(v) => total += v",
+    "        None => return 0",
+    "        Other => break",
+    "    }",
+    "    const select = 1",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  assert.deepEqual(nodeNames(text, ["SelectStatement", "SelectArm", "AssignStatement", "ReturnStatement", "BreakStatement"]),
+    ["SelectStatement", "SelectArm", "SelectArm", "ReturnStatement", "SelectArm", "AssignStatement", "ReturnStatement", "BreakStatement"])
+  const selects = highlight(text).filter(s => s.text == "select")
+  assert.deepEqual(selects.map(s => s.cls), ["keyword control", "variable-definition"])
+})
+
+test("the right side of `??` may leave", () => {
+  const text = "fn f() {\n    const n = i64.parse(x).ok() ?? continue\n    const m = names.get(key) ?? return \"missing {key}\"\n    const o = a ?? return\n}"
+  assert.deepEqual(errorNodes(text), [])
+  assert.deepEqual(nodeNames(text, ["ContinueStatement", "ReturnStatement", "VariableDeclaration"]),
+    ["VariableDeclaration", "ContinueStatement", "VariableDeclaration", "ReturnStatement", "VariableDeclaration", "ReturnStatement"])
+})
+
+test("a guard in parentheses is not a closure, and the arm after a guard may be a struct literal", () => {
+  const text = "fn f() {\n    match n {\n        Some(x) if (x > 3) => Point { x: x },\n        _ if (match s { A => true, _ => false }) => \"b\",\n        _ => \"c\"\n    }\n}"
+  assert.deepEqual(errorNodes(text), [])
+  assert.deepEqual(nodeNames(text, ["ClosureExpression", "StructLiteral"]), ["StructLiteral"])
+})
+
+test("attributes with arguments, on fields, variants and imports; pub fields; mut bindings", () => {
+  const text = [
+    "@experimental import mongodb",
+    "//! A module comment.",
+    "pub struct Conn {",
+    "    @deprecated(\"use `port`\", replace: \"port\")",
+    "    pub host: String = \"localhost\"",
+    "    pub unsafe: bool",
+    "    fn close(own self) {}",
+    "}",
+    "enum E { @experimental A, B }",
+    "@timeout(5)",
+    "test \"t\" {",
+    "    mut r = rows[0]",
+    "    r.* = b.*",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  const spans = highlight(text)
+  const cls = token => spans.find(s => s.text == token).cls
+  assert.equal(cls("experimental"), "attribute")
+  assert.equal(cls("deprecated"), "attribute")
+  assert.equal(cls("replace"), "label")
+  assert.equal(cls("host"), "field-definition")
+  assert.equal(cls("unsafe"), "field-definition")
+  assert.equal(cls("pub"), "keyword modifier")
+  assert.equal(cls("mut"), "keyword modifier")
+  assert.equal(cls("//! A module comment."), "doc-comment")
+  assert.deepEqual(nodeNames(text, ["ImportDeclaration", "FieldDeclaration", "Variant", "VariableDeclaration"]),
+    ["ImportDeclaration", "FieldDeclaration", "FieldDeclaration", "Variant", "Variant", "VariableDeclaration"])
 })

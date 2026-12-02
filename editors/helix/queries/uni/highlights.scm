@@ -107,7 +107,7 @@
   (#eq? @constant.builtin "None"))
 (char_literal) @constant.character
 
-(string_literal "\"" @string)
+(string_literal ["\"" "\"\"\""] @string)
 (c_string_literal ["c\"" "\""] @string)
 (string_content) @string
 (escape_sequence) @constant.character.escape
@@ -173,6 +173,7 @@
 [
   "async"
   "await"
+  "select"
 ] @keyword.control
 
 "as" @keyword.operator

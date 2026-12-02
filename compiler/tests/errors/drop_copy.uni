@@ -1,0 +1,19 @@
+// A value whose type has `drop` is moved, never copied, unless the type has a `copy` of its own.
+struct Socket {
+    fd: i64
+
+    fn drop(mut self) {
+        print("close {self.fd}")
+    }
+}
+
+struct Peer {
+    name: String
+    socket: Socket
+}
+
+fn main() {
+    const p = Peer { name: "a", socket: Socket { fd: 4 } }
+    const q = p.copy()
+    print(q.name)
+}

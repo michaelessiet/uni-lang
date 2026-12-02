@@ -171,6 +171,81 @@ fn first<T: Show + Eq, U>(items: [T]): &mut T {
           (integer_literal))))))
 
 ================================================================================
+Attributes with arguments
+================================================================================
+
+@experimental import mongodb
+
+@deprecated("use `area`", replace: "area")
+pub fn size() {}
+
+@timeout(5)
+test "slow" {}
+
+struct Shape {
+    @deprecated("use `sides`")
+    pub edges: i64
+}
+
+enum Kind {
+    @experimental
+    Poly
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (attribute
+      (identifier))
+    (module_path
+      (identifier)))
+  (function_declaration
+    (attribute
+      (identifier)
+      (attribute_arguments
+        (attribute_argument
+          (string_literal
+            (string_content)))
+        (attribute_argument
+          (identifier)
+          (string_literal
+            (string_content)))))
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (block))
+  (test_declaration
+    (attribute
+      (identifier)
+      (attribute_arguments
+        (attribute_argument
+          (integer_literal))))
+    (string_literal
+      (string_content))
+    (block))
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (field_declaration
+        (attribute
+          (identifier)
+          (attribute_arguments
+            (attribute_argument
+              (string_literal
+                (string_content)))))
+        (visibility_modifier)
+        (identifier)
+        (type_identifier))))
+  (enum_declaration
+    (identifier)
+    (enum_body
+      (enum_variant
+        (attribute
+          (identifier))
+        (identifier)))))
+
+================================================================================
 Attributes and extern
 ================================================================================
 
@@ -290,6 +365,49 @@ struct Stack<T> implements Show, Sized<T> { items: List<T> }
           (type_identifier)
           (type_arguments
             (type_identifier)))))))
+
+================================================================================
+Public fields
+================================================================================
+
+pub struct Config {
+    pub port: i64 = 80
+    pub unsafe: bool
+    pub: str
+    host: String
+
+    pub unsafe fn raw(self) {}
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (visibility_modifier)
+    (identifier)
+    (struct_body
+      (field_declaration
+        (visibility_modifier)
+        (identifier)
+        (type_identifier)
+        (integer_literal))
+      (field_declaration
+        (visibility_modifier)
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (function_declaration
+        (visibility_modifier)
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (block)))))
 
 ================================================================================
 Enums

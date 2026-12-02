@@ -1,0 +1,15 @@
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Point
+}
+
+fn area(s: Shape): f64 {
+    return match s {
+        Point => 0.0
+    }
+}
+
+fn main() {
+    print(area(Shape.Point))
+}

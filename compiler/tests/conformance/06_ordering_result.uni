@@ -1,0 +1,6 @@
+// §6/ordering: `<` needs `Ord`, which a `Result` does not have.
+fn main() {
+    const r: Result<i64> = 1
+    const q: Result<i64> = 2
+    print(r < q)
+}

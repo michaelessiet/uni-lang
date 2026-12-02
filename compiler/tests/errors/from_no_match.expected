@@ -1,0 +1,7 @@
+error[E0145]: no `from` of `AppError` takes `bool`
+   --> compiler/tests/errors/from_no_match.uni:15:29
+    |
+  5 |     fn from(code: i64): AppError {
+    |        ---- `from` declared here
+ 15 |     const e = AppError.from(true)
+    |                             ^^^^ its `from` functions take `i64` or `String`

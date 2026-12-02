@@ -1,0 +1,17 @@
+// An async function keeps a copy of a read-only argument, and a value with `drop` cannot be
+// copied: the function takes it with `own`.
+struct Conn {
+    fd: i64
+
+    fn drop(mut self) {
+        print("close {self.fd}")
+    }
+}
+
+async fn serve(c: Conn) {
+    print(c.fd)
+}
+
+async fn main() {
+    await serve(Conn { fd: 5 })
+}

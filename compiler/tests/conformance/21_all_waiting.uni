@@ -1,0 +1,9 @@
+// §21/scheduler: if every task is waiting and nothing can wake them, the program stops with a
+// panic.
+// exit: 101
+async fn main() {
+    const ch = Channel<i64>.new()
+    print("waiting")
+    const v = await ch.receive()
+    print(v)
+}

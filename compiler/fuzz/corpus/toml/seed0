@@ -1,0 +1,15 @@
+
+title = "notes"
+
+[server]
+host = "0.0.0.0"
+port = 8080
+started = 2024-03-09T14:05:00Z
+timeouts = { read = 5.0, write = 10.0 }
+
+[[users]]
+name = "ada"
+admin = true
+
+[[users]]
+name = "grace"

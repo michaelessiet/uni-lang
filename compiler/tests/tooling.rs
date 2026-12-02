@@ -1,0 +1,640 @@
+//! The tools around the compiler: documentation comments and `uni doc`, and `uni test` and
+//! `uni bench` with their options. Each test writes its programs to a folder of its own.
+
+#[allow(dead_code)]
+#[path = "../src/json.rs"]
+mod json;
+
+use json::{obj, Json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// A folder of files for one test, removed when it ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str, files: &[(&str, &str)]) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("uni-tooling-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        Scratch(dir)
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        self.0.join(p)
+    }
+
+    fn read(&self, p: &str) -> String {
+        std::fs::read_to_string(self.path(p)).unwrap_or_else(|e| panic!("cannot read {}: {}", p, e))
+    }
+
+    /// `uni ARGS` run in the folder.
+    fn uni(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.args(args).current_dir(&self.0).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache")).env_remove("FORCE_COLOR");
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).to_string()
+}
+
+const SHAPES: &str = r#"//! Shapes on a plane.
+//!
+//! Every shape has an `area`; see [`Shape`](Shape).
+
+/// A point.
+pub struct Point {
+    /// Across.
+    pub x: f64
+    /// Down.
+    pub y: f64
+    hidden: i64 = 0
+
+    /// How far it is from the origin.
+    pub fn norm(self): f64 {
+        return self.x * self.x + self.y * self.y
+    }
+}
+
+/// A shape, with its parts.
+pub enum Shape {
+    /// A circle around a `Point`.
+    Circle(center: Point, radius: f64)
+    /// A square.
+    Square(side: f64)
+
+    /// The shape's area, *roughly*.
+    ///
+    /// ```uni
+    /// assert shapes.Shape.Square(2.0).area() == 4.0
+    /// ```
+    pub fn area(self): f64 {
+        return match self {
+            Circle(_, r) => 3.0 * r * r,
+            Square(s) => s * s,
+        }
+    }
+}
+
+/// What can be drawn.
+pub interface Drawable {
+    /// Draws it.
+    fn draw(self): String
+}
+
+/// The largest side.
+pub const MAX_SIDE = 100
+
+/// A list of shapes.
+pub type Shapes = List<Shape>
+
+/// Doubles a number.
+///
+/// - one
+/// - two
+///
+/// ```uni
+/// assert shapes.double(2) == 4
+/// ```
+pub fn double(n: i64): i64 {
+    return n * 2
+}
+
+fn private_helper(): i64 {
+    return 1
+}
+"#;
+
+const MAIN: &str = r#"import shapes
+
+/// Makes a `shapes.Point`.
+pub fn origin(): shapes.Point {
+    return shapes.Point { x: 0.0, y: 0.0 }
+}
+
+fn main() {
+    print(shapes.double(origin().x as i64))
+}
+"#;
+
+// ---------- documentation comments ----------
+
+/// Doc comments are kept by `uni fmt`, which puts the comment and its declaration in the
+/// canonical layout like any other code, and a file in that layout is left alone.
+#[test]
+fn doc_comments_survive_formatting() {
+    let messy = "//! The module.\n//!\n//!   kept as written\n/// A point.\npub struct Point {\n    ///   Across.\n  pub x:f64\n}\n/// Twice.\n///\n/// ```uni\n/// assert m.twice(1) == 2\n/// ```\npub fn twice(n:i64):i64 {\n    return n*2\n}\n";
+    let s = Scratch::new("fmt", &[("m.uni", messy), ("shapes.uni", SHAPES), ("main.uni", MAIN)]);
+    let out = s.uni(&["fmt", "m.uni"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let want = "//! The module.\n//!\n//!   kept as written\n/// A point.\npub struct Point {\n    ///   Across.\n    pub x: f64\n}\n\n/// Twice.\n///\n/// ```uni\n/// assert m.twice(1) == 2\n/// ```\npub fn twice(n: i64): i64 {\n    return n * 2\n}\n";
+    assert_eq!(s.read("m.uni"), want);
+    let again = s.uni(&["fmt", "--check", "m.uni", "shapes.uni", "main.uni"], &[]);
+    assert!(again.status.success(), "{}{}", text(&again.stdout), text(&again.stderr));
+    // The comments change nothing about the program.
+    let run = s.uni(&["run", "main.uni"], &[]);
+    assert_eq!(text(&run.stdout), "0\n", "{}", text(&run.stderr));
+}
+
+/// `uni doc` writes a page per module with the public items, their signatures and their
+/// comments as HTML, links between them, and a search index; every link leads somewhere.
+#[test]
+fn doc_pages() {
+    let s = Scratch::new("doc", &[("shapes.uni", SHAPES), ("main.uni", MAIN)]);
+    let out = s.uni(&["doc", ".", "-o", "site"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let page = s.read("site/shapes.html");
+    for want in [
+        "<h1>Module <code>shapes</code></h1>",
+        "<p>Shapes on a plane.</p>",
+        "<p>Every shape has an <code>area</code>; see <a href=\"shapes.html#enum.Shape\"><code>Shape</code></a>.</p>",
+        "<section class=\"item\" id=\"struct.Point\">",
+        "<span class=\"kw\">pub</span> <span class=\"kw\">struct</span> Point</code>",
+        "id=\"Point.x\"",
+        "<p>Across.</p>",
+        "id=\"Point.norm\"",
+        "id=\"Shape.Circle\"",
+        "Circle(center: <a href=\"shapes.html#struct.Point\">Point</a>, radius: f64)",
+        "<p>The shape&#39;s area".replace("&#39;", "'").as_str(),
+        "<em>roughly</em>",
+        "id=\"interface.Drawable\"",
+        "id=\"Drawable.draw\"",
+        "id=\"const.MAX_SIDE\"",
+        "MAX_SIDE = 100",
+        "id=\"type.Shapes\"",
+        "<ul>\n<li>one</li>\n<li>two</li>\n</ul>",
+        "<pre><code class=\"language-uni\"><span class=\"kw\">assert</span> shapes.double(<span class=\"nu\">2</span>) == <span class=\"nu\">4</span></code></pre>",
+    ] {
+        assert!(page.contains(want), "shapes.html lacks {:?}:\n{}", want, page);
+    }
+    // Private items and fields are left out.
+    assert!(!page.contains("private_helper") && !page.contains("hidden"), "{}", page);
+    let main = s.read("site/main.html");
+    assert!(main.contains("<a href=\"shapes.html#struct.Point\">Point</a>"), "{}", main);
+    let index = s.read("site/index.html");
+    assert!(index.contains("<a href=\"shapes.html\"><code>shapes</code></a>") && index.contains("Shapes on a plane."), "{}", index);
+    let search = json::parse(&s.read("site/search-index.json")).expect("the index is JSON");
+    let names: Vec<&str> = search.items().iter().filter_map(|e| e.get("n").str()).collect();
+    for want in ["shapes", "shapes.Point", "shapes.Point.norm", "shapes.Shape.Circle", "shapes.double", "main.origin"] {
+        assert!(names.contains(&want), "{:?}", names);
+    }
+    assert!(s.read("site/search-index.js").starts_with("var UNI_SEARCH = ["));
+    assert!(s.read("site/search.js").contains("UNI_SEARCH"));
+    links_resolve(&s.path("site"));
+}
+
+/// Every `href` in the pages that is not a web address names a page that exists and, after
+/// `#`, an `id` in it. Nothing is loaded from elsewhere.
+fn links_resolve(dir: &Path) {
+    let mut pages: HashMap<String, String> = HashMap::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "html") {
+            pages.insert(p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read_to_string(&p).unwrap());
+        }
+    }
+    let mut checked = 0;
+    for (name, html) in &pages {
+        assert!(!html.contains("src=\"http") && !html.contains("href=\"http://") && !html.contains("<link rel=\"stylesheet\" href=\"http"), "{} loads something from elsewhere", name);
+        for part in html.split("href=\"").skip(1) {
+            let target = &part[..part.find('"').unwrap()];
+            if target.starts_with("http") || target.ends_with(".css") {
+                continue;
+            }
+            let (file, anchor) = target.split_once('#').unwrap_or((target, ""));
+            let file = if file.is_empty() { name.as_str() } else { file };
+            let page = pages.get(file).unwrap_or_else(|| panic!("{} links to {}, which does not exist", name, target));
+            if !anchor.is_empty() {
+                assert!(page.contains(&format!("id=\"{}\"", anchor)), "{} links to {}, which has no such id", name, target);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "only {} links", checked);
+}
+
+/// `uni doc --std` documents the standard library: a page per module, every link resolving.
+#[test]
+fn doc_pages_for_the_standard_library() {
+    let s = Scratch::new("docstd", &[]);
+    std::fs::create_dir_all(&s.0).unwrap();
+    let out = s.uni(&["doc", "--std", "-o", "std"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let json_page = s.read("std/json.html");
+    assert!(json_page.contains("id=\"fn.parse\"") && json_page.contains("id=\"Value.get\"") && json_page.contains("Reads JSON text."), "{}", json_page);
+    let http = s.read("std/http.html");
+    assert!(http.contains("<a href=\"http.html#struct.Request\">Request</a>"), "signatures link their types");
+    links_resolve(&s.path("std"));
+}
+
+/// The language server shows a declaration's `///` comment in hover and in completion.
+#[test]
+fn doc_comments_in_the_language_server() {
+    struct Lsp {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+        next: i64,
+    }
+    impl Lsp {
+        fn send(&mut self, m: Json) {
+            let body = m.text();
+            write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+            self.stdin.flush().unwrap();
+        }
+        fn request(&mut self, method: &str, params: Json) -> Json {
+            self.next += 1;
+            let id = self.next;
+            self.send(obj([("jsonrpc", "2.0".into()), ("id", id.into()), ("method", method.into()), ("params", params)]));
+            loop {
+                let mut n = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(self.stdout.read_line(&mut line).unwrap() > 0, "the server stopped");
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        n = v.trim().parse().unwrap();
+                    }
+                }
+                let mut buf = vec![0u8; n];
+                self.stdout.read_exact(&mut buf).unwrap();
+                let m = json::parse(std::str::from_utf8(&buf).unwrap()).unwrap();
+                if m.get("id").int() == Some(id) {
+                    return m.get("result").clone();
+                }
+            }
+        }
+    }
+    impl Drop for Lsp {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+        }
+    }
+    let s = Scratch::new("lsp", &[("shapes.uni", SHAPES), ("main.uni", MAIN)]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uni")).arg("lsp").current_dir(&s.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut c = Lsp { child, stdin, stdout, next: 0 };
+    c.request("initialize", obj([("capabilities", obj([]))]));
+    let uri = format!("file://{}", s.path("main.uni").canonicalize().unwrap().display());
+    let doc = obj([("uri", uri.as_str().into())]);
+    // Hover over `double` in `shapes.double(...)`.
+    let line = MAIN.lines().position(|l| l.contains("shapes.double")).unwrap();
+    let col = MAIN.lines().nth(line).unwrap().find("double").unwrap() + 1;
+    let hover = c.request("textDocument/hover", obj([("textDocument", doc.clone()), ("position", obj([("line", line.into()), ("character", col.into())]))]));
+    let value = hover.get("contents").get("value").str().unwrap_or("").to_string();
+    assert!(value.contains("fn double(n: i64): i64") && value.contains("Doubles a number.") && value.contains("- one") && !value.contains("///"), "{:?}", hover);
+    // Completion after `shapes.`, typed on a line of its own: each item with its comment.
+    let typed = MAIN.replace("fn main() {\n", "fn main() {\n    shapes.\n");
+    let open = obj([("uri", uri.as_str().into()), ("languageId", "uni".into()), ("version", 1i64.into()), ("text", typed.as_str().into())]);
+    c.send(obj([("jsonrpc", "2.0".into()), ("method", "textDocument/didOpen".into()), ("params", obj([("textDocument", open)]))]));
+    let line = typed.lines().position(|l| l == "    shapes.").unwrap();
+    let items = c.request("textDocument/completion", obj([("textDocument", doc), ("position", obj([("line", line.into()), ("character", 11i64.into())]))]));
+    let double = items.items().iter().find(|i| i.get("label").str() == Some("double")).unwrap_or_else(|| panic!("{:?}", items));
+    assert_eq!(double.get("documentation").get("kind").str(), Some("markdown"));
+    assert!(double.get("documentation").get("value").str().unwrap_or("").starts_with("Doubles a number."), "{:?}", double);
+    let point = items.items().iter().find(|i| i.get("label").str() == Some("Point")).unwrap_or_else(|| panic!("{:?}", items));
+    assert_eq!(point.get("documentation").get("value").str(), Some("A point."));
+}
+
+// ---------- doc tests ----------
+
+/// The ```uni blocks of documentation comments run as tests: a block without `main` is a
+/// test body, one with `main` a program; `ignore` skips one and `no_run` only builds it. A
+/// failure names the file and the line in the comment.
+#[test]
+fn doc_tests_pass_and_fail() {
+    let lib = r#"//! Numbers.
+//!
+//! ```uni
+//! assert numbers.half(4) == 2
+//! ```
+
+/// Half of `n`.
+///
+/// ```uni
+/// print(numbers.half(10))
+/// assert numbers.half(3) == 2
+/// ```
+///
+/// ```uni,ignore
+/// this is not Uni
+/// ```
+///
+/// ```uni,no_run
+/// import numbers
+///
+/// fn main() {
+///     while true {}
+/// }
+/// ```
+///
+/// ```uni
+/// import numbers
+///
+/// fn main() {
+///     print("half of 8 is {numbers.half(8)}")
+/// }
+/// ```
+pub fn half(n: i64): i64 {
+    return n / 2
+}
+
+test "plain" {
+    assert half(2) == 1
+}
+"#;
+    let s = Scratch::new("doctest", &[("numbers.uni", lib)]);
+    let out = s.uni(&["test", "numbers.uni"], &[]);
+    assert_eq!(
+        text(&out.stdout),
+        "ok      plain\nok      doc module (line 3)\n5\nFAILED  doc half (line 9)\nignored doc half (line 14)\nok      doc half (line 18)\nhalf of 8 is 4\nok      doc half (line 26)\n4 passed, 1 failed, 1 ignored\n"
+    );
+    let err = text(&out.stderr);
+    assert!(err.contains("assertion failed: numbers.half(3) == 2") && err.contains("--> numbers.uni:11:"), "{}", err);
+    assert_eq!(out.status.code(), Some(1));
+    // A block that does not compile is reported at its line too.
+    let broken = lib.replace("assert numbers.half(3) == 2", "assert numbers.halve(3) == 2");
+    std::fs::write(s.path("numbers.uni"), broken).unwrap();
+    let out = s.uni(&["test", "numbers.uni", "--filter", "doc"], &[]);
+    let err = text(&out.stderr);
+    assert!(err.contains("numbers.uni:11:") && err.contains("halve"), "{}", err);
+    assert!(text(&out.stdout).contains("1 file did not build"), "{}", text(&out.stdout));
+}
+
+/// The examples in the standard library's comments all pass.
+#[test]
+fn standard_library_doc_tests() {
+    let s = Scratch::new("stddoc", &[]);
+    std::fs::create_dir_all(&s.0).unwrap();
+    let out = s.uni(&["test", "--std"], &[]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, text(&out.stderr));
+    assert!(stdout.contains("ok      doc module (line 3)") && stdout.contains("<std>/json.uni"), "{}", stdout);
+}
+
+// ---------- the test runner ----------
+
+const SLOW: &str = r#"import time
+
+test "first" {
+    time.sleep_blocking(400)
+    print("first done")
+}
+
+test "second" {
+    time.sleep_blocking(10)
+    print("second done")
+}
+
+test "third" {
+    time.sleep_blocking(400)
+}
+
+test "fourth" {
+    time.sleep_blocking(400)
+}
+"#;
+
+/// Tests run at the same time with `--jobs`, and their results still come in the order they
+/// are written, each test's output before its line.
+#[test]
+fn tests_run_in_parallel_in_a_stable_order() {
+    let s = Scratch::new("jobs", &[("slow.uni", SLOW)]);
+    // Built once first, so the times below are the tests'.
+    let _ = s.uni(&["test", "slow.uni", "--filter", "second"], &[]);
+    let want = "first done\nok      first\nsecond done\nok      second\nok      third\nok      fourth\n4 passed, 0 failed\n";
+    let started = Instant::now();
+    let out = s.uni(&["test", "slow.uni", "--jobs", "4"], &[]);
+    let parallel = started.elapsed();
+    assert_eq!(text(&out.stdout), want, "{}", text(&out.stderr));
+    let started = Instant::now();
+    let out = s.uni(&["test", "slow.uni", "-j", "1"], &[]);
+    let serial = started.elapsed();
+    assert_eq!(text(&out.stdout), want);
+    assert!(serial >= Duration::from_millis(1200), "{:?}", serial);
+    assert!(parallel < serial - Duration::from_millis(400), "--jobs 4 took {:?}, --jobs 1 {:?}", parallel, serial);
+    let bad = s.uni(&["test", "slow.uni", "--jobs", "0"], &[]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+/// `@serial` tests run with no other test running.
+#[test]
+fn serial_tests_run_alone() {
+    let mut src = String::from("import fs\nimport time\n\n@blocking\nfn alone(name: str): Result<void> {\n    assert !fs.exists(\"busy\")\n    fs.write_text(\"busy\", name)?\n    time.sleep_blocking(150)\n    fs.remove(\"busy\")?\n}\n\n@blocking\nfn together(): Result<void> {\n    time.sleep_blocking(100)\n    assert !fs.exists(\"busy\")\n}\n");
+    for i in 0..3 {
+        src.push_str(&format!("\n@serial\ntest \"alone {}\" {{\n    alone(\"{}\")?\n}}\n\ntest \"shared {}\" {{\n    together()?\n}}\n", i, i, i));
+    }
+    let s = Scratch::new("serial", &[("serial.uni", &src)]);
+    let out = s.uni(&["test", "serial.uni", "--jobs", "4"], &[]);
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(text(&out.stdout).ends_with("6 passed, 0 failed\n"), "{}", text(&out.stdout));
+    // An attribute a test cannot have.
+    std::fs::write(s.path("serial.uni"), "@fast\ntest \"x\" {\n}\n").unwrap();
+    let out = s.uni(&["check", "serial.uni"], &[]);
+    assert!(text(&out.stderr).contains("error[E0006]: unknown attribute `@fast` on a test"), "{}", text(&out.stderr));
+}
+
+const HANGS: &str = r#"test "quick" {
+    assert 1 + 1 == 2
+}
+
+test "forever" {
+    var i = 0
+    while true {
+        i += 1
+    }
+}
+
+@timeout(0.5)
+test "limited" {
+    var i = 0
+    while true {
+        i += 1
+    }
+}
+"#;
+
+/// A test that runs too long is stopped and reported as a failure with its name; the others
+/// go on. `--timeout` sets a limit for every test and `@timeout(SECONDS)` one for a test.
+#[test]
+fn timeouts() {
+    let s = Scratch::new("timeout", &[("hangs.uni", HANGS)]);
+    let started = Instant::now();
+    let out = s.uni(&["test", "hangs.uni", "--timeout", "1"], &[]);
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(text(&out.stdout), "ok      quick\nFAILED  forever\nFAILED  limited\n1 passed, 2 failed\n");
+    let err = text(&out.stderr);
+    assert!(err.contains("`forever` ran for more than 1s and was stopped") && err.contains("`limited` ran for more than 0.5s and was stopped"), "{}", err);
+    let bad = s.uni(&["test", "hangs.uni", "--timeout", "soon"], &[]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+const MIXED: &str = r#"test "adds" {
+    assert 1 + 1 == 2
+}
+
+test "fails <here>" {
+    print("about to fail")
+    assert 1 + 1 == 3
+}
+
+test "after" {
+    assert true
+}
+"#;
+
+/// `--format json` writes one object per test and a summary; `--format junit` writes JUnit
+/// XML; `--list` names the tests without building anything; `--fail-fast` stops at the
+/// first failure.
+#[test]
+fn machine_readable_output_list_and_fail_fast() {
+    let s = Scratch::new("formats", &[("mixed.uni", MIXED), ("other.uni", "test \"other\" {\n    assert true\n}\n")]);
+    let out = s.uni(&["test", "mixed.uni", "--format", "json"], &[]);
+    let lines: Vec<Json> = text(&out.stdout).lines().map(|l| json::parse(l).unwrap_or_else(|| panic!("not JSON: {}", l))).collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0].get("type").str(), Some("test"));
+    assert_eq!(lines[0].get("name").str(), Some("adds"));
+    assert_eq!(lines[0].get("result").str(), Some("ok"));
+    assert_eq!(lines[0].get("file").str(), Some("mixed.uni"));
+    assert_eq!(lines[1].get("result").str(), Some("failed"));
+    assert_eq!(lines[1].get("stdout").str(), Some("about to fail\n"));
+    assert!(lines[1].get("stderr").str().unwrap().contains("assertion failed: 1 + 1 == 3"));
+    assert!(matches!(lines[1].get("duration_ms"), Json::Num(_)));
+    assert_eq!(lines[3].get("type").str(), Some("summary"));
+    assert_eq!(lines[3].get("passed").int(), Some(2));
+    assert_eq!(lines[3].get("failed").int(), Some(1));
+
+    let out = s.uni(&["test", ".", "--format", "junit"], &[]);
+    let xml = text(&out.stdout);
+    assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"uni test\" tests=\"4\" failures=\"1\""), "{}", xml);
+    assert!(xml.contains("<testsuite name=\"mixed.uni\" tests=\"3\" failures=\"1\" skipped=\"0\""), "{}", xml);
+    assert!(xml.contains("<testcase name=\"fails &lt;here&gt;\" classname=\"mixed.uni\""), "{}", xml);
+    assert!(xml.contains("<failure message=\"failed\">panic: assertion failed: 1 + 1 == 3"), "{}", xml);
+    assert!(xml.contains("<system-out>about to fail\n</system-out>"), "{}", xml);
+    assert!(xml.contains("<testsuite name=\"other.uni\" tests=\"1\" failures=\"0\""), "{}", xml);
+    assert!(xml.trim_end().ends_with("</testsuites>"));
+
+    let started = Instant::now();
+    let out = s.uni(&["test", ".", "--list"], &[("UNI_CACHE_DIR", "/nonexistent/cache")]);
+    assert_eq!(text(&out.stdout), "mixed.uni: adds\nmixed.uni: fails <here>\nmixed.uni: after\nother.uni: other\n");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let out = s.uni(&["test", "mixed.uni", "--list", "--filter", "a"], &[]);
+    assert_eq!(text(&out.stdout), "adds\nfails <here>\nafter\n");
+
+    let out = s.uni(&["test", ".", "--fail-fast", "--jobs", "1"], &[]);
+    assert_eq!(text(&out.stdout), "mixed.uni\nok      adds\nabout to fail\nFAILED  fails <here>\n1 passed, 1 failed (in 1 file)\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+/// `--coverage` counts the lines the tests ran, through gcc's coverage and gcov, prints a
+/// line per file and writes lcov. Skipped where the toolchain has no coverage.
+#[test]
+fn coverage() {
+    let lib = "pub fn sign(n: i64): i64 {\n    if n < 0 {\n        return -1\n    }\n    if n == 0 {\n        return 0\n    }\n    return 1\n}\n";
+    let tests = "import lib\n\ntest \"signs\" {\n    assert lib.sign(5) == 1\n    assert lib.sign(-5) == -1\n}\n";
+    let s = Scratch::new("coverage", &[("lib.uni", lib), ("lib_test.uni", tests)]);
+    let out = s.uni(&["test", "lib_test.uni", "--coverage", "--coverage-out", "cov.lcov"], &[]);
+    if out.status.code() == Some(2) && text(&out.stderr).contains("--coverage` needs") {
+        eprintln!("skipped: {}", text(&out.stderr).trim());
+        return;
+    }
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, text(&out.stderr));
+    assert!(stdout.contains("coverage\n") && stdout.contains("lib.uni ") && stdout.contains("80.0%  4/5 lines"), "{}{}", stdout, text(&out.stderr));
+    let lcov = s.read("cov.lcov");
+    let lib_record = lcov.split("end_of_record").find(|r| r.contains("SF:lib.uni")).unwrap_or_else(|| panic!("{}", lcov));
+    for want in ["DA:2,2", "DA:3,1", "DA:5,1", "DA:6,0", "DA:8,1", "LF:5", "LH:4"] {
+        assert!(lib_record.contains(want), "{} lacks {}", lib_record, want);
+    }
+    // A missing gcov is a clear error.
+    let out = s.uni(&["test", "lib_test.uni", "--coverage"], &[("UNI_GCOV", "no-such-gcov")]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("`no-such-gcov` is not installed"), "{}", text(&out.stderr));
+}
+
+// ---------- benchmarks ----------
+
+/// `uni bench` times each `@bench` function in a release build: the median time per call,
+/// with its spread. `bench.keep` keeps the work from being optimized away.
+#[test]
+fn benchmarks() {
+    let src = r#"import bench
+
+fn sum_to(n: i64): i64 {
+    var t = 0
+    for i in 0..n {
+        t += i
+    }
+    return t
+}
+
+@bench
+fn sum_small() {
+    _ = bench.keep(sum_to(bench.keep(1000)))
+}
+
+@bench
+fn fill_large() {
+    var xs = List<i64>.new()
+    for i in 0..bench.keep(100000) {
+        xs.push(i)
+    }
+    _ = bench.keep(xs.len)
+}
+
+test "sums" {
+    assert sum_to(4) == 6
+}
+"#;
+    let s = Scratch::new("bench", &[("sums.uni", src)]);
+    let out = s.uni(&["bench", "sums.uni"], &[("UNI_BENCH_MS", "100")]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, text(&out.stderr));
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "sums.uni");
+    assert!(lines[1].starts_with("bench   sum_small") && lines[1].contains("/call  ± "), "{}", stdout);
+    assert!(lines[2].starts_with("bench   fill_large"), "{}", stdout);
+    assert_eq!(lines[3], "2 benchmarks in 1 file");
+    let out = s.uni(&["bench", "sums.uni", "--format", "json", "--filter", "fill"], &[("UNI_BENCH_MS", "100")]);
+    let rows: Vec<Json> = text(&out.stdout).lines().map(|l| json::parse(l).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "{}", text(&out.stdout));
+    assert_eq!(rows[0].get("name").str(), Some("fill_large"));
+    let num = |k: &str| match rows[0].get(k) {
+        Json::Num(n) => *n,
+        other => panic!("{}: {:?}", k, other),
+    };
+    // Filling a list of 100000 numbers takes more than a microsecond.
+    assert!(num("median_ns") > 1000.0 && num("min_ns") <= num("median_ns") && num("median_ns") <= num("max_ns") && num("samples") >= 5.0, "{:?}", rows[0]);
+    // The tests are still tests.
+    let t = s.uni(&["test", "sums.uni"], &[]);
+    assert_eq!(text(&t.stdout), "ok      sums\n1 passed, 0 failed\n");
+    // A benchmark takes no arguments and returns nothing.
+    std::fs::write(s.path("sums.uni"), "@bench\nfn bad(n: i64): i64 {\n    return n\n}\n").unwrap();
+    let out = s.uni(&["check", "sums.uni"], &[]);
+    assert!(text(&out.stderr).contains("error[E0006]: `@bench` is for a function with no parameters that returns nothing"), "{}", text(&out.stderr));
+}

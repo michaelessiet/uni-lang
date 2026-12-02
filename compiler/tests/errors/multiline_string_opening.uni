@@ -1,0 +1,6 @@
+fn main() {
+    const text = """first line
+        last line
+        """
+    print(text)
+}

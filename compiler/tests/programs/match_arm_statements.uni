@@ -1,0 +1,85 @@
+import time
+
+struct Tally {
+    total: i64
+    misses: i64
+}
+
+fn sum(xs: [i64?]): i64 {
+    var total = 0
+    for x in xs {
+        match x {
+            Some(v) => total += v
+            None => return 0
+        }
+    }
+    return total
+}
+
+fn count(xs: [i64?]): Tally {
+    var t = Tally { total: 0, misses: 0 }
+    for x in xs {
+        match x {
+            Some(v) if v < 0 => break
+            Some(0) => continue
+            Some(v) => t.total += v
+            None => t.misses += 1
+        }
+    }
+    return t
+}
+
+fn first_even(xs: [i64]): i64 {
+    for x in xs {
+        const half = match x % 2 {
+            0 => x / 2
+            _ => continue
+        }
+        return half
+    }
+    return -1
+}
+
+fn label(n: i64): str {
+    var out = "small"
+    match n {
+        0 => out = "zero", 1 => return "one"
+        _ if n > 100 => out = "big"
+        _ => {}
+    }
+    return out
+}
+
+fn odd_sum(xs: [i64]): i64 {
+    var t = 0
+    for x in xs {
+        t += if x % 2 == 1 { x } else { continue }
+    }
+    return t
+}
+
+async fn wait_sum(xs: List<i64?>): i64 {
+    var total = 0
+    for x in xs {
+        await time.sleep(0)
+        match x {
+            Some(v) => total += v
+            None => return -1
+        }
+    }
+    return total
+}
+
+async fn main() {
+    print(sum([Some(1), Some(2)]))
+    print(sum([Some(1), None]))
+    print(count([Some(1), None, Some(0), Some(5), Some(-1), Some(9)]))
+    print(first_even([3, 5, 8, 10]))
+    print(label(0))
+    print(label(1))
+    print(label(500))
+    print(label(7))
+    print(odd_sum([1, 2, 3]))
+    print(await wait_sum([Some(1), Some(2)]))
+    print(await wait_sum([Some(1), None]))
+}

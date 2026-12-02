@@ -1,0 +1,62 @@
+// Decompressing any bytes as gzip, zlib, raw deflate or either, all at once and in two pieces
+// through a decoder, and with a small max_output. The first byte says where the bytes after it
+// are cut in two, and the limit.
+// dict: \x1f\x8b\x08 \x78\x9c \x78\x01 \x78\xda \x00\x00\xff\xff \x03\x00
+import compress
+import fuzzlib
+
+fn pieces(data: [u8], cut: i64): Result<i64> {
+    const d = compress.decoder()?
+    var n = d.write(data[0..cut])?.len
+    n += d.write(data[cut..data.len])?.len
+    n += d.finish()?.len
+    return n
+}
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const body = data[1..data.len]
+    const cut = (data[0] as i64 * body.len) / 256
+    const whole = compress.decode(body)
+    _ = compress.gzip_decode(body)
+    _ = compress.zlib_decode(body)
+    _ = compress.deflate_decode(body)
+    const split = pieces(body, cut)
+    match whole {
+        Ok(out) => {
+            match split {
+                Ok(n) => {
+                    if n != out.len {
+                        panic("FUZZ: decoding in pieces gave {n} bytes, all at once {out.len}")
+                    }
+                }
+                Err(e) => panic("FUZZ: decoding in pieces failed where all at once did not: {e.message}"),
+            }
+        }
+        Err(_) => {}
+    }
+    // The output limit: never more than it, and an error exactly when the whole is larger.
+    const limit = (data[0] as i64) * 16 + 1
+    match compress.decode(body, max_output: limit) {
+        Ok(out) => {
+            if out.len > limit {
+                panic("FUZZ: decoding gave {out.len} bytes, more than max_output {limit}")
+            }
+        }
+        Err(e) => {
+            if e.message.contains("the limit") && (whole.ok()?.len ?? limit + 1) <= limit {
+                panic("FUZZ: decoding failed for max_output {limit} where the whole fits")
+            }
+        }
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

@@ -1,0 +1,6 @@
+interface Store {
+    async fn save(self, mut items: List<i64>)
+}
+
+fn main() {
+}

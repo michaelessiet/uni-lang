@@ -1,0 +1,6 @@
+error[E0101]: expected `i64`, found `i32`
+  --> compiler/tests/conformance/04_no_implicit_numeric.uni:4:20
+   |
+ 4 |     const y: i64 = x
+   |                    ^ an `i64` is needed here
+suggestion: convert the value: add ` as i64` after `x`

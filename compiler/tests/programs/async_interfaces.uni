@@ -1,0 +1,88 @@
+// Interfaces with async and `@blocking` methods, and parameters with defaults.
+import time
+
+interface Store {
+    async fn put(self, key: str, values: [i64] = []): Result<i64>
+    async fn describe(self): String
+    @blocking
+    fn put_blocking(self, key: str): Result<i64>
+    fn name(self, upper: bool = false): String
+}
+
+struct Memory implements Store {
+    label: String
+    log: Mutex<List<String>>
+
+    pub async fn put(self, key: str, values: [i64] = []): Result<i64> {
+        await time.sleep(1)
+        if key == "" {
+            return error("{self.label}: an empty key")
+        }
+        self.log.lock().push("{key}={values}")
+        return values.len
+    }
+
+    pub async fn describe(self): String {
+        return "{self.label} holds {self.log.lock().len}"
+    }
+
+    @blocking
+    pub fn put_blocking(self, key: str): Result<i64> {
+        time.sleep_blocking(1)
+        self.log.lock().push(key.copy())
+        return 0
+    }
+
+    pub fn name(self, upper: bool = false): String {
+        return if upper { self.label.to_upper() } else { self.label.copy() }
+    }
+}
+
+// Through a method table.
+async fn fill(s: Box<any Store>): Result<void> {
+    var key = "a".copy()
+    const first = s.put(key, [1, 2, 3])
+    // The task has its own copy of the key.
+    key = "changed".copy()
+    print("first: {await first?}")
+    print("defaults: {await s.put("b")?}")
+    print("by name: {await s.put("c", values: [4])?}")
+    print("error: {await s.put("")}")
+    print(await s.describe())
+    print("{s.name()} {s.name(upper: true)} {key}")
+}
+
+// One copy per type, through a bound.
+async fn fill_generic<T: Store>(own s: T): Result<void> {
+    print("generic: {await s.put("d", [5, 6])?}")
+    print(await s.describe())
+}
+
+// Held in a struct, called by its async method.
+struct App {
+    store: Box<any Store>
+
+    pub async fn run(self): Result<i64> {
+        return await self.store.put("g", [7])
+    }
+}
+
+@blocking
+fn sync_side(s: Box<any Store>): Result<void> {
+    print("blocking: {s.put_blocking("h")?}")
+}
+
+async fn main(): Result<void> {
+    const log = Mutex.new(List<String>.new())
+    const s: Box<any Store> = Box.new(Memory { label: "mem", log: log })
+    await fill(s.copy())?
+    await fill_generic(Memory { label: "gen", log: Mutex.new(List<String>.new()) })?
+    const app = App { store: s.copy() }
+    print("app: {await app.run()?}")
+    // A task that is never awaited is cancelled.
+    const dropped = s.put("never")
+    dropped.cancel()
+    const m = Memory { label: "thread", log: log }
+    print(await spawn(() => sync_side(Box.new(m.copy()))))
+    print(log.lock())
+}

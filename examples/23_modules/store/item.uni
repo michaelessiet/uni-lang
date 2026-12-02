@@ -4,7 +4,7 @@ pub enum Category {
 }
 
 pub struct Item {
-    name: String
-    price_cents: i64
-    category: Category
+    pub name: String
+    pub price_cents: i64
+    pub category: Category
 }

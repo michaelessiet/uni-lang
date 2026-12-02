@@ -11,6 +11,12 @@ python3 bench/run.py --runs 3 --only fib,trees
 For a larger, everyday workload (text, files, parsing, hash maps, sorting,
 threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 
+For the language server on a large project, see [lsp/](#the-language-server) below; for
+compile time and memory on large generated projects, [compile/](#compile-time). For the
+standard library under sustained load (the http server and client, the database pools, soak
+tests for leaks, the async runtime under stress), see [load/](load/) and
+[docs/performance.md](../docs/performance.md).
+
 ## What is measured
 
 Five kernels, each written in C, C++, Rust, hand-written ARM64 assembly and
@@ -92,3 +98,48 @@ and rustc 1.95. Median of 7 runs, in seconds; full data in `baseline.json`.
 
 The `dot` row is why `@reorder` exists: the assembly version sums in a
 different order, which a C compiler may not do on its own.
+
+## The language server
+
+`lsp/gen_project.py` writes a project of 50 modules and about 50,000 lines that
+import one another, and `lsp/measure.py` drives `uni lsp` on it as an editor
+does: it changes a line of one module, then times the errors for the change,
+hover and completion asked right after a change, and completion after a burst
+of keystrokes.
+
+```
+python3 bench/lsp/gen_project.py /tmp/big
+python3 bench/lsp/measure.py /tmp/big --rounds 20
+```
+
+On a shared Linux x86-64 machine, medians of two runs of each, measured one after the other
+(the machine's speed varied between the runs by about a third):
+
+| | Before | After |
+|---|---|---|
+| Errors after an edit | 1112, 1505 ms | 229, 316 ms |
+| Hover after an edit | 1108, 1450 ms | 184, 244 ms |
+| Completion after `x.` | 2162, 2768 ms | 150, 202 ms |
+| Completion after 10 keystrokes | 1076, 1471 ms | 142, 195 ms |
+| Hover, nothing changed | 0.6 ms | 0.7 ms |
+
+"After" is: no description of every struct and enum for each parameter and
+`match` (which also made `uni check` faster), what may follow a dot worked out
+once per type and per module, unchanged files not parsed again, old analyses freed on another
+thread, completion after a dot read from the existing analysis, and requests
+the editor cancels left unanswered. "Errors after an edit" includes a 50 ms
+pause the server waits for typing to stop.
+
+## Compile time
+
+`compile/gen.py` writes generated projects of 1,000 to 200,000 lines, and the pathological
+shapes (a 5,000-line function, deep nesting, a 2,000-variant enum, long method chains, a
+generic used with 300 types, a large constant table). `compile/measure.py` times `uni check`,
+debug builds (cold, warm, after a one-line edit) and release builds of each, with the time of
+each phase from `UNI_TIMINGS=1` and the peak memory; `compile/lsp_edit.py` times the language
+server's errors after an edit; `compile/ci_guard.py` is the check CI runs. The numbers are in
+[docs/compile-performance.md](../docs/compile-performance.md).
+
+```
+python3 bench/compile/measure.py lines50k enum2000
+```

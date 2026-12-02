@@ -26,8 +26,9 @@
   CodeMirror.defineMode("uni", function (config) {
     var indentUnit = config.indentUnit
 
-    // What the tokenizer is inside of: "string", "cstring", or a number, the
-    // depth of braces inside a string interpolation.
+    // What the tokenizer is inside of: "string", "cstring", "triple" (a
+    // multi-line string), or a number, the depth of braces inside a string
+    // interpolation.
     function top(state) {
       return state.stack.length ? state.stack[state.stack.length - 1] : null
     }
@@ -48,6 +49,23 @@
       return "string"
     }
 
+    // A multi-line string: `"` and `""` are text, and it ends at `"""`.
+    function tokenTriple(stream, state) {
+      if (stream.match('"""')) {
+        state.stack.pop()
+        return "string"
+      }
+      if (stream.match(escape)) return "string-2"
+      if (stream.eat("\\")) return "string"
+      if (stream.eat("{")) {
+        state.stack.push(0)
+        return "bracket"
+      }
+      stream.next()
+      stream.eatWhile(/[^"\\{]/)
+      return "string"
+    }
+
     function tokenCode(stream, state) {
       if (stream.eatSpace()) return null
       var inside = top(state), ch = stream.peek()
@@ -63,6 +81,10 @@
       if (ch == "/" && stream.match("//")) {
         stream.skipToEnd()
         return "comment"
+      }
+      if (ch == '"' && stream.match('"""')) {
+        state.stack.push("triple")
+        return "string"
       }
       if (ch == '"') {
         stream.next()
@@ -89,6 +111,8 @@
         if (afterFn) return "def"
         if (stream.match(/^[ \t]*:(?!:)/, false) && (keywords.propertyIsEnumerable(word) || state.inType)) return "property"
         if (keywords.propertyIsEnumerable(word)) return "keyword"
+        // `select` is a keyword only before the `{` of a select statement.
+        if (word == "select" && stream.match(/^[ \t]*\{/, false)) return "keyword"
         if (atoms.propertyIsEnumerable(word)) return "atom"
         if (builtinTypes.propertyIsEnumerable(word)) return "type"
         if (/^[A-Z][A-Z0-9_]+$/.test(word)) return "variable-2"
@@ -127,11 +151,12 @@
       },
 
       token: function (stream, state) {
-        // A string never runs past its line.
+        // A string never runs past its line, except a multi-line one.
         if (stream.sol()) {
-          while (state.stack.length) state.stack.pop()
+          while (state.stack.length && top(state) != "triple") state.stack.pop()
         }
         var inside = top(state), style
+        if (inside == "triple") return tokenTriple(stream, state)
         if (inside == "string") return tokenString(stream, state, true)
         if (inside == "cstring") return tokenString(stream, state, false)
         var depthBefore = state.depth

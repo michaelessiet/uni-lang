@@ -1,0 +1,6 @@
+error[E0702]: `select` may wait, so `next` must be marked `@blocking`
+  --> compiler/tests/conformance/21_select_not_blocking.uni:6:5
+   |
+ 6 |     select {
+   |     ^^^^^^^^ this call may wait on I/O
+fix: add `@blocking` before `fn next` on line 5

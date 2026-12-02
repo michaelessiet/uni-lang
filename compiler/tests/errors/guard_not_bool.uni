@@ -1,0 +1,7 @@
+fn main() {
+    const n = 4
+    match n {
+        x if x % 2 => print("odd")
+        _ => print("even")
+    }
+}

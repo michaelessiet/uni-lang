@@ -1,0 +1,1199 @@
+//! TOML 1.0 configuration files: reading them into values, and writing values back.
+//!
+//! A document is a table of keys to values. Tables keep the order their keys were written in.
+//! Dates and times are kept as text in RFC 3339 form; `to_date` reads one into a
+//! `date.DateTime`.
+//!
+//! ```uni
+//! const doc = toml.parse("""
+//!     title = "notes"
+//!
+//!     [server]
+//!     host = "0.0.0.0"
+//!     port = 8080
+//!     timeouts = \{ read = 5.0, write = 10.0 \}
+//!
+//!     [[users]]
+//!     name = "ada"
+//!     [[users]]
+//!     name = "grace"
+//!     """)?
+//! assert doc.get("title")?.as_text() == Some("notes")
+//! assert doc.get("server")?.get("port")?.as_int() == Some(8080)
+//! assert doc.get_path("server.timeouts.write")?.as_float() == Some(10.0)
+//! assert doc.get("users")?.at(1)?.get("name")?.as_text() == Some("grace")
+//! ```
+import date
+import json
+
+/// A TOML value. Printing one writes it as TOML would inline it: `"text"`, `[1, 2]`,
+/// `{ a = 1 }`.
+pub enum Value implements Display {
+    /// A string.
+    Text(value: String)
+    /// An integer.
+    Int(value: i64)
+    /// A floating-point number, `inf` and `nan` included.
+    Float(value: f64)
+    /// `true` or `false`.
+    Bool(value: bool)
+    /// A date, a time or both, as RFC 3339 text with `T` and `Z` in upper case:
+    /// `1979-05-27T07:32:00Z`, `1979-05-27T07:32:00` (local), `1979-05-27` or `07:32:00`.
+    Date(text: String)
+    /// An array.
+    Array(items: List<Value>)
+    /// Keys and values, in the order they were written.
+    Table(fields: Map<String, Value>)
+
+    /// A copy of a table's value for `key`; `None` when there is none or this is not a table.
+    pub fn get(self, key: str): Value? {
+        return match self {
+            Table(fields) => fields.get(key).copy(),
+            _ => None,
+        }
+    }
+
+    /// A value found through tables by keys joined with `.`, as `server.port`. Keys with a `.`
+    /// in them cannot be reached this way; use `get`.
+    pub fn get_path(self, path: str): Value? {
+        var cur = self.copy()
+        for key in path.split(".") {
+            cur = cur.get(key)?
+        }
+        return cur
+    }
+
+    /// A copy of an array's element.
+    pub fn at(self, index: i64): Value? {
+        return match self {
+            Array(items) => if index >= 0 && index < items.len { Some(items[index].copy()) } else { None },
+            _ => None,
+        }
+    }
+
+    /// The text of a string.
+    pub fn as_text(self): String? {
+        return match self {
+            Text(s) => Some(s.copy()),
+            _ => None,
+        }
+    }
+
+    /// The integer.
+    pub fn as_int(self): i64? {
+        return match self {
+            Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The number, from a float or an integer.
+    pub fn as_float(self): f64? {
+        return match self {
+            Float(x) => Some(x),
+            Int(n) => Some(n as f64),
+            _ => None,
+        }
+    }
+
+    /// The boolean.
+    pub fn as_bool(self): bool? {
+        return match self {
+            Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The elements of an array, copied.
+    pub fn as_array(self): List<Value>? {
+        return match self {
+            Array(items) => Some(items.copy()),
+            _ => None,
+        }
+    }
+
+    /// The fields of a table, copied.
+    pub fn as_table(self): Map<String, Value>? {
+        return match self {
+            Table(fields) => Some(fields.copy()),
+            _ => None,
+        }
+    }
+
+    /// A date with a time and an offset, a local date and time (taken as UTC), or a date alone
+    /// (midnight UTC), as a `date.DateTime`; an error for a time alone or another value.
+    /// It reads text, so it is `to_date` and gives a `Result`, where the `as_` methods give an
+    /// optional.
+    pub fn to_date(self): Result<date.DateTime> {
+        return match self {
+            Date(t) => if t.len >= 10 { date.parse(t) } else { error("the TOML time {t} has no date") },
+            _ => error("the TOML value is not a date"),
+        }
+    }
+
+    /// The old name of `to_date`.
+    @deprecated("use `to_date`: it reads text and can fail, so it gives a `Result`", replace: "to_date")
+    pub fn as_date(self): Result<date.DateTime> {
+        return self.to_date()
+    }
+
+    /// The keys of a table, in order; empty for other values.
+    pub fn keys(self): List<String> {
+        return match self {
+            Table(fields) => fields.keys().to_list(),
+            _ => List<String>.new(),
+        }
+    }
+
+    /// The number of elements of an array or fields of a table; 0 for other values.
+    pub fn len(self): i64 {
+        return match self {
+            Array(items) => items.len,
+            Table(fields) => fields.len,
+            _ => 0,
+        }
+    }
+
+    /// The same value as JSON: dates become strings, and `inf` and `nan` `null`.
+    pub fn to_json(self): json.Value {
+        return match self {
+            Text(s) => json.text(s),
+            Int(n) => json.int(n),
+            Float(x) => if x != x || x > 1.7976931348623157e308 || x < -1.7976931348623157e308 { json.Value.Null } else { json.number(x) },
+            Bool(b) => json.boolean(b),
+            Date(t) => json.text(t),
+            Array(items) => {
+                var a = json.array()
+                for it in items {
+                    a.push(it.to_json())
+                }
+                return a
+            }
+            Table(fields) => {
+                var o = json.object()
+                for k, v in fields {
+                    o.set(k, v.to_json())
+                }
+                return o
+            }
+        }
+    }
+
+    /// The value as TOML writes it inline.
+    pub fn display(self): String {
+        var out = String.new()
+        write_inline(mut out, self)
+        return out
+    }
+}
+
+/// Reads a TOML document into a `Table`. The error names the line and what is wrong:
+/// `invalid TOML on line 3: the key "port" is defined twice`.
+pub fn parse(text: str): Result<Value> {
+    var p = Parser { src: text.copy() }
+    p.nodes.push(Node { kind: TABLE, explicit: true })
+    p.document()?
+    return p.build(0)
+}
+
+/// Writes a table as a TOML document: plain keys first, then each table under a `[header]`,
+/// and arrays of tables as `[[header]]`; an error for a value that is not a table.
+///
+/// ```uni
+/// var server = Map<String, toml.Value>.new()
+/// server["port"] = toml.Value.Int(8080)
+/// var top = Map<String, toml.Value>.new()
+/// top["name"] = toml.Value.Text("notes")
+/// top["server"] = toml.Value.Table(server)
+/// const text = toml.encode(toml.Value.Table(top))?
+/// assert text == "name = \"notes\"\n\n[server]\nport = 8080\n"
+/// assert toml.parse(text)?.get_path("server.port")?.as_int() == Some(8080)
+/// ```
+pub fn encode(v: Value): Result<String> {
+    return match v {
+        Table(fields) => {
+            var out = String.new()
+            write_table(mut out, fields, "")
+            return out
+        }
+        _ => error("only a table can be written as a TOML document"),
+    }
+}
+
+// ---------- reading ----------
+
+const SCALAR: i64 = 0
+const TABLE: i64 = 1
+const ARRAY: i64 = 2
+const TABLES: i64 = 3
+const MAX_DEPTH: i64 = 128
+
+/// The document is built as nodes that refer to each other by index, so that a table can be
+/// found again from a header and changed, then turned into values at the end.
+struct Node {
+    kind: i64
+    // How many tables and arrays it is inside, so that building values cannot run out of stack.
+    depth: i64 = 0
+    value: Value = Value.Bool(false)
+    keys: Map<String, i64> = Map<String, i64>.new()
+    items: List<i64> = List<i64>.new()
+    // A table given by a header, which cannot be given again.
+    explicit: bool = false
+    // A table made by a dotted key, which a header cannot give.
+    dotted: bool = false
+    // An inline table or an array written as a value, which nothing can add to.
+    frozen: bool = false
+}
+
+struct Parser {
+    src: String
+    at: i64 = 0
+    line: i64 = 1
+    nodes: List<Node> = List<Node>.new()
+    // The table key-value lines go into.
+    current: i64 = 0
+
+    fn fail(self, what: str): Error {
+        return error("invalid TOML on line {self.line}: {what}")
+    }
+
+    fn peek(self): u8 {
+        return if self.at < self.src.len { self.src[self.at] } else { 0 }
+    }
+
+    fn peek_at(self, n: i64): u8 {
+        return if self.at + n < self.src.len { self.src[self.at + n] } else { 0 }
+    }
+
+    fn done(self): bool {
+        return self.at >= self.src.len
+    }
+
+    fn rest_starts(self, s: str): bool {
+        return self.at + s.len <= self.src.len && self.src[self.at..self.at + s.len] == s
+    }
+
+    /// Spaces and tabs.
+    fn skip_ws(mut self) {
+        while self.peek() == ' ' || self.peek() == '\t' {
+            self.at += 1
+        }
+    }
+
+    /// A comment, if one starts here, to the end of its line.
+    fn skip_comment(mut self): Result<void> {
+        if self.peek() != '#' {
+            return
+        }
+        while !self.done() && self.peek() != '\n' {
+            const c = self.peek()
+            if (c < 32 && c != '\t' && !(c == '\r' && self.peek_at(1) == '\n')) || c == 127 {
+                return self.fail("a control character in a comment")
+            }
+            self.at += 1
+        }
+    }
+
+    /// The end of a line: spaces, a comment, then `\n`, `\r\n` or the end of the text.
+    fn end_line(mut self): Result<void> {
+        self.skip_ws()
+        self.skip_comment()?
+        if self.done() {
+            return
+        }
+        if self.peek() == '\n' {
+            self.at += 1
+            self.line += 1
+            return
+        }
+        if self.peek() == '\r' && self.peek_at(1) == '\n' {
+            self.at += 2
+            self.line += 1
+            return
+        }
+        return self.fail("unexpected text at the end of the line")
+    }
+
+    /// Spaces, line breaks and comments, as between the elements of an array.
+    fn skip_blank(mut self): Result<void> {
+        while true {
+            self.skip_ws()
+            self.skip_comment()?
+            if self.peek() == '\n' {
+                self.at += 1
+                self.line += 1
+            } else if self.peek() == '\r' && self.peek_at(1) == '\n' {
+                self.at += 2
+                self.line += 1
+            } else {
+                return
+            }
+        }
+    }
+
+    fn document(mut self): Result<void> {
+        while true {
+            self.skip_blank()?
+            if self.done() {
+                return
+            }
+            if self.peek() == '[' {
+                self.header()?
+            } else {
+                const node = self.current
+                self.key_value(node)?
+            }
+            self.end_line()?
+        }
+    }
+
+    /// `[a.b]` or `[[a.b]]`.
+    fn header(mut self): Result<void> {
+        const many = self.peek_at(1) == '['
+        self.at += if many { 2 } else { 1 }
+        self.skip_ws()
+        const keys = self.key()?
+        self.skip_ws()
+        if many {
+            if !self.rest_starts("]]") {
+                return self.fail("an array of tables header without its \"]]\"")
+            }
+            self.at += 2
+        } else {
+            if self.peek() != ']' {
+                return self.fail("a table header without its \"]\"")
+            }
+            self.at += 1
+        }
+        var t = 0
+        for i in 0..keys.len - 1 {
+            t = self.descend(t, keys[i])?
+        }
+        const last = keys[keys.len - 1]
+        const found = self.nodes[t].keys.get(last)
+        if many {
+            if const n = found {
+                if self.nodes[n].kind != TABLES {
+                    return self.fail("\"{last}\" is already defined as something other than an array of tables")
+                }
+                const item = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? })
+                self.nodes[n].items.push(item)
+                self.current = item
+            } else {
+                const item = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? + 1 })
+                var arr = Node { kind: TABLES, depth: self.child_depth(t)? }
+                arr.items.push(item)
+                const a = self.add(arr)
+                self.nodes[t].keys[last] = a
+                self.current = item
+            }
+            return
+        }
+        if const n = found {
+            if self.nodes[n].kind != TABLE || self.nodes[n].explicit || self.nodes[n].dotted || self.nodes[n].frozen {
+                return self.fail("the table \"{last}\" is defined twice")
+            }
+            self.nodes[n].explicit = true
+            self.current = n
+            return
+        }
+        const n = self.add(Node { kind: TABLE, explicit: true, depth: self.child_depth(t)? })
+        self.nodes[t].keys[last] = n
+        self.current = n
+    }
+
+    /// The table `key` names inside table `t`, for a header, made when missing; the last
+    /// element of an array of tables.
+    fn descend(mut self, t: i64, key: str): Result<i64> {
+        if const n = self.nodes[t].keys.get(key) {
+            const k = self.nodes[n].kind
+            if k == TABLE && !self.nodes[n].frozen {
+                return n
+            }
+            if k == TABLES {
+                return self.nodes[n].items[self.nodes[n].items.len - 1]
+            }
+            return self.fail("\"{key}\" is not a table")
+        }
+        const made = self.add(Node { kind: TABLE, depth: self.child_depth(t)? })
+        self.nodes[t].keys[key] = made
+        return made
+    }
+
+    /// The depth of a new node inside node `t`; an error past the limit.
+    fn child_depth(self, t: i64): Result<i64> {
+        const d = self.nodes[t].depth + 1
+        if d > MAX_DEPTH {
+            return self.fail("arrays and tables are nested too deeply")
+        }
+        return d
+    }
+
+    fn add(mut self, own n: Node): i64 {
+        self.nodes.push(n)
+        return self.nodes.len - 1
+    }
+
+    /// `a.b.c = value` into table `t`.
+    fn key_value(mut self, t: i64): Result<void> {
+        const keys = self.key()?
+        self.skip_ws()
+        if self.peek() != '=' {
+            return self.fail("a key without \"= value\"")
+        }
+        self.at += 1
+        self.skip_ws()
+        var into = t
+        for i in 0..keys.len - 1 {
+            const key = keys[i]
+            if const n = self.nodes[into].keys.get(key) {
+                if self.nodes[n].kind != TABLE || self.nodes[n].frozen || self.nodes[n].explicit {
+                    return self.fail("\"{key}\" cannot be extended with a dotted key")
+                }
+                into = n
+            } else {
+                const made = self.add(Node { kind: TABLE, dotted: true, depth: self.child_depth(into)? })
+                self.nodes[into].keys[key] = made
+                into = made
+            }
+        }
+        const last = keys[keys.len - 1]
+        if self.nodes[into].keys.contains(last) {
+            return self.fail("the key \"{last}\" is defined twice")
+        }
+        const v = self.value(self.child_depth(into)?)?
+        self.nodes[into].keys[last] = v
+    }
+
+    /// A key, simple or dotted, as its parts.
+    fn key(mut self): Result<List<String>> {
+        var out = List<String>.new()
+        while true {
+            self.skip_ws()
+            const c = self.peek()
+            if c == '"' {
+                if self.rest_starts("\"\"\"") {
+                    return self.fail("a key cannot be a multi-line string")
+                }
+                out.push(self.basic_string()?)
+            } else if c == '\'' {
+                if self.rest_starts("'''") {
+                    return self.fail("a key cannot be a multi-line string")
+                }
+                out.push(self.literal_string()?)
+            } else {
+                const start = self.at
+                while is_bare(self.peek()) {
+                    self.at += 1
+                }
+                if self.at == start {
+                    return self.fail("a key was expected")
+                }
+                out.push(self.src[start..self.at].copy())
+            }
+            self.skip_ws()
+            if self.peek() != '.' {
+                return out
+            }
+            self.at += 1
+        }
+        return out
+    }
+
+    /// A value, as a new node.
+    fn value(mut self, depth: i64): Result<i64> {
+        if depth > MAX_DEPTH {
+            return self.fail("arrays and tables are nested too deeply")
+        }
+        const c = self.peek()
+        if c == '"' {
+            const s = if self.rest_starts("\"\"\"") { self.multi_basic()? } else { self.basic_string()? }
+            return self.add(Node { kind: SCALAR, value: Value.Text(s) })
+        }
+        if c == '\'' {
+            const s = if self.rest_starts("'''") { self.multi_literal()? } else { self.literal_string()? }
+            return self.add(Node { kind: SCALAR, value: Value.Text(s) })
+        }
+        if c == '[' {
+            self.at += 1
+            var arr = Node { kind: ARRAY, frozen: true, depth: depth }
+            while true {
+                self.skip_blank()?
+                if self.peek() == ']' {
+                    self.at += 1
+                    break
+                }
+                arr.items.push(self.value(depth + 1)?)
+                self.skip_blank()?
+                if self.peek() == ',' {
+                    self.at += 1
+                } else if self.peek() == ']' {
+                    self.at += 1
+                    break
+                } else {
+                    return self.fail("an array element without a \",\" or \"]\" after it")
+                }
+            }
+            return self.add(arr)
+        }
+        if c == '{' {
+            self.at += 1
+            const t = self.add(Node { kind: TABLE, depth: depth })
+            self.skip_ws()
+            if self.peek() == '}' {
+                self.at += 1
+            } else {
+                while true {
+                    self.key_value(t)?
+                    self.skip_ws()
+                    if self.peek() == ',' {
+                        self.at += 1
+                    } else if self.peek() == '}' {
+                        self.at += 1
+                        break
+                    } else {
+                        return self.fail("an inline table without a \",\" or \"\}\" after a value")
+                    }
+                }
+            }
+            self.freeze(t)
+            return t
+        }
+        if self.rest_starts("true") && !is_bare(self.peek_at(4)) {
+            self.at += 4
+            return self.add(Node { kind: SCALAR, value: Value.Bool(true) })
+        }
+        if self.rest_starts("false") && !is_bare(self.peek_at(5)) {
+            self.at += 5
+            return self.add(Node { kind: SCALAR, value: Value.Bool(false) })
+        }
+        // A number or a date: everything up to a delimiter, with one space allowed inside a
+        // date between its date and its time.
+        const start = self.at
+        while !self.done() {
+            const d = self.peek()
+            if d == ' ' && self.at - start == 10 && is_digit(self.peek_at(1)) && is_date(self.src[start..self.at]) {
+                self.at += 1
+                continue
+            }
+            if d == ',' || d == ']' || d == '}' || d == ' ' || d == '\t' || d == '\n' || d == '\r' || d == '#' {
+                break
+            }
+            self.at += 1
+        }
+        const word = self.src[start..self.at].copy()
+        if word.len == 0 {
+            return self.fail("a value was expected")
+        }
+        if const d = date_text(word) {
+            return self.add(Node { kind: SCALAR, value: Value.Date(d) })
+        }
+        if const n = parse_int(word) {
+            return self.add(Node { kind: SCALAR, value: Value.Int(n) })
+        }
+        if const x = parse_float(word) {
+            return self.add(Node { kind: SCALAR, value: Value.Float(x) })
+        }
+        return self.fail("\"{word}\" is not a value")
+    }
+
+    /// An inline table and every table inside it take no more keys.
+    fn freeze(mut self, t: i64) {
+        self.nodes[t].frozen = true
+        const kids = self.nodes[t].keys.values().to_list()
+        for k in kids {
+            if self.nodes[k].kind == TABLE {
+                self.freeze(k)
+            }
+        }
+    }
+
+    /// `"..."` with escapes.
+    fn basic_string(mut self): Result<String> {
+        self.at += 1
+        var out = String.new()
+        while true {
+            if self.done() {
+                return self.fail("a string without its closing quote")
+            }
+            const c = self.peek()
+            if c == '"' {
+                self.at += 1
+                return out
+            }
+            if c == '\\' {
+                self.escape(mut out)?
+                continue
+            }
+            if (c < 32 && c != '\t') || c == 127 {
+                return self.fail("a control character in a string")
+            }
+            const start = self.at
+            while !self.done() && self.peek() != '"' && self.peek() != '\\' && (self.peek() >= 32 || self.peek() == '\t') && self.peek() != 127 {
+                self.at += 1
+            }
+            out.push(self.src[start..self.at])
+        }
+        return out
+    }
+
+    /// `'...'`, taken as it is.
+    fn literal_string(mut self): Result<String> {
+        self.at += 1
+        const start = self.at
+        while true {
+            if self.done() || self.peek() == '\n' {
+                return self.fail("a string without its closing quote")
+            }
+            const c = self.peek()
+            if c == '\'' {
+                const s = self.src[start..self.at].copy()
+                self.at += 1
+                return s
+            }
+            if (c < 32 && c != '\t') || c == 127 {
+                return self.fail("a control character in a string")
+            }
+            self.at += 1
+        }
+        return String.new()
+    }
+
+    /// `"""..."""`: a line break right after the opening quotes is dropped, and `\` at the end
+    /// of a line drops it and the blanks after it.
+    fn multi_basic(mut self): Result<String> {
+        self.at += 3
+        self.skip_first_newline()
+        var out = String.new()
+        while true {
+            if self.done() {
+                return self.fail("a multi-line string without its closing quotes")
+            }
+            if self.rest_starts("\"\"\"") {
+                // Up to two more quotes just before the end belong to the text.
+                var extra = 0
+                while extra < 2 && self.peek_at(3 + extra) == '"' {
+                    extra += 1
+                }
+                for _ in 0..extra {
+                    out.push("\"")
+                }
+                self.at += 3 + extra
+                return out
+            }
+            const c = self.peek()
+            if c == '\\' {
+                // A line-ending backslash.
+                var j = self.at + 1
+                while j < self.src.len && (self.src[j] == ' ' || self.src[j] == '\t') {
+                    j += 1
+                }
+                if j < self.src.len && (self.src[j] == '\n' || (self.src[j] == '\r' && j + 1 < self.src.len && self.src[j + 1] == '\n')) {
+                    self.at = j
+                    while !self.done() {
+                        const d = self.peek()
+                        if d == '\n' {
+                            self.line += 1
+                            self.at += 1
+                        } else if d == ' ' || d == '\t' || (d == '\r' && self.peek_at(1) == '\n') {
+                            self.at += 1
+                        } else {
+                            break
+                        }
+                    }
+                    continue
+                }
+                self.escape(mut out)?
+                continue
+            }
+            if c == '\n' {
+                self.line += 1
+                out.push("\n")
+                self.at += 1
+                continue
+            }
+            if c == '\r' && self.peek_at(1) == '\n' {
+                self.line += 1
+                out.push("\r\n")
+                self.at += 2
+                continue
+            }
+            if (c < 32 && c != '\t') || c == 127 {
+                return self.fail("a control character in a string")
+            }
+            const start = self.at
+            self.at += 1
+            while !self.done() && self.peek() != '"' && self.peek() != '\\' && (self.peek() >= 32 || self.peek() == '\t') && self.peek() != 127 {
+                self.at += 1
+            }
+            out.push(self.src[start..self.at])
+        }
+        return out
+    }
+
+    /// `'''...'''`, taken as it is but for a line break right after the opening quotes.
+    fn multi_literal(mut self): Result<String> {
+        self.at += 3
+        self.skip_first_newline()
+        const start = self.at
+        while true {
+            if self.done() {
+                return self.fail("a multi-line string without its closing quotes")
+            }
+            if self.rest_starts("'''") {
+                var extra = 0
+                while extra < 2 && self.peek_at(3 + extra) == '\'' {
+                    extra += 1
+                }
+                const s = self.src[start..self.at + extra].copy()
+                self.at += 3 + extra
+                return s
+            }
+            const c = self.peek()
+            if c == '\n' {
+                self.line += 1
+            } else if (c < 32 && c != '\t' && !(c == '\r' && self.peek_at(1) == '\n')) || c == 127 {
+                return self.fail("a control character in a string")
+            }
+            self.at += 1
+        }
+        return String.new()
+    }
+
+    fn skip_first_newline(mut self) {
+        if self.peek() == '\n' {
+            self.at += 1
+            self.line += 1
+        } else if self.peek() == '\r' && self.peek_at(1) == '\n' {
+            self.at += 2
+            self.line += 1
+        }
+    }
+
+    /// An escape after `\`, written to `out`.
+    fn escape(mut self, mut out: String): Result<void> {
+        const e = self.peek_at(1)
+        self.at += 2
+        if e == 'n' {
+            out.push("\n")
+        } else if e == 't' {
+            out.push("\t")
+        } else if e == '"' {
+            out.push("\"")
+        } else if e == '\\' {
+            out.push("\\")
+        } else if e == 'r' {
+            out.push("\r")
+        } else if e == 'b' {
+            out.push_char(8 as char)
+        } else if e == 'f' {
+            out.push_char(12 as char)
+        } else if e == 'u' || e == 'U' {
+            const n = if e == 'u' { 4 } else { 8 }
+            var code = 0
+            for _ in 0..n {
+                const h = hex_digit(self.peek())
+                if h < 0 {
+                    return self.fail("a \\{e as char} escape needs {n} hexadecimal digits")
+                }
+                code = code * 16 + h
+                self.at += 1
+            }
+            if code > 1114111 || (code >= 55296 && code <= 57343) {
+                return self.fail("the escape \\{e as char} names no Unicode character")
+            }
+            out.push_char(code as char)
+        } else {
+            return self.fail("an unknown escape in a string")
+        }
+    }
+
+    /// The value of node `n`.
+    fn build(self, n: i64): Value {
+        const node = self.nodes[n]
+        if node.kind == SCALAR {
+            return node.value.copy()
+        }
+        if node.kind == TABLE {
+            var fields = Map<String, Value>.new()
+            for k, child in node.keys {
+                fields[k] = self.build(child)
+            }
+            return Value.Table(fields)
+        }
+        var items = List<Value>.new()
+        for child in node.items {
+            items.push(self.build(child))
+        }
+        return Value.Array(items)
+    }
+}
+
+fn is_bare(c: u8): bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+fn is_digit(c: u8): bool {
+    return c >= '0' && c <= '9'
+}
+
+fn hex_digit(c: u8): i64 {
+    if c >= '0' && c <= '9' {
+        return (c - '0') as i64
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a') as i64 + 10
+    }
+    if c >= 'A' && c <= 'F' {
+        return (c - 'A') as i64 + 10
+    }
+    return -1
+}
+
+/// Whether `t` is `YYYY-MM-DD` for a day that exists.
+fn is_date(t: str): bool {
+    if t.len != 10 || t[4] != '-' || t[7] != '-' {
+        return false
+    }
+    const y = digits(t, 0, 4) ?? return false
+    const m = digits(t, 5, 2) ?? return false
+    const d = digits(t, 8, 2) ?? return false
+    return m >= 1 && m <= 12 && d >= 1 && d <= date.days_in_month(y, m)
+}
+
+/// Whether `t` is `HH:MM:SS` with an optional fraction.
+fn is_time(t: str): bool {
+    if t.len < 8 || t[2] != ':' || t[5] != ':' {
+        return false
+    }
+    const h = digits(t, 0, 2) ?? return false
+    const m = digits(t, 3, 2) ?? return false
+    const s = digits(t, 6, 2) ?? return false
+    if h > 23 || m > 59 || s > 60 {
+        return false
+    }
+    if t.len == 8 {
+        return true
+    }
+    if t[8] != '.' || t.len == 9 {
+        return false
+    }
+    for i in 9..t.len {
+        if !is_digit(t[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+/// The date or time `word` writes, with `T` and `Z` in upper case and a space as `T`.
+fn date_text(word: str): String? {
+    if is_time(word) {
+        return word.copy()
+    }
+    if word.len < 10 || !is_date(word[0..10]) {
+        return None
+    }
+    if word.len == 10 {
+        return word.copy()
+    }
+    const sep = word[10]
+    if sep != 'T' && sep != 't' && sep != ' ' {
+        return None
+    }
+    var rest = word[11..word.len]
+    var zone = ""
+    if rest.ends_with("Z") || rest.ends_with("z") {
+        zone = "Z"
+        rest = rest[0..rest.len - 1]
+    } else if rest.len > 6 && (rest[rest.len - 6] == '+' || rest[rest.len - 6] == '-') {
+        const z = rest[rest.len - 6..rest.len]
+        const zh = digits(z, 1, 2) ?? return None
+        const zm = digits(z, 4, 2) ?? return None
+        if z[3] != ':' || zh > 23 || zm > 59 {
+            return None
+        }
+        zone = z
+        rest = rest[0..rest.len - 6]
+    }
+    if !is_time(rest) {
+        return None
+    }
+    return "{word[0..10]}T{rest}{zone}"
+}
+
+fn digits(t: str, start: i64, n: i64): i64? {
+    if start + n > t.len {
+        return None
+    }
+    var v = 0
+    for i in start..start + n {
+        if !is_digit(t[i]) {
+            return None
+        }
+        v = v * 10 + (t[i] - '0') as i64
+    }
+    return v
+}
+
+/// Digits with single `_` between them, as TOML writes numbers; the text without the `_`.
+fn strip_underscores(t: str, base: i64): String? {
+    var out = String.new()
+    var prev_digit = false
+    for i in 0..t.len {
+        const c = t[i]
+        if c == '_' {
+            if !prev_digit || i + 1 >= t.len {
+                return None
+            }
+            prev_digit = false
+            continue
+        }
+        const ok = if base == 16 { hex_digit(c) >= 0 } else if base == 8 { c >= '0' && c <= '7' } else if base == 2 { c == '0' || c == '1' } else { is_digit(c) }
+        if !ok {
+            return None
+        }
+        prev_digit = true
+        out.push_char(c as char)
+    }
+    if out.len == 0 || !prev_digit {
+        return None
+    }
+    return out
+}
+
+fn parse_int(word: str): i64? {
+    if word.starts_with("0x") || word.starts_with("0o") || word.starts_with("0b") {
+        const base = if word[1] == 'x' { 16 } else if word[1] == 'o' { 8 } else { 2 }
+        const ds = strip_underscores(word[2..word.len], base)?
+        var v = 0
+        for c in ds.bytes() {
+            const d = hex_digit(c)
+            if v > (9223372036854775807 - d) / base {
+                return None
+            }
+            v = v * base + d
+        }
+        return v
+    }
+    var body = word[0..word.len]
+    var sign = ""
+    if body.starts_with("+") || body.starts_with("-") {
+        sign = if body[0] == '-' { "-" } else { "" }
+        body = body[1..body.len]
+    }
+    const ds = strip_underscores(body, 10)?
+    if ds.len > 1 && ds[0] == '0' {
+        return None
+    }
+    return i64.parse("{sign}{ds}").ok()
+}
+
+fn parse_float(word: str): f64? {
+    var body = word[0..word.len]
+    var neg = false
+    if body.starts_with("+") || body.starts_with("-") {
+        neg = body[0] == '-'
+        body = body[1..body.len]
+    }
+    if body == "inf" {
+        return if neg { -1.0 / 0.0 } else { 1.0 / 0.0 }
+    }
+    if body == "nan" {
+        return 0.0 / 0.0
+    }
+    // An integer part, then a fraction, an exponent, or both.
+    var int_end = 0
+    while int_end < body.len && body[int_end] != '.' && body[int_end] != 'e' && body[int_end] != 'E' {
+        int_end += 1
+    }
+    const int_part = strip_underscores(body[0..int_end], 10)?
+    if int_part.len > 1 && int_part[0] == '0' {
+        return None
+    }
+    var text = "{if neg { "-" } else { "" }}{int_part}"
+    var i = int_end
+    if i < body.len && body[i] == '.' {
+        var j = i + 1
+        while j < body.len && body[j] != 'e' && body[j] != 'E' {
+            j += 1
+        }
+        const frac = strip_underscores(body[i + 1..j], 10)?
+        text.push(".{frac}")
+        i = j
+    }
+    if i < body.len {
+        // `e` or `E`, an optional sign, then digits.
+        var j = i + 1
+        var esign = ""
+        if j < body.len && (body[j] == '+' || body[j] == '-') {
+            esign = if body[j] == '-' { "-" } else { "" }
+            j += 1
+        }
+        const exp = strip_underscores(body[j..body.len], 10)?
+        text.push("e{esign}{exp}")
+    } else if int_end == body.len {
+        // No fraction and no exponent: an integer, not a float.
+        return None
+    }
+    return f64.parse(text).ok()
+}
+
+// ---------- writing ----------
+
+fn write_key(mut out: String, key: str) {
+    var bare = key.len > 0
+    for c in key.bytes() {
+        if !is_bare(c) {
+            bare = false
+            break
+        }
+    }
+    if bare {
+        out.push(key)
+    } else {
+        write_string(mut out, key)
+    }
+}
+
+fn write_string(mut out: String, s: str) {
+    out.push("\"")
+    var from = 0
+    for i in 0..s.len {
+        const c = s[i]
+        if c == '"' || c == '\\' || c < 32 || c == 127 {
+            out.push(s[from..i])
+            if c == '"' {
+                out.push("\\\"")
+            } else if c == '\\' {
+                out.push("\\\\")
+            } else if c == '\n' {
+                out.push("\\n")
+            } else if c == '\t' {
+                out.push("\\t")
+            } else if c == '\r' {
+                out.push("\\r")
+            } else {
+                const hex = "0123456789ABCDEF"
+                const hi = (c / 16) as i64
+                const lo = (c % 16) as i64
+                out.push("\\u00{hex[hi..hi + 1]}{hex[lo..lo + 1]}")
+            }
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len])
+    out.push("\"")
+}
+
+fn write_float(mut out: String, x: f64) {
+    if x != x {
+        out.push("nan")
+    } else if x > 1.7976931348623157e308 {
+        out.push("inf")
+    } else if x < -1.7976931348623157e308 {
+        out.push("-inf")
+    } else {
+        const t = "{x}"
+        out.push(t)
+        if !t.contains(".") && !t.contains("e") && !t.contains("E") {
+            out.push(".0")
+        }
+    }
+}
+
+fn write_inline(mut out: String, v: Value) {
+    match v {
+        Text(s) => write_string(mut out, s),
+        Int(n) => out.push("{n}"),
+        Float(x) => write_float(mut out, x),
+        Bool(b) => out.push(if b { "true" } else { "false" }),
+        Date(t) => out.push(t),
+        Array(items) => {
+            out.push("[")
+            for i, it in items {
+                if i > 0 {
+                    out.push(", ")
+                }
+                write_inline(mut out, it)
+            }
+            out.push("]")
+        }
+        Table(fields) => {
+            if fields.len == 0 {
+                out.push("\{\}")
+                return
+            }
+            out.push("\{ ")
+            var first = true
+            for k, f in fields {
+                if !first {
+                    out.push(", ")
+                }
+                first = false
+                write_key(mut out, k)
+                out.push(" = ")
+                write_inline(mut out, f)
+            }
+            out.push(" \}")
+        }
+    }
+}
+
+fn is_table(v: Value): bool {
+    return match v {
+        Table(_) => true,
+        _ => false,
+    }
+}
+
+/// An array that is not empty and holds only tables, written as `[[header]]`.
+fn is_table_array(v: Value): bool {
+    return match v {
+        Array(items) => items.len > 0 && items.iter().all((it) => is_table(it)),
+        _ => false,
+    }
+}
+
+fn write_table(mut out: String, fields: Map<String, Value>, prefix: str) {
+    for k, v in fields {
+        if !is_table(v) && !is_table_array(v) {
+            write_key(mut out, k)
+            out.push(" = ")
+            write_inline(mut out, v)
+            out.push("\n")
+        }
+    }
+    for k, v in fields {
+        var name = String.new()
+        name.push(prefix)
+        if prefix.len > 0 {
+            name.push(".")
+        }
+        write_key(mut name, k)
+        match v {
+            Table(sub) => {
+                if out.len > 0 {
+                    out.push("\n")
+                }
+                out.push("[{name}]\n")
+                write_table(mut out, sub, name)
+            }
+            Array(items) => {
+                if is_table_array(v) {
+                    for it in items {
+                        if out.len > 0 {
+                            out.push("\n")
+                        }
+                        out.push("[[{name}]]\n")
+                        match it {
+                            Table(sub) => write_table(mut out, sub, name),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

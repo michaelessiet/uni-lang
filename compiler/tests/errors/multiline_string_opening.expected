@@ -1,0 +1,5 @@
+error[E0001]: the text of a multi-line string starts on the line after `"""`
+  --> compiler/tests/errors/multiline_string_opening.uni:2:18
+   |
+ 2 |     const text = """first line
+   |                  ^^^^^^^^^^^^^ nothing else may follow `"""` on this line

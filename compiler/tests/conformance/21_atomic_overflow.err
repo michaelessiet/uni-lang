@@ -1,0 +1,2 @@
+panic: integer overflow: 255 + 1 does not fit in `u8`
+  --> compiler/tests/conformance/21_atomic_overflow.uni:6:11

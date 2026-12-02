@@ -1,5 +1,7 @@
 //! Exhaustiveness of `match`: finds a value no arm handles, if there is one.
 
+use std::collections::HashMap;
+
 use crate::ir::Pat;
 use crate::types::Ty;
 
@@ -53,7 +55,7 @@ impl Witness {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Ctor {
     Variant(usize, usize),
     Some,
@@ -99,11 +101,16 @@ fn head(p: &Pat) -> Option<Ctor> {
         Pat::Bool(b) => Some(Ctor::Bool(*b)),
         Pat::Tuple(items) => Some(Ctor::Tuple(items.len())),
         Pat::Int(_) | Pat::Char(_) | Pat::Str(_) => Some(Ctor::Lit),
+        Pat::Deref(p) => head(p),
     }
 }
 
 fn specialize(row: &[Pat], c: &Ctor, n: usize) -> Option<Vec<Pat>> {
     let first = &row[0];
+    let first = match first {
+        Pat::Deref(p) => &**p,
+        _ => first,
+    };
     let mut out: Vec<Pat> = match first {
         Pat::Wild | Pat::Bind(_) => vec![Pat::Wild; n],
         _ => {
@@ -141,16 +148,47 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
         return if rows.is_empty() { Some(vec![]) } else { None };
     }
     let t = &tys[0];
-    let heads: Vec<Ctor> = rows.iter().filter_map(|r| head(&r[0])).collect();
-    let default = || -> Vec<Vec<Pat>> { rows.iter().filter(|r| head(&r[0]).is_none()).map(|r| r[1..].to_vec()).collect() };
+    // A box is matched by what it holds: patterns inside it look through it.
+    if let Ty::Boxed(inner) = t {
+        if !matches!(**inner, Ty::Any(_)) {
+            let rows: Vec<Vec<Pat>> = rows
+                .iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    if let Pat::Deref(p) = &r[0] {
+                        r[0] = (**p).clone();
+                    }
+                    r
+                })
+                .collect();
+            let mut ts = tys.to_vec();
+            ts[0] = (**inner).clone();
+            return useful(&rows, &ts, info);
+        }
+    }
+    // The rows by the constructor they start with, and those that start with a wildcard, so
+    // that each constructor of a large enum looks only at its own rows.
+    let mut by_head: HashMap<Ctor, Vec<usize>> = HashMap::new();
+    let mut wild: Vec<usize> = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        match head(&r[0]) {
+            Some(c) => by_head.entry(c).or_default().push(i),
+            None => wild.push(i),
+        }
+    }
+    let default = || -> Vec<Vec<Pat>> { wild.iter().map(|&i| rows[i][1..].to_vec()).collect() };
     match all_ctors(t, info) {
         Some(all) => {
-            let complete = all.iter().all(|c| heads.contains(c));
+            let complete = all.iter().all(|c| by_head.contains_key(c));
             if complete {
                 for c in &all {
                     let sub = sub_types(c, t, info);
                     let n = sub.len();
-                    let spec: Vec<Vec<Pat>> = rows.iter().filter_map(|r| specialize(r, c, n)).collect();
+                    // The rows of `c` and the wildcard rows, in their order.
+                    let mut which: Vec<usize> = by_head.get(c).map(|v| v.clone()).unwrap_or_default();
+                    which.extend_from_slice(&wild);
+                    which.sort_unstable();
+                    let spec: Vec<Vec<Pat>> = which.iter().filter_map(|&i| specialize(&rows[i], c, n)).collect();
                     let mut ts = sub;
                     ts.extend_from_slice(&tys[1..]);
                     if let Some(w) = useful(&spec, &ts, info) {
@@ -163,7 +201,7 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
                 None
             } else {
                 let w = useful(&default(), &tys[1..], info)?;
-                let missing = all.iter().find(|c| !heads.contains(c)).unwrap();
+                let missing = all.iter().find(|c| !by_head.contains_key(c)).unwrap();
                 let n = sub_types(missing, t, info).len();
                 let mut out = vec![build(missing, vec![Witness::Wild; n])];
                 out.extend(w);
@@ -183,4 +221,30 @@ fn useful(rows: &[Vec<Pat>], tys: &[Ty], info: &TypeInfo) -> Option<Vec<Witness>
 pub fn missing(pats: &[Pat], t: &Ty, info: &TypeInfo) -> Option<Witness> {
     let rows: Vec<Vec<Pat>> = pats.iter().map(|p| vec![p.clone()]).collect();
     useful(&rows, &[t.clone()], info).map(|mut w| w.remove(0))
+}
+
+/// Every case the patterns miss, at most `limit` of them: each one found is added as a
+/// pattern and the search repeated.
+pub fn all_missing(pats: &[Pat], t: &Ty, info: &TypeInfo, limit: usize) -> Vec<Witness> {
+    let mut rows: Vec<Pat> = pats.to_vec();
+    let mut out = vec![];
+    while out.len() < limit {
+        let Some(w) = missing(&rows, t, info) else { break };
+        rows.push(as_pat(&w));
+        out.push(w);
+    }
+    out
+}
+
+fn as_pat(w: &Witness) -> Pat {
+    match w {
+        Witness::Wild => Pat::Wild,
+        Witness::Variant(e, v, args) => Pat::Variant { enum_id: *e, index: *v, args: args.iter().map(as_pat).collect() },
+        Witness::Some(w) => Pat::Some(Box::new(as_pat(w))),
+        Witness::None => Pat::None,
+        Witness::Ok(w) => Pat::Ok(Box::new(as_pat(w))),
+        Witness::Err(w) => Pat::Err(Box::new(as_pat(w))),
+        Witness::Bool(b) => Pat::Bool(*b),
+        Witness::Tuple(items) => Pat::Tuple(items.iter().map(as_pat).collect()),
+    }
 }

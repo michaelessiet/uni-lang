@@ -1,0 +1,16 @@
+// §6/named-order: arguments passed by name are worked out in the order they are written, so
+// one may not use what an argument written before it moved, whatever order the function
+// declares its parameters in.
+
+fn sized(size: i64, own name: String): String {
+    return "{name}:{size}"
+}
+
+fn main() {
+    // `size` is worked out first, so `name` may move `before` after it.
+    const before = "first".copy()
+    print(sized(size: before.len, name: before))
+    // `name` moves `after`, and `size` is worked out after it.
+    const after = "second".copy()
+    print(sized(name: after, size: after.len))
+}

@@ -1,0 +1,11 @@
+fn keep(own name: String): bool {
+    return name.len > 3
+}
+
+fn main() {
+    const name = "ada".to_upper()
+    match name.len {
+        3 if keep(name) => print("kept")
+        _ => print(name)
+    }
+}

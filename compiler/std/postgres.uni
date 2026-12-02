@@ -1,0 +1,2102 @@
+//! PostgreSQL databases, over the network with the server's own protocol (version 3), written
+//! in Uni over `net`: no libpq. Values reach SQL only through `$1`, `$2` placeholders, sent apart
+//! from the statement.
+//!
+//! A `Database` is a pool of connections that opens them as needed, up to
+//! `Config.max_connections`, so several tasks can run statements at once. In async code every
+//! operation is a task that waits on the event loop; each has a `_blocking` version for code
+//! that is not async.
+//!
+//! The values, rows and transactions are those of `sql`, and `Database` implements
+//! `sql.Database`. (`sql` is imported as `common` because statements are called `sql` here.)
+import crypto
+import encoding
+import net
+import sql as common
+import time
+
+/// A value in a column, or one bound to a placeholder.
+pub type Value = common.Value
+
+/// A row of a query's result; see `sql.Row`.
+pub type Row = common.Row
+
+/// What a statement changed: `c.count()`. PostgreSQL does not tell the id of a new row; write
+/// `insert ... returning id` and `query` it.
+pub type Changes = common.Changes
+
+/// A transaction in progress, given to the body of `db.transaction`.
+pub type Tx = common.Tx
+
+/// An integer value, for a placeholder.
+pub fn int(n: i64): Value {
+    return Value.Int(n)
+}
+
+/// A floating-point value, for a placeholder.
+pub fn real(x: f64): Value {
+    return Value.Real(x)
+}
+
+/// A text value, for a placeholder.
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+/// A value of bytes, for a placeholder.
+pub fn blob(bytes: [u8]): Value {
+    return Value.Blob(bytes.iter().to_list())
+}
+
+/// A boolean value, for a placeholder.
+pub fn boolean(b: bool): Value {
+    return Value.Bool(b)
+}
+
+// ---------- configuration ----------
+
+/// Where the server is, how to sign in, and the pool's limits. `postgres.parse_url(text)` reads one
+/// from a URL or from `key=value` words; a literal may give only the fields it needs.
+pub struct Config implements Display {
+    /// The server's host name or address.
+    pub host: String = "localhost"
+    /// The server's port.
+    pub port: i64 = 5432
+    /// The user to sign in as.
+    pub user: String = "postgres"
+    /// The password; empty for none.
+    pub password: String = ""
+    /// The database; empty for the one named like the user.
+    pub database: String = ""
+    /// Whether to use TLS and how far to check the server's certificate: the URL's `sslmode`.
+    /// `VerifyFull` checks that the certificate is signed by a trusted authority and is for
+    /// `host`; `VerifyCa` only the first. `Require` encrypts without checking.
+    pub tls: net.TlsMode = net.TlsMode.Prefer
+    /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the
+    /// system's (or `SSL_CERT_FILE`): the URL's `sslrootcert`.
+    pub ca_file: String = ""
+    /// The name the server shows for the connections, in `pg_stat_activity`: the URL's
+    /// `application_name`.
+    pub app_name: String = ""
+    /// How long connecting and signing in may take; 0 for no limit.
+    pub connect_timeout_ms: i64 = 10000
+    /// How long each read or write may wait once connected; 0 for no limit. A statement that
+    /// runs longer than this without the server sending anything fails, and its connection is
+    /// closed; `query_timeout_ms` is the gentler limit.
+    pub timeout_ms: i64 = 0
+    /// How long a statement may run. Past it the client sends PostgreSQL a cancel request, the
+    /// statement fails with an error `postgres.is_timeout` recognizes (SQLSTATE 57014), and the
+    /// connection stays usable; if the server does not answer the cancel within
+    /// `connect_timeout_ms`, the connection is closed. 0 for no limit.
+    pub query_timeout_ms: i64 = 0
+    /// The most connections the pool keeps open at once.
+    pub max_connections: i64 = 10
+    /// How long a statement may wait for a connection when all `max_connections` are in use;
+    /// then it fails with an error `postgres.is_timeout` recognizes. 0 waits for ever.
+    pub acquire_timeout_ms: i64 = 30000
+    /// How long a connection may wait unused in the pool; after that it is closed rather than
+    /// used again. 0 for no limit.
+    pub idle_timeout_ms: i64 = 600000
+    /// How long a connection may live; after that it is closed when it is next given back or
+    /// taken, so that connections move to a server that was failed over or restarted. 0 for no
+    /// limit.
+    pub max_lifetime_ms: i64 = 3600000
+    /// Settings sent when connecting, such as `search_path`, `TimeZone` or `statement_timeout`.
+    pub settings: Map<String, String> = Map<String, String>.new()
+
+    /// `postgres://user@host:5432/database?sslmode=prefer`, without the password.
+    pub fn display(self): String {
+        const host = if self.host.contains(":") { "[{self.host}]" } else { self.host.copy() }
+        return "postgres://{encode(self.user)}@{host}:{self.port}/{encode(self.database)}?sslmode={self.tls}"
+    }
+}
+
+/// Reads a connection URL, `postgres://user:password@host:5432/database?sslmode=require`
+/// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
+/// Besides `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in
+/// libpq), the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`,
+/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`; any other
+/// name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
+pub fn parse_url(text: str): Result<Config> {
+    const c = read_url(text)
+    if const e = c.err() {
+        return error("invalid PostgreSQL URL: {e.message}")
+    }
+    return c
+}
+
+/// The old name of `parse_url`.
+@deprecated("use `postgres.parse_url`", replace: "parse_url")
+pub fn config(text: str): Result<Config> {
+    return parse_url(text)
+}
+
+fn read_url(text: str): Result<Config> {
+    var c = Config {}
+    const t = text.trim()
+    if t.starts_with("postgres://") || t.starts_with("postgresql://") {
+        const rest = t[t.find("://")! + 3..t.len]
+        const q = rest.find("?") ?? rest.len
+        const before = rest[0..q]
+        const slash = before.find("/") ?? before.len
+        const authority = before[0..slash]
+        if slash < before.len {
+            c.database = decode(before[slash + 1..before.len])?
+        }
+        var hostport = authority
+        if const at = last_index(authority, "@") {
+            const login = authority[0..at]
+            hostport = authority[at + 1..authority.len]
+            if const colon = login.find(":") {
+                c.user = decode(login[0..colon])?
+                c.password = decode(login[colon + 1..login.len])?
+            } else {
+                c.user = decode(login)?
+            }
+        }
+        if hostport.contains(",") {
+            return error("several hosts are not supported")
+        }
+        if hostport.starts_with("[") {
+            const end = hostport.find("]") ?? return error("`[` without `]`")
+            c.host = hostport[1..end].copy()
+            if end + 1 < hostport.len {
+                if hostport[end + 1] != ':' {
+                    return error("unexpected text after `]`")
+                }
+                c.port = port_of(hostport[end + 2..hostport.len])?
+            }
+        } else if const colon = hostport.find(":") {
+            c.host = decode(hostport[0..colon])?
+            c.port = port_of(hostport[colon + 1..hostport.len])?
+        } else if hostport.len > 0 {
+            c.host = decode(hostport)?
+        }
+        if c.host.is_empty() {
+            c.host = "localhost".copy()
+        }
+        if q < rest.len {
+            for pair in rest[q + 1..rest.len].split("&") {
+                if pair.is_empty() {
+                    continue
+                }
+                const eq = pair.find("=") ?? pair.len
+                const value = if eq < pair.len { decode(pair[eq + 1..pair.len])? } else { String.new() }
+                option(mut c, decode(pair[0..eq])?, value)?
+            }
+        }
+    } else {
+        for (key, value) in words(t)? {
+            option(mut c, key, value)?
+        }
+    }
+    if c.database.is_empty() {
+        c.database = c.user.copy()
+    }
+    return c
+}
+
+fn port_of(text: str): Result<i64> {
+    const p = i64.parse(text) ?? -1
+    if p < 1 || p > 65535 {
+        return error("the port \"{text}\" is not a number from 1 to 65535")
+    }
+    return p
+}
+
+fn option(mut c: Config, key: str, value: str): Result<void> {
+    match key {
+        "host" | "hostaddr" => {
+            if value.contains(",") {
+                return error("several hosts are not supported")
+            }
+            c.host = value.copy()
+        }
+        "port" => c.port = port_of(value)?
+        "user" => c.user = value.copy()
+        "password" => c.password = value.copy()
+        "dbname" => c.database = value.copy()
+        "sslmode" => {
+            c.tls = match value {
+                "disable" => net.TlsMode.Disable,
+                // libpq's `allow` tries without TLS first; here it is `prefer`.
+                "allow" | "prefer" => net.TlsMode.Prefer,
+                "require" => net.TlsMode.Require,
+                "verify-ca" => net.TlsMode.VerifyCa,
+                "verify-full" => net.TlsMode.VerifyFull,
+                _ => return error("sslmode \"{value}\" is not one of disable, allow, prefer, require, verify-ca, verify-full"),
+            }
+        }
+        "application_name" => c.app_name = value.copy()
+        "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
+        "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
+        "timeout_ms" => c.timeout_ms = number(key, value)?
+        "query_timeout_ms" => c.query_timeout_ms = number(key, value)?
+        "acquire_timeout_ms" => c.acquire_timeout_ms = number(key, value)?
+        "idle_timeout_ms" => c.idle_timeout_ms = number(key, value)?
+        "max_lifetime_ms" => c.max_lifetime_ms = number(key, value)?
+        "sslrootcert" => c.ca_file = value.copy()
+        "max_connections" => {
+            c.max_connections = number(key, value)?
+            if c.max_connections < 1 {
+                return error("max_connections must be at least 1")
+            }
+        }
+        // What only libpq uses, and is safe to leave out.
+        "gssencmode" | "target_session_attrs" | "channel_binding" | "fallback_application_name" => {
+            if key == "channel_binding" && value == "require" {
+                return error("channel_binding=require is not supported")
+            }
+            if key == "fallback_application_name" && c.app_name.is_empty() {
+                c.app_name = value.copy()
+            }
+        }
+        "sslcert" | "sslkey" | "sslpassword" | "sslcrl" | "passfile" | "service" | "krbsrvname" => {
+            return error("the option {key} is not supported: client certificates, revocation lists, password files, services and Kerberos are not")
+        }
+        _ => c.settings[key] = value.copy()
+    }
+}
+
+fn number(key: str, value: str): Result<i64> {
+    const n = i64.parse(value) ?? -1
+    if n < 0 {
+        return error("{key} must be a whole number, not \"{value}\"")
+    }
+    return n
+}
+
+/// libpq's `key=value` words; a value may be in single quotes, with `\'` and `\\`.
+fn words(t: str): Result<List<(String, String)>> {
+    var out: List<(String, String)> = []
+    var i = 0
+    while i < t.len {
+        while i < t.len && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n') {
+            i += 1
+        }
+        if i >= t.len {
+            break
+        }
+        const start = i
+        while i < t.len && t[i] != '=' && t[i] != ' ' {
+            i += 1
+        }
+        const key = t[start..i].copy()
+        while i < t.len && t[i] == ' ' {
+            i += 1
+        }
+        if i >= t.len || t[i] != '=' {
+            return error("\"{key}\" has no `=`")
+        }
+        i += 1
+        while i < t.len && t[i] == ' ' {
+            i += 1
+        }
+        var value = String.new()
+        if i < t.len && t[i] == '\'' {
+            i += 1
+            var closed = false
+            while i < t.len {
+                if t[i] == '\\' && i + 1 < t.len {
+                    value.push(t[i + 1..i + 2])
+                    i += 2
+                } else if t[i] == '\'' {
+                    closed = true
+                    i += 1
+                    break
+                } else {
+                    value.push(t[i..i + 1])
+                    i += 1
+                }
+            }
+            if !closed {
+                return error("the value of \"{key}\" has no closing quote")
+            }
+        } else {
+            const vs = i
+            while i < t.len && t[i] != ' ' && t[i] != '\t' && t[i] != '\n' {
+                i += 1
+            }
+            value.push(t[vs..i])
+        }
+        out.push((key, value))
+    }
+    return out
+}
+
+fn last_index(s: str, what: str): i64? {
+    var found: i64? = None
+    var from = 0
+    while const at = s[from..s.len].find(what) {
+        found = Some(from + at)
+        from = from + at + 1
+    }
+    return found
+}
+
+/// `%xx` escapes, as URLs write them.
+fn decode(s: str): Result<String> {
+    if !s.contains("%") {
+        return s.copy()
+    }
+    var out = List<u8>.new()
+    var i = 0
+    while i < s.len {
+        if s[i] == '%' && i + 2 < s.len {
+            const h = encoding.hex_decode(s[i + 1..i + 3])
+            if h.is_error() {
+                return error("a bad escape in \"{s}\"")
+            }
+            out.extend(h ?? [])
+            i += 3
+        } else {
+            out.push(s[i])
+            i += 1
+        }
+    }
+    return String.from_utf8(out)
+}
+
+fn encode(s: str): String {
+    var out = String.new()
+    for b in s.bytes() {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_char(b as char)
+        } else {
+            out.push("%{encoding.hex([b]).to_upper()}")
+        }
+    }
+    return out
+}
+
+// ---------- opening ----------
+
+/// Reads `url` with `postgres.parse_url` and opens a pool on it; see `connect_with`.
+pub async fn connect(url: str): Result<Database> {
+    return await connect_with(parse_url(url)?)
+}
+
+/// `connect` for code that is not async.
+///
+/// ```uni,no_run
+/// const db = postgres.connect_blocking("postgres://app:secret@localhost/shop")?
+/// const rows = db.query_blocking("select name from products where price < $1", [postgres.int(10)])?
+/// for row in rows {
+///     print(row.text("name"))
+/// }
+/// db.close_blocking()
+/// ```
+@blocking
+pub fn connect_blocking(url: str): Result<Database> {
+    return connect_with_blocking(parse_url(url)?)
+}
+
+/// A pool of connections to the server `c` names. One connection is opened at once, so a
+/// wrong address or password is an error here; the others are opened as they are needed.
+pub async fn connect_with(c: Config): Result<Database> {
+    const db = pool(c)?
+    const conn = await open_conn(c)?
+    db.pool.idle.lock().push(conn)
+    return db
+}
+
+/// `connect_with` for code that is not async.
+@blocking
+pub fn connect_with_blocking(c: Config): Result<Database> {
+    const db = pool(c)?
+    const conn = open_conn_blocking(c)?
+    db.pool.idle.lock().push(conn)
+    return db
+}
+
+/// The old name of `connect_with`.
+@deprecated("use `postgres.connect_with`", replace: "connect_with")
+pub async fn open(c: Config): Result<Database> {
+    return await connect_with(c)
+}
+
+/// The old name of `connect_with_blocking`.
+@deprecated("use `postgres.connect_with_blocking`", replace: "connect_with_blocking")
+@blocking
+pub fn open_blocking(c: Config): Result<Database> {
+    return connect_with_blocking(c)
+}
+
+fn pool(c: Config): Result<Database> {
+    if c.max_connections < 1 {
+        return error("max_connections must be at least 1")
+    }
+    if c.host.starts_with("/") {
+        return error("cannot connect to PostgreSQL through the socket \"{c.host}\": only TCP is supported; use host=localhost")
+    }
+    const permits = Channel<bool>.new()
+    for _ in 0..c.max_connections {
+        permits.send(true)
+    }
+    return Database { cfg: c.copy(), pool: Pool { permits: permits, idle: Mutex.new(List<Conn>.new()), closed: Mutex.new(false) } }
+}
+
+// ---------- the pool ----------
+
+struct Pool {
+    /// One value for each connection that may be open: taken while a connection is in use.
+    permits: Channel<bool>
+    /// Open connections nobody is using.
+    idle: Mutex<List<Conn>>
+    closed: Mutex<bool>
+}
+
+/// A pool of connections to one database. Copies refer to the same pool; close it when done.
+pub struct Database implements common.Database, common.Executor {
+    cfg: Config
+    pool: Pool
+
+    /// The settings the pool connects with.
+    pub fn config(self): Config {
+        return self.cfg.copy()
+    }
+
+    /// Runs `sql` with `params` bound to its `$1`, `$2` placeholders. Without `params`, `sql`
+    /// may hold several statements separated by `;`, such as a schema, which run in turn.
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        var tries = 0
+        while true {
+            const (c, kept) = await self.acquire()?
+            defer self.release(c)
+            const r = await c.exec(sql, params)
+            if r.is_error() && kept && tries == 0 && c.unheard() {
+                // A kept connection the server had closed.
+                tries += 1
+                continue
+            }
+            return r
+        }
+        return error("unreachable")
+    }
+
+    /// The rows of one statement.
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        var tries = 0
+        while true {
+            const (c, kept) = await self.acquire()?
+            defer self.release(c)
+            const r = await c.query(sql, params)
+            if r.is_error() && kept && tries == 0 && c.unheard() {
+                tries += 1
+                continue
+            }
+            return r
+        }
+        return error("unreachable")
+    }
+
+    /// Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
+    /// back when it returns an error. Gives back what `body` returns. When a statement in it
+    /// failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
+    /// error too. Inside, use `tx`.
+    pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
+        const (c, _) = await self.acquire()?
+        defer self.release(c)
+        await c.exec("begin", [])?
+        const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+        if result.is_ok() {
+            const tag = await c.simple_tag("commit")?
+            if tag == "ROLLBACK" {
+                return error("the transaction was rolled back, because a statement in it failed")
+            }
+            return result
+        }
+        _ = await c.exec("rollback", [])
+        return result
+    }
+
+    /// Waits for the next notification on `channel` (PostgreSQL's `LISTEN` and `NOTIFY`), on a
+    /// connection of its own, outside the pool.
+    pub async fn listen(self, channel: str): Result<Listener> {
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        const c = await open_conn(self.cfg)?
+        const l = Listener { conn: c }
+        await l.listen(channel)?
+        return l
+    }
+
+    /// Sends `payload` to those listening on `channel`.
+    pub async fn notify(self, channel: str, payload: str = ""): Result<void> {
+        await self.exec("select pg_notify($1, $2)", [text(channel), text(payload)])?
+    }
+
+    /// Checks that the server answers, on a connection from the pool.
+    pub async fn ping(self): Result<void> {
+        await self.exec("select 1")?
+    }
+
+    /// Closes the connections; those in use close when their statement ends. Using the
+    /// database afterwards is an error.
+    pub async fn close(own self) {
+        for c in self.shut() {
+            await c.terminate()
+        }
+    }
+
+    /// `exec` for code that is not async.
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        var tries = 0
+        while true {
+            const (c, kept) = self.acquire_blocking()?
+            defer self.release(c)
+            const r = c.exec_blocking(sql, params)
+            if r.is_error() && kept && tries == 0 && c.unheard() {
+                tries += 1
+                continue
+            }
+            return r
+        }
+        return error("unreachable")
+    }
+
+    /// `query` for code that is not async.
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        var tries = 0
+        while true {
+            const (c, kept) = self.acquire_blocking()?
+            defer self.release(c)
+            const r = c.query_blocking(sql, params)
+            if r.is_error() && kept && tries == 0 && c.unheard() {
+                tries += 1
+                continue
+            }
+            return r
+        }
+        return error("unreachable")
+    }
+
+    /// `transaction` for code that is not async.
+    @blocking
+    pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
+        const (c, _) = self.acquire_blocking()?
+        defer self.release(c)
+        c.exec_blocking("begin", [])?
+        const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+        if result.is_ok() {
+            const tag = c.simple_tag_blocking("commit")?
+            if tag == "ROLLBACK" {
+                return error("the transaction was rolled back, because a statement in it failed")
+            }
+            return result
+        }
+        _ = c.exec_blocking("rollback", [])
+        return result
+    }
+
+    /// `listen` for code that is not async.
+    @blocking
+    pub fn listen_blocking(self, channel: str): Result<Listener> {
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        const c = open_conn_blocking(self.cfg)?
+        const l = Listener { conn: c }
+        l.listen_blocking(channel)?
+        return l
+    }
+
+    /// `notify` for code that is not async.
+    @blocking
+    pub fn notify_blocking(self, channel: str, payload: str = ""): Result<void> {
+        self.exec_blocking("select pg_notify($1, $2)", [text(channel), text(payload)])?
+    }
+
+    /// `ping` for code that is not async.
+    @blocking
+    pub fn ping_blocking(self): Result<void> {
+        self.exec_blocking("select 1")?
+    }
+
+    /// `close` for code that is not async.
+    @blocking
+    pub fn close_blocking(own self) {
+        for c in self.shut() {
+            c.terminate_blocking()
+        }
+    }
+
+    /// Marks the pool closed and gives the connections nobody uses.
+    fn shut(self): List<Conn> {
+        self.pool.closed.lock() = true
+        var conns: List<Conn> = []
+        while const c = self.pool.idle.lock().pop() {
+            conns.push(c)
+        }
+        // Wakes the tasks waiting for a connection, which then see the pool is closed.
+        for _ in 0..self.cfg.max_connections {
+            self.pool.permits.send(true)
+        }
+        return conns
+    }
+
+    /// A connection to use, and whether it was kept from before. The permit goes back when no
+    /// connection is handed out, a cancelled task's too.
+    async fn acquire(self): Result<(Conn, bool)> {
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        if !(await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms)) {
+            return error(self.busy_message())
+        }
+        var handed = false
+        defer self.give_back(handed)
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        if const c = self.kept() {
+            handed = true
+            return (c, true)
+        }
+        const opened = await open_conn(self.cfg)
+        handed = opened.is_ok()
+        return (opened?, false)
+    }
+
+    fn give_back(self, handed: bool) {
+        if !handed {
+            self.pool.permits.send(true)
+        }
+    }
+
+    /// A kept connection that has not waited longer than `idle_timeout_ms` nor lived longer
+    /// than `max_lifetime_ms`; those that have are closed.
+    fn kept(self): Conn? {
+        while const c = self.pool.idle.lock().pop() {
+            if self.fresh(c, true) {
+                return c
+            }
+            c.abandon()
+        }
+        return None
+    }
+
+    /// Whether a connection may still be used: young enough, and, when `idle`, not kept unused
+    /// too long.
+    fn fresh(self, c: Conn, idle: bool): bool {
+        const now = time.now_ms()
+        const born = c.state.lock().born_ms
+        const used = c.state.lock().used_ms
+        if self.cfg.max_lifetime_ms > 0 && now - born > self.cfg.max_lifetime_ms {
+            return false
+        }
+        return !idle || self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms
+    }
+
+    fn busy_message(self): String {
+        return "cannot get a connection to PostgreSQL at {place(self.cfg)}: all {self.cfg.max_connections} are in use, and none came free within acquire_timeout_ms ({self.cfg.acquire_timeout_ms} ms): timed out"
+    }
+
+    @blocking
+    fn acquire_blocking(self): Result<(Conn, bool)> {
+        if self.pool.closed.lock() {
+            return error("the database is closed")
+        }
+        if !take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            return error(self.busy_message())
+        }
+        if self.pool.closed.lock() {
+            self.pool.permits.send(true)
+            return error("the database is closed")
+        }
+        if const c = self.kept() {
+            return (c, true)
+        }
+        const opened = open_conn_blocking(self.cfg)
+        if const e = opened.err() {
+            self.pool.permits.send(true)
+            return Err(e.copy())
+        }
+        return (opened.ok()!, false)
+    }
+
+    /// Gives a connection back: kept for later if it is in a clean state, else closed.
+    fn release(self, c: Conn) {
+        if self.pool.closed.lock() || !c.reusable() || !self.fresh(c, false) {
+            c.net.copy().close()
+        } else {
+            c.state.lock().used_ms = time.now_ms()
+            self.pool.idle.lock().push(c.copy())
+        }
+        self.pool.permits.send(true)
+    }
+}
+
+/// Takes a permit from `permits`, waiting at most `ms` (0: for ever); false when the time ran
+/// out. The wait is raced against a timer; a permit that arrives just as the time runs out goes
+/// back.
+async fn take_permit(permits: Channel<bool>, ms: i64): bool {
+    if permits.try_receive() != None {
+        return true
+    }
+    if ms <= 0 {
+        _ = await permits.receive()
+        return true
+    }
+    const got = Channel<bool>.new()
+    const waiter = pass_permit(permits, got)
+    const timer = permit_timer(ms, got)
+    const first = (await got.receive()) ?? false
+    waiter.cancel()
+    timer.cancel()
+    if first {
+        return true
+    }
+    while const v = got.try_receive() {
+        if v {
+            permits.send(true)
+        }
+    }
+    return false
+}
+
+async fn pass_permit(permits: Channel<bool>, to: Channel<bool>) {
+    _ = await permits.receive()
+    to.send(true)
+}
+
+async fn permit_timer(ms: i64, to: Channel<bool>) {
+    await time.sleep(ms)
+    to.send(false)
+}
+
+@blocking
+fn take_permit_blocking(permits: Channel<bool>, ms: i64): bool {
+    if ms <= 0 {
+        _ = permits.receive_blocking()
+        return true
+    }
+    const deadline = time.now_ms() + ms
+    while true {
+        if permits.try_receive() != None {
+            return true
+        }
+        if time.now_ms() >= deadline {
+            return false
+        }
+        time.sleep_blocking(2)
+    }
+    return false
+}
+
+/// The connection a transaction runs its statements on.
+struct TxConn implements common.Executor {
+    conn: Conn
+
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        return await self.conn.exec(sql, params)
+    }
+
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return await self.conn.query(sql, params)
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        return self.conn.exec_blocking(sql, params)
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return self.conn.query_blocking(sql, params)
+    }
+}
+
+// ---------- notifications ----------
+
+/// What `NOTIFY` sent.
+pub struct Notification {
+    /// The channel it was sent on.
+    pub channel: String
+    /// What was sent with it; empty for nothing.
+    pub payload: String
+    /// The server process that sent it.
+    pub pid: i64
+}
+
+/// A connection that listens for notifications. Close it when done.
+pub struct Listener {
+    conn: Conn
+
+    /// The next notification, waiting for one to arrive; `None` once the listener is closed.
+    pub async fn receive(self): Result<Notification?> {
+        while true {
+            if self.conn.state.lock().notes.len > 0 {
+                return Some(self.conn.state.lock().notes.remove(0))
+            }
+            if self.conn.state.lock().closed {
+                return Ok(None)
+            }
+            if !(await self.conn.gate.receive() ?? false) {
+                return Ok(None)
+            }
+            defer self.conn.gate.send(true)
+            const m = await self.conn.next()?
+            self.conn.background(m)?
+        }
+        return Ok(None)
+    }
+
+    /// Listens on another channel too.
+    pub async fn listen(self, channel: str): Result<void> {
+        await self.conn.exec("listen {quote_name(channel)}", [])?
+    }
+
+    /// Stops listening on a channel.
+    pub async fn unlisten(self, channel: str): Result<void> {
+        await self.conn.exec("unlisten {quote_name(channel)}", [])?
+    }
+
+    /// `receive` for code that is not async.
+    @blocking
+    pub fn receive_blocking(self): Result<Notification?> {
+        while true {
+            if self.conn.state.lock().notes.len > 0 {
+                return Some(self.conn.state.lock().notes.remove(0))
+            }
+            if self.conn.state.lock().closed {
+                return Ok(None)
+            }
+            if !(self.conn.gate.receive_blocking() ?? false) {
+                return Ok(None)
+            }
+            defer self.conn.gate.send(true)
+            const m = self.conn.next_blocking()?
+            self.conn.background(m)?
+        }
+        return Ok(None)
+    }
+
+    /// `listen` for code that is not async.
+    @blocking
+    pub fn listen_blocking(self, channel: str): Result<void> {
+        self.conn.exec_blocking("listen {quote_name(channel)}", [])?
+    }
+
+    /// `unlisten` for code that is not async.
+    @blocking
+    pub fn unlisten_blocking(self, channel: str): Result<void> {
+        self.conn.exec_blocking("unlisten {quote_name(channel)}", [])?
+    }
+
+    /// Stops listening. A `receive` waiting then ends with an error, and later ones give `None`.
+    pub fn close(own self) {
+        self.conn.state.lock().closed = true
+        self.conn.net.copy().close()
+    }
+}
+
+/// `"name"`, with quotes doubled, as SQL writes a name.
+fn quote_name(name: str): String {
+    return "\"{name.replace("\"", "\"\"")}\""
+}
+
+// ---------- one connection ----------
+
+/// Bytes read from the server and not used yet.
+struct Inbox {
+    data: List<u8> = List<u8>.new()
+    pos: i64 = 0
+}
+
+struct State {
+    /// What the server reported with `ParameterStatus`, such as `server_version`.
+    params: Map<String, String> = Map<String, String>.new()
+    pid: i64 = 0
+    /// The secret that goes with `pid` in a cancel request.
+    key: i64 = 0
+    /// Where to send a cancel request, and the limits that make one.
+    host: String = ""
+    port: i64 = 0
+    query_ms: i64 = 0
+    cancel_ms: i64 = 10000
+    /// When the connection was opened, and when it was last given back to the pool.
+    born_ms: i64 = 0
+    used_ms: i64 = 0
+    /// `I` idle, `T` in a transaction, `E` in a failed transaction.
+    status: u8 = 'I'
+    /// An exchange started and has not finished, so where the protocol stands is unknown.
+    busy: bool = false
+    /// Whether anything arrived during the last exchange.
+    heard: bool = false
+    closed: bool = false
+    notes: List<Notification> = []
+}
+
+/// One message from the server: its type byte and its body.
+struct Msg {
+    kind: u8
+    body: List<u8>
+}
+
+/// One connection, signed in. Copies refer to the same connection.
+struct Conn {
+    net: net.Conn
+    inbox: Mutex<Inbox>
+    state: Mutex<State>
+    /// Holds one value while no exchange runs on the connection.
+    gate: Channel<bool>
+
+    fn reusable(self): bool {
+        const busy = self.state.lock().busy
+        const status = self.state.lock().status
+        return !busy && status == 'I'
+    }
+
+    fn unheard(self): bool {
+        return !self.state.lock().heard
+    }
+
+    /// The next whole message, reading as needed.
+    async fn next(self): Result<Msg> {
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return m
+            }
+            const part = await self.net.read()?
+            if part.len == 0 {
+                return error("the server closed the connection")
+            }
+            self.state.lock().heard = true
+            self.inbox.lock().data.extend(part)
+        }
+        return error("unreachable")
+    }
+
+    @blocking
+    fn next_blocking(self): Result<Msg> {
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return m
+            }
+            const part = self.net.read_blocking()?
+            if part.len == 0 {
+                return error("the server closed the connection")
+            }
+            self.state.lock().heard = true
+            self.inbox.lock().data.extend(part)
+        }
+        return error("unreachable")
+    }
+
+    /// Sends `request` and reads the answers up to the server's `ReadyForQuery`.
+    async fn round(self, request: [u8], sql: str, keep: bool): Result<Outcome> {
+        if !(await self.gate.receive() ?? false) {
+            return error("the connection is closed")
+        }
+        defer self.gate.send(true)
+        self.start()
+        await self.net.write_bytes(request)?
+        var o = Outcome { sql: sql.copy(), keep: keep }
+        const limit = self.state.lock().query_ms
+        var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
+        var cancelled = false
+        while !o.done {
+            const got = await self.next_until(deadline)?
+            if const m = got {
+                o.add(m.copy(), self)
+            } else if !cancelled {
+                // The statement ran past `query_timeout_ms`: ask the server to cancel it, and
+                // wait for its answer, which ends the exchange as usual.
+                cancelled = true
+                deadline = time.now_ms() + self.state.lock().cancel_ms
+                await self.cancel()
+                continue
+            } else {
+                self.abandon()
+                return error("cannot run \"{shown(sql)}\": the statement ran longer than query_timeout_ms ({limit} ms), and the server did not answer the cancel request: timed out")
+            }
+            if o.copy_in {
+                o.copy_in = false
+                await self.net.write_bytes(copy_fail())?
+            }
+        }
+        self.state.lock().busy = false
+        if cancelled {
+            o.timed_out(limit)
+        }
+        return o
+    }
+
+    /// The next whole message, or `None` once `deadline` (if above 0) has passed.
+    async fn next_until(self, deadline: i64): Result<Msg?> {
+        if deadline <= 0 {
+            return Some(await self.next()?)
+        }
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return Some(m)
+            }
+            const left = deadline - time.now_ms()
+            if left <= 0 {
+                return Ok(None)
+            }
+            const ms = if self.net.timeout_ms > 0 && self.net.timeout_ms < left { self.net.timeout_ms } else { left }
+            match await self.net.with_timeout(ms).read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.state.lock().heard = true
+                    self.inbox.lock().data.extend(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// Asks the server, on a connection of its own, to cancel what this one is running.
+    async fn cancel(self) {
+        const host = self.state.lock().host.copy()
+        const port = self.state.lock().port
+        const ms = self.state.lock().cancel_ms
+        const pid = self.state.lock().pid
+        const key = self.state.lock().key
+        match await net.connect(host, port, ms) {
+            Ok(c) => {
+                _ = await c.with_timeout(ms).write_bytes(cancel_request(pid, key))
+                // The server closes the connection once it has read the request.
+                _ = await c.with_timeout(ms).read()
+                c.close()
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The connection is in an unknown state: it is closed.
+    fn abandon(self) {
+        self.state.lock().closed = true
+        self.net.copy().close()
+    }
+
+    @blocking
+    fn round_blocking(self, request: [u8], sql: str, keep: bool): Result<Outcome> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return error("the connection is closed")
+        }
+        defer self.gate.send(true)
+        self.start()
+        self.net.write_bytes_blocking(request)?
+        var o = Outcome { sql: sql.copy(), keep: keep }
+        const limit = self.state.lock().query_ms
+        var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
+        var cancelled = false
+        while !o.done {
+            const got = self.next_until_blocking(deadline)?
+            if const m = got {
+                o.add(m.copy(), self)
+            } else if !cancelled {
+                cancelled = true
+                deadline = time.now_ms() + self.state.lock().cancel_ms
+                self.cancel_blocking()
+                continue
+            } else {
+                self.abandon()
+                return error("cannot run \"{shown(sql)}\": the statement ran longer than query_timeout_ms ({limit} ms), and the server did not answer the cancel request: timed out")
+            }
+            if o.copy_in {
+                o.copy_in = false
+                self.net.write_bytes_blocking(copy_fail())?
+            }
+        }
+        self.state.lock().busy = false
+        if cancelled {
+            o.timed_out(limit)
+        }
+        return o
+    }
+
+    @blocking
+    fn next_until_blocking(self, deadline: i64): Result<Msg?> {
+        if deadline <= 0 {
+            return Some(self.next_blocking()?)
+        }
+        while true {
+            if const m = take(mut self.inbox.lock()) {
+                return Some(m)
+            }
+            const left = deadline - time.now_ms()
+            if left <= 0 {
+                return Ok(None)
+            }
+            const ms = if self.net.timeout_ms > 0 && self.net.timeout_ms < left { self.net.timeout_ms } else { left }
+            match self.net.with_timeout(ms).read_blocking() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.state.lock().heard = true
+                    self.inbox.lock().data.extend(part)
+                }
+                Err(e) => {
+                    if !net.is_timeout(e) || time.now_ms() < deadline {
+                        return Err(e.copy())
+                    }
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    @blocking
+    fn cancel_blocking(self) {
+        const host = self.state.lock().host.copy()
+        const port = self.state.lock().port
+        const ms = self.state.lock().cancel_ms
+        const pid = self.state.lock().pid
+        const key = self.state.lock().key
+        match net.connect_blocking(host, port, ms) {
+            Ok(c) => {
+                _ = c.with_timeout(ms).write_bytes_blocking(cancel_request(pid, key))
+                _ = c.with_timeout(ms).read_blocking()
+                c.close()
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn start(self) {
+        self.state.lock().busy = true
+        self.state.lock().heard = false
+    }
+
+    async fn exec(self, sql: str, params: [Value]): Result<Changes> {
+        const request = if params.len == 0 { simple(sql) } else { extended(sql, params, false) }
+        const o = await self.round(request, sql, false)?
+        return o.changes()
+    }
+
+    async fn query(self, sql: str, params: [Value]): Result<List<Row>> {
+        const o = await self.round(extended(sql, params, true), sql, true)?
+        if const e = o.error {
+            return Err(e.copy())
+        }
+        return o.rows
+    }
+
+    /// The command tag of the last statement, as `COMMIT` or `ROLLBACK`.
+    async fn simple_tag(self, sql: str): Result<String> {
+        const o = await self.round(simple(sql), sql, false)?
+        if const e = o.error {
+            return Err(e.copy())
+        }
+        return o.tag.copy()
+    }
+
+    @blocking
+    fn exec_blocking(self, sql: str, params: [Value]): Result<Changes> {
+        const request = if params.len == 0 { simple(sql) } else { extended(sql, params, false) }
+        const o = self.round_blocking(request, sql, false)?
+        return o.changes()
+    }
+
+    @blocking
+    fn query_blocking(self, sql: str, params: [Value]): Result<List<Row>> {
+        const o = self.round_blocking(extended(sql, params, true), sql, true)?
+        if const e = o.error {
+            return Err(e.copy())
+        }
+        return o.rows
+    }
+
+    @blocking
+    fn simple_tag_blocking(self, sql: str): Result<String> {
+        const o = self.round_blocking(simple(sql), sql, false)?
+        if const e = o.error {
+            return Err(e.copy())
+        }
+        return o.tag.copy()
+    }
+
+    /// Says goodbye and closes the connection.
+    async fn terminate(self) {
+        _ = await self.net.write_bytes(message('X', []))
+        self.state.lock().closed = true
+        self.net.close()
+    }
+
+    @blocking
+    fn terminate_blocking(self) {
+        _ = self.net.write_bytes_blocking(message('X', []))
+        self.state.lock().closed = true
+        self.net.copy().close()
+    }
+
+    /// A message that may come at any time: a notice, a changed setting, a notification, or an
+    /// error that ends the connection.
+    fn background(self, own m: Msg): Result<void> {
+        var b = Body { data: m.body }
+        match m.kind {
+            'A' => {
+                const pid = b.i32()
+                const channel = b.cstr()
+                const payload = b.cstr()
+                self.state.lock().notes.push(Notification { channel: channel, payload: payload, pid: pid })
+            }
+            'S' => {
+                const name = b.cstr()
+                const value = b.cstr()
+                self.state.lock().params[name] = value
+            }
+            'E' => {
+                return Err(server_error("the connection failed", mut b))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Takes one whole message from what has arrived, if there is one.
+fn take(mut inbox: Inbox): Msg? {
+    const p = inbox.pos
+    if inbox.data.len - p < 5 {
+        return None
+    }
+    const len = be32(inbox.data, p + 1)
+    if len < 4 || inbox.data.len - p < 1 + len {
+        if len < 4 {
+            // Nothing sensible can follow; a message of an unknown type stops the exchange.
+            inbox.pos = inbox.data.len
+            return Msg { kind: 0, body: [] }
+        }
+        return None
+    }
+    const m = Msg { kind: inbox.data[p], body: inbox.data[p + 5..p + 1 + len].iter().to_list() }
+    inbox.pos = p + 1 + len
+    if inbox.pos == inbox.data.len {
+        inbox.data.clear()
+        inbox.pos = 0
+    } else if inbox.pos > 1048576 {
+        inbox.data = inbox.data[inbox.pos..inbox.data.len].iter().to_list()
+        inbox.pos = 0
+    }
+    return m
+}
+
+fn be32(d: [u8], at: i64): i64 {
+    const v = (d[at] as i64 << 24) | (d[at + 1] as i64 << 16) | (d[at + 2] as i64 << 8) | d[at + 3] as i64
+    return if v >= 2147483648 { v - 4294967296 } else { v }
+}
+
+/// What an exchange gave back.
+struct Outcome {
+    sql: String
+    keep: bool
+    rows: List<Row> = []
+    names: shared List<String> = shared List<String>.new()
+    types: List<i64> = []
+    count: i64 = 0
+    tag: String = ""
+    error: Error? = None
+    /// The server waits for `COPY ... FROM STDIN` data, which is not supported.
+    copy_in: bool = false
+    done: bool = false
+
+    /// The statement was cancelled for running past `query_timeout_ms`: its error says so.
+    fn timed_out(mut self, limit: i64) {
+        if const e = self.error {
+            if e.message.contains("(SQLSTATE 57014") {
+                self.error = Some(error("cannot run \"{shown(self.sql)}\": the statement ran longer than query_timeout_ms ({limit} ms) and was cancelled (SQLSTATE 57014): timed out"))
+            }
+        }
+    }
+
+    fn add(mut self, own m: Msg, c: Conn) {
+        var b = Body { data: m.body }
+        match m.kind {
+            'T' => {
+                const n = b.i16()
+                var names: List<String> = []
+                self.types.clear()
+                for _ in 0..n {
+                    names.push(b.cstr())
+                    b.skip(6)
+                    self.types.push(b.i32())
+                    b.skip(8)
+                }
+                self.names = shared names
+            }
+            'D' => {
+                if !self.keep {
+                    return
+                }
+                const n = b.i16()
+                var values: List<Value> = []
+                for i in 0..n {
+                    const len = b.i32()
+                    if len < 0 {
+                        values.push(Value.Null)
+                    } else {
+                        const oid = if i < self.types.len { self.types[i] } else { 25 }
+                        // A length past the end of the message gives what is there.
+                        const from = min(b.pos, b.data.len)
+                        values.push(decode_text(oid, b.data[from..min(from + len, b.data.len)]))
+                        b.skip(len)
+                    }
+                }
+                self.rows.push(common.Row.new(self.names, values))
+            }
+            'C' => {
+                self.tag = b.cstr()
+                self.count += changed(self.tag)
+            }
+            'E' => {
+                if self.error == None {
+                    self.error = Some(server_error("cannot run \"{shown(self.sql)}\"", mut b))
+                }
+            }
+            'Z' => {
+                c.state.lock().status = b.byte() as u8
+                self.done = true
+            }
+            'G' => {
+                self.copy_in = true
+            }
+            'A' | 'S' => {
+                _ = c.background(Msg { kind: m.kind, body: b.rest() })
+            }
+            // ParseComplete, BindComplete, NoData, EmptyQueryResponse, notices, COPY TO STDOUT.
+            '1' | '2' | '3' | 'n' | 'I' | 's' | 'N' | 'H' | 'd' | 'c' | 'W' => {}
+            other => {
+                // The protocol is lost: the connection cannot be used again.
+                if self.error == None {
+                    self.error = Some(error("cannot run \"{shown(self.sql)}\": the server sent a message of unknown type {other}"))
+                }
+                c.net.copy().close()
+                self.done = true
+            }
+        }
+    }
+
+    fn changes(self): Result<Changes> {
+        if const e = self.error {
+            return Err(e.copy())
+        }
+        return common.Changes { rows: self.count }
+    }
+}
+
+fn min(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+/// How many rows a command tag says changed: `INSERT 0 5`, `UPDATE 3`, `DELETE 1`.
+fn changed(tag: str): i64 {
+    const verb = tag[0..(tag.find(" ") ?? tag.len)]
+    if verb != "INSERT" && verb != "UPDATE" && verb != "DELETE" && verb != "MERGE" && verb != "COPY" {
+        return 0
+    }
+    var last = tag
+    for part in tag.split(" ") {
+        last = part
+    }
+    return i64.parse(last) ?? 0
+}
+
+/// The start of a statement, for messages.
+fn shown(sql: str): String {
+    const s = sql.trim()
+    if s.len <= 60 {
+        return s.copy()
+    }
+    var end = 57
+    while end > 0 && (s[end] & 192) == 128 {
+        end -= 1
+    }
+    return "{s[0..end]}..."
+}
+
+/// An `ErrorResponse`: `relation "nobody" does not exist (SQLSTATE 42P01, at character 15)`,
+/// then the server's detail and hint.
+fn server_error(prefix: str, mut b: Body): Error {
+    var fields = Map<u8, String>.new()
+    while b.pos < b.data.len {
+        const code = b.byte() as u8
+        if code == 0 {
+            break
+        }
+        fields[code] = b.cstr()
+    }
+    var out = "{prefix}: {fields.get('M').copy() ?? "an error with no message".copy()}"
+    var tags = "SQLSTATE {fields.get('C').copy() ?? "?????".copy()}"
+    if const p = fields.get('P') {
+        tags.push(", at character {p}")
+    }
+    out.push(" ({tags})")
+    if const d = fields.get('D') {
+        out.push(". Detail: {d}")
+    }
+    if const h = fields.get('H') {
+        out.push("{if out.ends_with(".") { " " } else { ". " }}Hint: {h}")
+    }
+    return error(out)
+}
+
+/// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait
+/// for a connection past `acquire_timeout_ms`, or a read or write past `timeout_ms`.
+pub fn is_timeout(e: Error): bool {
+    return e.message.ends_with("timed out")
+}
+
+/// The five-character SQLSTATE code of an error from the server, as `23505` for a unique
+/// constraint broken, or `None` for an error that did not come from it.
+pub fn sqlstate(e: Error): String? {
+    const at = e.message.find("(SQLSTATE ")?
+    const start = at + 10
+    if start + 5 > e.message.len {
+        return None
+    }
+    return Some(e.message[start..start + 5].copy())
+}
+
+/// Whether an error is a duplicate key in a unique index or constraint (SQLSTATE 23505).
+pub fn is_duplicate_key(e: Error): bool {
+    return sqlstate(e) == Some("23505".copy())
+}
+
+/// Reads the fields of a message body.
+struct Body {
+    data: List<u8>
+    pos: i64 = 0
+
+    fn byte(mut self): i64 {
+        if self.pos >= self.data.len {
+            self.pos += 1
+            return 0
+        }
+        const v = self.data[self.pos] as i64
+        self.pos += 1
+        return v
+    }
+
+    fn i16(mut self): i64 {
+        const v = self.byte() << 8 | self.byte()
+        return if v >= 32768 { v - 65536 } else { v }
+    }
+
+    fn i32(mut self): i64 {
+        const v = self.byte() << 24 | self.byte() << 16 | self.byte() << 8 | self.byte()
+        return if v >= 2147483648 { v - 4294967296 } else { v }
+    }
+
+    fn skip(mut self, n: i64) {
+        self.pos += n
+    }
+
+    /// Text up to a 0 byte.
+    fn cstr(mut self): String {
+        var end = self.pos
+        while end < self.data.len && self.data[end] != 0 {
+            end += 1
+        }
+        const s = if self.pos < end { String.from_utf8_lossy(self.data[self.pos..end]) } else { String.new() }
+        self.pos = end + 1
+        return s
+    }
+
+    fn rest(mut self): List<u8> {
+        if self.pos >= self.data.len {
+            return []
+        }
+        const out = self.data[self.pos..self.data.len].iter().to_list()
+        self.pos = self.data.len
+        return out
+    }
+}
+
+// ---------- values ----------
+
+/// A column in PostgreSQL's text form, by the type's OID.
+fn decode_text(oid: i64, b: [u8]): Value {
+    return match oid {
+        // bool
+        16 => Value.Bool(b.len > 0 && b[0] == 't'),
+        // int8, int2, int4, oid, xid, cid
+        20 | 21 | 23 | 26 | 28 | 29 => match i64.parse(String.from_utf8_lossy(b)) {
+            Ok(n) => Value.Int(n),
+            Err(_) => Value.Text(String.from_utf8_lossy(b)),
+        },
+        // float4, float8
+        700 | 701 => Value.Real(float_of(String.from_utf8_lossy(b))),
+        // bytea
+        17 => Value.Blob(bytea(b)),
+        _ => Value.Text(String.from_utf8_lossy(b)),
+    }
+}
+
+fn float_of(s: str): f64 {
+    const zero = 0.0
+    return match s {
+        "NaN" => zero / zero,
+        "Infinity" => 1.0 / zero,
+        "-Infinity" => -1.0 / zero,
+        _ => f64.parse(s) ?? 0.0,
+    }
+}
+
+fn octal(c: u8): bool {
+    return c >= '0' && c <= '7'
+}
+
+/// `\x0a1b` (hex), or the older escape form with `\ooo` and `\\`.
+fn bytea(b: [u8]): List<u8> {
+    if b.len >= 2 && b[0] == '\\' && b[1] == 'x' {
+        return encoding.hex_decode(String.from_utf8_lossy(b[2..b.len])) ?? b.iter().to_list()
+    }
+    var out = List<u8>.new()
+    var i = 0
+    while i < b.len {
+        if b[i] == '\\' && i + 1 < b.len && b[i + 1] == '\\' {
+            out.push('\\')
+            i += 2
+        } else if b[i] == '\\' && i + 3 < b.len && octal(b[i + 1]) && octal(b[i + 2]) && octal(b[i + 3]) {
+            out.push((((b[i + 1] - '0') as i64 * 64 + (b[i + 2] - '0') as i64 * 8 + (b[i + 3] - '0') as i64) & 255) as u8)
+            i += 4
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    return out
+}
+
+/// A value's type OID, format and bytes for `Bind`: integers as `int8`, reals as `float8`,
+/// booleans as `bool`, blobs as `bytea` in binary, and text with no type, for the server to
+/// read as the column or operator needs.
+fn param_oid(v: Value): i64 {
+    return match v {
+        Bool(_) => 16,
+        Int(_) => 20,
+        Real(_) => 701,
+        Blob(_) => 17,
+        _ => 0,
+    }
+}
+
+fn put_param(mut out: List<u8>, v: Value) {
+    match v {
+        Null => put_i32(mut out, -1),
+        Bool(b) => put_bytes(mut out, if b { "t" } else { "f" }.bytes().to_list()),
+        Int(n) => put_bytes(mut out, "{n}".bytes().to_list()),
+        Real(x) => {
+            const t = if x != x { "NaN".copy() } else if x > 1.7976931348623157e308 { "Infinity".copy() } else if x < -1.7976931348623157e308 { "-Infinity".copy() } else { "{x}" }
+            put_bytes(mut out, t.bytes().to_list())
+        }
+        Text(s) => put_bytes(mut out, s.bytes().to_list()),
+        Blob(b) => put_bytes(mut out, b),
+    }
+}
+
+fn put_bytes(mut out: List<u8>, b: [u8]) {
+    put_i32(mut out, b.len)
+    out.extend(b)
+}
+
+// ---------- messages to the server ----------
+
+fn put_i32(mut out: List<u8>, n: i64) {
+    out.push(((n >> 24) & 255) as u8)
+    out.push(((n >> 16) & 255) as u8)
+    out.push(((n >> 8) & 255) as u8)
+    out.push((n & 255) as u8)
+}
+
+fn put_i16(mut out: List<u8>, n: i64) {
+    out.push(((n >> 8) & 255) as u8)
+    out.push((n & 255) as u8)
+}
+
+fn put_cstr(mut out: List<u8>, s: str) {
+    for b in s.bytes() {
+        out.push(b)
+    }
+    out.push(0)
+}
+
+/// A message: its type, its length, and its body.
+fn message(kind: u8, body: [u8]): List<u8> {
+    var out: List<u8> = [kind]
+    put_i32(mut out, body.len + 4)
+    out.extend(body)
+    return out
+}
+
+/// `Query`: the simple protocol, which runs every statement in `sql` in turn.
+fn simple(sql: str): List<u8> {
+    var b = List<u8>.new()
+    put_cstr(mut b, sql)
+    return message('Q', b)
+}
+
+/// `Parse`, `Bind`, `Describe` when rows are wanted, `Execute` and `Sync`: one statement with its
+/// values sent apart from it.
+fn extended(sql: str, params: [Value], describe: bool): List<u8> {
+    var parse = List<u8>.new()
+    put_cstr(mut parse, "")
+    put_cstr(mut parse, sql)
+    put_i16(mut parse, params.len)
+    for p in params {
+        put_i32(mut parse, param_oid(p))
+    }
+    var out = message('P', parse)
+    var bind = List<u8>.new()
+    put_cstr(mut bind, "")
+    put_cstr(mut bind, "")
+    // Blobs go in binary; the rest as text.
+    const binary = params.iter().any((p) => param_oid(p) == 17)
+    if binary {
+        put_i16(mut bind, params.len)
+        for p in params {
+            put_i16(mut bind, if param_oid(p) == 17 { 1 } else { 0 })
+        }
+    } else {
+        put_i16(mut bind, 0)
+    }
+    put_i16(mut bind, params.len)
+    for p in params {
+        put_param(mut bind, p)
+    }
+    // Every column as text.
+    put_i16(mut bind, 0)
+    out.extend(message('B', bind))
+    if describe {
+        out.extend(message('D', [80, 0]))
+    }
+    var execute = List<u8>.new()
+    put_cstr(mut execute, "")
+    put_i32(mut execute, 0)
+    out.extend(message('E', execute))
+    out.extend(message('S', []))
+    return out
+}
+
+fn copy_fail(): List<u8> {
+    var b = List<u8>.new()
+    put_cstr(mut b, "COPY FROM STDIN is not supported by this client")
+    return message('f', b)
+}
+
+/// `SSLRequest`: asks whether the server speaks TLS.
+/// A `CancelRequest` for the statement the server process `pid` runs.
+fn cancel_request(pid: i64, key: i64): List<u8> {
+    var out = List<u8>.new()
+    put_i32(mut out, 16)
+    put_i32(mut out, 80877102)
+    put_i32(mut out, pid)
+    put_i32(mut out, key)
+    return out
+}
+
+fn ssl_request(): List<u8> {
+    var out = List<u8>.new()
+    put_i32(mut out, 8)
+    put_i32(mut out, 80877103)
+    return out
+}
+
+/// The `StartupMessage`: protocol 3.0, the user, the database and the settings.
+fn startup(c: Config): List<u8> {
+    var b = List<u8>.new()
+    put_i32(mut b, 196608)
+    put_cstr(mut b, "user")
+    put_cstr(mut b, c.user)
+    if !c.database.is_empty() {
+        put_cstr(mut b, "database")
+        put_cstr(mut b, c.database)
+    }
+    if !c.app_name.is_empty() {
+        put_cstr(mut b, "application_name")
+        put_cstr(mut b, c.app_name)
+    }
+    put_cstr(mut b, "client_encoding")
+    put_cstr(mut b, "UTF8")
+    put_cstr(mut b, "DateStyle")
+    put_cstr(mut b, "ISO, MDY")
+    for name, value in c.settings {
+        put_cstr(mut b, name)
+        put_cstr(mut b, value)
+    }
+    b.push(0)
+    var out = List<u8>.new()
+    put_i32(mut out, b.len + 4)
+    out.extend(b)
+    return out
+}
+
+// ---------- connecting and signing in ----------
+
+fn place(c: Config): String {
+    return if c.host.contains(":") { "[{c.host}]:{c.port}" } else { "{c.host}:{c.port}" }
+}
+
+/// Notes, on a connection that has signed in, what its pool and its cancel requests need.
+fn ready(conn: Conn, c: Config) {
+    conn.state.lock().host = c.host.copy()
+    conn.state.lock().port = c.port
+    conn.state.lock().query_ms = c.query_timeout_ms
+    conn.state.lock().cancel_ms = if c.connect_timeout_ms > 0 { c.connect_timeout_ms } else { 10000 }
+    conn.state.lock().born_ms = time.now_ms()
+    conn.state.lock().used_ms = time.now_ms()
+}
+
+fn new_conn(n: net.Conn): Conn {
+    const gate = Channel<bool>.new()
+    gate.send(true)
+    return Conn { net: n.copy(), inbox: Mutex.new(Inbox {}), state: Mutex.new(State {}), gate: gate }
+}
+
+/// Whether `tls` asks for TLS, insists on it, and checks the certificate.
+fn tls_wanted(c: Config): (bool, bool, bool) {
+    return match c.tls {
+        Disable => (false, false, false),
+        Prefer => (true, false, false),
+        Require => (true, true, false),
+        _ => (true, true, true),
+    }
+}
+
+async fn open_conn(c: Config): Result<Conn> {
+    // On every way out but success, a cancelled task's too, the connection is dropped, which
+    // closes it.
+    var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
+    const (ask, must, verify) = tls_wanted(c)
+    if ask {
+        const sent = await n.write_bytes(ssl_request())
+        const answer = if sent.is_ok() { await n.read(1) } else { Err(sent.err()!) }
+        const yes = answer.is_ok() && (answer.ok()!).len == 1 && (answer.ok()!)[0] == 'S'
+        if answer.is_error() {
+            return Err(answer.err()!)
+        }
+        if yes {
+            n = (await net.start_tls(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file))?
+        } else if must {
+            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
+        }
+    }
+    const conn = new_conn(n)
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    const first = await n.write_bytes(startup(c))
+    if const e = first.err() {
+        return Err(e.copy())
+    }
+    while !login.done {
+        const m = await conn.next()
+        if const e = m.err() {
+            return Err(login.failed(e.message))
+        }
+        const reply = login.step(m.ok()!, conn)
+        if const e = reply.err() {
+            return Err(e.copy())
+        }
+        const bytes = reply.ok()!
+        if bytes.len > 0 {
+            const sent = await n.write_bytes(bytes)
+            if const e = sent.err() {
+                return Err(login.failed(e.message))
+            }
+        }
+    }
+    ready(conn, c)
+    return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
+}
+
+@blocking
+fn open_conn_blocking(c: Config): Result<Conn> {
+    var n = net.connect_blocking(c.host, c.port, c.connect_timeout_ms)?.with_timeout(c.connect_timeout_ms)
+    const (ask, must, verify) = tls_wanted(c)
+    if ask {
+        const sent = n.write_bytes_blocking(ssl_request())
+        const answer = if sent.is_ok() { n.read_blocking(1) } else { Err(sent.err()!) }
+        const yes = answer.is_ok() && (answer.ok()!).len == 1 && (answer.ok()!)[0] == 'S'
+        if answer.is_error() {
+            n.close()
+            return Err(answer.err()!)
+        }
+        if yes {
+            n = net.start_tls_blocking(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file)?
+        } else if must {
+            n.close()
+            return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
+        }
+    }
+    const conn = new_conn(n)
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    const first = n.write_bytes_blocking(startup(c))
+    if const e = first.err() {
+        n.close()
+        return Err(e.copy())
+    }
+    while !login.done {
+        const m = conn.next_blocking()
+        if const e = m.err() {
+            n.close()
+            return Err(login.failed(e.message))
+        }
+        const reply = login.step(m.ok()!, conn)
+        if const e = reply.err() {
+            n.close()
+            return Err(e.copy())
+        }
+        const bytes = reply.ok()!
+        if bytes.len > 0 {
+            const sent = n.write_bytes_blocking(bytes)
+            if const e = sent.err() {
+                n.close()
+                return Err(login.failed(e.message))
+            }
+        }
+    }
+    ready(conn, c)
+    return Conn { net: n.with_timeout(c.timeout_ms), inbox: conn.inbox, state: conn.state, gate: conn.gate }
+}
+
+/// Signing in: answers each message of the server's until it is ready for queries.
+struct Login {
+    user: String
+    password: String
+    place: String
+    scram: Scram = Scram {}
+    done: bool = false
+
+    fn failed(self, why: str): Error {
+        return error("cannot sign in to PostgreSQL at {self.place} as \"{self.user}\": {why}")
+    }
+
+    /// What to send back; nothing when there is nothing to say.
+    fn step(mut self, own m: Msg, c: Conn): Result<List<u8>> {
+        var b = Body { data: m.body }
+        match m.kind {
+            'R' => {
+                return self.auth(mut b)
+            }
+            'E' => {
+                const e = server_error("", mut b)
+                return Err(self.failed(e.message[2..e.message.len]))
+            }
+            'K' => {
+                c.state.lock().pid = b.i32()
+                c.state.lock().key = b.i32()
+            }
+            'S' => {
+                const name = b.cstr()
+                const value = b.cstr()
+                c.state.lock().params[name] = value
+            }
+            'Z' => {
+                c.state.lock().status = b.byte() as u8
+                self.done = true
+            }
+            // Notices, and the server's offer of an older protocol version.
+            'N' | 'v' => {}
+            other => {
+                return Err(self.failed("the server sent a message of unknown type {other}"))
+            }
+        }
+        return List<u8>.new()
+    }
+
+    fn auth(mut self, mut b: Body): Result<List<u8>> {
+        const code = b.i32()
+        if code == 0 {
+            return List<u8>.new()
+        }
+        if (code == 3 || code == 5 || code == 10) && self.password.is_empty() {
+            return Err(self.failed("the server asks for a password, and none was given"))
+        }
+        match code {
+            3 => {
+                var out = List<u8>.new()
+                put_cstr(mut out, self.password)
+                return message('p', out)
+            }
+            5 => {
+                const salt = b.rest()
+                var out = List<u8>.new()
+                put_cstr(mut out, md5_password(self.user, self.password, salt))
+                return message('p', out)
+            }
+            10 => {
+                var mechanisms: List<String> = []
+                while b.pos < b.data.len {
+                    const name = b.cstr()
+                    if name.is_empty() {
+                        break
+                    }
+                    mechanisms.push(name)
+                }
+                if !mechanisms.iter().any((m) => m == "SCRAM-SHA-256") {
+                    return Err(self.failed("the server offers {mechanisms.join(", ")}, and only SCRAM-SHA-256 is supported"))
+                }
+                // PostgreSQL takes the user from the startup message, not from SCRAM.
+                self.scram = Scram.new("", self.password)
+                const first = self.scram.client_first()
+                var out = List<u8>.new()
+                put_cstr(mut out, "SCRAM-SHA-256")
+                put_i32(mut out, first.len)
+                for x in first.bytes() {
+                    out.push(x)
+                }
+                return message('p', out)
+            }
+            11 => {
+                const server_first = String.from_utf8_lossy(b.rest())
+                const reply = self.scram.client_final(server_first)
+                if const e = reply.err() {
+                    return Err(self.failed(e.message))
+                }
+                return message('p', reply.ok()!.bytes().to_list())
+            }
+            12 => {
+                const done = self.scram.verify(String.from_utf8_lossy(b.rest()))
+                if const e = done.err() {
+                    return Err(self.failed(e.message))
+                }
+                return List<u8>.new()
+            }
+            other => {
+                const what = match other {
+                    2 => "Kerberos",
+                    7 | 8 => "GSSAPI",
+                    9 => "SSPI",
+                    _ => "an unknown method",
+                }
+                return Err(self.failed("the server asks to sign in with {what} (code {other}), which is not supported"))
+            }
+        }
+    }
+}
+
+/// `md5` and the hex MD5 of the hex MD5 of the password and user, then the salt.
+fn md5_password(user: str, password: str, salt: [u8]): String {
+    const inner = encoding.hex(crypto.md5("{password}{user}".bytes().to_list()))
+    var second = inner.bytes().to_list()
+    second.extend(salt)
+    return "md5{encoding.hex(crypto.md5(second))}"
+}
+
+// ---------- SCRAM-SHA-256 ----------
+
+/// The client's side of a SCRAM-SHA-256 login (RFC 5802 and RFC 7677), as PostgreSQL uses it:
+/// `client_first`, then `client_final` given the server's first message, then `verify` given its
+/// last, which proves the server knew the password too. Without channel binding.
+pub struct Scram {
+    user: String = ""
+    password: String = ""
+    nonce: String = ""
+    bare: String = ""
+    expected: List<u8> = []
+
+    /// A login for `user` (`n=` in the first message) with `password`, prepared as SASLprep
+    /// says (spaces and characters that mean nothing are mapped; there is no Unicode
+    /// normalization). The nonce is random unless given.
+    pub fn new(user: str, password: str, nonce: str = ""): Scram {
+        const n = if nonce.is_empty() { encoding.base64(crypto.random_bytes(18)) } else { nonce.copy() }
+        return Scram { user: user.replace("=", "=3D").replace(",", "=2C"), password: saslprep(password), nonce: n }
+    }
+
+    /// `n,,n=user,r=nonce`
+    pub fn client_first(mut self): String {
+        self.bare = "n={self.user},r={self.nonce}"
+        return "n,,{self.bare}"
+    }
+
+    /// `c=biws,r=nonce,p=proof`, answering the server's `r=nonce,s=salt,i=iterations`.
+    pub fn client_final(mut self, server_first: str): Result<String> {
+        var r = ""
+        var s = ""
+        var iterations = ""
+        for part in server_first.split(",") {
+            if part.starts_with("r=") {
+                r = part[2..part.len]
+            } else if part.starts_with("s=") {
+                s = part[2..part.len]
+            } else if part.starts_with("i=") {
+                iterations = part[2..part.len]
+            }
+        }
+        if !r.starts_with(self.nonce) || r.len <= self.nonce.len {
+            return error("the server's SCRAM nonce does not extend the client's")
+        }
+        const salt = match encoding.base64_decode(s) {
+            Ok(b) => b,
+            Err(_) => {
+                return error("the server's SCRAM salt is not base64")
+            }
+        }
+        const i = i64.parse(iterations) ?? 0
+        if i < 1 {
+            return error("the server's SCRAM iteration count \"{iterations}\" is not a positive number")
+        }
+        // A server that asked for billions would keep the client working for hours.
+        if i > 1000000 {
+            return error("the server's SCRAM iteration count, {i}, is more than 1000000")
+        }
+        const salted = crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, i, 32)
+        const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())
+        const stored = crypto.sha256(client_key)
+        const without_proof = "c=biws,r={r}"
+        const auth = "{self.bare},{server_first},{without_proof}".bytes().to_list()
+        const signature = crypto.hmac_sha256(stored, auth)
+        var proof = List<u8>.new()
+        for k in 0..client_key.len {
+            proof.push(client_key[k] ^ signature[k])
+        }
+        const server_key = crypto.hmac_sha256(salted, "Server Key".bytes().to_list())
+        self.expected = crypto.hmac_sha256(server_key, auth)
+        return "{without_proof},p={encoding.base64(proof)}"
+    }
+
+    /// Checks the server's `v=signature`; `e=reason` is the server refusing.
+    pub fn verify(self, server_final: str): Result<void> {
+        if server_final.starts_with("e=") {
+            return error("the server refused the SCRAM login: {server_final[2..server_final.len]}")
+        }
+        if !server_final.starts_with("v=") {
+            return error("the server's last SCRAM message is not understood")
+        }
+        const end = server_final.find(",") ?? server_final.len
+        const got = encoding.base64_decode(server_final[2..end]) ?? []
+        if self.expected.len == 0 || !crypto.equal(got, self.expected) {
+            return error("the server's SCRAM signature is wrong, so it does not know the password")
+        }
+    }
+}
+
+/// SASLprep (RFC 4013) as far as it goes without Unicode tables: spaces of other kinds become
+/// a plain space, and characters that mean nothing are dropped. Other text is kept as it is.
+fn saslprep(password: str): String {
+    var ascii = true
+    for b in password.bytes() {
+        if b >= 128 {
+            ascii = false
+        }
+    }
+    if ascii {
+        return password.copy()
+    }
+    var out = String.new()
+    for ch in password.chars() {
+        const c = ch as i64
+        const space = c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000
+        const nothing = c == 0xAD || c == 0x34F || c == 0x1806 || (c >= 0x180B && c <= 0x180D) || (c >= 0x200B && c <= 0x200D) || c == 0x2060 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+        if space {
+            out.push(" ")
+        } else if !nothing {
+            out.push_char(ch)
+        }
+    }
+    return out
+}

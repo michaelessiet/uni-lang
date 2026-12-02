@@ -1,0 +1,139 @@
+// Views through handles kept in other `shared mut` objects, views given to calls and used
+// after calls in one statement, and builtins and assignments whose later parts run code:
+// none of this changes what a view still in use points into, so none of it stops.
+struct Inner {
+    name: String
+    items: List<String>
+}
+
+struct Label {
+    text: String
+}
+
+struct Outer {
+    inner: shared mut Inner
+    log: List<String>
+    label: shared Label
+}
+
+struct Bag {
+    items: List<String>
+    lists: List<List<i64>>
+    hits: i64 = 0
+}
+
+fn fresh(text: str): shared mut Inner {
+    return shared mut Inner { name: text.copy(), items: ["i".copy(), "j".copy()] }
+}
+
+fn note(o: shared mut Outer): String {
+    o.log.push("noted".copy())
+    return "n".copy()
+}
+
+fn hit(bag: shared mut Bag): i64 {
+    bag.hits += 1
+    return bag.hits
+}
+
+fn first_of(bags: [shared mut Bag]): shared mut Bag {
+    return bags[0]
+}
+
+fn show(text: str, o: shared mut Outer) {
+    o.log.push(text.copy())
+    print(text)
+}
+
+fn refill(mut lists: List<List<i64>>): i64 {
+    lists.clear()
+    lists.push([5, 6, 7])
+    return 1
+}
+
+fn nested() {
+    const a = shared mut Outer { inner: fresh("first"), log: [], label: shared Label { text: "label".copy() } }
+    const b = a
+    const plain = fresh("plain")
+    // A `var` view pointed at a plain place, then through the handle in `a`, then back.
+    var v = plain.name
+    print(v)
+    v = a.inner.name
+    b.log.push("x".copy())
+    print(v)
+    v = plain.name
+    b.inner = fresh("second")
+    print(v)
+    // A `const` view made from a `var` view, and a `var` view copied from another.
+    v = a.inner.name
+    const c: str = v
+    var w = plain.name
+    w = v
+    b.inner.items.push("k".copy())
+    print(c)
+    print(w)
+    // Given to a call that changes something else.
+    show(v, b)
+    // Looped over, and gone through by a chain.
+    var list: [String] = plain.items
+    list = a.inner.items
+    for x in list {
+        b.log.push(x.copy())
+    }
+    print(list.iter().map((s) => s.len).sum())
+    print(a.log)
+    // Through a `shared` handle kept in the object.
+    const t = a.label.text
+    b.log.push("y".copy())
+    print(t)
+    b.label = shared Label { text: "new label".copy() }
+    print(a.label.text)
+}
+
+fn statements() {
+    const a = shared mut Bag { items: ["x".copy(), "y".copy()], lists: [[1, 2, 3]] }
+    const b = a
+    const first = a.items[0]
+    // Used after a call that changes another field.
+    print(hit(b) + first.len)
+    print("{hit(b)} {first}")
+    // An element of a chain, used after its step changes another field.
+    print(a.items.iter().map((s) => hit(b) + s.len).sum())
+    print(a.items.iter().filter((s) => hit(b) > 0 && s.len == 1).count())
+    // A builtin whose later argument runs code.
+    a.items.push(first.copy())
+    a.lists[0].push(hit(b))
+    a.items.insert(hit(b) - 5, "z".copy())
+    print(a.items[0].contains(a.items[1].copy()))
+    // An assignment whose value runs code.
+    a.lists[0][1] = hit(b)
+    a.lists[0][0] += hit(b)
+    mut l = a.lists[0]
+    l[2] = hit(b)
+    print(a.lists)
+    print(a.items)
+    // Comparisons through a handle worked out by a call.
+    const bags = [a]
+    print(first_of(bags).items[0] == note_bag(b))
+    print(bags[0].items[0] < note_bag(b))
+}
+
+fn note_bag(bag: shared mut Bag): String {
+    bag.hits += 1
+    return "y".copy()
+}
+
+fn order() {
+    // The value of an assignment is worked out before its place.
+    var lists: List<List<i64>> = [[1, 2, 3]]
+    lists[0][1] = refill(mut lists)
+    print(lists)
+    lists[0][1] += refill(mut lists)
+    print(lists)
+}
+
+fn main() {
+    nested()
+    statements()
+    order()
+}

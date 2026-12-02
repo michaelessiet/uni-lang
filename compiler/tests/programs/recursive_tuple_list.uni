@@ -1,0 +1,35 @@
+// A type that holds a list of tuples of itself: the tuple's C struct must come after the
+// type's, which it holds by value. It used to come first, and the C did not compile.
+enum Node {
+    Leaf(n: i64)
+    Pairs(entries: List<(Node, Node)>)
+    Maybe(items: List<Node?>)
+}
+
+struct Tree {
+    name: String
+    children: List<(String, Tree)>
+}
+
+fn total(n: Node): i64 {
+    return match n {
+        Leaf(v) => v,
+        Pairs(entries) => entries.iter().map((e) => total(e.0) + total(e.1)).sum(),
+        Maybe(items) => items.iter().map((i) => match i {
+            Some(x) => total(x),
+            None => 0,
+        }).sum(),
+    }
+}
+
+fn main() {
+    var e: List<(Node, Node)> = []
+    e.push((Node.Leaf(1), Node.Leaf(2)))
+    e.push((Node.Pairs([(Node.Leaf(3), Node.Leaf(4))]), Node.Maybe([Some(Node.Leaf(5)), None])))
+    const n = Node.Pairs(e)
+    print(n)
+    print(total(n))
+    var t = Tree { name: "root", children: [] }
+    t.children.push(("a".copy(), Tree { name: "leaf", children: [] }))
+    print(t)
+}

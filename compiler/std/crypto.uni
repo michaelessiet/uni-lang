@@ -1,5 +1,6 @@
-// Hashes, message authentication and secure random bytes. SHA-1 is here for protocols that
-// need it, such as WebSockets; it is not safe against attackers, so use SHA-256 for security.
+//! Hashes, message authentication, key derivation and secure random bytes. SHA-1 and MD5 are
+//! here for protocols that need them, such as WebSockets and database logins; they are not safe
+//! against attackers, so use SHA-256 for security.
 import sys
 
 const K256: [u32; 64] = [
@@ -13,7 +14,25 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]
 
-// The SHA-256 digest: 32 bytes.
+const K_MD5: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+
+const S_MD5: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+]
+
+/// The SHA-256 digest: 32 bytes.
 pub fn sha256(data: [u8]): List<u8> {
     var h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
     const msg = padded(data)
@@ -65,7 +84,7 @@ pub fn sha256(data: [u8]): List<u8> {
     return words_out(h)
 }
 
-// The SHA-1 digest: 20 bytes.
+/// The SHA-1 digest: 20 bytes.
 pub fn sha1(data: [u8]): List<u8> {
     var h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
     const msg = padded(data)
@@ -120,35 +139,168 @@ pub fn sha1(data: [u8]): List<u8> {
     return out
 }
 
-// HMAC-SHA256 (RFC 2104): a code that proves who made `data`, for those who know `key`.
+/// HMAC-SHA256 (RFC 2104): a code that proves who made `data`, for those who know `key`.
 pub fn hmac_sha256(key: [u8], data: [u8]): List<u8> {
-    var k = List<u8>.new()
-    if key.len > 64 {
-        k = sha256(key)
-    } else {
-        k.extend(key)
-    }
-    while k.len < 64 {
-        k.push(0)
-    }
-    var inner = List<u8>.new()
-    var outer = List<u8>.new()
-    for b in k {
-        inner.push(b ^ 0x36)
-        outer.push(b ^ 0x5c)
-    }
-    inner.extend(data)
-    outer.extend(sha256(inner))
-    return sha256(outer)
+    const k = Hmac.new(key, true)
+    return k.sign(data)
 }
 
-// `n` bytes from the operating system's cryptographic random generator, for keys and tokens.
+/// HMAC-SHA1, for protocols that need it, such as SCRAM-SHA-1 logins.
+pub fn hmac_sha1(key: [u8], data: [u8]): List<u8> {
+    const k = Hmac.new(key, false)
+    return k.sign(data)
+}
+
+/// PBKDF2 with HMAC-SHA256 (RFC 8018): a key of `length` bytes stretched from a password, as
+/// SCRAM-SHA-256 logins use. More iterations make guessing the password slower.
+pub fn pbkdf2_sha256(password: [u8], salt: [u8], iterations: i64, length: i64 = 32): List<u8> {
+    return pbkdf2(Hmac.new(password, true), salt, iterations, length)
+}
+
+/// PBKDF2 with HMAC-SHA1, for protocols that need it, such as SCRAM-SHA-1 logins.
+pub fn pbkdf2_sha1(password: [u8], salt: [u8], iterations: i64, length: i64 = 20): List<u8> {
+    return pbkdf2(Hmac.new(password, false), salt, iterations, length)
+}
+
+/// A key padded for HMAC, kept so that PBKDF2 does not pad it again for every block.
+struct Hmac {
+    inner: List<u8>
+    outer: List<u8>
+    sha2: bool
+
+    fn new(key: [u8], sha2: bool): Hmac {
+        var k = List<u8>.new()
+        if key.len > 64 {
+            k = digest(key, sha2)
+        } else {
+            k.extend(key)
+        }
+        while k.len < 64 {
+            k.push(0)
+        }
+        var inner = List<u8>.new()
+        var outer = List<u8>.new()
+        for b in k {
+            inner.push(b ^ 0x36)
+            outer.push(b ^ 0x5c)
+        }
+        return Hmac { inner: inner, outer: outer, sha2: sha2 }
+    }
+
+    fn sign(self, data: [u8]): List<u8> {
+        var inner = self.inner.copy()
+        inner.extend(data)
+        var outer = self.outer.copy()
+        outer.extend(digest(inner, self.sha2))
+        return digest(outer, self.sha2)
+    }
+}
+
+fn digest(data: [u8], sha2: bool): List<u8> {
+    if sha2 {
+        return sha256(data)
+    }
+    return sha1(data)
+}
+
+fn pbkdf2(mac: Hmac, salt: [u8], iterations: i64, length: i64): List<u8> {
+    if iterations < 1 {
+        panic("PBKDF2 needs at least one iteration")
+    }
+    var out = List<u8>.new()
+    var block: u32 = 1
+    while out.len < length {
+        var first = List<u8>.new()
+        first.extend(salt)
+        push_word(mut first, block)
+        var u = mac.sign(first)
+        var t = u.copy()
+        for _ in 1..iterations {
+            u = mac.sign(u)
+            for i in 0..t.len {
+                t[i] = t[i] ^ u[i]
+            }
+        }
+        for b in t {
+            if out.len < length {
+                out.push(b)
+            }
+        }
+        block += 1
+    }
+    return out
+}
+
+/// The MD5 digest: 16 bytes. Only for protocols that need it, such as PostgreSQL's older
+/// password login; it is broken against attackers.
+pub fn md5(data: [u8]): List<u8> {
+    var m = List<u8>.new()
+    m.extend(data)
+    m.push(0x80)
+    while m.len % 64 != 56 {
+        m.push(0)
+    }
+    const bits = (data.len as u64) *% 8
+    for i in 0..8 {
+        m.push(((bits >> (i as u64 * 8)) & 255) as u8)
+    }
+    var h: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    var w = List<u32>.filled(0, 16)
+    var at = 0
+    while at < m.len {
+        for i in 0..16 {
+            const p = at + i * 4
+            w[i] = m[p] as u32 | (m[p + 1] as u32 << 8) | (m[p + 2] as u32 << 16) | (m[p + 3] as u32 << 24)
+        }
+        var a = h[0]
+        var b = h[1]
+        var c = h[2]
+        var d = h[3]
+        for i in 0..64 {
+            var f: u32 = 0
+            var g = 0
+            if i < 16 {
+                f = (b & c) | (~b & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | (~d & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = c ^ (b | ~d)
+                g = (7 * i) % 16
+            }
+            const t = d
+            d = c
+            c = b
+            b = b +% rotl(a +% f +% K_MD5[i] +% w[g], S_MD5[i])
+            a = t
+        }
+        h[0] = h[0] +% a
+        h[1] = h[1] +% b
+        h[2] = h[2] +% c
+        h[3] = h[3] +% d
+        at += 64
+    }
+    var out = List<u8>.new()
+    for x in h {
+        out.push((x & 255) as u8)
+        out.push(((x >> 8) & 255) as u8)
+        out.push(((x >> 16) & 255) as u8)
+        out.push((x >> 24) as u8)
+    }
+    return out
+}
+
+/// `n` bytes from the operating system's cryptographic random generator, for keys and tokens.
 pub fn random_bytes(n: i64): List<u8> {
     return sys.secure_random(n)
 }
 
-// Whether two byte strings are equal, taking the same time wherever they differ, so that
-// comparing secret codes does not leak them.
+/// Whether two byte strings are equal, taking the same time wherever they differ, so that
+/// comparing secret codes does not leak them.
 pub fn equal(a: [u8], b: [u8]): bool {
     if a.len != b.len {
         return false
@@ -160,7 +312,7 @@ pub fn equal(a: [u8], b: [u8]): bool {
     return diff == 0
 }
 
-// The message, a 1 bit, zeros, and its length in bits, to a multiple of 64 bytes.
+/// The message, a 1 bit, zeros, and its length in bits, to a multiple of 64 bytes.
 fn padded(data: [u8]): List<u8> {
     var m = List<u8>.new()
     m.extend(data)

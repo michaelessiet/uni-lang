@@ -1,0 +1,5 @@
+error[E0122]: an `if` used as a value needs an `else`
+  --> compiler/tests/errors/if_const_value_no_else.uni:3:21
+   |
+ 3 |     const doubled = if const v = n { v * 2 }
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ add `else { ... }` with a value

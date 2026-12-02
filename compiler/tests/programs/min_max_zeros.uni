@@ -1,0 +1,17 @@
+// `math.min` and `math.max` give the same zero in every build: -0.0 is the smaller.
+import math
+
+fn zero(): f64 {
+    return 0.0
+}
+
+fn main() {
+    const n: f64 = -0.0
+    const p = zero()
+    print("{math.min(n, p)} {math.min(p, n)} {math.max(n, p)} {math.max(p, n)}")
+    print("{math.min(-0.0, 0.0)} {math.max(-0.0, 0.0)}")
+    const small: f32 = -0.0
+    const big: f32 = 0.0
+    print("{math.min(small, big)} {math.max(small, big)}")
+    print("{math.min(2.0, 0.0 / 0.0)} {math.max(0.0 / 0.0, 3.0)} {math.min(1.5, -2.5)}")
+}

@@ -27,9 +27,9 @@ fn insert(own t: Tree<i64>, v: i64): Tree<i64> {
         Leaf => Tree.Node(v, Box.new(Tree.Leaf), Box.new(Tree.Leaf)),
         Node(x, l, r) => {
             if v < x {
-                Tree.Node(x, Box.new(insert(l.copy(), v)), Box.new(r.copy()))
+                Tree.Node(x, Box.new(insert(l.copy(), v)), r.copy())
             } else {
-                Tree.Node(x, Box.new(l.copy()), Box.new(insert(r.copy(), v)))
+                Tree.Node(x, l.copy(), Box.new(insert(r.copy(), v)))
             }
         }
     }

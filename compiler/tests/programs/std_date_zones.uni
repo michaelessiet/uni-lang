@@ -1,0 +1,58 @@
+// `date` patterns, RFC 2822 and HTTP dates, and time zones from the system database and
+// from POSIX rules.
+// §13/date
+import date
+
+fn main(): Result<void> {
+    const d = date.parse("2024-03-09T14:05:07.042+01:00")?
+    print(d.format("%a %e %b %Y, %I:%M %p (%:z) %z %Z %j %u %s %L %y %% %q %"))
+    print(d.format("%F %T"))
+    print(d.to_rfc2822())
+    print(d.to_http())
+    print(date.parse_format("09/Mar/2024:14:05:00 +0100", "%d/%b/%Y:%H:%M:%S %z")?)
+    print(date.parse_format("3 PM", "%I %p")?.hour)
+    print(date.parse_format("12 AM", "%I %p")?.hour)
+    print(date.parse_format("2024-02-30", "%F").is_error())
+    print(date.parse_format("2024 060", "%Y %j")?)
+    print(date.parse_format("1700000000", "%s")?)
+    print(date.parse_format("2024-03-09 14:05:07.123456", "%F %T.%f")?)
+    print(date.parse_rfc2822("Sat, 9 Mar 2024 14:05:00 EST")?)
+    print(date.parse_rfc2822("9 Mar 2024 14:05 +0530")?)
+    const h = date.parse_http("Sun, 06 Nov 1994 08:49:37 GMT")?
+    print(h == date.parse_http("Sunday, 06-Nov-94 08:49:37 GMT")?)
+    print(h == date.parse_http("Sun Nov  6 08:49:37 1994")?)
+    print(h.to_http())
+    const paris = date.zone("Europe/Paris")?
+    print(paris)
+    print(paris.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms()))
+    print(paris.at(date.parse("2024-01-01T12:00:00Z")?.unix_ms()))
+    print(paris.at(date.parse("2090-07-01T12:00:00Z")?.unix_ms()))
+    print(paris.abbreviation_at(date.parse("2090-07-01T12:00:00Z")?.unix_ms()))
+    print(paris.abbreviation_at(date.parse("1890-07-01T12:00:00Z")?.unix_ms()))
+    print(paris.local(2024, 3, 31, 2, 30)?)
+    print(paris.local(2024, 10, 27, 2, 30)?)
+    print(paris.local(2024, 10, 27, 3, 30)?)
+    const ny = date.zone("America/New_York")?
+    print(date.parse("2024-03-10T07:30:00Z")?.in_zone(ny))
+    print(date.parse("2024-03-10T06:30:00Z")?.in_zone(ny))
+    print(date.parse("2050-11-06T06:30:00Z")?.in_zone(ny))
+    print(date.parse("2050-11-06T05:30:00Z")?.in_zone(ny))
+    print(date.parse("2050-11-06T07:30:00Z")?.in_zone(ny))
+    const syd = date.zone("Australia/Sydney")?
+    print(date.parse("2024-01-01T00:00:00Z")?.in_zone(syd))
+    print(date.parse("2024-07-01T00:00:00Z")?.in_zone(syd))
+    print(date.parse("2080-01-01T00:00:00Z")?.in_zone(syd))
+    print(date.parse("2080-07-01T00:00:00Z")?.in_zone(syd))
+    const posix = date.zone_from_posix("x", "CET-1CEST,M3.5.0,M10.5.0/3")?
+    print(posix.local(2024, 7, 1, 12, 0)?)
+    print(posix.local(2024, 3, 31, 2, 30)?)
+    print(posix.local(2024, 10, 27, 2, 30)?)
+    print(date.zone_from_posix("x", "<+0330>-3:30")?.at(0))
+    print(date.zone_from_posix("x", "EST5EDT")?.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms()))
+    print(date.zone_from_posix("x", "IST-2IDT,M3.4.4/26,M10.5.0")?.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms()))
+    print(date.zone_from_posix("x", "bad").is_error())
+    print(date.zone_from_posix("x", "<+99>-99").is_error())
+    print(date.zone("Nowhere/City").is_error())
+    print(date.zone("../etc/passwd").is_error())
+    print(date.utc_zone().at(0))
+}

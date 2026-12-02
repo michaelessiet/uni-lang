@@ -9,6 +9,9 @@ type PResult<T> = Result<T, Diagnostic>;
 
 pub struct Parser<'a> {
     src: &'a str,
+    /// Where the file being parsed starts in `src`: documentation comments are not looked
+    /// for before it.
+    lo: usize,
     toks: Vec<Token>,
     pos: usize,
     no_struct: bool,
@@ -18,6 +21,9 @@ pub struct Parser<'a> {
     /// next statement or item, so that the rest of the file is still understood.
     recover: bool,
     errors: Vec<Diagnostic>,
+    /// While a `match` guard is parsed, the position of its arm's `=>`: a parenthesized
+    /// expression before it is not a closure, as in `Some(n) if (n > 3) => ...`.
+    arm_arrow: Option<usize>,
 }
 
 /// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`. A
@@ -29,9 +35,13 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
     // The lexer stops at an error (an unfinished string, say). The line it is on is left
     // out and the rest is read again.
     let mut scratch: Option<String> = None;
+    let lex_started = std::time::Instant::now();
     let toks = loop {
-        match lexer::lex_range(scratch.as_deref().unwrap_or(src), lo, hi, false) {
-            Ok(t) => break t,
+        match lexer::lex_range_recovering(scratch.as_deref().unwrap_or(src), lo, hi, false) {
+            Ok((t, soft)) => {
+                errors.extend(soft);
+                break t;
+            }
             Err(d) => {
                 let text = scratch.get_or_insert_with(|| src.to_string());
                 let at = (d.span.lo as usize).clamp(lo, hi.max(lo));
@@ -48,11 +58,47 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
             }
         }
     };
-    let mut p = Parser { src, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![] };
-    let program = p.program().unwrap_or(Program { items: vec![], public: vec![] });
+    crate::timings::add("lex", lex_started.elapsed());
+    let parse_started = std::time::Instant::now();
+    let mut p = Parser { src, lo, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
+    let mut program = p.program().unwrap_or(Program { items: vec![], public: vec![], doc: None });
+    program.doc = module_doc(src, lo, hi);
     errors.extend(p.errors);
     crate::diag::normalize(&mut errors);
+    crate::timings::add("parse", parse_started.elapsed());
     (program, errors)
+}
+
+/// The text of a documentation line: `/// text` or `//! text` without the marker and the
+/// one space after it. None for any other line, `////` included.
+pub fn doc_line<'s>(line: &'s str, marker: &str) -> Option<&'s str> {
+    let rest = line.trim_start().strip_prefix(marker)?;
+    if rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.trim_end_matches(['\r', '\n']);
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// The `//!` lines at the top of the file at `src[lo..hi]`, before anything but blank lines
+/// and other comments.
+fn module_doc(src: &str, lo: usize, hi: usize) -> Option<Doc> {
+    let mut lines = vec![];
+    let (mut first, mut last) = (None, lo);
+    let mut at = lo;
+    for line in src[lo..hi].split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(text) = doc_line(line, "//!") {
+            lines.push(text.to_string());
+            first.get_or_insert(at + line.find("//!").unwrap_or(0));
+            last = at + line.trim_end().len();
+        } else if !(t.is_empty() || t.starts_with("//")) {
+            break;
+        }
+        at += line.len();
+    }
+    let lo = first?;
+    Some(Doc { text: lines.join("\n"), span: Span::new(lo, last) })
 }
 
 fn is_type_name(s: &str) -> bool {
@@ -151,6 +197,13 @@ impl<'a> Parser<'a> {
     fn at_member_colon(&self) -> bool {
         (matches!(self.peek(), Tok::Ident(_)) || self.at_keyword_name()) && matches!(self.peek_at(1), Tok::Colon)
     }
+    /// Whether `pub` is followed by a field: a name, or a keyword used as one, then `:`.
+    fn at_pub_field(&mut self) -> bool {
+        self.pos += 1;
+        let field = self.at_member_colon();
+        self.pos -= 1;
+        field
+    }
     fn skip_newlines(&mut self) {
         while self.at(&Tok::Newline) {
             self.advance();
@@ -194,7 +247,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(Program { items, public })
+        Ok(Program { items, public, doc: None })
     }
 
     /// Whether the token at `i` is the first thing on its line, with no indentation.
@@ -279,37 +332,88 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn attrs(&mut self) -> PResult<Vec<Ident>> {
+    /// The `///` lines right above the token at `self.pos`, which must be the first on its
+    /// line. A blank line or another comment between them and the declaration ends them.
+    fn doc_here(&self) -> Option<Doc> {
+        let at = self.toks[self.pos].span.lo as usize;
+        if at < self.lo || at > self.src.len() {
+            return None;
+        }
+        let start = self.src[self.lo..at].rfind('\n').map(|n| self.lo + n + 1).unwrap_or(self.lo);
+        if !self.src[start..at].trim().is_empty() {
+            return None;
+        }
+        let mut lines = vec![];
+        let mut end = start;
+        let mut lo = None;
+        while end > self.lo {
+            let line_start = self.src[self.lo..end - 1].rfind('\n').map(|n| self.lo + n + 1).unwrap_or(self.lo);
+            let line = &self.src[line_start..end - 1];
+            let Some(text) = doc_line(line, "///") else { break };
+            lines.push(text.to_string());
+            lo = Some(line_start + line.find("///").unwrap_or(0));
+            end = line_start;
+        }
+        let lo = lo?;
+        lines.reverse();
+        let hi = start.saturating_sub(1).max(lo);
+        Some(Doc { text: lines.join("\n"), span: Span::new(lo, hi) })
+    }
+
+    /// `@name` or `@name(argument)` attributes, each followed by any line breaks.
+    fn attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut attrs = vec![];
         while self.at(&Tok::At) {
             let at = self.advance().span;
-            let mut name = self.ident()?;
-            name.span = at.to(name.span);
-            attrs.push(name);
+            // `@export`: `export` is a keyword elsewhere (another spelling of `pub`).
+            let name = if self.at(&Tok::Pub) && self.src.get(self.span().lo as usize..self.span().hi as usize) == Some("export") {
+                Ident { name: "export".into(), span: self.advance().span }
+            } else {
+                self.ident()?
+            };
+            let mut arg = None;
+            let mut span = at.to(name.span);
+            let mut args = None;
+            if self.at(&Tok::LParen) && self.span().lo == name.span.hi {
+                self.advance();
+                let lo = self.span().lo as usize;
+                let mut toks = vec![];
+                while !self.at(&Tok::RParen) && !self.at(&Tok::Newline) && !self.at(&Tok::Eof) {
+                    toks.push(self.advance());
+                }
+                let hi = self.span().lo as usize;
+                arg = Some(self.src[lo..hi].trim().to_string());
+                args = attr_args(&toks);
+                span = at.to(self.expect(Tok::RParen)?);
+            }
+            attrs.push(Attr { name: name.name, span, arg, args });
             self.skip_newlines();
         }
         Ok(attrs)
     }
 
     fn item(&mut self) -> PResult<(Item, bool)> {
+        let doc = self.doc_here();
         let attrs = self.attrs()?;
         let is_pub = self.eat(&Tok::Pub);
         let attrs = if is_pub && attrs.is_empty() { self.attrs()? } else { attrs };
-        self.item_body(attrs).map(|i| (i, is_pub))
+        let mut item = self.item_body(attrs)?;
+        item.set_doc(doc);
+        Ok((item, is_pub))
     }
 
-    fn item_body(&mut self, attrs: Vec<Ident>) -> PResult<Item> {
+    fn item_body(&mut self, attrs: Vec<Attr>) -> PResult<Item> {
         match self.peek().clone() {
             Tok::Fn | Tok::Unsafe | Tok::Async => Ok(Item::Fn(self.fn_decl(attrs)?)),
-            Tok::Struct => Ok(Item::Struct(self.struct_decl()?)),
-            Tok::Enum => Ok(Item::Enum(self.enum_decl()?)),
+            Tok::Struct => Ok(Item::Struct(StructDecl { attrs, ..self.struct_decl()? })),
+            Tok::Enum => Ok(Item::Enum(EnumDecl { attrs, ..self.enum_decl()? })),
             Tok::Const => {
                 self.advance();
                 let name = self.ident()?;
                 let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
                 self.expect(Tok::Eq)?;
                 let value = self.expr()?;
-                Ok(Item::Const(ConstDecl { name, ty, value }))
+                Ok(Item::Const(ConstDecl { attrs, name, ty, value, doc: None }))
             }
             Tok::Test => {
                 let lo = self.advance().span;
@@ -335,7 +439,7 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.error_expected("the test's name as a string")),
                 };
                 let body = self.block()?;
-                Ok(Item::Test(TestDecl { name, span: lo.to(self.prev_span()), body }))
+                Ok(Item::Test(TestDecl { name, span: lo.to(self.prev_span()), body, attrs }))
             }
             Tok::Import => {
                 let lo = self.advance().span;
@@ -402,7 +506,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let alias = if names.is_none() && self.eat(&Tok::As) { Some(self.ident()?) } else { None };
-                Ok(Item::Import(ImportDecl { path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
+                Ok(Item::Import(ImportDecl { attrs, path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
                 self.advance();
@@ -415,14 +519,17 @@ impl<'a> Parser<'a> {
                     if self.eat(&Tok::RBrace) {
                         break;
                     }
+                    let doc = self.doc_here();
                     let attrs = self.attrs()?;
                     self.member_fn = true;
-                    methods.push(self.fn_decl_body(attrs, false)?);
+                    let mut m = self.fn_decl_body(attrs, false)?;
+                    m.doc = doc;
+                    methods.push(m);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
                 }
-                Ok(Item::Interface(InterfaceDecl { name, generics, methods }))
+                Ok(Item::Interface(InterfaceDecl { attrs, name, generics, methods, doc: None }))
             }
             Tok::Type => {
                 self.advance();
@@ -430,7 +537,7 @@ impl<'a> Parser<'a> {
                 let generics = self.generics()?;
                 self.expect(Tok::Eq)?;
                 let ty = self.ty()?;
-                Ok(Item::Alias(AliasDecl { name, generics, ty }))
+                Ok(Item::Alias(AliasDecl { attrs, name, generics, ty, doc: None }))
             }
             Tok::Extern => {
                 let lo = self.advance().span;
@@ -438,6 +545,12 @@ impl<'a> Parser<'a> {
                 f.is_extern = true;
                 f.span = lo.to(f.span);
                 Ok(Item::Fn(f))
+            }
+            // There are no mutable globals (SPEC.md section 5).
+            Tok::Var => {
+                let at = self.span();
+                Err(Diagnostic::new("E0001", "a top-level binding cannot be `var`: there are no mutable globals", at, "only `const` is allowed here")
+                    .suggestion("make it a constant: change `var` to `const`", vec![crate::diag::edit(at, "const")]))
             }
             _ => Err(self.error_expected("a declaration (`fn`, `struct`, `enum`, `const`, `import` or `test`)")),
         }
@@ -466,12 +579,12 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    fn fn_decl(&mut self, attrs: Vec<Ident>) -> PResult<FnDecl> {
+    fn fn_decl(&mut self, attrs: Vec<Attr>) -> PResult<FnDecl> {
         self.fn_decl_body(attrs, true)
     }
 
     /// A function, or with `body` false an interface method signature.
-    fn fn_decl_body(&mut self, attrs: Vec<Ident>, with_body: bool) -> PResult<FnDecl> {
+    fn fn_decl_body(&mut self, attrs: Vec<Attr>, with_body: bool) -> PResult<FnDecl> {
         let lo = self.span();
         let is_unsafe = self.eat(&Tok::Unsafe);
         let is_async = self.eat(&Tok::Async);
@@ -499,7 +612,7 @@ impl<'a> Parser<'a> {
             ret = Some(self.ty()?);
         }
         let body = if with_body { self.block()? } else { Block { stmts: vec![], span: self.prev_span() } };
-        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, span: lo.to(self.prev_span()) })
+        Ok(FnDecl { name, attrs, generics, params, ret, ret_ref, ret_mut, body, is_unsafe, is_async, is_extern: false, public: false, span: lo.to(self.prev_span()), doc: None })
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -546,7 +659,7 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
         let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
-        Ok(Field { name, ty, default })
+        Ok(Field { name, ty, default, public: false, doc: None, attrs: vec![] })
     }
 
     fn struct_decl(&mut self) -> PResult<StructDecl> {
@@ -563,17 +676,29 @@ impl<'a> Parser<'a> {
                 break;
             }
             let start = self.pos;
+            let doc = self.doc_here();
             let member = (|| -> PResult<()> {
-                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
-                    let attrs = self.attrs()?;
-                    self.eat(&Tok::Pub);
+                let attrs = self.attrs()?;
+                // `pub name: T` is a public field; `pub: T` a field named `pub`.
+                let public_field = self.at(&Tok::Pub) && !self.at_member_colon() && self.at_pub_field();
+                if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() && !public_field {
+                    let public = self.eat(&Tok::Pub);
+                    let attrs = if public && attrs.is_empty() { self.attrs()? } else { attrs };
                     self.member_fn = true;
-                    methods.push(self.fn_decl(attrs)?);
+                    let mut f = self.fn_decl(attrs)?;
+                    f.public = public;
+                    f.doc = doc.clone();
+                    methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
                 } else {
-                    fields.push(self.field()?);
+                    let public = self.eat(&Tok::Pub);
+                    let mut f = self.field()?;
+                    f.public = public;
+                    f.doc = doc.clone();
+                    f.attrs = attrs;
+                    fields.push(f);
                     if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
@@ -591,7 +716,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(StructDecl { name, generics, implements, fields, methods })
+        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -608,12 +733,17 @@ impl<'a> Parser<'a> {
                 break;
             }
             let start = self.pos;
+            let doc = self.doc_here();
             let member = (|| -> PResult<()> {
+                let attrs = self.attrs()?;
                 if matches!(self.peek(), Tok::At | Tok::Fn | Tok::Unsafe | Tok::Async | Tok::Pub) && !self.at_member_colon() {
-                    let attrs = self.attrs()?;
-                    self.eat(&Tok::Pub);
+                    let public = self.eat(&Tok::Pub);
+                    let attrs = if public && attrs.is_empty() { self.attrs()? } else { attrs };
                     self.member_fn = true;
-                    methods.push(self.fn_decl(attrs)?);
+                    let mut f = self.fn_decl(attrs)?;
+                    f.public = public;
+                    f.doc = doc.clone();
+                    methods.push(f);
                     if !self.at(&Tok::RBrace) {
                         self.end_of_statement()?;
                     }
@@ -630,7 +760,7 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(Tok::RParen)?;
                 }
-                variants.push(Variant { name: vname, fields });
+                variants.push(Variant { attrs, name: vname, fields, doc: doc.clone() });
                 if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                     self.end_of_statement()?;
                 }
@@ -647,7 +777,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(EnumDecl { name, generics, implements, variants, methods })
+        Ok(EnumDecl { attrs: vec![], name, generics, implements, variants, methods, doc: None })
     }
 
     // ---------- types ----------
@@ -859,6 +989,16 @@ impl<'a> Parser<'a> {
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let lo = self.span();
+        // `let x = ...` from other languages (SPEC.md section 5: `let` does not exist).
+        if matches!(self.peek(), Tok::Ident(w) if w == "let") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            let at = self.span();
+            return Err(Diagnostic::new("E0001", "Uni has no `let`: a binding is `const`, or `var` when it changes", at, "write `const` or `var` here")
+                .suggestion("write `const`", vec![crate::diag::edit(at, "const")])
+                .suggestion("write `var`", vec![crate::diag::edit(at, "var")]));
+        }
+        if matches!(self.peek(), Tok::Ident(w) if w == "select") && matches!(self.peek_at(1), Tok::LBrace) {
+            return self.select_stmt();
+        }
         match self.peek().clone() {
             Tok::Const | Tok::Var => {
                 let is_var = self.at(&Tok::Var);
@@ -868,6 +1008,14 @@ impl<'a> Parser<'a> {
                 self.expect(Tok::Eq)?;
                 let value = self.expr()?;
                 Ok(Stmt::Let { kw, is_var, binding, ty, value })
+            }
+            Tok::Mut => {
+                let kw = self.advance().span;
+                let name = self.ident()?;
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                self.expect(Tok::Eq)?;
+                let value = self.expr()?;
+                Ok(Stmt::MutLet { kw, name, ty, value })
             }
             Tok::While => {
                 self.advance();
@@ -898,13 +1046,7 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 Ok(Stmt::For { is_mut, first, second, iter, body, span: lo.to(self.prev_span()) })
             }
-            Tok::Return => {
-                self.advance();
-                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof) { None } else { Some(self.expr()?) };
-                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
-            }
-            Tok::Break => Ok(Stmt::Break(self.advance().span)),
-            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            Tok::Return | Tok::Break | Tok::Continue => self.jump(),
             Tok::Assert => {
                 self.advance();
                 let cond = self.expr()?;
@@ -922,32 +1064,52 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let target = self.expr()?;
-                let op = match self.peek() {
-                    Tok::Eq => Some(None),
-                    Tok::PlusEq => Some(Some(BinOp::Add)),
-                    Tok::MinusEq => Some(Some(BinOp::Sub)),
-                    Tok::StarEq => Some(Some(BinOp::Mul)),
-                    Tok::SlashEq => Some(Some(BinOp::Div)),
-                    Tok::PercentEq => Some(Some(BinOp::Rem)),
-                    Tok::AmpEq => Some(Some(BinOp::BitAnd)),
-                    Tok::PipeEq => Some(Some(BinOp::BitOr)),
-                    Tok::CaretEq => Some(Some(BinOp::BitXor)),
-                    Tok::ShlEq => Some(Some(BinOp::Shl)),
-                    _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    let op_lo = self.span();
-                    if op == Some(BinOp::Shr) {
-                        self.advance();
-                        self.advance();
-                    }
-                    self.advance();
-                    let op_span = op_lo.to(self.prev_span());
-                    let value = self.expr()?;
-                    return Ok(Stmt::Assign { target, op, op_span, value });
-                }
-                Ok(Stmt::Expr(target))
+                self.assignment(target)
+            }
+        }
+    }
+
+    /// An expression statement, or an assignment when an assignment operator follows `target`.
+    fn assignment(&mut self, target: Expr) -> PResult<Stmt> {
+        let op = match self.peek() {
+            Tok::Eq => Some(None),
+            Tok::PlusEq => Some(Some(BinOp::Add)),
+            Tok::MinusEq => Some(Some(BinOp::Sub)),
+            Tok::StarEq => Some(Some(BinOp::Mul)),
+            Tok::SlashEq => Some(Some(BinOp::Div)),
+            Tok::PercentEq => Some(Some(BinOp::Rem)),
+            Tok::AmpEq => Some(Some(BinOp::BitAnd)),
+            Tok::PipeEq => Some(Some(BinOp::BitOr)),
+            Tok::CaretEq => Some(Some(BinOp::BitXor)),
+            Tok::ShlEq => Some(Some(BinOp::Shl)),
+            _ if self.at_shr_eq() => Some(Some(BinOp::Shr)),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let op_lo = self.span();
+            if op == Some(BinOp::Shr) {
+                self.advance();
+                self.advance();
+            }
+            self.advance();
+            let op_span = op_lo.to(self.prev_span());
+            let value = self.expr()?;
+            return Ok(Stmt::Assign { target, op, op_span, value });
+        }
+        Ok(Stmt::Expr(target))
+    }
+
+    /// `return [value]`, `break` or `continue`: a statement, the right side of `??`, or the
+    /// body of a `match` arm.
+    fn jump(&mut self) -> PResult<Stmt> {
+        let lo = self.span();
+        match self.peek() {
+            Tok::Break => Ok(Stmt::Break(self.advance().span)),
+            Tok::Continue => Ok(Stmt::Continue(self.advance().span)),
+            _ => {
+                self.expect(Tok::Return)?;
+                let value = if matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof | Tok::Comma | Tok::RParen | Tok::RBracket) { None } else { Some(self.expr()?) };
+                Ok(Stmt::Return { value, span: lo.to(self.prev_span()) })
             }
         }
     }
@@ -998,9 +1160,18 @@ impl<'a> Parser<'a> {
             while self.eat(&Tok::Pipe) {
                 pats.push(self.pattern()?);
             }
+            let guard = if self.eat(&Tok::If) {
+                let saved = self.arm_arrow;
+                self.arm_arrow = self.arrow_ahead();
+                let g = self.expr();
+                self.arm_arrow = saved;
+                Some(g?)
+            } else {
+                None
+            };
             self.expect(Tok::FatArrow)?;
-            let body = if self.at(&Tok::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
-            arms.push(Arm { pats, body, span: alo.to(self.prev_span()) });
+            let body = self.arm_body()?;
+            arms.push(Arm { pats, guard, body, span: alo.to(self.prev_span()) });
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
             }
@@ -1010,12 +1181,79 @@ impl<'a> Parser<'a> {
         Ok(MatchExpr { scrutinee, arms, head })
     }
 
+    /// What follows the `=>` of a `match` or `select` arm.
+    fn arm_body(&mut self) -> PResult<ArmBody> {
+        if self.at(&Tok::LBrace) {
+            return Ok(ArmBody::Block(self.block()?));
+        }
+        // `None => return 0` and `Some(x) => total += x` are statements in a block of their own.
+        let lo = self.span();
+        let s = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+            self.jump()?
+        } else {
+            let e = self.expr()?;
+            self.assignment(e)?
+        };
+        Ok(match s {
+            Stmt::Expr(e) => ArmBody::Expr(e),
+            s => ArmBody::Block(Block { stmts: vec![s], span: lo.to(self.prev_span()) }),
+        })
+    }
+
+    /// `select { [const x =] wait => body ... }`. `select` is a keyword only here, at the start
+    /// of a statement and before `{`, where a name could not stand, so it stays a name elsewhere.
+    fn select_stmt(&mut self) -> PResult<Stmt> {
+        let lo = self.advance().span;
+        self.expect(Tok::LBrace)?;
+        let saved = self.no_struct;
+        self.no_struct = false;
+        let mut arms = vec![];
+        loop {
+            self.skip_newlines();
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            let binding = if self.at(&Tok::Const) {
+                let kw = self.advance().span;
+                let b = self.binding()?;
+                self.expect(Tok::Eq)?;
+                Some((kw, b))
+            } else if matches!(self.peek(), Tok::Ident(n) if n == "_") && matches!(self.peek_at(1), Tok::Eq) {
+                let s = self.advance().span;
+                self.advance();
+                Some((s, Binding::Discard(s)))
+            } else {
+                None
+            };
+            let saved_arrow = self.arm_arrow;
+            self.arm_arrow = self.arrow_ahead();
+            let wait = self.expr();
+            self.arm_arrow = saved_arrow;
+            let wait = wait?;
+            self.expect(Tok::FatArrow)?;
+            let body = self.arm_body()?;
+            arms.push(SelectArm { binding, wait, body });
+            if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
+                self.end_of_statement()?;
+            }
+        }
+        self.expect(Tok::RBrace)?;
+        self.no_struct = saved;
+        Ok(Stmt::Select { arms, span: lo.to(self.prev_span()) })
+    }
+
     fn pattern(&mut self) -> PResult<Pattern> {
         let lo = self.span();
         match self.peek().clone() {
             Tok::Ident(n) if n == "_" => Ok(Pattern::Wild(self.advance().span)),
             Tok::Ident(n) if is_type_name(&n) => {
                 let name = self.ident()?;
+                // `Shape.Circle(r)`: the type is known in a pattern (SPEC.md section 9.2).
+                if self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(v) if is_type_name(v)) {
+                    let dot = self.span();
+                    return Err(Diagnostic::new("E0001", "a pattern names a variant without its type", name.span.to(dot), "write the variant's name alone")
+                        .fix(format!("remove `{}.`", name.name), vec![crate::diag::edit(name.span.to(dot), "")]));
+                }
                 let args = if self.eat(&Tok::LParen) {
                     let mut args = vec![];
                     while !self.at(&Tok::RParen) {
@@ -1094,11 +1332,19 @@ impl<'a> Parser<'a> {
     // ---------- expressions ----------
 
     pub fn expr(&mut self) -> PResult<Expr> {
-        let mut l = self.or()?;
-        while self.at(&Tok::QQ) {
+        let l = self.or()?;
+        if self.at(&Tok::QQ) {
             self.advance();
-            let r = self.or()?;
-            l = bin(BinOp::Coalesce, l, r);
+            // `opt ?? return 0`: the right side may leave instead of giving a value.
+            let r = if matches!(self.peek(), Tok::Return | Tok::Break | Tok::Continue) {
+                let lo = self.span();
+                let s = self.jump()?;
+                Expr { kind: ExprKind::Jump(Box::new(s)), span: lo.to(self.prev_span()) }
+            } else {
+                // `??` groups to the right: `a ?? b ?? c` is `a ?? (b ?? c)` (SPEC.md section 6).
+                self.expr()?
+            };
+            return Ok(bin(BinOp::Coalesce, l, r));
         }
         Ok(l)
     }
@@ -1410,8 +1656,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The position of the first `=>` ahead outside brackets: the arrow of a `match` arm whose
+    /// guard starts here.
+    fn arrow_ahead(&self) -> Option<usize> {
+        let mut depth = 0;
+        for i in self.pos..self.toks.len() {
+            match self.toks[i].tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                Tok::FatArrow if depth == 0 => return Some(i),
+                Tok::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn is_closure_ahead(&self) -> bool {
-        // `(` ... `)` `=>`
+        // `(` ... `)` `=>`, unless that `=>` is the arrow of the arm whose guard this is.
         let mut depth = 0;
         let mut i = self.pos;
         while i < self.toks.len() {
@@ -1420,7 +1687,7 @@ impl<'a> Parser<'a> {
                 Tok::RParen => {
                     depth -= 1;
                     if depth == 0 {
-                        return i + 1 < self.toks.len() && self.toks[i + 1].tok == Tok::FatArrow;
+                        return i + 1 < self.toks.len() && self.toks[i + 1].tok == Tok::FatArrow && self.arm_arrow != Some(i + 1);
                     }
                 }
                 Tok::Eof | Tok::Newline => return false,
@@ -1479,7 +1746,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![] };
+                            let mut sub = Parser { src: self.src, lo: 0, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));
@@ -1527,6 +1794,30 @@ impl<'a> Parser<'a> {
                 let e = Expr { kind: ExprKind::Name(name.clone()), span: name.span };
                 if is_type_name(&name.name) && self.at(&Tok::LBrace) && !self.no_struct {
                     return self.struct_lit(e);
+                }
+                // `if Point { x: 1 } == p {`: in a header, `{` opens the body (SPEC.md section 7).
+                if is_type_name(&name.name) && self.at(&Tok::LBrace) && self.no_struct && matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Colon) {
+                    let mut depth = 0;
+                    let mut close = None;
+                    for t in &self.toks[self.pos..] {
+                        match t.tok {
+                            Tok::LBrace => depth += 1,
+                            Tok::RBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(t.span);
+                                    break;
+                                }
+                            }
+                            Tok::Eof => break,
+                            _ => {}
+                        }
+                    }
+                    let mut d = Diagnostic::new("E0001", "a struct literal in the header of `if`, `while`, `for` or `match` goes in parentheses", lo.to(self.span()), "here `{` would open the body");
+                    if let Some(close) = close {
+                        d = d.fix("put the literal in parentheses", vec![crate::diag::edit(Span::new(lo.lo as usize, lo.lo as usize), "("), crate::diag::edit(Span::new(close.hi as usize, close.hi as usize), ")")]);
+                    }
+                    return Err(d);
                 }
                 return Ok(e);
             }
@@ -1587,6 +1878,13 @@ impl<'a> Parser<'a> {
                 let m = self.match_expr()?;
                 ExprKind::Match(Box::new(m))
             }
+            // `x++` and `x--` from other languages (SPEC.md section 6: there is no `++`).
+            Tok::Plus | Tok::Minus if self.pos > 0 && self.toks[self.pos - 1].tok == *self.peek() && self.toks[self.pos - 1].span.hi == self.span().lo => {
+                let op = if self.at(&Tok::Plus) { "+" } else { "-" };
+                let both = self.toks[self.pos - 1].span.to(self.span());
+                return Err(Diagnostic::new("E0001", format!("Uni has no `{}{}`", op, op), both, format!("write ` {}= 1`", op))
+                    .fix(format!("write ` {}= 1`", op), vec![crate::diag::edit(both, format!(" {}= 1", op))]));
+            }
             _ => return Err(self.error_expected("an expression")),
         };
         Ok(Expr { kind, span: lo.to(self.prev_span()) })
@@ -1628,7 +1926,7 @@ impl<'a> Parser<'a> {
             let key = self.expr()?;
             let value = if self.eat(&Tok::Colon) { Some(self.expr()?) } else { None };
             entries.push((key, value));
-            self.skip_newlines();
+            // Entries are separated by a comma or a newline (SPEC.md section 3).
             if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) {
                 self.end_of_statement()?;
             }
@@ -1641,4 +1939,44 @@ impl<'a> Parser<'a> {
 fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
     let span = l.span.to(r.span);
     Expr { kind: ExprKind::Binary(op, Box::new(l), Box::new(r)), span }
+}
+
+/// The arguments of an attribute, `"text"`, `10` or `name: "text"` separated by commas; None
+/// when the tokens are anything else.
+fn attr_args(toks: &[crate::lexer::Token]) -> Option<Vec<AttrArg>> {
+    let mut out = vec![];
+    for group in toks.split(|t| t.tok == Tok::Comma) {
+        let (name, rest) = match group {
+            [n, c, rest @ ..] if c.tok == Tok::Colon => match &n.tok {
+                Tok::Ident(id) => (Some(Ident { name: id.clone(), span: n.span }), rest),
+                _ => return None,
+            },
+            _ => (None, group),
+        };
+        let [v] = rest else {
+            // A comma at the end leaves an empty group.
+            if group.is_empty() {
+                continue;
+            }
+            return None;
+        };
+        let value = match &v.tok {
+            Tok::Int(t) | Tok::Float(t) => AttrValue::Number(t.clone()),
+            Tok::Str(parts) => {
+                let mut text = String::new();
+                let mut fixed = true;
+                for p in parts {
+                    match p {
+                        RawPart::Lit(l) => text.push_str(l),
+                        RawPart::Expr { .. } => fixed = false,
+                    }
+                }
+                AttrValue::Str(text, fixed)
+            }
+            _ => return None,
+        };
+        let lo = name.as_ref().map(|n| n.span).unwrap_or(v.span);
+        out.push(AttrArg { name, value, span: lo.to(v.span) });
+    }
+    Some(out)
 }

@@ -1,0 +1,464 @@
+// The MongoDB client end to end, against a small server in this file: it answers `hello`, logs
+// the client in with SCRAM-SHA-256 worked out as RFC 5802 says for the server, and keeps
+// documents in memory for insert, find, getMore, update, delete and count. It sends each reply
+// in three pieces, with a checksum, so the client reads messages that arrive split.
+@experimental import mongodb
+import bson
+import net
+import crypto
+import encoding
+import time
+
+const USER = "ada"
+const PASSWORD = "pencil"
+
+struct Store {
+    docs: List<bson.Document> = List<bson.Document>.new()
+    cursors: Map<i64, List<bson.Document>> = Map<i64, List<bson.Document>>.new()
+    next_cursor: i64 = 100
+    seen: List<String> = List<String>.new()
+    connections: i64 = 0
+}
+
+struct Server {
+    store: Mutex<Store> = Mutex.new(Store {})
+    salt: List<u8>
+    stored_key: List<u8>
+    server_key: List<u8>
+}
+
+fn new_server(): Server {
+    const salt = "saltsaltsalt".bytes().to_list()
+    const salted = crypto.pbkdf2_sha256(PASSWORD.bytes().to_list(), salt, 4096, 32)
+    const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())
+    return Server { salt: salt, stored_key: crypto.sha256(client_key), server_key: crypto.hmac_sha256(salted, "Server Key".bytes().to_list()) }
+}
+
+// What one connection's login has reached.
+struct Login {
+    first_bare: String = ""
+    server_first: String = ""
+    done: bool = false
+}
+
+fn ok(own d: bson.Document): bson.Document {
+    var r = d
+    r.set("ok", bson.double(1.0))
+    return r
+}
+
+fn failure(code: i64, name: str, message: str): bson.Document {
+    return bson.doc([("ok", bson.double(0.0)), ("errmsg", bson.text(message)), ("code", bson.int(code)), ("codeName", bson.text(name))])
+}
+
+fn text_of(data: [u8]): String {
+    return String.from_utf8_lossy(data)
+}
+
+fn attribute(message: str, key: str): String {
+    for part in message.split(",") {
+        if part.starts_with(key) {
+            return part[key.len..part.len].copy()
+        }
+    }
+    return String.new()
+}
+
+fn matches(d: bson.Document, filter: bson.Document): bool {
+    for f in filter.fields() {
+        if d.get(f.name) != Some(f.value.copy()) {
+            return false
+        }
+    }
+    return true
+}
+
+fn sequence(req: mongodb.Message, name: str): List<bson.Document> {
+    for s in req.sequences {
+        if s.name == name {
+            return s.documents.copy()
+        }
+    }
+    return List<bson.Document>.new()
+}
+
+fn docs_value(docs: [bson.Document]): bson.Value {
+    var items = List<bson.Value>.new()
+    for d in docs {
+        items.push(bson.Value.Doc(d.copy()))
+    }
+    return bson.Value.Array(items)
+}
+
+// A cursor's reply: the first `size` documents now, the rest kept for getMore.
+fn batch_reply(s: Server, own docs: List<bson.Document>, size: i64, ns: str, first: bool, id: i64): bson.Document {
+    var now = List<bson.Document>.new()
+    var rest = List<bson.Document>.new()
+    for i, d in docs {
+        if size > 0 && i >= size {
+            rest.push(d.copy())
+        } else {
+            now.push(d.copy())
+        }
+    }
+    var cursor_id = id
+    if rest.len > 0 {
+        if cursor_id == 0 {
+            cursor_id = s.store.lock().next_cursor
+            s.store.lock().next_cursor += 1
+        }
+        s.store.lock().cursors[cursor_id] = rest
+    } else if cursor_id != 0 {
+        _ = s.store.lock().cursors.remove(cursor_id)
+        cursor_id = 0
+    }
+    const key = if first { "firstBatch" } else { "nextBatch" }
+    return ok(bson.doc([("cursor", bson.object([("id", bson.int64(cursor_id)), ("ns", bson.text(ns)), (key.copy(), docs_value(now))]))]))
+}
+
+fn answer(s: Server, req: mongodb.Message, mut login: Login): bson.Document {
+    const body = req.body
+    const name = body.fields()[0].name.copy()
+    if !s.store.lock().seen.contains(name) {
+        s.store.lock().seen.push(name.copy())
+    }
+    const ns = "{body.text("$db") ?? "?".copy()}.{body.text(name) ?? "?".copy()}"
+    if name == "hello" || name == "isMaster" {
+        var r = bson.doc([("helloOk", bson.boolean(true)), ("isWritablePrimary", bson.boolean(true)), ("maxBsonObjectSize", bson.int(16777216)), ("maxMessageSizeBytes", bson.int(48000000)), ("maxWriteBatchSize", bson.int(100000)), ("maxWireVersion", bson.int(21)), ("minWireVersion", bson.int(0))])
+        if body.has("saslSupportedMechs") {
+            r.set("saslSupportedMechs", bson.array([bson.text("SCRAM-SHA-256"), bson.text("SCRAM-SHA-1")]))
+        }
+        if body.path("client.driver.name") != Some(bson.text("uni-mongodb")) {
+            return failure(2, "BadValue", "no client metadata")
+        }
+        return ok(r)
+    }
+    if name == "saslStart" {
+        if body.text("mechanism") != Some("SCRAM-SHA-256".copy()) || body.text("$db") != Some("admin".copy()) {
+            return failure(2, "BadValue", "unexpected mechanism or database")
+        }
+        const first = text_of(body.binary("payload") ?? List<u8>.new())
+        login.first_bare = first[3..first.len].copy()
+        login.server_first = "r={attribute(first, "r=")}+server,s={encoding.base64(s.salt)},i=4096"
+        return ok(bson.doc([("conversationId", bson.int(1)), ("done", bson.boolean(false)), ("payload", bson.binary(login.server_first.bytes().to_list()))]))
+    }
+    if name == "saslContinue" {
+        const final = text_of(body.binary("payload") ?? List<u8>.new())
+        const without_proof = "c={attribute(final, "c=")},r={attribute(final, "r=")}"
+        const auth = "{login.first_bare},{login.server_first},{without_proof}"
+        const signature = crypto.hmac_sha256(s.stored_key, auth.bytes().to_list())
+        const proof = encoding.base64_decode(attribute(final, "p=")) ?? List<u8>.new()
+        var key = List<u8>.new()
+        for i in 0..proof.len {
+            key.push(proof[i] ^ signature[i])
+        }
+        if proof.len != 32 || attribute(login.first_bare, "n=") != USER || !crypto.equal(crypto.sha256(key), s.stored_key) {
+            return failure(18, "AuthenticationFailed", "Authentication failed.")
+        }
+        login.done = true
+        const v = "v={encoding.base64(crypto.hmac_sha256(s.server_key, auth.bytes().to_list()))}"
+        return ok(bson.doc([("conversationId", bson.int(1)), ("done", bson.boolean(true)), ("payload", bson.binary(v.bytes().to_list()))]))
+    }
+    if !login.done {
+        return failure(13, "Unauthorized", "command {name} requires authentication")
+    }
+    if name == "ping" {
+        return ok(bson.document())
+    }
+    if name == "insert" {
+        var n = 0
+        var errors = List<bson.Value>.new()
+        for i, d in sequence(req, "documents") {
+            var taken = false
+            const stored = s.store.lock().docs.copy()
+            for other in stored {
+                if other.get("_id") == d.get("_id") {
+                    taken = true
+                }
+            }
+            if taken {
+                errors.push(bson.object([("index", bson.int(i)), ("code", bson.int(11000)), ("errmsg", bson.text("E11000 duplicate key error collection: {ns} index: _id_ dup key: \{ _id: {d.get("_id") ?? bson.Value.Null} \}"))]))
+                break
+            }
+            s.store.lock().docs.push(d.copy())
+            n += 1
+        }
+        var r = ok(bson.doc([("n", bson.int(n))]))
+        if errors.len > 0 {
+            r.set("writeErrors", bson.Value.Array(errors))
+        }
+        return r
+    }
+    if name == "find" {
+        const filter = body.doc("filter") ?? bson.document()
+        var found = List<bson.Document>.new()
+        const limit = body.int("limit") ?? 0
+        const stored = s.store.lock().docs.copy()
+        for d in stored {
+            if matches(d, filter) && (limit <= 0 || found.len < limit) {
+                found.push(d.copy())
+            }
+        }
+        return batch_reply(s, found, body.int("batchSize") ?? 0, ns, true, 0)
+    }
+    if name == "getMore" {
+        const id = body.int("getMore") ?? 0
+        const rest = s.store.lock().cursors.get(id)?.copy()
+        if rest == None {
+            return failure(43, "CursorNotFound", "cursor id {id} not found")
+        }
+        return batch_reply(s, rest!, body.int("batchSize") ?? 0, "{body.text("$db") ?? "?".copy()}.{body.text("collection") ?? "?".copy()}", false, id)
+    }
+    if name == "killCursors" {
+        for v in body.array("cursors") ?? List<bson.Value>.new() {
+            _ = s.store.lock().cursors.remove(v.as_int() ?? 0)
+        }
+        return ok(bson.document())
+    }
+    if name == "update" {
+        var matched = 0
+        var modified = 0
+        var upserted = List<bson.Value>.new()
+        for statement in sequence(req, "updates") {
+            const q = statement.doc("q") ?? bson.document()
+            const set = statement.doc("u")?.doc("$set") ?? bson.document()
+            const multi = statement.bool("multi") ?? false
+            const count = s.store.lock().docs.len
+            var hit = false
+            for i in 0..count {
+                if (multi || !hit) && matches(s.store.lock().docs[i], q) {
+                    hit = true
+                    matched += 1
+                    for f in set.fields() {
+                        s.store.lock().docs[i].set(f.name, f.value.copy())
+                    }
+                    modified += 1
+                }
+            }
+            if !hit && (statement.bool("upsert") ?? false) {
+                var d = q.copy()
+                for f in set.fields() {
+                    d.set(f.name, f.value.copy())
+                }
+                const id = bson.int(1000 + s.store.lock().docs.len)
+                d.prepend("_id", id.copy())
+                s.store.lock().docs.push(d)
+                upserted.push(bson.object([("index", bson.int(0)), ("_id", id)]))
+            }
+        }
+        var r = ok(bson.doc([("n", bson.int(matched + upserted.len)), ("nModified", bson.int(modified))]))
+        if upserted.len > 0 {
+            r.set("upserted", bson.Value.Array(upserted))
+        }
+        return r
+    }
+    if name == "delete" {
+        var n = 0
+        for statement in sequence(req, "deletes") {
+            const q = statement.doc("q") ?? bson.document()
+            const limit = statement.int("limit") ?? 0
+            var i = 0
+            while i < s.store.lock().docs.len {
+                if (limit == 0 || n < limit) && matches(s.store.lock().docs[i], q) {
+                    _ = s.store.lock().docs.remove(i)
+                    n += 1
+                } else {
+                    i += 1
+                }
+            }
+        }
+        return ok(bson.doc([("n", bson.int(n))]))
+    }
+    if name == "aggregate" {
+        const first = (body.array("pipeline") ?? List<bson.Value>.new())[0].copy()
+        const filter = first.get("$match")?.as_doc() ?? bson.document()
+        var n = 0
+        const stored = s.store.lock().docs.copy()
+        for d in stored {
+            if matches(d, filter) {
+                n += 1
+            }
+        }
+        var batch = List<bson.Document>.new()
+        if n > 0 {
+            batch.push(bson.doc([("_id", bson.int(1)), ("n", bson.int(n))]))
+        }
+        return batch_reply(s, batch, 0, ns, true, 0)
+    }
+    return failure(59, "CommandNotFound", "no such command: '{name}'")
+}
+
+async fn serve_connection(s: Server, conn: net.Conn) {
+    s.store.lock().connections += 1
+    var framer = mongodb.Framer {}
+    var login = Login {}
+    while true {
+        const part = await conn.read()
+        if part.is_error() || (part.ok() ?? List<u8>.new()).len == 0 {
+            break
+        }
+        framer.push(part.ok() ?? List<u8>.new())
+        while true {
+            match framer.next() {
+                Ok(Some(bytes)) => {
+                    const req = mongodb.decode_message(bytes)
+                    if req.is_error() {
+                        conn.close()
+                        return
+                    }
+                    const r = req.ok()!
+                    // Commands for testing the pool: one that takes a while, one that hangs up.
+                    const asked = r.body.fields()[0].name.copy()
+                    if asked == "slowpoke" {
+                        await time.sleep(300)
+                    } else if asked == "hangup" {
+                        conn.close()
+                        return
+                    }
+                    const reply = mongodb.Message { request_id: 1, response_to: r.request_id, flags: mongodb.CHECKSUM_PRESENT, body: answer(s, r, mut login) }.to_bytes() ?? List<u8>.new()
+                    _ = await conn.write_bytes(reply[0..3])
+                    await time.sleep(1)
+                    _ = await conn.write_bytes(reply[3..13])
+                    await time.sleep(1)
+                    _ = await conn.write_bytes(reply[13..reply.len])
+                }
+                Ok(None) => {
+                    break
+                }
+                Err(_) => {
+                    conn.close()
+                    return
+                }
+            }
+        }
+    }
+    conn.close()
+}
+
+async fn accept_all(l: net.Listener, s: Server) {
+    while true {
+        match await l.accept() {
+            Ok(conn) => serve_connection(s, conn).detach(),
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const s = new_server()
+    accept_all(l, s).detach()
+    const base = "mongodb://{USER}:{PASSWORD}@127.0.0.1:{l.port}"
+
+    const wrong = await mongodb.connect("mongodb://ada:pen@127.0.0.1:{l.port}/?authSource=admin")
+    print(wrong.err()?.message)
+    print((await mongodb.connect("mongodb://127.0.0.1:1/?connectTimeoutMS=500")).is_error())
+
+    const client = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=2&appName=fake-test")?
+    print(client.server() == Some(mongodb.Host { host: "127.0.0.1", port: l.port }))
+    const people = client.default_database().collection("people")
+    print(people.namespace())
+
+    print(await people.insert_one(bson.doc([("_id", bson.int(1)), ("name", bson.text("Ada")), ("age", bson.int(36))]))?)
+    const generated = await people.insert_one(bson.doc([("name", bson.text("Grace")), ("age", bson.int(45))]))?
+    print(generated.type_name())
+    const ids = await people.insert_many([bson.doc([("_id", bson.int(3)), ("name", bson.text("Linus"))]), bson.doc([("_id", bson.int(4)), ("name", bson.text("Barbara"))]), bson.doc([("_id", bson.int(5)), ("name", bson.text("Edsger"))])])?
+    print(ids)
+
+    const dup = await people.insert_one(bson.doc([("_id", bson.int(1))]))
+    const e = dup.err()!
+    print("{e.message} -> code {mongodb.error_code(e)}, duplicate {mongodb.is_duplicate_key(e)}")
+
+    const cursor = await people.find(bson.document(), mongodb.FindOptions { batch_size: 2 })?
+    var names = List<String>.new()
+    while const d = await cursor.next()? {
+        names.push(d.text("name") ?? "?".copy())
+    }
+    print(names)
+    print(cursor.has_more())
+
+    const all = await (await people.find(bson.document(), mongodb.FindOptions { batch_size: 1 })?).to_list()?
+    print(all.len)
+    const open = await people.find(bson.document(), mongodb.FindOptions { batch_size: 1 })?
+    print(await open.next()?)
+    print(open.has_more())
+    await open.copy().close()?
+    print(open.has_more())
+    print(await open.next()?)
+
+    const grace = await people.find_one(bson.doc([("name", bson.text("Grace"))]))?
+    print("{grace?.text("name")} {grace?.get("_id")?.type_name()}")
+    print(await people.find_one(bson.doc([("name", bson.text("Nobody"))]))?)
+
+    const u = await people.update_one(bson.doc([("_id", bson.int(1))]), bson.doc([("$set", bson.object([("age", bson.int(37))]))]))?
+    print("matched {u.matched}, modified {u.modified}, upserted {u.upserted_id}")
+    const up = await people.update_one(bson.doc([("name", bson.text("Alan"))]), bson.doc([("$set", bson.object([("age", bson.int(41))]))]), upsert: true)?
+    print("matched {up.matched}, modified {up.modified}, upserted {up.upserted_id}")
+    print(await people.update_one(bson.doc([("_id", bson.int(1))]), bson.doc([("age", bson.int(1))])))
+    print(await people.replace_one(bson.doc([("_id", bson.int(1))]), bson.doc([("$set", bson.int(1))])))
+
+    print(await people.count_documents()?)
+    print(await people.count_documents(bson.doc([("name", bson.text("Linus"))]))?)
+    print(await people.delete_one(bson.doc([("_id", bson.int(3))]))?)
+    print(await people.delete_many(bson.document())?)
+    print(await people.count_documents()?)
+
+    print(await client.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?)
+    print(await client.ping())
+    print(await client.database("shop").run_command(bson.doc([("frobnicate", bson.int(1))])))
+
+    // Six tasks at once share the pool's two connections.
+    var tasks: List<Task<Result<bson.Value>>> = []
+    for i in 0..6 {
+        tasks.push(people.insert_one(bson.doc([("_id", bson.int(10 + i)), ("task", bson.int(i))])))
+    }
+    var done = 0
+    while const t = tasks.pop() {
+        if (await t).is_ok() {
+            done += 1
+        }
+    }
+    print("{done} inserts from tasks at once")
+
+    // The blocking versions, on a worker thread.
+    const copy = people.copy()
+    const counted = spawn(() => copy.count_documents_blocking())
+    print(await counted)
+    const second = people.copy()
+    const found = spawn(() => second.find_one_blocking(bson.doc([("task", bson.int(2))])))
+    print(await found)
+
+    client.close()
+    print(await people.count_documents())
+    print(s.store.lock().seen)
+    print(s.store.lock().connections <= 3)
+    const again = await mongodb.connect_with(mongodb.parse_url("{base}/shop?authSource=admin")?)?
+    print("connect_with: {await again.ping()}")
+    again.close()
+
+    // The pool: with its one connection busy, an operation gives up after waitQueueTimeoutMS.
+    const one = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&waitQueueTimeoutMS=100")?
+    const shop = one.database("shop")
+    const slow = shop.run_command(bson.doc([("slowpoke", bson.int(1))]))
+    await time.sleep(30)
+    const starved = await shop.run_command(bson.doc([("ping", bson.int(1))]))
+    print("starved: {mongodb.is_timeout(starved.err()!)} {starved.err()!.message.contains("waitQueueTimeoutMS")}")
+    print("the slow one answered: {(await slow).err()?.message.contains("slowpoke")}")
+    // A connection the server dropped is not given back: the next operation opens another.
+    const before = s.store.lock().connections
+    print("hung up: {(await shop.run_command(bson.doc([("hangup", bson.int(1))]))).is_error()}")
+    print(await shop.run_command(bson.doc([("ping", bson.int(1))]))?)
+    print("a new connection: {s.store.lock().connections == before + 1}")
+    one.close()
+    // maxIdleTimeMS: a connection that waited too long is replaced.
+    const idle = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&maxIdleTimeMS=50")?
+    _ = await idle.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?
+    const opened = s.store.lock().connections
+    await time.sleep(150)
+    _ = await idle.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?
+    print("replaced after idling: {s.store.lock().connections == opened + 1}")
+    idle.close()
+    l.close()
+}

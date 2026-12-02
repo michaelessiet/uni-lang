@@ -1,0 +1,42 @@
+Some("cannot log in as \"ada\" on admin: Authentication failed. (code 18, AuthenticationFailed)")
+true
+true
+shop.people
+1
+objectId
+[3, 4, 5]
+insert failed: E11000 duplicate key error collection: shop.people index: _id_ dup key: { _id: 1 } (code 11000) -> code Some(11000), duplicate true
+["Ada", "Grace", "Linus", "Barbara", "Edsger"]
+false
+5
+Some({"_id": 1, "name": "Ada", "age": 36})
+true
+false
+None
+Some("Grace") Some("objectId")
+None
+matched 1, modified 1, upserted None
+matched 0, modified 0, upserted Some(1005)
+Err(Error { message: "an update needs update operators such as $set, not \"age\"; use replace_one to replace a document" })
+Err(Error { message: "a replacement cannot hold update operators such as \"$set\"; use update_one to update a document" })
+6
+1
+1
+5
+0
+{"ok": 1.0}
+Ok()
+Err(Error { message: "frobnicate failed: no such command: 'frobnicate' (code 59, CommandNotFound)" })
+6 inserts from tasks at once
+Ok(6)
+Ok(Some({"_id": 12, "task": 2}))
+Err(Error { message: "the MongoDB client is closed" })
+["hello", "saslStart", "saslContinue", "insert", "find", "getMore", "killCursors", "update", "aggregate", "delete", "ping", "frobnicate"]
+true
+connect_with: Ok()
+starved: true true
+the slow one answered: Some(true)
+hung up: true
+{"ok": 1.0}
+a new connection: true
+replaced after idling: true

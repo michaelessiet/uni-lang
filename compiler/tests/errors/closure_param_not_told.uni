@@ -1,0 +1,8 @@
+// Nothing in the call tells `T`, so the closure's parameter needs its type written.
+fn run<T>(f: fn(T): i64): i64 {
+    return 0
+}
+
+fn main() {
+    print(run((x) => 5))
+}

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::ParamMode;
+use crate::ast::{BinOp, ParamMode};
 use crate::check::is_view_type;
 use crate::diag::{edit, Diagnostic};
 use crate::ir::{self, Builtin, Coerce, ExprKind as K, Function, FnId, LocalId, LocalKind, Program};
@@ -25,7 +25,14 @@ struct Moved {
     copyable: bool,
 }
 
-fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+pub(crate) fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
+    uncopyable_by(p, t, seen, true)
+}
+
+/// Whether a value of `t` holds a closure or a task, or with `drops`, a value of a type with
+/// `drop` and no `copy`.
+pub(crate) fn uncopyable_by(p: &Program, t: &Ty, seen: &mut Vec<usize>, drops: bool) -> bool {
+    let uncopyable = |p: &Program, t: &Ty, seen: &mut Vec<usize>| uncopyable_by(p, t, seen, drops);
     match t {
         Ty::Fn(..) | Ty::Task(_) => true,
         Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) => uncopyable(p, e, seen),
@@ -36,14 +43,22 @@ fn uncopyable(p: &Program, t: &Ty, seen: &mut Vec<usize>) -> bool {
                 return false;
             }
             seen.push(*id);
-            p.structs[*id].fields.iter().any(|f| uncopyable(p, &f.ty, seen))
+            let s = &p.structs[*id];
+            if drops && s.has_drop() {
+                return !s.methods.contains_key("copy");
+            }
+            s.fields.iter().any(|f| uncopyable(p, &f.ty, seen))
         }
         Ty::Enum(id) => {
             if seen.contains(&(usize::MAX - id)) {
                 return false;
             }
             seen.push(usize::MAX - id);
-            p.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
+            let e = &p.enums[*id];
+            if drops && e.has_drop() {
+                return !e.methods.contains_key("copy");
+            }
+            e.variants.iter().any(|v| v.fields.iter().any(|f| uncopyable(p, &f.ty, seen)))
         }
         _ => false,
     }
@@ -67,19 +82,102 @@ struct Stale {
     at: Span,
     owner: LocalId,
     moved: bool,
+    why: Why,
+}
+
+/// What ended a view. A mutable view (`mut x = place`, a `for mut` element, a `mut`
+/// binding) also ends when its owner is used in any other way, and, when it points into a
+/// `shared mut` object, at an `await`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Why {
+    Change,
+    /// The owner was used directly; by the declaration of this other mutable view, if any.
+    Use(Option<LocalId>),
+    Await,
+}
+
+/// A value for each local of a function, held in chunks that copies of a state share until one
+/// of them changes a chunk. A state is copied at every branch and loop and compared at every
+/// loop, so with plain vectors a long function cost the square of its number of locals.
+#[derive(Clone)]
+struct Locals<T> {
+    chunks: Vec<std::rc::Rc<Vec<T>>>,
+    len: usize,
+}
+
+const CHUNK: usize = 32;
+
+impl<T: Clone + PartialEq> Locals<T> {
+    fn new(len: usize, value: T) -> Locals<T> {
+        let chunks = (0..len.div_ceil(CHUNK)).map(|c| std::rc::Rc::new(vec![value.clone(); CHUNK.min(len - c * CHUNK)])).collect();
+        Locals { chunks, len }
+    }
+
+
+    /// Sets a value, leaving its chunk shared when the value is already that.
+    fn set(&mut self, i: usize, value: T) {
+        if self[i] != value {
+            self[i] = value;
+        }
+    }
+
+    /// Each pair of values of `a` and `b` combined by `f`, which must give `x` for `f(x, x)`:
+    /// a chunk the two share is kept as it is.
+    fn zip_with(a: &Locals<T>, b: &Locals<T>, f: impl Fn(&T, &T) -> T) -> Locals<T> {
+        let chunks = a
+            .chunks
+            .iter()
+            .zip(&b.chunks)
+            .map(|(x, y)| {
+                if std::rc::Rc::ptr_eq(x, y) {
+                    return x.clone();
+                }
+                // A result equal to either side keeps that side's chunk, so that it is still
+                // shared with the states it came from.
+                let v: Vec<T> = x.iter().zip(y.iter()).map(|(p, q)| f(p, q)).collect();
+                if v == **x {
+                    x.clone()
+                } else if v == **y {
+                    y.clone()
+                } else {
+                    std::rc::Rc::new(v)
+                }
+            })
+            .collect();
+        Locals { chunks, len: a.len }
+    }
+}
+
+impl<T> std::ops::Index<usize> for Locals<T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        &self.chunks[i / CHUNK][i % CHUNK]
+    }
+}
+
+impl<T: Clone> std::ops::IndexMut<usize> for Locals<T> {
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        &mut std::rc::Rc::make_mut(&mut self.chunks[i / CHUNK])[i % CHUNK]
+    }
+}
+
+impl<T: PartialEq> PartialEq for Locals<T> {
+    fn eq(&self, other: &Locals<T>) -> bool {
+        self.len == other.len && self.chunks.iter().zip(&other.chunks).all(|(x, y)| std::rc::Rc::ptr_eq(x, y) || x == y)
+    }
 }
 
 #[derive(Clone, PartialEq)]
 struct State {
     /// For each local, the parts of it that have been moved out.
-    moved: Vec<Vec<(Path, Moved)>>,
+    moved: Locals<Vec<(Path, Moved)>>,
     /// For each view, what it points into.
-    borrows: Vec<Vec<Borrow>>,
+    borrows: Locals<Vec<Borrow>>,
     /// For each view, the views it was made from. A change made through a view leaves
     /// those usable.
-    via: Vec<Vec<LocalId>>,
+    via: Locals<Vec<LocalId>>,
     /// For each view, the change to its owner that ended it.
-    stale: Vec<Option<Stale>>,
+    stale: Locals<Option<Stale>>,
     /// For each `for` loop being run, innermost last: a change to its sequence in this pass.
     loops: Vec<Option<Stale>>,
     dead: bool,
@@ -124,20 +222,42 @@ struct Mc<'a> {
     seqs: Vec<(Vec<Borrow>, Span)>,
     in_defer: bool,
     /// For each call whose arguments are being worked out, innermost last: what the
-    /// arguments so far point into.
-    arg_views: Vec<Vec<(Vec<Borrow>, Span)>>,
+    /// arguments so far point into. The same for the operands of an operator and the parts
+    /// of a tuple or list, which are marked.
+    arg_views: Vec<Vec<(Vec<Borrow>, Span, bool)>>,
     changed_captures: Vec<usize>,
     diags: Vec<Diagnostic>,
+    /// The mutable view whose place is being worked out, if any.
+    binding: Option<LocalId>,
+    /// For each local, whether it is a mutable view into a `shared mut` object.
+    into_shared: Vec<bool>,
+    /// For each block being checked, innermost last: the views its `defer`s use, which must
+    /// still be good when the block exits.
+    defers: Vec<Vec<(Vec<LocalId>, Span, ir::Expr)>>,
+    /// For each loop being checked: how many blocks were open when it started.
+    loop_defers: Vec<usize>,
+    /// The uses being checked are those of deferred expressions, as the block exits.
+    exiting: bool,
+    /// The function's mutable views.
+    exclusives: Vec<LocalId>,
+    /// The locals that may point into others: views, locals held by pointer, and the
+    /// closure's captures that alias others. No other local ever has a borrow, so a change
+    /// looks only at these.
+    pointers: Vec<LocalId>,
 }
 
 /// Checks one function; returns what it reports and the captures it may change.
 fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: bool) -> (Vec<Diagnostic>, Vec<usize>) {
     let f = &p.fns[fid];
     let n = f.locals.len();
-    let mut st = State { moved: vec![vec![]; n], borrows: vec![vec![]; n], via: vec![vec![]; n], stale: vec![None; n], loops: vec![], dead: false };
+    let mut st = State { moved: Locals::new(n, vec![]), borrows: Locals::new(n, vec![]), via: Locals::new(n, vec![]), stale: Locals::new(n, None), loops: vec![], dead: false };
+    let mut pointers: Vec<LocalId> = (0..n).filter(|&i| f.locals[i].by_ref || f.locals[i].kind == LocalKind::View || is_view_type(&f.locals[i].ty)).collect();
     for (view, owner) in shared.aliases.get(&fid).cloned().unwrap_or_default() {
         st.borrows[view].push(Borrow { root: owner, path: vec![], deep: true });
+        pointers.push(view);
     }
+    pointers.sort_unstable();
+    pointers.dedup();
     let mut mc = Mc {
         p,
         f,
@@ -153,6 +273,13 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
         arg_views: vec![],
         changed_captures: vec![],
         diags: vec![],
+        binding: None,
+        into_shared: vec![false; n],
+        defers: vec![],
+        loop_defers: vec![],
+        exiting: false,
+        exclusives: (0..n).filter(|&i| f.locals[i].by_ref && f.locals[i].mutable && matches!(f.locals[i].kind, LocalKind::View | LocalKind::Owning)).collect(),
+        pointers,
     };
     mc.block(&f.body, &mut st);
     (mc.diags, mc.changed_captures)
@@ -200,25 +327,20 @@ fn merge(a: &State, b: &State) -> State {
     if b.dead {
         return a.clone();
     }
-    let moved = a
-        .moved
-        .iter()
-        .zip(&b.moved)
-        .map(|(x, y)| {
-            let mut out = x.clone();
-            for (p, m) in y {
-                if !out.iter().any(|(q, _)| q == p) {
-                    out.push((p.clone(), m.clone()));
-                }
+    let moved = Locals::zip_with(&a.moved, &b.moved, |x, y| {
+        let mut out = x.clone();
+        for (p, m) in y {
+            if !out.iter().any(|(q, _)| q == p) {
+                out.push((p.clone(), m.clone()));
             }
-            out
-        })
-        .collect();
+        }
+        out
+    });
     State {
         moved,
-        borrows: a.borrows.iter().zip(&b.borrows).map(|(x, y)| if y.is_empty() { x.clone() } else { union(x, y) }).collect(),
-        via: a.via.iter().zip(&b.via).map(|(x, y)| if y.is_empty() { x.clone() } else { union(x, y) }).collect(),
-        stale: a.stale.iter().zip(&b.stale).map(|(x, y)| x.clone().or_else(|| y.clone())).collect(),
+        borrows: Locals::zip_with(&a.borrows, &b.borrows, |x, y| if y.is_empty() { x.clone() } else { union(x, y) }),
+        via: Locals::zip_with(&a.via, &b.via, |x, y| if y.is_empty() { x.clone() } else { union(x, y) }),
+        stale: Locals::zip_with(&a.stale, &b.stale, |x, y| x.clone().or_else(|| y.clone())),
         loops: a.loops.iter().zip(&b.loops).map(|(x, y)| x.clone().or_else(|| y.clone())).collect(),
         dead: false,
     }
@@ -256,7 +378,7 @@ fn place_of(e: &ir::Expr) -> Option<Borrow> {
             return Some(p);
         }
         // The same data, seen as a view.
-        K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice, b) => return place_of(b),
+        K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return place_of(b),
         K::Builtin(Builtin::StrTrim, args) => return place_of(&args[0].expr),
         _ => return None,
     };
@@ -290,6 +412,7 @@ fn pat_binds(p: &ir::Pat, path: &mut Path, out: &mut Vec<(LocalId, Path)>) {
         ir::Pat::Some(a) => inside(0xF_0001, a, path),
         ir::Pat::Ok(a) => inside(0xF_0004, a, path),
         ir::Pat::Err(a) => inside(0xF_0005, a, path),
+        ir::Pat::Deref(a) => inside(0xF_0002, a, path),
         _ => {}
     }
 }
@@ -310,6 +433,7 @@ fn path_of(e: &ir::Expr) -> Option<(LocalId, Path)> {
         K::ErrorMessage(b) => (0xF_0000, b),
         K::Unwrap(b) => (0xF_0001, b),
         K::Coerce(ir::Coerce::BoxDeref, b) => (0xF_0002, b),
+        K::Coerce(ir::Coerce::SharedDeref, b) => (0xF_0003, b),
         _ => return None,
     };
     let (id, mut path) = path_of(base)?;
@@ -319,8 +443,54 @@ fn path_of(e: &ir::Expr) -> Option<(LocalId, Path)> {
 
 impl<'a> Mc<'a> {
     fn block(&mut self, b: &ir::Block, st: &mut State) {
+        self.defers.push(vec![]);
         for s in &b.stmts {
             self.stmt(s, st);
+        }
+        let mine = self.defers.pop().unwrap_or_default();
+        self.run_defers(&mine, st);
+        // What the deferred expressions move is moved now, as the block ends.
+        if !st.dead {
+            self.deferred_moves(&mine, st);
+        }
+    }
+
+    /// The block exits: its deferred expressions use their views now.
+    fn run_defers(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &State) {
+        let was = std::mem::replace(&mut self.exiting, true);
+        for (ids, at, _) in list.iter().rev() {
+            for id in ids {
+                self.use_view(*id, *at, st);
+            }
+        }
+        self.exiting = was;
+    }
+
+    /// The deferred expressions run as their block ends: they may not use what was moved since
+    /// they were written, and what they move is moved from then on. Each problem is reported
+    /// once, however many ways out of the block there are.
+    fn deferred_moves(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &mut State) {
+        let (was_defer, was_exiting) = (std::mem::replace(&mut self.in_defer, true), std::mem::replace(&mut self.exiting, true));
+        let before = self.diags.len();
+        for (_, _, e) in list.iter().rev() {
+            self.expr(e, st);
+        }
+        let mut fresh = self.diags.split_off(before);
+        fresh.retain(|d| !self.diags.iter().any(|o| o.code == d.code && o.span == d.span));
+        self.diags.extend(fresh);
+        self.in_defer = was_defer;
+        self.exiting = was_exiting;
+    }
+
+    /// Leaving the blocks from `from` outwards, by `return`, `?`, `break` or `continue`.
+    fn exit_blocks(&mut self, from: usize, st: &State) {
+        let open: Vec<_> = self.defers[from.min(self.defers.len())..].iter().rev().cloned().collect();
+        let mut after = st.clone();
+        for list in open {
+            self.run_defers(&list, &after);
+            if !after.dead {
+                self.deferred_moves(&list, &mut after);
+            }
         }
     }
 
@@ -328,11 +498,12 @@ impl<'a> Mc<'a> {
         self.src.line_col(s.lo).0
     }
 
-    fn use_local(&mut self, id: LocalId, path: &[u32], span: Span, st: &State) {
+    fn use_local(&mut self, id: LocalId, path: &[u32], span: Span, st: &mut State) {
         if st.dead {
             return;
         }
         self.use_view(id, span, st);
+        self.owner_used(id, path, span, st);
         let Some((mpath, m)) = st.moved[id].iter().find(|(p, _)| overlaps(p, path)) else { return };
         let whole = mpath.is_empty();
         if self.reported[id] {
@@ -387,6 +558,56 @@ impl<'a> Mc<'a> {
     }
 
     // ---------- views ----------
+
+    /// A mutable view: a `mut` local, a `for mut` element or a `mut` pattern binding. While
+    /// it is in use, what it points into is reached only through it.
+    fn exclusive(&self, id: LocalId) -> bool {
+        let l = &self.f.locals[id];
+        l.by_ref && l.mutable && matches!(l.kind, LocalKind::View | LocalKind::Owning)
+    }
+
+    /// `id` at `path` is used directly: the mutable views into it end.
+    fn owner_used(&mut self, id: LocalId, path: &[u32], span: Span, st: &mut State) {
+        if st.dead || self.in_defer || self.exclusives.is_empty() {
+            return;
+        }
+        for k in 0..self.exclusives.len() {
+            let v = self.exclusives[k];
+            if v == id || st.stale[v].is_some() || st.borrows[v].is_empty() {
+                continue;
+            }
+            let hit = st.borrows[v].iter().any(|b| b.root == id && overlaps(&b.path, path)) || st.via[v].contains(&id);
+            if hit {
+                st.stale[v] = Some(Stale { at: span, owner: id, moved: false, why: Why::Use(self.binding) });
+            }
+        }
+    }
+
+    /// The task may wait here: mutable views into `shared mut` objects end, since other
+    /// tasks may change the objects meanwhile.
+    fn awaited(&mut self, at: Span, st: &mut State) {
+        if st.dead {
+            return;
+        }
+        for k in 0..self.exclusives.len() {
+            let v = self.exclusives[k];
+            if self.into_shared[v] && st.stale[v].is_none() && !st.borrows[v].is_empty() {
+                let owner = st.borrows[v][0].root;
+                st.stale[v] = Some(Stale { at, owner, moved: false, why: Why::Await });
+            }
+        }
+    }
+
+    /// Whether a place is inside a `shared mut` object.
+    fn reaches_shared(&self, e: &ir::Expr) -> bool {
+        match &e.kind {
+            K::Coerce(Coerce::SharedDeref, b) => matches!(b.ty, Ty::Shared(_, true)) || self.reaches_shared(b),
+            K::Local(id) => self.into_shared[*id],
+            K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => self.reaches_shared(&args[0].expr),
+            K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => self.reaches_shared(b),
+            _ => false,
+        }
+    }
 
     /// Whether a value of this type holds a pointer to data, its own or someone else's.
     fn holds_pointer(&self, t: &Ty, seen: &mut Vec<usize>) -> bool {
@@ -447,7 +668,7 @@ impl<'a> Mc<'a> {
                 }
                 None => self.refs(b, st, false, out),
             },
-            K::Coerce(_, b) | K::Try(b) | K::Unwrap(b) | K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => {
+            K::Coerce(_, b) | K::Try(b, _) | K::Unwrap(b) | K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => {
                 self.refs(b, st, false, out)
             }
             K::Coalesce(a, b, _) | K::If(_, a, b) => {
@@ -462,12 +683,12 @@ impl<'a> Mc<'a> {
                 }
             }
             K::Block(_, Some(tail)) => self.refs(tail, st, false, out),
-            K::Call(f, _, args) => {
+            K::Call(f, _, args, _) => {
                 if is_view_type(&e.ty) || self.p.fns[*f].ret_ref {
                     args_of(args, out);
                 }
             }
-            K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
+            K::IfaceCall(_, args, _) | K::DynCall(_, _, args, _) | K::CCall(_, args) => {
                 if is_view_type(&e.ty) {
                     args_of(args, out);
                 }
@@ -494,7 +715,7 @@ impl<'a> Mc<'a> {
                     }
                 }
             }
-            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items) | K::Variant(_, _, items) => {
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) | K::StructLit(_, items, _) | K::Variant(_, _, items, _) => {
                 for i in items {
                     self.refs(i, st, false, out);
                 }
@@ -539,8 +760,9 @@ impl<'a> Mc<'a> {
         if st.dead {
             return;
         }
-        st.stale[local] = None;
-        st.moved[local].clear();
+        // Set only where they change, so that the state stays shared with others (`Locals`).
+        st.stale.set(local, None);
+        st.moved.set(local, vec![]);
         let l = &self.f.locals[local];
         let points = l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]));
         let mut r = if points { self.refs_of(from, st, true) } else { Refs::default() };
@@ -550,8 +772,11 @@ impl<'a> Mc<'a> {
                 b.deep = element;
             }
         }
-        st.borrows[local] = r.borrows;
-        st.via[local] = r.via;
+        st.borrows.set(local, r.borrows);
+        st.via.set(local, r.via);
+        if self.exclusive(local) {
+            self.into_shared[local] = from.iter().any(|e| self.reaches_shared(e));
+        }
     }
 
     fn name(&self, id: LocalId) -> String {
@@ -565,10 +790,20 @@ impl<'a> Mc<'a> {
         }
         let Some(s) = &st.stale[id] else { return };
         self.reported_stale[id] = true;
+        if self.exclusive(id) {
+            let s = s.clone();
+            // The other view of the pair is not reported again.
+            if let Why::Use(Some(other)) = s.why {
+                self.reported_stale[other] = true;
+            }
+            self.mutable_view_ended(id, &s, span);
+            return;
+        }
         let (view, owner) = (self.name(id), self.name(s.owner));
         let (what, note) = if s.moved { ("moved", format!("`{}` is moved here", owner)) } else { ("changed", format!("`{}` is changed here", owner)) };
         let l = &self.f.locals[id];
-        let mut d = Diagnostic::new("E0308", format!("`{}` is used after `{}` was {}", view, owner, what), span, format!("`{}` points into `{}` as it was before", view, owner))
+        let label = if self.exiting { format!("deferred to the end of the block, where `{}` points into `{}` as it was before", view, owner) } else { format!("`{}` points into `{}` as it was before", view, owner) };
+        let mut d = Diagnostic::new("E0308", format!("`{}` is used after `{}` was {}", view, owner, what), span, label)
             .related(s.at, note)
             .related(l.decl, format!("`{}` is a view of `{}`, not a copy", view, owner));
         if let Some(init) = self.init[id] {
@@ -581,6 +816,39 @@ impl<'a> Mc<'a> {
             }
         }
         self.diags.push(d);
+    }
+
+    /// A mutable view is used after its owner was used directly (E0212), or after an
+    /// `await` while it points into a `shared mut` object (E0214).
+    fn mutable_view_ended(&mut self, id: LocalId, s: &Stale, span: Span) {
+        let (view, owner) = (self.name(id), self.name(s.owner));
+        let decl = self.f.locals[id].decl;
+        if s.why == Why::Await {
+            self.diags.push(
+                Diagnostic::new("E0214", format!("`{}` is used after an `await` while it points into a `shared mut` object", view), span, "other tasks may have changed or freed the place while this one waited")
+                    .related(s.at, "the task waits here")
+                    .related(decl, format!("`{}` is a mutable view into `{}`; name the place again after the `await`", view, owner)),
+            );
+            return;
+        }
+        let what = match (s.why, s.moved) {
+            (Why::Change, true) => "moved",
+            (Why::Change, false) => "changed",
+            _ => "used",
+        };
+        let message = match s.why {
+            Why::Use(Some(other)) => format!("`{}` and `{}` are mutable views of `{}` in use at the same time", view, self.name(other), owner),
+            _ => format!("`{}` is {} while `{}`, a mutable view of it, is still in use", owner, what, view),
+        };
+        let label = match s.why {
+            Why::Use(Some(other)) => format!("`{}` is made from `{}` here", self.name(other), owner),
+            _ => format!("{} here", what),
+        };
+        self.diags.push(
+            Diagnostic::new("E0212", message, s.at, label)
+                .related(span, if self.exiting { format!("`{}` is still used here, when the block ends", view) } else { format!("`{}` is still used here", view) })
+                .related(decl, format!("`{}` is a mutable view of `{}`: until its last use, reach `{}` only through it", view, owner, owner)),
+        );
     }
 
     /// The value at `place` is changed (or moved away): views into it can no longer be used,
@@ -602,22 +870,37 @@ impl<'a> Mc<'a> {
         let through = self.f.locals[p.root].kind == LocalKind::View;
         let (targets, mut skip) = if through { (st.borrows[p.root].clone(), st.via[p.root].clone()) } else { (vec![p.clone()], vec![]) };
         skip.push(p.root);
-        let earlier = self.arg_views.iter().flatten().find(|(bs, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp)| *sp);
-        if let Some(arg) = earlier {
+        let earlier = self.arg_views.iter().flatten().find(|(bs, _, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp, part)| (*sp, *part));
+        if let Some((arg, part)) = earlier {
             let name = self.name(targets.iter().map(|t| t.root).next().unwrap_or(p.root));
             let what = if moved { "moved" } else { "changed" };
-            self.diags.push(
+            let d = if part {
+                Diagnostic::new("E0208", format!("`{}` is {} while an earlier part of the expression points into it", name, what), at, format!("{} here", what))
+                    .related(arg, format!("this was worked out first and points into `{}`; pass a copy with `.copy()`", name))
+            } else {
                 Diagnostic::new("E0208", format!("`{}` is {} while an earlier argument of the call points into it", name, what), at, format!("{} here, before the call starts", what))
-                    .related(arg, format!("this argument was worked out first and points into `{}`; pass a copy with `.copy()`", name)),
-            );
+                    .related(arg, format!("this argument was worked out first and points into `{}`; pass a copy with `.copy()`", name))
+            };
+            self.diags.push(d);
         }
-        for v in 0..st.borrows.len() {
+        for k in 0..self.pointers.len() {
+            let v = self.pointers[k];
+            // A mutable view ended by the use of its owner in this very change is ended by the change.
+            // Looked at before it is changed, so that chunks shared with other states stay shared.
+            let ends = matches!(&st.stale[v], Some(s @ Stale { why: Why::Use(None), .. }) if at.lo <= s.at.lo && s.at.hi <= at.hi && s.at.lo == place.span.lo);
+            if ends {
+                if let Some(s) = &mut st.stale[v] {
+                    s.at = at;
+                    s.moved = moved;
+                    s.why = Why::Change;
+                }
+            }
             if st.stale[v].is_some() || st.borrows[v].is_empty() || (through && skip.contains(&v)) {
                 continue;
             }
             let hit = targets.iter().find(|t| st.borrows[v].iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)));
             if let Some(t) = hit {
-                st.stale[v] = Some(Stale { at, owner: t.root, moved });
+                st.stale[v] = Some(Stale { at, owner: t.root, moved, why: Why::Change });
             }
         }
         if through {
@@ -628,7 +911,7 @@ impl<'a> Mc<'a> {
             let hit = seq.iter().any(|s| s.root == p.root && overlaps(&s.path, &p.path) && !(!s.deep && p.deep && s.path == p.path));
             if hit {
                 if let Some(slot @ None) = st.loops.get_mut(i) {
-                    *slot = Some(Stale { at, owner: p.root, moved });
+                    *slot = Some(Stale { at, owner: p.root, moved, why: Why::Change });
                 }
             }
         }
@@ -636,7 +919,7 @@ impl<'a> Mc<'a> {
 
     /// Works out a call's arguments in order. A view given as one argument must still be
     /// good when the call starts, so a later argument may not change what it points into.
-    fn arguments(&mut self, args: &[ir::Arg], fname: Option<String>, st: &mut State) {
+    fn arguments(&mut self, args: &[&ir::Arg], fname: Option<String>, st: &mut State) {
         self.arg_views.push(vec![]);
         for a in args {
             let into = if a.mode == ParamMode::Own { fname.clone() } else { None };
@@ -644,7 +927,23 @@ impl<'a> Mc<'a> {
             if a.mode == ParamMode::Read && !st.dead {
                 let r = self.refs_of(&[&a.expr], st, false);
                 if !r.borrows.is_empty() {
-                    self.arg_views.last_mut().unwrap().push((r.borrows, a.expr.span));
+                    self.arg_views.last_mut().unwrap().push((r.borrows, a.expr.span, false));
+                }
+            }
+        }
+        self.arg_views.pop();
+    }
+
+    /// Works out the operands of an operator, or the parts of a tuple or list, in order, as
+    /// arguments are: a later one may not change what an earlier one points into.
+    fn in_order(&mut self, parts: &[&ir::Expr], st: &mut State) {
+        self.arg_views.push(vec![]);
+        for e in parts {
+            self.consumed(e, st, None, None);
+            if !st.dead {
+                let r = self.refs_of(&[e], st, false);
+                if !r.borrows.is_empty() {
+                    self.arg_views.last_mut().unwrap().push((r.borrows, e.span, true));
                 }
             }
         }
@@ -654,6 +953,9 @@ impl<'a> Mc<'a> {
     /// The arguments of a call have been evaluated: those passed as `mut` are changed by it,
     /// and no other argument may point into them.
     fn call_changes(&mut self, builtin: Option<Builtin>, args: &[ir::Arg], span: Span, st: &mut State) {
+        if !st.dead && !self.quiet {
+            self.closure_changes(args, st);
+        }
         if st.dead || !args.iter().any(|a| a.mode == ParamMode::Mut) {
             return;
         }
@@ -676,8 +978,7 @@ impl<'a> Mc<'a> {
                 };
                 if let (Some(Builtin::StringPush), K::Interp(parts)) = (builtin, &inner.kind) {
                     let mut names_target = false;
-                    let mut probe = inner.clone();
-                    ir::walk_expr_mut(&mut probe, &mut |e| names_target |= matches!(e.kind, K::Local(id) if id == p.root));
+                    ir::walk_expr(inner, &mut |e| names_target |= matches!(e.kind, K::Local(id) if id == p.root));
                     if !names_target {
                         let pieces: Vec<&ir::Expr> = parts.iter().filter_map(|part| if let ir::IPart::Expr(x, _) = part { Some(x) } else { None }).collect();
                         r = self.refs_of(&pieces, st, false);
@@ -702,6 +1003,54 @@ impl<'a> Mc<'a> {
         for a in args {
             if a.mode == ParamMode::Mut {
                 self.changed(&a.expr, span, false, st);
+            }
+        }
+    }
+
+    /// A closure passed to a call may change what another argument points into while the
+    /// call uses that argument, as in `apply(() => items[0].push(1), items)` (E0208).
+    fn closure_changes(&mut self, args: &[ir::Arg], st: &State) {
+        for (i, a) in args.iter().enumerate() {
+            let K::Closure(c) = &a.expr.kind else { continue };
+            if c.owned {
+                continue;
+            }
+            let Some(changes) = self.shared.changes.get(&c.fid).cloned() else { continue };
+            let mut targets = vec![];
+            for k in changes {
+                let Some(p) = c.captures.get(k).and_then(place_of) else { continue };
+                if self.f.locals[p.root].kind == LocalKind::View {
+                    targets.extend(st.borrows[p.root].iter().cloned());
+                } else {
+                    targets.push(p);
+                }
+            }
+            for (j, b) in args.iter().enumerate() {
+                // A `mut` argument is checked against the closures that use it already.
+                if i == j || b.mode != ParamMode::Read {
+                    continue;
+                }
+                // Another closure reads the variables it uses where they are, and only the
+                // views among them can be left behind.
+                let r = match &b.expr.kind {
+                    K::Closure(c2) if !c2.owned => {
+                        let views: Vec<&ir::Expr> = c2.captures.iter().filter(|x| place_of(x).map(|p| self.f.locals[p.root].kind == LocalKind::View || is_view_type(&self.f.locals[p.root].ty)).unwrap_or(false)).collect();
+                        self.refs_of(&views, st, true)
+                    }
+                    _ => self.refs_of(&[&b.expr], st, false),
+                };
+                let hit = targets.iter().find(|t| r.borrows.iter().any(|x| x.root == t.root && overlaps(&x.path, &t.path)));
+                // An earlier argument is reported where the closure is made, as the change is
+                // noted there.
+                let reported = self.diags.iter().any(|d| d.code == "E0208" && d.span == a.expr.span);
+                if let Some(t) = hit.filter(|_| !reported) {
+                    let name = self.name(t.root);
+                    self.diags.push(
+                        Diagnostic::new("E0208", format!("a closure passed to this call changes `{}` while another argument points into it", name), a.expr.span, format!("this closure changes `{}`", name))
+                            .related(b.expr.span, format!("this points into `{}`, which may change while the call uses it; pass a copy with `.copy()`", name)),
+                    );
+                    break;
+                }
             }
         }
     }
@@ -736,6 +1085,7 @@ impl<'a> Mc<'a> {
         if let Some(s) = seq {
             self.seqs.push(s);
         }
+        self.loop_defers.push(self.defers.len());
         for _ in 0..4 {
             let mut s = head.clone();
             if has_seq {
@@ -771,6 +1121,7 @@ impl<'a> Mc<'a> {
         if has_seq {
             self.seqs.pop();
         }
+        self.loop_defers.pop();
         *st = match &exits {
             Some(x) => merge(&head, x),
             None => head,
@@ -789,7 +1140,9 @@ impl<'a> Mc<'a> {
             let l = &self.f.locals[id];
             // A view variable is pointed somewhere else; nothing is written through it.
             if !(l.by_ref && l.mutable) && (l.kind == LocalKind::View || is_view_type(&l.ty)) {
-                if l.kind != LocalKind::View {
+                // A `str` or slice variable is itself a view: pointing it elsewhere, as in
+                // `rest = rest[1..rest.len]`, changes no data, so views taken from it stay good.
+                if l.kind != LocalKind::View && !matches!(l.ty, Ty::Str | Ty::Slice(_)) {
                     self.changed(place, span, false, st);
                 }
                 let moved = st.moved[id].clone();
@@ -799,7 +1152,7 @@ impl<'a> Mc<'a> {
             }
         }
         if let Some(p) = place_of(place) {
-            if self.f.locals[p.root].kind == LocalKind::View {
+            if self.f.locals[p.root].kind == LocalKind::View || self.exclusive(p.root) {
                 self.use_view(p.root, place.span, st);
             }
         }
@@ -813,7 +1166,10 @@ impl<'a> Mc<'a> {
     fn stmt(&mut self, s: &ir::Stmt, st: &mut State) {
         match s {
             ir::Stmt::Let { local, init } => {
+                let me = if self.exclusive(*local) { Some(*local) } else { None };
+                let was = std::mem::replace(&mut self.binding, me);
                 self.consumed(init, st, Some(*local), None);
+                self.binding = was;
                 self.bind(*local, &[init], st);
                 if matches!(init.kind, K::Local(_) | K::Field(..) | K::TupleField(..) | K::Index(..) | K::SliceRange(..) | K::Unwrap(_)) {
                     self.init[*local] = Some(init.span);
@@ -908,25 +1264,46 @@ impl<'a> Mc<'a> {
             ir::Stmt::Block(b) => self.block(b, st),
             // Checked where it is written: it may only use what is still there then. What it
             // changes is changed when the block ends, after every view made in it.
+            // What it moves is moved when the block ends, so it is checked here on a copy of
+            // the state.
             ir::Stmt::Defer(e) => {
                 let was = std::mem::replace(&mut self.in_defer, true);
-                self.expr(e, st);
+                self.expr(e, &mut st.clone());
                 self.in_defer = was;
+                let mut views = vec![];
+                ir::walk_expr(e, &mut |x| {
+                    if let K::Local(id) = x.kind {
+                        if !views.contains(&id) {
+                            views.push(id);
+                        }
+                    }
+                });
+                views.retain(|id| {
+                    let l = &self.f.locals[*id];
+                    l.kind == LocalKind::View || is_view_type(&l.ty) || (l.by_ref && l.mutable && matches!(l.kind, LocalKind::Owning))
+                });
+                if let Some(top) = self.defers.last_mut() {
+                    top.push((views, e.span, e.clone()));
+                }
             }
             ir::Stmt::Match(m) => self.match_(m, st),
             ir::Stmt::Return(e) => {
                 if let Some(e) = e {
                     self.consumed(e, st, None, None);
                 }
+                self.exit_blocks(0, st);
                 st.dead = true;
             }
             ir::Stmt::Await { dest, task, .. } => {
                 self.consumed(task, st, None, None);
+                self.awaited(task.span, st);
                 if let Some(d) = dest {
                     self.bind(*d, &[], st);
                 }
             }
             ir::Stmt::Break | ir::Stmt::Continue => {
+                let from = self.loop_defers.last().copied().unwrap_or(0);
+                self.exit_blocks(from, st);
                 if let (false, Some(j)) = (st.dead, self.jumps.last_mut()) {
                     merge_into(if matches!(s, ir::Stmt::Break) { &mut j.breaks } else { &mut j.continues }, st);
                 }
@@ -976,12 +1353,18 @@ impl<'a> Mc<'a> {
     fn match_(&mut self, m: &ir::Match, st: &mut State) {
         self.expr(&m.scrut, st);
         let mut out: Option<State> = None;
+        // What the guards before an arm did, which the arm sees.
+        let mut before = st.clone();
         for arm in &m.arms {
-            let mut s = st.clone();
+            let mut s = before.clone();
             let mut binds = vec![];
             arm.pats.iter().for_each(|p| pat_binds(p, &mut vec![], &mut binds));
             for (b, path) in binds {
                 self.bind_part(b, &[&m.scrut], &path, false, &mut s);
+            }
+            if let Some(g) = &arm.guard {
+                self.expr(g, &mut s);
+                before = merge(&before, &s);
             }
             match &arm.body {
                 ir::ArmBody::Block(b) => self.block(b, &mut s),
@@ -1021,7 +1404,6 @@ impl<'a> Mc<'a> {
             | K::Unary(_, b)
             | K::Cast(b)
             | K::Coerce(_, b)
-            | K::Try(b)
             | K::Unwrap(b)
             | K::ErrorNew(b)
             | K::WeakNew(b)
@@ -1030,16 +1412,22 @@ impl<'a> Mc<'a> {
             | K::HandleCopy(b, _) => {
                 self.expr(b, st)
             }
-            K::Index(a, b) | K::Binary(_, a, b) | K::Range(a, b) => {
+            // An error passed on leaves every block, running their deferred expressions.
+            K::Try(b, _) => {
+                self.expr(b, st);
+                self.exit_blocks(0, st);
+            }
+            K::Binary(BinOp::And | BinOp::Or, a, b) | K::Range(a, b) => {
                 self.expr(a, st);
                 self.expr(b, st);
             }
-            K::SliceRange(a, b, c, _) => {
-                self.expr(a, st);
-                self.expr(b, st);
-                self.expr(c, st);
+            K::Index(a, b) | K::Binary(_, a, b) => self.in_order(&[a, b], st),
+            K::SliceRange(a, b, c, _) => self.in_order(&[a, b, c], st),
+            K::SharedNew(b) => self.consumed(b, st, None, None),
+            K::Await(b) => {
+                self.consumed(b, st, None, None);
+                self.awaited(e.span, st);
             }
-            K::SharedNew(b) | K::Await(b) => self.consumed(b, st, None, None),
             K::Closure(c) => {
                 for x in &c.captures {
                     self.consumed(x, st, None, Some(CLOSURE.to_string()));
@@ -1050,9 +1438,10 @@ impl<'a> Mc<'a> {
             }
             K::CallValue(f, args) => {
                 self.expr(f, st);
-                for a in args {
-                    self.expr(a, st);
-                }
+                // A function value is given its arguments to read, as a function is.
+                let args: Vec<ir::Arg> = args.iter().map(|a| ir::Arg { expr: a.clone(), mode: ParamMode::Read }).collect();
+                self.arguments(&ir::in_order(&args, &[]), None, st);
+                self.call_changes(None, &args, e.span, st);
             }
             K::Iter(l) => {
                 if let ir::IterSource::Split(sep) = &l.source {
@@ -1082,22 +1471,29 @@ impl<'a> Mc<'a> {
                     }
                 });
             }
-            K::IfaceCall(_, args) | K::DynCall(_, _, args) | K::CCall(_, args) => {
-                self.arguments(args, None, st);
+            K::IfaceCall(_, args, order) | K::DynCall(_, _, args, order) => {
+                self.arguments(&ir::in_order(args, order), None, st);
                 self.call_changes(None, args, e.span, st);
             }
-            K::Call(fid, _, args) => {
+            K::CCall(_, args) => {
+                self.arguments(&ir::in_order(args, &[]), None, st);
+                self.call_changes(None, args, e.span, st);
+            }
+            K::Call(fid, _, args, order) => {
                 let fname = self.p.fns[*fid].name.clone();
-                self.arguments(args, Some(fname), st);
+                self.arguments(&ir::in_order(args, order), Some(fname), st);
                 self.call_changes(None, args, e.span, st);
             }
             K::Builtin(b, args) => {
-                self.arguments(args, None, st);
+                self.arguments(&ir::in_order(args, &[]), None, st);
                 self.call_changes(Some(*b), args, e.span, st);
             }
             K::Coalesce(a, b, _) => {
                 self.consumed(a, st, None, None);
-                self.consumed(b, st, None, None);
+                // The fallback runs only when there is no value.
+                let mut s2 = st.clone();
+                self.consumed(b, &mut s2, None, None);
+                *st = merge(st, &s2);
             }
             K::If(c, a, b) => {
                 self.expr(c, st);
@@ -1114,10 +1510,12 @@ impl<'a> Mc<'a> {
                     self.consumed(t, st, None, None);
                 }
             }
-            K::StructLit(_, items) | K::Variant(_, _, items) | K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
-                for i in items {
-                    self.consumed(i, st, None, None);
-                }
+            K::StructLit(_, items, order) | K::Variant(_, _, items, order) => {
+                self.in_order(&ir::in_order(items, order), st);
+            }
+            K::Tuple(items) | K::Array(items) | K::ListLit(items) => {
+                let parts: Vec<&ir::Expr> = items.iter().collect();
+                self.in_order(&parts, st);
             }
             _ => {}
         }

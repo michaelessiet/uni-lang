@@ -1,0 +1,72 @@
+// regex.compile on any pattern, then every way of matching on a short text: find_all can take
+// time in proportion to the text squared times the pattern, so both are kept short.
+// The first byte's low bit asks for ignore_case; then come the pattern, a zero byte and the
+// text.
+// dict: ( ) (? (?: (?< (?i) [ [^ ] { , } * + ? *? +? ?? | \d \w \s \b \B \D \W \S ^ $ . \p{L} \x41 \u{1F600} \n \\ a-z $1 $\{name\} {1000} {2,} {0,1000}
+import fuzzlib
+import regex
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const ignore = data[0] & 1 == 1
+    const (p, t) = fuzzlib.split(data[1..data.len])
+    // Keep patterns short: find_all may read the rest of the text again after each match.
+    const pattern = fuzzlib.text(if p.len > 600 { p[0..600] } else { p })
+    var text = fuzzlib.text(t)
+    if t.len > 200 {
+        text = fuzzlib.text(t[0..200])
+    }
+    match regex.compile(pattern, ignore_case: ignore) {
+        Ok(re) => {
+            _ = re.is_match(text)
+            const n = re.group_count()
+            for m in re.find_all(text) {
+                fuzzlib.check_text("a match", m.text())
+                for i in 0..n + 2 {
+                    if const g = m.group(i) {
+                        fuzzlib.check_text("a group", g)
+                    }
+                    _ = m.span(i)
+                }
+                _ = m.named("name")
+            }
+            fuzzlib.check_text("replace", re.replace(text, "<$0|$1|$\{name\}|$$>"))
+            fuzzlib.check_text("replace_first", re.replace_first(text, "$2"))
+            for piece in re.split(text) {
+                fuzzlib.check_text("split", piece)
+            }
+            _ = re.count(text)
+            _ = re.find_at(text, text.len / 2)
+            _ = re.group_index("name")
+            _ = re.display()
+        }
+        Err(_) => {}
+    }
+    // An escaped text matches itself.
+    var lit = pattern.copy()
+    if p.len > 200 {
+        lit = fuzzlib.text(p[0..200])
+    }
+    match regex.compile(regex.escape(lit)) {
+        Ok(re) => {
+            if const m = re.find(lit) {
+                if m.start() != 0 || m.end() != lit.len {
+                    panic("FUZZ: an escaped pattern matched {m.start()}..{m.end()} of {lit.len} bytes")
+                }
+            } else {
+                panic("FUZZ: an escaped pattern does not match its text")
+            }
+        }
+        Err(e) => panic("FUZZ: an escaped pattern does not compile: {e.message}"),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

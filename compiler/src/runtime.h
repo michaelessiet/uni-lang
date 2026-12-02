@@ -1,4 +1,23 @@
-/* The Uni runtime: included at the top of every generated C file. */
+/* The Uni runtime: included at the top of every generated C file.
+ *
+ * RULE FOR RUNTIME AUTHORS: mutable state that outlives a call (a counter, a cache, a
+ * `pthread_once_t`, a thread-local, a table of loaded symbols) is declared at file scope with
+ * `UNI_GLOBAL`, and its initial value, if any, is given with `UNI_INIT(...)`:
+ *
+ *     UNI_GLOBAL int uni_thing_count;
+ *     UNI_GLOBAL pthread_once_t uni_thing_once UNI_INIT(PTHREAD_ONCE_INIT);
+ *     UNI_GLOBAL _Thread_local uint64_t uni_thing_seed;
+ *
+ * Never as a `static` variable, at file scope or inside a function. A debug build compiles a
+ * program as several C files, each including this runtime, and a `static` variable would be a
+ * separate copy in each of them; a reloadable build (`uni dev`) loads libraries that must use
+ * the host's state. `UNI_GLOBAL` makes the variable live in exactly one place: the runtime's
+ * own object file, or the host program. Constant data (`static const`) may stay `static`.
+ *
+ * Functions are written as they are here: `static` (or `UNI_UNUSED static`) at the start of
+ * the line, the body indented, braces balanced within each `#if` branch. A debug build takes
+ * the `static` off each such function, defines it once in the runtime's object file and only
+ * declares it in the C files of the program (`units.rs`, `externalize_runtime`). */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,13 +39,24 @@
  * call to a cold function for the case where it is not called. */
 #define UNI_COLD __attribute__((cold, noinline))
 #define UNI_UNUSED __attribute__((unused))
+/* `p + n` where `p` may be NULL because it points into nothing: the buffer of an empty String,
+ * List or Bytes is NULL. C leaves even NULL + 0 undefined (clang's UBSan reports "applying zero
+ * offset to null pointer"), so every offset into such a buffer that can be 0 on an empty one is
+ * written with this. Testing `n` first makes it defined, and an optimising clang compiles it to
+ * the plain addition (gcc does for a byte pointer). `n` is read twice: it is a name or a constant.
+ * The same goes for the C library's `memcpy`, `memmove`, `memcmp`, `memchr` and `memset`: their
+ * pointers must not be NULL even for a length of 0, so a call that can be given an empty buffer
+ * tests the length first. */
+#define UNI_PADD(p, n) ((n) ? (p) + (n) : (p))
 
 /* The runtime's own state. In a reloadable build (`uni dev`) it lives in the host program,
- * and the libraries loaded into it use the host's; otherwise it is private to the program. */
-#if defined(UNI_DEV_LIB)
+ * and the libraries loaded into it use the host's. In a program compiled as several C files
+ * (`UNI_SPLIT`) it lives in the runtime's object file (`UNI_RUNTIME_TU`), and the others
+ * refer to it. In a program that is one C file it is private to that file. */
+#if defined(UNI_DEV_LIB) || (defined(UNI_SPLIT) && !defined(UNI_RUNTIME_TU))
 #define UNI_GLOBAL extern
 #define UNI_INIT(...)
-#elif defined(UNI_DEV_HOST)
+#elif defined(UNI_DEV_HOST) || defined(UNI_RUNTIME_TU)
 #define UNI_GLOBAL
 #define UNI_INIT(...) = __VA_ARGS__
 #else
@@ -82,19 +112,24 @@ UNI_GLOBAL const char *const *uni_source_files;
 UNI_GLOBAL uni_out uni_stdout_v;
 UNI_GLOBAL uni_out uni_stderr_v;
 UNI_GLOBAL uni_Slice_str uni_args;
+/* Keeps the arguments reachable for the leak checker when a release build drops an unused
+   `uni_args`: a volatile store is never removed. */
+UNI_GLOBAL void *volatile uni_args_root UNI_INIT(NULL);
 UNI_GLOBAL jmp_buf uni_test_jmp;
 UNI_GLOBAL int uni_test_active;
+/* Set when one test runs alone for `uni test`: no result lines, only the exit status. */
+UNI_GLOBAL int uni_test_quiet;
 
 /* ---------- failure ---------- */
 
 /* Messages for people are colored when standard error is a terminal (and `NO_COLOR` is not set). */
+UNI_GLOBAL int uni_color_known UNI_INIT(-1);
 static bool uni_color_err(void) {
-    static int known = -1;
-    if (known < 0) {
+    if (uni_color_known < 0) {
         const char *no = getenv("NO_COLOR"), *force = getenv("FORCE_COLOR");
-        known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
+        uni_color_known = (!no || !*no) && ((force && *force && *force != '0') || isatty(2));
     }
-    return known;
+    return uni_color_known;
 }
 
 /* `error: ` before the message of a `main` or a test that returned an error. */
@@ -112,10 +147,58 @@ static int64_t uni_clock_us(void) {
 /* One line per test: `ok      name` or `FAILED  name`, with its time in microseconds after a
  * tab when `uni test` asks for it. Written out at once, so progress shows through a pipe. */
 static void uni_test_line(bool ok, const char *name, int64_t started) {
+    if (uni_test_quiet) return;
     fputs(ok ? "ok      " : "FAILED  ", stdout);
     fputs(name, stdout);
     if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)(uni_clock_us() - started));
     fputc('\n', stdout);
+    fflush(stdout);
+}
+
+static int64_t uni_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static int uni_bench_cmp(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* `uni bench`: calls `f` in batches. The batch size is doubled until a batch takes a
+ * twentieth of the time allowed (`UNI_BENCH_MS`, 1000 by default), then batches are timed
+ * until the time is used, at least 5 and at most 100. One line per function, for `uni bench`
+ * to show: name, then the median, smallest and largest time of a call in nanoseconds, the
+ * median absolute deviation, the batch size and the number of batches. */
+static void uni_bench_run(const char *name, void (*f)(void)) {
+    const char *ms = getenv("UNI_BENCH_MS");
+    double budget = (ms ? atof(ms) : 1000.0) * 1e6;
+    if (budget <= 0) budget = 1e6;
+    int64_t iters = 1;
+    for (;;) {
+        int64_t t0 = uni_clock_ns();
+        for (int64_t i = 0; i < iters; i++) f();
+        int64_t took = uni_clock_ns() - t0;
+        if (took >= budget / 20 || iters >= ((int64_t)1 << 40)) break;
+        iters = took <= 0 ? iters * 16 : (int64_t)(iters * ((budget / 20) / (double)took) * 1.2) + 1;
+        if (iters < 2) iters = 2;
+    }
+    double samples[100];
+    int n = 0;
+    int64_t start = uni_clock_ns();
+    while (n < 100 && (n < 5 || uni_clock_ns() - start < budget)) {
+        int64_t t0 = uni_clock_ns();
+        for (int64_t i = 0; i < iters; i++) f();
+        samples[n++] = (double)(uni_clock_ns() - t0) / (double)iters;
+    }
+    qsort(samples, (size_t)n, sizeof samples[0], uni_bench_cmp);
+    double median = n % 2 ? samples[n / 2] : (samples[n / 2 - 1] + samples[n / 2]) / 2;
+    double dev[100];
+    for (int i = 0; i < n; i++) dev[i] = samples[i] > median ? samples[i] - median : median - samples[i];
+    qsort(dev, (size_t)n, sizeof dev[0], uni_bench_cmp);
+    double mad = n % 2 ? dev[n / 2] : (dev[n / 2 - 1] + dev[n / 2]) / 2;
+    printf("bench\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%lld\t%d\n", name, median, samples[0], samples[n - 1], mad, (long long)iters, n);
     fflush(stdout);
 }
 
@@ -141,11 +224,18 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
 /* Debug builds: a view into a `shared mut` object is used after the object was changed
    through another handle. `now` and `then` are the object's change counters. */
 typedef uint32_t (*uni_ver_fn)(void *);
+/* Counts a call as holding a place a `var` view points into, or no longer holding it. */
+typedef void (*uni_hold_fn)(void *, int32_t);
 
 /* A `shared mut` object is changed while a call in progress was given what is changed. */
 static inline void uni_hold_check(uint32_t held, int line, int col) {
     if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
 }
+
+/* A new shared object: its change and hold counters, which follow the value, start at zero.
+   A type with none has nothing after the value but padding. */
+#define UNI_RC_ZERO(p)                                                                                             \
+    memset((char *)&(p)->value + sizeof (p)->value, 0, sizeof *(p) - offsetof(__typeof__(*(p)), value) - sizeof (p)->value)
 
 static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col) {
     if (__builtin_expect(now != then, 0)) uni_trap(line, col, "a `shared mut` value was changed while a view of it was still in use");
@@ -238,13 +328,33 @@ static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
     *cap = c;
 }
 
+/* Bounds checks, in every build. The test is one unsigned comparison (a length is never
+   negative, so a negative index compares as a huge one), marked unlikely, and the trap is a
+   separate cold function, so the code in a loop is a compare and a branch the C compiler can
+   move out of the loop or drop when it can prove the index is in range. */
+static UNI_NORETURN UNI_COLD void uni_trap_index(int64_t i, int64_t len, int line, int col) {
+    uni_trap(line, col, "index %lld is out of bounds for length %lld", (long long)i, (long long)len);
+}
+
+static UNI_NORETURN UNI_COLD void uni_trap_slice(int64_t lo, int64_t hi, int64_t len, int line, int col) {
+    uni_trap(line, col, "slice %lld..%lld is out of bounds for length %lld", (long long)lo, (long long)hi, (long long)len);
+}
+
 static inline int64_t uni_check_index(int64_t i, int64_t len, int line, int col) {
-    if (__builtin_expect(i < 0 || i >= len, 0)) uni_trap(line, col, "index %lld is out of bounds for length %lld", (long long)i, (long long)len);
+    if (__builtin_expect((uint64_t)i >= (uint64_t)len, 0)) uni_trap_index(i, len, line, col);
+    return i;
+}
+
+/* An index check in a `for` loop over the indexes: `in_range` was worked out once, before the
+   loop, and says every index the loop gives is in bounds. It does not change in the loop, so
+   the C compiler makes a copy of the loop without the check for when it holds. */
+static inline int64_t uni_check_loop_index(int64_t i, int64_t len, int64_t in_range, int line, int col) {
+    if (__builtin_expect(!in_range && (uint64_t)i >= (uint64_t)len, 0)) uni_trap_index(i, len, line, col);
     return i;
 }
 
 static inline void uni_check_slice(int64_t lo, int64_t hi, int64_t len, int line, int col) {
-    if (lo < 0 || hi < lo || hi > len) uni_trap(line, col, "slice %lld..%lld is out of bounds for length %lld", (long long)lo, (long long)hi, (long long)len);
+    if (__builtin_expect((uint64_t)hi > (uint64_t)len || (uint64_t)lo > (uint64_t)hi, 0)) uni_trap_slice(lo, hi, len, line, col);
 }
 
 static inline int64_t uni_check_step(int64_t step, int line, int col) {
@@ -271,11 +381,12 @@ static inline int64_t uni_check_step(int64_t step, int line, int col) {
     }                                                                                                             \
     static inline T uni_div_##NAME(T a, T b, int line, int col) {                                                \
         if (b == 0) uni_trap(line, col, "division by zero: " FMT " / 0", (CAST)a);                                \
-        if ((T)-1 < 0 && b == (T)-1 && a == (T)((CAST)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " / -1 does not fit in `" #NAME "`", (CAST)a); \
+        if ((T)-1 < 0 && b == (T)-1 && a == (T)((unsigned long long)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " / -1 does not fit in `" #NAME "`", (CAST)a); \
         return (T)(a / b);                                                                                        \
     }                                                                                                             \
     static inline T uni_rem_##NAME(T a, T b, int line, int col) {                                                \
         if (b == 0) uni_trap(line, col, "division by zero: " FMT " %% 0", (CAST)a);                               \
+        if ((T)-1 < 0 && b == (T)-1 && a == (T)((unsigned long long)1 << (sizeof(T) * 8 - 1))) uni_trap(line, col, "integer overflow: " FMT " %% -1 does not fit in `" #NAME "`", (CAST)a); \
         if ((T)-1 < 0 && b == (T)-1) return 0;                                                                    \
         return (T)(a % b);                                                                                        \
     }                                                                                                             \
@@ -301,6 +412,25 @@ UNI_CHECKED(u8, uint8_t, "%llu", unsigned long long)
 UNI_CHECKED(u16, uint16_t, "%llu", unsigned long long)
 UNI_CHECKED(u32, uint32_t, "%llu", unsigned long long)
 UNI_CHECKED(u64, uint64_t, "%llu", unsigned long long)
+
+/* `math.min` and `math.max`. C's `fmin` may give either zero for -0.0 and 0.0, and compilers
+   fold it differently at different optimisation levels; here -0.0 is the smaller. A NaN gives
+   the other value, as `fmin` does. */
+#define UNI_MINMAX(T, SUF)                                                                         \
+    static inline T uni_min##SUF(T a, T b) {                                                       \
+        if (a != a) return b;                                                                      \
+        if (b != b) return a;                                                                      \
+        if (a == b) return signbit(a) ? a : b;                                                     \
+        return a < b ? a : b;                                                                      \
+    }                                                                                              \
+    static inline T uni_max##SUF(T a, T b) {                                                       \
+        if (a != a) return b;                                                                      \
+        if (b != b) return a;                                                                      \
+        if (a == b) return signbit(a) ? b : a;                                                     \
+        return a > b ? a : b;                                                                      \
+    }
+UNI_MINMAX(double, )
+UNI_MINMAX(float, f)
 
 /* ---------- text ---------- */
 
@@ -456,7 +586,7 @@ static uni_str uni_str_trim(uni_str a) {
     int64_t lo = 0, hi = a.len;
     while (lo < hi && (a.ptr[lo] == ' ' || a.ptr[lo] == '\t' || a.ptr[lo] == '\n' || a.ptr[lo] == '\r')) lo++;
     while (hi > lo && (a.ptr[hi - 1] == ' ' || a.ptr[hi - 1] == '\t' || a.ptr[hi - 1] == '\n' || a.ptr[hi - 1] == '\r')) hi--;
-    return (uni_str){a.ptr + lo, hi - lo};
+    return (uni_str){UNI_PADD(a.ptr, lo), hi - lo};
 }
 
 static uni_String uni_str_to_upper(uni_str a) {
@@ -483,7 +613,7 @@ static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
             i++;
         }
     }
-    uni_string_push(&s, (uni_str){a.ptr + start, a.len - start});
+    uni_string_push(&s, (uni_str){UNI_PADD(a.ptr, start), a.len - start});
     return s;
 }
 
@@ -502,7 +632,7 @@ static uni_String uni_str_to_lower(uni_str a) {
 
 static inline uni_str uni_str_slice(uni_str a, int64_t lo, int64_t hi, bool check, int line, int col) {
     if (check) uni_check_slice(lo, hi, a.len, line, col);
-    return (uni_str){a.ptr + lo, hi - lo};
+    return (uni_str){UNI_PADD(a.ptr, lo), hi - lo};
 }
 
 /* ---------- output ---------- */
@@ -512,10 +642,12 @@ static inline uni_out uni_out_string(uni_String *s) {
 }
 
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
-    if (o->file)
-        fwrite(p, 1, (size_t)n, o->file);
-    else
+    /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
+    if (o->file) {
+        if (n > 0) fwrite(p, 1, (size_t)n, o->file);
+    } else {
         uni_string_push_bytes(o->buf, p, n);
+    }
 }
 
 static inline void uni_write_cstr(uni_out *o, const char *s) {
@@ -749,7 +881,7 @@ static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, boo
             start = 1;
         }
         for (int64_t i = 0; i < pad; i++) uni_write(o, "0", 1);
-        uni_write(o, s.ptr + start, s.len - start);
+        uni_write(o, UNI_PADD(s.ptr, start), s.len - start);
     } else {
         for (int64_t i = 0; i < pad; i++) uni_write(o, " ", 1);
         uni_write(o, s.ptr, s.len);
@@ -824,6 +956,7 @@ static void uni_init(int argc, char **argv, const char *path) {
     uni_stdout_v.file = stdout;
     uni_stderr_v.file = stderr;
     uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));
+    uni_args_root = uni_args.ptr;
     uni_args.len = argc;
     for (int i = 0; i < argc; i++) uni_args.ptr[i] = (uni_str){(const uint8_t *)argv[i], (int64_t)strlen(argv[i])};
 }

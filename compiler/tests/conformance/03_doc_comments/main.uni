@@ -1,0 +1,6 @@
+// §3/doc-comments: see shapes.uni, whose doc tests `uni test` runs.
+import shapes
+
+fn main() {
+    print(shapes.twice(1))
+}

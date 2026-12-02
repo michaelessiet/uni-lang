@@ -1,0 +1,8 @@
+circle (r=1.0) with area 3.0
+7.0
+square 4.0
+finished a circle of 2.0
+9 pear
+{Key { group: 1, label: "a" }: 11}
+[Key { group: 1, label: "z" }, Key { group: 2, label: "b" }]
+[(r=1.5)]

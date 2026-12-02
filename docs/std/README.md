@@ -1,0 +1,90 @@
+# The standard library
+
+Every module is part of the compiler: there is nothing to install, and `import NAME` makes
+it available. Some modules are built into the compiler and call the C runtime directly;
+the rest are ordinary Uni source in [`compiler/std/`](../../compiler/std), built into the
+`uni` executable. Both kinds are imported and used the same way.
+
+```uni
+import fs
+import json
+
+fn main(): Result<void> {
+    const v = json.parse("[1, 2, 3]")?
+    print(v.len())
+    print(fs.exists("/"))
+}
+```
+
+The rules that hold across the library, in full in [api-guidelines.md](api-guidelines.md):
+
+- Anything that waits on the operating system (files, standard input, other programs,
+  sleeping) is `@blocking`. An async function cannot call it; see
+  [the guide](../guide/getting-started.md#11-async-and-threads).
+- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `mongodb`, `signal` and `sync`, a function without a suffix is for async code
+  and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
+- Anything that can fail returns a `Result`. The error's `message` names the operation, the
+  path and the reason: `cannot read "notes.txt": No such file or directory`.
+- Times are in milliseconds. A time limit of 0 means none.
+
+## Modules
+
+| Module | For |
+|---|---|
+| [built-in types](builtins.md) | Methods of `str`, `String`, `List`, `Map`, `Set`, optionals, `Result`, `Task`, `Mutex`, `RwLock`, `Atomic` and `Channel`, and `select` (no import) |
+| [`io`](io.md) | Standard input and output |
+| [`fs`](fs.md) | Files and directories |
+| [`file`](file.md) | Files held open: streaming reads and writes, buffered lines, seeking, locks, file details, temporary files, copying and removing trees |
+| [`path`](path.md) | Joining, normalizing and taking apart paths; relative paths; globs; walking a directory tree |
+| [`os`](os.md) | Command-line arguments, environment variables, the current directory, exiting |
+| [`process`](process.md) | Running other programs, with pipes, environment and working folder |
+| [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
+| [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
+| [`time`](time.md) | Sleeping and a monotonic clock |
+| [`random`](random.md) | Random numbers, from the operating system or from a seed |
+| [`date`](date.md) | Calendar dates and times: ISO 8601, `strftime` patterns, RFC 2822 and HTTP dates, IANA time zones |
+| [`uuid`](uuid.md) | UUIDs: random (v4), time-ordered (v7) and name-based (v5) |
+| [`encoding`](encoding.md) | Base64 and hexadecimal |
+| [`crypto`](crypto.md) | SHA-256, SHA-1, HMAC-SHA256, secure random bytes, constant-time comparison |
+| [`hash`](hash.md) | Fast hashes that are not for security: FNV-1a, xxHash64, CRC-32, CRC-32C, consistent hashing |
+| [`json`](json.md) | Reading and writing JSON |
+| [`toml`](toml.md) | Reading and writing TOML configuration |
+| [`csv`](csv.md) | Reading and writing CSV, from text, files or pieces as they arrive |
+| [`url`](url.md) | Parsing, building and resolving URLs; query strings; percent-encoding |
+| [`net`](net.md) | TCP connections and servers, with TLS |
+| [`sync`](sync.md) | `Semaphore` and `WaitGroup`, beside the built-in `Mutex`, `RwLock`, `Atomic` and `Channel` (experimental) |
+| [`http`](http.md) | HTTP servers with a router, HTTP clients, WebSockets |
+| [`compress`](compress.md) | gzip, zlib and deflate, at once or streaming |
+| [`sqlite`](sqlite.md) | SQLite databases |
+| [`postgres`](postgres.md) | PostgreSQL databases over the network, with a connection pool and TLS |
+| [`mysql`](mysql.md) | MySQL and MariaDB databases over the network, with a connection pool and TLS |
+| [`sql`](sql.md) | What SQL databases share: values, rows, transactions, and the `Database` interface drivers implement |
+| [`redis`](redis.md) | A Redis client, with a pool, pipelines, transactions and publish and subscribe |
+| [`bson`](bson.md) | BSON documents, ObjectIds and Extended JSON, as MongoDB uses them |
+| [`mongodb`](mongodb.md) | A MongoDB client, with SCRAM logins, TLS, cursors and a connection pool (experimental) |
+| [`regex`](regex.md) | Regular expressions |
+| [`args`](args.md) | Parsing command-line options |
+| [`log`](log.md) | Logging with levels |
+| [`template`](template.md) | Text and HTML templates over JSON values (experimental) |
+| `dev` | Hooks for live reload: `dev.keep(value)` and `dev.checkpoint()`; see [live reload](../live-reload.md) and SPEC.md section 19 (experimental) |
+
+Modules marked experimental may still change in a minor release, and warn where they are
+imported unless accepted ([docs/stability.md](../stability.md)); so does `bench`, for
+`uni bench`.
+
+`sys` is internal: it is how the modules written in Uni reach the operating system, and
+only they may import it.
+
+What the library does not have yet, and in what order it is coming, is in the
+[roadmap](roadmap.md).
+
+## Where each module comes from
+
+- `math`, `os`, `time`, `io`, `fs` and `dev` are built into the checker
+  (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
+  runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
+- `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
+  `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`,
+  `file`, `path`, `url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are Uni files in
+  `compiler/std/`. Their source is the best reference after these pages; go to definition
+  in an editor opens it.

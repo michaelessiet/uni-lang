@@ -1,0 +1,9 @@
+// Used by ../main.uni.
+pub enum Tone {
+    Calm
+    Loud
+}
+
+pub fn shout(text: str): String {
+    return text.to_upper()
+}

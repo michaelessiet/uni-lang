@@ -1,0 +1,30 @@
+-- time limits
+error: cannot read from the connection: timed out
+error: cannot read from the connection: timed out
+stopped in time: true
+-- sizes
+error: the server's response headers are larger than 100 bytes
+error: the response body is larger than 10 bytes
+error: the response body is larger than 10 bytes
+error: the response body is larger than 10 bytes
+200 5 bytes
+error: the server's content-length, 5, 6, is not a length
+200 2 bytes
+error: cannot decompress gzip data: it decompresses to more than 1000000 bytes, the limit
+200 33554432 bytes
+-- redirects
+error: cannot follow the redirect from https://localhost:PORT/down to http://127.0.0.1:1/plain: it would leave https for http
+auth=none cookie=none x=yes
+auth=Bearer secret
+-- the pool
+error: the request took longer than its time limit: timed out
+200 2 bytes
+200 2 bytes
+connections: 1
+200 2 bytes
+200 2 bytes
+200 2 bytes
+connections: 3
+200 2 bytes
+200 2 bytes
+connections: 2

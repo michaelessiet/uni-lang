@@ -7,9 +7,9 @@ import web.live.{Hub}
 import web.session
 
 pub struct App {
-    store: Store
-    hub: Hub
-    secret: List<u8>
+    pub store: Store
+    pub hub: Hub
+    pub secret: List<u8>
 }
 
 fn error_json(status: i64, message: str): http.Response {
@@ -45,8 +45,14 @@ pub async fn login(req: http.Request, app: shared App): http.Response {
 
 // GET /api/notes, or /api/notes?q=word to search.
 pub async fn list(req: http.Request, app: shared App): http.Response {
+    const found = match await app.store.list(req.query("q") ?? "".copy()) {
+        Ok(notes) => notes,
+        Err(_) => {
+            return error_json(500, "the notes could not be read")
+        }
+    }
     var arr = json.array()
-    for n in app.store.list(req.query("q") ?? "".copy()) {
+    for n in found {
         arr.push(n.to_json())
     }
     return http.json(200, arr)
@@ -61,9 +67,10 @@ pub async fn show(req: http.Request, app: shared App): http.Response {
     if id < 0 {
         return error_json(400, "a note id is a number")
     }
-    return match app.store.get(id) {
-        Some(n) => http.json(200, n.to_json()),
-        None => error_json(404, "no note {id}"),
+    return match await app.store.get(id) {
+        Ok(Some(n)) => http.json(200, n.to_json()),
+        Ok(None) => error_json(404, "no note {id}"),
+        Err(_) => error_json(500, "the note could not be read"),
     }
 }
 
@@ -82,9 +89,11 @@ pub async fn create(req: http.Request, app: shared App): http.Response {
         }
         // The draft is taken out of the result: nothing is copied.
         Ok(draft) => {
-            const n = app.store.create(user, draft)
-            if (await app.store.save()).is_error() {
-                return error_json(500, "the note could not be saved")
+            const n = match await app.store.create(user, draft) {
+                Ok(n) => n,
+                Err(_) => {
+                    return error_json(500, "the note could not be saved")
+                }
             }
             await app.hub.broadcast("created {n.id} {n.title}")
             var res = http.json(201, n.to_json())
@@ -101,21 +110,21 @@ pub async fn update(req: http.Request, app: shared App): http.Response {
     if const bad = draft.err() {
         return error_json(422, "{bad}")
     }
-    const changed = app.store.update(id, user, draft.ok()!)
-    if const n = changed {
-        const saved = await app.store.save()
-        await app.hub.broadcast("updated {id}")
-        return http.json(200, n.to_json())
+    return match await app.store.update(id, user, draft.ok()!) {
+        Ok(Some(n)) => {
+            await app.hub.broadcast("updated {id}")
+            http.json(200, n.to_json())
+        }
+        Ok(None) => error_json(404, "no note {id} of yours"),
+        Err(_) => error_json(500, "the note could not be saved"),
     }
-    return error_json(404, "no note {id} of yours")
 }
 
 pub async fn remove(req: http.Request, app: shared App): http.Response {
     const user = user_of(req, app) ?? "".copy()
     const id = id_of(req) ?? -1
     // An `if` used as a value may wait in its branches.
-    return if app.store.remove(id, user) {
-        const saved = await app.store.save()
+    return if await app.store.remove(id, user) ?? false {
         await app.hub.broadcast("deleted {id}")
         http.empty(204)
     } else {
@@ -125,7 +134,7 @@ pub async fn remove(req: http.Request, app: shared App): http.Response {
 
 pub async fn stats(req: http.Request, app: shared App): http.Response {
     var v = json.object()
-    v.set("notes", json.int(app.store.count()))
+    v.set("notes", json.int(await app.store.count() ?? -1))
     v.set("listeners", json.int(app.hub.listeners()))
     return http.json(200, v)
 }

@@ -1,0 +1,14 @@
+trust: who: uni_trust, tls: false
+scram: who: uni_scram, tls: false
+scram, wrong password: 28P01: cannot sign in to PostgreSQL at HOST:PORT as "uni_scram": password authentication failed for user "uni_scram" (SQLSTATE 28P01)
+scram, no password: no SQLSTATE: cannot sign in to PostgreSQL at HOST:PORT as "uni_scram": the server asks for a password, and none was given
+scram, non-ASCII password: who: uni_utf8, tls: false
+md5: who: uni_md5, tls: false
+md5, wrong password: 28P01: cannot sign in to PostgreSQL at HOST:PORT as "uni_md5": password authentication failed for user "uni_md5" (SQLSTATE 28P01)
+cleartext: who: uni_plain, tls: false
+tls required by the server, sslmode=disable: 28000: cannot sign in to PostgreSQL at HOST:PORT as "uni_ssl": pg_hba.conf rejects connection for host "127.0.0.1", user "uni_ssl", database "unitest", no encryption (SQLSTATE 28000)
+tls, sslmode=prefer: who: uni_ssl, tls: true
+tls, sslmode=require: who: uni_ssl, tls: true
+tls, sslmode=verify-full: who: uni_ssl, tls: true
+blocking: who: uni_scram
+Ok()

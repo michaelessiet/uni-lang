@@ -1,0 +1,312 @@
+// The `mysql` module against a real MySQL or MariaDB server, at the URL in UNI_TEST_MYSQL_URL.
+// More URLs (other users, plugins or TLS modes), separated by spaces, may be given in
+// UNI_TEST_MYSQL_MORE_URLS; each is logged in to and checked for TLS as its ssl-mode says.
+// The output is the same on both servers. `compiler/tests/databases.rs` runs this.
+import mysql
+import net
+import os
+import sql
+import time
+
+const TYPES = """
+    create table uni_types (
+        id int primary key,
+        t tinyint, tu tinyint unsigned, s smallint, m mediumint, i int, iu int unsigned,
+        b bigint, bu bigint unsigned, f float, d double, num decimal(10, 2),
+        vc varchar(20), tx text, bl blob, vb varbinary(10), ch char(3),
+        dt date, dtm datetime(3), ts timestamp(6) null, tm time, yr year,
+        js json, bt bit(10), en enum('a', 'b'), st set('x', 'y'), n int, bo boolean
+    );
+    create table uni_notes (id int auto_increment primary key, title varchar(100) not null unique, body text)
+    """
+
+async fn main(): Result<void> {
+    const url = os.env("UNI_TEST_MYSQL_URL") ?? String.new()
+    if url.len == 0 {
+        print("UNI_TEST_MYSQL_URL is not set")
+        return
+    }
+    const db = await mysql.connect(url)?
+    print("version known: {db.server_version().len > 0}")
+    await db.ping()?
+    await check_tls(db, mysql.parse_url(url)?.tls)?
+
+    print("-- a schema script, as several statements")
+    _ = await db.exec("drop table if exists uni_types; drop table if exists uni_notes")?
+    _ = await db.exec(TYPES)?
+
+    print("-- every type, in both protocols")
+    const insert = "insert into uni_types values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    var first: List<mysql.Value> = [mysql.int(1), mysql.int(-5), mysql.int(200), mysql.int(-300), mysql.int(-70000), mysql.int(-2000000000), mysql.int(4000000000)]
+    first.extend([mysql.int(-9000000000), mysql.int(9000000000), mysql.real(0.1), mysql.real(0.25), mysql.text("12345.67")])
+    first.extend([mysql.text("héllo 😀"), mysql.text("a text"), mysql.blob([0 as u8, 255, 10]), mysql.blob([1 as u8, 2]), mysql.text("ab")])
+    first.extend([mysql.text("2024-02-29"), mysql.text("2024-03-09 14:05:00.250"), mysql.text("2024-03-09 14:05:00.123456"), mysql.text("12:34:56")])
+    first.extend([mysql.int(2024), mysql.text("\{\"a\": [1, 2]\}"), mysql.int(641), mysql.text("b"), mysql.text("x,y"), mysql.int(7), mysql.boolean(true)])
+    print((await db.exec(insert, first)?).count())
+    var second: List<mysql.Value> = [mysql.int(2), mysql.int(-128), mysql.int(255), mysql.int(32767), mysql.int(8388607), mysql.int(2147483647), mysql.int(0)]
+    second.extend([mysql.int(-9223372036854775807 - 1), mysql.text("18446744073709551615"), mysql.real(-1.5), mysql.real(1e300), mysql.text("-0.01")])
+    second.extend([mysql.text(""), mysql.text(""), mysql.blob([]), mysql.blob([]), mysql.text("xyz")])
+    second.extend([mysql.text("1000-01-01"), mysql.text("9999-12-31 23:59:59.999"), mysql.text("1970-01-02 00:00:00"), mysql.text("-838:59:59")])
+    second.extend([mysql.int(1901), mysql.text("[]"), mysql.int(0), mysql.text("a"), mysql.text(""), mysql.int(0), mysql.boolean(false)])
+    print((await db.exec(insert, second)?).count())
+    var third: List<mysql.Value> = [mysql.int(3)]
+    for _ in 0..27 {
+        third.push(mysql.Value.Null)
+    }
+    print((await db.exec(insert, third)?).count())
+    const text_rows = await db.query("select * from uni_types order by id")?
+    const binary_rows = await db.query("select * from uni_types where id > ? order by id", [mysql.int(0)])?
+    for row in text_rows {
+        print(row)
+    }
+    print("the protocols agree: {text_rows == binary_rows}")
+    for i in 0..binary_rows.len {
+        if text_rows[i] != binary_rows[i] {
+            print("binary: {binary_rows[i]}")
+        }
+    }
+    const r = text_rows[0]
+    print("{r.int("t")} {r.real("f")} {r.text("vc")} {r.blob("bl")} {r.int("bt")} {r.text("num")} {r.is_null("n")} {text_rows[2].is_null("n")}")
+    print("{text_rows[1].get("bu")} {text_rows[1].at(2)} {r.columns().len} {r.index("js")} {r.bool("bo")} {text_rows[1].bool_at(27)}")
+
+    print("-- changes and errors")
+    const a = await db.exec("insert into uni_notes (title, body) values (?, ?)", [mysql.text("first"), mysql.Value.Null])?
+    const b = await db.exec("insert into uni_notes (title) values (?)", [mysql.text("second")])?
+    print("{a.count()} {a.last_insert_id()} {b.last_insert_id()}")
+    const both = await db.exec("insert into uni_notes (title) values ('third'); insert into uni_notes (title) values ('fourth')")?
+    print("{both.count()} {both.last_insert_id()}")
+    print((await db.exec("update uni_notes set body = ? where id > ?", [mysql.text("x"), mysql.int(2)])?).count())
+    print((await db.exec("update uni_notes set body = ? where id > ?", [mysql.text("x"), mysql.int(2)])?).count())
+    print((await db.exec("delete from uni_notes where id > 100")?).count())
+    for row in await db.query("select 1 as a; select 2 as b")? {
+        print(row)
+    }
+    show_error(await db.exec("insert into uni_notes (title) values (?)", [mysql.text("first")]))
+    show_error(await db.exec("insert into uni_notes (title) values (?)", [mysql.Value.Null]))
+    show_error(await db.query("selec 1"))
+    show_error(await db.query("select * from uni_missing"))
+    show_error(await db.query("select ? + ?", [mysql.int(1)]))
+    show_error(await db.query("select ?", [mysql.int(1), mysql.int(2)]))
+    show_error(await db.exec("insert into uni_notes (title) values (?); select 1", [mysql.text("x")]))
+    print((await db.query("select 1 + 1 as two")?)[0])
+
+    print("-- large values")
+    var big = List<u8>.new()
+    for i in 0..1000000 {
+        big.push((i % 251) as u8)
+    }
+    const long = "é".repeat(35000)
+    const echoed = await db.query("select cast(? as binary) as b, ? as t, length(?) as n", [mysql.blob(big), mysql.text(long), mysql.text(long)])?
+    print("{echoed[0].blob("b") == big} {echoed[0].text("t") == long} {echoed[0].int("n")}")
+
+    print("-- transactions")
+    await db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("in a transaction")])?
+        const n = await tx.query("select count(*) as n from uni_notes")?
+        print("inside: {n[0].int("n")}")
+        return
+    })?
+    const undone = await db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("rolled back")])?
+        return error("changed my mind")
+    })
+    print(undone)
+    const failed = await db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("also rolled back")])?
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("first")])?
+        return
+    })
+    print("{mysql.error_code(failed.err()!)} {mysql.is_duplicate_key(failed.err()!)}")
+    // A transaction gives back what its body returns.
+    const id = await db.transaction(async (tx) => {
+        const added = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("fifth")])?
+        return added.last_insert_id()
+    })?
+    const title = await db.transaction<String>(async (tx) => {
+        const rows = await tx.query("select title from uni_notes where id = ?", [mysql.int(id)])?
+        return rows[0].text("title")
+    })?
+    print("id {id > 0}: {title}")
+    for row in await db.query("select title from uni_notes order by id")? {
+        print(row)
+    }
+    // A transaction whose task is cancelled is rolled back: its connection is closed, and the
+    // pool goes on.
+    const waiting = db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_notes (title) values (?)", [mysql.text("cancelled")])?
+        _ = await tx.query("select sleep(10) as s")?
+        return
+    })
+    await time.sleep(300)
+    waiting.cancel()
+    const left = await db.query("select count(*) as n from uni_notes where title = 'cancelled'")?
+    print("after a cancelled transaction: {left[0].int("n")}")
+
+    print("-- the pool")
+    var cfg = mysql.parse_url(url)?
+    cfg.max_connections = 2
+    const pool = await mysql.connect_with(cfg)?
+    var tasks: List<Task<Result<List<mysql.Row>>>> = []
+    for _ in 0..6 {
+        tasks.push(pool.query("select connection_id() as id, sleep(0.05) as s"))
+    }
+    var ids = Set<i64>.new()
+    var answered = 0
+    while const t = tasks.pop() {
+        const rows = await t?
+        _ = ids.insert(rows[0].int("id"))
+        answered += 1
+    }
+    print("{answered} answers on {ids.len} connections")
+    // A cancelled statement gives its connection back, closed, so the pool keeps its size.
+    var one = mysql.parse_url(url)?
+    one.max_connections = 1
+    const single = await mysql.connect_with(one)?
+    const slow = single.query("select sleep(2)")
+    await time.sleep(200)
+    slow.cancel()
+    print((await single.query("select 3 as n")?)[0])
+    await single.close()
+    await pool.close()
+
+    print("-- time limits")
+    var quick = mysql.parse_url(url)?
+    quick.timeout_ms = 300
+    const limited = await mysql.connect_with(quick)?
+    const late = await limited.query("select sleep(3)")
+    print("{late.is_error()} {net.is_timeout(late.err()!)}")
+    print((await limited.query("select 4 as n")?)[0])
+    await limited.close()
+    // query_timeout_ms: KILL QUERY stops the statement, and the connection goes on.
+    var capped_cfg = mysql.parse_url(url)?
+    capped_cfg.query_timeout_ms = 300
+    capped_cfg.max_connections = 1
+    const capped = await mysql.connect_with(capped_cfg)?
+    const t0 = time.now_ms()
+    const cut = await capped.query("select count(*) as n from information_schema.columns a, information_schema.columns b, information_schema.columns c where sleep(0.001) = 0")
+    print("stopped: {cut.is_error()} {mysql.is_timeout(cut.err()!)} {cut.err()!.message.contains("error 1317")} in time: {time.now_ms() - t0 < 5000}")
+    print("same connection after: {(await capped.query("select 5 as n")?)[0]}")
+    // acquire_timeout_ms: the one connection is busy, so a second statement gives up.
+    var one_cfg = mysql.parse_url(url)?
+    one_cfg.max_connections = 1
+    one_cfg.acquire_timeout_ms = 100
+    const one_pool = await mysql.connect_with(one_cfg)?
+    const busy = one_pool.query("select sleep(0.5) as s")
+    await time.sleep(50)
+    const starved = await one_pool.query("select 1")
+    print("starved: {mysql.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("busy one: {(await busy).is_ok()}")
+    await one_pool.close()
+    await capped.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for which in ["idle", "lifetime"] {
+        var short_cfg = mysql.parse_url(url)?
+        short_cfg.max_connections = 1
+        if which == "idle" {
+            short_cfg.idle_timeout_ms = 50
+        } else {
+            short_cfg.max_lifetime_ms = 50
+        }
+        const short = await mysql.connect_with(short_cfg)?
+        const c1 = (await short.query("select connection_id() as c")?)[0].int("c")
+        await time.sleep(150)
+        const c2 = (await short.query("select connection_id() as c")?)[0].int("c")
+        print("{which}: a new connection: {c1 != c2}")
+        await short.close()
+    }
+
+    print("-- blocking")
+    const copy = url.copy()
+    print(await spawn(() => blocking(copy))?)
+
+    print("-- logging in")
+    var wrong = mysql.parse_url(url)?
+    wrong.password = "not the password".copy()
+    match await mysql.connect_with(wrong) {
+        Ok(_) => print("logged in with a wrong password?"),
+        Err(e) => print("{mysql.error_code(e)} {mysql.sqlstate(e)}"),
+    }
+    for (i, extra) in (os.env("UNI_TEST_MYSQL_MORE_URLS") ?? String.new()).split(" ").enumerate() {
+        if extra.len > 0 {
+            const other = await mysql.connect(extra)
+            if const e = other.err() {
+                return error("UNI_TEST_MYSQL_MORE_URLS, URL {i + 1}: {e.message}")
+            }
+            const o = other?
+            await check_tls(o, mysql.parse_url(extra)?.tls)?
+            if (await o.query("select 1 + 1 as two")?)[0].int("two") != 2 {
+                return error("UNI_TEST_MYSQL_MORE_URLS, URL {i + 1}: a wrong answer")
+            }
+            await o.close()
+        }
+    }
+    print("the other URLs: ok")
+
+    print("-- through the `sql` interfaces")
+    print(await count_notes(db.copy())?)
+    const boxed: Box<any sql.Database> = Box.new(db.copy())
+    print(await boxed.query("select count(*) as n from uni_notes where title like ?", [sql.text("%i%")])?)
+    _ = await boxed.transaction(async (tx) => {
+        _ = await tx.exec("delete from uni_notes")?
+        return error("kept")
+    })
+    print(await count_notes(db.copy())?)
+
+    _ = await db.exec("drop table uni_types; drop table uni_notes")?
+    const other = db.copy()
+    await db.close()
+    show_error(await other.query("select 1"))
+}
+
+// Written for any database.
+async fn count_notes<T: sql.Database>(own db: T): Result<i64> {
+    const rows = await db.query("select count(*) as n from uni_notes")?
+    return rows[0].int("n")
+}
+
+fn show_error<T>(r: Result<T>) {
+    match r {
+        Ok(_) => print("no error"),
+        Err(e) => {
+            if const code = mysql.error_code(e) {
+                print("error {code}, SQLSTATE {mysql.sqlstate(e) ?? "?".copy()}")
+            } else {
+                print(e.message)
+            }
+        }
+    }
+}
+
+// Whether the connection uses TLS, as its ssl-mode says it must or must not.
+async fn check_tls(db: mysql.Database, mode: net.TlsMode): Result<void> {
+    const rows = await db.query("show session status like 'Ssl_cipher'")?
+    const tls = rows.len > 0 && rows[0].text("Value").len > 0
+    const ok = match mode {
+        Disable => !tls,
+        Prefer => true,
+        _ => tls,
+    }
+    if !ok {
+        return error("ssl-mode={mode}, but TLS is {if tls { "on" } else { "off" }}")
+    }
+}
+
+@blocking
+fn blocking(url: str): Result<String> {
+    const db = mysql.connect_blocking(url)?
+    defer db.close_blocking()
+    db.ping_blocking()?
+    _ = db.exec_blocking("create table uni_blocking (n int)")?
+    // A transaction gives back what its body returns.
+    const sum = db.transaction_blocking((tx) => {
+        _ = tx.exec_blocking("insert into uni_blocking values (?), (?)", [mysql.int(1), mysql.int(2)])?
+        const rows = tx.query_blocking("select sum(n) as s from uni_blocking")?
+        if rows[0].int("s") != 3 {
+            return error("a wrong sum")
+        }
+        return rows[0].int("s")
+    })?
+    const rows = db.query_blocking("select n from uni_blocking where n > ? order by n", [mysql.int(0)])?
+    _ = db.exec_blocking("drop table uni_blocking")?
+    return "{rows.len} rows: {rows[0]}, {rows[1]}, sum {sum}"
+}

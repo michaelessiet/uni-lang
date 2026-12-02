@@ -63,10 +63,18 @@ impl Source {
         (base, base + text.len())
     }
 
+    /// Leaves `room` spaces after the last file, so a longer version of it can take their
+    /// place without moving the files after it (the language server keeps the parsed files
+    /// that did not change, whose spans hold their offsets).
+    pub fn leave_room(&mut self, room: usize) {
+        self.text.extend(std::iter::repeat(' ').take(room));
+    }
+
     /// The file an offset belongs to.
     pub fn file_index(&self, offset: u32) -> usize {
+        // Files are in the order of their offsets.
         let o = offset as usize;
-        self.files.iter().rposition(|f| f.base <= o).unwrap_or(0)
+        self.files.partition_point(|f| f.base <= o).saturating_sub(1)
     }
 
     pub fn path_of(&self, offset: u32) -> &str {

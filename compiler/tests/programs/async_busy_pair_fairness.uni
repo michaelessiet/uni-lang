@@ -1,0 +1,36 @@
+// Two tasks that hand values back and forth through channels are always ready to run, but a
+// timer still fires while they work: the event loop looks at timers and sockets after every 256
+// tasks it runs, not only when nothing is ready.
+import time
+
+async fn ping(a: Channel<i64>, b: Channel<i64>, n: i64, fired: Mutex<bool>): bool {
+    for i in 0..n {
+        a.send(i)
+        _ = await b.receive()
+    }
+    a.close()
+    return fired.lock()
+}
+
+async fn pong(a: Channel<i64>, b: Channel<i64>) {
+    while const v = await a.receive() {
+        b.send(v)
+    }
+}
+
+async fn timer(fired: Mutex<bool>) {
+    await time.sleep(2)
+    fired.lock() = true
+}
+
+async fn main() {
+    const a = Channel<i64>.new()
+    const b = Channel<i64>.new()
+    const fired = Mutex.new(false)
+    const t = timer(fired)
+    const p = ping(a, b, 300000, fired)
+    const q = pong(a, b)
+    print("the timer fired while the pair was busy: {await p}")
+    await q
+    await t
+}

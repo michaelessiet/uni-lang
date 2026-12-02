@@ -1,0 +1,91 @@
+// fuzz: timeout=20
+// The HTTP server reading what clients send: each input is written as it is on a new connection
+// to a server in the same process, and the answer read until the server closes it. Requests
+// reach a handler that reads their query, cookies, form, multipart body and JSON; `/ws` takes
+// a WebSocket, so an input that upgrades goes on with WebSocket frames.
+// dict: \r\n \r\n\r\n GET\s POST\s HTTP/1.1 HTTP/1.0 content-length:\s transfer-encoding:\schunked expect:\s100-continue connection:\sclose connection:\supgrade upgrade:\swebsocket sec-websocket-key:\sdGhlIHNhbXBsZSBub25jZQ== sec-websocket-version:\s13 content-type:\smultipart/form-data;\sboundary=XyZ --XyZ content-disposition:\sform-data;\sname="a" cookie:\s ;\sfilename="f" application/x-www-form-urlencoded 0\r\n\r\n ffffffffffffffff\r\n \x81\x85 \x82\xfe \x82\xff \x88\x80 \x89\x80 \x8a\x80 \x01\x80 \x00\x80 %zz +
+import fuzzlib
+import http
+import net
+
+async fn handler(req: http.Request): http.Response {
+    var n = req.body.len
+    n += req.queries().len
+    n += req.cookies().len
+    n += req.form().len
+    _ = req.query("a")
+    _ = req.cookie("c")
+    _ = req.header("host")
+    _ = req.keep_alive()
+    fuzzlib.check_text("path", req.path())
+    match req.multipart() {
+        Ok(parts) => {
+            for p in parts {
+                fuzzlib.check_text("part name", p.name)
+                n += p.data.len
+            }
+        }
+        Err(_) => {}
+    }
+    match req.json() {
+        Ok(v) => n += v.len(),
+        Err(_) => {}
+    }
+    return http.text(200, "ok {n}")
+}
+
+async fn echo(ws: http.WebSocket) {
+    var left = 20
+    while left > 0 {
+        left -= 1
+        match await ws.receive() {
+            Ok(Some(Text(t))) => {
+                fuzzlib.check_text("websocket text", t)
+                _ = await ws.send(t)
+            }
+            Ok(Some(Binary(b))) => _ = await ws.send_bytes(b),
+            Ok(Some(_)) => {}
+            _ => {
+                break
+            }
+        }
+    }
+    _ = await ws.close()
+}
+
+// Sends `data` on a new connection and reads until the server closes it.
+async fn send(port: i64, data: [u8]): Result<void> {
+    const conn = (await net.connect("127.0.0.1", port)?).with_timeout(3000)
+    _ = await conn.write_bytes(data)
+    conn.finish_writing()
+    var total = 0
+    while total < 50000000 {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                total += part.len
+            }
+            Err(_) => {
+                break
+            }
+        }
+    }
+    conn.close()
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.websocket("/ws", echo)
+    r.otherwise(handler)
+    const server = http.listen(0, http.Config { max_body: 1000000, header_timeout_ms: 300, body_timeout_ms: 300, idle_timeout_ms: 300, write_timeout_ms: 1000 })?
+    const port = server.port()
+    const running = server.serve(r)
+    while const d = await spawn(() => fuzzlib.next()) {
+        _ = await send(port, d)
+        fuzzlib.done()
+    }
+    server.stop()
+    await running?
+}

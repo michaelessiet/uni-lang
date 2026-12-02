@@ -1,0 +1,55 @@
+// A to-do list, in the user interface API of docs/proposals/ui.md, a future direction.
+import ui
+
+struct Item {
+    id: i64
+    title: String
+    done: bool
+}
+
+struct Todo {
+    items: List<Item>
+    draft: String
+    next_id: i64
+}
+
+fn remaining(items: [Item]): i64 {
+    return items.iter().filter((item) => !item.done).count()
+}
+
+fn view(mut state: Todo) {
+    ui.column(spacing: 12, padding: 16) {
+        ui.heading("To do")
+
+        ui.row(spacing: 8) {
+            ui.text_field(mut state.draft, label: "New item")
+            if ui.button("Add") && !state.draft.is_empty() {
+                state.items.push(Item { id: state.next_id, title: state.draft.copy(), done: false })
+                state.next_id += 1
+                state.draft.clear()
+            }
+        }
+
+        var removed: i64? = None
+        for mut item in state.items {
+            ui.row(key: item.id, spacing: 8) {              // `key` keeps each row's identity between frames
+                ui.checkbox(mut item.done, label: item.title)
+                ui.spacer()
+                // A button with no text must say what it does, for screen readers.
+                if ui.icon_button(ui.icons.trash, label: "Delete {item.title}") {
+                    removed = item.id
+                }
+            }
+        }
+        if const id = removed {
+            state.items.retain((item) => item.id != id)
+        }
+
+        ui.text("{remaining(state.items)} remaining")
+    }
+}
+
+fn main() {
+    const state = Todo { items: [], draft: "", next_id: 1 }
+    ui.run(title: "To do", state: state, view: view)
+}

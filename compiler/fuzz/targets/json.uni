@@ -1,0 +1,36 @@
+// json.parse on any text; what it accepts must print and parse again to the same thing.
+import fuzzlib
+import json
+
+fn one(data: [u8]) {
+    const t = fuzzlib.text(data)
+    match json.parse(t) {
+        Ok(v) => {
+            const s = v.to_json()
+            match json.parse(s) {
+                Ok(w) => {
+                    if w.to_json() != s {
+                        panic("FUZZ: json printed {s} but read it back as {w.to_json()}")
+                    }
+                }
+                Err(e) => panic("FUZZ: json printed {s}, which it cannot read: {e.message}"),
+            }
+            const p = v.pretty()
+            if const _ = json.parse(p).err() {
+                panic("FUZZ: json cannot read its own pretty print")
+            }
+            const n = v.len()
+            _ = v.at(n - 1)
+            _ = v.as_int()
+        }
+        Err(_) => {}
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

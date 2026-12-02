@@ -1,16 +1,33 @@
-// JSON text (RFC 8259) to values and back. Objects keep the order of their keys.
+//! JSON text (RFC 8259) to values and back. Objects keep the order of their keys.
+//!
+//! ```uni
+//! const v = json.parse("\{\"name\": \"Ada\", \"langs\": [\"uni\", \"c\"]\}")?
+//! assert v.get("name").as_text()! == "Ada"
+//! assert v.get("langs").len() == 2
+//!
+//! var out = json.object()
+//! out.set("ok", json.boolean(true))
+//! assert out.to_json() == "\{\"ok\":true\}"
+//! ```
 import math
 
+/// A JSON value. Printing one writes compact JSON text.
 pub enum Value implements Display {
+    /// `null`
     Null
+    /// `true` or `false`
     Bool(value: bool)
+    /// A number. JSON does not tell integers apart; `as_int` reads one back.
     Number(value: f64)
+    /// A string.
     Text(value: String)
+    /// A list of values.
     Array(items: List<Value>)
+    /// Fields by name, in the order they were read or set.
     Object(fields: Map<String, Value>)
 
-    // A copy of an object's field; `Null` when there is none, so lookups chain:
-    // `v.get("user").get("name").as_text()`.
+    /// A copy of an object's field; `Null` when there is none, so lookups chain:
+    /// `v.get("user").get("name").as_text()`.
     pub fn get(self, key: str): Value {
         return match self {
             Object(fields) => match fields.get(key) {
@@ -21,7 +38,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A copy of an array's element; `Null` when there is none.
+    /// A copy of an array's element; `Null` when there is none.
     pub fn at(self, index: i64): Value {
         return match self {
             Array(items) => if index >= 0 && index < items.len { items[index].copy() } else { Value.Null },
@@ -29,7 +46,7 @@ pub enum Value implements Display {
         }
     }
 
-    // Whether an object has the field.
+    /// Whether an object has the field.
     pub fn has(self, key: str): bool {
         return match self {
             Object(fields) => fields.contains(key),
@@ -37,6 +54,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// A copy of the text of a string; `None` for other values.
     pub fn as_text(self): String? {
         return match self {
             Text(s) => Some(s.copy()),
@@ -44,6 +62,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// The number; `None` for other values.
     pub fn as_number(self): f64? {
         return match self {
             Number(n) => Some(n),
@@ -51,7 +70,7 @@ pub enum Value implements Display {
         }
     }
 
-    // A number with no fraction, as an integer.
+    /// A number with no fraction, as an integer.
     pub fn as_int(self): i64? {
         return match self {
             Number(n) => if n == math.floor(n) && n >= -9007199254740992.0 && n <= 9007199254740992.0 { Some(n as i64) } else { None },
@@ -59,6 +78,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// The boolean; `None` for other values.
     pub fn as_bool(self): bool? {
         return match self {
             Bool(b) => Some(b),
@@ -66,6 +86,7 @@ pub enum Value implements Display {
         }
     }
 
+    /// Whether it is `null`. A missing field read with `get` is `null` too.
     pub fn is_null(self): bool {
         return match self {
             Null => true,
@@ -73,7 +94,7 @@ pub enum Value implements Display {
         }
     }
 
-    // The number of elements or fields; 0 for other values.
+    /// The number of elements or fields; 0 for other values.
     pub fn len(self): i64 {
         return match self {
             Array(items) => items.len,
@@ -82,7 +103,7 @@ pub enum Value implements Display {
         }
     }
 
-    // Sets a field of an object; other values are left alone.
+    /// Sets a field of an object; other values are left alone.
     pub fn set(mut self, key: str, own value: Value) {
         match self {
             Object(mut fields) => {
@@ -92,7 +113,7 @@ pub enum Value implements Display {
         }
     }
 
-    // Adds an element to an array; other values are left alone.
+    /// Adds an element to an array; other values are left alone.
     pub fn push(mut self, own value: Value) {
         match self {
             Array(mut items) => items.push(value),
@@ -100,50 +121,58 @@ pub enum Value implements Display {
         }
     }
 
-    // Compact JSON text.
+    /// Compact JSON text.
     pub fn to_json(self): String {
         var out = String.new()
         write(self, mut out, -1, 0)
         return out
     }
 
-    // JSON text with two spaces of indentation.
+    /// JSON text with two spaces of indentation.
     pub fn pretty(self): String {
         var out = String.new()
         write(self, mut out, 2, 0)
         return out
     }
 
+    /// Compact JSON text, as `to_json` gives.
     pub fn display(self): String {
         return self.to_json()
     }
 }
 
+/// An empty object, to fill with `set`.
 pub fn object(): Value {
     return Value.Object(Map<String, Value>.new())
 }
 
+/// An empty array, to fill with `push`.
 pub fn array(): Value {
     return Value.Array(List<Value>.new())
 }
 
+/// A string value.
 pub fn text(s: str): Value {
     return Value.Text(s.copy())
 }
 
+/// A number value.
 pub fn number(n: f64): Value {
     return Value.Number(n)
 }
 
+/// A number value from an integer. Integers above 2^53 lose precision, as in every JSON reader
+/// that uses doubles.
 pub fn int(n: i64): Value {
     return Value.Number(n as f64)
 }
 
+/// A boolean value.
 pub fn boolean(b: bool): Value {
     return Value.Bool(b)
 }
 
-// Reads JSON text. The error names the byte offset where reading stopped.
+/// Reads JSON text. The error names the byte offset where reading stopped.
 pub fn parse(text: str): Result<Value> {
     var pos = 0
     const v = value(text, mut pos, 0)?

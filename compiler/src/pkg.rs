@@ -61,6 +61,30 @@ pub struct Dep {
 pub struct Manifest {
     pub name: Option<String>,
     pub deps: Vec<Dep>,
+    pub settings: Settings,
+}
+
+/// What a package's `uni.toml` says about how its files are checked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// `edition = "2026"` in `[package]`.
+    pub edition: crate::edition::Edition,
+    /// `experimental = true` in `[features]`: the package uses experimental parts of the
+    /// standard library without a warning.
+    pub experimental: bool,
+}
+
+impl Settings {
+    /// For a file that belongs to no package.
+    pub fn loose() -> Settings {
+        Settings { edition: crate::edition::NEWEST, experimental: false }
+    }
+}
+
+impl Manifest {
+    fn empty() -> Manifest {
+        Manifest { name: None, deps: vec![], settings: Settings { edition: crate::edition::UNNAMED, experimental: false } }
+    }
 }
 
 pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
@@ -72,6 +96,25 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
 fn parse_manifest(text: &str, dir: &Path) -> Result<Manifest, String> {
     let doc = toml::parse(text)?;
     let name = doc.table("package").and_then(|t| t.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let mut settings = Manifest::empty().settings;
+    // The compiler version first: a compiler too old for the package may not know its edition.
+    if let Some(v) = doc.table("package").and_then(|t| t.get("uni")) {
+        let Some(req) = v.as_str() else { return Err("`uni` is a minimum version in quotes, as in `uni = \">=0.1\"`".into()) };
+        crate::edition::check_requirement(req)?;
+    }
+    if let Some(v) = doc.table("package").and_then(|t| t.get("edition")) {
+        let Some(e) = v.as_str() else { return Err(format!("`edition` is a string, as in `edition = \"{}\"`", crate::edition::NEWEST.name())) };
+        settings.edition = crate::edition::Edition::parse(e)?;
+    }
+    if let Some(t) = doc.table("features") {
+        for (key, v) in t {
+            match (key.as_str(), v) {
+                ("experimental", Value::Bool(b)) => settings.experimental = *b,
+                ("experimental", _) => return Err("[features]: `experimental` is `true` or `false`".into()),
+                _ => return Err(format!("[features]: unknown feature `{}`; the only one is `experimental`", key)),
+            }
+        }
+    }
     let mut deps = vec![];
     if let Some(t) = doc.table("dependencies") {
         for (dname, v) in t {
@@ -98,7 +141,43 @@ fn parse_manifest(text: &str, dir: &Path) -> Result<Manifest, String> {
             deps.push(Dep { name: dname.clone(), source });
         }
     }
-    Ok(Manifest { name, deps })
+    Ok(Manifest { name, deps, settings })
+}
+
+/// Applies the `[build]` table of the `uni.toml` in `root`, if there is one, to the options of
+/// `uni build`. What the command line gave stays: its flags add to the table's, and its
+/// `--target` and `--sanitize` replace the table's.
+pub fn build_defaults(root: &Path, opts: &mut crate::BuildOptions) -> Result<(), String> {
+    let path = root.join("uni.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let doc = toml::parse(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let Some(table) = doc.table("build") else { return Ok(()) };
+    let at = |e: String| format!("{}: [build]: {}", path.display(), e);
+    for (key, v) in table {
+        match (key.as_str(), v) {
+            ("release", Value::Bool(b)) => opts.release |= *b,
+            ("checked", Value::Bool(b)) => opts.checked |= *b,
+            ("profile", Value::Bool(b)) => opts.profile |= *b,
+            ("static", Value::Bool(b)) => opts.static_link |= *b,
+            ("strip", Value::Bool(b)) => opts.strip |= *b,
+            ("cpu", Value::Str(s)) if s == "native" => opts.cpu_native = true,
+            ("target", Value::Str(s)) => {
+                if opts.target.is_none() {
+                    opts.target = Some(s.clone());
+                }
+            }
+            ("sanitize", Value::Str(s)) => {
+                if opts.sanitize.is_empty() {
+                    opts.sanitize = crate::toolchain::parse_sanitize(s).map_err(at)?;
+                }
+            }
+            ("release" | "checked" | "profile" | "static" | "strip", _) => return Err(at(format!("`{}` is `true` or `false`", key))),
+            ("cpu", _) => return Err(at("`cpu` can only be \"native\"".into())),
+            ("target" | "sanitize", _) => return Err(at(format!("`{}` is a string, as in `{} = \"{}\"`", key, key, if key == "target" { "aarch64-linux-gnu" } else { "address,undefined" }))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes release, checked, profile, static, strip, cpu, target and sanitize", key))),
+        }
+    }
+    Ok(())
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -297,6 +376,8 @@ fn write_lock(root: &Path, entries: &[Locked]) -> Result<(), String> {
 #[derive(Default, Debug)]
 pub struct Packages {
     pub deps: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    /// Each package folder's edition and features.
+    pub settings: HashMap<PathBuf, Settings>,
     /// Selected git packages, for `uni deps`: url, version or rev, folder.
     pub selected: Vec<(String, String, PathBuf)>,
 }
@@ -305,6 +386,13 @@ impl Packages {
     pub fn dep_dir(&self, package_root: &Path, name: &str) -> Option<&PathBuf> {
         let root = package_root.canonicalize().unwrap_or(package_root.to_path_buf());
         self.deps.get(&root).and_then(|m| m.get(name))
+    }
+
+    /// The edition and features of the package whose root is `package_root`; a folder with no
+    /// `uni.toml` gets those of a file that belongs to no package.
+    pub fn settings_of(&self, package_root: &Path) -> Settings {
+        let root = package_root.canonicalize().unwrap_or(package_root.to_path_buf());
+        self.settings.get(&root).copied().unwrap_or_else(Settings::loose)
     }
 }
 
@@ -348,13 +436,14 @@ fn prepare_with(root: &Path, cache: &mut Cache) -> Result<Packages, String> {
                             return Err(format!("dependency `{}` points at {}, which is not a folder", d.name, p.display()));
                         }
                         if local_seen.insert(p.clone()) {
-                            let pm = read_manifest(&p)?.unwrap_or(Manifest { name: None, deps: vec![] });
+                            let pm = read_manifest(&p)?.unwrap_or_else(Manifest::empty);
                             local_todo.push((p, pm));
                         }
                     }
                     DepSource::Git { url, req } => git_todo.push((url.clone(), req.clone(), d.name.clone())),
                 }
             }
+            pk.settings.insert(dir.clone(), m.settings);
             manifests.insert(dir, m.deps);
             continue;
         }
@@ -397,13 +486,14 @@ fn prepare_with(root: &Path, cache: &mut Cache) -> Result<Packages, String> {
             continue;
         }
         let dir = cache.checkout(&url, &commit)?;
-        let m = read_manifest(&dir)?.unwrap_or(Manifest { name: None, deps: vec![] });
+        let m = read_manifest(&dir)?.unwrap_or_else(Manifest::empty);
         for d in &m.deps {
             match &d.source {
                 DepSource::Git { url: u, req: r } => git_todo.push((u.clone(), r.clone(), d.name.clone())),
                 DepSource::Path(_) => return Err(format!("{} uses a `path` dependency (`{}`), which only works on its author's machine", url, d.name)),
             }
         }
+        pk.settings.insert(canon(&dir), m.settings);
         manifests.insert(canon(&dir), m.deps);
         nodes.insert((url, node), (commit, canon(&dir)));
     }
@@ -554,7 +644,15 @@ pub fn cmd_new(args: &[String]) -> i32 {
         return 1;
     }
     let files = [
-        ("uni.toml", format!("[package]\nname = {}\nversion = \"0.1.0\"\n\n[dependencies]\n", toml::quote(&pname))),
+        (
+            "uni.toml",
+            format!(
+                "[package]\nname = {}\nversion = \"0.1.0\"\nedition = {}\nuni = {}\n\n[dependencies]\n",
+                toml::quote(&pname),
+                toml::quote(crate::edition::NEWEST.name()),
+                toml::quote(&crate::edition::requirement_for_new())
+            ),
+        ),
         ("main.uni", "fn main() {\n    print(\"hello from {}\")\n}\n".replace("{}", &pname)),
         (".gitignore", format!("/{}\n", pname)),
     ];

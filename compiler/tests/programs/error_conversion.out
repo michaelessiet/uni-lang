@@ -1,0 +1,15 @@
+ok 42
+error: nothing to parse
+error: `x1` is not a number
+true
+500 is over 100
+ok 8
+app error: parse: `abc` is not a number
+app error: too big: 300 is over 100
+ok 20
+parse: nothing to parse
+other: by hand
+ok 40
+app error: parse: nothing to parse
+ok 16
+error: `y` is not a number

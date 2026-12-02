@@ -1,0 +1,9 @@
+import lab
+import template
+
+fn main() {
+    print(lab.shiny())
+    print(lab.plain())
+    const t = template.escape_html("<b>")
+    print(t)
+}

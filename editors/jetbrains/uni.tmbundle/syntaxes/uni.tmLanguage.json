@@ -30,7 +30,7 @@
       "patterns": [
         {
           "name": "comment.line.documentation.uni",
-          "match": "(///).*$",
+          "match": "(///|//!).*$",
           "captures": { "1": { "name": "punctuation.definition.comment.uni" } }
         },
         {
@@ -90,6 +90,14 @@
           "end": "(\")|$",
           "endCaptures": { "1": { "name": "punctuation.definition.string.end.uni" } },
           "patterns": [{ "include": "#escapes" }]
+        },
+        {
+          "name": "string.quoted.triple.uni",
+          "begin": "\"\"\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.uni" } },
+          "end": "\"\"\"",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.uni" } },
+          "patterns": [{ "include": "#escapes" }, { "include": "#interpolation" }]
         },
         {
           "name": "string.quoted.double.uni",
@@ -271,6 +279,7 @@
           "name": "keyword.control.uni",
           "match": "\\b(?:if|else|for|while|match|return|break|continue|defer|in|await|assert)\\b"
         },
+        { "name": "keyword.control.uni", "match": "\\bselect\\b(?=\\s*\\{)" },
         { "name": "storage.type.function.uni", "match": "\\bfn\\b" },
         { "name": "storage.type.uni", "match": "\\b(?:const|var|struct|enum|interface|type|extern)\\b" },
         { "name": "storage.modifier.uni", "match": "\\b(?:mut|own|pub|export|shared|weak|async|unsafe|any)\\b" },

@@ -1,0 +1,140 @@
+// fuzz: timeout=20
+// The HTTP client reading what servers send. A fake server in the same process answers each
+// request with the input, after its first byte, and closes the connection. The first byte
+// picks the request: 0 GET, 1 POST, 2 HEAD, 3 a WebSocket, whose answer has `ACCEPT` where the
+// server's `sec-websocket-accept` goes, followed by frames.
+// dict: \r\n \r\n\r\n HTTP/1.1\s200\sOK HTTP/1.1\s101\sSwitching\sProtocols HTTP/1.0 HTTP/1.1\s100\sContinue\r\n\r\n HTTP/1.1\s204 HTTP/1.1\s304 content-length:\s transfer-encoding:\schunked connection:\sclose connection:\skeep-alive content-encoding:\sgzip content-encoding:\sdeflate content-type:\sapplication/json set-cookie:\s upgrade:\swebsocket connection:\supgrade sec-websocket-accept:\sACCEPT 0\r\n\r\n ffffffffffffffff\r\n \x81\x05 \x82\x7e \x82\x7f \x88\x02\x03\xe8 \x89\x00 \x8a\x00 \x01\x01 \x80\x01
+import crypto
+import encoding
+import fuzzlib
+import http
+import net
+
+fn head_done(b: [u8]): bool {
+    var i = 0
+    while i + 3 < b.len {
+        if b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// `sec-websocket-accept` for the key in a request's headers.
+fn accept_for(request: [u8]): String {
+    const text = String.from_utf8_lossy(request)
+    for line in text.lines() {
+        const l = line.trim()
+        if l.to_lower().starts_with("sec-websocket-key:") {
+            const key = l[18..l.len].trim()
+            return encoding.base64(crypto.sha1("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".bytes().to_list()))
+        }
+    }
+    return "".copy()
+}
+
+fn replace_bytes(data: [u8], what: [u8], with: [u8]): List<u8> {
+    var out = List<u8>.new()
+    var i = 0
+    while i < data.len {
+        if i + what.len <= data.len && data[i..i + what.len] == what {
+            out.extend(with)
+            i += what.len
+        } else {
+            out.push(data[i])
+            i += 1
+        }
+    }
+    return out
+}
+
+// Answers one connection with `reply`, then reads until the client closes it.
+async fn fake(l: net.Listener, reply: [u8]): Result<void> {
+    const conn = (await l.accept(5000)?).with_timeout(3000)
+    var seen = List<u8>.new()
+    while !head_done(seen) {
+        const part = await conn.read() ?? List<u8>.new()
+        if part.len == 0 {
+            break
+        }
+        seen.extend(part)
+    }
+    const key = accept_for(seen)
+    const out = replace_bytes(reply, "ACCEPT".bytes().to_list(), key.bytes().to_list())
+    _ = await conn.write_bytes(out)
+    conn.finish_writing()
+    while true {
+        const part = await conn.read() ?? List<u8>.new()
+        if part.len == 0 {
+            break
+        }
+    }
+    conn.close()
+}
+
+fn look(res: http.Response) {
+    fuzzlib.check_text("display", res.display())
+    fuzzlib.check_text("text", res.text())
+    _ = res.is_success()
+    _ = res.header("content-type")
+    _ = res.json()
+    for c in res.cookies {
+        fuzzlib.check_text("cookie", c)
+    }
+}
+
+async fn one(l: net.Listener, data: [u8]): Result<void> {
+    if data.len == 0 {
+        return
+    }
+    const mode = data[0] % 4
+    const server = fake(l, data[1..data.len])
+    const url = "http://127.0.0.1:{l.port}/path?q=1"
+    if mode == 3 {
+        match await http.websocket("ws://127.0.0.1:{l.port}/ws", timeout_ms: 3000) {
+            Ok(ws) => {
+                var left = 50
+                while left > 0 {
+                    left -= 1
+                    match await ws.receive() {
+                        Ok(Some(Text(t))) => {
+                            fuzzlib.note("websocket text {t.len}")
+                            fuzzlib.check_text("websocket text", t)
+                        }
+                        Ok(Some(m)) => fuzzlib.note("websocket {m.display()}"),
+                        other => {
+                            fuzzlib.note("websocket end {other.is_error()}")
+                            break
+                        }
+                    }
+                }
+                _ = await ws.close()
+            }
+            Err(e) => fuzzlib.note("websocket error: {e.message}"),
+        }
+    } else {
+        const client = http.Client { timeout_ms: 3000, max_redirects: 0, keep_alive: false }
+        const method = if mode == 0 { "GET" } else if mode == 1 { "POST" } else { "HEAD" }
+        match await client.send(method, url, Map<String, String>.new(), "body".bytes().to_list()) {
+            Ok(res) => {
+                fuzzlib.note("{res.status} {res.body.len} bytes")
+                look(res)
+            }
+            Err(e) => {
+                fuzzlib.note("error: {e.message}")
+                fuzzlib.check_text("error", e.message)
+            }
+        }
+    }
+    _ = await server
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    while const d = await spawn(() => fuzzlib.next()) {
+        _ = await one(l, d)
+        fuzzlib.done()
+    }
+    l.close()
+}

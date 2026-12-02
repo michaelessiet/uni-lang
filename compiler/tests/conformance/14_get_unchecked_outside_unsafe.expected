@@ -1,0 +1,6 @@
+error[E0601]: `get_unchecked` needs `unsafe`
+  --> compiler/tests/conformance/14_get_unchecked_outside_unsafe.uni:4:11
+   |
+ 4 |     print(items.get_unchecked(1))
+   |           ^^^^^^^^^^^^^^^^^^^^^^ put it inside an `unsafe { }` block, or in an `unsafe fn`
+suggestion: index with `[ ]`, which every build checks

@@ -1,8 +1,81 @@
-/* `Mutex<T>` and `Channel<T>`: included only in programs that use them, after the async runtime.
+/* `Mutex<T>`, `RwLock<T>`, `Atomic<T>` and `Channel<T>`: included only in programs that use
+ * them, after the async runtime.
  *
- * Both are handles with an atomic count, so they may be copied into any thread. The value of a
- * mutex lives right after its header; a channel holds its values in a ring buffer. Neither knows
- * the type it holds: the generated code passes its size and how to drop it. */
+ * All are handles with an atomic count, so they may be copied into any thread. The value of a
+ * mutex or lock lives right after its header; a channel holds its values in a ring buffer.
+ * None knows the type it holds: the generated code passes its size and how to drop it. */
+#include <stdatomic.h>
+
+/* ---------- waiting with a deadline ---------- */
+
+/* A condition variable whose timed waits use the monotonic clock, as `uni_now_ms` does. */
+static void uni_cond_init(pthread_cond_t *cv) {
+#if defined(__APPLE__)
+    pthread_cond_init(cv, NULL);
+#else
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(cv, &a);
+    pthread_condattr_destroy(&a);
+#endif
+}
+
+/* Waits on `cv` until it is signalled or `deadline` (milliseconds on the monotonic clock)
+ * passes; false once it has passed. */
+static bool uni_cond_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, int64_t deadline) {
+    int64_t left = deadline - uni_now_ms();
+    if (left <= 0) return false;
+#if defined(__APPLE__)
+    struct timespec rel = {(time_t)(left / 1000), (long)(left % 1000) * 1000000};
+    pthread_cond_timedwait_relative_np(cv, mu, &rel);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += (time_t)(left / 1000);
+    ts.tv_nsec += (long)(left % 1000) * 1000000;
+    if (ts.tv_nsec >= 1000000000) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000;
+    }
+    pthread_cond_timedwait(cv, mu, &ts);
+#endif
+    return true;
+}
+
+/* ---------- locks held until a statement ends ---------- */
+
+/* The locks this thread holds, so that taking one twice is a panic instead of a hang, and so
+ * that the end of a statement releases them. */
+typedef struct uni_held_lock {
+    void *lock;
+    void (*unlock)(void *);
+} uni_held_lock;
+
+UNI_GLOBAL _Thread_local uni_held_lock uni_held[16];
+UNI_GLOBAL _Thread_local int uni_nheld;
+
+static void uni_lock_enter(void *lock, const char *what, int line, int col) {
+    for (int i = 0; i < uni_nheld; i++) {
+        if (uni_held[i].lock == lock) uni_trap(line, col, "this thread already holds this %s", what);
+    }
+    if (uni_nheld == (int)(sizeof uni_held / sizeof *uni_held)) uni_trap(line, col, "too many locks held at once");
+}
+
+static int uni_lock_mark(void) {
+    return uni_nheld;
+}
+
+static void uni_unlock_to(int mark) {
+    while (uni_nheld > mark) {
+        uni_held_lock *h = &uni_held[--uni_nheld];
+        h->unlock(h->lock);
+    }
+}
+
+static void uni_unlock_cleanup(int *mark) {
+    uni_unlock_to(*mark);
+}
 
 /* ---------- Mutex<T> ---------- */
 
@@ -12,10 +85,6 @@ typedef struct uni_mutex {
     void (*drop)(void *);
     _Alignas(16) unsigned char value[];
 } uni_mutex;
-
-/* The mutexes this thread holds, so that locking one twice is a panic instead of a hang. */
-UNI_GLOBAL _Thread_local uni_mutex *uni_held[16];
-UNI_GLOBAL _Thread_local int uni_nheld;
 
 static uni_mutex *uni_mutex_new(size_t size, void (*drop)(void *)) {
     uni_mutex *m = (uni_mutex *)uni_alloc(sizeof(uni_mutex) + size);
@@ -40,31 +109,165 @@ static void uni_mutex_drop(uni_mutex **p) {
     }
 }
 
+static void uni_mutex_unlock(void *m) {
+    pthread_mutex_unlock(&((uni_mutex *)m)->mu);
+}
+
 /* `m.lock()`: waits for the mutex and gives the value; released by `uni_unlock_to` when the
  * statement ends. */
 static void *uni_mutex_lock(uni_mutex *m, int line, int col) {
-    for (int i = 0; i < uni_nheld; i++) {
-        if (uni_held[i] == m) uni_trap(line, col, "this thread already holds this mutex");
-    }
-    if (uni_nheld == (int)(sizeof uni_held / sizeof *uni_held)) uni_trap(line, col, "too many mutexes held at once");
+    uni_lock_enter(m, "mutex", line, col);
     pthread_mutex_lock(&m->mu);
-    uni_held[uni_nheld++] = m;
+    uni_held[uni_nheld++] = (uni_held_lock){m, uni_mutex_unlock};
     return m->value;
 }
 
-static int uni_lock_mark(void) {
-    return uni_nheld;
+/* ---------- RwLock<T> ---------- */
+
+/* Many readers or one writer. A writer that waits keeps new readers out, so a steady stream of
+ * readers cannot starve it; when it is done, the readers that waited meanwhile go first, so
+ * writers cannot starve readers either. */
+typedef struct uni_rwlock {
+    int64_t strong;
+    pthread_mutex_t mu;
+    pthread_cond_t readers_cv, writers_cv;
+    int64_t readers;          /* reading now */
+    int64_t readers_waiting;  /* waiting to read */
+    int64_t writers_waiting;  /* waiting to write */
+    int64_t read_passes;      /* readers let in ahead of the writers waiting */
+    bool writing;
+    void (*drop)(void *);
+    _Alignas(16) unsigned char value[];
+} uni_rwlock;
+
+static uni_rwlock *uni_rwlock_new(size_t size, void (*drop)(void *)) {
+    uni_rwlock *l = (uni_rwlock *)uni_alloc_zeroed(1, sizeof(uni_rwlock) + size);
+    l->strong = 1;
+    pthread_mutex_init(&l->mu, NULL);
+    pthread_cond_init(&l->readers_cv, NULL);
+    pthread_cond_init(&l->writers_cv, NULL);
+    l->drop = drop;
+    return l;
 }
 
-static void uni_unlock_to(int mark) {
-    while (uni_nheld > mark) pthread_mutex_unlock(&uni_held[--uni_nheld]->mu);
+static uni_rwlock *uni_rwlock_inc(uni_rwlock *l) {
+    __atomic_add_fetch(&l->strong, 1, __ATOMIC_RELAXED);
+    return l;
 }
 
-static void uni_unlock_cleanup(int *mark) {
-    uni_unlock_to(*mark);
+static void uni_rwlock_drop(uni_rwlock **p) {
+    uni_rwlock *l = *p;
+    *p = NULL;
+    if (l && __atomic_sub_fetch(&l->strong, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (l->drop) l->drop(l->value);
+        pthread_mutex_destroy(&l->mu);
+        pthread_cond_destroy(&l->readers_cv);
+        pthread_cond_destroy(&l->writers_cv);
+        free(l);
+    }
+}
+
+static void uni_rwlock_read_unlock(void *p) {
+    uni_rwlock *l = (uni_rwlock *)p;
+    pthread_mutex_lock(&l->mu);
+    if (--l->readers == 0 && l->writers_waiting > 0 && l->read_passes == 0) pthread_cond_signal(&l->writers_cv);
+    pthread_mutex_unlock(&l->mu);
+}
+
+static void uni_rwlock_write_unlock(void *p) {
+    uni_rwlock *l = (uni_rwlock *)p;
+    pthread_mutex_lock(&l->mu);
+    l->writing = false;
+    if (l->writers_waiting > 0) {
+        /* The readers waiting now go before the next writer. */
+        l->read_passes = l->readers_waiting;
+        if (l->read_passes == 0) pthread_cond_signal(&l->writers_cv);
+    } else {
+        l->read_passes = 0;
+    }
+    if (l->readers_waiting > 0) pthread_cond_broadcast(&l->readers_cv);
+    pthread_mutex_unlock(&l->mu);
+}
+
+/* `l.read()`: waits until no writer holds or waits for the lock (unless this reader was let in
+ * ahead of them), and gives the value to read. */
+static void *uni_rwlock_read(uni_rwlock *l, int line, int col) {
+    uni_lock_enter(l, "read-write lock", line, col);
+    pthread_mutex_lock(&l->mu);
+    while (l->writing || (l->writers_waiting > 0 && l->read_passes == 0)) {
+        l->readers_waiting++;
+        pthread_cond_wait(&l->readers_cv, &l->mu);
+        l->readers_waiting--;
+    }
+    if (l->writers_waiting > 0) l->read_passes--;
+    l->readers++;
+    pthread_mutex_unlock(&l->mu);
+    uni_held[uni_nheld++] = (uni_held_lock){l, uni_rwlock_read_unlock};
+    return l->value;
+}
+
+/* `l.write()`: waits until nobody reads or writes, and gives the value to change. */
+static void *uni_rwlock_write(uni_rwlock *l, int line, int col) {
+    uni_lock_enter(l, "read-write lock", line, col);
+    pthread_mutex_lock(&l->mu);
+    l->writers_waiting++;
+    while (l->writing || l->readers > 0 || l->read_passes > 0) pthread_cond_wait(&l->writers_cv, &l->mu);
+    l->writers_waiting--;
+    l->writing = true;
+    pthread_mutex_unlock(&l->mu);
+    uni_held[uni_nheld++] = (uni_held_lock){l, uni_rwlock_write_unlock};
+    return l->value;
+}
+
+/* ---------- Atomic<T> ---------- */
+
+/* The count, then the value: an `_Atomic` integer or `bool` of the type the generated code
+ * names. Every operation on it is sequentially consistent. */
+typedef struct uni_atomic {
+    int64_t strong;
+    _Alignas(8) unsigned char value[8];
+} uni_atomic;
+
+#define UNI_ATOMIC(T, a) ((_Atomic(T) *)(void *)(a)->value)
+
+static uni_atomic *uni_atomic_alloc(void) {
+    uni_atomic *a = (uni_atomic *)uni_alloc_zeroed(1, sizeof(uni_atomic));
+    a->strong = 1;
+    return a;
+}
+
+static uni_atomic *uni_atomic_inc(uni_atomic *a) {
+    __atomic_add_fetch(&a->strong, 1, __ATOMIC_RELAXED);
+    return a;
+}
+
+static void uni_atomic_drop(uni_atomic **p) {
+    uni_atomic *a = *p;
+    *p = NULL;
+    if (a && __atomic_sub_fetch(&a->strong, 1, __ATOMIC_ACQ_REL) == 0) free(a);
 }
 
 /* ---------- Channel<T> ---------- */
+
+typedef struct uni_select uni_select;
+
+/* A receive waiting in a channel's queue: an async receive (a task), or an arm of a blocking
+ * `select`. The channel moves a value in with `deliver`, or calls it with NULL once closed. */
+typedef struct uni_recv uni_recv;
+struct uni_recv {
+    uni_task hdr;
+    void (*deliver)(uni_recv *, void *e);
+    void (*expire)(uni_recv *);   /* a receive with a time limit: gives its result when time is up */
+    uni_select *sel;              /* an arm of a blocking `select`, or NULL */
+    int arm;
+};
+
+/* A blocking `select`: the first arm to get a value, or the end of its time, wins. */
+struct uni_select {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int won;                      /* -1 while nobody has */
+};
 
 typedef struct uni_chan {
     int64_t strong;
@@ -72,22 +275,19 @@ typedef struct uni_chan {
     pthread_cond_t cv;
     size_t esize;
     void (*drop)(void *);
-    /* Gives an async receive its result: the value at `e`, moved, or none when `e` is NULL. */
-    void (*deliver)(uni_task *, void *e);
     unsigned char *buf;
     int64_t head, len, cap;
-    uni_task *waiters_head, *waiters_tail;
+    uni_recv *waiters_head, *waiters_tail;
     bool closed;
 } uni_chan;
 
-static uni_chan *uni_chan_new(size_t esize, void (*drop)(void *), void (*deliver)(uni_task *, void *)) {
+static uni_chan *uni_chan_new(size_t esize, void (*drop)(void *)) {
     uni_chan *c = (uni_chan *)uni_alloc_zeroed(1, sizeof(uni_chan));
     c->strong = 1;
     pthread_mutex_init(&c->mu, NULL);
-    pthread_cond_init(&c->cv, NULL);
+    uni_cond_init(&c->cv);
     c->esize = esize;
     c->drop = drop;
-    c->deliver = deliver;
     return c;
 }
 
@@ -110,17 +310,28 @@ static void uni_chan_drop(uni_chan **p) {
     }
 }
 
+static void uni_chan_grow(uni_chan *c) {
+    if (c->len < c->cap) return;
+    int64_t cap = c->cap ? c->cap * 2 : 8;
+    unsigned char *buf = (unsigned char *)uni_alloc((size_t)cap * c->esize);
+    for (int64_t i = 0; i < c->len; i++) memcpy(buf + (size_t)i * c->esize, c->buf + (size_t)((c->head + i) % c->cap) * c->esize, c->esize);
+    free(c->buf);
+    c->buf = buf;
+    c->cap = cap;
+    c->head = 0;
+}
+
 static void uni_chan_push(uni_chan *c, void *e) {
-    if (c->len == c->cap) {
-        int64_t cap = c->cap ? c->cap * 2 : 8;
-        unsigned char *buf = (unsigned char *)uni_alloc((size_t)cap * c->esize);
-        for (int64_t i = 0; i < c->len; i++) memcpy(buf + (size_t)i * c->esize, c->buf + (size_t)((c->head + i) % c->cap) * c->esize, c->esize);
-        free(c->buf);
-        c->buf = buf;
-        c->cap = cap;
-        c->head = 0;
-    }
+    uni_chan_grow(c);
     memcpy(c->buf + (size_t)((c->head + c->len) % c->cap) * c->esize, e, c->esize);
+    c->len++;
+}
+
+/* Puts a value back in front of the others. */
+static void uni_chan_push_front(uni_chan *c, void *e) {
+    uni_chan_grow(c);
+    c->head = (c->head + c->cap - 1) % c->cap;
+    memcpy(c->buf + (size_t)c->head * c->esize, e, c->esize);
     c->len++;
 }
 
@@ -130,8 +341,23 @@ static void uni_chan_pop(uni_chan *c, void *out) {
     c->len--;
 }
 
+/* Moves the first value, or the news that the channel is closed, to a receive. */
+static void uni_chan_pop_to(uni_chan *c, uni_recv *r) {
+    if (c->len > 0) {
+        r->deliver(r, c->buf + (size_t)c->head * c->esize);
+        c->head = (c->head + 1) % c->cap;
+        c->len--;
+    } else {
+        r->deliver(r, NULL);
+    }
+}
+
 /* Hands a finished async receive to the event loop, from any thread. */
 static void uni_chan_wake(uni_task *t) {
+    if (uni_is_loop) {
+        uni_wake_local(t);
+        return;
+    }
     pthread_mutex_lock(&uni_mu);
     t->next = uni_done_head;
     uni_done_head = t;
@@ -141,14 +367,63 @@ static void uni_chan_wake(uni_task *t) {
     pthread_mutex_unlock(&uni_mu);
 }
 
-static uni_task *uni_chan_take_waiter(uni_chan *c) {
-    uni_task *w = c->waiters_head;
+static uni_recv *uni_chan_take_waiter(uni_chan *c) {
+    uni_recv *w = c->waiters_head;
     if (w) {
-        c->waiters_head = w->next;
+        c->waiters_head = (uni_recv *)w->hdr.next;
         if (!c->waiters_head) c->waiters_tail = NULL;
-        w->next = NULL;
+        w->hdr.next = NULL;
     }
     return w;
+}
+
+static void uni_chan_add_waiter(uni_chan *c, uni_recv *r) {
+    r->hdr.next = NULL;
+    if (c->waiters_tail) c->waiters_tail->hdr.next = &r->hdr;
+    else c->waiters_head = r;
+    c->waiters_tail = r;
+}
+
+/* Takes a receive out of the queue; whether it was there. */
+static bool uni_chan_remove_waiter(uni_chan *c, uni_recv *r) {
+    for (uni_recv **p = &c->waiters_head, *prev = NULL; *p; prev = *p, p = (uni_recv **)&(*p)->hdr.next) {
+        if (*p == r) {
+            *p = (uni_recv *)r->hdr.next;
+            if (c->waiters_tail == r) c->waiters_tail = prev;
+            r->hdr.next = NULL;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Gives the value at `e` (NULL: the channel is closed) to the receive that has waited longest,
+ * under the channel's lock: an arm of a `select` another arm has won is passed over. Returns the
+ * async receive that took it, which the caller wakes once it has let go of the lock, or NULL
+ * (with `*taken` saying whether a `select` took it). */
+static uni_task *uni_chan_hand(uni_chan *c, void *e, bool *taken) {
+    *taken = false;
+    for (;;) {
+        uni_recv *w = uni_chan_take_waiter(c);
+        if (!w) return NULL;
+        if (w->sel) {
+            uni_select *s = w->sel;
+            pthread_mutex_lock(&s->mu);
+            bool open = s->won < 0;
+            if (open) {
+                s->won = w->arm;
+                w->deliver(w, e);
+                pthread_cond_signal(&s->cv);
+            }
+            pthread_mutex_unlock(&s->mu);
+            if (!open) continue;
+            *taken = true;
+            return NULL;
+        }
+        w->deliver(w, e);
+        *taken = true;
+        return &w->hdr;
+    }
 }
 
 /* `ch.send(value)`: never waits. The value at `e` is moved into the channel. */
@@ -158,33 +433,45 @@ static void uni_chan_send(uni_chan *c, void *e, int line, int col) {
         pthread_mutex_unlock(&c->mu);
         uni_trap(line, col, "send on a closed channel");
     }
-    uni_task *w = uni_chan_take_waiter(c);
-    if (w) {
-        c->deliver(w, e);
-        pthread_mutex_unlock(&c->mu);
-        uni_chan_wake(w);
-        return;
+    bool taken;
+    uni_task *w = uni_chan_hand(c, e, &taken);
+    if (!taken) {
+        uni_chan_push(c, e);
+        pthread_cond_signal(&c->cv);
     }
-    uni_chan_push(c, e);
-    pthread_cond_signal(&c->cv);
     pthread_mutex_unlock(&c->mu);
+    if (w) uni_chan_wake(w);
 }
 
 /* `ch.close()`: receivers get what is left, then none. */
 static void uni_chan_close(uni_chan *c) {
     pthread_mutex_lock(&c->mu);
     c->closed = true;
-    uni_task *w = c->waiters_head;
-    c->waiters_head = c->waiters_tail = NULL;
+    uni_task *wake = NULL;
+    for (;;) {
+        bool taken;
+        uni_task *w = uni_chan_hand(c, NULL, &taken);
+        if (!taken) break;
+        if (w) {
+            w->next = wake;
+            wake = w;
+        }
+    }
     pthread_cond_broadcast(&c->cv);
     pthread_mutex_unlock(&c->mu);
-    while (w) {
-        uni_task *next = w->next;
-        w->next = NULL;
-        c->deliver(w, NULL);
-        uni_chan_wake(w);
-        w = next;
+    while (wake) {
+        uni_task *next = wake->next;
+        wake->next = NULL;
+        uni_chan_wake(wake);
+        wake = next;
     }
+}
+
+static bool uni_chan_is_closed(uni_chan *c) {
+    pthread_mutex_lock(&c->mu);
+    bool closed = c->closed;
+    pthread_mutex_unlock(&c->mu);
+    return closed;
 }
 
 /* `ch.try_receive()` and `ch.receive_blocking()`: whether a value was moved to `out`. */
@@ -198,26 +485,53 @@ static bool uni_chan_try_recv(uni_chan *c, void *out) {
 
 static bool uni_chan_recv_blocking(uni_chan *c, void *out) {
     pthread_mutex_lock(&c->mu);
-    while (c->len == 0 && !c->closed) pthread_cond_wait(&c->cv, &c->mu);
+    bool counted = false;
+    while (c->len == 0 && !c->closed) {
+        if (uni_is_worker && !counted) {
+            /* Waiting on what other jobs send: counted, so the pool can grow (see uni_worker_wait_begin). */
+            pthread_mutex_unlock(&c->mu);
+            uni_worker_wait_begin();
+            counted = true;
+            pthread_mutex_lock(&c->mu);
+            continue;
+        }
+        pthread_cond_wait(&c->cv, &c->mu);
+    }
     bool got = c->len > 0;
     if (got) uni_chan_pop(c, out);
     pthread_mutex_unlock(&c->mu);
+    if (counted) uni_worker_wait_end();
     return got;
+}
+
+/* `ch.receive_timeout_blocking(ms)`: 1 when a value was moved to `out`, 0 when the channel is
+ * closed and empty, -1 when `ms` milliseconds passed first. */
+static int uni_chan_recv_timeout_blocking(uni_chan *c, void *out, int64_t ms) {
+    int64_t deadline = uni_now_ms() + (ms > 0 ? ms : 0);
+    pthread_mutex_lock(&c->mu);
+    while (c->len == 0 && !c->closed) {
+        if (!uni_cond_wait_until(&c->cv, &c->mu, deadline)) break;
+    }
+    int got = c->len > 0 ? 1 : c->closed ? 0 : -1;
+    if (got == 1) uni_chan_pop(c, out);
+    pthread_mutex_unlock(&c->mu);
+    return got;
+}
+
+/* The error of a receive that ran out of time. */
+static uni_Error uni_chan_timeout_error(int64_t ms) {
+    char buf[96];
+    int n = snprintf(buf, sizeof buf, "no value came through the channel within %lld ms: timed out", (long long)ms);
+    uni_String m = {0};
+    uni_string_push_bytes(&m, buf, n);
+    return uni_error_new(m);
 }
 
 /* A cancelled receive that is still waiting leaves the channel's queue and finishes. */
 static void uni_chan_cancel_recv(uni_task *t) {
     uni_chan *c = (uni_chan *)t->aux;
     pthread_mutex_lock(&c->mu);
-    bool found = false;
-    for (uni_task **p = &c->waiters_head, *prev = NULL; *p; prev = *p, p = &(*p)->next) {
-        if (*p == t) {
-            *p = t->next;
-            if (c->waiters_tail == t) c->waiters_tail = prev;
-            found = true;
-            break;
-        }
-    }
+    bool found = uni_chan_remove_waiter(c, (uni_recv *)t);
     pthread_mutex_unlock(&c->mu);
     if (found) {
         t->aux = NULL;
@@ -226,31 +540,141 @@ static void uni_chan_cancel_recv(uni_task *t) {
     }
 }
 
-static void uni_chan_recv_done(uni_task *t) {
+/* A receive with a time limit whose time is up, on the event loop: unless a value is already on
+ * its way to it, it leaves the queue and finishes with its timeout. */
+static void uni_chan_recv_expired(uni_task *t) {
     uni_chan *c = (uni_chan *)t->aux;
-    t->aux = NULL;
-    uni_chan_drop(&c);
+    pthread_mutex_lock(&c->mu);
+    bool found = uni_chan_remove_waiter(c, (uni_recv *)t);
+    pthread_mutex_unlock(&c->mu);
+    if (found) {
+        ((uni_recv *)t)->expire((uni_recv *)t);
+        t->aux = NULL;
+        uni_chan_drop(&c);
+        uni_task_finish(t);
+    }
 }
 
-/* `ch.receive()`: a task that finishes with the next value, or none once the channel is closed
- * and empty. `t` is a new task with room for the result; `tmp` has room for one value. */
-static uni_task *uni_chan_recv(uni_chan *c, uni_task *t, void *tmp) {
+/* A value an async receive got and nobody took, because the task waiting for it was cancelled
+ * or the receive dropped, goes back to the channel, ahead of the others. */
+static void uni_chan_unrecv(uni_chan *c, void *e) {
     pthread_mutex_lock(&c->mu);
-    if (c->len > 0 || c->closed) {
-        bool got = c->len > 0;
-        if (got) uni_chan_pop(c, tmp);
-        c->deliver(t, got ? tmp : NULL);
+    bool taken;
+    uni_task *w = uni_chan_hand(c, e, &taken);
+    if (!taken) {
+        uni_chan_push_front(c, e);
+        pthread_cond_signal(&c->cv);
+    }
+    pthread_mutex_unlock(&c->mu);
+    if (w) uni_chan_wake(w);
+}
+
+static void uni_chan_recv_release(uni_task *t) {
+    uni_chan *c = (uni_chan *)t->aux;
+    t->aux = NULL;
+    if (c) uni_chan_drop(&c);
+}
+
+/* `ch.receive()`, and `ch.receive_timeout(ms)` when `ms` is not negative: a task that finishes
+ * with the next value, or none once the channel is closed and empty, or the timeout. `r` is a
+ * new task with room for the result. */
+static uni_task *uni_chan_recv(uni_chan *c, uni_recv *r, int64_t ms) {
+    uni_task *t = &r->hdr;
+    pthread_mutex_lock(&c->mu);
+    /* The task keeps the channel until its value is taken or given back. */
+    t->aux = uni_chan_inc(c);
+    if (c->len > 0 || c->closed || ms == 0) {
+        if (c->len > 0 || c->closed) uni_chan_pop_to(c, r);
+        else r->expire(r);
         pthread_mutex_unlock(&c->mu);
         uni_task_finish(t);
         return t;
     }
-    t->aux = uni_chan_inc(c);
     t->on_cancel = uni_chan_cancel_recv;
-    t->drop_job = uni_chan_recv_done;
     t->wake = true;
-    if (c->waiters_tail) c->waiters_tail->next = t;
-    else c->waiters_head = t;
-    c->waiters_tail = t;
+    uni_chan_add_waiter(c, r);
+    /* The timer heap belongs to the event loop, which is this thread: a value that arrives
+     * meanwhile is finished there too, after this. */
+    if (ms > 0) uni_timer_add(t, ms, uni_chan_recv_expired);
     pthread_mutex_unlock(&c->mu);
     return t;
+}
+
+/* ---------- select ---------- */
+
+/* `select` in async code: the first of `n` tasks that has finished, in the order written, or -1
+ * once each will wake `me` when it does. */
+static int uni_select_await(uni_task **ts, int n, uni_task *me) {
+    for (int i = 0; i < n; i++) {
+        if (ts[i]->done) {
+            for (int j = 0; j < n; j++) ts[j]->waiter = NULL;
+            ts[i]->awaited = true;
+            return i;
+        }
+    }
+    for (int i = 0; i < n; i++) ts[i]->waiter = me;
+    return -1;
+}
+
+/* A cancelled task at a `select`: whether it stops there. As at an `await`, it goes on once
+ * when one of the tasks has already finished, so that value is not lost. */
+static bool uni_select_stops(uni_task *t, uni_task **ts, int n) {
+    if (!t->cancel_seen) {
+        for (int i = 0; i < n; i++) {
+            if (ts[i]->done) {
+                t->cancel_seen = true;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* `select` outside async code: arm `i` receives from `chans[i]` into `arms[i]`. Waits for the
+ * first value (or close) in any of them, or for `ms` milliseconds when `ms` is not negative.
+ * Returns the arm that won, or `n` when the time ran out. A value is only ever taken by the arm
+ * that wins, so the others leave their channels as they were. */
+static int uni_select_blocking(uni_chan **chans, uni_recv **arms, int n, int64_t ms) {
+    int64_t deadline = uni_now_ms() + (ms > 0 ? ms : 0);
+    uni_select s;
+    pthread_mutex_init(&s.mu, NULL);
+    uni_cond_init(&s.cv);
+    s.won = -1;
+    int listed = 0;
+    for (int i = 0; i < n; i++) {
+        uni_chan *c = chans[i];
+        arms[i]->sel = &s;
+        arms[i]->arm = i;
+        pthread_mutex_lock(&c->mu);
+        pthread_mutex_lock(&s.mu);
+        bool over = s.won >= 0;
+        if (!over && (c->len > 0 || c->closed)) {
+            s.won = i;
+            uni_chan_pop_to(c, arms[i]);
+            over = true;
+        }
+        pthread_mutex_unlock(&s.mu);
+        if (!over) {
+            uni_chan_add_waiter(c, arms[i]);
+            listed = i + 1;
+        }
+        pthread_mutex_unlock(&c->mu);
+        if (over) break;
+    }
+    pthread_mutex_lock(&s.mu);
+    while (s.won < 0) {
+        if (ms < 0) pthread_cond_wait(&s.cv, &s.mu);
+        else if (!uni_cond_wait_until(&s.cv, &s.mu, deadline)) s.won = n;
+    }
+    int won = s.won;
+    pthread_mutex_unlock(&s.mu);
+    /* No channel may reach an arm once this returns. */
+    for (int i = 0; i < listed; i++) {
+        pthread_mutex_lock(&chans[i]->mu);
+        uni_chan_remove_waiter(chans[i], arms[i]);
+        pthread_mutex_unlock(&chans[i]->mu);
+    }
+    pthread_mutex_destroy(&s.mu);
+    pthread_cond_destroy(&s.cv);
+    return won;
 }

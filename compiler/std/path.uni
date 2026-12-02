@@ -1,0 +1,530 @@
+//! Paths as text, POSIX style with `/`: joining, normalizing, the parts of a path, relative
+//! paths, glob patterns, and walking a directory tree.
+//!
+//! The functions that only look at text never touch the disk; `absolute`, `walk` and `glob`
+//! do, and are `@blocking`.
+//!
+//! ```uni
+//! assert path.join("src", "main.uni") == "src/main.uni"
+//! assert path.normalize("a/./b/../c//d/") == "a/c/d"
+//! assert path.base("/srv/www/index.html") == "index.html"
+//! assert path.dir("/srv/www/index.html") == "/srv/www"
+//! assert path.ext("photo.tar.gz") == ".gz"
+//! assert path.stem("photo.tar.gz") == "photo.tar"
+//! assert path.relative("/srv/www", "/srv/logs/a.log")? == "../logs/a.log"
+//! assert path.matches("*.uni", "main.uni")
+//! ```
+import file
+import fs
+import os
+
+/// `b` after `a`, with one `/` between them. When `b` is absolute it is the result, as in a
+/// shell: `join("/srv", "/etc")` is `/etc`. Use `within` for a path that must stay inside a
+/// directory. Nothing is normalized.
+pub fn join(a: str, b: str): String {
+    if b.starts_with("/") || a.len == 0 {
+        return b.copy()
+    }
+    if b.len == 0 {
+        return a.copy()
+    }
+    if a.ends_with("/") {
+        return "{a}{b}"
+    }
+    return "{a}/{b}"
+}
+
+/// Every part joined in order, as `join` joins two.
+///
+/// ```uni
+/// assert path.join_all(["usr", "local", "bin"]) == "usr/local/bin"
+/// ```
+pub fn join_all(parts: [str]): String {
+    var out = String.new()
+    for p in parts {
+        out = join(out, p)
+    }
+    return out
+}
+
+/// `rel` inside the directory `root`, or an error if it would leave it: an absolute `rel`, or
+/// one whose `..` climbs above `root`. For paths that come from outside, as from a URL.
+///
+/// ```uni
+/// assert path.within("/srv/www", "css/../img/a.png")? == "/srv/www/img/a.png"
+/// assert path.within("/srv/www", "../secret").is_error()
+/// ```
+pub fn within(root: str, rel: str): Result<String> {
+    const clean = normalize(rel)
+    if rel.starts_with("/") || clean == ".." || clean.starts_with("../") || rel.contains_char('\0') {
+        return error("the path \"{rel}\" leaves \"{root}\"")
+    }
+    if clean == "." {
+        return normalize(root)
+    }
+    return normalize(join(root, clean))
+}
+
+/// The shortest path that names the same place by text alone: repeated `/` become one, `.`
+/// parts go, and `..` takes away the part before it where there is one. A `..` at the start of
+/// a relative path stays; at the root it goes. An empty path is `.`. Symbolic links are not
+/// looked at, so `a/link/..` becomes `a` even if `link` points elsewhere.
+pub fn normalize(p: str): String {
+    const abs = p.starts_with("/")
+    var parts = List<str>.new()
+    for part in p.split("/") {
+        if part.len == 0 || part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.len > 0 && parts[parts.len - 1] != ".." {
+                _ = parts.pop()
+                continue
+            }
+            if abs {
+                continue
+            }
+        }
+        parts.push(part)
+    }
+    const body = parts.join("/")
+    if abs {
+        return "/{body}"
+    }
+    if body.len == 0 {
+        return "."
+    }
+    return body
+}
+
+/// Whether the path starts at the root, `/`.
+pub fn is_absolute(p: str): bool {
+    return p.starts_with("/")
+}
+
+/// The last part, without any `/` after it: `base("a/b.txt")` is `b.txt`, `base("a/b/")` is
+/// `b`. The root is `/`, and an empty path `.`.
+pub fn base(p: str): str {
+    const t = trim_slashes(p)
+    if t.len == 0 {
+        return if p.len > 0 { "/" } else { "." }
+    }
+    var i = t.len
+    while i > 0 && t[i - 1] != '/' {
+        i -= 1
+    }
+    return t[i..t.len]
+}
+
+/// Everything before the last part: `dir("a/b.txt")` is `a`, `dir("/a")` is `/`, and
+/// `dir("b.txt")` is `.`. Repeated `/` at the end of the result are dropped.
+pub fn dir(p: str): str {
+    const t = trim_slashes(p)
+    if t.len == 0 {
+        return if p.len > 0 { "/" } else { "." }
+    }
+    var i = t.len
+    while i > 0 && t[i - 1] != '/' {
+        i -= 1
+    }
+    if i == 0 {
+        return "."
+    }
+    var j = i
+    while j > 1 && t[j - 1] == '/' {
+        j -= 1
+    }
+    return t[0..j]
+}
+
+/// The extension of the last part, with its dot: `.gz` for `a.tar.gz`, and empty when there is
+/// none. A name that starts with its only dot, as `.profile`, has none.
+pub fn ext(p: str): str {
+    const name = base(p)
+    var i = name.len
+    while i > 1 {
+        i -= 1
+        if name[i] == '.' {
+            return name[i..name.len]
+        }
+    }
+    return ""
+}
+
+/// The last part without its extension: `a.tar` for `dir/a.tar.gz`.
+pub fn stem(p: str): str {
+    const name = base(p)
+    return name[0..name.len - ext(p).len]
+}
+
+/// The path with its extension replaced by `new_ext` (with or without its dot), or taken away
+/// when `new_ext` is empty.
+///
+/// ```uni
+/// assert path.with_ext("notes.md", "html") == "notes.html"
+/// assert path.with_ext("a/b", ".txt") == "a/b.txt"
+/// ```
+pub fn with_ext(p: str, new_ext: str): String {
+    const t = trim_slashes(p)
+    const cut = t[0..t.len - ext(t).len]
+    if new_ext.len == 0 {
+        return cut.copy()
+    }
+    if new_ext.starts_with(".") {
+        return "{cut}{new_ext}"
+    }
+    return "{cut}.{new_ext}"
+}
+
+/// The parts between the `/`, without empty ones and `.`; an absolute path starts with `/`.
+///
+/// ```uni
+/// assert path.parts("/usr//lib/./x") == ["/", "usr", "lib", "x"]
+/// ```
+pub fn parts(p: str): List<String> {
+    var out = List<String>.new()
+    if p.starts_with("/") {
+        out.push("/")
+    }
+    for part in p.split("/") {
+        if part.len > 0 && part != "." {
+            out.push(part.copy())
+        }
+    }
+    return out
+}
+
+/// The path that leads from the directory `from` to `to`, by text alone after both are
+/// normalized. Both must be absolute, or both relative; an error otherwise, or when `from`
+/// climbs out with `..` further than `to` does.
+///
+/// ```uni
+/// assert path.relative("a/b", "a/b/c/d")? == "c/d"
+/// assert path.relative("/x/y", "/x/y")? == "."
+/// ```
+pub fn relative(from: str, to: str): Result<String> {
+    if is_absolute(from) != is_absolute(to) {
+        return error("cannot make \"{to}\" relative to \"{from}\": one is absolute and the other is not")
+    }
+    const f = parts(normalize(from))
+    const t = parts(normalize(to))
+    var same = 0
+    while same < f.len && same < t.len && f[same] == t[same] {
+        same += 1
+    }
+    var out = List<String>.new()
+    for i in same..f.len {
+        if f[i] == ".." {
+            return error("cannot make \"{to}\" relative to \"{from}\"")
+        }
+        out.push("..")
+    }
+    for i in same..t.len {
+        out.push(t[i].copy())
+    }
+    if out.len == 0 {
+        return "."
+    }
+    return out.join("/")
+}
+
+/// The path from the root, normalized: a relative path is taken from the current directory.
+pub fn absolute(p: str): Result<String> {
+    if is_absolute(p) {
+        return normalize(p)
+    }
+    const cwd = os.cwd()?
+    return normalize(join(cwd, p))
+}
+
+/// Whether `name` matches the glob `pattern`, which is matched against the whole text:
+///
+/// - `*` stands for any run of characters other than `/`, `?` for one such character;
+/// - `[abc]`, `[a-z]` and `[!a-z]` (or `[^a-z]`) for one character in, or not in, the set;
+/// - `**` as a whole part, as in `src/**/*.uni`, for any number of directories, none included;
+/// - `\` before any of these takes it as itself.
+///
+/// A leading `.` in a name is matched only by a `.` in the pattern, as in a shell.
+///
+/// ```uni
+/// assert path.matches("src/**/*.uni", "src/a/b/main.uni")
+/// assert path.matches("src/**/*.uni", "src/main.uni")
+/// assert !path.matches("*.uni", "src/main.uni")
+/// assert path.matches("file[0-9].txt", "file7.txt")
+/// assert !path.matches("*", ".hidden")
+/// ```
+pub fn matches(pattern: str, name: str): bool {
+    const ps = pattern.split("/").to_list()
+    const ns = name.split("/").to_list()
+    return match_parts(ps, 0, ns, 0)
+}
+
+fn match_parts(ps: [str], pi: i64, ns: [str], ni: i64): bool {
+    if pi == ps.len {
+        return ni == ns.len
+    }
+    if ps[pi] == "**" {
+        // Any number of whole parts, none included; hidden ones are not crossed.
+        var k = ni
+        while true {
+            if match_parts(ps, pi + 1, ns, k) {
+                return true
+            }
+            if k >= ns.len || ns[k].starts_with(".") {
+                return false
+            }
+            k += 1
+        }
+    }
+    if ni == ns.len {
+        return false
+    }
+    if !match_part(ps[pi], ns[ni]) {
+        return false
+    }
+    return match_parts(ps, pi + 1, ns, ni + 1)
+}
+
+/// One part of a glob against one name, with backtracking over the last `*` only, which is
+/// enough and takes time in proportion to the product of the lengths at worst.
+fn match_part(p: str, n: str): bool {
+    if n.starts_with(".") && !p.starts_with(".") && !p.starts_with("\\.") {
+        return false
+    }
+    var pi = 0
+    var ni = 0
+    var star_p = -1
+    var star_n = 0
+    while ni < n.len {
+        if pi < p.len && p[pi] == '*' {
+            star_p = pi
+            star_n = ni
+            pi += 1
+            continue
+        }
+        if pi < p.len {
+            const (ok, width) = match_one(p, pi, n[ni])
+            if ok {
+                pi += width
+                ni += 1
+                continue
+            }
+        }
+        if star_p >= 0 {
+            star_n += 1
+            ni = star_n
+            pi = star_p + 1
+            continue
+        }
+        return false
+    }
+    while pi < p.len && p[pi] == '*' {
+        pi += 1
+    }
+    return pi == p.len
+}
+
+/// Whether the pattern element at `pi` matches byte `c`, and how many pattern bytes it takes.
+fn match_one(p: str, pi: i64, c: u8): (bool, i64) {
+    const x = p[pi]
+    if x == '?' {
+        return (true, 1)
+    }
+    if x == '\\' && pi + 1 < p.len {
+        return (p[pi + 1] == c, 2)
+    }
+    if x == '[' {
+        var i = pi + 1
+        var negate = false
+        if i < p.len && (p[i] == '!' || p[i] == '^') {
+            negate = true
+            i += 1
+        }
+        var found = false
+        var first = true
+        while i < p.len && (first || p[i] != ']') {
+            first = false
+            var lo = p[i]
+            if lo == '\\' && i + 1 < p.len {
+                i += 1
+                lo = p[i]
+            }
+            var hi = lo
+            if i + 2 < p.len && p[i + 1] == '-' && p[i + 2] != ']' {
+                hi = p[i + 2]
+                i += 2
+            }
+            if c >= lo && c <= hi {
+                found = true
+            }
+            i += 1
+        }
+        if i >= p.len {
+            // No closing `]`: the `[` is itself.
+            return (c == '[', 1)
+        }
+        return (found != negate, i + 1 - pi)
+    }
+    return (x == c, 1)
+}
+
+/// One entry `walk` found.
+pub struct Entry {
+    /// The path: the root joined with the names below it.
+    pub path: String
+    /// What it is; a symbolic link is `Symlink` and not followed.
+    pub kind: file.Kind
+    /// How many directories below the root: 0 for the root's own entries.
+    pub depth: i64
+}
+
+/// Everything below the directory `root`, depth first, each directory before what it holds and
+/// names in sorted order. Symbolic links are listed, not followed. `max_depth` limits how far
+/// down it goes; -1 for no limit, 0 for the root's own entries only.
+///
+/// ```uni
+/// import file
+/// import fs
+///
+/// const dir = file.temp_dir()?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// fs.create_dir("{dir}/src/lib")?
+/// fs.write_text("{dir}/src/lib/a.uni", "")?
+/// fs.write_text("{dir}/src/main.uni", "")?
+/// var names = List<String>.new()
+/// for e in path.walk(dir)? {
+///     names.push(path.relative(dir, e.path)?)
+/// }
+/// assert names == ["src", "src/lib", "src/lib/a.uni", "src/main.uni"]
+/// ```
+@blocking
+pub fn walk(root: str, max_depth: i64 = -1): Result<List<Entry>> {
+    var out = List<Entry>.new()
+    walk_into(root, 0, max_depth, mut out)?
+    return out
+}
+
+@blocking
+fn walk_into(d: str, depth: i64, max_depth: i64, mut out: List<Entry>): Result<void> {
+    for name in fs.list_dir(d)? {
+        const p = join(d, name)
+        const info = file.link_info(p)?
+        out.push(Entry { path: p.copy(), kind: info.kind, depth: depth })
+        if info.kind == file.Kind.Dir && (max_depth < 0 || depth < max_depth) {
+            walk_into(p, depth + 1, max_depth, mut out)?
+        }
+    }
+}
+
+/// The paths that match a glob `pattern` (as `matches` reads it), sorted. A relative pattern
+/// is taken from the current directory and gives relative paths. Only the directories the
+/// pattern can reach are read.
+///
+/// ```uni
+/// import file
+/// import fs
+///
+/// const dir = file.temp_dir()?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// fs.create_dir("{dir}/a/b")?
+/// fs.write_text("{dir}/a/x.txt", "")?
+/// fs.write_text("{dir}/a/b/y.txt", "")?
+/// fs.write_text("{dir}/a/b/z.md", "")?
+/// const found = path.glob("{dir}/**/*.txt")?
+/// assert found == ["{dir}/a/b/y.txt", "{dir}/a/x.txt"]
+/// ```
+@blocking
+pub fn glob(pattern: str): Result<List<String>> {
+    // The parts without wildcards at the start name the directory to begin in.
+    const ps = pattern.split("/").to_list()
+    var start = if is_absolute(pattern) { "/".copy() } else { String.new() }
+    var i = 0
+    while i < ps.len - 1 && !has_magic(ps[i]) {
+        if ps[i].len > 0 {
+            start = join(start, unescape(ps[i]))
+        }
+        i += 1
+    }
+    var out = List<String>.new()
+    if i == ps.len - 1 && !has_magic(ps[i]) {
+        const p = join(start, unescape(ps[i]))
+        if fs.exists(p) || file.link_info(p).is_ok() {
+            out.push(p)
+        }
+        return out
+    }
+    glob_into(start, ps, i, mut out)?
+    out.sort()
+    return out
+}
+
+@blocking
+fn glob_into(d: str, ps: [str], pi: i64, mut out: List<String>): Result<void> {
+    const here = if d.len == 0 { "." } else { d }
+    if pi == ps.len {
+        return
+    }
+    if ps[pi] == "**" {
+        // None of the directories, then each one below in turn.
+        glob_into(d, ps, pi + 1, mut out)?
+        const names = fs.list_dir(here) ?? return
+        for name in names {
+            if name.starts_with(".") {
+                continue
+            }
+            const p = join(d, name)
+            if pi + 1 == ps.len {
+                out.push(p.copy())
+            }
+            if const info = file.link_info(p).ok() {
+                if info.is_dir() {
+                    glob_into(p, ps, pi, mut out)?
+                }
+            }
+        }
+        return
+    }
+    const names = fs.list_dir(here) ?? return
+    for name in names {
+        if !match_part(ps[pi], name) {
+            continue
+        }
+        const p = join(d, name)
+        if pi + 1 == ps.len {
+            if !out.contains(p) {
+                out.push(p.copy())
+            }
+        } else if fs.is_dir(p) {
+            glob_into(p, ps, pi + 1, mut out)?
+        }
+    }
+}
+
+fn has_magic(part: str): bool {
+    return part.contains("*") || part.contains("?") || part.contains("[") || part.contains("\\")
+}
+
+fn unescape(part: str): String {
+    var out = String.new()
+    var from = 0
+    var i = 0
+    while i < part.len {
+        if part[i] == '\\' && i + 1 < part.len {
+            out.push(part[from..i])
+            from = i + 1
+            i += 1
+        }
+        i += 1
+    }
+    out.push(part[from..part.len])
+    return out
+}
+
+/// The path without the `/` at its end, but for the root.
+fn trim_slashes(p: str): str {
+    var end = p.len
+    while end > 0 && p[end - 1] == '/' {
+        end -= 1
+    }
+    return p[0..end]
+}

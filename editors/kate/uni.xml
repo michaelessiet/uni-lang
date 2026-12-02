@@ -6,7 +6,7 @@
   <!ENTITY keywords "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while">
 ]>
 <!-- Uni syntax for KSyntaxHighlighting: Kate, KWrite, KDevelop, and Pandoc (skylighting). -->
-<language name="Uni" section="Sources" version="1" kateversion="5.0" indenter="cstyle"
+<language name="Uni" section="Sources" version="2" kateversion="5.0" indenter="cstyle"
           extensions="*.uni" mimetype="text/x-uni" priority="5" license="MIT">
   <highlighting>
     <list name="control">
@@ -94,8 +94,10 @@
       <context name="Code" attribute="Normal Text" lineEndContext="#stay">
         <DetectSpaces/>
         <StringDetect attribute="Documentation" context="DocComment" String="///"/>
+        <StringDetect attribute="Documentation" context="DocComment" String="//!"/>
         <Detect2Chars attribute="Comment" context="Comment" char="/" char1="/"/>
         <RegExpr attribute="String" context="CString" String="\bc&quot;"/>
+        <StringDetect attribute="String" context="MultiLineString" String="&quot;&quot;&quot;"/>
         <DetectChar attribute="String" context="String" char="&quot;"/>
         <RegExpr attribute="Char" String="'(?:[^'\\]|&escape;)'"/>
         <RegExpr attribute="Hex" String="\b0[xX][0-9a-fA-F_]+\b"/>
@@ -160,6 +162,13 @@
       <!-- A string never runs past its line. -->
       <context name="String" attribute="String" lineEndContext="#pop">
         <DetectChar attribute="String" context="#pop" char="&quot;"/>
+        <RegExpr attribute="Escape" String="&escape;"/>
+        <DetectChar attribute="Interpolation" context="Interpolation" char="{"/>
+      </context>
+
+      <!-- A multi-line string runs to the next three quotes; " and "" inside it are text. -->
+      <context name="MultiLineString" attribute="String" lineEndContext="#stay">
+        <StringDetect attribute="String" context="#pop" String="&quot;&quot;&quot;"/>
         <RegExpr attribute="Escape" String="&escape;"/>
         <DetectChar attribute="Interpolation" context="Interpolation" char="{"/>
       </context>

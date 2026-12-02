@@ -1,0 +1,131 @@
+// `?` converts errors: a type that implements `Display` becomes an `Error`, and a type with a
+// static `from` for the error becomes what `from` returns.
+import time
+
+enum ParseError implements Display {
+    Empty
+    NotANumber(text: String)
+
+    fn display(self): String {
+        return match self {
+            Empty => "nothing to parse",
+            NotANumber(t) => "`{t}` is not a number",
+        }
+    }
+}
+
+struct Limit implements Display {
+    value: i64
+    max: i64
+
+    fn display(self): String {
+        return "{self.value} is over {self.max}"
+    }
+}
+
+enum AppError implements Display {
+    Parse(error: ParseError)
+    TooBig(limit: Limit)
+    Other(message: String)
+
+    fn from(own e: ParseError): AppError {
+        return AppError.Parse(e)
+    }
+
+    fn from(e: Limit): AppError {
+        return AppError.TooBig(e)
+    }
+
+    fn from(own e: Error): AppError {
+        return AppError.Other(e.message)
+    }
+
+    fn display(self): String {
+        return match self {
+            Parse(e) => "parse: {e}",
+            TooBig(l) => "too big: {l}",
+            Other(m) => "other: {m}",
+        }
+    }
+}
+
+fn number(text: str): Result<i64, ParseError> {
+    if text.len == 0 {
+        return Err(ParseError.Empty)
+    }
+    return match i64.parse(text) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(ParseError.NotANumber(text.copy())),
+    }
+}
+
+fn small(n: i64): Result<i64, Limit> {
+    if n > 100 {
+        return Err(Limit { value: n, max: 100 })
+    }
+    return n
+}
+
+// To the built-in `Error`, through `Display`.
+fn double(text: str): Result<i64> {
+    return number(text)? * 2
+}
+
+// To `AppError`, through each `from`.
+fn checked(text: str): Result<i64, AppError> {
+    const n = number(text)?
+    const m = small(n)?
+    const k = i64.parse("{m}")?
+    return k + 1
+}
+
+// A struct error, and a `Result<void>`.
+fn ensure_small(n: i64): Result<void> {
+    _ = small(n)?
+}
+
+async fn later(text: str): Result<i64, ParseError> {
+    await time.sleep(1)
+    return number(text)
+}
+
+async fn async_checked(text: str): Result<i64, AppError> {
+    const n = await later(text)?
+    return n * 10
+}
+
+async fn async_double(text: str): Result<i64> {
+    return await later(text)? * 2
+}
+
+fn show(r: Result<i64>) {
+    match r {
+        Ok(v) => print("ok {v}"),
+        Err(e) => print("error: {e.message}"),
+    }
+}
+
+fn show_app(r: Result<i64, AppError>) {
+    match r {
+        Ok(v) => print("ok {v}"),
+        Err(e) => print("app error: {e}"),
+    }
+}
+
+async fn main() {
+    show(double("21"))
+    show(double(""))
+    show(double("x1"))
+    print(ensure_small(5).is_ok())
+    print(ensure_small(500).err()!.message)
+    show_app(checked("7"))
+    show_app(checked("abc"))
+    show_app(checked("300"))
+    show_app(Ok(AppError.from(Limit { value: 1, max: 0 }).display().len))
+    print(AppError.from(ParseError.Empty))
+    print(AppError.from(error("by hand")))
+    show_app(await async_checked("4"))
+    show_app(await async_checked(""))
+    show(await async_double("8"))
+    show(await async_double("y"))
+}

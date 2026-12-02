@@ -1,0 +1,12 @@
+// §3/declared-once: a name cannot be declared twice in one scope.
+fn twice(): i64 {
+    return 1
+}
+
+fn twice(): i64 {
+    return 2
+}
+
+fn main() {
+    print(twice())
+}

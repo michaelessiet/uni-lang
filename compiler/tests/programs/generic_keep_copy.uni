@@ -1,0 +1,37 @@
+import time
+
+// Generic code that keeps and copies values, given types that own their data and can be copied.
+async fn later<T>(own value: T): T {
+    await time.sleep(1)
+    return value
+}
+
+fn dup<T>(x: T): T {
+    return x.copy()
+}
+
+fn delayed<T>(own value: T): fn(): Task<T> {
+    return async () => {
+        await time.sleep(1)
+        return value.copy()
+    }
+}
+
+async fn main() {
+    var text = "hello".to_upper()
+    const t = later<String>(text.copy())
+    text.push(" world")
+    print(await t)
+    print(text)
+    const words: List<String> = ["a".to_upper(), "b".to_upper()]
+    const f = delayed(words)
+    print(await f())
+    print(await f())
+    // A list of handles to a closure is copied as handles: the copies share the closure.
+    const n = 2
+    const g = shared () => n * 10
+    const gs = dup([g, g])
+    const first = gs[0]
+    print(first())
+    print(gs.len)
+}

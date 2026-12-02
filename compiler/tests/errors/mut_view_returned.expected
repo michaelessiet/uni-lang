@@ -1,0 +1,6 @@
+error[E0303]: `first` cannot be moved here
+  --> compiler/tests/errors/mut_view_returned.uni:4:12
+   |
+ 4 |     return first
+   |            ^^^^^ `first` is a view of data owned elsewhere
+suggestion: make a copy: change `first` to `first.copy()` on line 4

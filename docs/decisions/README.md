@@ -1,0 +1,46 @@
+# Decisions
+
+Each file here records one decision about the language, its standard library or its tools:
+what was wrong or missing, what was decided, what else was considered, and what it costs.
+[docs/stability.md](../stability.md) says when a record is needed: any change to the language
+or to the stable standard library, made in the same pull request as the change to SPEC.md.
+Records are never deleted; a decision changed later gets a new record that names the one it
+replaces.
+
+| Record | Decision | Date |
+|---|---|---|
+| [0001](0001-drop.md) | Structs and enums may declare `drop`, which runs once when the owner ends | 2026-11-30 |
+| [0002](0002-box-copy.md) | `.copy()` on a `Box<T>` gives a `Box<T>` | 2026-11-30 |
+| [0003](0003-evaluation-order.md) | Operands, arguments and assignments are worked out in the order written | 2026-11-30 |
+| [0004](0004-shared-mut-checks-in-release.md) | Release builds keep the `shared mut` checks, and leave out only those that cannot fail | 2026-11-27 |
+| [0005](0005-box-reaches-through.md) | A box stands for its value in operators, patterns and `.*` | 2026-11-30 |
+| [0006](0006-stability-and-editions.md) | A stability promise for 1.0, editions, version requirements, `@deprecated` and `@experimental` | 2026-11-30 |
+| [0007](0007-user-interfaces-after-1.0.md) | User interfaces move out of the 1.0 specification into a proposal | 2026-11-30 |
+| [0008](0008-select-rwlock-atomic.md) | `select`, receives with a time limit, `RwLock<T>` and `Atomic<T>` are part of the language | 2026-11-30 |
+| [0009](0009-std-api-guidelines.md) | The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable | 2026-12-01 |
+| [0010](0010-named-evaluation-order.md) | Named fields and arguments are worked out in the order they are written | 2026-12-02 |
+| [0011](0011-release-bounds-checks.md) | Release builds check indexes and slices, and `unsafe { x.get_unchecked(i) }` is the opt-out | 2026-12-02 |
+
+## Writing one
+
+Name the file `NNNN-short-title.md`, with the next number, and add a row above.
+
+```markdown
+# NNNN: The decision, as one sentence
+
+- Status: accepted (or: proposed, replaced by NNNN)
+- Date: YYYY-MM-DD
+- Changes: SPEC.md sections, and the commits or pull request
+
+## Context
+What was wrong or missing, with the programs that showed it.
+
+## Decision
+What the language or library does now.
+
+## Alternatives
+What else was considered, and why not.
+
+## Consequences
+What it costs, what it breaks, and what it makes possible.
+```

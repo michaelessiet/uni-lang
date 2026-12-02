@@ -1,0 +1,17 @@
+0 0 0 [] None true true
+[] [] [] [] true
+parts 1
+[   ] [   ] [000]
+x 0 true true
+[] -1 -1.0
+0 0 false -1 -1 -1
+0 1 0 7 0 0
+0 0 ok
+[] [] 0 0
+14695981039346656037 0 0 17241709254077376921
+0 error: cannot decompress gzip data: the data ends too soon error: cannot decompress zlib data: the data ends too soon
+1 1
+json error: invalid JSON at byte 0: expected a value toml ok url ok
+csv 0 query ok decode [] []
+path [.] [.] [.] [] 0
+regex true []

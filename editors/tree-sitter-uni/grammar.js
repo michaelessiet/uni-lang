@@ -17,7 +17,9 @@
  * Expressions come in two families. In the header of `if`, `while`, `for`
  * and `match` a `{` always opens the body, so the "header" family has no
  * struct literals and no trailing blocks (`_h_*` rules, aliased to the same
- * node names).
+ * node names). It has no closures at its top either, since a condition is
+ * never one; a `match` guard is in this family, so a parenthesized guard
+ * followed by the arm's `=>` is not read as a closure.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -106,8 +108,14 @@ function expressionFamily(header) {
   return {
     [n('binary_expression')]: $ =>
       choice(
+        // `??` groups to the right, `a ?? b ?? c` being `a ?? (b ?? c)`; the others to the left.
         ...BINARY_OPERATORS.map(([operator, precedence]) =>
-          prec.left(precedence, seq(field('left', E($)), field('operator', operator), field('right', E($)))),
+          (operator === '??' ? prec.right : prec.left)(precedence, seq(field('left', E($)), field('operator', operator), field('right', E($)))),
+        ),
+        // `opt ?? return 0`: the right side may leave instead of giving a value.
+        prec.left(
+          PREC.coalesce,
+          seq(field('left', E($)), field('operator', '??'), field('right', choice(alias(header ? $._h_value_return : $._value_return, $.return_statement), $.break_statement, $.continue_statement))),
         ),
       ),
 
@@ -181,7 +189,8 @@ export default grammar({
 
   inline: $ => [$._member_name],
 
-  conflicts: $ => [],
+  // `pub unsafe fn f()` and `pub unsafe: bool` differ only after the keyword.
+  conflicts: $ => [[$._modifiers, $.field_declaration], [$._binding, $._primary_expression]],
 
   rules: {
     source_file: $ => seq(repeat(seq($._item, $._newline)), optional($._item)),
@@ -201,7 +210,16 @@ export default grammar({
         $.extern_declaration,
       ),
 
-    attribute: $ => seq('@', field('name', $.identifier)),
+    attribute: $ => seq('@', field('name', $.identifier), optional(field('arguments', $.attribute_arguments))),
+
+    // `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
+    attribute_arguments: $ => seq(token.immediate('('), commaSep($.attribute_argument), ')'),
+
+    attribute_argument: $ =>
+      seq(
+        optional(seq(field('name', $.identifier), ':')),
+        field('value', choice($.integer_literal, $.float_literal, $.string_literal)),
+      ),
 
     visibility_modifier: _ => choice('pub', 'export'),
 
@@ -323,6 +341,8 @@ export default grammar({
 
     field_declaration: $ =>
       seq(
+        repeat($.attribute),
+        optional($.visibility_modifier),
         field('name', $._member_name),
         ':',
         field('type', $._type),
@@ -347,7 +367,7 @@ export default grammar({
         '}',
       ),
 
-    enum_variant: $ => seq(field('name', $.identifier), optional(field('fields', $.variant_fields))),
+    enum_variant: $ => seq(repeat($.attribute), field('name', $.identifier), optional(field('fields', $.variant_fields))),
 
     variant_fields: $ => seq('(', commaSep($.field_declaration), ')'),
 
@@ -438,6 +458,7 @@ export default grammar({
         $.assert_statement,
         $.defer_statement,
         $.unsafe_block,
+        $.select_statement,
         $.expression_statement,
       ),
 
@@ -445,7 +466,7 @@ export default grammar({
 
     variable_declaration: $ =>
       seq(
-        field('kind', choice('const', 'var')),
+        field('kind', choice('const', 'var', 'mut')),
         field('pattern', $._binding),
         optional(seq(':', field('type', $._type))),
         '=',
@@ -478,6 +499,11 @@ export default grammar({
 
     return_statement: $ => seq('return', optional($._expression)),
 
+    // `return` after `??` takes the whole expression after it.
+    _value_return: $ => prec.right(seq('return', optional($._expression))),
+
+    _h_value_return: $ => prec.right(seq('return', optional($._header_expression))),
+
     break_statement: _ => 'break',
 
     continue_statement: _ => 'continue',
@@ -487,6 +513,30 @@ export default grammar({
     defer_statement: $ => seq('defer', $._expression),
 
     unsafe_block: $ => seq('unsafe', $.block),
+
+    // `select` is a keyword only at the start of a statement, before `{`.
+    select_statement: $ => seq('select', field('body', $.select_block)),
+
+    select_block: $ => seq('{', repeat(seq($.select_arm, choice(',', $._newline))), optional($.select_arm), '}'),
+
+    select_arm: $ =>
+      seq(
+        optional(seq(optional('const'), field('pattern', $._binding), '=')),
+        // What the arm waits for ends at the arm's arrow, as a match guard does.
+        field('wait', $._header_expression),
+        '=>',
+        field(
+          'body',
+          choice(
+            $.block,
+            $._expression,
+            $.assignment_statement,
+            alias($._value_return, $.return_statement),
+            $.break_statement,
+            $.continue_statement,
+          ),
+        ),
+      ),
 
     _condition: $ => choice($._header_expression, $.let_condition),
 
@@ -522,7 +572,6 @@ export default grammar({
     _header_expression: $ =>
       choice(
         ...FAMILY_NAMES.map(name => alias($[`_h_${name}`], $[name])),
-        alias($._h_closure_expression, $.closure_expression),
         $._primary_expression,
       ),
 
@@ -592,7 +641,6 @@ export default grammar({
 
     closure_expression: $ => closure($, $._expression),
 
-    _h_closure_expression: $ => closure($, $._header_expression),
 
     closure_parameters: $ => seq(alias($._closure_open, '('), commaSep($.closure_parameter), ')'),
 
@@ -616,8 +664,22 @@ export default grammar({
       seq(
         field('pattern', $._pattern),
         repeat(seq('|', field('pattern', $._pattern))),
+        // A guard is a header expression: never a closure at its top, so `if (n > 3) =>`
+        // ends the guard at the arm's arrow, as the compiler's `arm_arrow` decides.
+        optional(seq('if', field('guard', $._header_expression))),
         '=>',
-        field('body', choice($.block, $._expression)),
+        field(
+          'body',
+          choice(
+            $.block,
+            $._expression,
+            // `Some(x) => total += x`, `None => return 0`
+            $.assignment_statement,
+            alias($._value_return, $.return_statement),
+            $.break_statement,
+            $.continue_statement,
+          ),
+        ),
       ),
 
     // ---------- literals ----------
@@ -636,9 +698,20 @@ export default grammar({
     char_literal: _ => token(seq("'", choice(/[^'\\\n]/, /\\u\{[0-9a-fA-F]*\}/, /\\[^\n]/), "'")),
 
     string_literal: $ =>
-      seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
+      choice(
+        seq('"', repeat(choice($.string_content, $.escape_sequence, $.interpolation)), token.immediate('"')),
+        // `"""` at the end of a line to `"""` on a line of its own; the text may hold `"` and `""`.
+        seq(
+          '"""',
+          repeat(choice(alias($._multiline_content, $.string_content), $.escape_sequence, $.interpolation)),
+          token.immediate(prec(2, '"""')),
+        ),
+      ),
 
     string_content: _ => token.immediate(prec(1, /[^"\\{}\n]+/)),
+
+    // Text up to a backslash, a brace or three quotes.
+    _multiline_content: _ => token.immediate(prec(1, choice(/([^"\\{}]|"[^"\\{}]|""[^"\\{}])+/, /""?/))),
 
     escape_sequence: _ => token.immediate(choice(/\\u\{[0-9a-fA-F]*\}/, /\\[^\n]/)),
 
@@ -657,7 +730,7 @@ export default grammar({
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 
-    doc_comment: _ => token(prec(1, seq('///', /[^\n]*/))),
+    doc_comment: _ => token(prec(1, seq(choice('///', '//!'), /[^\n]*/))),
 
     comment: _ => token(seq('//', /[^\n]*/)),
   },

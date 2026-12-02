@@ -92,6 +92,33 @@ test("comments, numbers, attributes", () => {
   assert.equal(scopeOf("@inline"), "hljs-meta")
 })
 
+test("select, if const, ?? return, own self, attributes with arguments", () => {
+  const text = [
+    "@deprecated(\"use `close`\", replace: \"close\")",
+    "fn stop(own self) {",
+    "    if const x = next() { go(x) }",
+    "    const v = opt ?? return",
+    "    select {",
+    "        await quit.receive() => return",
+    "    }",
+    "    const select = 1",
+    "}"
+  ].join("\n")
+  const result = htmlSpans(hljs.highlight(text, {language: "uni"}).value)
+  const scope = (token, context = token) => {
+    const from = offsetOf(text, token, context)
+    const span = result.find(s => s.from <= from && s.to >= from + token.length)
+    return span.classes.filter(c => c.startsWith("hljs-")).pop() || null
+  }
+  assert.equal(scope("@deprecated"), "hljs-meta")
+  assert.equal(scope("own", "(own self"), "hljs-keyword")
+  assert.equal(scope("self", "(own self"), "hljs-built_in")
+  assert.equal(scope("const", "if const"), "hljs-keyword")
+  assert.equal(scope("return", "?? return"), "hljs-keyword")
+  assert.equal(scope("select", "select {"), "hljs-keyword")
+  assert.equal(scope("select", "select = 1"), null)
+})
+
 test("the CommonJS build registers too", () => {
   const cjs = createRequire(import.meta.url)("../dist/uni.cjs")
   const other = hljs.newInstance()

@@ -1,0 +1,78 @@
+import time
+
+interface Named {
+    fn name(self): String
+}
+
+struct Cat implements Named {
+    lives: i64
+
+    fn name(self): String {
+        return "cat with {self.lives} lives"
+    }
+}
+
+async fn later<T>(own value: T): T {
+    await time.sleep(1)
+    return value
+}
+
+// An async closure inside a generic function: it captures a `T` and calls a bound's method.
+fn greeter<T: Named>(who: T, greeting: str): fn(i64): Task<String> {
+    const it = who.copy()
+    const text = greeting.copy()
+    return async (n) => {
+        await time.sleep(n)
+        return "{text}, {it.name()} (after {n} ms)"
+    }
+}
+
+// One whose parameter is a type parameter, starting tasks of a generic async function.
+fn delayed<T>(): fn(T): Task<T> {
+    return async (v) => await later(v)
+}
+
+fn run_all<T>(items: [T], f: fn(T): Task<T>): List<Task<T>> {
+    var tasks: List<Task<T>> = []
+    for item in items {
+        tasks.push(f(item.copy()))
+    }
+    return tasks
+}
+
+// In a method of a generic struct, over the struct's type parameter.
+struct Queue<T> {
+    items: List<T>
+
+    fn drain_later(self): fn(i64): Task<List<T>> {
+        const items = self.items.copy()
+        return async (ms) => {
+            await time.sleep(ms)
+            var out = items.copy()
+            out.reverse()
+            return out
+        }
+    }
+}
+
+async fn main() {
+    const q = Queue<String> { items: ["a".to_upper(), "b".to_upper(), "c".to_upper()] }
+    const drain = q.drain_later()
+    print(await drain(1))
+    const nums = Queue<i64> { items: [1, 2] }.drain_later()
+    print(await nums(1))
+    const hello = greeter(Cat { lives: 9 }, "hello")
+    print(await hello(2))
+    print(await hello(1))
+    const twice = delayed<String>()
+    print(await twice("a string"))
+    // The tasks run at the same time; they are awaited last to first.
+    var numbers = run_all([1, 2, 3], delayed<i64>())
+    while const t = numbers.pop() {
+        print(await t)
+    }
+    var names = run_all(["x".to_upper(), "y".to_upper()], delayed<String>())
+    while const t = names.pop() {
+        print(await t)
+    }
+}

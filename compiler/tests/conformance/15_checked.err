@@ -1,0 +1,2 @@
+panic: integer overflow: 250 + 10 does not fit in `u8`
+  --> compiler/tests/conformance/15_checked.uni:7:7

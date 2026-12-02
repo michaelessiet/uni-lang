@@ -1,0 +1,5 @@
+error[E0213]: `mut first` cannot name `items[0]`, which is reached through a view
+  --> compiler/tests/errors/mut_view_of_slice.uni:2:17
+   |
+ 2 |     mut first = items[0]
+   |                 ^^^^^^^^ a view cannot change what it refers to; name the owner's place instead, or take a `mut` parameter

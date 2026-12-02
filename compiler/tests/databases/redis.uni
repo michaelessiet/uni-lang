@@ -1,0 +1,492 @@
+// The redis module against a real server, run by `compiler/tests/databases.rs` when
+// `UNI_TEST_REDIS_URL` names one. It uses database 9, which it empties first, and channels
+// whose names start with `uni-test:`. `UNI_TEST_REDIS_AUTH_URL` may name a server with a
+// password (`redis://:secret@host:port`), and `UNI_TEST_REDIS_TLS_URL` one with TLS
+// (`rediss://localhost:port`); their parts are skipped without them. Each part runs over RESP2
+// and RESP3, and prints the same either way.
+import os
+import redis
+import time
+
+fn config(url: str, protocol: i64): Result<redis.Config> {
+    var cfg = redis.parse_url(url)?
+    cfg.db = 9
+    cfg.protocol = protocol
+    return cfg
+}
+
+fn sorted(own items: List<String>): List<String> {
+    var out = items
+    out.sort()
+    return out
+}
+
+async fn strings(r: redis.Client): Result<void> {
+    print("-- strings")
+    print(await r.set("greeting", "hello")?)
+    print(await r.get("greeting")?)
+    print(await r.get("missing")?)
+    print(await r.set("greeting", "again", nx: true)?)
+    print(await r.set("absent", "x", xx: true)?)
+    print(await r.set("fresh", "x", nx: true)?)
+    print(await r.set("short", "x", ex: 100)?)
+    const ttl = await r.ttl("short")?
+    print("ttl in range: {ttl > 0 && ttl <= 100}")
+    print(await r.set("shorter", "x", px: 100000)?)
+    print("ttl in range: {await r.ttl("shorter")? > 0}")
+    print(await r.ttl("greeting")?)
+    print(await r.ttl("missing")?)
+    print(await r.expire("greeting", 50)?)
+    print(await r.expire("missing", 50)?)
+    print(await r.exists(["greeting", "fresh", "missing"])?)
+    print(await r.del(["fresh", "absent", "short"])?)
+    print(await r.incr("counter")?)
+    print(await r.incrby("counter", 41)?)
+    print(await r.decr("counter")?)
+    print(await r.decrby("counter", 40)?)
+    await r.mset([("a", "1"), ("b", "two"), ("c", "")])?
+    print(await r.mget(["a", "b", "missing", "c"])?)
+    print(sorted(await r.keys("?")?))
+    var p = redis.Pipeline {}
+    for i in 0..150 {
+        p.cmd(["SET", "scan:{i}", "{i}"])
+    }
+    _ = await r.pipeline(p)?
+    const all = await r.scan_all("scan:*")?
+    print("scan_all: {all.len}")
+    var cursor = "0".copy()
+    var seen = 0
+    while true {
+        const page = await r.scan(cursor, "scan:1*", 20)?
+        seen += page.keys.len
+        if page.cursor == "0" {
+            break
+        }
+        cursor = page.cursor.copy()
+    }
+    print("scan pages: at least {seen >= 61}")
+    // Bytes that are not text, and a value larger than a read.
+    const odd: List<u8> = [0, 255, 13, 10, 36, 42, 128, 0]
+    print(await r.set_bytes("bytes", odd)?)
+    print(await r.get_bytes("bytes")? == Some(odd.copy()))
+    var big = List<u8>.new()
+    for i in 0..1048576 {
+        big.push((i % 251) as u8)
+    }
+    _ = await r.set_bytes("big", big)?
+    const back = await r.get_bytes("big")? ?? List<u8>.new()
+    print("big: {back.len} {back == big}")
+    const text = "é ☃ {"x".repeat(70000)}"
+    _ = await r.set("text", text)?
+    print("text: {await r.get("text")? == Some(text.copy())}")
+}
+
+async fn hashes(r: redis.Client): Result<void> {
+    print("-- hashes")
+    print(await r.hset("user:1", "name", "Ada")?)
+    print(await r.hset("user:1", "name", "Ada Lovelace")?)
+    print(await r.hset("user:1", "born", "1815")?)
+    print(await r.hget("user:1", "name")?)
+    print(await r.hget("user:1", "missing")?)
+    const all = await r.hgetall("user:1")?
+    print(sorted(all.keys().to_list()))
+    print(all["born"])
+    print(await r.hgetall("missing")?)
+    print(await r.hincrby("user:1", "visits", 3)?)
+    print(await r.hdel("user:1", ["born", "missing"])?)
+    const raw: List<u8> = [1, 0, 2]
+    _ = await r.hset_bytes("user:1", "raw", raw)?
+    print(await r.hget_bytes("user:1", "raw")?)
+}
+
+async fn lists(r: redis.Client): Result<void> {
+    print("-- lists")
+    print(await r.rpush("queue", ["b", "c"])?)
+    print(await r.lpush("queue", ["a", "z"])?)
+    print(await r.lrange("queue", 0, -1)?)
+    print(await r.llen("queue")?)
+    print(await r.lpop("queue")?)
+    print(await r.rpop("queue")?)
+    print(await r.lrange("queue", 0, -1)?)
+    print(await r.lpop("missing")?)
+    print(await r.blpop(["empty"], 100)?)
+    print(await r.blpop(["empty", "queue"], 100)?)
+    // A pop that waits while another task pushes.
+    const waiting = r.blpop(["jobs"], 5000)
+    await time.sleep(50)
+    _ = await r.rpush("jobs", ["job 1"])?
+    print(await waiting?)
+    const waiting_right = r.brpop(["jobs"], 5000)
+    await time.sleep(20)
+    _ = await r.rpush("jobs", ["job 2", "job 3"])?
+    print(await waiting_right?)
+}
+
+async fn sets(r: redis.Client): Result<void> {
+    print("-- sets")
+    print(await r.sadd("tags", ["red", "green", "blue", "red"])?)
+    print(await r.srem("tags", ["green", "pink"])?)
+    print(sorted(await r.smembers("tags")?))
+    print(await r.sismember("tags", "red")?)
+    print(await r.sismember("tags", "green")?)
+    print(await r.smembers("missing")?)
+    print("-- sorted sets")
+    print(await r.zadd("scores", 10.5, "ana")?)
+    print(await r.zadd("scores", 3.0, "ben")?)
+    print(await r.zadd("scores", 7.0, "cy")?)
+    print(await r.zadd("scores", 1.0, "ben")?)
+    print(await r.zrange("scores", 0, -1)?)
+    print(await r.zrange_withscores("scores", 0, 1)?)
+    print(await r.zscore("scores", "ana")?)
+    print(await r.zscore("scores", "nobody")?)
+    print(await r.zincrby("scores", 2.25, "cy")?)
+    print(await r.zincrby("scores", 1.0, "dee")?)
+    print(await r.zrem("scores", ["ana", "nobody"])?)
+    print(await r.zrange_withscores("scores", 0, -1)?)
+}
+
+async fn generic(r: redis.Client): Result<void> {
+    print("-- commands")
+    print(await r.cmd(["ECHO", "hi there"])?)
+    print(await r.cmd(["SET", "k", "v"])?)
+    print(await r.cmd(["GET", "nothing"])?)
+    print(await r.cmd(["INCRBY", "n", "5"])?)
+    print(await r.cmd(["LRANGE", "queue", "0", "-1"])?)
+    const unknown = await r.cmd(["NOPE", "x"])
+    print("unknown command: {(unknown.err()?.message ?? "".copy()).starts_with("ERR unknown command")}")
+    const wrong = await r.incr("queue")
+    print(wrong.err()?.message)
+    print((await r.get("queue")).err()?.message)
+    const blob: List<u8> = [255, 254, 0]
+    print(await r.run(redis.command(["SET", "blob"]).arg_bytes(blob))?)
+    print(await r.run(redis.command(["STRLEN"]).arg("blob"))?)
+    print(await r.run(redis.command(["INCRBYFLOAT", "f"]).arg_float(1.5))?.as_float())
+    print(await r.run(redis.command(["EXPIRE", "blob"]).arg_int(60))?)
+    print("-- pipelines")
+    var p = redis.Pipeline {}
+    for _ in 0..100 {
+        p.cmd(["INCR", "piped"])
+    }
+    p.cmd(["LPUSH", "k", "x"])
+    p.cmd(["GET", "piped"])
+    p.add(redis.command(["ECHO"]).arg_bytes(blob))
+    print(p.len())
+    const replies = await r.pipeline(p)?
+    print(replies.len)
+    print(replies[99])
+    print(replies[100].is_error())
+    print(replies[101])
+    print(replies[102].as_bytes())
+    print(await r.pipeline(redis.Pipeline {})?)
+    print("-- transactions")
+    var m = redis.Pipeline {}
+    m.cmd(["SET", "t", "1"])
+    m.cmd(["INCRBY", "t", "9"])
+    m.cmd(["LPUSH", "t", "x"])
+    m.cmd(["GET", "t"])
+    print(await r.multi(m)?)
+    var bad = redis.Pipeline {}
+    bad.cmd(["SET", "t", "2"])
+    bad.cmd(["SET", "t"])
+    const refused = await r.multi(bad)
+    print(refused.err()?.message)
+    print(await r.get("t")?)
+    // A transaction whose watched key does not change runs.
+    const done = await r.transaction(async (tx) => {
+        await tx.watch(["t"])?
+        const n = i64.parse(await tx.get("t")? ?? "0".copy())?
+        var q = redis.Pipeline {}
+        q.cmd(["SET", "t", "{n * 2}"])
+        return q
+    })?
+    print(done)
+    print(await r.get("t")?)
+    // One whose watched key changes meanwhile does not.
+    const other = r.copy()
+    const aborted = await r.transaction(async (tx) => {
+        await tx.watch(["t"])?
+        _ = await other.set("t", "changed")?
+        var q = redis.Pipeline {}
+        q.cmd(["SET", "t", "mine"])
+        return q
+    })?
+    print(aborted)
+    print(await r.get("t")?)
+    const failed = await r.transaction(async (tx) => {
+        await tx.watch(["t"])?
+        return error("changed my mind")
+    })
+    print(failed.err()?.message)
+    print(await r.get("t")?)
+}
+
+async fn adder(r: redis.Client, n: i64): Result<void> {
+    for _ in 0..n {
+        _ = await r.incr("together")?
+    }
+}
+
+@blocking
+fn add_blocking(r: redis.Client, n: i64): Result<void> {
+    for _ in 0..n {
+        _ = r.incr_blocking("together")?
+    }
+}
+
+async fn pool(url: str, protocol: i64): Result<void> {
+    print("-- pool")
+    var cfg = config(url, protocol)?
+    cfg.max_connections = 4
+    cfg.app_name = "uni-test-pool".copy()
+    const r = await redis.connect_with(cfg)?
+    var tasks: List<Task<Result<void>>> = []
+    for _ in 0..50 {
+        tasks.push(adder(r, 20))
+    }
+    const r2 = r.copy()
+    const threads = spawn(() => add_blocking(r2, 200))
+    while const t = tasks.pop() {
+        await t?
+    }
+    await threads?
+    print(await r.get("together")?)
+    const clients = await r.cmd(["CLIENT", "LIST"])?
+    const mine = (clients.as_text() ?? "".copy()).lines().filter((l) => l.contains(" name=uni-test-pool ")).count()
+    print("connections at most 4: {mine >= 1 && mine <= 4}")
+    // A command that runs out of time closes its connection; the pool opens another.
+    var quick = config(url, protocol)?
+    quick.timeout_ms = 100
+    const q = await redis.connect_with(quick)?
+    const slow = await q.cmd(["BLPOP", "nothing-here", "2"])
+    print("timed out: {redis.is_timeout(slow.err()!)}")
+    print(await q.incr("together")?)
+    q.copy().close()
+    print((await q.get("together")).err()?.message)
+    // A task cancelled while it waits gives its connection back, closed, and the pool opens
+    // another.
+    var one = config(url, protocol)?
+    one.max_connections = 1
+    const single = await redis.connect_with(one)?
+    const pending = single.blpop(["nothing-here"], 5000)
+    await time.sleep(20)
+    pending.cancel()
+    print(await single.incr("together")?)
+    const stuck = single.transaction(async (tx) => {
+        await tx.watch(["together"])?
+        _ = await tx.blpop(["nothing-here"], 5000)?
+        return redis.Pipeline {}
+    })
+    await time.sleep(20)
+    stuck.cancel()
+    print(await single.incr("together")?)
+    single.close()
+    // acquire_timeout_ms: the one connection waits in BLPOP, so another command gives up.
+    var starving = config(url, protocol)?
+    starving.max_connections = 1
+    starving.acquire_timeout_ms = 100
+    const lone = await redis.connect_with(starving)?
+    const blocked = lone.blpop(["nothing-here"], 500)
+    await time.sleep(20)
+    const starved = await lone.incr("together")
+    print("starved: {redis.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("then: {(await blocked).is_ok()}")
+    lone.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for which in ["idle", "lifetime"] {
+        var short = config(url, protocol)?
+        short.max_connections = 1
+        if which == "idle" {
+            short.idle_timeout_ms = 50
+        } else {
+            short.max_lifetime_ms = 50
+        }
+        const s = await redis.connect_with(short)?
+        const id1 = (await s.cmd(["CLIENT", "ID"])?).as_int()
+        await time.sleep(150)
+        const id2 = (await s.cmd(["CLIENT", "ID"])?).as_int()
+        print("{which}: a new connection: {id1 != id2}")
+        s.close()
+    }
+    r.close()
+}
+
+async fn listen(sub: redis.Subscriber, n: i64): Result<List<String>> {
+    var got: List<String> = []
+    while const m = await sub.receive()? {
+        got.push(m.display())
+        if got.len == n {
+            break
+        }
+    }
+    return got
+}
+
+async fn wait_for(sub: redis.Subscriber): Result<redis.Message?> {
+    return await sub.receive()
+}
+
+async fn pubsub(r: redis.Client): Result<void> {
+    print("-- pub/sub")
+    const sub = await r.subscriber()?
+    await sub.subscribe(["uni-test:news", "uni-test:sport"])?
+    await sub.psubscribe(["uni-test:p.*"])?
+    print(await r.publish("uni-test:news", "hello")?)
+    print(await r.publish("uni-test:p.one", "by pattern")?)
+    const odd: List<u8> = [0, 200, 10]
+    print(await r.publish_bytes("uni-test:sport", odd)?)
+    print(await r.publish("uni-test:nobody", "lost")?)
+    const m1 = (await sub.receive(5000)?)!
+    print("{m1.channel} {m1.pattern.len} {m1.text()}")
+    const m2 = (await sub.receive(5000)?)!
+    print("{m2.channel} {m2.pattern} {m2.text()}")
+    const m3 = (await sub.receive(5000)?)!
+    print("{m3.channel} {m3.data}")
+    const quiet = await sub.receive(50)
+    print("timed out: {redis.is_timeout(quiet.err()!)}")
+    // One task waits for messages while another publishes.
+    const task = listen(sub, 3)
+    await time.sleep(20)
+    for i in 0..3 {
+        _ = await r.publish("uni-test:news", "item {i}")?
+    }
+    print(await task?)
+    await sub.unsubscribe(["uni-test:news"])?
+    print(await r.publish("uni-test:news", "after")?)
+    print(await r.publish("uni-test:sport", "still")?)
+    print(await sub.receive(5000)?)
+    await sub.unsubscribe([])?
+    await sub.punsubscribe([])?
+    print(await r.publish("uni-test:sport", "gone")?)
+    // Closing while a task waits gives that task `None`.
+    const w = wait_for(sub)
+    await time.sleep(20)
+    const other = sub.copy()
+    sub.close()
+    print(await w?)
+    print(await other.receive()?)
+}
+
+// The blocking versions, on a worker thread.
+@blocking
+fn blocking(cfg: redis.Config): Result<void> {
+    const r = redis.connect_with_blocking(cfg)?
+    print("-- blocking")
+    print(r.set_blocking("b:1", "one")?)
+    print(r.get_blocking("b:1")?)
+    print(r.incrby_blocking("b:n", 5)?)
+    print(r.del_blocking(["b:1"])?)
+    print(r.rpush_blocking("b:list", ["x", "y"])?)
+    print(r.lrange_blocking("b:list", 0, -1)?)
+    print(r.blpop_blocking(["b:list"], 100)?)
+    print(r.blpop_blocking(["b:empty"], 50)?)
+    print(r.hset_blocking("b:h", "f", "v")?)
+    print(r.hgetall_blocking("b:h")?)
+    print(r.sadd_blocking("b:s", ["m"])?)
+    print(r.smembers_blocking("b:s")?)
+    print(r.zadd_blocking("b:z", 2.5, "m")?)
+    print(r.zrange_withscores_blocking("b:z", 0, -1)?)
+    print(r.cmd_blocking(["ECHO", "plain"])?)
+    var p = redis.Pipeline {}
+    p.cmd(["INCR", "b:p"])
+    p.cmd(["INCR", "b:p"])
+    print(r.pipeline_blocking(p)?)
+    print(r.multi_blocking(p)?)
+    print(r.transaction_blocking((tx) => {
+        tx.watch_blocking(["b:p"])?
+        var q = redis.Pipeline {}
+        q.cmd(["GET", "b:p"])
+        return q
+        })?)
+    const sub = r.subscriber_blocking()?
+    sub.subscribe_blocking(["uni-test:blocking"])?
+    print(r.publish_blocking("uni-test:blocking", "hi")?)
+    print(sub.receive_blocking(5000)?)
+    const other = sub.copy()
+    sub.close()
+    print(other.receive_blocking()?)
+    r.close()
+}
+
+async fn logins(url: str, auth_url: String?, protocol: i64): Result<void> {
+    print("-- logging in")
+    const admin = await redis.connect_with(config(url, protocol)?)?
+    print(await admin.cmd(["ACL", "SETUSER", "uni-test-user", "reset", "on", ">s3cret:@x", "~*", "&*", "+@all"])?)
+    var cfg = config(url, protocol)?
+    cfg.user = "uni-test-user".copy()
+    cfg.password = "s3cret:@x".copy()
+    cfg.app_name = "uni-test-client".copy()
+    const user = await redis.connect_with(cfg)?
+    print(await user.cmd(["ACL", "WHOAMI"])?)
+    print(await user.cmd(["CLIENT", "GETNAME"])?)
+    const info = (await user.cmd(["CLIENT", "INFO"])?).as_text() ?? "".copy()
+    print("db=9: {info.contains(" db=9 ")}")
+    user.close()
+    // The same through a URL, with the password escaped.
+    const u = redis.parse_url(url)?
+    const escaped = await redis.connect("redis://uni-test-user:s3cret%3A%40x@{u.host}:{u.port}/9?name=from-url&protocol={protocol}")?
+    print(await escaped.cmd(["ACL", "WHOAMI"])?)
+    print(await escaped.cmd(["CLIENT", "GETNAME"])?)
+    escaped.close()
+    cfg.password = "wrong".copy()
+    const refused = await redis.connect_with(cfg)
+    const message = refused.err()?.message ?? "".copy()
+    print("{message.starts_with("cannot log in to Redis at ")} {message.contains("WRONGPASS")}")
+    print(await admin.cmd(["ACL", "DELUSER", "uni-test-user"])?)
+    admin.close()
+    if const a = auth_url {
+        const secured = await redis.connect_with(config(a, protocol)?)?
+        print(await secured.cmd(["ACL", "WHOAMI"])?)
+        secured.close()
+        var nopass = config(a, protocol)?
+        nopass.password = "".copy()
+        // Selecting the database needs the password, as `HELLO` does.
+        const denied = await redis.connect_with(nopass)
+        print((denied.err()?.message ?? "".copy()).contains("NOAUTH"))
+    } else {
+        print("\"default\"")
+        print(true)
+    }
+}
+
+async fn tls(tls_url: String?, protocol: i64): Result<void> {
+    print("-- tls")
+    if const t = tls_url {
+        const r = await redis.connect_with(config(t, protocol)?)?
+        print(await r.set("over tls", "yes")?)
+        print(await r.get("over tls")?)
+        r.close()
+    } else {
+        print(true)
+        print(Some("yes"))
+    }
+}
+
+async fn main(): Result<void> {
+    const url = os.env("UNI_TEST_REDIS_URL") ?? "redis://127.0.0.1:6379".copy()
+    const auth_url = os.env("UNI_TEST_REDIS_AUTH_URL")
+    const tls_url = os.env("UNI_TEST_REDIS_TLS_URL")
+    for protocol in [2, 3] {
+        print("== protocol {protocol}")
+        const r = await redis.connect_with(config(url, protocol)?)?
+        print(await r.cmd(["FLUSHDB"])?)
+        await r.ping()?
+        await strings(r)?
+        await hashes(r)?
+        await lists(r)?
+        await sets(r)?
+        await generic(r)?
+        await pool(url, protocol)?
+        await pubsub(r)?
+        const cfg = config(url, protocol)?
+        await spawn(() => blocking(cfg))?
+        await logins(url, auth_url, protocol)?
+        await tls(tls_url, protocol)?
+        print(await r.cmd(["FLUSHDB"])?)
+        r.close()
+    }
+    print("-- errors")
+    const refused = await redis.connect("redis://127.0.0.1:1")
+    print(refused.err()?.message)
+    const bad = await redis.connect("http://localhost")
+    print(bad.err()?.message)
+}

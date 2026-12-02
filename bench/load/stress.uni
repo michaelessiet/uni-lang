@@ -1,0 +1,290 @@
+// The async runtime under stress: many tasks, many timers, spawn-heavy work on the worker
+// threads, channels with many producers and consumers, cancellation storms, and fairness
+// between busy tasks and timers. Each part prints what it measured and whether its check held.
+//
+//     uni build --release bench/load/stress.uni -o stress && ./stress [part]
+import os
+import random
+import time
+
+fn check(ok: bool): str {
+    return if ok { "ok" } else { "FAILED" }
+}
+
+fn mb(bytes: i64): String {
+    return "{bytes / 1048576}.{(bytes % 1048576) * 10 / 1048576} MB"
+}
+
+// ---------- many tasks ----------
+
+async fn sleeper(ms: i64): i64 {
+    await time.sleep(ms)
+    return ms
+}
+
+async fn many_tasks(n: i64) {
+    const before = os.peak_memory()
+    const started = time.now_ms()
+    var rng = random.seeded(1 as u64)
+    var tasks: List<Task<i64>> = List<Task<i64>>.with_capacity(n)
+    var want = 0
+    for i in 0..n {
+        const ms = rng.int(50, 150)
+        want += ms
+        tasks.push(sleeper(ms))
+    }
+    const made = time.now_ms() - started
+    // Once each has run up to its timer, every task and its timer are in memory.
+    await time.sleep(20)
+    const per_task = (os.peak_memory() - before) / n
+    var got = 0
+    while const t = tasks.pop() {
+        got += await t
+    }
+    const took = time.now_ms() - started
+    print("tasks: {n} at once, each sleeping 50-150 ms: started in {made} ms, all done in {took} ms; about {per_task} bytes per task waiting on a timer (its frame, its timer and the handle); sum {check(got == want)}")
+}
+
+// ---------- many timers ----------
+
+// Logs the time it was due: timers must fire in that order.
+async fn ordered(ms: i64, log: Mutex<List<i64>>) {
+    const due = time.now_ms() + ms
+    await time.sleep(ms)
+    log.lock().push(due)
+}
+
+async fn many_timers(n: i64) {
+    const log = Mutex.new(List<i64>.new())
+    var rng = random.seeded(2 as u64)
+    var tasks: List<Task<void>> = []
+    const started = time.now_ms()
+    for i in 0..n {
+        tasks.push(ordered(rng.int(0, 500), log))
+    }
+    while const t = tasks.pop() {
+        await t
+    }
+    const took = time.now_ms() - started
+    var in_order = true
+    const fired = log.lock().copy()
+    for i in 1..fired.len {
+        // (A task reads the clock just before its timer does, so one may be due 1 ms later.)
+        if fired[i] < fired[i - 1] - 1 {
+            if in_order {
+                print("  first out of order at {i}: {fired[i - 1]} then {fired[i]}")
+            }
+            in_order = false
+        }
+    }
+    print("timers: {n} with deadlines over 500 ms: all fired in {took} ms, in deadline order: {check(in_order && fired.len == n)}")
+}
+
+// ---------- spawn ----------
+
+fn work(i: i64): i64 {
+    var x = i
+    for k in 0..1000 {
+        x = (x * 31 + k) % 1000003
+    }
+    return x
+}
+
+async fn spawn_heavy(n: i64) {
+    const started = time.now_ms()
+    var tasks: List<Task<i64>> = List<Task<i64>>.with_capacity(n)
+    for i in 0..n {
+        tasks.push(spawn(() => work(i)))
+    }
+    var got = 0
+    while const t = tasks.pop() {
+        got += await t
+    }
+    const took = time.now_ms() - started
+    var want = 0
+    for i in 0..n {
+        want += work(i)
+    }
+    print("spawn: {n} jobs on the worker threads: {took} ms = {n * 1000 / (if took > 0 { took } else { 1 })} jobs/s; results {check(got == want)}")
+}
+
+// ---------- channels ----------
+
+async fn producer(ch: Channel<i64>, first: i64, n: i64) {
+    for i in first..first + n {
+        ch.send(i)
+        if i % 64 == 0 {
+            await time.sleep(0)
+        }
+    }
+}
+
+async fn consumer(ch: Channel<i64>, total: Mutex<i64>, count: Mutex<i64>) {
+    while const v = await ch.receive() {
+        total.lock() += v
+        count.lock() += 1
+    }
+}
+
+async fn channels(producers: i64, consumers: i64, each: i64) {
+    const ch = Channel<i64>.new()
+    const total = Mutex.new(0)
+    const count = Mutex.new(0)
+    const started = time.now_ms()
+    var cons: List<Task<void>> = []
+    for c in 0..consumers {
+        cons.push(consumer(ch, total, count))
+    }
+    var prods: List<Task<void>> = []
+    for p in 0..producers {
+        prods.push(producer(ch, p * each, each))
+    }
+    while const t = prods.pop() {
+        await t
+    }
+    ch.close()
+    while const t = cons.pop() {
+        await t
+    }
+    const took = time.now_ms() - started
+    const n = producers * each
+    print("channels: {producers} producer tasks, {consumers} consumer tasks, {n} messages: {took} ms = {n * 1000 / (if took > 0 { took } else { 1 })} messages/s; all arrived once {check(count.lock() == n && total.lock() == n * (n - 1) / 2)}")
+}
+
+// Threads on both sides: spawned producers and consumers with blocking receives.
+async fn thread_channels(producers: i64, consumers: i64, each: i64) {
+    const ch = Channel<i64>.new()
+    const total = Mutex.new(0)
+    const count = Mutex.new(0)
+    const started = time.now_ms()
+    var cons: List<Task<void>> = []
+    for c in 0..consumers {
+        cons.push(spawn(() => {
+            while const v = ch.receive_blocking() {
+                total.lock() += v
+                count.lock() += 1
+            }
+        }))
+    }
+    var prods: List<Task<void>> = []
+    for p in 0..producers {
+        const first = p * each
+        prods.push(spawn(() => {
+            for i in first..first + each {
+                ch.send(i)
+            }
+        }))
+    }
+    while const t = prods.pop() {
+        await t
+    }
+    ch.close()
+    while const t = cons.pop() {
+        await t
+    }
+    const took = time.now_ms() - started
+    const n = producers * each
+    print("thread channels: {producers} spawned producers, {consumers} spawned consumers, {n} messages: {took} ms = {n * 1000 / (if took > 0 { took } else { 1 })} messages/s; all arrived once {check(count.lock() == n && total.lock() == n * (n - 1) / 2)}")
+}
+
+// ---------- cancellation ----------
+
+async fn waiter(ch: Channel<i64>, ms: i64): i64 {
+    await time.sleep(ms)
+    const v = await ch.receive()
+    return v ?? 0
+}
+
+async fn cancellation_storm(n: i64, rounds: i64) {
+    const ch = Channel<i64>.new()
+    const before = os.peak_memory()
+    const started = time.now_ms()
+    var rng = random.seeded(3 as u64)
+    for r in 0..rounds {
+        var tasks: List<Task<i64>> = List<Task<i64>>.with_capacity(n)
+        for i in 0..n {
+            tasks.push(waiter(ch, rng.int(0, 20)))
+        }
+        // Half wait on their timer, half on the channel by now.
+        await time.sleep(10)
+        while const t = tasks.pop() {
+            t.cancel()
+        }
+    }
+    const took = time.now_ms() - started
+    // Values sent now reach a receiver that is still alive, not a cancelled one.
+    const last = waiter(ch, 0)
+    ch.send(42)
+    const got = await last
+    print("cancellation: {rounds} rounds of {n} tasks cancelled on a timer or a channel: {took} ms; peak memory grew {mb(os.peak_memory() - before)}; the channel still works {check(got == 42)}")
+}
+
+// ---------- fairness ----------
+
+async fn ping(a: Channel<i64>, b: Channel<i64>, n: i64) {
+    for i in 0..n {
+        a.send(i)
+        _ = await b.receive()
+    }
+    a.close()
+}
+
+async fn pong(a: Channel<i64>, b: Channel<i64>) {
+    while const v = await a.receive() {
+        b.send(v)
+    }
+}
+
+async fn late(ms: i64): i64 {
+    const started = time.now_ms()
+    await time.sleep(ms)
+    return time.now_ms() - started - ms
+}
+
+async fn fairness() {
+    // Two tasks that hand a value back and forth never leave the ready queue empty; a timer
+    // must still fire on time.
+    const a = Channel<i64>.new()
+    const b = Channel<i64>.new()
+    const timer = late(20)
+    const started = time.now_ms()
+    const p = ping(a, b, 2000000)
+    const q = pong(a, b)
+    const lateness = await timer
+    const at = time.now_ms() - started
+    await p
+    await q
+    const took = time.now_ms() - started
+    print("fairness: a 20 ms timer beside two tasks handing 2000000 values back and forth fired {lateness} ms late (at {at} ms; the busy pair took {took} ms): {check(lateness < 50)}")
+}
+
+async fn main() {
+    const args = os.args()
+    var part = if args.len > 1 { args[1].copy() } else { "all".copy() }
+    // `quick`: every part, ten times smaller, for CI.
+    const k = if part == "quick" { 10 } else { 1 }
+    if part == "quick" {
+        part = "all".copy()
+    }
+    if part == "all" || part == "tasks" {
+        await many_tasks(100000 / k)
+    }
+    if part == "all" || part == "timers" {
+        await many_timers(1000000 / k)
+    }
+    if part == "all" || part == "spawn" {
+        await spawn_heavy(100000 / k)
+    }
+    if part == "all" || part == "channels" {
+        await channels(100, 100, 10000 / k)
+    }
+    if part == "all" || part == "threads" {
+        await thread_channels(8, 8, 125000 / k)
+    }
+    if part == "all" || part == "cancel" {
+        await cancellation_storm(100000 / k, 5)
+    }
+    if part == "all" || part == "fairness" {
+        await fairness()
+    }
+}

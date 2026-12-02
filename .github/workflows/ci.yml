@@ -16,16 +16,95 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux is pinned: the database steps install PostgreSQL 16 and MySQL 8.0 by name, which newer
+        # Ubuntu images do not carry.
+        os: [ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Debuggers and OpenSSL (Linux)
+      - name: Debuggers, OpenSSL and SQLite (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev libsqlite3-0
+      # For compiler/tests/build.rs: musl for `--static`, and an aarch64 cross compiler and
+      # qemu for `--target aarch64-linux-gnu`. Those tests skip where these are missing.
+      - name: musl, an aarch64 cross compiler and qemu (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      # A PostgreSQL 16 server for compiler/tests/databases.rs, with a user for each way of
+      # signing in and TLS. A service container cannot run on the macOS runner of this matrix.
+      - name: PostgreSQL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y postgresql-16
+          sudo sh compiler/tests/databases/postgres_setup.sh | tee -a "$GITHUB_ENV"
+      # Database servers for compiler/tests/databases.rs, on Linux only. They are installed and
+      # started by steps rather than service containers, which the macOS runner cannot run.
+      - name: Redis (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y redis-server
+          redis-server --port 6390 --save "" --appendonly no --daemonize yes
+          echo "UNI_TEST_REDIS_URL=redis://127.0.0.1:6390" >> "$GITHUB_ENV"
+      # A throwaway MySQL 8.0 server, with users for caching_sha2_password with and without TLS
+      # and for mysql_native_password.
+      - name: MySQL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mysql-server-core-8.0 mysql-client-core-8.0
+          sudo sh compiler/tests/databases/mysql_setup.sh | tee -a "$GITHUB_ENV"
+      # MongoDB 7 in Docker, with a root user so that logging in is tested too.
+      - name: MongoDB (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name uni-mongo -p 27017:27017 -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=example mongo:7
+          for i in $(seq 60); do
+            docker exec uni-mongo mongosh -u root -p example --quiet --eval 'db.runCommand({ ping: 1 }).ok' && break
+            sleep 2
+          done
+          echo "UNI_TEST_MONGODB_URL=mongodb://root:example@127.0.0.1:27017/?authSource=admin" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: compiler
-        run: cargo test --release
+        run: cargo test --release --no-fail-fast
+      # Compile time on a generated 50,000-line project, as ratios to a small build on the same
+      # runner, so that checking or building a large program cannot become quadratic again
+      # unnoticed (docs/compile-performance.md).
+      - name: Compile-time guard (Linux)
+        if: runner.os == 'Linux'
+        run: (cd compiler && cargo build --release) && python3 bench/compile/ci_guard.py
+      # The load smoke test (docs/performance.md): an http server under wrk for 30 s, which
+      # must answer every request and come back to idle afterwards (the same descriptors, no
+      # tasks, timers or waits left over), then the same under AddressSanitizer, whose
+      # LeakSanitizer checks the graceful shutdown, and the async runtime's stress test.
+      - name: Load smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y wrk
+          (cd compiler && cargo build --release)
+          python3 bench/load/soak.py --smoke
+          python3 bench/load/soak.py --smoke --sanitize address
+          python3 bench/load/stress.py --quick
+      # A short fuzzing run over fixed seeds (CONTRIBUTING.md, "Fuzzing"): each generated
+      # program must check, give the same output in every build and run clean under ASan and
+      # UBSan, and broken versions of it must not crash `uni check`, `uni fmt` or `uni lsp`.
+      - name: Fuzzing (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler/fuzz
+        run: cargo build --release && ./target/release/uni-fuzz run --seeds 0..120 --jobs 2 --quick --front
+      # The standard library's parsers of untrusted input (CONTRIBUTING.md, "Fuzzing"): every
+      # input in compiler/fuzz/corpus, the regressions among them, then a minute of mutated
+      # ones, through each target in compiler/fuzz/targets built with ASan and UBSan, in debug
+      # and with --release. A new failure names the target, and the input is kept as below.
+      - name: Parser fuzzing (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler/fuzz
+        run: ./target/release/uni-fuzz parsers --time 60 --jobs 2
+      - name: Keep what the fuzzers found
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: compiler/fuzz/work/**/failures/
+          if-no-files-found: ignore
 
   editors:
     name: Editors and highlighters
@@ -46,7 +125,7 @@ jobs:
       - name: Editors and their tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y vim emacs-nox bat libkf5syntaxhighlighting-tools libxml2-utils libonig-dev
+          sudo apt-get install -y vim neovim emacs-nox bat libkf5syntaxhighlighting-tools libxml2-utils libonig-dev
           cargo install syntect --example syntest --locked
           gem install rouge minitest
           pip install pygments onigurumacffi pyyaml
@@ -95,6 +174,9 @@ jobs:
       - name: Vim
         working-directory: editors/vim
         run: sh test/run.sh
+      - name: Neovim and uni lsp
+        working-directory: editors/neovim
+        run: nvim --headless -u NONE -l test/lsp.lua
       - name: Emacs
         working-directory: editors/emacs
         run: |

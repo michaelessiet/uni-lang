@@ -1,0 +1,10 @@
+error[E0308]: `head` is used after `text` was changed
+  --> compiler/tests/errors/view_after_owner_changed.uni:7:11
+   |
+ 4 |     const head = rest[0..1]
+   |           ---- `head` is a view of `text`, not a copy
+ 6 |     text.push("!")
+   |     -------------- `text` is changed here
+ 7 |     print(head)
+   |           ^^^^ `head` points into `text` as it was before
+suggestion: keep a copy: change `rest[0..1]` to `rest[0..1].copy()` on line 4

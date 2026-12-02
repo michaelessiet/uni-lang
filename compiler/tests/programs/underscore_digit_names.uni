@@ -1,0 +1,20 @@
+// Names such as `_0`, which C could not take as they are after the compiler's renaming.
+struct Pair {
+    _0: i64
+    _1: i64
+}
+
+fn add(_1: i64, _2: i64): i64 {
+    return _1 + _2
+}
+
+fn main() {
+    const _9 = 4
+    const p = Pair { _0: 1, _1: 2 }
+    const f = (_3: i64) => _3 * 2
+    const n = match _9 {
+        1 => 0,
+        _0 => _0 + 1,
+    }
+    print(add(p._0, p._1) + _9 + f(n))
+}

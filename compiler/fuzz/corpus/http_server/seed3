@@ -1,0 +1,15 @@
+POST /u HTTP/1.1
+host: x
+content-type: multipart/form-data; boundary=XyZ
+content-length: 170
+
+--XyZ
+content-disposition: form-data; name="title"
+
+Hello
+--XyZ
+content-disposition: form-data; name="file"; filename="a.txt"
+content-type: text/plain
+
+file body
+--XyZ--

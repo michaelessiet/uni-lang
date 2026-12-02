@@ -1,0 +1,7 @@
+error[E0101]: the branches have different types: `i64` and `void`
+  --> compiler/tests/errors/match_value_arm_assigns.uni:6:17
+   |
+ 4 |     const doubled = match n {
+   |                     --------- every branch must give the same type
+ 6 |         None => seen += 1
+   |                 ^^^^^^^^^ this gives no value

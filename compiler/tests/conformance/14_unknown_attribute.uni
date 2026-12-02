@@ -1,0 +1,9 @@
+// §14/attribute-args: any other attribute is E0006.
+@fast
+fn twice(x: i64): i64 {
+    return x * 2
+}
+
+fn main() {
+    print(twice(2))
+}

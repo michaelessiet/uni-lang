@@ -1,0 +1,234 @@
+// Against a real PostgreSQL server, named by UNI_TEST_POSTGRES_URL; run by
+// compiler/tests/databases.rs. The tables it makes start with `uni_test_`.
+import json
+import net
+import os
+import postgres
+import sql
+import time
+
+fn show(rows: [sql.Row]) {
+    for row in rows {
+        print("  {row}")
+    }
+}
+
+// Code written for any database.
+async fn total(db: Box<any sql.Database>): Result<i64> {
+    const rows = await db.query("select count(*) as n from uni_test_people")?
+    return rows[0].int("n")
+}
+
+async fn add_pair(tx: sql.Tx, a: str, b: str): Result<void> {
+    await tx.exec("insert into uni_test_people (name) values ($1)", [sql.text(a)])?
+    await tx.exec("insert into uni_test_people (name) values ($1)", [sql.text(b)])?
+}
+
+async fn slow(db: postgres.Database, i: i64): Result<i64> {
+    const rows = await db.query("select pg_backend_pid() as pid, pg_sleep(0.05), $1::int8 as i", [sql.int(i)])?
+    return rows[0].int("pid")
+}
+
+@blocking
+fn blocking(db: postgres.Database): Result<void> {
+    db.exec_blocking("insert into uni_test_people (name, age) values ($1, $2)", [sql.text("Blo"), sql.int(50)])?
+    const rows = db.query_blocking("select name, age from uni_test_people where age = $1", [sql.int(50)])?
+    print("blocking: {rows[0]}")
+    const undone = db.transaction_blocking((tx) => {
+        tx.exec_blocking("delete from uni_test_people")?
+        return error("no")
+    })
+    print("blocking rollback: {undone}")
+    const kept = db.transaction_blocking((tx) => {
+        tx.exec_blocking("update uni_test_people set age = 51 where name = $1", [sql.text("Blo")])?
+        print("blocking, inside: {tx.query_blocking("select age from uni_test_people where name = 'Blo'")?[0].int("age")}")
+        return
+    })
+    print("blocking commit: {kept}")
+    const age = db.transaction_blocking((tx) => {
+        return tx.query_blocking("select age from uni_test_people where name = 'Blo'")?[0].int("age")
+    })
+    print("blocking, given back: {age}")
+    const other = postgres.connect_blocking(os.env("UNI_TEST_POSTGRES_URL") ?? "")?
+    print("blocking connect: {other.query_blocking("select 1 as one")?[0]}")
+    const again = other.copy()
+    other.close_blocking()
+    print("blocking, closed: {again.query_blocking("select 1")}")
+}
+
+async fn main(): Result<void> {
+    const url = os.env("UNI_TEST_POSTGRES_URL") ?? "".copy()
+    if url.is_empty() {
+        return error("set UNI_TEST_POSTGRES_URL")
+    }
+    const sep = if url.contains("?") { "&" } else { "?" }
+    const db = await postgres.connect("{url}{sep}TimeZone=UTC&application_name=uni-test&max_connections=3")?
+    print("pool of {db.config().max_connections}, application {db.config().app_name}, ping {await db.ping()}")
+
+    // A schema in one `exec`: the simple protocol runs several statements.
+    await db.exec("drop table if exists uni_test_people; drop table if exists uni_test_kinds;\n create table uni_test_people (id serial primary key, name text not null unique, age int, height float8, photo bytea);\n create index on uni_test_people (age)")?
+
+    // Every kind of value, bound to placeholders.
+    const first = await db.query("insert into uni_test_people (name, age, height, photo) values ($1, $2, $3, $4) returning id", [sql.text("Ada"), sql.int(36), sql.real(1.65), sql.blob([0, 1, 254, 255])])?
+    print("inserted id {first[0].int("id")}")
+    const more = await db.exec("insert into uni_test_people (name, age, height) values ($1, $2, $3), ($4, $5, $6)", [sql.text("Bo Ünal"), sql.Value.Null, sql.real(-0.5), sql.text("Cy"), sql.int(9223372036854775807 / 4294967296), sql.Value.Null])?
+    print("inserted {more.count()}, last id {more.last_insert_id()}")
+    const older = await db.exec("update uni_test_people set age = age + 1 where age < $1", [sql.int(100)])?
+    print("updated {older.count()}")
+    show(await db.query("select id, name, age, height, photo from uni_test_people order by id")?)
+    const ada = (await db.query("select * from uni_test_people where name = $1", [sql.text("Ada")])?)[0].copy()
+    print("{ada.int("id")} {ada.text("name")} {ada.int("age")} {ada.real("height")} {ada.blob("photo")} {ada.columns()}")
+    print("same placeholder twice: {(await db.query("select $1::text || $1 as twice", [sql.text("ab")])?)[0].text("twice")}")
+    print("from ?: {(await db.query(sql.numbered("select ? + ? as sum"), [sql.int(2), sql.int(3)])?)[0].int("sum")}")
+
+    // Types by OID, read as text from the server.
+    const kinds = await db.query("select true as bool, 7::int2 as int2, 70000::int4 as int4, 9000000000::int8 as int8, 1.5::float4 as float4, 'NaN'::float8 as nan, '-Infinity'::float8 as neg_inf, 12345678901234567890.0123::numeric as numeric, 'tëxt'::text as text, 'v'::varchar(3) as varchar, 'c'::char(3) as char, 'n'::name as name, '\\x00ff'::bytea as bytea, '2024-03-09'::date as date, '2024-03-09 14:05:00.123456'::timestamp as timestamp, '2024-03-09 14:05:00.25+01'::timestamptz as timestamptz, '14:05'::time as time, '1 day 02:00'::interval as interval, '\{\"a\": [1, 2]\}'::json as json, '\{\"b\": null\}'::jsonb as jsonb, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid as uuid, array[1, 2, 3] as int_array, array['a', 'b c'] as text_array, null::int as nothing")?
+    const k = kinds[0].copy()
+    for i in 0..k.len() {
+        print("  {k.columns()[i]}: {k.at(i)}")
+    }
+    print("as values: {k.get("bool").as_bool()} {k.get("int8").as_int()} {k.get("float4").as_real()} {k.real("nan") != k.real("nan")} {k.get("numeric").as_text()}")
+    print("datetime: {k.datetime("timestamp")?} {k.datetime("timestamptz")?} {k.datetime("date")?}")
+    print("json: {k.json("json")?.get("a").at(1)} {k.json("jsonb")?} {k.json("nothing")?}")
+    print("null: {k.is_null("nothing")} {k.int("nothing")}")
+    const echo = await db.query("select $1 as a, $2 as b, $3 as c, $4 as d, $5 as e, $6 as f, $7::date as g", [sql.Value.Null, sql.int(-7), sql.real(2.5), sql.text("it's"), sql.blob([]), sql.boolean(false), sql.text("2024-02-29")])?
+    show(echo)
+    const zero = 0.0
+    show(await db.query("select $1 as nan, $2 as inf, $3 as big", [sql.real(zero / zero), sql.real(1.0 / zero), sql.real(1e300)])?)
+    print("none: {(await db.query("select * from uni_test_people where id = $1", [sql.int(99)])?).len}")
+    print("many: {(await db.query("select sum(g) as s, count(*) as n from generate_series(1, 20000) g")?)[0]}")
+    var big = 0
+    for row in await db.query("select g, repeat('x', 100) as pad from generate_series(1, 20000) g")? {
+        big += row.int("g")
+    }
+    print("20000 rows, sum {big}")
+
+    // Transactions.
+    print("commit: {await db.transaction((tx) => add_pair(tx, "Ed", "Flo"))}")
+    print("rollback: {await db.transaction((tx) => add_pair(tx, "Gus", "Ada"))}")
+    const undone = await db.transaction(async (tx) => {
+        await tx.exec("delete from uni_test_people")?
+        print("  inside: {(await tx.query("select count(*) as n from uni_test_people")?)[0].int("n")} people")
+        return error("not today")
+    })
+    print("rollback: {undone}")
+    const swallowed = await db.transaction(async (tx) => {
+        _ = await tx.exec("insert into uni_test_people (name) values ($1)", [sql.text("Ada")])
+        print("  after a failed statement: {await tx.query("select 1")}")
+    })
+    print("swallowed: {swallowed}")
+    // A transaction gives back what its body returns.
+    const id = await db.transaction(async (tx) => {
+        const added = await tx.query("insert into uni_test_people (name, age) values ($1, $2) returning id", [sql.text("Hal"), sql.int(9)])?
+        return added[0].int("id")
+    })?
+    const name = await db.transaction<String>(async (tx) => {
+        const rows = await tx.query("select name from uni_test_people where id = $1", [sql.int(id)])?
+        return rows[0].text("name")
+    })?
+    print("added in a transaction: {name}")
+    await db.exec("delete from uni_test_people where id = $1", [sql.int(id)])?
+    print("people: {await total(Box.new(db.copy()))?}")
+    // A transaction whose task is cancelled is rolled back: its connection is closed, and the
+    // pool goes on.
+    const waiting = db.transaction(async (tx) => {
+        await tx.exec("insert into uni_test_people (name) values ($1)", [sql.text("Cancelled")])?
+        await tx.query("select pg_sleep(10)")?
+    })
+    await time.sleep(300)
+    waiting.cancel()
+    print("after a cancelled transaction: {await total(Box.new(db.copy()))?} people")
+
+    // Several tasks at once share the pool's three connections.
+    var tasks: List<Task<Result<i64>>> = []
+    for i in 0..9 {
+        tasks.push(slow(db, i))
+    }
+    var pids = Set<i64>.new()
+    while tasks.len > 0 {
+        pids.insert(await tasks.remove(0)?)
+    }
+    print("9 queries on {pids.len} connections")
+
+    // Errors give PostgreSQL's message, SQLSTATE, position, detail and hint.
+    print(await db.exec("selct * from uni_test_people"))
+    print(await db.query("select * from nobody"))
+    const dup = await db.exec("insert into uni_test_people (name) values ($1)", [sql.text("Ada")])
+    print(dup)
+    print("sqlstate: {postgres.sqlstate(dup.err()!)} {postgres.sqlstate(error("other"))}, duplicate key: {postgres.is_duplicate_key(dup.err()!)}")
+    print(await db.exec("insert into uni_test_people (name) values (null)"))
+    print(await db.query("select nme from uni_test_people"))
+    print(await db.exec("insert into uni_test_people (name, age) values ($1, $2)", [sql.text("Mo")]))
+    print(await db.query("select 1 / $1::int", [sql.int(0)]))
+    print(await db.query("select 1; select 2"))
+    print(await db.exec("select $1::int", [sql.text("nope")]))
+    print(await db.exec(""))
+    print(await db.exec("do $$ begin raise notice 'a notice is not an error'; end $$"))
+    print(await db.exec("select * from uni_test_people where name = 'a long statement that does not fit in one message' and nothing"))
+    print("still works: {(await db.query("select 2 as two")?)[0]}")
+
+    // Notifications.
+    const l = await db.listen("uni_test_channel")?
+    await db.notify("uni_test_channel", "hello")?
+    await db.exec("notify uni_test_channel, 'again'")?
+    const n1 = (await l.receive()?)!
+    const n2 = (await l.receive()?)!
+    print("notified: {n1.channel} {n1.payload}, {n2.payload}")
+    const other = l.copy()
+    l.close()
+    print("listener closed: {await other.receive()}")
+
+    // Time limits: a read that waits too long, and the server's statement_timeout.
+    const quick = await postgres.connect("{url}{sep}timeout_ms=200&statement_timeout=5000")?
+    const late = await quick.query("select pg_sleep(1)")
+    print("timed out: {net.is_timeout(late.err()!)}")
+    print("then: {(await quick.query("select 3 as three")?)[0]}")
+    const limited = await postgres.connect("{url}{sep}statement_timeout=100")?
+    print(await limited.query("select pg_sleep(2)"))
+    await quick.close()
+    await limited.close()
+
+    // query_timeout_ms: a cancel request stops the statement, and the connection goes on.
+    const capped = await postgres.connect("{url}{sep}query_timeout_ms=200&max_connections=1")?
+    const t0 = time.now_ms()
+    const cut = await capped.query("select pg_sleep(5)")
+    print("cancelled: {postgres.is_timeout(cut.err()!)} {postgres.sqlstate(cut.err()!)} in time: {time.now_ms() - t0 < 3000}")
+    print("same connection after: {(await capped.query("select 4 as four")?)[0]}")
+    // acquire_timeout_ms: the one connection is busy, so a second statement gives up.
+    var slow_cfg = capped.config()
+    slow_cfg.acquire_timeout_ms = 100
+    slow_cfg.query_timeout_ms = 0
+    const one = await postgres.connect_with(slow_cfg)?
+    const busy = one.query("select pg_sleep(0.5)")
+    await time.sleep(50)
+    const starved = await one.query("select 1")
+    print("starved: {postgres.is_timeout(starved.err()!)} {starved.err()!.message.contains("acquire_timeout_ms")}")
+    print("busy one: {(await busy).is_ok()}")
+    await one.close()
+    await capped.close()
+    // idle_timeout_ms and max_lifetime_ms: connections are replaced, not reused.
+    for option in ["idle_timeout_ms=50", "max_lifetime_ms=50"] {
+        const short = await postgres.connect("{url}{sep}{option}&max_connections=1")?
+        const p1 = (await short.query("select pg_backend_pid() as p")?)[0].int("p")
+        await time.sleep(150)
+        const p2 = (await short.query("select pg_backend_pid() as p")?)[0].int("p")
+        print("{option}: a new connection: {p1 != p2}")
+        await short.close()
+    }
+
+    // The blocking versions, here on a worker thread.
+    const d2 = db.copy()
+    print(await spawn(() => blocking(d2)))
+
+    // Bad connections.
+    print(await postgres.connect("postgres://postgres@127.0.0.1:1/x?connect_timeout=2"))
+    const unknown = await postgres.connect("{url}{sep}no_such_setting=1")
+    print("unknown setting: {postgres.sqlstate(unknown.err()!)} {unknown.err()!.message.ends_with("unrecognized configuration parameter \"no_such_setting\" (SQLSTATE 42704)")}")
+
+    await db.exec("drop table uni_test_people")?
+    const again = db.copy()
+    await db.close()
+    print("closed: {await again.query("select 1")}")
+    await again.close()
+    print("closed twice is fine")
+}

@@ -1,0 +1,9 @@
+// §15/checked: `uni run --release --checked` keeps the checks of a debug build in an
+// optimised program.
+// uni: run --release --checked
+// exit: 101
+fn main() {
+    var x: u8 = 250
+    x += 10
+    print(x)
+}

@@ -1,0 +1,18 @@
+// `Error { message: m }` builds the built-in error, like `error(m)`. It used to type-check and
+// then lose the message.
+fn f(n: i64): Result<i64> {
+    if n < 0 {
+        return Err(Error { message: "negative {n}" })
+    }
+    return n * 2
+}
+
+fn main() {
+    match f(-3) {
+        Ok(v) => print("ok {v}"),
+        Err(e) => print("err {e.message}"),
+    }
+    print(f(4) ?? -1)
+    const e = Error { message: "kept".copy() }
+    print(e.message)
+}

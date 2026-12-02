@@ -1,0 +1,5 @@
+error[E0112]: `area` is declared twice in `Shape`
+  --> compiler/tests/errors/interface_method_twice.uni:3:8
+   |
+ 3 |     fn area(self): f64
+   |        ^^^^ declared again here

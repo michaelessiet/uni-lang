@@ -1,0 +1,7 @@
+// An async function called from one that is not async: the error names its `_blocking` twin.
+import http
+
+fn main() {
+    const res = http.get("http://localhost/")
+    print(res)
+}

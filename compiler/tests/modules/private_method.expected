@@ -1,0 +1,11 @@
+error[E0508]: method `squared` of `Circle` is private to module `shapes.circle`
+  --> compiler/tests/modules/private_method/main.uni:6:13
+   |
+ 6 |     print(c.squared())
+   |             ^^^^^^^ used here
+   |
+  --> compiler/tests/modules/private_method/shapes/circle.uni:8:8
+   |
+ 8 |     fn squared(self): f64 {
+   |        ------- declared here without `pub`
+fix: add `pub` before `squared` in compiler/tests/modules/private_method/shapes/circle.uni

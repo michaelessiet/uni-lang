@@ -1,0 +1,13 @@
+// `drop` runs where the owner ends, so it cannot wait.
+struct Session {
+    id: i64
+
+    async fn drop(mut self) {
+        print("bye {self.id}")
+    }
+}
+
+fn main() {
+    const s = Session { id: 1 }
+    print(s.id)
+}

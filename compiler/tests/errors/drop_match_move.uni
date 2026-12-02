@@ -1,0 +1,24 @@
+// A `match` cannot take a part out of a value whose type has `drop`, even a temporary one.
+enum Lease {
+    Held(owner: String)
+    Free
+
+    fn drop(mut self) {
+        print("lease returned")
+    }
+}
+
+fn lease(): Lease {
+    return Lease.Held("ada")
+}
+
+fn keep(own name: String) {
+    print(name)
+}
+
+fn main() {
+    match lease() {
+        Held(owner) => keep(owner),
+        Free => {}
+    }
+}

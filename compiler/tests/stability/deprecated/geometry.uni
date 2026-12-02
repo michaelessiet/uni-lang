@@ -1,0 +1,50 @@
+//! Shapes, with some of the names they used to have.
+
+@deprecated("use `area`, which takes any shape", replace: "area")
+pub fn square_area(side: f64): f64 {
+    return side * side
+}
+
+pub fn area(side: f64): f64 {
+    return side * side
+}
+
+@deprecated("sizes are `f64` now")
+pub const UNIT: i64 = 1
+
+pub const ONE: f64 = 1.0
+
+@deprecated("use `Shape`", replace: "Shape")
+pub struct Figure {
+    pub sides: i64
+}
+
+pub struct Shape {
+    pub sides: i64
+    @deprecated("use `sides`", replace: "sides")
+    pub edges: i64 = 0
+
+    @deprecated("use `count`", replace: "count")
+    pub fn number(self): i64 {
+        return self.sides
+    }
+
+    pub fn count(self): i64 {
+        return self.sides
+    }
+}
+
+pub enum Kind {
+    @deprecated("use `Polygon`", replace: "Polygon")
+    Poly
+    Polygon
+    Circle
+}
+
+// Uses in this file do not warn.
+pub fn unit_square(): Figure {
+    return Figure { sides: UNIT * 4 }
+}
+
+@deprecated("use `Shape`", replace: "Shape")
+pub type Square = Shape

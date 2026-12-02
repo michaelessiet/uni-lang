@@ -1,0 +1,5 @@
+error[E0001]: expected an expression, found the end of the line
+  --> compiler/tests/conformance/03_no_continue_after_gt.uni:4:18
+   |
+ 4 |     const a = 3 >
+   |                  ^ expected an expression here

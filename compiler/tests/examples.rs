@@ -176,6 +176,39 @@ fn compiler_error_regressions() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Warnings: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`. They
+/// do not fail the check, and `uni fix` applies their safe fixes, after which none is left.
+#[test]
+fn warnings() {
+    let dir = std::env::temp_dir().join(format!("uni-warnings-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = vec![];
+    for name in error_files("compiler/tests/warnings") {
+        let file = format!("compiler/tests/warnings/{}.uni", name);
+        let out = uni(&["check", &file]);
+        let got = String::from_utf8_lossy(&out.stderr);
+        let want = read(&format!("compiler/tests/warnings/{}.expected", name));
+        if got != want || out.status.code() != Some(0) {
+            failures.push(format!("{}: exit status {:?}\n--- got\n{}--- want\n{}", name, out.status.code(), got, want));
+        }
+        let out = uni(&["check", "--json", &file]);
+        let got: Vec<Json> = String::from_utf8_lossy(&out.stdout).lines().map(|l| parse_json(l)).collect();
+        let want = parse_json(&read(&format!("compiler/tests/warnings/{}.json", name)));
+        if got.first() != Some(&want) || got.iter().any(|d| d.str("severity") != "warning") {
+            failures.push(format!("{}:\n got {:?}\nwant {:?}", name, got, want));
+        }
+        let copy = dir.join(format!("{}.uni", name));
+        std::fs::copy(root().join(&file), &copy).unwrap();
+        let fixed = uni(&["fix", copy.to_str().unwrap()]);
+        let after = uni(&["check", copy.to_str().unwrap()]);
+        if !fixed.status.success() || !after.status.success() || String::from_utf8_lossy(&after.stderr).contains("warning[") {
+            failures.push(format!("{}: `uni fix` left:\n{}", name, String::from_utf8_lossy(&after.stderr)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// "Applying a fix's edits to the file must make it compile."
 #[test]
 fn error_fixes_compile() {
@@ -222,6 +255,16 @@ fn apply_edits(src: &str, edits: &[Json]) -> String {
     lines.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
+/// The value of a `// KEY: value` line among the comments at the top of a source.
+fn directive(src: &str, key: &str) -> Option<String> {
+    let prefix = format!("// {}: ", key);
+    src.lines().take_while(|l| l.starts_with("//") || l.trim().is_empty()).find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_string()))
+}
+
+/// Each program runs (`uni run`) and prints its `.out`. As in the conformance suite, a
+/// `// uni: ARGS` line at the top replaces the command (`// uni: run --release`), a `.err`
+/// beside it is what it must write to standard error, and `// exit: N` its exit status (a
+/// panic is 101).
 #[test]
 fn regression_programs() {
     let dir = root().join("compiler/tests/programs");
@@ -233,13 +276,62 @@ fn regression_programs() {
             continue;
         }
         let rel = path.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
-        let out = uni(&["run", &rel]);
+        let src = std::fs::read_to_string(if path.is_dir() { path.join("main.uni") } else { path.clone() }).unwrap_or_default();
+        let words = directive(&src, "uni").unwrap_or_else(|| "run".to_string());
+        let mut args: Vec<&str> = words.split_whitespace().collect();
+        args.push(&rel);
+        let out = uni(&args);
         let want = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        let want_err = std::fs::read_to_string(path.with_extension("err")).ok();
+        let want_code: i32 = directive(&src, "exit").map(|c| c.parse().expect("exit status")).unwrap_or(0);
         let got = String::from_utf8_lossy(&out.stdout);
-        if got != want || !out.status.success() {
-            failures.push(format!("{}:\n--- got\n{}--- want\n{}--- stderr\n{}", rel, got, want, String::from_utf8_lossy(&out.stderr)));
+        // A release build reports itself on standard error; only the program's own text counts.
+        let got_err: String = String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.starts_with("built ")).map(|l| format!("{}\n", l)).collect();
+        let err_differs = want_err.as_ref().is_some_and(|w| *w != got_err);
+        if got != want || out.status.code() != Some(want_code) || err_differs {
+            failures.push(format!("{}: exit {:?}, want {}\n--- got\n{}--- want\n{}--- stderr\n{}", rel, out.status.code(), want_code, got, want, got_err));
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Programs about freeing and copying, under AddressSanitizer and its leak checker: cancelled
+/// tasks free what they hold, and generic code is never given what it cannot keep or copy.
+/// Each is built with clang and with gcc, whichever of them can build with
+/// `--sanitize=address,undefined` here: their UBSans check different things (only clang's
+/// reports `NULL + 0` and `memcpy(NULL, p, 0)`, which `empty_buffers` makes). Skipped where
+/// neither can.
+#[test]
+fn sanitized_programs() {
+    let mut failures = vec![];
+    let mut built = vec![];
+    for cc in ["clang", "gcc"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers"] {
+            let rel = format!("compiler/tests/programs/{}.uni", name);
+            let out = Command::new(env!("CARGO_BIN_EXE_uni"))
+                .args(["run", "--sanitize=address,undefined", &rel])
+                .current_dir(root())
+                .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+                .env("UNI_CC", cc)
+                .env_remove("UNI_CFLAGS")
+                .output()
+                .expect("run uni");
+            let got = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("cannot build with `--sanitize") {
+                eprintln!("skipped {}: {}", cc, stderr);
+                break;
+            }
+            if !built.contains(&cc) {
+                built.push(cc);
+            }
+            let want = read(&format!("compiler/tests/programs/{}.out", name));
+            if got != want || !out.status.success() || stderr.contains("Sanitizer") || stderr.contains("runtime error") {
+                failures.push(format!("{} ({}):\n--- got\n{}--- want\n{}--- stderr\n{}", rel, cc, got, want, stderr));
+            }
+        }
+    }
+    eprintln!("built with: {:?}", built);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
@@ -264,10 +356,12 @@ fn debug_traps() {
         ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":5:11"),
         ("fn main() {\n    const n = 70000\n    print(n as u16)\n}\n", "70000 does not fit in `u16`", ":3:11"),
         ("fn main() {\n    const z = 0\n    print(10 / z)\n}\n", "division by zero", ":3:11"),
+        // The remainder is 0, but C's `%` is undefined for it: a release build would crash.
+        ("fn main() {\n    const m: i32 = -2147483648\n    const d: i32 = -1\n    print(m % d)\n}\n", "integer overflow: -2147483648 % -1 does not fit in `i32`", ":4:11"),
         ("fn main() {\n    assert 1 + 1 == 3\n}\n", "assertion failed: 1 + 1 == 3", ":2:5"),
         ("fn main() {\n    var ages = Map<String, i64> { \"ana\": 31 }\n    ages[\"ben\"] += 1\n}\n", "the key is not in the map", ":3:5"),
         ("fn main() {\n    const sep = \"\"\n    print(\"a,b\".split(sep).count())\n}\n", "`split` needs a separator that is not empty", ":3:23"),
-        ("fn main() {\n    const m = Mutex.new(1)\n    m.lock() += m.lock()\n}\n", "this thread already holds this mutex", ":3:17"),
+        ("fn main() {\n    const m = Mutex.new(1)\n    const again = m\n    m.lock() += again.lock()\n}\n", "this thread already holds this mutex", ":4:5"),
         ("fn main() {\n    const c = Channel<i64>.new()\n    c.close()\n    c.send(1)\n}\n", "send on a closed channel", ":4:5"),
         // A `shared mut` object changed through one handle while a view made through another is used.
         (
@@ -303,6 +397,108 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":11:11",
         ),
+        // A view passed to a function value, which clears the list through another handle.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const show = (s: str) => {\n        b.items.clear()\n        print(s)\n    }\n    show(a.items[0])\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":9:9",
+        ),
+        // The same through an interface method.
+        (
+            "interface Sink {\n    fn take(self, text: str)\n}\n\nstruct Bag {\n    items: List<String>\n}\n\nstruct Wiper implements Sink {\n    bag: shared mut Bag\n\n    fn take(self, text: str) {\n        self.bag.items.clear()\n        print(text)\n    }\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const sink: Box<any Sink> = Box.new(Wiper { bag: a })\n    sink.take(a.items[0])\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":13:9",
+        ),
+        // A view a borrowed closure uses is held while the call it is given to runs.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn twice(bag: shared mut Bag, body: fn()) {\n    bag.items.clear()\n    body()\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    const first = a.items[0]\n    twice(b, () => print(first))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
+        // A function returning `&T` holds what it is given, as others do.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn pick(items: [String], bag: shared mut Bag): &String {\n    bag.items.clear()\n    return items[0]\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const x = pick(a.items, a)\n    print(x)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
+        // An operand changed by a later one.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn wipe(bag: shared mut Bag): String {\n    bag.items.clear()\n    return \"y {2}\"\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x {1}\"] }\n    const b = a\n    print(a.items[0] == wipe(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":6:5",
+        ),
+        // A mutable view, left behind by a change made through another handle. Its own
+        // changes do not stop it.
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    mut first = a.items[0]\n    first.push(2)\n    b.items.clear()\n    first.push(3)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:5",
+        ),
+        (
+            "struct Bag {\n    items: List<List<i64>>\n}\nfn main() {\n    const a = shared mut Bag { items: [[1], [2]] }\n    const b = a\n    for mut x in a.items {\n        x.push(2)\n        b.items.clear()\n        x.push(3)\n    }\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":10:9",
+        ),
+        // A `var` view made through a handle kept in another `shared mut` object depends on the place holding the handle.
+        (
+            "struct Inner {\n    name: String\n}\n\nstruct Outer {\n    inner: shared mut Inner\n}\n\nfn main() {\n    const a = shared mut Outer { inner: shared mut Inner { name: \"x\".copy() } }\n    const b = a\n    var v = a.inner.name\n    b.inner = shared mut Inner { name: \"y\".copy() }\n    print(v)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":14:5",
+        ),
+        // An operand reached through a handle worked out by an index is held while the next one runs.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const bags = [shared mut Bag { items: [\"x\".copy()], lists: [] }]\n    const b = bags[0]\n    print(bags[0].items[0] == \"{wipe(b)}\")\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        // A `var` view given to a call is held while the call runs, wherever it points now.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn show(text: str, bag: shared mut Bag) {\n    wipe(bag)\n    print(text)\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    var v = a.items[0]\n    v = a.items[1]\n    show(v, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        // What a builtin is given is held while its later arguments run.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    a.lists[0].push(wipe(b))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":8:5",
+        ),
+        // A view used after a call in the same statement is checked where it is used.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    const first = a.items[0]\n    print(wipe(b) + first.len)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":16:21",
+        ),
+        // So is the element a step of an iterator chain is given.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    print(a.items.iter().map((s) => wipe(b) + s.len).sum())\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":15:47",
+        ),
+        // A call is given a view through a closure and changes what it points into through a `mut` argument.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn grow(mut items: List<String>, body: fn()) {\n    items.clear()\n    body()\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    const first = a.items[0]\n    grow(mut b.items, () => print(first))\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":21:14",
+        ),
+        // An assignment through a mutable view, whose value changed what the view points into.
+        (
+            "struct Bag {\n    items: List<String>\n    lists: List<List<i64>>\n}\n\nfn wipe(bag: shared mut Bag): i64 {\n    bag.items.clear()\n    bag.lists.clear()\n    return 0\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy(), \"y\".copy()], lists: [[1]] }\n    const b = a\n    mut l = a.lists[0]\n    l[0] = wipe(b)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":16:10",
+        ),
+        // A view into a `shared` object whose handle is kept in a `shared mut` one.
+        (
+            "struct Label {\n    text: String\n}\n\nstruct Outer {\n    label: shared Label\n}\n\nfn main() {\n    const a = shared mut Outer { label: shared Label { text: \"x\".copy() } }\n    const b = a\n    const t = a.label.text\n    b.label = shared Label { text: \"y\".copy() }\n    print(t)\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":14:5",
+        ),
+        // A deferred expression checks the views it uses when it runs.
+        (
+            "struct Bag {\n    items: List<String>\n}\n\nfn main() {\n    const a = shared mut Bag { items: [\"x\".copy()] }\n    const b = a\n    const first = a.items[0]\n    defer print(first)\n    b.items.clear()\n}\n",
+            "a `shared mut` value was changed while a view of it was still in use",
+            ":9:11",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));
@@ -312,6 +508,33 @@ fn debug_traps() {
         assert_eq!(out.status.code(), Some(101), "{}", stderr);
         assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
     }
+    // A plain release build keeps the `shared mut` checks, at the same places.
+    for (i, (src, msg, at)) in cases.iter().enumerate().skip(10) {
+        let path = dir.join(format!("release{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        let out = uni(&["run", "--release", path.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "case {}: {}", i, stderr);
+        assert!(stderr.contains(msg) && stderr.contains(at), "case {}: {}", i, stderr);
+    }
+    // A release build leaves out the checks that cannot fail, with their counters: the loop
+    // over `node.children` calls `visit`, which changes only `visits`. A debug build has them.
+    let path = dir.join("visit.uni");
+    std::fs::write(&path, "struct Node {\n    visits: i64\n    children: List<shared mut Node>\n}\n\nfn visit(node: shared mut Node): i64 {\n    node.visits += 1\n    var n = 1\n    for child in node.children {\n        n += visit(child)\n    }\n    return n\n}\n\nfn main() {\n    const root = shared mut Node { visits: 0, children: [] }\n    root.children.push(shared mut Node { visits: 0, children: [] })\n    print(visit(root))\n}\n").unwrap();
+    for (release, counted) in [(true, false), (false, true)] {
+        let c = dir.join("visit.c");
+        let mut args = vec!["build", "--emit-c", path.to_str().unwrap(), "-o", c.to_str().unwrap()];
+        if release {
+            args.insert(1, "--release");
+        }
+        let built = uni(&args);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let text = std::fs::read_to_string(&c).unwrap();
+        assert_eq!(text.contains("->ver[") || text.contains("uni_view_check(uni_ver"), counted, "release {}:\n{}", release, text);
+    }
+    // And never stops a program the compiler accepts through one handle.
+    let out = uni(&["run", "--release", "compiler/tests/programs/shared_mut_views.uni"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), read("compiler/tests/programs/shared_mut_views.out"), "{}", String::from_utf8_lossy(&out.stderr));
     // `--checked` keeps the checks in an optimised build.
     let path = dir.join("checked.uni");
     std::fs::write(&path, cases[10].0).unwrap();
@@ -319,6 +542,120 @@ fn debug_traps() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(101), "{}", stderr);
     assert!(stderr.contains(cases[10].1), "{}", stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §15/traps §15/bounds: every build stops on an index or slice out of bounds, with the same
+/// message at the same place: a debug build, a plain release build and a `--checked` one. A
+/// release build's `for` loop that tests its range once, before the loop, still stops at the
+/// index that is out of bounds, after the passes before it.
+#[test]
+fn bounds_traps_in_every_build() {
+    let dir = std::env::temp_dir().join(format!("uni-bounds-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    const items = List<i64>.filled(0, 3)\n    var i = 3\n    print(items[i])\n}\n", "index 3 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var items = [1, 2, 3]\n    var i = -1\n    items[i] = 4\n}\n", "index -1 is out of bounds for length 3", ":4:5"),
+        ("fn at(items: [i64], i: i64): i64 {\n    return items[i]\n}\nfn main() {\n    print(at([1, 2], 2))\n}\n", "index 2 is out of bounds for length 2", ":2:12"),
+        ("fn main() {\n    const text = \"abc\"\n    var i = 5\n    print(text[i])\n}\n", "index 5 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var name = String.new()\n    name.push(\"ab\")\n    print(name[2])\n}\n", "index 2 is out of bounds for length 2", ":4:11"),
+        ("fn main() {\n    const items = List<i64>.filled(0, 3)\n    var hi = 4\n    print(items[1..hi])\n}\n", "slice 1..4 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    const text = \"abc\"\n    var lo = 2\n    print(text[lo..1])\n}\n", "slice 2..1 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    const items = [1, 2, 3]\n    var hi = 3\n    print(items[0..=hi])\n}\n", "slice 0..4 is out of bounds for length 3", ":4:11"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    items.swap(0, 3)\n}\n", "index 3 is out of bounds for length 3", ":3:5"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    items.insert(4, 1)\n}\n", "insert position 4 is out of bounds for length 3", ":3:5"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 3)\n    print(items.remove(3))\n}\n", "index 3 is out of bounds for length 3", ":3:11"),
+        // Loops over the indexes, whose range a release build tests before the loop.
+        ("fn main() {\n    const items = [1, 2, 3]\n    var n = 3\n    for i in 0..=n {\n        print(items[i])\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:15"),
+        ("fn main() {\n    var items = List<i64>.filled(7, 3)\n    var n = 5\n    for i in (1..n).step(2) {\n        items[i] += 1\n        print(items.len)\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:9"),
+        ("fn sum(items: [i64], lo: i64): i64 {\n    var s = 0\n    for i in lo..items.len {\n        s += items[i]\n    }\n    return s\n}\nfn main() {\n    print(sum([1, 2], -1))\n}\n", "index -1 is out of bounds for length 2", ":4:14"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("bounds{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release"], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+        }
+    }
+    // What ran before the index out of bounds ran, in a release build too.
+    let out = uni(&["run", "--release", dir.join("bounds11.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n2\n3\n");
+    let out = uni(&["run", "--release", dir.join("bounds12.uni").to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §14/get-unchecked-builds: `get_unchecked` out of bounds stops a debug build, `uni test`
+/// and a `--checked` build as `x[i]` does; a plain release build leaves its check out of the C
+/// and keeps the one of `x[i]` beside it.
+#[test]
+fn get_unchecked_is_checked_outside_release() {
+    let dir = std::env::temp_dir().join(format!("uni-unchecked-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    var items = [1, 2, 3]\n    var i = 3\n    unsafe {\n        print(items.get_unchecked(i))\n    }\n}\n", "index 3 is out of bounds for length 3", ":5:15"),
+        ("fn main() {\n    var items = List<i64>.filled(0, 2)\n    var i = 2\n    unsafe {\n        items.get_unchecked(i) = 1\n    }\n}\n", "index 2 is out of bounds for length 2", ":5:9"),
+        ("fn main() {\n    const text = \"abc\"\n    var hi = 4\n    unsafe {\n        print(text.get_unchecked(1..hi))\n    }\n}\n", "slice 1..4 is out of bounds for length 3", ":5:15"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("unchecked{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+        }
+    }
+    let path = dir.join("unchecked_test.uni");
+    std::fs::write(&path, "fn third(items: [i64]): i64 {\n    unsafe {\n        return items.get_unchecked(2)\n    }\n}\n\ntest \"third\" {\n    assert third([1, 2]) == 0\n}\n").unwrap();
+    let out = uni(&["test", path.to_str().unwrap()]);
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success() && all.contains("index 2 is out of bounds for length 2"), "{}", all);
+    // The C of a release build: `items[i]` is checked, `items.get_unchecked(j)` is not.
+    let path = dir.join("emit.uni");
+    std::fs::write(&path, "fn pick(items: [i64], i: i64, j: i64): i64 {\n    unsafe {\n        return items[i] + items.get_unchecked(j)\n    }\n}\n\nfn main() {\n    print(pick([1, 2, 3], 0, 2))\n}\n").unwrap();
+    for (release, checks) in [(true, 1), (false, 2)] {
+        let c = dir.join("emit.c");
+        let mut args = vec!["build", "--emit-c", path.to_str().unwrap(), "-o", c.to_str().unwrap()];
+        if release {
+            args.insert(1, "--release");
+        }
+        let built = uni(&args);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let text = std::fs::read_to_string(&c).unwrap();
+        let start = text.find("fn_pick(uni_Slice_i64 items_, int64_t i_, int64_t j_) {").expect("pick");
+        let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
+        assert_eq!(body.matches("uni_check_index(").count(), checks, "release {}:\n{}", release, body);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file of tests has no `main`: `uni check` and `uni test` take it, and `uni build` (with
+/// `--emit-c` too) and `uni run` say that a program needs one.
+#[test]
+fn tests_without_main() {
+    let dir = std::env::temp_dir().join(format!("uni-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("only_tests.uni");
+    std::fs::write(&path, "test \"adds\" {\n    assert 1 + 1 == 2\n}\n").unwrap();
+    let p = path.to_str().unwrap();
+    let exe = dir.join("only_tests");
+    assert!(uni(&["check", p]).status.success());
+    assert!(uni(&["test", p]).status.success());
+    for args in [vec!["build", "--emit-c", p, "-o", "-"], vec!["build", p, "-o", exe.to_str().unwrap()], vec!["run", p]] {
+        let out = uni(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{:?}: {}", args, stderr);
+        assert!(stderr.contains("E0502") && stderr.contains("uni test"), "{:?}: {}", args, stderr);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -398,7 +735,26 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Every program in the repository is in the canonical format, so formatting changes nothing.
 #[test]
 fn formatting_is_canonical() {
-    let out = uni(&["fmt", "--check", "examples", "compiler/tests", "bench"]);
+    // The conformance suite's syntax errors are not programs the formatter could keep the
+    // meaning of; every other file of it is checked.
+    let mut paths: Vec<String> = ["examples", "bench"].iter().map(|s| s.to_string()).collect();
+    for entry in std::fs::read_dir(root().join("compiler/tests")).unwrap() {
+        let p = entry.unwrap().path();
+        let rel = p.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
+        if p.is_dir() && !rel.ends_with("/conformance") {
+            paths.push(rel);
+        }
+    }
+    for entry in std::fs::read_dir(root().join("compiler/tests/conformance")).unwrap() {
+        let p = entry.unwrap().path();
+        let syntax_error = std::fs::read_to_string(p.with_extension("expected")).map(|e| e.contains("error[E0001]")).unwrap_or(false);
+        if (p.is_dir() || p.extension().is_some_and(|e| e == "uni")) && !syntax_error {
+            paths.push(p.strip_prefix(root()).unwrap().to_str().unwrap().to_string());
+        }
+    }
+    let mut args = vec!["fmt", "--check"];
+    args.extend(paths.iter().map(|s| s.as_str()));
+    let out = uni(&args);
     assert!(out.status.success(), "not formatted:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
@@ -424,6 +780,22 @@ fn formatting_messy_input() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A multi-line string that never ends is left alone: formatting it again would add a line each
+/// time (found by uni-fuzz).
+#[test]
+fn formatting_refuses_unterminated_string() {
+    let dir = std::env::temp_dir().join(format!("uni-fmt-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("open.uni");
+    let text = "fn main() {\n    const s: String = \"\"\"\n        abc\n        last ";
+    std::fs::write(&file, text).unwrap();
+    let out = uni(&["fmt", file.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unterminated multi-line string"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `uni explain`: every wrong example fails with exactly its code; every right one compiles.
 #[test]
 fn explain_examples() {
@@ -437,11 +809,15 @@ fn explain_examples() {
         let (code, kind) = name.split_once('_').unwrap();
         let r = uni(&["check", path.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&r.stderr).to_string();
-        if kind == "right" && !r.status.success() {
-            failures.push(format!("{} right example does not compile:\n{}", code, stderr));
+        if kind == "right" && (!r.status.success() || stderr.contains("warning[")) {
+            failures.push(format!("{} right example does not compile, or warns:\n{}", code, stderr));
         }
         if kind == "wrong" {
-            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[")).map(|l| &l[..5]).collect();
+            // An error's wrong example fails with its code; a warning's builds and warns.
+            if code.starts_with('W') && !r.status.success() {
+                failures.push(format!("{} wrong example does not compile:\n{}", code, stderr));
+            }
+            let codes: std::collections::BTreeSet<&str> = stderr.lines().filter_map(|l| l.strip_prefix("error[").or_else(|| l.strip_prefix("warning["))).map(|l| &l[..5]).collect();
             if codes.len() != 1 || !codes.contains(code) {
                 failures.push(format!("{} wrong example reports {:?}", code, codes));
             }
@@ -517,7 +893,8 @@ fn build_cache() {
         }
         String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
     };
-    let entries = || std::fs::read_dir(&cache).map(|d| d.count()).unwrap_or(0);
+    // Executables: the files at the top. Object files and the runtime are in folders below.
+    let entries = || std::fs::read_dir(&cache).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count()).unwrap_or(0);
     std::fs::write(&file, "fn main() {\n    print(1)\n}\n").unwrap();
     assert_eq!(run(true), "1\n");
     assert_eq!(entries(), 0, "UNI_NO_CACHE=1 stores nothing");
@@ -636,6 +1013,8 @@ fn packages() {
     assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
     std::fs::rename(base.join("json.away"), &json).unwrap();
     assert!(ok(&run(&app, "uni", &["deps"])).contains("json 1.1.0"));
+    // `uni fetch` downloads what the lock names; here it is all cached already.
+    ok(&run(&app, "uni", &["fetch"]));
     // `update` moves to the newest release with the same major version, never 2.0.0.
     assert!(ok(&run(&app, "uni", &["update", "json"])).contains("json 1.0.0 -> 1.1.0"));
     // A cache that no longer matches the lock is refused.
@@ -679,6 +1058,45 @@ fn standard_input() {
     let out = child.wait_with_output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n2\nNone\n", "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `args` with real command-line arguments: `parse_or_exit` prints the help or the error and
+/// exits; and `log.from_env` reads `UNI_LOG` and `UNI_LOG_FORMAT`.
+#[test]
+fn args_and_log_in_a_program() {
+    let dir = std::env::temp_dir().join(format!("uni-args-log-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tool.uni");
+    let src = "import args\nimport log\nimport os\n\nfn main() {\n    var p = args.parser(\"tool\", about: \"Says hello.\")\n    p.flag(\"loud\", short: \"l\", help: \"Shout\")\n    p.positional(\"name\")\n    const a = p.parse_or_exit(os.args())\n    const l = log.from_env(time: false)\n    l.debug(\"parsed\", [(\"name\", a.get(\"name\") ?? \"\".copy())])\n    l.info(\"hello\")\n    print(if a.flag(\"loud\") { \"HELLO\" } else { \"hello\" })\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let file = path.to_str().unwrap();
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_uni"));
+        c.arg("run").arg(file).args(args).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"));
+        c.env_remove("UNI_LOG").env_remove("UNI_LOG_FORMAT");
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (code, out, err) = run(&["ada", "-l"], &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "HELLO\n", "INFO  hello\n"));
+    let (code, out, _) = run(&["--help"], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("Usage: tool [options] <name>\n\nSays hello.\n"), "{}", out);
+    let (code, out, err) = run(&["ada", "--lod"], &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(err, "error: unknown option `--lod`; did you mean `--loud`?\nRun `tool --help` for more.\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "debug")]);
+    assert_eq!(err, "DEBUG parsed name=ada\nINFO  hello\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "warn")]);
+    assert_eq!(err, "");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG_FORMAT", "json")]);
+    assert_eq!(err, "{\"level\":\"info\",\"msg\":\"hello\"}\n");
+    let (_, _, err) = run(&["ada"], &[("UNI_LOG", "loud")]);
+    assert!(err.starts_with("WARN  ignoring UNI_LOG: unknown log level \"loud\""), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------- a small JSON reader for comparing diagnostics ----------

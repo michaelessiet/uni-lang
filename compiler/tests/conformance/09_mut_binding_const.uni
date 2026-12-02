@@ -1,0 +1,14 @@
+// §9.2/mut-binding: a `mut` binding changes the matched value in place, so the scrutinee must
+// be something that can be modified.
+enum Shape {
+    Group(items: List<i64>)
+    Dot
+}
+
+fn main() {
+    const g = Shape.Group([1])
+    match g {
+        Group(mut items) => items.push(2)
+        Dot => {}
+    }
+}

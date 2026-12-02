@@ -31,7 +31,7 @@ calls, constants, attributes, numbers, characters, comments, strings with escape
 A keyword after a dot or before a colon is not marked as a keyword.
 
 Name the language (`language-uni`). Auto-detection is a guess: among highlight.js's common
-languages it picks Uni for about three quarters of the real files, and with all 190
+languages it picks Uni for about four files in five, and with all 190
 languages loaded it is unreliable.
 
 ## Test

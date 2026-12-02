@@ -1,0 +1,19 @@
+// A `match` on a temporary whose arms give views of literal arrays: the arrays live until the
+// end of the statement, past the hidden variable that holds the matched value.
+enum E {
+    A
+    B(s: String)
+}
+
+fn count(xs: [String]): i64 {
+    var n = 0
+    for x in xs {
+        n += x.len
+    }
+    return n
+}
+
+fn main() {
+    print(count(match E.B("x") { A => ["d"], B(_) => ["e", "fg"] }))
+    print(count(match E.A { A => ["hij"], B(s) => [s.copy()] }))
+}

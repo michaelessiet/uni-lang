@@ -1,0 +1,246 @@
+//! Signals from the operating system, such as `SIGINT` from Ctrl-C and `SIGTERM` from a
+//! service manager, for a program that stops cleanly.
+//!
+//! `listen` catches signals and gives a `Listener` to wait on: in async code with `receive`, which
+//! waits in the event loop beside the other tasks, or on a thread with `receive_blocking`. While a
+//! listener holds a signal it no longer stops the program. When the last listener for a signal
+//! is closed or dropped, the signal does again what it does by default.
+//!
+//! ```uni,no_run
+//! import http
+//! import signal
+//!
+//! async fn main(): Result<void> {
+//!     const stop = signal.shutdown()?       // SIGINT and SIGTERM
+//!     var r = http.Router {}
+//!     const server = http.listen(8080)?
+//!     const serving = server.serve(r)
+//!     const sig = await stop.receive()?
+//!     print("got {sig}, stopping")
+//!     server.stop()
+//!     await serving?
+//! }
+//! ```
+import sys
+
+/// The signals a program can listen for. Their numbers differ between systems; `number` gives
+/// this system's.
+pub enum Signal implements Display {
+    /// `SIGINT`: Ctrl-C in a terminal.
+    Interrupt
+    /// `SIGTERM`: the polite request to stop, from `kill` or a service manager.
+    Terminate
+    /// `SIGHUP`: the terminal closed; daemons often take it as "read the configuration again".
+    Hangup
+    /// `SIGQUIT`: Ctrl-\ in a terminal.
+    Quit
+    /// `SIGUSR1`, for whatever the program wants.
+    User1
+    /// `SIGUSR2`, for whatever the program wants.
+    User2
+    /// `SIGWINCH`: the terminal changed size.
+    WindowChange
+    /// `SIGALRM`: a timer set with `alarm` ran out.
+    Alarm
+
+    /// The name in the system's terms, as `SIGINT`.
+    pub fn display(self): String {
+        return match self {
+            Interrupt => "SIGINT",
+            Terminate => "SIGTERM",
+            Hangup => "SIGHUP",
+            Quit => "SIGQUIT",
+            User1 => "SIGUSR1",
+            User2 => "SIGUSR2",
+            WindowChange => "SIGWINCH",
+            Alarm => "SIGALRM",
+        }
+    }
+
+    /// This system's number for the signal, as 15 for `SIGTERM`.
+    pub fn number(self): i64 {
+        return sys.signal_number(index(self))
+    }
+}
+
+/// The ends of a listener's pipe, closed when the last copy of the listener is dropped.
+struct Ends {
+    read_fd: i64 = -1
+    write_fd: i64 = -1
+
+    fn drop(mut self) {
+        if self.read_fd >= 0 {
+            sys.signal_close(self.read_fd, self.write_fd)
+        }
+    }
+}
+
+/// Signals caught for the program to take one at a time, in the order they came. Copies refer
+/// to the same listener. A signal that arrives more often than it is taken may be counted once.
+pub struct Listener {
+    ends: Mutex<Ends>
+
+    /// Waits for the next signal, without blocking other tasks.
+    pub async fn receive(self): Result<Signal> {
+        while true {
+            const fd = self.fd()?
+            const got = await sys.read_async(fd, 0, 1, 0)?
+            if got.len == 1 {
+                if const s = from_number(got[0] as i64) {
+                    return s
+                }
+            } else {
+                return error("the signal listener was closed")
+            }
+        }
+        return error("the signal listener was closed")
+    }
+
+    /// `receive` for code that is not async: waits on this thread.
+    @blocking
+    pub fn receive_blocking(self): Result<Signal> {
+        while true {
+            const fd = self.fd()?
+            const got = sys.read(fd, 0, 1, 0)?
+            if got.len == 1 {
+                if const s = from_number(got[0] as i64) {
+                    return s
+                }
+            } else {
+                return error("the signal listener was closed")
+            }
+        }
+        return error("the signal listener was closed")
+    }
+
+    /// A signal that has arrived and not been taken, without waiting.
+    pub fn try_receive(self): Signal? {
+        const fd = self.ends.lock().read_fd
+        if fd < 0 {
+            return None
+        }
+        while true {
+            const n = sys.signal_poll(fd)
+            if n == 0 {
+                return None
+            }
+            if const s = from_number(n) {
+                return s
+            }
+        }
+        return None
+    }
+
+    /// The old name of `receive`.
+    @deprecated("use `receive`, as for channels and other messages", replace: "receive")
+    pub async fn next(self): Result<Signal> {
+        return await self.receive()
+    }
+
+    /// The old name of `receive_blocking`.
+    @deprecated("use `receive_blocking`", replace: "receive_blocking")
+    @blocking
+    pub fn next_blocking(self): Result<Signal> {
+        return self.receive_blocking()
+    }
+
+    /// The old name of `try_receive`.
+    @deprecated("use `try_receive`", replace: "try_receive")
+    pub fn try_next(self): Signal? {
+        return self.try_receive()
+    }
+
+    /// Stops listening, for every copy; the signals do what they do by default again unless
+    /// another listener holds them. It takes the listener, as `close` does everywhere.
+    pub fn close(own self) {
+        const rfd = self.ends.lock().read_fd
+        const wfd = self.ends.lock().write_fd
+        self.ends.lock().read_fd = -1
+        self.ends.lock().write_fd = -1
+        if rfd >= 0 {
+            sys.signal_close(rfd, wfd)
+        }
+    }
+
+    fn fd(self): Result<i64> {
+        const fd = self.ends.lock().read_fd
+        if fd < 0 {
+            return error("the signal listener was closed")
+        }
+        return fd
+    }
+}
+
+/// Catches `signals` from now on, for the listener given to take them.
+///
+/// ```uni
+/// const l = signal.listen([signal.Signal.User1])?
+/// signal.raise(signal.Signal.User1)?
+/// assert l.receive_blocking()? == signal.Signal.User1
+/// assert l.try_receive() == None
+/// l.close()
+/// ```
+pub fn listen(signals: [Signal]): Result<Listener> {
+    const fds = sys.signal_listen()?
+    const l = Listener { ends: Mutex.new(Ends { read_fd: fds[0], write_fd: fds[1] }) }
+    for s in signals {
+        sys.signal_add(fds[1], s.number())?
+    }
+    return l
+}
+
+/// A listener for `SIGINT` and `SIGTERM`, the two ways a program is asked to stop.
+pub fn shutdown(): Result<Listener> {
+    return listen([Signal.Interrupt, Signal.Terminate])
+}
+
+/// Makes the program ignore a signal, as `nohup` does for `SIGHUP`. A signal a listener holds
+/// is left alone.
+pub fn ignore(s: Signal) {
+    sys.signal_set(s.number(), 1)
+}
+
+/// Gives a signal back its default action, undoing `ignore`. A signal a listener holds is left
+/// alone.
+pub fn reset(s: Signal) {
+    sys.signal_set(s.number(), 0)
+}
+
+/// Sends a signal to this program.
+pub fn raise(s: Signal): Result<void> {
+    return sys.signal_send(sys.pid(), s.number())
+}
+
+/// Sends a signal to the process `pid`. For a child started with `process`, `Child.signal`
+/// is safer: it does nothing once the child has been waited for.
+pub fn send(pid: i64, s: Signal): Result<void> {
+    return sys.signal_send(pid, s.number())
+}
+
+/// This program's process ID.
+pub fn pid(): i64 {
+    return sys.pid()
+}
+
+fn index(s: Signal): i64 {
+    return match s {
+        Interrupt => 0,
+        Terminate => 1,
+        Hangup => 2,
+        Quit => 3,
+        User1 => 4,
+        User2 => 5,
+        WindowChange => 6,
+        Alarm => 7,
+    }
+}
+
+fn from_number(n: i64): Signal? {
+    const all = [Signal.Interrupt, Signal.Terminate, Signal.Hangup, Signal.Quit, Signal.User1, Signal.User2, Signal.WindowChange, Signal.Alarm]
+    for s in all {
+        if s.number() == n {
+            return s
+        }
+    }
+    return None
+}

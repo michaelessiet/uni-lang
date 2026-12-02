@@ -1,0 +1,35 @@
+// Mutable views into a `shared mut` object. A debug build checks them against changes made
+// through other handles; changes made through the view, or through a view made from it, do
+// not stop it.
+
+struct Item {
+    list: List<i64> = []
+    count: i64 = 0
+}
+
+struct Bag {
+    items: List<Item>
+    total: i64 = 0
+}
+
+fn main() {
+    const a = shared mut Bag { items: [Item {}, Item {}] }
+    const b = a
+    for mut x in a.items {
+        mut inner = x.list
+        inner.push(1)
+        inner.push(2)
+        x.count += inner.len
+        // Another field, through another handle.
+        b.total += 1
+    }
+    mut first = a.items[0]
+    mut l = first.list
+    l.push(3)
+    first.count += 1
+    print("{a.items[0].count} {a.items[0].list} {b.items[1].list} {b.total}")
+    mut second = b.items[1]
+    second.count = 10
+    a.total += 1
+    print("{b.items[1].count} {a.total}")
+}

@@ -1,0 +1,6 @@
+error[E0003]: variant names use `PascalCase`
+  --> compiler/tests/conformance/03_naming_variant.uni:3:5
+   |
+ 3 |     red
+   |     ^^^ found `red`
+fix: rename `red` to `Red` (2 places)

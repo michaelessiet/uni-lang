@@ -1,0 +1,426 @@
+//! Comma-separated values (RFC 4180): reading records from text, a file or pieces as they
+//! arrive, and writing them with quotes where they are needed.
+//!
+//! Fields in double quotes may hold the delimiter, quotes (written twice) and line breaks.
+//! Records end at `\n` or `\r\n`; empty lines are skipped. Other delimiters, such as `\t` or
+//! `;`, and comment lines are set with `Options`.
+//!
+//! ```uni
+//! const rows = csv.parse("name,langs\nAda,\"uni, c\"\n\"Grace \"\"Amazing\"\" Hopper\",cobol\n")?
+//! assert rows.len == 3
+//! assert rows[1] == ["Ada", "uni, c"]
+//! assert rows[2][0] == "Grace \"Amazing\" Hopper"
+//!
+//! const t = csv.parse_table("id,name\n1,Ada\n2,Grace\n")?
+//! assert t.get(1, "name") == Some("Grace")
+//!
+//! assert csv.format_row(["a", "b,c", "say \"hi\""]) == "a,\"b,c\",\"say \"\"hi\"\"\"\n"
+//! ```
+import file
+
+/// How records are read and written.
+pub struct Options {
+    /// Between fields: `,` unless set, as `\t` for tab-separated values.
+    pub delimiter: u8 = ','
+    /// Around fields that hold the delimiter, quotes or line breaks.
+    pub quote: u8 = '"'
+    /// Lines that start with this byte are skipped when reading; 0 for none.
+    pub comment: u8 = 0
+    /// Spaces and tabs at the start of an unquoted field are dropped when reading.
+    pub trim_leading_space: bool = false
+    /// Every record must have as many fields as the first one; an error otherwise.
+    pub same_length: bool = false
+    /// The longest record allowed when reading, in bytes; 0 for no limit.
+    pub max_record: i64 = 0
+    /// Records are written with `\r\n` at the end instead of `\n`.
+    pub crlf: bool = false
+}
+
+/// Every record in `text`.
+pub fn parse(text: str, options: Options = Options {}): Result<List<List<String>>> {
+    var d = decoder(options)
+    var rows = d.feed_text(text)?
+    rows.extend(d.finish()?)
+    return rows
+}
+
+/// Records whose first one names the columns.
+pub struct Table {
+    /// The names in the first record.
+    pub header: List<String>
+    /// The records after it.
+    pub rows: List<List<String>>
+
+    /// The position of the column `name`, the first if several have it.
+    pub fn column(self, name: str): i64? {
+        for i, h in self.header {
+            if h == name {
+                return i
+            }
+        }
+        return None
+    }
+
+    /// The field of record `row` (from 0, after the header) in column `name`; `None` when the
+    /// row, the column or the field is not there.
+    pub fn get(self, row: i64, name: str): String? {
+        const c = self.column(name) ?? return None
+        if row < 0 || row >= self.rows.len || c >= self.rows[row].len {
+            return None
+        }
+        return self.rows[row][c].copy()
+    }
+
+    /// Each record as a map from the column names to its fields. A record shorter than the
+    /// header leaves the rest out.
+    pub fn maps(self): List<Map<String, String>> {
+        var out = List<Map<String, String>>.new()
+        for r in self.rows {
+            var m = Map<String, String>.new()
+            for i, f in r {
+                if i < self.header.len && !m.contains(self.header[i]) {
+                    m[self.header[i]] = f.copy()
+                }
+            }
+            out.push(m)
+        }
+        return out
+    }
+}
+
+/// `text` read as a header and the records after it; an error when there is no header.
+pub fn parse_table(text: str, options: Options = Options {}): Result<Table> {
+    var rows = parse(text, options)?
+    if rows.len == 0 {
+        return error("invalid CSV: there is no header")
+    }
+    const header = rows.remove(0)
+    return Table { header: header, rows: rows }
+}
+
+/// Reads records from pieces of text as they arrive, as from a socket: each `feed` gives the
+/// records that are complete so far, and `finish` the last one.
+pub struct Decoder {
+    options: Options
+    state: i64 = 0
+    field: List<u8> = List<u8>.new()
+    record: List<String> = List<String>.new()
+    record_bytes: i64 = 0
+    line: i64 = 1
+    record_line: i64 = 1
+    width: i64 = -1
+    // Whether the current line so far is a comment.
+    comment: bool = false
+
+    /// The records that end in `data`, with what came before it.
+    pub fn feed(mut self, data: [u8]): Result<List<List<String>>> {
+        var out = List<List<String>>.new()
+        const delim = self.options.delimiter
+        const quote = self.options.quote
+        var i = 0
+        while i < data.len {
+            const c = data[i]
+            if c == '\n' {
+                self.line += 1
+            }
+            if self.comment {
+                if c == '\n' {
+                    self.comment = false
+                    self.record_line = self.line
+                }
+                i += 1
+                continue
+            }
+            self.record_bytes += 1
+            self.check_size()?
+            if self.state == START {
+                // The start of a field.
+                if c == quote {
+                    self.state = QUOTED
+                } else if c == delim {
+                    self.end_field()?
+                } else if c == '\n' {
+                    self.end_record(mut out)?
+                } else if c == '\r' {
+                    self.state = CR
+                } else if c == self.options.comment && self.options.comment != 0 && self.record.len == 0 {
+                    self.comment = true
+                } else if self.options.trim_leading_space && (c == ' ' || c == '\t') {
+                    // Dropped.
+                } else {
+                    self.field.push(c)
+                    self.state = PLAIN
+                }
+            } else if self.state == PLAIN {
+                // Take the bytes up to the next one that matters in one step.
+                var j = i
+                while j < data.len && data[j] != delim && data[j] != '\n' && data[j] != '\r' {
+                    j += 1
+                }
+                if j > i {
+                    self.field.extend(data[i..j])
+                    self.record_bytes += j - i - 1
+                    self.check_size()?
+                    i = j
+                    continue
+                }
+                if c == delim {
+                    self.end_field()?
+                    self.state = START
+                } else if c == '\n' {
+                    self.end_record(mut out)?
+                } else {
+                    self.state = CR
+                }
+            } else if self.state == QUOTED {
+                var j = i
+                while j < data.len && data[j] != quote {
+                    if data[j] == '\n' && j > i {
+                        self.line += 1
+                    }
+                    j += 1
+                }
+                if j > i {
+                    self.field.extend(data[i..j])
+                    self.record_bytes += j - i - 1
+                    self.check_size()?
+                    i = j
+                    continue
+                }
+                self.state = QUOTE_IN_QUOTED
+            } else if self.state == QUOTE_IN_QUOTED {
+                // After a quote inside quotes: a second one is a quote, else the field ended.
+                if c == quote {
+                    self.field.push(quote)
+                    self.state = QUOTED
+                } else if c == delim {
+                    self.end_field()?
+                    self.state = START
+                } else if c == '\n' {
+                    self.end_record(mut out)?
+                } else if c == '\r' {
+                    self.state = CR
+                } else {
+                    return error("invalid CSV on line {self.line}: text after the closing quote of a field")
+                }
+            } else {
+                // After `\r` outside quotes: `\n` ends the record, anything else keeps the `\r`.
+                if c == '\n' {
+                    self.end_record(mut out)?
+                    i += 1
+                    continue
+                }
+                self.field.push('\r')
+                self.state = PLAIN
+                continue
+            }
+            i += 1
+        }
+        return out
+    }
+
+    /// `feed` for text.
+    pub fn feed_text(mut self, text: str): Result<List<List<String>>> {
+        return self.feed(text.bytes().to_list())
+    }
+
+    /// The last record, when the data did not end with a line break; an error if a quoted
+    /// field was left open.
+    pub fn finish(mut self): Result<List<List<String>>> {
+        var out = List<List<String>>.new()
+        if self.state == QUOTED {
+            return error("invalid CSV on line {self.record_line}: a quoted field is not closed")
+        }
+        if self.record.len > 0 || self.field.len > 0 || self.state == QUOTE_IN_QUOTED {
+            self.end_record(mut out)?
+        }
+        self.state = START
+        return out
+    }
+
+    fn check_size(self): Result<void> {
+        if self.options.max_record > 0 && self.record_bytes > self.options.max_record {
+            return error("invalid CSV on line {self.record_line}: a record is longer than {self.options.max_record} bytes")
+        }
+    }
+
+    fn end_field(mut self): Result<void> {
+        match String.from_utf8(self.field) {
+            Ok(s) => self.record.push(s),
+            Err(_) => return error("invalid CSV on line {self.record_line}: a field is not valid UTF-8"),
+        }
+        self.field.clear()
+    }
+
+    fn end_record(mut self, mut out: List<List<String>>): Result<void> {
+        // A line with nothing on it is skipped.
+        if self.record.len > 0 || self.field.len > 0 || self.state == QUOTE_IN_QUOTED {
+            self.end_field()?
+            if self.options.same_length {
+                if self.width < 0 {
+                    self.width = self.record.len
+                } else if self.record.len != self.width {
+                    return error("invalid CSV on line {self.record_line}: {self.record.len} fields where the first record has {self.width}")
+                }
+            }
+            var r = List<String>.new()
+            while const f = self.record.pop() {
+                r.push(f)
+            }
+            r.reverse()
+            out.push(r)
+        }
+        self.state = START
+        self.record_bytes = 0
+        self.record_line = self.line
+    }
+}
+
+const START: i64 = 0
+const PLAIN: i64 = 1
+const QUOTED: i64 = 2
+const QUOTE_IN_QUOTED: i64 = 3
+const CR: i64 = 4
+
+/// A `Decoder` that reads as `options` say.
+pub fn decoder(options: Options = Options {}): Decoder {
+    return Decoder { options: options }
+}
+
+/// Reads records from a file one at a time, so that a file of any size takes little memory.
+///
+/// ```uni
+/// import file
+/// import fs
+///
+/// const dir = file.temp_dir()?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// fs.write_text("{dir}/data.csv", "a,b\n1,\"two\nlines\"\n")?
+/// var r = csv.open("{dir}/data.csv")?
+/// assert r.next()? == Some(["a", "b"])
+/// assert r.next()? == Some(["1", "two\nlines"])
+/// assert r.next()? == None
+/// ```
+pub struct Reader {
+    file: file.File
+    d: Decoder
+    // The records read and not yet taken, last first.
+    ready: List<List<String>> = List<List<String>>.new()
+    ended: bool = false
+
+    /// The next record, or `None` after the last.
+    @blocking
+    pub fn next(mut self): Result<List<String>?> {
+        while self.ready.len == 0 {
+            if self.ended {
+                return None
+            }
+            const piece = self.file.read()?
+            if piece.len == 0 {
+                self.ready = self.d.finish()?
+                self.ended = true
+            } else {
+                self.ready = self.d.feed(piece)?
+            }
+            self.ready.reverse()
+        }
+        return self.ready.pop()
+    }
+}
+
+/// A `Reader` over the file at `path`.
+@blocking
+pub fn open(path: str, options: Options = Options {}): Result<Reader> {
+    return Reader { file: file.open(path)?, d: decoder(options) }
+}
+
+/// A `Reader` over a file already open.
+pub fn reader(own f: file.File, options: Options = Options {}): Reader {
+    return Reader { file: f, d: decoder(options) }
+}
+
+/// One record as a line of text, with its line break. A field is quoted when it holds the
+/// delimiter, the quote, a line break, or starts or ends with a space.
+pub fn format_row(fields: [str], options: Options = Options {}): String {
+    var out = String.new()
+    for i, f in fields {
+        if i > 0 {
+            out.push_char(options.delimiter as char)
+        }
+        write_field(mut out, f, options)
+    }
+    out.push(if options.crlf { "\r\n" } else { "\n" })
+    return out
+}
+
+/// Every record as text, each with its line break.
+///
+/// ```uni
+/// const rows: List<List<String>> = [["id", "note"], ["1", "line one\nline two"]]
+/// assert csv.format(rows) == "id,note\n1,\"line one\nline two\"\n"
+/// ```
+pub fn format(rows: [List<String>], options: Options = Options {}): String {
+    var out = String.new()
+    for r in rows {
+        out.push(format_row(r, options))
+    }
+    return out
+}
+
+/// Writes records to a file through a buffer. Call `close` (or `flush`) at the end.
+pub struct Writer {
+    w: file.Writer
+    options: Options
+
+    /// Writes one record.
+    @blocking
+    pub fn write_row(mut self, fields: [str]): Result<void> {
+        return self.w.write(format_row(fields, self.options))
+    }
+
+    /// Writes what the buffer holds to the file.
+    @blocking
+    pub fn flush(mut self): Result<void> {
+        return self.w.flush()
+    }
+
+    /// Flushes and closes the file.
+    @blocking
+    pub fn close(own self): Result<void> {
+        return self.w.close()
+    }
+}
+
+/// A `Writer` that makes (or empties) the file at `path`.
+@blocking
+pub fn create(path: str, options: Options = Options {}): Result<Writer> {
+    return Writer { w: file.writer(file.create(path)?), options: options }
+}
+
+fn write_field(mut out: String, f: str, options: Options) {
+    var needs = f.len > 0 && (f[0] == ' ' || f[0] == '\t' || f[f.len - 1] == ' ' || f[f.len - 1] == '\t')
+    if !needs {
+        for c in f.bytes() {
+            if c == options.delimiter || c == options.quote || c == '\n' || c == '\r' || (c == options.comment && options.comment != 0) {
+                needs = true
+                break
+            }
+        }
+    }
+    if !needs {
+        out.push(f)
+        return
+    }
+    const q = options.quote as char
+    out.push_char(q)
+    var from = 0
+    for i in 0..f.len {
+        if f[i] == options.quote {
+            out.push(f[from..i + 1])
+            out.push_char(q)
+            from = i + 1
+        }
+    }
+    out.push(f[from..f.len])
+    out.push_char(q)
+}

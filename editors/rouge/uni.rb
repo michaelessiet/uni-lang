@@ -62,6 +62,7 @@ module Rouge
         rule %r/[ \t\r]+/, Text
         rule %r(//[^\n]*), Comment::Single
         rule %r/c"/, Str::Double, :cstring
+        rule %r/"""/, Str::Heredoc, :multiline
         rule %r/"/, Str::Double, :string
         rule %r/'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F]*\}|.))'/, Str::Char
         rule %r/0[xX][0-9a-fA-F_]+/, Num::Hex
@@ -175,6 +176,15 @@ module Rouge
         # A string never runs past its line.
         rule %r/\n/, Text, :pop!
         rule %r/\\/, Str::Double
+      end
+
+      # A multi-line string runs to the next three quotes; `"` and `""` are text.
+      state :multiline do
+        rule %r/"""/, Str::Heredoc, :pop!
+        rule escape, Str::Escape
+        rule %r/\{/, Str::Interpol, :interpolation
+        rule %r/[^"\\{}]+/, Str::Heredoc
+        rule %r/["}\\]/, Str::Heredoc
       end
 
       state :cstring do

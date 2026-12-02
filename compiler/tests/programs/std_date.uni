@@ -11,6 +11,10 @@ fn main(): Result<void> {
     print(t.add_days(1).date_text())
     print(date.parse("2023-02-29"))
     print(date.parse("nope"))
+    // As PostgreSQL writes timestamps.
+    print(date.parse("2024-03-09 14:05:00.123456+00")?)
+    print(date.parse("2024-03-09 14:05:00.5-0230")?)
+    print(date.parse("2024-03-09 14:05:00."))
     const n = date.now()
     print(n.year >= 2024)
     print(date.from_unix_ms(-1))

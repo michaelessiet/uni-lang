@@ -1,0 +1,150 @@
+name: Release
+
+# Pushing a tag such as `v0.1.0` builds `uni` for every supported platform and publishes a
+# release with the archives. A run started by hand builds the commit it runs on and makes a
+# draft release for the tag it is given, to check before publishing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, such as v0.1.0 (a draft release is made)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds link musl statically, so they run on any distribution.
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            rust: x86_64-unknown-linux-musl
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            rust: aarch64-unknown-linux-musl
+          - target: macos-arm64
+            os: macos-15
+            rust: aarch64-apple-darwin
+          # Built on the arm64 runner for the x86_64 target.
+          - target: macos-x86_64
+            os: macos-15
+            rust: x86_64-apple-darwin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' compiler/Cargo.toml | head -n 1)
+          if [ "$version" != "$crate" ]; then
+            echo "::error::tag $TAG does not match version $crate in compiler/Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NAME=uni-$version-${{ matrix.target }}" >> "$GITHUB_ENV"
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.rust }}
+          rustup default stable
+
+      - name: Build
+        working-directory: compiler
+        run: cargo build --release --locked --target ${{ matrix.rust }}
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin="compiler/target/${{ matrix.rust }}/release/uni"
+          run=""
+          if [ "${{ matrix.rust }}" = x86_64-apple-darwin ] && [ "$(uname -m)" = arm64 ]; then
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              run="arch -x86_64"
+            else
+              echo "No Rosetta on this runner: the x86_64 build is not run."
+              exit 0
+            fi
+          fi
+          test "$($run "$bin" --version)" = "uni $VERSION"
+          $run "$bin" run examples/01_hello.uni > hello.txt
+          diff hello.txt examples/01_hello.out
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "dist/$NAME"
+          cp "compiler/target/${{ matrix.rust }}/release/uni" "dist/$NAME/uni"
+          cp LICENSE README.md "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          cd dist
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          else
+            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          fi
+          cat "$NAME.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/${{ env.NAME }}.tar.gz
+            dist/${{ env.NAME }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          cat > notes.md <<EOF
+          Uni $version. Uni is experimental: expect breaking changes.
+
+          Install on Linux or macOS:
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sh
+          \`\`\`
+
+          Or download the archive for your platform below, check it against its \`.sha256\`
+          file, and put \`uni\` on your \`PATH\`. Uni needs a C compiler at run time
+          (clang, cc or gcc). See the README for details.
+          EOF
+          flags=""
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            flags="--draft --target $GITHUB_SHA"
+          fi
+          case "$TAG" in
+            *-*) flags="$flags --prerelease" ;;
+          esac
+          ls -l dist
+          gh release create "$TAG" dist/* install.sh --repo "$GITHUB_REPOSITORY" --title "Uni $version" --notes-file notes.md $flags

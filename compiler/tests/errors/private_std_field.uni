@@ -1,0 +1,7 @@
+import random
+
+fn main() {
+    var rng = random.seeded(7)
+    print(rng.int(1, 6))
+    print(rng.a)
+}

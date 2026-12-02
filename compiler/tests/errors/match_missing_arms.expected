@@ -1,0 +1,8 @@
+error[E0401]: `match` does not handle `Circle(_)`
+  --> compiler/tests/errors/match_missing_arms.uni:8:12
+   |
+ 2 |     Circle(radius: f64)
+   |     ------ variant declared here
+ 8 |     return match s {
+   |            ^^^^^^^ every variant of `Shape` must be handled
+suggestion: add arms for the 2 missing cases

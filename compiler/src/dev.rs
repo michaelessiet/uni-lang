@@ -142,7 +142,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 /// A version of the program, checked and generated but not yet compiled.
 struct Unit {
     program: crate::ir::Program,
-    c: String,
+    c: codegen::Parts,
     info: DevInfo,
 }
 
@@ -152,12 +152,29 @@ fn dev_options() -> codegen::Options {
 
 fn gen_unit(l: &Loaded) -> Option<Unit> {
     let program = crate::front_end(l, false, false)?;
-    let (c, info) = codegen::generate_dev(&program, &l.src, &dev_options(), None);
+    let (c, info) = codegen::generate_dev_parts(&program, &l.src, &dev_options(), None);
     Some(Unit { program, c, info })
 }
 
+/// Compiles a version with the runtime precompiled, which every version includes the same.
+/// False if that cannot be done: the C compiler is not clang, or it failed.
+fn compile_precompiled(c: &codegen::Parts, out: &Path, extra: &[String]) -> bool {
+    let cc = crate::c_compiler();
+    // The flags that decide how the header is read: the C compiler's own, the form of the
+    // runtime, and position-independent code for a library.
+    let mut flags = crate::c_flags(&BuildOptions::default());
+    flags.extend(extra.iter().filter(|f| f.starts_with("-D") || *f == "-fPIC").cloned());
+    let Some(pch) = crate::objects::precompiled(&cc, &flags, &c.runtime) else { return false };
+    let dir = crate::scratch_dir();
+    let path = dir.join("program.c");
+    let ok = std::fs::write(&path, c.program()).is_ok()
+        && Command::new(&cc).args(&flags).arg("-include-pch").arg(&pch).arg(&path).arg("-o").arg(out).args(extra).arg("-lm").output().is_ok_and(|o| o.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+    ok
+}
+
 /// Compiles a version: the host executable, or a library for the running program to load.
-fn compile_unit(l: &Loaded, u: &Unit, c: &str, host: bool, out: &Path) -> bool {
+fn compile_unit(l: &Loaded, u: &Unit, c: &codegen::Parts, host: bool, out: &Path) -> bool {
     let program = &u.program;
     let mut extra: Vec<String> = vec![];
     if !program.c_headers.is_empty() {
@@ -174,7 +191,7 @@ fn compile_unit(l: &Loaded, u: &Unit, c: &str, host: bool, out: &Path) -> bool {
             extra.extend(["-undefined".to_string(), "dynamic_lookup".to_string()]);
         }
     }
-    crate::compile_c(c, out, &BuildOptions::default(), &extra)
+    compile_precompiled(c, out, &extra) || crate::compile_c(&c.single(), out, &BuildOptions::default(), &extra)
 }
 
 /// The code the running program has, by function: hashes of its text and its signature.
@@ -377,7 +394,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             let built = unit.filter(|u| match &only {
                 Some(names) if names.is_empty() => true,
                 Some(names) => {
-                    let c = codegen::generate_dev(&u.program, &l.src, &dev_options(), Some(names)).0;
+                    let c = codegen::generate_dev_parts(&u.program, &l.src, &dev_options(), Some(names)).0;
                     compile_unit(&l, u, &c, false, &lib)
                 }
                 None => compile_unit(&l, u, &u.c, false, &lib),

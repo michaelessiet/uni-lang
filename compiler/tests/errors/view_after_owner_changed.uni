@@ -1,0 +1,8 @@
+fn main() {
+    var text: String = "hello".copy()
+    var rest: str = text
+    const head = rest[0..1]
+    rest = rest[1..rest.len]
+    text.push("!")
+    print(head)
+}

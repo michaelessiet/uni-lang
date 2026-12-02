@@ -1,0 +1,68 @@
+// SCRAM's server messages, as MongoDB and PostgreSQL read them: the server's first message,
+// then a zero byte and its final one.
+// dict: r= s= i= v= e= , = ==  c=biws n,, 4096 0 -1 99999999999 fyko+d2lbbFgONRv9qkxdawL
+import fuzzlib
+@experimental import mongodb
+import postgres
+
+// A server can ask for any number of PBKDF2 iterations, each of which takes time; more than a
+// few thousand would make each input slow.
+fn many_iterations(first: str): bool {
+    for part in first.split(",") {
+        if part.starts_with("i=") && (i64.parse(part[2..part.len]) ?? 0) > 5000 {
+            return true
+        }
+    }
+    return false
+}
+
+fn one(data: [u8]) {
+    const (a, b) = fuzzlib.split(data)
+    const first = fuzzlib.text(a)
+    const last = fuzzlib.text(b)
+    if many_iterations(first) {
+        return
+    }
+    match mongodb.scram("SCRAM-SHA-256", "user", "pencil", nonce: "fyko+d2lbbFgONRv9qkxdawL") {
+        Ok(s) => {
+            var sc = s
+            _ = sc.client_first()
+            match sc.client_final(first) {
+                Ok(f) => {
+                    fuzzlib.check_text("client_final", f)
+                    _ = sc.verify(last)
+                }
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    match mongodb.scram("SCRAM-SHA-1", "user", "pencil", nonce: "fyko+d2lbbFgONRv9qkxdawL") {
+        Ok(s) => {
+            var sc = s
+            _ = sc.client_first()
+            match sc.client_final(first) {
+                Ok(_) => _ = sc.verify(last),
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    var p = postgres.Scram.new("user", "pencil", nonce: "rOprNGfwEbeRWgbNEkqO")
+    _ = p.client_first()
+    match p.client_final(first) {
+        Ok(f) => {
+            fuzzlib.check_text("client_final", f)
+            _ = p.verify(last)
+        }
+        Err(_) => {}
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

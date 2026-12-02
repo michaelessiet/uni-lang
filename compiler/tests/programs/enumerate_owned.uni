@@ -1,0 +1,20 @@
+// `enumerate` over a list of owned values gives views of them: the pairs own nothing, and the
+// list keeps its elements.
+fn show(names: List<String>) {
+    for (i, name) in names.iter().enumerate() {
+        print("{i} {name}")
+    }
+    for pair in names.iter().enumerate() {
+        print(pair.1.len)
+    }
+}
+
+fn main() {
+    var names: List<String> = []
+    names.push("ana".copy())
+    names.push("ben".copy())
+    show(names)
+    print(names)
+    const ages = Map<String, i64> { "cy": 3 }
+    show(ages.keys().to_list())
+}

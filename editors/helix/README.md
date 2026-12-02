@@ -32,6 +32,17 @@ and would show most names as plain variables.
 
 5. Check: `hx --health uni` should show the language server and the queries as found.
 
+## What the server gives
+
+Helix finds out what `uni lsp` can do when it starts; nothing more is configured. Go to
+definition (`gd`), type definition (`gy`), implementation (`gi`: from an interface to the
+types and methods that implement it, and back), references (`gr`), the other uses of the name under
+the cursor (`space h`), rename (`space r`), code actions (`space a`: quick fixes, and adding missing
+match arms or interface methods), hover (`space k`), completion, signature help, inlay hints,
+symbols (`space s`, `space S`) and formatting. Helix does not show code lenses or the call
+hierarchy; `uni run` and `uni test --filter NAME FILE` do from the shell what the lenses do
+elsewhere.
+
 ## Notes
 
 - **Formatting.** `uni fmt` rewrites files and does not read standard input, so no `formatter`

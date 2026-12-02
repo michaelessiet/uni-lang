@@ -1,0 +1,5 @@
+error[E0403]: `break` outside of a loop
+  --> compiler/tests/errors/coalesce_break_outside_loop.uni:3:33
+   |
+ 3 |     const first = xs.first() ?? break
+   |                                 ^^^^^ not inside `while` or `for`

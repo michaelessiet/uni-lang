@@ -1,0 +1,11 @@
+// `x.copy()` on a `shared` handle copies the object, here a closure.
+fn dup<T>(x: T): T {
+    return x.copy()
+}
+
+fn main() {
+    const n = 2
+    const f = shared () => n
+    const g = dup(f)
+    print(g())
+}

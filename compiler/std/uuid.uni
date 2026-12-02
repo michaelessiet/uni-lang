@@ -1,0 +1,212 @@
+//! UUIDs (RFC 9562): random ones (version 4), ones that sort by the time they were made
+//! (version 7), ones made from a name (version 5), and reading them back from text.
+//!
+//! A `Uuid` is 16 bytes held in place, so it is copied like a number, compares with `==` and
+//! `<` byte by byte, and can be a map key.
+//!
+//! ```uni
+//! const id = uuid.v4()
+//! assert id.version() == 4
+//! assert uuid.parse(id.display())? == id
+//!
+//! const a = uuid.v7()
+//! assert a.version() == 7
+//! assert a.unix_ms()! > 0
+//!
+//! const named = uuid.v5(uuid.namespace_dns(), "example.com")
+//! assert named.display() == "cfbff0d1-9375-5685-968c-48ce8b15ae17"
+//! ```
+import crypto
+import date
+
+/// A UUID: 16 bytes. Prints in the usual form, as `cfbff0d1-9375-5685-968c-48ce8b15ae17`.
+pub struct Uuid implements Display {
+    /// The bytes, most significant first.
+    pub bytes: [u8; 16]
+
+    /// The version: 4 for random, 7 for time-ordered, 5 for name-based; 0 for the nil UUID.
+    pub fn version(self): i64 {
+        return (self.bytes[6] >> 4) as i64
+    }
+
+    /// Whether every byte is 0.
+    pub fn is_nil(self): bool {
+        for b in self.bytes {
+            if b != 0 {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// For a version 7 UUID, when it was made, in milliseconds since 1970-01-01T00:00:00Z.
+    pub fn unix_ms(self): i64? {
+        if self.version() != 7 {
+            return None
+        }
+        var ms = 0
+        for i in 0..6 {
+            ms = ms * 256 + self.bytes[i] as i64
+        }
+        return ms
+    }
+
+    /// 32 lowercase hexadecimal digits with hyphens after the 8th, 12th, 16th and 20th.
+    pub fn display(self): String {
+        const digits = "0123456789abcdef"
+        var out = String.new()
+        for i in 0..16 {
+            if i == 4 || i == 6 || i == 8 || i == 10 {
+                out.push("-")
+            }
+            const hi = (self.bytes[i] >> 4) as i64
+            const lo = (self.bytes[i] & 15) as i64
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+        }
+        return out
+    }
+
+    /// The 32 digits without hyphens.
+    pub fn simple(self): String {
+        return self.display().replace("-", "")
+    }
+}
+
+/// A random UUID (version 4), from the operating system's secure random numbers.
+pub fn v4(): Uuid {
+    var u = from_list(crypto.random_bytes(16))
+    return stamp(u, 4)
+}
+
+/// A UUID that starts with the time in milliseconds (version 7), so that UUIDs made later sort
+/// after earlier ones; good as a database key. The other 74 bits are random, so two made in
+/// the same millisecond are in no particular order.
+pub fn v7(): Uuid {
+    return v7_at(date.unix_ms())
+}
+
+/// A version 7 UUID for the moment `unix_ms`.
+pub fn v7_at(unix_ms: i64): Uuid {
+    var u = from_list(crypto.random_bytes(16))
+    var ms = unix_ms
+    var i = 5
+    while i >= 0 {
+        u.bytes[i] = (ms & 255) as u8
+        ms = ms >> 8
+        i -= 1
+    }
+    return stamp(u, 7)
+}
+
+/// The UUID for `name` in `namespace` (version 5, from SHA-1): the same inputs always give the
+/// same UUID.
+pub fn v5(namespace: Uuid, name: str): Uuid {
+    var data = List<u8>.with_capacity(16 + name.len)
+    for b in namespace.bytes {
+        data.push(b)
+    }
+    for b in name.bytes() {
+        data.push(b)
+    }
+    return stamp(from_list(crypto.sha1(data)), 5)
+}
+
+/// The namespace for domain names, for `v5`.
+pub fn namespace_dns(): Uuid {
+    return parse("6ba7b810-9dad-11d1-80b4-00c04fd430c8") ?? nil()
+}
+
+/// The namespace for URLs, for `v5`.
+pub fn namespace_url(): Uuid {
+    return parse("6ba7b811-9dad-11d1-80b4-00c04fd430c8") ?? nil()
+}
+
+/// The UUID with every byte 0.
+pub fn nil(): Uuid {
+    return Uuid { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+/// Reads a UUID: 32 hexadecimal digits in either case, with or without the hyphens, and
+/// optionally inside `{ }` or after `urn:uuid:`.
+///
+/// ```uni
+/// const a = uuid.parse("\{CFBFF0D1-9375-5685-968C-48CE8B15AE17\}")?
+/// const b = uuid.parse("urn:uuid:cfbff0d193755685968c48ce8b15ae17")?
+/// assert a == b
+/// assert uuid.parse("not-a-uuid").is_error()
+/// ```
+pub fn parse(text: str): Result<Uuid> {
+    var t = text.trim()
+    if t.len > 9 && t[0..9].to_lower() == "urn:uuid:" {
+        t = t[9..t.len]
+    } else if t.starts_with("\{") && t.ends_with("\}") && t.len >= 2 {
+        t = t[1..t.len - 1]
+    }
+    const bad = "invalid UUID: \"{text}\""
+    const hyphens = t.len == 36
+    if t.len != 32 && !hyphens {
+        return error(bad)
+    }
+    var u = nil()
+    var n = 0
+    var i = 0
+    while i < t.len {
+        if hyphens && (i == 8 || i == 13 || i == 18 || i == 23) {
+            if t[i] != '-' {
+                return error(bad)
+            }
+            i += 1
+            continue
+        }
+        const hi = hex(t[i])
+        const lo = if i + 1 < t.len { hex(t[i + 1]) } else { -1 }
+        if hi < 0 || lo < 0 || n >= 16 {
+            return error(bad)
+        }
+        u.bytes[n] = (hi * 16 + lo) as u8
+        n += 1
+        i += 2
+    }
+    if n != 16 {
+        return error(bad)
+    }
+    return u
+}
+
+/// The UUID with these 16 bytes; an error for another length.
+pub fn from_bytes(b: [u8]): Result<Uuid> {
+    if b.len != 16 {
+        return error("a UUID has 16 bytes, not {b.len}")
+    }
+    return from_list(b)
+}
+
+fn from_list(b: [u8]): Uuid {
+    var u = nil()
+    for i in 0..16 {
+        u.bytes[i] = b[i]
+    }
+    return u
+}
+
+/// Sets the version and the RFC 9562 variant bits.
+fn stamp(u: Uuid, version: i64): Uuid {
+    var out = u
+    out.bytes[6] = (out.bytes[6] & 15) | ((version << 4) as u8)
+    out.bytes[8] = (out.bytes[8] & 63) | 128
+    return out
+}
+
+fn hex(c: u8): i64 {
+    if c >= '0' && c <= '9' {
+        return (c - '0') as i64
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a') as i64 + 10
+    }
+    if c >= 'A' && c <= 'F' {
+        return (c - 'A') as i64 + 10
+    }
+    return -1
+}

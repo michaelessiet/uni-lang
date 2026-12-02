@@ -1,0 +1,56 @@
+import process
+
+struct Bag {
+    names: List<String>
+
+    fn joined(self): String {
+        return show(self.names)
+    }
+}
+
+fn show(xs: [str]): String {
+    return xs.join("+")
+}
+
+fn first(xs: [str]): str {
+    return xs[0]
+}
+
+fn rest(xs: [str]): [str] {
+    return xs[1..xs.len]
+}
+
+fn total(rows: [[i64]]): i64 {
+    var t = 0
+    for r in rows {
+        for x in r {
+            t += x
+        }
+    }
+    return t
+}
+
+fn main() {
+    var keys: List<String> = ["a", "b"]
+    keys.push("c")
+    print(show(keys))
+    print(show(keys[1..keys.len]))
+    const fixed: [String; 2] = ["x".copy(), "y".copy()]
+    print(show(fixed))
+    const f = first(keys)
+    print(f)
+    const r = rest(keys)
+    print(r)
+    const empty: List<String> = []
+    print(show(empty))
+    const bag = Bag { names: ["p", "q"] }
+    print(bag.joined())
+    var i = 0
+    while show(keys).len > i {
+        i += 2
+    }
+    print(i)
+    const rows: List<List<i64>> = [[1, 2], [3]]
+    print(total(rows))
+    print(process.output_blocking("echo", keys) ?? "failed".copy())
+}

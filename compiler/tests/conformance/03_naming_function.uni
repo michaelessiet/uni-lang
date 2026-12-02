@@ -1,0 +1,8 @@
+// §3/names: a function is snake_case.
+fn addOne(n: i64): i64 {
+    return n + 1
+}
+
+fn main() {
+    print(addOne(1))
+}

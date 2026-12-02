@@ -1,0 +1,14 @@
+import time
+
+// The task would keep a view of `text` after `text` changed.
+async fn later<T>(own value: T): T {
+    await time.sleep(5)
+    return value
+}
+
+async fn main() {
+    var text = "hello".to_upper()
+    const t = later<str>(text)
+    text.push(" world")
+    print(await t)
+}

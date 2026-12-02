@@ -26,12 +26,13 @@ async fn report(own items: List<i64>): Result<void> {
     print("total {total}")
 }
 
-async fn heartbeat(own name: String) {
-    var beats = 0
+async fn heartbeat(own name: String, own beats: Channel<i64>) {
+    var count = 0
     while true {
-        await time.sleep(40)
-        beats += 1
-        print("{name} beat {beats}")
+        await time.sleep(100)
+        count += 1
+        print("{name} beat {count}")
+        beats.send(count)
     }
 }
 
@@ -44,8 +45,8 @@ fn fib(n: i64): i64 {
 
 async fn main(): Result<void> {
     // Two tasks share the main thread, taking turns at each `await`.
-    const fast = ticker("fast", 3, 30)
-    const slow = ticker("slow", 2, 75)
+    const fast = ticker("fast", 3, 100)
+    const slow = ticker("slow", 2, 250)
     await fast
     await slow
 
@@ -61,11 +62,17 @@ async fn main(): Result<void> {
     }
 
     // A task can be cancelled: it stops at the `await` where it waits and frees what it holds.
+    // Here `main` waits for two beats, then stops the monitor before its third.
     const started = time.now_ms()
-    const monitor = heartbeat("monitor")
-    await time.sleep(100)
+    const beats = Channel<i64>.new()
+    const monitor = heartbeat("monitor", beats)
+    while const n = await beats.receive() {
+        if n == 2 {
+            break
+        }
+    }
     monitor.cancel()
-    print("waited at least 100 ms: {time.now_ms() - started >= 100}")
+    print("waited at least 200 ms: {time.now_ms() - started >= 200}")
 
     // Dropping a task that was never awaited cancels it too.
     const unused = ticker("unused", 5, 10)

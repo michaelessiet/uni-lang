@@ -1,0 +1,8 @@
+// §11/iterator-later: `Iterator<T>` for types of your own is designed but not built yet: E0900.
+struct Countdown implements Iterator<i64> {
+    n: i64
+}
+
+fn main() {
+    print(Countdown { n: 3 }.n)
+}

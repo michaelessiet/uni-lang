@@ -12,6 +12,10 @@ files=()
 while IFS= read -r f; do files+=("$f"); done < <(
   find "$root/examples" "$root/compiler/std" "$root/compiler/tests/programs" -name '*.uni' \
     -not -path "$root/examples/errors/*" -not -path "$root/examples/draft/*" | sort
+  # The conformance suite's programs; a file with a `.expected` is meant not to compile.
+  find "$root/compiler/tests/conformance" -name '*.uni' | sort | while IFS= read -r f; do
+    [ -e "${f%.uni}.expected" ] || printf '%s\n' "$f"
+  done
 )
 
 # `--quiet` prints one line for each file that has an ERROR or MISSING node.

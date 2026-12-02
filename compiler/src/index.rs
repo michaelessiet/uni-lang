@@ -43,6 +43,10 @@ pub struct Member {
     pub detail: String,
     /// For a function: its parameters' names, to fill in as a snippet.
     pub params: Option<Vec<String>>,
+    /// Its documentation comment, as Markdown.
+    pub doc: Option<String>,
+    /// Marked `@deprecated`: editors strike it through.
+    pub deprecated: bool,
 }
 
 /// A place where a name follows a dot, with what could stand there.
@@ -50,7 +54,8 @@ pub struct Member {
 pub struct Dot {
     /// Where the name after the dot starts.
     pub at: u32,
-    pub members: Vec<Member>,
+    /// Shared by every dot after a value of one type.
+    pub members: std::sync::Arc<Vec<Member>>,
 }
 
 /// A local variable or parameter, for completion inside its function.
@@ -73,12 +78,23 @@ pub struct Index {
     pub globals: Vec<Vec<Member>>,
     /// Types the compiler worked out, shown after the name: (offset, `: i64`).
     pub inlays: Vec<(u32, String)>,
+    /// For go to type definition: (where a name is declared, where its type is declared).
+    /// The type of a function is what it returns; a list or optional leads to its element.
+    pub type_decls: Vec<(Span, Span)>,
+    /// For go to implementation: (an interface or one of its methods, a type or method that
+    /// implements it).
+    pub impls: Vec<(Span, Span)>,
 }
 
 impl Index {
     /// The name at an offset, if any; a declaration wins over a use at the same place.
     pub fn at(&self, offset: u32) -> Option<&Use> {
         self.uses.iter().filter(|u| u.span.lo <= offset && offset <= u.span.hi).min_by_key(|u| (u.span.hi - u.span.lo, u.span != u.decl))
+    }
+
+    /// Where the type of what is declared at `decl` is declared.
+    pub fn type_decl(&self, decl: Span) -> Option<Span> {
+        self.type_decls.iter().find(|(d, _)| *d == decl).map(|(_, t)| *t)
     }
 
     /// Every place that names what is declared at `decl`, the declaration included.

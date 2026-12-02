@@ -1,0 +1,11 @@
+fn sum(xs: [i64?]): i64 {
+    var total = 0
+    for x in xs {
+        match x {
+            Some(0) => continue
+            Some(v) => total += v
+            None => return 0
+        }
+    }
+    return total
+}

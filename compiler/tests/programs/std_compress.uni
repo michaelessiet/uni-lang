@@ -1,0 +1,90 @@
+import compress
+import encoding
+
+fn main(): Result<void> {
+    const text = "hello hello hello hello, compressed world\n".repeat(100)
+    const data: List<u8> = text.bytes().to_list()
+
+    // All at once, in each format.
+    const gz = compress.gzip(data)?
+    // Sizes differ between versions of zlib, so only their order is printed.
+    print("gzip: {data.len} bytes to fewer than {data.len / 20}: {gz.len < data.len / 20}, magic {encoding.hex(gz[0..2])}")
+    print(compress.gzip_decode(gz)? == data)
+    const z = compress.zlib(data, 9)?
+    print("zlib: smaller than gzip: {z.len < gz.len}, header {encoding.hex(z[0..1])}")
+    print(compress.zlib_decode(z)? == data)
+    const raw = compress.deflate(data, 1)?
+    print(compress.deflate_decode(raw)? == data)
+    print(compress.decode(gz)? == data && compress.decode(z)? == data)
+    const stored = compress.gzip(data, 0)?
+    print("level 0 is larger: {stored.len > data.len}")
+
+    // Empty input still makes a valid stream.
+    const none = compress.gzip(List<u8>.new())?
+    print("empty: {compress.gzip_decode(none)?.len}")
+
+    // Two gzip members one after another, as `cat a.gz b.gz` makes.
+    var two = compress.gzip("one ".bytes().to_list())?
+    two.extend(compress.gzip("two".bytes().to_list())?)
+    print(String.from_utf8(compress.gzip_decode(two)?)?)
+
+    // A piece at a time.
+    const enc = compress.gzip_encoder()?
+    var packed = List<u8>.new()
+    for i in 0..50 {
+        packed.extend(enc.write("line {i}\n".bytes().to_list())?)
+    }
+    packed.extend(enc.finish()?)
+    const dec = compress.decoder()?
+    var unpacked = List<u8>.new()
+    var at = 0
+    while at < packed.len {
+        const end = if at + 7 < packed.len { at + 7 } else { packed.len }
+        unpacked.extend(dec.write(packed[at..end])?)
+        at = end
+    }
+    unpacked.extend(dec.finish()?)
+    const lines = String.from_utf8(unpacked)?
+    print("{lines.lines().count()} lines, last: {lines.trim().lines().to_list()[49]}")
+
+    // Errors.
+    print(compress.gzip_decode("not gzip".bytes().to_list()))
+    print(compress.zlib_decode(gz))
+    print(compress.gzip_decode(gz[0..gz.len - 10]))
+    const d = compress.gzip_decoder()?
+    _ = d.write(gz[0..20])?
+    print(d.finish())
+
+    // A gzip bomb: 64 MiB of zeros in about 64 KB. The limit stops it before the output passes it.
+    const bomb_enc = compress.gzip_encoder(9)?
+    var bomb = List<u8>.new()
+    var zeros = List<u8>.new()
+    for _ in 0..1048576 {
+        zeros.push(0)
+    }
+    for _ in 0..64 {
+        bomb.extend(bomb_enc.write(zeros)?)
+    }
+    bomb.extend(bomb_enc.finish()?)
+    print("bomb of {bomb.len < 100000} small size")
+    print(compress.gzip_decode(bomb, max_output: 1000000))
+    print(compress.decode(bomb, max_output: 1000000))
+    print(compress.gzip_decode(bomb, max_output: 67108864)?.len)
+    print(compress.gzip_decode(bomb, max_output: 0)?.len)
+    const limited = compress.gzip_decoder(max_output: 3000000)?
+    var given = 0
+    var pos = 0
+    var failed = String.new()
+    while pos < bomb.len {
+        const end = if pos + 4096 < bomb.len { pos + 4096 } else { bomb.len }
+        match limited.write(bomb[pos..end]) {
+            Ok(out) => given += out.len,
+            Err(e) => {
+                failed = e.message.copy()
+                break
+            }
+        }
+        pos = end
+    }
+    print("{given <= 3000000}: {failed}")
+}

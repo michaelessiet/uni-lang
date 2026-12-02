@@ -7,6 +7,8 @@ mod cimport;
 mod codegen;
 mod dev;
 mod diag;
+mod edition;
+mod doc;
 mod exhaust;
 mod explain;
 mod fmt;
@@ -16,15 +18,21 @@ mod json;
 mod lexer;
 mod lsp;
 mod modules;
+mod objects;
 mod mono;
 mod moves;
 mod parser;
 mod pkg;
 mod sha256;
 mod source;
+mod testrun;
+mod timings;
 mod toml;
+mod toolchain;
+mod typeargs;
 mod types;
 mod ui;
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
@@ -47,17 +55,34 @@ fn main() {
     unsafe {
         signal(13, 0);
     }
+    timings::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
         exit(2);
     };
     let rest = &args[1..];
+    // `uni CMD --help` shows the commands. Without this, a command that takes paths read the
+    // flag as nothing and went on with the current folder: `uni fmt --help` formatted it.
+    if cmd != "lsp" && rest.first().is_some_and(|a| a == "--help" || a == "-h") {
+        print!("{}", usage(ui::Stream::Out));
+        exit(0);
+    }
+    // Commands that change files stop at a flag they do not know, rather than ignore it.
+    if matches!(cmd.as_str(), "fmt" | "fix") {
+        let known: &[&str] = if cmd == "fmt" { &["--check"] } else { &[] };
+        if let Some(bad) = rest.iter().find(|a| a.starts_with('-') && !known.contains(&a.as_str())) {
+            ui::error(&format!("`uni {}` has no option `{}`; `uni help` lists the commands", cmd, bad));
+            exit(2);
+        }
+    }
     let code = match cmd.as_str() {
         "run" => cmd_run(rest),
         "build" => cmd_build(rest),
         "check" => cmd_check(rest),
-        "test" => cmd_test(rest),
+        "test" => testrun::cmd_test(rest),
+        "bench" => testrun::cmd_bench(rest),
+        "doc" => doc::cmd_doc(rest),
         "--version" | "version" => {
             println!("uni {}", env!("CARGO_PKG_VERSION"));
             0
@@ -94,7 +119,35 @@ fn main() {
             2
         }
     };
+    timings::report();
     exit(code);
+}
+
+/// A value freed on a thread of its own: freeing a large program's trees takes a tenth of
+/// the time of checking it, and a command that ends then has no need to wait for it.
+struct Freed<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Freed<T> {
+    fn new(value: T) -> Freed<T> {
+        Freed(Some(value))
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for Freed<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl<T: Send + 'static> Drop for Freed<T> {
+    fn drop(&mut self) {
+        if let Some(v) = self.0.take() {
+            if std::thread::Builder::new().spawn(move || drop(v)).is_err() {
+                // Without a thread, it is freed here.
+            }
+        }
+    }
 }
 
 /// A program's files, read and parsed.
@@ -142,43 +195,56 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
     }
 }
 
-/// Checks a program: the monomorphized program, or its errors.
-fn checked(l: &Loaded, test_mode: bool) -> Result<ir::Program, Vec<diag::Diagnostic>> {
+/// Checks a program: the monomorphized program unless there are errors, and the errors and
+/// warnings found.
+fn checked(l: &Loaded, test_mode: bool) -> (Option<ir::Program>, Vec<diag::Diagnostic>) {
     if !l.diags.is_empty() {
         let mut d = l.diags.clone();
         diag::normalize(&mut d);
-        return Err(d);
+        return (None, d);
     }
     let (p, diags) = check::Checker::new(&l.src).run_modules(&l.mods, test_mode);
-    match p {
-        Some(p) => Ok(mono::monomorphize(p)),
-        None => Err(diags),
-    }
+    (p.map(|p| timings::time("mono", || mono::monomorphize(p))), diags)
 }
 
-/// Parses and checks a program. On errors, prints them (as text or JSON) and returns None.
+/// Whether any of them is an error rather than a warning.
+fn has_errors(diags: &[diag::Diagnostic]) -> bool {
+    diags.iter().any(|d| !d.warning)
+}
+
+/// Parses and checks a program, printing its errors and warnings (as text or JSON). None when
+/// there are errors.
 fn front_end(l: &Loaded, test_mode: bool, json: bool) -> Option<ir::Program> {
     let src = &l.src;
-    let diags = match checked(l, test_mode) {
-        Ok(p) => return Some(p),
-        Err(d) => d,
-    };
+    let (p, diags) = checked(l, test_mode);
+    // The standard library's warnings are not the program's to fix.
+    let diags: Vec<&diag::Diagnostic> = diags.iter().filter(|d| !d.warning || !src.path_of(d.span.lo).starts_with("<std>")).collect();
     if json {
         for d in &diags {
             println!("{}", diag::render_json(src, d));
         }
     } else {
-        print_diags(&diags.iter().map(|d| diag::render(src, d, &ui::Paint::of(ui::Stream::Err))).collect::<Vec<_>>());
+        let paint = ui::Paint::of(ui::Stream::Err);
+        let texts: Vec<(String, bool)> = diags.iter().map(|d| (diag::render(src, d, &paint), d.warning)).collect();
+        print_diags(&texts);
     }
-    None
+    p
 }
 
-/// Error messages on standard error, and for people a count after them.
-fn print_diags(texts: &[String]) {
-    eprint!("{}", texts.join("\n"));
+/// Error messages and warnings on standard error, and for people a count after them.
+fn print_diags(texts: &[(String, bool)]) {
+    let all: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+    eprint!("{}", all.join("\n"));
     if !texts.is_empty() && ui::fancy(ui::Stream::Err) {
         eprintln!();
-        ui::failed(&ui::plural(texts.len(), "error"));
+        let errors = texts.iter().filter(|t| !t.1).count();
+        let warnings = texts.len() - errors;
+        if errors > 0 {
+            ui::failed(&ui::plural(errors, "error"));
+        }
+        if warnings > 0 {
+            ui::warned(&ui::plural(warnings, "warning"));
+        }
     }
 }
 
@@ -240,9 +306,10 @@ fn cmd_check(args: &[String]) -> i32 {
     // A program's `main` is not required: libraries and test files have none.
     let started = std::time::Instant::now();
     if paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
-        let src = load(&paths[0]);
-        return match front_end(&src, true, json) {
+        let src = Freed::new(load(&paths[0]));
+        return match front_end(&src, true, json).map(Freed::new) {
             Some(_) => {
+                // Warnings alone do not fail the check.
                 let n = src.src.files.iter().filter(|f| !f.path.starts_with("<std>")).count();
                 ui::done(&format!("No errors in {} {}", ui::plural(n, "file"), ui::Paint::of(ui::Stream::Err).dim(&format!("({})", ui::duration(started.elapsed())))));
                 0
@@ -251,29 +318,65 @@ fn cmd_check(args: &[String]) -> i32 {
         };
     }
     // Every file, each as the start of a program; an error in a shared file is shown once.
+    // A file that a program checked earlier, without errors, has nothing more to show as the
+    // start of a program of its own, unless it has tests or a `main` (checked only in the
+    // entry file): it is skipped. Checking every file again with everything it imports made
+    // `uni check` on a folder quadratic in the number of files. So that programs come first,
+    // `main.uni` files are checked before the others; what is found is shown in the order of
+    // the files.
     let mut seen = std::collections::HashSet::new();
-    let mut texts = vec![];
     let paint = ui::Paint::of(ui::Stream::Err);
     let files = uni_files(&paths);
-    for (file, root) in &files {
-        let l = load_in(file, root.as_deref());
-        if let Err(diags) = checked(&l, true) {
-            for d in &diags {
-                let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
-                if seen.insert(key) {
-                    texts.push(if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) });
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| Path::new(&files[i].0).file_name().map_or(true, |n| n != "main.uni"));
+    let mut found: Vec<Vec<(String, bool)>> = vec![vec![]; files.len()];
+    // Files checked as part of a program without errors, with the folder their imports start in.
+    let mut covered: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+    for i in order {
+        let (file, root) = &files[i];
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if let Some(r) = covered.get(&canon(Path::new(file))) {
+            if *r == canon(&modules::project_root(Path::new(file), root.as_deref())) {
+                continue;
+            }
+        }
+        let l = Freed::new(load_in(file, root.as_deref()));
+        let (program, diags) = checked(&l, true);
+        let program = program.map(Freed::new);
+        for d in &diags {
+            if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
+                continue;
+            }
+            let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
+            if seen.insert(key) {
+                found[i].push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
+            }
+        }
+        if program.is_some() {
+            for m in l.mods.iter().skip(1) {
+                let entry_only = m.ast.items.iter().any(|it| match it {
+                    ast::Item::Test(_) => true,
+                    ast::Item::Fn(f) => f.name.name == "main",
+                    _ => false,
+                });
+                let Some(first) = m.ast.items.first() else { continue };
+                let path = l.src.path_of(check::item_span(first).lo);
+                if entry_only || path.starts_with('<') {
+                    continue;
                 }
+                covered.insert(canon(Path::new(path)), canon(&m.root));
             }
         }
     }
+    let texts: Vec<(String, bool)> = found.into_iter().flatten().collect();
     if json {
         for t in &texts {
-            println!("{}", t);
+            println!("{}", t.0);
         }
     } else {
         print_diags(&texts);
     }
-    if texts.is_empty() {
+    if texts.iter().all(|t| t.1) {
         ui::done(&format!("No errors in {} {}", ui::plural(files.len(), "file"), paint.dim(&format!("({})", ui::duration(started.elapsed())))));
         0
     } else {
@@ -380,20 +483,18 @@ fn cmd_fix(args: &[String]) -> i32 {
         // Fixing one error can reveal or remove others, so check again until nothing is fixed.
         for _round in 0..10 {
             let l = load_in(&file, root.as_deref());
-            match checked(&l, true) {
-                Ok(_) => {
+            // Safe fixes of warnings are applied too; only errors are left over.
+            let diags: Vec<diag::Diagnostic> = checked(&l, true).1.into_iter().filter(|d| !d.warning || !l.src.path_of(d.span.lo).starts_with("<std>")).collect();
+            let n = apply_safe_fixes(&l.src, &diags);
+            total += n;
+            if n == 0 {
+                if has_errors(&diags) {
+                    let texts: Vec<String> = diags.iter().filter(|d| !d.warning).map(|d| diag::render(&l.src, d, &ui::Paint::of(ui::Stream::Err))).collect();
+                    remaining.insert(file.clone(), texts);
+                } else {
                     remaining.remove(&file);
-                    break;
                 }
-                Err(diags) => {
-                    let n = apply_safe_fixes(&l.src, &diags);
-                    total += n;
-                    if n == 0 {
-                        let texts: Vec<String> = diags.iter().map(|d| diag::render(&l.src, d, &ui::Paint::of(ui::Stream::Err))).collect();
-                        remaining.insert(file.clone(), texts);
-                        break;
-                    }
-                }
+                break;
             }
         }
     }
@@ -475,6 +576,11 @@ fn cmd_explain(args: &[String]) -> i32 {
     }
 }
 
+/// The C compiler for a build: the one its options need, or the usual one.
+fn cc_of(opts: &BuildOptions) -> String {
+    opts.cc.as_ref().map(|c| c.program.clone()).unwrap_or_else(c_compiler)
+}
+
 fn c_compiler() -> String {
     if let Ok(cc) = std::env::var("UNI_CC") {
         return cc;
@@ -487,7 +593,7 @@ fn c_compiler() -> String {
     "cc".to_string()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct BuildOptions {
     release: bool,
     cpu_native: bool,
@@ -496,12 +602,96 @@ struct BuildOptions {
     debug_info: bool,
     /// `--checked`: an optimised build that keeps every check of a debug build.
     checked: bool,
+    /// `--sanitize=LIST`: the C compiler's sanitizers, in the order of `toolchain::SANITIZERS`.
+    sanitize: Vec<String>,
+    /// `--profile`: a release build that keeps frame pointers, symbols and Uni line numbers.
+    profile: bool,
+    /// `--static`: an executable that needs no shared libraries.
+    static_link: bool,
+    /// `--strip`: no symbols in the executable.
+    strip: bool,
+    /// `--target TRIPLE`: an executable for another machine.
+    target: Option<String>,
+    /// The C compiler these options need, when it is not the usual one (`toolchain::resolve`).
+    cc: Option<toolchain::Cc>,
 }
 
 impl BuildOptions {
-    /// Everything about the options that changes the executable, for the cache key.
+    /// Everything about the options that changes the executable, for the cache key. The C
+    /// compiler's flags hold the sanitizers, `--profile`, `--static`, `--strip`, the target
+    /// and `UNI_CFLAGS`.
     fn settings(&self) -> String {
-        format!("release={} checked={} native={} test={} g={} cflags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, std::env::var("UNI_CFLAGS").unwrap_or_default())
+        format!("release={} checked={} native={} test={} g={} flags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, c_flags(self).join(" "))
+    }
+
+    /// Reads an option that `uni build`, `uni run` and `uni test` share at `args[*i]`, moving
+    /// past its value. `Ok(false)` when it is not one. `--sanitize` is taken by all three,
+    /// `--profile` by `uni build` and `uni run`, and the rest by `uni build` alone.
+    fn read_flag(&mut self, args: &[String], i: &mut usize, cmd: &str) -> Result<bool, String> {
+        let a = args[*i].as_str();
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (a, None),
+        };
+        let mut value = |what: &str| -> Result<String, String> {
+            if let Some(v) = &inline {
+                return Ok(v.clone());
+            }
+            *i += 1;
+            args.get(*i).cloned().ok_or_else(|| format!("`{}` needs {}", name, what))
+        };
+        let build_only = |flag: &str| -> Result<(), String> {
+            if cmd == "build" {
+                Ok(())
+            } else {
+                Err(format!("`{}` is an option of `uni build`, not of `uni {}`", flag, cmd))
+            }
+        };
+        match name {
+            "--sanitize" => {
+                self.sanitize = toolchain::parse_sanitize(&value("a list of sanitizers, as in `--sanitize=address,undefined`")?)?;
+            }
+            "--profile" | "-p" if inline.is_none() => {
+                if cmd == "test" {
+                    return Err("`--profile` is an option of `uni build` and `uni run`, not of `uni test`".into());
+                }
+                self.profile = true;
+            }
+            "--static" if inline.is_none() => {
+                build_only(name)?;
+                self.static_link = true;
+            }
+            "--strip" if inline.is_none() => {
+                build_only(name)?;
+                self.strip = true;
+            }
+            "--target" => {
+                if cmd != "build" {
+                    return Err(format!("`--target` is an option of `uni build`: a program built for another machine cannot run here with `uni {}`", cmd));
+                }
+                self.target = Some(value("a target triple, as in `--target aarch64-linux-gnu`")?);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// What options bring with them: `--profile` is a release build with debug information,
+    /// and `--sanitize` a build whose reports name Uni lines.
+    fn implied(&mut self) {
+        if self.profile {
+            self.release = true;
+            self.debug_info = true;
+        }
+        if !self.sanitize.is_empty() {
+            self.debug_info = true;
+        }
+    }
+
+    /// Chooses the C compiler the options need.
+    fn resolve(&mut self) -> Result<(), String> {
+        self.implied();
+        toolchain::resolve(self)
     }
 }
 
@@ -523,6 +713,82 @@ impl Drop for Artifact {
     }
 }
 
+/// The C compiler's flags for a build, without its files: the same for every C file of a
+/// program and for linking them.
+fn c_flags(opts: &BuildOptions) -> Vec<String> {
+    // The arguments a chosen compiler needs first: `cc -target ...` for zig.
+    let mut flags: Vec<String> = opts.cc.as_ref().map(|c| c.args.clone()).unwrap_or_default();
+    if opts.release {
+        flags.extend(["-O3".into(), "-ffp-contract=off".into()]);
+    } else {
+        flags.extend(["-O0".into(), "-ffp-contract=off".into()]);
+    }
+    // Uni's own messages carry source positions already; `-g` is for stepping through the C.
+    if opts.debug_info {
+        flags.push("-g".into());
+    }
+    // Profilers walk the stack by frame pointers; sanitizers' reports are clearer with them.
+    if opts.profile || !opts.sanitize.is_empty() {
+        flags.push("-fno-omit-frame-pointer".into());
+        let arch = opts.target.as_deref().and_then(|t| toolchain::parse_target(t).ok()).map(|t| t.arch).unwrap_or_else(|| std::env::consts::ARCH.to_string());
+        if opts.profile && (arch == "x86_64" || arch == "aarch64") {
+            flags.push("-mno-omit-leaf-frame-pointer".into());
+        }
+    }
+    if !opts.sanitize.is_empty() {
+        flags.push(format!("-fsanitize={}", opts.sanitize.join(",")));
+    }
+    // A static executable cannot load OpenSSL, SQLite or zlib; the runtime says so when a
+    // program asks for them.
+    if opts.static_link {
+        flags.extend(["-static".into(), "-DUNI_STATIC".into()]);
+    }
+    if opts.strip {
+        flags.push("-s".into());
+    }
+    // A release build holds no path of this machine: the current folder is `.` in its debug
+    // information and `#line` paths (`-g`, `--profile`).
+    if opts.release {
+        if let Ok(cwd) = std::env::current_dir() {
+            flags.push(format!("-ffile-prefix-map={}=.", cwd.display()));
+        }
+    }
+    if opts.cpu_native {
+        if std::env::consts::ARCH == "aarch64" {
+            flags.push("-mcpu=native".into());
+        } else {
+            flags.push("-march=native".into());
+        }
+    }
+    // Without this the C compiler turns "allocate, then store zeros" into `calloc`, which in
+    // common C libraries is slower than `malloc` for small objects (it skips the per-thread
+    // cache). Zeroed lists still ask for `calloc` themselves.
+    flags.push("-fno-builtin-calloc".into());
+    flags.extend(["-std=gnu11".into(), "-w".into(), "-pthread".into()]);
+    // Each operator and call is a pair of parentheses in the C, and clang stops at 256 of them
+    // inside each other: a long sum, or an expression nested deeply, needs more.
+    if objects::is_clang(&cc_of(opts)) {
+        flags.push("-fbracket-depth=4096".into());
+    }
+    // Extra C compiler flags, for example sanitizers when testing the compiler itself.
+    if let Ok(extra) = std::env::var("UNI_CFLAGS") {
+        flags.extend(extra.split_whitespace().map(|s| s.to_string()));
+    }
+    flags
+}
+
+/// On macOS the debug information is gathered into `out.dSYM` beside the executable. Clang
+/// does this itself when it compiles and links in one step; otherwise `dsymutil` does.
+fn gather_debug_info(out: &Path, opts: &BuildOptions) {
+    if opts.debug_info && cfg!(target_os = "macos") && toolchain::target_os(opts) == "macos" {
+        let mut dsym = out.as_os_str().to_owned();
+        dsym.push(".dSYM");
+        if !Path::new(&dsym).exists() {
+            let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
+        }
+    }
+}
+
 fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) -> bool {
     let dir = scratch_dir();
     let c_path = dir.join("program.c");
@@ -530,46 +796,17 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
         ui::error(&format!("cannot write {}: {}", c_path.display(), e));
         return false;
     }
-    let mut cmd = Command::new(c_compiler());
+    let mut cmd = Command::new(cc_of(opts));
+    cmd.args(c_flags(opts));
+    // The scratch folder's name changes with each build; it is not kept in the executable.
     if opts.release {
-        cmd.args(["-O3", "-ffp-contract=off"]);
-    } else {
-        cmd.args(["-O0", "-ffp-contract=off"]);
-    }
-    // Uni's own messages carry source positions already; `-g` is for stepping through the C.
-    if opts.debug_info {
-        cmd.arg("-g");
-    }
-    if opts.cpu_native {
-        if std::env::consts::ARCH == "aarch64" {
-            cmd.arg("-mcpu=native");
-        } else {
-            cmd.arg("-march=native");
-        }
-    }
-    // Without this the C compiler turns "allocate, then store zeros" into `calloc`, which in
-    // common C libraries is slower than `malloc` for small objects (it skips the per-thread
-    // cache). Zeroed lists still ask for `calloc` themselves.
-    cmd.arg("-fno-builtin-calloc");
-    cmd.args(["-std=gnu11", "-w", "-pthread"]);
-    // Extra C compiler flags, for example sanitizers when testing the compiler itself.
-    if let Ok(extra) = std::env::var("UNI_CFLAGS") {
-        cmd.args(extra.split_whitespace());
+        cmd.arg(format!("-ffile-prefix-map={}=.", dir.display()));
     }
     cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
-    let result = cmd.output();
+    let result = timings::time("cc+link", || cmd.output());
     let ok = match result {
         Ok(o) if o.status.success() => {
-            // On macOS the debug information is gathered into `out.dSYM` beside the
-            // executable. Clang does this itself when it compiles and links in one step; a
-            // compiler that does not leaves it to `dsymutil`.
-            if opts.debug_info && cfg!(target_os = "macos") {
-                let mut dsym = out.as_os_str().to_owned();
-                dsym.push(".dSYM");
-                if !Path::new(&dsym).exists() {
-                    let _ = Command::new("dsymutil").arg(out).arg("-o").arg(&dsym).output();
-                }
-            }
+            gather_debug_info(out, opts);
             true
         }
         Ok(o) => {
@@ -579,7 +816,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
             return false;
         }
         Err(e) => {
-            ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", c_compiler(), e));
+            ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", cc_of(opts), e));
             false
         }
     };
@@ -594,6 +831,20 @@ fn scratch_dir() -> PathBuf {
     dir
 }
 
+/// For `--static`: names what the program imports that loads a shared library, which a
+/// static executable cannot do.
+fn static_warning(l: &Loaded, opts: &BuildOptions) {
+    if !opts.static_link {
+        return;
+    }
+    let used: Vec<String> = l.mods.iter().filter(|m| m.root.as_os_str() == "<std>").map(|m| m.name.clone()).collect();
+    let needs = toolchain::dlopen_needs(&used);
+    if let Some((last, rest)) = needs.split_last() {
+        let list = if rest.is_empty() { last.to_string() } else { format!("{} and {}", rest.join(", "), last) };
+        ui::warning(&format!("a static executable cannot load shared libraries, so {} will give an error if the program uses {}", list, if rest.is_empty() { "it" } else { "them" }));
+    }
+}
+
 /// Builds a program, or finds it in the build cache. `None` when it has errors, which have
 /// been printed.
 fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
@@ -603,15 +854,38 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
     // executable, which the cache does not keep.
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(cache::key(src, &opts.settings(), &c_compiler())) } else { None };
+    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(timings::time("cache key", || cache::key(src, &opts.settings(), &cc_of(opts)))) } else { None };
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
+        static_warning(l, opts);
         return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
     }
-    let program = front_end(l, opts.test, false)?;
+    let program = Freed::new(front_end(l, opts.test, false)?);
+    static_warning(l, opts);
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
-    let c = codegen::generate(&program, src, &codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false });
+    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
+    if objects::wanted(&program, opts) {
+        // A debug build: a C file per Uni file, each compiled only when its C changed.
+        let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
+        let build = |out: &Path| objects::build(&parts, &program, src, out, opts);
+        if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
+            if !build(&staged) {
+                let _ = std::fs::remove_file(&staged);
+                return None;
+            }
+            if let Some(exe) = cache::store(&staged, key) {
+                return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
+            }
+            let _ = std::fs::remove_file(&staged);
+        }
+        let dir = scratch_dir();
+        let exe = dir.join("program");
+        let ok = build(&exe);
+        let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
+        return if ok { Some(artifact) } else { None };
+    }
+    let c = timings::time("codegen", || codegen::generate(&program, src, &copts));
     // `import c` headers are found beside the source file; `link` libraries come last.
     let mut extra = vec![];
     if !program.c_headers.is_empty() {
@@ -683,9 +957,28 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     }
     let p = ui::Paint::of(ui::Stream::Err);
     let size = std::fs::metadata(out).map(|m| ui::size(m.len())).unwrap_or_default();
-    let mode = if opts.release { "release" } else { "debug" };
+    let mut notes = vec![if opts.profile { "profile" } else if opts.release { "release" } else { "debug" }.to_string()];
+    if !opts.sanitize.is_empty() {
+        notes.push(format!("sanitize={}", opts.sanitize.join(",")));
+    }
+    if let Some(t) = opts.cc.as_ref().and_then(|c| c.target.clone()) {
+        notes.push(t);
+    }
+    if opts.static_link {
+        notes.push("static".into());
+    }
+    if opts.strip {
+        notes.push("stripped".into());
+    }
+    notes.push(size);
+    let notes = notes.join(", ");
     let what = if a.fresh { format!("{} is up to date", p.bold(&out.display().to_string())) } else { format!("Built {} in {}", p.bold(&out.display().to_string()), ui::duration(a.took)) };
-    ui::done(&format!("{} {}", what, p.dim(&format!("({}, {})", mode, size))));
+    if ui::fancy(ui::Stream::Err) {
+        ui::done(&format!("{} {}", what, p.dim(&format!("({})", notes))));
+    } else if opts.release {
+        // What is shipped is said even through a pipe: where it is and how large.
+        eprintln!("built {} ({})", out.display(), notes);
+    }
     true
 }
 
@@ -709,13 +1002,25 @@ fn cmd_run(args: &[String]) -> i32 {
             "--release" => opts.release = true,
             "--checked" => opts.checked = true,
             "--watch" => watch = true,
-            other => {
-                ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked` and `--watch` before the file", other));
-                return 2;
-            }
+            other => match opts.read_flag(args, &mut at, "run") {
+                Ok(true) => {}
+                Ok(false) => {
+                    ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked`, `--watch`, `--sanitize=LIST` and `--profile` before the file", other));
+                    return 2;
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    return 2;
+                }
+            },
         }
         at += 1;
     }
+    if let Err(e) = opts.resolve() {
+        ui::error(&e);
+        return 2;
+    }
+    toolchain::set_sanitizer_env(&opts.sanitize);
     let Some(file) = args.get(at) else {
         ui::error("`uni run` needs a file or folder: uni run [--release] FILE [ARGS...]");
         return 2;
@@ -723,135 +1028,20 @@ fn cmd_run(args: &[String]) -> i32 {
     if watch {
         return dev::run_watch(file, &args[at + 1..], &opts);
     }
-    let src = load(file);
+    let src = Freed::new(load(file));
     match build(&src, &opts) {
         Some(a) => run_binary(&a.exe, &args[at + 1..]),
         None => 1,
     }
 }
 
-fn cmd_test(args: &[String]) -> i32 {
-    let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned();
-    let paths = positional(args, &["--filter"]);
-    let files = uni_files(&paths);
-    let single = paths.len() == 1 && !Path::new(&paths[0]).is_dir();
-    let opts = BuildOptions { test: true, ..Default::default() };
-    // For people: a tick or a cross per test with its time, and a summary. Otherwise the plain
-    // lines the specification gives.
-    let pretty = ui::fancy(ui::Stream::Out);
-    let p = ui::Paint::of(ui::Stream::Out);
-    let started = std::time::Instant::now();
-    if single && !pretty {
-        let src = load(&files[0].0);
-        return match build(&src, &opts) {
-            Some(a) => run_tests(&a.exe, filter.as_deref(), TestStyle::Direct).2,
-            None => 1,
-        };
-    }
-    // Every file with tests, each built as the start of a program.
-    let (mut passed, mut failed, mut broken, mut count) = (0, 0, 0, 0);
-    for (file, root) in files {
-        // Files whose tests the filter leaves out are not built or counted.
-        let wanted = |l: &str| l.starts_with("test \"") && filter.as_deref().map(|f| l.contains(f)).unwrap_or(true);
-        let has_tests = std::fs::read_to_string(&file).map(|t| t.lines().any(wanted)).unwrap_or(false);
-        if !has_tests && !single {
-            continue;
-        }
-        count += 1;
-        if pretty {
-            println!("{}", p.bold(&file));
-        } else {
-            println!("{}", file);
-        }
-        let src = load_in(&file, root.as_deref());
-        let Some(a) = build(&src, &opts) else {
-            broken += 1;
-            continue;
-        };
-        let (ok, bad, _) = run_tests(&a.exe, filter.as_deref(), if pretty { TestStyle::Pretty } else { TestStyle::Quiet });
-        passed += ok;
-        failed += bad;
-    }
-    let files = if count == 1 { "1 file".to_string() } else { format!("{} files", count) };
-    if pretty {
-        let mut parts = vec![if passed > 0 { p.bold_green(&format!("{} passed", passed)) } else { p.dim("0 passed") }];
-        parts.push(if failed > 0 { p.bold_red(&format!("{} failed", failed)) } else { p.dim("0 failed") });
-        if broken > 0 {
-            parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "file"))));
-        }
-        println!("\n {}  {}", parts.join("  "), p.dim(&format!("{} · {}", files, ui::duration(started.elapsed()))));
-    } else if broken > 0 {
-        println!("{} passed, {} failed, {} file{} did not build (in {})", passed, failed, broken, if broken == 1 { "" } else { "s" }, files);
-    } else {
-        println!("{} passed, {} failed (in {})", passed, failed, files);
-    }
-    if failed > 0 || broken > 0 {
-        1
-    } else {
-        0
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum TestStyle {
-    /// The test program writes straight to the terminal or pipe, its own total included.
-    Direct,
-    /// Its lines are passed on without the total, so one total can cover several files.
-    Quiet,
-    /// Its lines are shown again for people: `✓ name  1.2ms`.
-    Pretty,
-}
-
-/// Runs a test binary. Returns the passed and failed counts and the exit status.
-fn run_tests(exe: &Path, filter: Option<&str>, style: TestStyle) -> (usize, usize, i32) {
-    use std::io::BufRead;
-    let mut cmd = Command::new(exe);
-    if let Some(f) = filter {
-        cmd.env("UNI_TEST_FILTER", f);
-    }
-    if style == TestStyle::Direct {
-        return match cmd.status() {
-            Ok(s) => (0, 0, s.code().unwrap_or(101)),
-            Err(e) => {
-                ui::error(&format!("cannot run {}: {}", exe.display(), e));
-                (0, 0, 2)
-            }
-        };
-    }
-    if style == TestStyle::Pretty {
-        cmd.env("UNI_TEST_TIMES", "1");
-    }
-    cmd.stdout(std::process::Stdio::piped());
-    let Ok(mut child) = cmd.spawn() else { return (0, 0, 2) };
-    let p = ui::Paint::of(ui::Stream::Out);
-    let (mut passed, mut failed) = (0, 0);
-    // Lines are shown as they arrive, so a slow test is seen while it runs.
-    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
-        let result = line.strip_prefix("ok      ").map(|r| (true, r)).or_else(|| line.strip_prefix("FAILED  ").map(|r| (false, r)));
-        match result {
-            Some((ok, _)) if ok => passed += 1,
-            Some(_) => failed += 1,
-            None if line.ends_with(" failed") && line.contains(" passed, ") => continue,
-            None => {}
-        }
-        match (style, result) {
-            (TestStyle::Pretty, Some((ok, rest))) => {
-                let (name, micros) = match rest.rsplit_once('\t') {
-                    Some((n, t)) => (n, t.parse::<u64>().ok()),
-                    None => (rest, None),
-                };
-                let time = micros.map(|us| p.dim(&format!("  {}", ui::duration(std::time::Duration::from_micros(us))))).unwrap_or_default();
-                if ok {
-                    println!("  {} {}{}", p.bold_green("✓"), name, time);
-                } else {
-                    println!("  {} {}{}", p.bold_red("✗"), p.red(name), time);
-                }
-            }
-            _ => println!("{}", line),
-        }
-    }
-    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(101);
-    (passed, failed, code)
+/// Chooses the C compiler that the build options of `uni test` and `uni bench` need
+/// (`--sanitize`, read by `testrun.rs`), and sets the sanitizers' settings for the programs
+/// they run.
+fn test_build_options(opts: &mut BuildOptions) -> Result<(), String> {
+    opts.resolve()?;
+    toolchain::set_sanitizer_env(&opts.sanitize);
+    Ok(())
 }
 
 fn cmd_build(args: &[String]) -> i32 {
@@ -862,6 +1052,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut emit_c = false;
     let mut debug_info = false;
     let mut checked = false;
+    let mut opts = BuildOptions::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -869,6 +1060,8 @@ fn cmd_build(args: &[String]) -> i32 {
             "--checked" => checked = true,
             "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
+            // The program that runs the file's tests, as `uni test` builds it: for a debugger.
+            "--test" => opts.test = true,
             "--cpu" => {
                 i += 1;
                 match args.get(i).map(|s| s.as_str()) {
@@ -883,10 +1076,17 @@ fn cmd_build(args: &[String]) -> i32 {
                 i += 1;
                 out = args.get(i).cloned();
             }
-            a if a.starts_with('-') => {
-                ui::error(&format!("unknown option `{}` for `uni build`; `uni help` lists the options", a));
-                return 2;
-            }
+            a if a.starts_with('-') => match opts.read_flag(args, &mut i, "build") {
+                Ok(true) => {}
+                Ok(false) => {
+                    ui::error(&format!("unknown option `{}` for `uni build`; `uni help` lists the options", a));
+                    return 2;
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    return 2;
+                }
+            },
             a => file = Some(a.to_string()),
         }
         i += 1;
@@ -895,12 +1095,34 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error("`uni build` needs a file or folder: uni build FILE [--release] [-o PATH]");
         return 2;
     };
-    let src = load(&file);
+    // Defaults from the `[build]` table of the project's `uni.toml`; the command line adds to them.
+    let project = modules::project_root(Path::new(&entry_path(&file)), None);
+    if let Err(e) = pkg::build_defaults(&project, &mut opts) {
+        ui::error(&e);
+        return 2;
+    }
+    opts.release |= release;
+    opts.cpu_native |= cpu_native;
+    opts.debug_info |= debug_info;
+    opts.checked |= checked;
+    // `--emit-c` writes the same C for every machine, so no C compiler is chosen for it.
+    let chosen = if emit_c {
+        opts.implied();
+        Ok(())
+    } else {
+        opts.resolve()
+    };
+    if let Err(e) = chosen {
+        ui::error(&e);
+        return 2;
+    }
+    let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
+    let src = Freed::new(load(&file));
     let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
-        let Some(program) = front_end(&src, false, false) else { return 1 };
-        let c = codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: false, lines: debug_info, dev: false });
+        let Some(program) = front_end(&src, opts.test, false) else { return 1 };
+        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false }));
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);
@@ -911,7 +1133,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     let out = PathBuf::from(out.unwrap_or(stem));
-    if build_to(&src, &out, &BuildOptions { release, cpu_native, test: false, debug_info, checked }) {
+    if build_to(&src, &out, &opts) {
         0
     } else {
         1

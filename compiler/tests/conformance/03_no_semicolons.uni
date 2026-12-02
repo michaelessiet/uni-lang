@@ -1,0 +1,5 @@
+// §3/newlines: there are no semicolons; a `;` is an error whose fix removes it.
+fn main() {
+    const a = 1;
+    print(a)
+}

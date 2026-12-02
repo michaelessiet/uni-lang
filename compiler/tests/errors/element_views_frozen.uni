@@ -1,0 +1,10 @@
+fn rest(xs: [str]): [str] {
+    return xs[1..xs.len]
+}
+
+fn main() {
+    var keys: List<String> = ["a", "b"]
+    const r = rest(keys)
+    keys.push("d")
+    print(r)
+}

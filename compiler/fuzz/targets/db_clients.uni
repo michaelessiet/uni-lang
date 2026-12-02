@@ -1,0 +1,215 @@
+// fuzz: timeout=30
+// The database clients reading what servers send. A fake server in the same process answers
+// every connection with the input, after its first byte, split at `\x7fTURN\x7f` into the
+// server's turns: one each time the client has said something. The first byte picks the
+// client: 0 PostgreSQL, 1 MySQL, 2 Redis and 3 MongoDB, each of which signs in and runs a
+// few commands.
+// dict: \x7fTURN\x7f R\x00\x00\x00\x08\x00\x00\x00\x00 Z\x00\x00\x00\x05I T\x00\x00 D\x00\x00 C\x00\x00\x00 E\x00\x00 S\x00\x00 K\x00\x00\x00\x0c 1\x00\x00\x00\x04 2\x00\x00\x00\x04 n\x00\x00\x00\x04 \xff\xff\xff\xff \x00\x00\x00\x02 \x0a \xfe \xff \xfb \xfc \xfd \x00\x00\x00 +OK\r\n $-1\r\n *2\r\n :1\r\n %1\r\n ok \xdd\x07\x00\x00 cursor firstBatch nextBatch maxWireVersion isWritablePrimary
+import bson
+import fuzzlib
+@experimental import mongodb
+import mysql
+import net
+import postgres
+import redis
+
+// Where the input splits into the server's turns.
+const MARK: str = "\u{7f}TURN\u{7f}"
+
+fn turns(data: [u8]): List<List<u8>> {
+    const mark = MARK.bytes().to_list()
+    var out = List<List<u8>>.new()
+    var from = 0
+    var i = 0
+    // At most 32 turns, each of which may wait for the client: the rest go with the last.
+    while i + mark.len <= data.len && out.len < 31 {
+        if data[i..i + mark.len] == mark[0..mark.len] {
+            out.push(data[from..i].copy())
+            i += mark.len
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(data[from..data.len].copy())
+    return out
+}
+
+fn is_stop(b: [u8]): bool {
+    return b.len >= 5 && b[0] == 255 && b[1] == 'S' && b[2] == 'T' && b[3] == 'O' && b[4] == 'P'
+}
+
+// What the client sends next: a first piece, then whatever follows it closely. `None` once
+// it has closed the connection; nothing when it says nothing for a while, as when it waits
+// for the rest of a message the input cut short.
+async fn hear(conn: net.Conn): List<u8>? {
+    var got = List<u8>.new()
+    match await conn.with_timeout(300).read() {
+        Ok(part) => {
+            if part.len == 0 {
+                return None
+            }
+            got.extend(part)
+        }
+        Err(_) => {
+            return Some(got)
+        }
+    }
+    const quick = conn.with_timeout(20)
+    while true {
+        const more = await quick.read() ?? List<u8>.new()
+        if more.len == 0 {
+            break
+        }
+        got.extend(more)
+    }
+    return Some(got)
+}
+
+// Answers each connection with the server's turns, one each time the client has said
+// something (MySQL's server speaks first), until a connection says `STOP`.
+async fn fake(l: net.Listener, data: [u8], server_first: bool): Result<void> {
+    const parts = turns(data)
+    var n = 0
+    while n < 8 {
+        n += 1
+        const conn = (await l.accept(5000)?).with_timeout(3000)
+        var stopping = false
+        var k = 0
+        if server_first {
+            _ = await conn.write_bytes(parts[0])
+            k = 1
+        }
+        while k < parts.len {
+            const heard = await hear(conn)
+            if heard == None {
+                break
+            }
+            const said = heard ?? List<u8>.new()
+            if is_stop(said) {
+                stopping = true
+                break
+            }
+            _ = await conn.write_bytes(parts[k])
+            k += 1
+        }
+        conn.finish_writing()
+        while !stopping {
+            const part = await conn.read() ?? List<u8>.new()
+            if part.len == 0 {
+                break
+            }
+            stopping = is_stop(part)
+        }
+        conn.close()
+        if stopping {
+            break
+        }
+    }
+}
+
+async fn stop(port: i64) {
+    match await net.connect("127.0.0.1", port) {
+        Ok(c) => {
+            const conn = c.with_timeout(3000)
+            _ = await conn.write_bytes([255 as u8, 'S', 'T', 'O', 'P'])
+            conn.finish_writing()
+            while true {
+                const part = await conn.read() ?? List<u8>.new()
+                if part.len == 0 {
+                    break
+                }
+            }
+            conn.close()
+        }
+        Err(_) => {}
+    }
+}
+
+async fn pg(port: i64): Result<void> {
+    const db = await postgres.connect("postgres://ada:pencil@127.0.0.1:{port}/shop?sslmode=disable&connect_timeout=3&timeout_ms=3000&max_connections=1")?
+    for r in await db.query("select $1, $2", [postgres.int(1), postgres.text("x")]) ?? [] {
+        for i in 0..r.len() {
+            fuzzlib.check_text("value", r.at(i).display())
+        }
+        for name in r.columns() {
+            fuzzlib.check_text("column", name)
+        }
+    }
+    fuzzlib.note("pg exec: {await db.exec("update t set a = 1")}")
+    fuzzlib.note("pg query: {(await db.query("select 2")).err()?.message}")
+    await db.close()
+}
+
+async fn my(port: i64): Result<void> {
+    const db = await mysql.connect("mysql://ada:pencil@127.0.0.1:{port}/shop?ssl-mode=disabled&connect-timeout=3000&timeout=3000&max-connections=1")?
+    fuzzlib.check_text("version", db.server_version())
+    for r in await db.query("select ?, ?", [mysql.int(1), mysql.text("x")]) ?? [] {
+        for i in 0..r.len() {
+            fuzzlib.check_text("value", r.at(i).display())
+        }
+        for name in r.columns() {
+            fuzzlib.check_text("column", name)
+        }
+    }
+    fuzzlib.note("my exec: {await db.exec("update t set a = 1")}")
+    fuzzlib.note("my query: {(await db.query("select 2")).err()?.message}")
+    await db.close()
+}
+
+async fn rd(port: i64): Result<void> {
+    var cfg = redis.parse_url("redis://:pencil@127.0.0.1:{port}/1?protocol=3")?
+    cfg.timeout_ms = 3000
+    cfg.max_connections = 1
+    const r = await redis.connect_with(cfg)?
+    _ = await r.get("k")
+    _ = await r.hgetall("h")
+    _ = await r.scan()
+    _ = await r.zrange_withscores("z", 0, -1)
+    _ = await r.mget(["a", "b"])
+    var p = redis.Pipeline {}
+    p.cmd(["INCR", "n"])
+    p.cmd(["GET", "n"])
+    fuzzlib.note("redis multi: {await r.multi(p)}")
+    r.close()
+}
+
+async fn mg(port: i64): Result<void> {
+    const c = await mongodb.connect("mongodb://127.0.0.1:{port}/shop?connectTimeoutMS=3000&socketTimeoutMS=3000&maxPoolSize=1")?
+    const coll = c.database("shop").collection("items")
+    match await coll.find_one() {
+        Ok(Some(d)) => fuzzlib.check_text("document", d.display()),
+        _ => {}
+    }
+    _ = await coll.insert_one(bson.doc([("a", bson.int(1))]))
+    fuzzlib.note("mongodb names: {await c.list_database_names()}")
+    c.close()
+}
+
+async fn one(l: net.Listener, data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const server = fake(l, data[1..data.len], data[0] % 4 == 1)
+    const result = match data[0] % 4 {
+        0 => await pg(l.port),
+        1 => await my(l.port),
+        2 => await rd(l.port),
+        _ => await mg(l.port),
+    }
+    if const e = result.err() {
+        fuzzlib.note("error: {e.message}")
+        fuzzlib.check_text("error", e.message)
+    }
+    await stop(l.port)
+    _ = await server
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    while const d = await spawn(() => fuzzlib.next()) {
+        await one(l, d)
+        fuzzlib.done()
+    }
+    l.close()
+}

@@ -1,0 +1,5 @@
+/plain: a body the server sent compressed, content-encoding none
+/gzip: a body the server sent compressed, content-encoding none
+/deflate: a body the server sent compressed, content-encoding none
+/raw: a body the server sent compressed, content-encoding none
+Err(Error { message: "cannot decompress gzip data: incorrect header check" })

@@ -1,0 +1,5 @@
+error[E0104]: `<` cannot be used on `Result<i64>`
+  --> compiler/tests/conformance/06_ordering_result.uni:5:11
+   |
+ 5 |     print(r < q)
+   |           ^^^^^ `Result<i64>` does not support `<`

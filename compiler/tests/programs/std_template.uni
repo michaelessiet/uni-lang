@@ -1,0 +1,116 @@
+import json
+@experimental import template
+
+fn try(text: str, data: json.Value) {
+    match template.render(text, data) {
+        Ok(out) => print("[{out}]"),
+        Err(e) => print("error: {e.message}"),
+    }
+}
+
+fn main(): Result<void> {
+    const source: List<str> = [
+        "\{",
+        "\"name\": \"Ada <Lovelace>\",",
+        "\"user\": \{\"name\": \"ada\", \"admin\": true, \"age\": 36, \"score\": 9.5, \"tags\": [\"math\", \"code\"]\},",
+        "\"items\": [\{\"title\": \"Tea\", \"price\": 3\}, \{\"title\": \"Cake & cream\", \"price\": 4.5\}],",
+        "\"empty\": [],",
+        "\"nothing\": null,",
+        "\"zero\": 0,",
+        "\"blank\": \"\",",
+        "\"html\": \"<b>bold</b>\",",
+        "\"quote\": \"it's \\\"quoted\\\"\",",
+        "\"langs\": \{\"en\": \"English\", \"fr\": \"French\"\}",
+        "\}",
+    ]
+    const data = json.parse(source.join("\n"))?
+
+    print("-- values")
+    try("Hello, \{\{name\}\}!", data)
+    try("\{\{ user.name \}\} is \{\{user.age\}\}, score \{\{user.score\}\}, admin \{\{user.admin\}\}", data)
+    try("first tag: \{\{user.tags.0\}\}, second: \{\{user.tags.1\}\}", data)
+    try("null is [\{\{nothing\}\}], zero is \{\{zero\}\}", data)
+    try("escaped \{\{html\}\} and \{\{quote\}\}", data)
+    try("raw \{\{\{html\}\}\} and \{\{& html\}\}", data)
+    try("no tags at all", data)
+    try("literal \\\{\{name\}\} and \} and \{ alone", data)
+    try("é \{\{name\}\} ü", data)
+
+    print("-- if, unless, else")
+    try("\{\{#if user.admin\}\}admin\{\{/if\}\}", data)
+    try("\{\{#if nothing\}\}yes\{\{else\}\}no\{\{/if\}\}", data)
+    try("\{\{#if missing.deeply\}\}yes\{\{else\}\}no\{\{/if\}\}", data)
+    try("\{\{#if zero\}\}y\{\{else\}\}n\{\{/if\}\} \{\{#if blank\}\}y\{\{else\}\}n\{\{/if\}\} \{\{#if empty\}\}y\{\{else\}\}n\{\{/if\}\} \{\{#if items\}\}y\{\{else\}\}n\{\{/if\}\}", data)
+    try("\{\{#unless user.admin\}\}guest\{\{else\}\}not a guest\{\{/unless\}\}", data)
+    try("\{\{#if user\}\}\{\{#if user.admin\}\}nested\{\{/if\}\}\{\{/if\}\}", data)
+
+    print("-- each")
+    try("\{\{#each items\}\}\{\{title\}\}: \{\{price\}\}; \{\{/each\}\}", data)
+    try("\{\{#each user.tags\}\}\{\{@index\}\}=\{\{this\}\}\{\{#if @last\}\}.\{\{else\}\}, \{\{/if\}\}\{\{/each\}\}", data)
+    try("\{\{#each user.tags\}\}\{\{#if @first\}\}first \{\{/if\}\}\{\{.\}\} \{\{/each\}\}", data)
+    try("\{\{#each empty\}\}x\{\{else\}\}none\{\{/each\}\}", data)
+    try("\{\{#each nothing\}\}x\{\{else\}\}null is empty\{\{/each\}\}", data)
+    try("\{\{#each langs\}\}\{\{@key\}\}=\{\{this\}\} \{\{/each\}\}", data)
+    try("\{\{#each items\}\}\{\{title\}\} for \{\{user.name\}\}; \{\{/each\}\}", data)
+    try("\{\{#each items\}\}\{\{this.title\}\}=\{\{this.price\}\} \{\{/each\}\}", data)
+    try("\{\{#each items\}\}\{\{#if @last\}\}and \{\{/if\}\}\{\{title\}\}\{\{#unless @last\}\}, \{\{/unless\}\}\{\{/each\}\}", data)
+    try("\{\{#each items\}\}\{\{#each user.tags\}\}\{\{title\}\}/\{\{this\}\}/\{\{@index\}\} \{\{/each\}\}\{\{/each\}\}", data)
+
+    print("-- lines")
+    const lines: List<str> = [
+        "<ul>",
+        "\{\{! the items, one per line \}\}",
+        "\{\{#each items\}\}",
+        "    <li>\{\{title\}\}</li>",
+        "\{\{else\}\}",
+        "    <li>none</li>",
+        "\{\{/each\}\}",
+        "</ul>",
+        "\{\{!-- a comment with \}\} in it --\}\}",
+        "done",
+        "",
+    ]
+    const page = template.compile(lines.join("\n"))?
+    print(page.render(data)?)
+    print(page.render(json.parse("\{\"items\": []\}")?)?)
+    try("  \{\{#if user\}\}  \n  inline \{\{name\}\}\n  \{\{/if\}\}  \nend", data)
+    try("a \{\{#if user\}\}b\n\{\{/if\}\}", data)
+
+    print("-- compile once, render many")
+    const card = template.compile("<p>\{\{name\}\} (\{\{age\}\})</p>")?
+    for who in ["\{\"name\": \"Ada\", \"age\": 36\}", "\{\"name\": \"Alan & co\", \"age\": 41\}"] {
+        print(card.render(json.parse(who)?)?)
+    }
+    var built = json.object()
+    built.set("name", json.text("Grace"))
+    built.set("age", json.int(85))
+    print(card.render(built)?)
+
+    print("-- plain text")
+    const plain = template.compile("\{\{html\}\} & \{\{quote\}\}", html: false)?
+    print(plain.render(data)?)
+    print(template.escape_html("<a href=\"x\">Tom & Jerry's</a>"))
+
+    print("-- errors")
+    try("\{\{nope\}\}", data)
+    try("line one\n\{\{user.nope\}\}", data)
+    try("\{\{user.tags.5\}\}", data)
+    try("\{\{user\}\}", data)
+    try("\{\{items\}\}", data)
+    try("\{\{#each zero\}\}x\{\{/each\}\}", data)
+    try("\{\{#each nope\}\}x\{\{/each\}\}", data)
+    try("a\n\n\{\{name", data)
+    try("\{\{\{name\}\}", data)
+    try("\{\{!-- open", data)
+    try("\{\{\}\}", data)
+    try("\{\{a b\}\}", data)
+    try("\{\{a..b\}\}", data)
+    try("\{\{#with user\}\}\{\{/with\}\}", data)
+    try("\{\{#if\}\}x\{\{/if\}\}", data)
+    try("x\n\{\{#if name\}\}\n\{\{#each items\}\}\n\{\{/if\}\}", data)
+    try("\{\{#if name\}\}x", data)
+    try("\{\{/if\}\}", data)
+    try("\{\{else\}\}", data)
+    try("\{\{#if name\}\}a\{\{else\}\}b\{\{else\}\}c\{\{/if\}\}", data)
+    try("\{\{@index\}\}", data)
+}

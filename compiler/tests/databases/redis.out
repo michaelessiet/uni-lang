@@ -1,0 +1,347 @@
+== protocol 2
+OK
+-- strings
+true
+Some("hello")
+None
+false
+false
+true
+true
+ttl in range: true
+true
+ttl in range: true
+-1
+-2
+true
+false
+2
+2
+1
+42
+41
+1
+[Some("1"), Some("two"), None, Some("")]
+["a", "b", "c"]
+scan_all: 150
+scan pages: at least true
+true
+true
+big: 1048576 true
+text: true
+-- hashes
+true
+false
+true
+Some("Ada Lovelace")
+None
+["born", "name"]
+1815
+{}
+3
+1
+Some([1, 0, 2])
+-- lists
+2
+4
+["z", "a", "b", "c"]
+4
+Some("z")
+Some("c")
+["a", "b"]
+None
+None
+Some(("queue", "a"))
+Some(("jobs", "job 1"))
+Some(("jobs", "job 3"))
+-- sets
+3
+1
+["blue", "red"]
+true
+false
+[]
+-- sorted sets
+true
+true
+true
+false
+["ben", "cy", "ana"]
+[("ben", 1.0), ("cy", 7.0)]
+Some(10.5)
+None
+9.25
+1.0
+1
+[("ben", 1.0), ("dee", 1.0), ("cy", 9.25)]
+-- commands
+"hi there"
+OK
+nil
+5
+["b"]
+unknown command: true
+Some("WRONGTYPE Operation against a key holding the wrong kind of value")
+Some("WRONGTYPE Operation against a key holding the wrong kind of value")
+OK
+3
+Some(1.5)
+1
+-- pipelines
+103
+103
+100
+true
+"100"
+Some([255, 254, 0])
+[]
+-- transactions
+[OK, 10, (error) WRONGTYPE Operation against a key holding the wrong kind of value, "10"]
+Some("ERR wrong number of arguments for 'set' command")
+Some("10")
+Some([OK])
+Some("20")
+None
+Some("changed")
+Some("changed my mind")
+Some("changed")
+-- pool
+Some("1200")
+connections at most 4: true
+timed out: true
+1201
+Some("the Redis client is closed")
+1202
+1203
+starved: true true
+then: true
+idle: a new connection: true
+lifetime: a new connection: true
+-- pub/sub
+1
+1
+1
+0
+uni-test:news 0 hello
+uni-test:p.one uni-test:p.* by pattern
+uni-test:sport [0, 200, 10]
+timed out: true
+["uni-test:news: item 0", "uni-test:news: item 1", "uni-test:news: item 2"]
+0
+1
+Some(uni-test:sport: still)
+0
+None
+None
+-- blocking
+true
+Some("one")
+5
+1
+2
+["x", "y"]
+Some(("b:list", "x"))
+None
+true
+{"f": "v"}
+1
+["m"]
+true
+[("m", 2.5)]
+"plain"
+[1, 2]
+[3, 4]
+Some(["4"])
+1
+Some(uni-test:blocking: hi)
+None
+-- logging in
+OK
+"uni-test-user"
+"uni-test-client"
+db=9: true
+"uni-test-user"
+"from-url"
+true true
+1
+"default"
+true
+-- tls
+true
+Some("yes")
+OK
+== protocol 3
+OK
+-- strings
+true
+Some("hello")
+None
+false
+false
+true
+true
+ttl in range: true
+true
+ttl in range: true
+-1
+-2
+true
+false
+2
+2
+1
+42
+41
+1
+[Some("1"), Some("two"), None, Some("")]
+["a", "b", "c"]
+scan_all: 150
+scan pages: at least true
+true
+true
+big: 1048576 true
+text: true
+-- hashes
+true
+false
+true
+Some("Ada Lovelace")
+None
+["born", "name"]
+1815
+{}
+3
+1
+Some([1, 0, 2])
+-- lists
+2
+4
+["z", "a", "b", "c"]
+4
+Some("z")
+Some("c")
+["a", "b"]
+None
+None
+Some(("queue", "a"))
+Some(("jobs", "job 1"))
+Some(("jobs", "job 3"))
+-- sets
+3
+1
+["blue", "red"]
+true
+false
+[]
+-- sorted sets
+true
+true
+true
+false
+["ben", "cy", "ana"]
+[("ben", 1.0), ("cy", 7.0)]
+Some(10.5)
+None
+9.25
+1.0
+1
+[("ben", 1.0), ("dee", 1.0), ("cy", 9.25)]
+-- commands
+"hi there"
+OK
+nil
+5
+["b"]
+unknown command: true
+Some("WRONGTYPE Operation against a key holding the wrong kind of value")
+Some("WRONGTYPE Operation against a key holding the wrong kind of value")
+OK
+3
+Some(1.5)
+1
+-- pipelines
+103
+103
+100
+true
+"100"
+Some([255, 254, 0])
+[]
+-- transactions
+[OK, 10, (error) WRONGTYPE Operation against a key holding the wrong kind of value, "10"]
+Some("ERR wrong number of arguments for 'set' command")
+Some("10")
+Some([OK])
+Some("20")
+None
+Some("changed")
+Some("changed my mind")
+Some("changed")
+-- pool
+Some("1200")
+connections at most 4: true
+timed out: true
+1201
+Some("the Redis client is closed")
+1202
+1203
+starved: true true
+then: true
+idle: a new connection: true
+lifetime: a new connection: true
+-- pub/sub
+1
+1
+1
+0
+uni-test:news 0 hello
+uni-test:p.one uni-test:p.* by pattern
+uni-test:sport [0, 200, 10]
+timed out: true
+["uni-test:news: item 0", "uni-test:news: item 1", "uni-test:news: item 2"]
+0
+1
+Some(uni-test:sport: still)
+0
+None
+None
+-- blocking
+true
+Some("one")
+5
+1
+2
+["x", "y"]
+Some(("b:list", "x"))
+None
+true
+{"f": "v"}
+1
+["m"]
+true
+[("m", 2.5)]
+"plain"
+[1, 2]
+[3, 4]
+Some(["4"])
+1
+Some(uni-test:blocking: hi)
+None
+-- logging in
+OK
+"uni-test-user"
+"uni-test-client"
+db=9: true
+"uni-test-user"
+"from-url"
+true true
+1
+"default"
+true
+-- tls
+true
+Some("yes")
+OK
+-- errors
+Some("cannot connect to Redis at 127.0.0.1:1: Connection refused")
+Some("invalid Redis URL: it must start with redis:// or rediss://")

@@ -95,6 +95,15 @@ const cases = [
         ],
     },
     {
+        name: 'select is a keyword only before a brace',
+        src: ['    select { const job = await jobs.receive() => run(select) }'],
+        checks: [
+            ['select', ['keyword.control']],
+            ['await', ['keyword.control']],
+            ['select#2', [], ['keyword']],
+        ],
+    },
+    {
         name: 'storage modifiers',
         src: ['async fn run(own name: String, mut out: List<u8>, h: shared mut Node, w: weak Node) { unsafe { } }'],
         checks: [
@@ -164,6 +173,28 @@ const cases = [
         ],
     },
     {
+        name: 'a multi-line string, with quotes and interpolation inside',
+        src: ['    const usage = """', '        say "hi" to {name}\\t \\"""', '        """', 'fn next() {}'],
+        checks: [
+            ['"""', ['string.quoted.triple', 'punctuation.definition.string.begin']],
+            ['say "hi" to ', ['string.quoted.triple'], ['meta.interpolation']],
+            ['name', ['meta.embedded', 'string.quoted.triple']],
+            ['\\t', ['constant.character.escape']],
+            ['\\"', ['constant.character.escape']],
+            ['"""#2', ['punctuation.definition.string.end']],
+            ['fn', ['storage.type.function'], ['string']],
+        ],
+    },
+    {
+        name: 'a match guard',
+        src: ['        Some(n) if n > 10 => "big"'],
+        checks: [
+            ['if', ['keyword.control']],
+            ['>', ['keyword.operator']],
+            ['big', ['string.quoted.double']],
+        ],
+    },
+    {
         name: 'an unterminated string stops at the end of its line',
         src: ['    const s = "open {name', 'fn next() {}'],
         checks: [
@@ -185,11 +216,12 @@ const cases = [
     },
     {
         name: 'comments',
-        src: ['/// Adds two numbers.', 'const x = 1 // the "answer" {x}'],
+        src: ['/// Adds two numbers.', 'const x = 1 // the "answer" {x}', '//! The module.'],
         checks: [
             ['///', ['comment.line.documentation', 'punctuation.definition.comment']],
             ['Adds two numbers.', ['comment.line.documentation']],
             ['the "answer" {x}', ['comment.line.double-slash'], ['string']],
+            ['//!', ['comment.line.documentation', 'punctuation.definition.comment']],
         ],
     },
     {

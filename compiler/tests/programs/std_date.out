@@ -6,6 +6,9 @@ Thursday
 2024-03-01
 Err(Error { message: "there is no date 2023-02-29" })
 Err(Error { message: "invalid date: \"nope\"" })
+2024-03-09T14:05:00.123Z
+2024-03-09T14:05:00.500-02:30
+Err(Error { message: "invalid date: \"2024-03-09 14:05:00.\"" })
 true
 1969-12-31T23:59:59.999Z
 366

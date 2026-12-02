@@ -1,0 +1,7 @@
+import shapes.circle
+
+fn main() {
+    const c = circle.make(2.0)
+    print(c.radius)
+    print(c.area)
+}

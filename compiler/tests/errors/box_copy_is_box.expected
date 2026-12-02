@@ -1,0 +1,6 @@
+error[E0101]: expected `i32`, found `Box<i64>`
+  --> compiler/tests/errors/box_copy_is_box.uni:6:20
+   |
+ 6 |     const x: i32 = n.copy()
+   |                    ^^^^^^^^ an `i32` is needed here
+   |                    -------- this is a `Box<i64>`: `.copy()` of a box gives a box; `const v: i64 = b.copy()` copies just the value

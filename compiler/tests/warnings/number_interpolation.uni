@@ -1,0 +1,6 @@
+import regex
+
+fn main(): Result<void> {
+    const year = regex.compile("^\\d{4}$")?
+    print(year.is_match("2024"))
+}

@@ -1,0 +1,33 @@
+// An argument that reads a variable before a later one moves it: the arguments run in
+// order, so the read sees the value, with clang and gcc alike (gcc works out C arguments
+// from the last). Run under AddressSanitizer in the tests, which builds with gcc here.
+import time
+
+struct Bag {
+    name: String
+    n: i64
+}
+
+fn take2(s: String, own b: Bag): String {
+    return "{s} {b.name}"
+}
+
+fn take3(n: i64, own b: Bag): i64 {
+    return n + b.n
+}
+
+async fn show(s: str, b: shared mut Bag) {
+    b.n += 1
+    await time.sleep(1)
+    print("{s} {b.n}")
+}
+
+async fn main() {
+    const b = Bag { name: "a name long enough to be on the heap".copy(), n: 5 }
+    print(take2(b.name.copy(), b))
+    const c = Bag { name: "c".copy(), n: 7 }
+    print(take3(c.n, c))
+    const d = shared mut Bag { name: "d".copy(), n: 9 }
+    // The handle moves into the task, after the view of its name is copied.
+    await show(d.name, d)
+}

@@ -1,0 +1,114 @@
+// Input from outside that the standard library once mishandled, found by fuzzing its parsers
+// (`uni-fuzz parsers`): each gives an error or a value, never a crash. A debug build stopped
+// at most of them; a release build read past the end of a buffer.
+import args
+import compress
+import http
+import net
+import postgres
+import redis
+import regex
+@experimental import template
+
+// An error's message, or the value.
+fn shown<T: Display>(r: Result<T>): String {
+    return match r {
+        Ok(v) => "ok: {v}",
+        Err(e) => "error: {e.message}",
+    }
+}
+
+fn failed<T>(r: Result<T>): String {
+    return match r {
+        Ok(_) => "ok",
+        Err(e) => "error: {e.message}",
+    }
+}
+
+fn bytes(text: str): List<u8> {
+    return text.bytes().to_list()
+}
+
+// Answers one HTTP request with `reply`, then closes the connection.
+async fn answer(l: net.Listener, reply: str): Result<void> {
+    const conn = (await l.accept(5000)?).with_timeout(2000)
+    var seen = String.new()
+    while !seen.contains("\r\n\r\n") {
+        const part = await conn.read()?
+        if part.len == 0 {
+            break
+        }
+        seen.push(String.from_utf8_lossy(part))
+    }
+    await conn.write(reply)?
+    conn.close()
+}
+
+async fn fetch(l: net.Listener, reply: str): String {
+    const server = answer(l, reply)
+    const client = http.Client { timeout_ms: 2000, keep_alive: false }
+    const shown = match await client.get("http://127.0.0.1:{l.port}/") {
+        Ok(r) => "{r.status} {r.text()}",
+        Err(e) => "error: {e.message}",
+    }
+    _ = await server
+    return shown
+}
+
+async fn main(): Result<void> {
+    // RESP: integers past i64, and a map whose count doubled would overflow.
+    print(shown(redis.decode(bytes(":9223372036854775807\r\n"))))
+    print(shown(redis.decode(bytes(":9223372036854775808\r\n"))))
+    print(shown(redis.decode(bytes(":-99999999999999999999\r\n"))))
+    print(shown(redis.decode(bytes("%9223372036854775807\r\n"))))
+    // A blob error with a line break in it is written back as a blob error.
+    const blob = redis.decode(bytes("!9\r\n:1\r\n$1\r\nb\r\n")) ?? redis.Reply.Nil
+    print(blob)
+    print((redis.decode(blob.to_resp()) ?? redis.Reply.Nil) == blob)
+
+    // Template blocks nested deeper than a stack allows.
+    print(failed(template.compile("\{\{#if a\}\}".repeat(5000))))
+    print(failed(template.compile("\{\{#each a\}\}".repeat(100))))
+
+    // Thousands of groups, whose capture positions for every step of a match would take
+    // gigabytes.
+    print(failed(regex.compile("()".repeat(3000))))
+    print(failed(regex.compile("(a)(b)(?<c>c)\\w\{100\}")))
+
+    // `%` and one digit at the end of a PostgreSQL URL.
+    print(shown(postgres.parse_url("postgres://u:p@h/d%2")))
+
+    // A short option that is a character of several bytes.
+    var p = args.parser("tool")
+    p.flag("verbose", short: "v")
+    print(failed(p.parse(["tool", "-é"])))
+    print(failed(p.parse(["tool", "-vé"])))
+
+    // HTTP responses with a chunk size of more than 15 hex digits, and a negative length.
+    const l = net.listen("127.0.0.1", 0)?
+    print(await fetch(l, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nfffffffffffffffff1\r\nab\r\n0\r\n\r\n"))
+    print(await fetch(l, "HTTP/1.1 200 OK\r\ncontent-length: -5\r\n\r\nhello"))
+    print(await fetch(l, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"))
+    // Informational answers before the response: the client skips them.
+    print(await fetch(l, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"))
+    l.close()
+
+    // A gzip member, bytes that are not gzip, then another member: what follows the first
+    // member's end is left alone, whether it comes all at once or in another piece.
+    var data = compress.gzip("one".bytes().to_list())?
+    data.extend([0 as u8, 0, 0])
+    const cut = data.len
+    data.extend(compress.gzip("two".bytes().to_list())?)
+    print(String.from_utf8_lossy(compress.gzip_decode(data)?))
+    const d = compress.gzip_decoder()?
+    var pieces = d.write(data[0..cut])?
+    pieces.extend(d.write(data[cut..data.len])?)
+    pieces.extend(d.finish()?)
+    print(String.from_utf8_lossy(pieces))
+
+    // A multipart body that ends right after a boundary.
+    const req = http.Request { method: "POST", target: "/", headers: Map<String, String>.new(), body: bytes("--XyZ") }
+    var with_type = req
+    with_type.headers["content-type"] = "multipart/form-data; boundary=XyZ".copy()
+    print(failed(with_type.multipart()))
+}

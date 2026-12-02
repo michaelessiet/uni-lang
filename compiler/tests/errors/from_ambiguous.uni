@@ -1,0 +1,17 @@
+enum Code {
+    Small(n: i16)
+    Medium(n: i32)
+
+    fn from(n: i16): Code {
+        return Code.Small(n)
+    }
+
+    fn from(n: i32): Code {
+        return Code.Medium(n)
+    }
+}
+
+fn main() {
+    const c = Code.from(7)
+    print(c)
+}

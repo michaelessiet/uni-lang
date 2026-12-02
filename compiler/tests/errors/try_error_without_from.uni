@@ -1,0 +1,24 @@
+enum ParseError {
+    Empty
+}
+
+enum AppError {
+    Parse(error: ParseError)
+    Missing
+}
+
+fn number(text: str): Result<i64, ParseError> {
+    if text.len == 0 {
+        return Err(ParseError.Empty)
+    }
+    return 1
+}
+
+fn load(text: str): Result<i64, AppError> {
+    const n = number(text)?
+    return n + 1
+}
+
+fn main() {
+    print(load("4") ?? 0)
+}

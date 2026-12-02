@@ -1,0 +1,7 @@
+// §18/text-stream: errors go to standard error, in the order of the source, with one blank
+// line between them and no summary; the exit status is 1.
+// §18/deterministic: the same input gives the same errors in the same order.
+fn main() {
+    print(first_unknown)
+    print(second_unknown)
+}

@@ -1,0 +1,5 @@
+error[E0107]: cannot tell the type of closure parameter `x`
+  --> compiler/tests/errors/closure_param_not_told.uni:7:16
+   |
+ 7 |     print(run((x) => 5))
+   |                ^ nothing else in the call tells `T` of `run`; write `(x: i64) => ...`, or `run<i64>(...)`

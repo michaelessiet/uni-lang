@@ -9,7 +9,7 @@ let b:did_ftplugin = 1
 let s:cpo_save = &cpo
 set cpo&vim
 
-setlocal comments=:///,://
+setlocal comments=:///,://!,://
 setlocal commentstring=//\ %s
 setlocal formatoptions-=t formatoptions+=croql
 setlocal shiftwidth=4 softtabstop=4 expandtab

@@ -1,0 +1,5 @@
+error[E0001]: expected a type, found `&`
+  --> compiler/tests/conformance/10_ref_param.uni:2:17
+   |
+ 2 | fn first(items: &[i64]): i64 {
+   |                 ^ expected a type here

@@ -1,0 +1,51 @@
+insert_one gave an objectId
+insert_many gave 3 ids, the last 7
+duplicate: code Some(11000), is duplicate true
+  {"name": "Linus", "age": 28}
+  {"name": "Ada", "age": 36}
+  {"name": "Grace", "age": 45}
+  {"name": "Barbara", "age": 81}
+older, skipping one: ["Barbara", "Ada"]
+Ada lives in Some("London")
+nobody: None
+update_one: matched 1, modified 1, upserted None
+update_many: matched 3, modified 3
+upsert: matched 0, inserted an objectId
+replace_one: matched 1, modified 1
+after: Some({"_id": 7, "name": "Barbara L.", "age": 82})
+find_one_and_update: Some(28) then Some(30)
+find_one_and_delete: Some("Alan")
+count: 4, young: 3, limited: 2
+estimated: 4
+distinct cities: ["Helsinki", "London", "New York"]
+aggregate: [{"ages": 112, "n": 3}]
+delete_one: 1
+delete_many: 3
+left: 0
+created email_1
+created a_1_b_-1
+unique index refuses a copy: true
+indexes: ["_id_", "email_1", "a_1_b_-1"]
+after drop_index: 2
+dropping a missing index: true
+inserted 250
+read 250 in batches of 7, squares adding up to 5177125
+closed early: more false
+limit 5 in batches of 2: [249, 248, 247, 246, 245]
+timed out query: true
+every type comes back the same: true
+{"_id": {"$numberInt": "1"}, "d": {"$numberDouble": "1.5"}, "s": "text é", "o": {"x": [{"$numberInt": "1"}, {"$numberInt": "2"}, {"y": null}]}, "b": {"$binary": {"base64": "AAEC", "subType": "80"}}, "oid": {"$oid": "5f2b9a3c1d2e3f4a5b6c7d8e"}, "t": true, "dt": {"$date": {"$numberLong": "1709993100250"}}, "re": {"$regularExpression": {"pattern": "^a", "options": "i"}}, "i32": {"$numberInt": "-7"}, "ts": {"$timestamp": {"t": 5, "i": 6}}, "i64": {"$numberLong": "9007199254740993"}, "dec": {"$numberDecimal": "12.50"}, "min": {"$minKey": 1}, "max": {"$maxKey": 1}, "u": {"$binary": {"base64": "c//SZESzTGmQ6OfR38A11A==", "subType": "04"}}}
+the server sees the types: 1
+collections: ["capped", "indexed", "numbers", "people", "types"]
+capped: Some(true)
+after drops: ["indexed", "numbers", "people", "types"]
+databases include ours: true, ping Ok()
+ping: {"ok": 1.0}
+unknown command: code Some(59)
+20 inserts at once; 20 stored
+a wrong password: code Some(18)
+blocking: modified 3
+  {"n": 10}
+  {"n": 20}
+  {"n": 30}
+blocking: count 3, deleted 3

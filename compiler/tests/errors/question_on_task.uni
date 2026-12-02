@@ -1,0 +1,7 @@
+// `?` on a task, from a function that returns `Task`: the error says to `await` it, or to call
+// the `_blocking` version.
+import process
+
+fn main(): Result<void> {
+    print(process.run("true", [])?)
+}

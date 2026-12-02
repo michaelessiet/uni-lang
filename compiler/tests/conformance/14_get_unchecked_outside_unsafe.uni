@@ -1,0 +1,5 @@
+// §14/unchecked: `get_unchecked` outside `unsafe` is E0601, with `x[i]` suggested.
+fn main() {
+    const items = [1, 2, 3]
+    print(items.get_unchecked(1))
+}

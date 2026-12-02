@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support the `Iterator` interface yet
+  --> compiler/tests/conformance/11_no_user_iterator.uni:2:29
+   |
+ 2 | struct Countdown implements Iterator<i64> {
+   |                             ^^^^^^^^ not supported yet

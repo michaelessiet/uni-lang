@@ -1,0 +1,5 @@
+error[E0141]: `drop` of `Session` must be `fn drop(mut self)`
+  --> compiler/tests/errors/drop_async.uni:5:14
+   |
+ 5 |     async fn drop(mut self) {
+   |              ^^^^ it cannot be `async`: it runs where the value's owner ends, without waiting

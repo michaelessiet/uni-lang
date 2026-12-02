@@ -1,0 +1,21 @@
+import geometry
+import geometry.{Figure}
+
+fn describe(k: geometry.Kind): str {
+    return match k {
+        Poly => "polygon",
+        Polygon => "polygon",
+        Circle => "circle",
+    }
+}
+
+fn main() {
+    print(geometry.square_area(2.0))
+    print(geometry.UNIT)
+    const f = Figure { sides: 3 }
+    const s = geometry.Shape { sides: 4 }
+    print("{f.sides} {s.edges} {s.number()}")
+    print(describe(geometry.Kind.Poly))
+    const sq: geometry.Square = geometry.Shape { sides: 4 }
+    print(sq.sides)
+}

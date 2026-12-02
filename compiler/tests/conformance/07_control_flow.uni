@@ -1,0 +1,135 @@
+// §7/forms: `if`/`else if`/`else`, `while`, `for` over a range, the elements of a list (as
+// read-only views), an index and an element, a map's entries in insertion order, the values of
+// an iterator chain, tuples split into names, elements changed in place with `for mut`,
+// `if const` and `while const`, and `defer`.
+// §7/match-guard: `match` is a statement or a value, and an arm may carry a guard.
+// §7/break-continue: `break` and `continue` apply to the innermost loop.
+// §7/return: `return` is always explicit; a function with no return type returns `void`, and a
+// function returning `void` or `Result<void>`, or ending in a `match` or `if`/`else` that returns
+// in every branch, may end without a `return`.
+// §7/header-brace: in the header of `if`, `while`, `for` and `match`, `{` opens the body, so a
+// struct literal there is written in parentheses.
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn classify(n: i64): str {
+    if n % 15 == 0 {
+        return "FizzBuzz"
+    } else if n % 3 == 0 {
+        return "Fizz"
+    } else if n % 5 == 0 {
+        return "Buzz"
+    } else {
+        return "number"
+    }
+}
+
+fn sign(n: i64): i64 {
+    if n < 0 {
+        return -1
+    } else {
+        return 1
+    }
+}
+
+fn size(n: i64): str {
+    match n {
+        0 => return "zero"
+        _ => return "some"
+    }
+}
+
+fn nothing() {
+    print("returns void")
+}
+
+fn checked(n: i64): Result<void> {
+    if n < 0 {
+        return error("negative")
+    }
+}
+
+fn main() {
+    print("{classify(15)} {classify(9)} {classify(10)} {classify(7)}")
+    var n = 6
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    print(steps)
+    const items: List<i64> = [10, 20, 30]
+    for item in items {
+        print(item)
+    }
+    for i, item in items {
+        print("{i}: {item}")
+    }
+    const ages = Map<str, i64> { "cy": 45, "ana": 31, "ben": 27 }
+    for key, value in ages {
+        print("{key} {value}")
+    }
+    for word in "a b c".split(" ") {
+        print(word)
+    }
+    const words = ["x", "y"]
+    for (i, word) in words.iter().enumerate() {
+        print("{i} {word}")
+    }
+    var doubled: List<i64> = [1, 2, 3]
+    for mut x in doubled {
+        x *= 2
+    }
+    print(doubled)
+    if const age = ages.get("ana") {
+        print("ana is {age}")
+    }
+    if const age = ages.get("dan") {
+        print("never")
+    } else {
+        print("no dan")
+    }
+    var tasks: List<str> = ["one", "two"]
+    while const task = tasks.pop() {
+        print(task)
+    }
+    // A guard; `match` as a statement and as a value.
+    const value: i64? = Some(12)
+    match value {
+        Some(v) if v > 10 => print("big {v}")
+        Some(v) => print("small {v}")
+        None => print("none")
+    }
+    const label = match value {
+        Some(v) if v > 100 => "huge"
+        Some(_) => "some"
+        None => "none"
+    }
+    print(label)
+    // `break` and `continue` leave or skip only the innermost loop.
+    var pairs: List<(i64, i64)> = []
+    for a in 0..3 {
+        for b in 0..3 {
+            if b == 1 {
+                continue
+            }
+            if b > a {
+                break
+            }
+            pairs.push((a, b))
+        }
+    }
+    print(pairs)
+    print("{sign(-5)} {size(0)} {checked(1).is_ok()} {checked(-1).is_error()}")
+    nothing()
+    // A struct literal in a header, in parentheses.
+    if (Point { x: 1, y: 2 }) == (Point { x: 1, y: 2 }) {
+        print("same point")
+    }
+    for p in [(Point { x: 3, y: 4 })] {
+        print(p.x + p.y)
+    }
+}

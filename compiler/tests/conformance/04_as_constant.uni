@@ -1,0 +1,4 @@
+// §4/as: converting a constant that the target type cannot hold is an error.
+fn main() {
+    print(300 as u8)
+}

@@ -1,0 +1,36 @@
+a-b
+
+3
+exit status 2 2 false
+stdout out, stderr err
+200000 300000 true
+true
+[one] [] []
+ONLY=this
+killed by signal 9 137 9
+got hello
+true
+None
+one
+two
+exit status 0
+exit status 0
+["a", "b", "c"]
+true
+killed by signal 9
+exit status 0
+Err(Error { message: "cannot write to the process: Broken pipe" })
+Err(Error { message: "cannot run \"no-such-program-uni\": No such file or directory" })
+Err(Error { message: "cannot run \"pwd\" in \"no/such/folder\": No such file or directory" })
+Err(Error { message: "`stdin_text` and `stdin_bytes` work with `output` and `status`; after `spawn`, write to `child.stdin`" })
+Err(Error { message: "the child's standard output is not a pipe here; ask for one with `Stdio.Piped`" })
+Err(Error { message: "\"sh\" exited with status 4" })
+async out / async err / exit status 0
+5
+Ok(exit status 5)
+["LINE 1", "LINE 2", "LINE 3"]
+exit status 0 exit status 0
+started oops
+Err(Error { message: "cannot read from the process: timed out" })
+true
+killed by signal 9

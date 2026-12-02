@@ -1,0 +1,42 @@
+true
+true
+448
+line: first
+line: second
+line: third
+first
+second
+third
+fourth 6
+28
+20
+fourth
+26
+5
+first
+cannot read "DIR/bin" as text: it is not valid UTF-8
+Some([255, 254])
+cannot read "DIR/bin" as text: a line is not valid UTF-8
+cannot open "DIR/app.lock": File exists
+true
+false
+true
+log.txt
+symlink
+file
+5
+384
+true
+5
+384
+first
+0
+384
+false
+true
+false
+true
+cannot open "DIR/missing": No such file or directory
+cannot read the details of "DIR/missing": No such file or directory
+cannot open "DIR/log.txt": neither reading nor writing was asked for
+cannot read "DIR": Is a directory

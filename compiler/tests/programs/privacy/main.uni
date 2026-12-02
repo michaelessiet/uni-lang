@@ -1,0 +1,27 @@
+import shop.cart.{Line, Size, Cart, Priced}
+
+fn total<T: Priced>(items: [T]): i64 {
+    var sum = 0
+    for item in items {
+        sum += item.cents()
+    }
+    return sum
+}
+
+fn main() {
+    const tea = Line { name: "tea" }
+    const cake = Line { name: "cake", size: Size.Large(100), count: 2 }.priced_at(300)
+    print(tea)
+    print(cake.display())
+    print(tea.cents())
+    print(cake.cents())
+    match cake.size {
+        Small => print("small"),
+        Large(extra) => print("extra {extra}"),
+    }
+    print(total([tea.copy(), cake.copy()]))
+    var cart = Cart<Line>.new()
+    cart.add(tea)
+    cart.add(cake)
+    print(cart.count())
+}

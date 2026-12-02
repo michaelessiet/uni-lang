@@ -1,0 +1,60 @@
+// bson.decode and decode_prefix on any bytes; what decodes must encode and decode again to the
+// same thing. The same bytes as text go to bson.parse_json.
+// dict: \x00 \x01 \x02 \x03 \x04 \x05 \x07 \x08 \x09 \x0a \x0b \x0d \x0e \x0f \x10 \x11 \x12 \x13 \x7f \xff \xff\xff\xff\x7f $oid $date $numberLong $numberDecimal $binary $regularExpression $timestamp $minKey $maxKey $numberInt $numberDouble
+import bson
+import fuzzlib
+
+fn one(data: [u8]) {
+    match bson.decode(data) {
+        Ok(d) => {
+            const shown = d.display()
+            fuzzlib.check_text("display", shown)
+            fuzzlib.check_text("ext json", d.to_ext_json())
+            fuzzlib.check_text("canonical ext json", d.to_ext_json(canonical: true))
+            _ = d.to_json().to_json()
+            _ = d.keys()
+            match d.to_bytes() {
+                Ok(b) => {
+                    match bson.decode(b) {
+                        Ok(again) => {
+                            if again.display() != shown {
+                                panic("FUZZ: bson changed in a round trip: {shown} became {again.display()}")
+                            }
+                        }
+                        Err(e) => panic("FUZZ: bson cannot decode what it encoded: {e.message}"),
+                    }
+                }
+                Err(_) => {}
+            }
+            match bson.parse_json(d.to_ext_json(canonical: true)) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    match bson.decode_prefix(data) {
+        Ok((d, n)) => {
+            if n <= 0 || n > data.len {
+                panic("FUZZ: decode_prefix used {n} of {data.len} bytes")
+            }
+            _ = d.len()
+        }
+        Err(_) => {}
+    }
+    match bson.parse_json(fuzzlib.text(data)) {
+        Ok(d) => {
+            fuzzlib.check_text("parse_json", d.display())
+            _ = d.to_bytes()
+        }
+        Err(_) => {}
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

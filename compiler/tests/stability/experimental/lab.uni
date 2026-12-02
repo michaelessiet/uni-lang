@@ -1,0 +1,10 @@
+//! Things being tried out.
+
+@experimental
+pub fn shiny(): str {
+    return "shiny"
+}
+
+pub fn plain(): str {
+    return "plain"
+}

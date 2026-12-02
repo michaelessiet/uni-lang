@@ -1,0 +1,30 @@
+[["name", "langs"], ["Ada", "uni, c"], ["Grace \"Amazing\" Hopper", "cobol"]]
+[["a", "b"], ["c", "d"]]
+[["a", "b"], ["c"]]
+[["", ""], ["", ""]]
+[["a", "b\nc", "d"]]
+error: invalid CSV on line 1: a quoted field is not closed
+error: invalid CSV on line 1: text after the closing quote of a field
+[["a\rb", "c"]]
+[["a", "b"]]
+[["a", "b"]]
+[["a", "b", "c"]]
+error: invalid CSV on line 2: 1 fields where the first record has 2
+error: invalid CSV on line 1: a record is longer than 5 bytes
+[]
+[["a", "b\"c", "d"]]
+[["e"]]
+Some("Grace")
+[{"id": "1", "name": "Ada"}, {"id": "2", "name": "Grace"}]
+a,"b,c","say ""hi"""," x",
+
+id,note
+1,"line one
+line two"
+
+["a", "b"]
+["1", "two\nlines"]
+a,b
+1,"two
+lines"
+

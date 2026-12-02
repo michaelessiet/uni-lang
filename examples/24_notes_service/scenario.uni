@@ -10,7 +10,7 @@ fn show(label: str, r: http.Response) {
 pub async fn run(base: str, ws_base: str): Result<void> {
     const anon = http.Client {}
     const page = await anon.get("{base}/")?
-    print("page: {page.status} {page.header("content-type")} {page.text().contains("<h1>Notes</h1>")}")
+    print("page: {page.status} {page.is_success()} {page.header("content-type")} {page.text().contains("<h1>Notes</h1>")}")
     show("without a session", await anon.get("{base}/api/notes")?)
 
     var form = Map<String, String>.new()
@@ -87,7 +87,7 @@ pub async fn run(base: str, ws_base: str): Result<void> {
 
     await live.send("ping")?
     print("live: {await live.receive()}")
-    await live.close()?
+    await live.copy().close()?
     print("live: {await live.receive()}")
     ada.close()
     bob.close()

@@ -1,0 +1,10 @@
+// §10.2/no-index-move: a value cannot be moved out of a collection by indexing; `pop`,
+// `remove` or `swap` take it out.
+fn keep(own s: String): i64 {
+    return s.len
+}
+
+fn main() {
+    const names: List<String> = ["ana".copy()]
+    print(keep(names[0]))
+}

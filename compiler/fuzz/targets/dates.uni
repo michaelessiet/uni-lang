@@ -1,0 +1,84 @@
+// The date parsers beyond ISO 8601: patterns (the first part of an input is the text, the part
+// after a zero byte the pattern), RFC 2822 and HTTP dates, POSIX time zone rules, and compiled
+// time zone files (TZif), which are read from the whole input. What a pattern reads must write
+// back and read again to the same moment.
+// dict: %Y %m %d %H %M %S %L %f %b %B %a %A %j %p %I %z %:z %Z %s %F %T %R %e %y %% TZif TZif2 TZif3 GMT UTC EST PDT Mon, Jan M3.5.0 M10.5.0/3 J60 <+03>-3 CET-1CEST ,
+import date
+import fuzzlib
+
+fn try_zone(z: date.Zone) {
+    for ms in [-9000000000000, -1, 0, 1700000000000, 4102444800000, 32503680000000] {
+        const d = z.at(ms)
+        fuzzlib.check_text("zone time", d.to_iso())
+        fuzzlib.check_text("abbreviation", z.abbreviation_at(ms))
+        _ = z.is_summer_at(ms)
+        match z.local(d.year, d.month, d.day, d.hour, d.minute, d.second, d.ms) {
+            Ok(back) => {
+                // A time the clocks show twice may come back as the other of the two.
+                const gap = back.unix_ms() - ms
+                if gap > 172800000 || gap < -172800000 {
+                    panic("FUZZ: a zone gave {d.to_iso()} for {ms} and {back.unix_ms()} back")
+                }
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn one(data: [u8]) {
+    const (first, second) = fuzzlib.split(data)
+    const t = fuzzlib.text(first)
+    const p = fuzzlib.text(second)
+    match date.parse_format(t, p) {
+        Ok(d) => {
+            fuzzlib.check_text("format", d.format(p))
+            fuzzlib.check_text("format", d.to_iso())
+            if d.year >= 0 && d.year <= 9999 {
+                const full = "%Y-%m-%dT%H:%M:%S.%L%:z"
+                const again = date.parse_format(d.format(full), full) ?? panic("FUZZ: date cannot read {d.format(full)}")
+                if again.unix_ms() != d.unix_ms() {
+                    panic("FUZZ: date wrote {d.format(full)} and read back {again.to_iso()}")
+                }
+            }
+            if d.year >= 1000 && d.year <= 9999 && d.second < 60 {
+                const h = date.parse_http(d.to_http()) ?? panic("FUZZ: date cannot read the HTTP date {d.to_http()}")
+                if h.unix_ms() != d.unix_ms() - d.ms {
+                    panic("FUZZ: date wrote {d.to_http()} and read back {h.to_iso()}")
+                }
+                const r = date.parse_rfc2822(d.to_rfc2822()) ?? panic("FUZZ: date cannot read {d.to_rfc2822()}")
+                if r.unix_ms() != d.unix_ms() - d.ms {
+                    panic("FUZZ: date wrote {d.to_rfc2822()} and read back {r.to_iso()}")
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    for text in [t.copy(), p.copy()] {
+        match date.parse_rfc2822(text) {
+            Ok(d) => fuzzlib.check_text("rfc2822", d.to_rfc2822()),
+            Err(_) => {}
+        }
+        match date.parse_http(text) {
+            Ok(d) => fuzzlib.check_text("http date", d.to_http()),
+            Err(_) => {}
+        }
+        match date.zone_from_posix("fuzz", text) {
+            Ok(z) => try_zone(z),
+            Err(_) => {}
+        }
+    }
+    match date.zone_from_tzif("fuzz", data) {
+        Ok(z) => try_zone(z),
+        Err(_) => {}
+    }
+    const now = date.from_unix_ms(1709989500250)
+    fuzzlib.check_text("format", now.format(t))
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

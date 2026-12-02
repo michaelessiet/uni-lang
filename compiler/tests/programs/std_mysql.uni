@@ -1,0 +1,728 @@
+// The `mysql` client against a scripted server on this machine: logins with each
+// authentication plugin (checked against scrambles worked out elsewhere), both kinds of
+// end-of-rows packet, length-encoded integers of every size, values of every type in both
+// protocols, packets split at 16 MB, errors, and a connection lost in the middle of a result.
+// The server notes what it saw and the notes are printed at the end, so the output keeps its
+// order. RSA is checked by decrypting with the `openssl` command.
+import encoding
+import fs
+import mysql
+import net
+import process
+
+const NONCE = "abcdefghijklmnopqrst"
+const NONCE2 = "ABCDEFGHIJKLMNOPQRST"
+// The scrambles of "secret" with NONCE and NONCE2, from Python's hashlib.
+const NATIVE_VECTOR = "8817c50fa779daef010ee7577825b0847df9842e"
+const SHA2_VECTOR = "c76e2898612a4cf042c77fa8c4702c4c64c0c2c557c53c4d75595aaa6abae809"
+const SHA2_VECTOR2 = "d721e183c1f036a196c1389201b8d53f38064a16f1d0923683ab886763152d75"
+
+const DEPRECATE_EOF = 16777216
+const BASE_CAPS = 1 | 4 | 8 | 512 | 8192 | 32768 | 65536 | 131072 | 262144 | 524288 | 2097152
+const MAX = 16777215
+
+// ---------- the server's side ----------
+
+struct Peer {
+    conn: net.Conn
+    buf: List<u8> = []
+    seq: i64 = 0
+    notes: List<String> = []
+}
+
+@blocking
+fn recv(mut p: Peer): Result<List<u8>?> {
+    var out = List<u8>.new()
+    while true {
+        while p.buf.len < 4 || p.buf.len < 4 + length(p.buf) {
+            const part = p.conn.read_blocking()?
+            if part.len == 0 {
+                return None
+            }
+            p.buf.extend(part)
+        }
+        const n = length(p.buf)
+        if p.buf[3] as i64 != p.seq & 255 {
+            p.notes.push("packet {p.buf[3]} arrived where {p.seq & 255} was due")
+        }
+        p.seq += 1
+        out.extend(p.buf[4..4 + n])
+        var rest = List<u8>.new()
+        rest.extend(p.buf[4 + n..p.buf.len])
+        p.buf = rest
+        if n < MAX {
+            return out
+        }
+    }
+    return None
+}
+
+fn length(b: [u8]): i64 {
+    return b[0] as i64 | (b[1] as i64 << 8) | (b[2] as i64 << 16)
+}
+
+@blocking
+fn send(mut p: Peer, payload: [u8]): Result<void> {
+    var out = List<u8>.new()
+    var at = 0
+    while true {
+        const n = if payload.len - at < MAX { payload.len - at } else { MAX }
+        out.push((n & 255) as u8)
+        out.push(((n >> 8) & 255) as u8)
+        out.push(((n >> 16) & 255) as u8)
+        out.push((p.seq & 255) as u8)
+        p.seq += 1
+        out.extend(payload[at..at + n])
+        at += n
+        if n < MAX {
+            break
+        }
+    }
+    p.conn.write_bytes_blocking(out)?
+}
+
+fn put(mut b: List<u8>, v: i64, n: i64) {
+    for i in 0..n {
+        b.push(((v >> (8 * i)) & 255) as u8)
+    }
+}
+
+fn put_text(mut b: List<u8>, s: str) {
+    b.extend(s.bytes().to_list())
+}
+
+fn lenint(mut b: List<u8>, n: i64) {
+    if n < 251 {
+        b.push(n as u8)
+    } else if n < 65536 {
+        b.push(252)
+        put(mut b, n, 2)
+    } else if n < 16777216 {
+        b.push(253)
+        put(mut b, n, 3)
+    } else {
+        b.push(254)
+        put(mut b, n, 8)
+    }
+}
+
+fn lenstr(mut b: List<u8>, s: [u8]) {
+    lenint(mut b, s.len)
+    b.extend(s)
+}
+
+fn greeting(plugin: str, caps: i64): List<u8> {
+    var b = List<u8>.new()
+    b.push(10)
+    put_text(mut b, "5.5.5-10.11.99-MariaDB-fake")
+    b.push(0)
+    put(mut b, 42, 4)
+    put_text(mut b, NONCE[0..8])
+    b.push(0)
+    put(mut b, caps & 65535, 2)
+    b.push(45)
+    put(mut b, 2, 2)
+    put(mut b, caps >> 16, 2)
+    b.push(21)
+    for _ in 0..10 {
+        b.push(0)
+    }
+    put_text(mut b, NONCE[8..20])
+    b.push(0)
+    put_text(mut b, plugin)
+    b.push(0)
+    return b
+}
+
+fn ok(affected: i64, id: i64, status: i64): List<u8> {
+    var b = List<u8>.new()
+    b.push(0)
+    lenint(mut b, affected)
+    lenint(mut b, id)
+    put(mut b, status, 2)
+    put(mut b, 0, 2)
+    return b
+}
+
+// The end of rows: an EOF packet, or with CLIENT_DEPRECATE_EOF an OK packet marked 254.
+fn end(deprecate: bool, status: i64): List<u8> {
+    var b = List<u8>.new()
+    b.push(254)
+    if deprecate {
+        lenint(mut b, 0)
+        lenint(mut b, 0)
+        put(mut b, status, 2)
+        put(mut b, 0, 2)
+    } else {
+        put(mut b, 0, 2)
+        put(mut b, status, 2)
+    }
+    return b
+}
+
+fn err(code: i64, state: str, message: str): List<u8> {
+    var b = List<u8>.new()
+    b.push(255)
+    put(mut b, code, 2)
+    put_text(mut b, "#{state}{message}")
+    return b
+}
+
+fn column(name: str, kind: i64, charset: i64, flags: i64, decimals: i64): List<u8> {
+    var b = List<u8>.new()
+    lenstr(mut b, "def".bytes().to_list())
+    lenstr(mut b, "shop".bytes().to_list())
+    lenstr(mut b, "t".bytes().to_list())
+    lenstr(mut b, "t".bytes().to_list())
+    lenstr(mut b, name.bytes().to_list())
+    lenstr(mut b, name.bytes().to_list())
+    b.push(12)
+    put(mut b, charset, 2)
+    put(mut b, if name == "flag" { 1 } else { 255 }, 4)
+    b.push(kind as u8)
+    put(mut b, flags, 2)
+    b.push(decimals as u8)
+    put(mut b, 0, 2)
+    return b
+}
+
+// Column definitions, then an EOF packet unless deprecated.
+@blocking
+fn columns(mut p: Peer, defs: [List<u8>], deprecate: bool): Result<void> {
+    var count = List<u8>.new()
+    lenint(mut count, defs.len)
+    send(mut p, count)?
+    for d in defs {
+        send(mut p, d)?
+    }
+    if !deprecate {
+        send(mut p, end(false, 2))?
+    }
+}
+
+fn hex_of(b: [u8]): String {
+    return encoding.hex(b)
+}
+
+@blocking
+fn log_in(mut p: Peer, plugin: str, caps: i64): Result<List<u8>> {
+    send(mut p, greeting(plugin, caps))?
+    const r = recv(mut p)? ?? List<u8>.new()
+    const client_caps = r[0] as i64 | (r[1] as i64 << 8) | (r[2] as i64 << 16) | (r[3] as i64 << 24)
+    var at = 32
+    var user = String.new()
+    while r[at] != 0 {
+        user.push_char(r[at] as char)
+        at += 1
+    }
+    at += 1
+    const n = r[at] as i64
+    const auth = r[at + 1..at + 1 + n]
+    at += 1 + n
+    var db = String.new()
+    while r[at] != 0 {
+        db.push_char(r[at] as char)
+        at += 1
+    }
+    at += 1
+    const named = String.from_utf8_lossy(r[at..r.len - 1])
+    const deprecate = (client_caps & DEPRECATE_EOF) != 0
+    p.notes.push("login: user {user}, database {db}, plugin {named}, charset {r[8]}, deprecate EOF {deprecate}")
+    return auth.iter().to_list()
+}
+
+@blocking
+fn check(mut p: Peer, what: str, got: [u8], want: str) {
+    if hex_of(got) == want {
+        p.notes.push("{what}: matches")
+    } else {
+        p.notes.push("{what}: {hex_of(got)} is not {want}")
+    }
+}
+
+// Answers commands until the client quits or goes.
+@blocking
+fn serve_commands(mut p: Peer, deprecate: bool): Result<void> {
+    while true {
+        p.seq = 0
+        const got = recv(mut p)?
+        if got == None {
+            p.notes.push("the client went")
+            return
+        }
+        const c = got ?? List<u8>.new()
+        const kind = c[0]
+        const body = String.from_utf8_lossy(c[1..c.len])
+        if kind == 1 {
+            p.notes.push("quit")
+            p.conn.copy().close()
+            return
+        }
+        if kind == 14 {
+            p.notes.push("ping")
+            send(mut p, ok(0, 0, 2))?
+        } else if kind == 3 {
+            answer_query(mut p, body, deprecate)?
+        } else if kind == 22 {
+            p.notes.push("prepare {body}")
+            answer_prepare(mut p, body, deprecate)?
+        } else if kind == 23 {
+            answer_execute(mut p, c, deprecate)?
+        } else if kind == 25 {
+            const id = c[1] as i64 | (c[2] as i64 << 8)
+            p.notes.push("close statement {id}")
+        } else {
+            p.notes.push("command {kind}?")
+            send(mut p, err(1047, "08S01", "Unknown command"))?
+        }
+    }
+}
+
+@blocking
+fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
+    p.notes.push("query {sql}")
+    if sql == "select text" {
+        const defs: List<List<u8>> = [column("name", 253, 45, 0, 0), column("data", 252, 63, 128, 0), column("n", 8, 63, 32, 0), column("score", 5, 63, 0, 31), column("bits", 16, 63, 32, 0), column("flag", 1, 63, 0, 0)]
+        columns(mut p, defs, deprecate)?
+        var row = List<u8>.new()
+        lenstr(mut row, "é".repeat(150).bytes().to_list())
+        lenstr(mut row, [0 as u8, 1, 254, 255])
+        lenstr(mut row, "18446744073709551615".bytes().to_list())
+        lenstr(mut row, "-2.5e-3".bytes().to_list())
+        lenstr(mut row, [1 as u8, 2])
+        lenstr(mut row, "1".bytes().to_list())
+        send(mut p, row)?
+        var nulls = List<u8>.new()
+        for _ in 0..6 {
+            nulls.push(251)
+        }
+        send(mut p, nulls)?
+        var long = List<u8>.new()
+        lenstr(mut long, "x".repeat(70000).bytes().to_list())
+        lenstr(mut long, List<u8>.new())
+        lenstr(mut long, "-9223372036854775808".bytes().to_list())
+        lenstr(mut long, "1e300".bytes().to_list())
+        lenstr(mut long, List<u8>.new())
+        lenstr(mut long, "0".bytes().to_list())
+        send(mut p, long)?
+        send(mut p, end(deprecate, 2))?
+    } else if sql == "insert" {
+        send(mut p, ok(8589934592, 300, 2))?
+    } else if sql == "multi" {
+        // An OK, a result set, and an OK, one after another.
+        send(mut p, ok(3, 0, 10))?
+        const defs: List<List<u8>> = [column("v", 3, 63, 0, 0)]
+        columns(mut p, defs, deprecate)?
+        var row = List<u8>.new()
+        lenstr(mut row, "7".bytes().to_list())
+        send(mut p, row)?
+        send(mut p, end(deprecate, 10))?
+        send(mut p, ok(4, 99, 2))?
+    } else if sql == "bad" {
+        send(mut p, err(1064, "42000", "You have an error in your SQL syntax"))?
+    } else if sql == "cut" {
+        const defs: List<List<u8>> = [column("v", 3, 63, 0, 0)]
+        columns(mut p, defs, deprecate)?
+        p.notes.push("closing in the middle of the rows")
+        p.conn.copy().close()
+        return error("closed")
+    } else if sql == "huge" {
+        const defs: List<List<u8>> = [column("v", 251, 63, 128, 0)]
+        columns(mut p, defs, deprecate)?
+        var row = List<u8>.new()
+        lenstr(mut row, "y".repeat(MAX + 100).bytes().to_list())
+        send(mut p, row)?
+        send(mut p, end(deprecate, 2))?
+    } else {
+        send(mut p, err(1146, "42S02", "Table 'shop.{sql}' doesn't exist"))?
+    }
+}
+
+@blocking
+fn answer_prepare(mut p: Peer, sql: str, deprecate: bool): Result<void> {
+    var first = List<u8>.new()
+    first.push(0)
+    put(mut first, 7, 4)
+    const params = if sql == "two" { 2 } else if sql == "every type" { 3 } else { 1 }
+    const cols = if sql == "every type" { 22 } else { 0 }
+    put(mut first, cols, 2)
+    put(mut first, params, 2)
+    first.push(0)
+    put(mut first, 0, 2)
+    send(mut p, first)?
+    for _ in 0..params {
+        send(mut p, column("?", 253, 63, 128, 0))?
+    }
+    if !deprecate {
+        send(mut p, end(false, 2))?
+    }
+    for _ in 0..cols {
+        send(mut p, column("c", 3, 63, 0, 0))?
+    }
+    if cols > 0 && !deprecate {
+        send(mut p, end(false, 2))?
+    }
+}
+
+@blocking
+fn answer_execute(mut p: Peer, c: [u8], deprecate: bool): Result<void> {
+    // Statement 7, no cursor, one iteration, then the parameters.
+    const id = c[1] as i64
+    if c.len > 16 * 1024 * 1024 {
+        p.notes.push("execute {id}: {c.len} bytes, the parameter as several packets")
+        send(mut p, ok(1, 0, 2))?
+        return
+    }
+    p.notes.push("execute {id}: {hex_of(c[5..10])} params {hex_of(c[10..c.len])}")
+    const types: List<(String, i64, i64, i64)> = [
+        ("tiny", 1, 0, 0),
+        ("utiny", 1, 32, 0),
+        ("short", 2, 0, 0),
+        ("year", 13, 32, 0),
+        ("long", 3, 0, 0),
+        ("int24", 9, 0, 0),
+        ("big", 8, 0, 0),
+        ("ubig", 8, 32, 0),
+        ("float", 4, 0, 31),
+        ("double", 5, 0, 31),
+        ("date", 10, 0, 0),
+        ("datetime", 12, 0, 3),
+        ("stamp", 7, 0, 0),
+        ("time", 11, 0, 6),
+        ("decimal", 246, 0, 2),
+        ("bit", 16, 32, 0),
+        ("json", 245, 0, 0),
+        ("name", 253, 0, 0),
+        ("data", 252, 128, 0),
+        ("none", 3, 0, 0),
+        ("zero", 12, 0, 0),
+        ("flag", 1, 0, 0),
+    ]
+    var defs: List<List<u8>> = []
+    for (name, kind, flags, decimals) in types {
+        const charset = if name == "name" || name == "json" { 45 } else { 63 }
+        defs.push(column(name, kind, charset, flags, decimals))
+    }
+    columns(mut p, defs, deprecate)?
+    var row = List<u8>.new()
+    row.push(0)
+    // 22 columns and the 2 bits before them: 3 bytes; "none" (column 19) is NULL.
+    put(mut row, 1 << 21, 3)
+    row.push(255)
+    row.push(255)
+    put(mut row, 65534, 2)
+    put(mut row, 2024, 2)
+    put(mut row, 4294967293, 4)
+    put(mut row, 8388607, 4)
+    put(mut row, -9223372036854775807 - 1, 8)
+    put(mut row, -1, 8)
+    put(mut row, 0x3dcccccd, 4)
+    put(mut row, 0x400921fb54442d18, 8)
+    row.push(4)
+    put(mut row, 2024, 2)
+    row.push(2)
+    row.push(29)
+    row.push(11)
+    put(mut row, 1999, 2)
+    row.push(12)
+    row.push(31)
+    row.push(23)
+    row.push(59)
+    row.push(58)
+    put(mut row, 123456, 4)
+    row.push(7)
+    put(mut row, 2038, 2)
+    row.push(1)
+    row.push(19)
+    row.push(3)
+    row.push(14)
+    row.push(7)
+    row.push(12)
+    row.push(1)
+    put(mut row, 2, 4)
+    row.push(3)
+    row.push(4)
+    row.push(5)
+    put(mut row, 6, 4)
+    lenstr(mut row, "12345.67".bytes().to_list())
+    lenstr(mut row, [1 as u8, 0])
+    lenstr(mut row, "\{\"a\": [1, 2]\}".bytes().to_list())
+    lenstr(mut row, "naïve".bytes().to_list())
+    lenstr(mut row, [9 as u8, 8, 7])
+    row.push(0)
+    row.push(1)
+    send(mut p, row)?
+    send(mut p, end(deprecate, 2))?
+}
+
+@blocking
+fn decrypt(cipher: [u8]): Result<List<u8>> {
+    const out = process.command("openssl", ["pkeyutl", "-decrypt", "-inkey", "compiler/tests/tls/rsa_key.pem", "-pkeyopt", "rsa_padding_mode:oaep"])
+        .stdin_bytes(cipher)
+        .output_blocking()?
+    if !out.status.is_success() {
+        return error("openssl could not decrypt: {out.error_text()}")
+    }
+    return out.stdout
+}
+
+// The password the client sent encrypted, XORed with the challenge again.
+@blocking
+fn unscramble(mut p: Peer, cipher: [u8], nonce: str) {
+    match decrypt(cipher) {
+        Ok(plain) => {
+            var text = List<u8>.new()
+            for i in 0..plain.len {
+                text.push(plain[i] ^ nonce[i % nonce.len])
+            }
+            p.notes.push("decrypted {cipher.len} bytes: {hex_of(text)}")
+        }
+        Err(e) => p.notes.push("{e.message}"),
+    }
+}
+
+// The connections the client makes, in order.
+@blocking
+fn serve(l: net.Listener): List<String> {
+    var notes: List<String> = []
+    for i in 0..10 {
+        match l.accept_blocking(10000) {
+            Ok(conn) => {
+                var p = Peer { conn: conn.with_timeout(10000) }
+                const r = serve_one(mut p, i)
+                if const e = r.err() {
+                    p.notes.push("stopped: {e.message}")
+                }
+                p.conn.copy().close()
+                notes.push("connection {i + 1}")
+                for n in p.notes {
+                    notes.push("  {n}")
+                }
+            }
+            Err(e) => {
+                notes.push("accept: {e.message}")
+                return notes
+            }
+        }
+    }
+    return notes
+}
+
+@blocking
+fn serve_one(mut p: Peer, i: i64): Result<void> {
+    const old_eof = BASE_CAPS
+    const new_eof = BASE_CAPS | DEPRECATE_EOF
+    if i == 0 {
+        // mysql_native_password, EOF packets.
+        const auth = log_in(mut p, "mysql_native_password", old_eof)?
+        check(mut p, "native scramble", auth, NATIVE_VECTOR)
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, false)?
+    } else if i == 1 {
+        // caching_sha2_password, fast: the server knows the password's hash.
+        const auth = log_in(mut p, "caching_sha2_password", new_eof)?
+        check(mut p, "sha2 scramble", auth, SHA2_VECTOR)
+        send(mut p, [1 as u8, 3])?
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, true)?
+    } else if i == 2 || i == 3 {
+        // caching_sha2_password in full, or sha256_password: the password, encrypted with the
+        // public key the client asks for.
+        const plugin = if i == 2 { "caching_sha2_password" } else { "sha256_password" }
+        const auth = log_in(mut p, plugin, new_eof)?
+        if i == 2 {
+            check(mut p, "sha2 scramble", auth, SHA2_VECTOR)
+            send(mut p, [1 as u8, 4])?
+            const ask = recv(mut p)? ?? List<u8>.new()
+            p.notes.push("asked for the key with {hex_of(ask)}")
+        } else {
+            // sha256_password asks for the key in its first answer.
+            p.notes.push("asked for the key with {hex_of(auth)}")
+        }
+        var key: List<u8> = [1]
+        key.extend(fs.read_bytes(if i == 2 { "compiler/tests/tls/rsa_public.pem" } else { "compiler/tests/tls/rsa_public_pkcs1.pem" })?)
+        send(mut p, key)?
+        const cipher = recv(mut p)? ?? List<u8>.new()
+        unscramble(mut p, cipher, NONCE)
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, true)?
+    } else if i == 4 {
+        // Asked again with another plugin and challenge.
+        const auth = log_in(mut p, "mysql_native_password", new_eof)?
+        check(mut p, "native scramble", auth, NATIVE_VECTOR)
+        var switch: List<u8> = [254]
+        put_text(mut switch, "caching_sha2_password")
+        switch.push(0)
+        put_text(mut switch, NONCE2)
+        switch.push(0)
+        send(mut p, switch)?
+        const again = recv(mut p)? ?? List<u8>.new()
+        check(mut p, "sha2 scramble after the switch", again, SHA2_VECTOR2)
+        send(mut p, [1 as u8, 3])?
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, true)?
+    } else if i == 5 {
+        _ = log_in(mut p, "mysql_native_password", new_eof)?
+        send(mut p, err(1045, "28000", "Access denied for user 'ana'@'localhost' (using password: YES)"))?
+    } else if i == 6 {
+        _ = log_in(mut p, "mysql_native_password", new_eof)?
+        var switch: List<u8> = [254]
+        put_text(mut switch, "client_ed25519")
+        switch.push(0)
+        put_text(mut switch, NONCE2)
+        send(mut p, switch)?
+        if recv(mut p)? == None {
+            p.notes.push("the client went")
+        }
+    } else if i == 7 {
+        // Packets of 16 MB and more, both ways.
+        _ = log_in(mut p, "mysql_native_password", new_eof)?
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, true)?
+    } else if i == 8 {
+        // A connection that ends in the middle of a result; the client opens connection 10.
+        _ = log_in(mut p, "mysql_native_password", old_eof)?
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, false)?
+    } else {
+        _ = log_in(mut p, "mysql_native_password", old_eof)?
+        send(mut p, ok(0, 0, 2))?
+        serve_commands(mut p, false)?
+    }
+}
+
+// ---------- the client's side ----------
+
+fn show_url(url: str) {
+    match mysql.parse_url(url) {
+        Ok(c) => print("{c} user={c.user} password={c.password} timeouts={c.connect_timeout_ms}/{c.timeout_ms} pool={c.max_connections}"),
+        Err(e) => print(e.message),
+    }
+}
+
+fn urls() {
+    show_url("mysql://root@localhost")
+    show_url("mysql://ana:s%40cr%3At@db.example.com:3307/shop?ssl-mode=verify-identity&ssl-ca=/etc/ca.pem")
+    show_url("mariadb://ana:p@ss@[::1]:3306/x?SSL_MODE=Required&connect-timeout=500&timeout=2000&max-connections=3")
+    show_url("mysql://u:p@h/db%20name?ssl-mode=disabled")
+    show_url("postgres://u@h/db")
+    show_url("mysql://u@h:99999/db")
+    show_url("mysql://u@h/db?sslmode=strict")
+    show_url("mysql://u@h/db?pool=3")
+    show_url("mysql://u@/db")
+    show_url("mysql://u:%zz@h/db")
+}
+
+fn errors() {
+    const e = error("cannot run \"insert\": Duplicate entry '1' for key 'PRIMARY' (error 1062, SQLSTATE 23000)")
+    print("{mysql.error_code(e)} {mysql.sqlstate(e)}")
+    const old = error("Unknown thread id: 9 (error 1094)")
+    print("{mysql.error_code(old)} {mysql.sqlstate(old)}")
+    const mine = error("the database is closed")
+    print("{mysql.error_code(mine)} {mysql.sqlstate(mine)}")
+}
+
+fn values() {
+    const vs = [mysql.int(-3), mysql.real(0.5), mysql.text("t"), mysql.blob([10 as u8, 255]), mysql.boolean(true), mysql.Value.Null]
+    print(vs)
+    print("{vs[1].as_real()} {vs[0].as_real()} {vs[2].as_text()} {vs[3].as_blob()} {vs[5].is_null()} {vs[2].as_int()}")
+}
+
+@blocking
+fn ping_blocking(url: str): Result<void> {
+    const db = mysql.connect_blocking(url)?
+    db.ping_blocking()?
+    db.close_blocking()
+}
+
+async fn main(): Result<void> {
+    urls()
+    errors()
+    values()
+    const l = net.listen("127.0.0.1", 0)?
+    const base = "mysql://ana:secret@127.0.0.1:{l.port}/shop?ssl-mode=disabled&timeout=10000"
+    const port = l.port
+    const server = spawn(() => serve(l))
+
+    print("-- 1: mysql_native_password, EOF packets")
+    const db = await mysql.connect(base)?
+    print(db.server_version())
+    for row in await db.query("select text")? {
+        print("{row.text("name").len} {row.blob("data")} {row.get("n")} {row.real("score")} {row.int("bits")} {row.is_null("name")} {row.get("flag")} {row.bool("flag")}")
+    }
+    const ins = await db.exec("insert")?
+    print("{ins.count()} {ins.last_insert_id()}")
+    const multi = await db.exec("multi")?
+    print("{multi.count()} {multi.last_insert_id()}")
+    for row in await db.query("multi")? {
+        print(row)
+    }
+    match await db.query("bad") {
+        Ok(_) => print("no error?"),
+        Err(e) => print("{e.message} | {mysql.error_code(e)} {mysql.sqlstate(e)}"),
+    }
+    const params = [mysql.int(-2), mysql.Value.Null, mysql.text("hé"), mysql.real(1.5), mysql.blob([7 as u8]), mysql.Value.Null, mysql.Value.Null, mysql.Value.Null, mysql.int(300)]
+    match await db.query("every type", params) {
+        Ok(_) => print("no error?"),
+        Err(e) => print(e.message),
+    }
+    for row in await db.query("every type", [mysql.int(-2), mysql.Value.Null, mysql.text("hé")])? {
+        print(row)
+    }
+    match await db.exec("two", [mysql.int(1)]) {
+        Ok(_) => print("no error?"),
+        Err(e) => print(e.message),
+    }
+    await db.ping()?
+    const other = db.copy()
+    await db.close()
+    print(await other.query("select 1"))
+
+    print("-- 2: caching_sha2_password, fast; OK packets end the rows")
+    const db2 = await mysql.connect(base)?
+    for row in await db2.query("select text")? {
+        print("{row.text("name").len} {row.at(1)} {row.get("n")} {row.get("score")} {row.at(4)} {row.at(5)}")
+    }
+    for row in await db2.query("every type", [mysql.boolean(true), mysql.boolean(false), mysql.int(3)])? {
+        print(row)
+    }
+    await db2.close()
+
+    print("-- 3, 4: the password encrypted with RSA")
+    const db3 = await mysql.connect(base)?
+    await db3.ping()?
+    await db3.close()
+    const url = base.copy()
+    await spawn(() => ping_blocking(url))?
+
+    print("-- 5: another plugin and challenge")
+    const db5 = await mysql.connect(base)?
+    print((await db5.exec("insert")?).count())
+    await db5.close()
+
+    print("-- 6, 7: refused")
+    for _ in 0..2 {
+        if const e = (await mysql.connect(base)).err() {
+            print(e.message.replace(":{port} ", ":PORT "))
+        }
+    }
+
+    print("-- 8: 16 MB")
+    const db8 = await mysql.connect(base)?
+    var big = "z".repeat(16777220)
+    print((await db8.exec("big", [mysql.text(big)])?).count())
+    for row in await db8.query("huge")? {
+        print(row.blob("v").len)
+    }
+    await db8.close()
+
+    print("-- 9, 10: a connection lost, then a new one")
+    const db9 = await mysql.connect(base)?
+    print(await db9.query("cut"))
+    print(await db9.exec("insert"))
+    await db9.close()
+
+    for line in await server {
+        print("server: {line}")
+    }
+}

@@ -1,0 +1,8 @@
+// §12/prelude: `Mutex` is in the prelude, so a type of that name cannot be declared.
+struct Mutex {
+    held: bool
+}
+
+fn main() {
+    print(1)
+}

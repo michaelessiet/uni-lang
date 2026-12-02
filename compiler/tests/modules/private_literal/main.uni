@@ -1,0 +1,6 @@
+import shapes.circle
+
+fn main() {
+    const c = circle.Circle { radius: 2.0 }
+    print(c.radius)
+}

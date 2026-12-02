@@ -1,0 +1,6 @@
+// §5/const-deep: a `const` list cannot be pushed onto.
+fn main() {
+    const xs: List<i64> = [1]
+    xs.push(2)
+    print(xs)
+}

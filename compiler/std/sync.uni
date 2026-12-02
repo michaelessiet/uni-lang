@@ -1,0 +1,146 @@
+//! Ways for tasks and threads to wait for each other, beyond `Mutex` and `Channel`: a
+//! `Semaphore` that lets a set number of them in at once, and a `WaitGroup` that waits until a
+//! count of jobs is done.
+//!
+//! Both are handles, like `Mutex` and `Channel`: copies refer to the same object, so a copy can
+//! go to each task or spawned thread. Each way to wait has an async form, which waits in the
+//! event loop, and a `_blocking` form for threads.
+//!
+//! ```uni
+//! async fn fetch(n: i64, gate: sync.Semaphore, done: sync.WaitGroup): i64 {
+//!     await gate.acquire()        // at most two at a time
+//!     defer gate.release()
+//!     defer done.done()
+//!     return n * 10
+//! }
+//!
+//! async fn main() {
+//!     const gate = sync.semaphore(2)
+//!     const done = sync.wait_group()
+//!     var tasks: List<Task<i64>> = []
+//!     for n in 0..5 {
+//!         done.add(1)
+//!         tasks.push(fetch(n, gate.copy(), done.copy()))
+//!     }
+//!     await done.wait()
+//!     var total = 0
+//!     while const t = tasks.pop() {
+//!         total += await t
+//!     }
+//!     assert total == 100
+//! }
+//! ```
+
+/// Lets at most a set number of holders in at once: each takes a permit with `acquire` and
+/// gives it back with `release`. For limiting how many requests, connections or jobs run at a
+/// time.
+pub struct Semaphore {
+    permits: Channel<bool>
+
+    /// Waits for a permit, without blocking other tasks.
+    pub async fn acquire(self) {
+        _ = await self.permits.receive()
+    }
+
+    /// Waits for a permit on this thread.
+    @blocking
+    pub fn acquire_blocking(self) {
+        _ = self.permits.receive_blocking()
+    }
+
+    /// Takes a permit if one is free, without waiting; whether it did.
+    pub fn try_acquire(self): bool {
+        return self.permits.try_receive() != None
+    }
+
+    /// Gives a permit back. Release only what was acquired: each release adds one.
+    pub fn release(self) {
+        self.permits.send(true)
+    }
+}
+
+/// A semaphore with `permits` permits, all free.
+pub fn semaphore(permits: i64): Semaphore {
+    const s = Semaphore { permits: Channel<bool>.new() }
+    for _ in 0..permits {
+        s.permits.send(true)
+    }
+    return s
+}
+
+/// The count of a wait group and how many are waiting for it to reach zero.
+struct Count {
+    left: i64 = 0
+    waiting: i64 = 0
+
+    /// One more waiter, unless the count is zero; whether to wait.
+    fn enter(mut self): bool {
+        if self.left == 0 {
+            return false
+        }
+        self.waiting += 1
+        return true
+    }
+
+    /// Changes the count by `n`; the number of waiters to wake when it reaches zero.
+    fn change(mut self, n: i64): i64 {
+        self.left += n
+        if self.left < 0 {
+            panic("sync.WaitGroup: done() was called more times than add() counted")
+        }
+        if self.left == 0 {
+            const w = self.waiting
+            self.waiting = 0
+            return w
+        }
+        return 0
+    }
+}
+
+/// Waits until a count of jobs is done: `add` counts jobs as they start, each calls `done`
+/// when it ends, and `wait` returns once the count is back to zero.
+pub struct WaitGroup {
+    count: Mutex<Count>
+    wake: Channel<bool>
+
+    /// Counts `n` more jobs.
+    pub fn add(self, n: i64) {
+        self.release(self.count.lock().change(n))
+    }
+
+    /// One job is done.
+    pub fn done(self) {
+        self.release(self.count.lock().change(-1))
+    }
+
+    /// How many jobs are still counted.
+    pub fn pending(self): i64 {
+        return self.count.lock().left
+    }
+
+    /// Waits until the count is zero, without blocking other tasks.
+    pub async fn wait(self) {
+        if self.count.lock().enter() {
+            _ = await self.wake.receive()
+        }
+    }
+
+    /// Waits until the count is zero, on this thread.
+    @blocking
+    pub fn wait_blocking(self) {
+        if self.count.lock().enter() {
+            _ = self.wake.receive_blocking()
+        }
+    }
+
+    fn release(self, waiters: i64) {
+        for _ in 0..waiters {
+            self.wake.send(true)
+        }
+    }
+}
+
+/// A wait group with a count of zero.
+pub fn wait_group(): WaitGroup {
+    return WaitGroup { count: Mutex.new(Count {}), wake: Channel<bool>.new() }
+}

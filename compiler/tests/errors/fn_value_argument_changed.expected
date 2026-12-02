@@ -1,0 +1,6 @@
+error[E0208]: a closure passed to this call changes `names` while another argument points into it
+  --> compiler/tests/errors/fn_value_argument_changed.uni:5:7
+   |
+ 5 |     f(() => names.clear(), names[0])
+   |       ^^^^^^^^^^^^^^^^^^^ this closure changes `names`
+   |                            -------- this points into `names`, which may change while the call uses it; pass a copy with `.copy()`

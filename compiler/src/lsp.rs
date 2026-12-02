@@ -15,6 +15,8 @@ use crate::json::{self, obj, Json};
 use crate::modules;
 use crate::source::{Source, Span};
 
+mod nav;
+
 pub const HELP: &str = "uni lsp: the Uni language server
 
 It speaks the Language Server Protocol on standard input and output. Editors start it
@@ -29,8 +31,10 @@ themselves; there is nothing to run by hand.
   Sublime      LSP package: \"clients\": {\"uni\": {\"command\": [\"uni\", \"lsp\"], \"selector\": \"source.uni\"}}
   Kate, others any client that can start a command: `uni lsp`, for files ending in .uni
 
-It provides errors as you type, formatting, fixes, hover, go to definition, references,
-rename, completion, signature help, symbols, inlay hints, semantic highlighting and folding.
+It provides errors as you type, formatting (of a file or a range), fixes, hover, go to
+definition, type definition and implementation, references, highlights, rename, completion,
+signature help, call hierarchy, symbols, inlay hints, semantic highlighting, folding,
+selection ranges, and Run and Debug above `main` and each test.
 editors/README.md has the full setup for each editor.
 ";
 
@@ -44,9 +48,32 @@ struct Analysis {
     paths: Vec<Option<PathBuf>>,
     /// Where each line of each file starts, as offsets into the combined text.
     lines: Vec<Vec<usize>>,
+    /// Whether each file parsed without errors, so its tree can be reused.
+    clean: Vec<bool>,
 }
 
 impl Analysis {
+    /// Hands the parsed files without errors to the next load of the program
+    /// (`modules::REUSE`), and returns what is left, to be freed.
+    fn donate(mut self) -> Analysis {
+        let mods = std::mem::take(&mut self.mods);
+        modules::REUSE.with(|r| {
+            let mut r = r.borrow_mut();
+            r.clear();
+            for m in mods {
+                let Some(first) = m.ast.items.first() else { continue };
+                let f = self.src.file_index(item_start(first));
+                if !self.clean.get(f).copied().unwrap_or(false) {
+                    continue;
+                }
+                let file = &self.src.files[f];
+                let text = self.src.text[file.base..file.base + file.len].to_string();
+                r.insert(file.path.clone(), modules::Parsed { base: file.base, text, ast: m.ast });
+            }
+        });
+        self
+    }
+
     fn file_of(&self, path: &Path) -> Option<usize> {
         self.paths.iter().position(|p| p.as_deref() == Some(path))
     }
@@ -102,7 +129,8 @@ impl Analysis {
         Some(obj([("uri", uri.into()), ("range", self.range(span))]))
     }
 
-    /// The comment lines right above a declaration.
+    /// The comment lines right above a declaration: its `///` documentation comment, or
+    /// else the plain `//` comment there.
     fn doc_comment(&self, decl: Span) -> String {
         let (f, line, _) = self.position(decl.lo);
         let text = self.file_text(f);
@@ -110,8 +138,14 @@ impl Analysis {
         let mut out = vec![];
         let mut i = line;
         while i > 0 {
-            let l = lines.get(i - 1).map(|l| l.trim()).unwrap_or("");
-            if let Some(c) = l.strip_prefix("//") {
+            let raw = lines.get(i - 1).copied().unwrap_or("");
+            let l = raw.trim();
+            if let Some(c) = crate::parser::doc_line(raw, "///") {
+                out.push(c.to_string());
+                i -= 1;
+            } else if l.starts_with("///") {
+                break;
+            } else if let Some(c) = l.strip_prefix("//") {
                 out.push(c.trim().to_string());
                 i -= 1;
             } else if l.starts_with('@') {
@@ -122,6 +156,20 @@ impl Analysis {
         }
         out.reverse();
         out.join("\n")
+    }
+}
+
+/// Where an item starts, near enough to tell its file.
+fn item_start(item: &ast::Item) -> u32 {
+    match item {
+        ast::Item::Fn(d) => d.name.span.lo,
+        ast::Item::Struct(d) => d.name.span.lo,
+        ast::Item::Enum(d) => d.name.span.lo,
+        ast::Item::Const(d) => d.name.span.lo,
+        ast::Item::Test(t) => t.span.lo,
+        ast::Item::Import(i) => i.span.lo,
+        ast::Item::Interface(d) => d.name.span.lo,
+        ast::Item::Alias(d) => d.name.span.lo,
     }
 }
 
@@ -168,6 +216,13 @@ struct Server {
     /// The files each entry last sent errors for, so they can be cleared.
     published: HashMap<PathBuf, HashSet<String>>,
     std_dir: PathBuf,
+    /// Analyses no longer needed go to a thread that frees them: freeing a large program's
+    /// trees and index takes a while, and nothing waits for it.
+    dropper: std::sync::mpsc::Sender<Analysis>,
+    /// The semantic tokens last sent for each file, with their result id, for sending only
+    /// what changed.
+    tokens: HashMap<PathBuf, (String, Vec<i64>)>,
+    token_results: u64,
 }
 
 fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
@@ -176,6 +231,11 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
     let packages = crate::pkg::prepare(&project, true).unwrap_or_default();
     let test_mode = !text.contains("fn main(");
     let (src, mods, load_diags) = modules::load(&entry.to_string_lossy(), text, None, &packages);
+    let mut clean = vec![true; src.files.len()];
+    for d in &load_diags {
+        let f = src.file_index(d.span.lo);
+        clean[f] = false;
+    }
     let index = Rc::new(std::cell::RefCell::new(Index::default()));
     // The checker runs even when the file does not parse, for hover and completion in the
     // parts that did; a failure inside it must not take the server down.
@@ -222,7 +282,7 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
             starts
         })
         .collect();
-    Some(Analysis { src, mods, diags, index, paths, lines })
+    Some(Analysis { src, mods, diags, index, paths, lines, clean })
 }
 
 const KEYWORDS: &[&str] = &[
@@ -243,9 +303,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("Err", "Err(error)"),
 ];
 const TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "Error", "Arena",
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "RwLock", "Atomic", "Error", "Arena",
 ];
-const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "net", "http", "dev"];
+const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "file", "path", "url", "signal", "csv", "toml", "uuid", "sync", "hash", "dev", "bench"];
 
 const TOKEN_TYPES: &[&str] = &["variable", "parameter", "function", "method", "struct", "enum", "enumMember", "property", "interface", "typeParameter", "namespace"];
 
@@ -309,6 +369,13 @@ fn member_item(m: &Member) -> Json {
         item.push(("insertText".to_string(), format!("{}({})", m.name, holes.join(", ")).into()));
         item.push(("insertTextFormat".to_string(), 2i64.into()));
     }
+    if let Some(doc) = m.doc.as_ref().filter(|d| !d.is_empty()) {
+        item.push(("documentation".to_string(), obj([("kind", "markdown".into()), ("value", doc.as_str().into())])));
+    }
+    if m.deprecated {
+        // CompletionItemTag.Deprecated: shown struck through.
+        item.push(("tags".to_string(), Json::Arr(vec![1i64.into()])));
+    }
     Json::Obj(item)
 }
 
@@ -335,6 +402,14 @@ impl Server {
             }
         }
         modules::OVERLAY.with(|o| *o.borrow_mut() = self.docs.clone());
+        // The files that did not change are not parsed again: the last analysis of this
+        // program gives them up, and the rest of it is freed on another thread.
+        if let Some((_, old)) = self.cache.remove(entry) {
+            if let Ok(old) = Rc::try_unwrap(old) {
+                let rest = old.donate();
+                let _ = self.dropper.send(rest);
+            }
+        }
         let a = Rc::new(analyze(entry, &self.std_dir)?);
         self.cache.insert(entry.to_path_buf(), (self.generation, a.clone()));
         Some(a)
@@ -379,7 +454,7 @@ impl Server {
         let message = if d.label.is_empty() { d.message.clone() } else { format!("{}\n{}", d.message, d.label) };
         let mut o = vec![
             ("range".to_string(), a.range(d.span)),
-            ("severity".to_string(), 1i64.into()),
+            ("severity".to_string(), (if d.warning { 2i64 } else { 1i64 }).into()),
             ("code".to_string(), d.code.into()),
             ("source".to_string(), "uni".into()),
             ("message".to_string(), message.into()),
@@ -387,7 +462,17 @@ impl Server {
         if !related.is_empty() {
             o.push(("relatedInformation".to_string(), related.into()));
         }
+        if d.code == "W0002" {
+            // DiagnosticTag.Deprecated: the use is shown struck through.
+            o.push(("tags".to_string(), Json::Arr(vec![2i64.into()])));
+        }
         Json::Obj(o)
+    }
+
+    fn publish_safely(&mut self, file: &Path) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.publish(file))).is_err() {
+            eprintln!("uni lsp: could not send the errors of {}", file.display());
+        }
     }
 
     /// Sends the errors of the program `file` belongs to, for each of its files.
@@ -479,7 +564,25 @@ impl Server {
         }
         let mut changes: Vec<(String, Vec<Json>)> = vec![];
         let old = &a.src.text[u.decl.lo as usize..u.decl.hi as usize];
-        for span in a.index.references(u.decl) {
+        // A method of an interface and the methods that implement it are renamed together.
+        let mut decls = vec![u.decl];
+        if u.kind == Kind::Method {
+            let mut i = 0;
+            while i < decls.len() {
+                for (k, v) in &a.index.impls {
+                    for (from, to) in [(k, v), (v, k)] {
+                        if *from == decls[i] && !decls.contains(to) && a.index.at(to.lo).map(|x| x.kind == Kind::Method).unwrap_or(false) {
+                            decls.push(*to);
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+        if decls.iter().any(|d| a.src.path_of(d.lo).starts_with("<std>/")) {
+            return self.fail(id, -32602, "this implements an interface of the standard library and cannot be renamed");
+        }
+        for span in decls.iter().flat_map(|d| a.index.references(*d)) {
             // A use under another name (`import m.{x as y}`) keeps that name.
             if &a.src.text[span.lo as usize..span.hi as usize] != old {
                 continue;
@@ -514,18 +617,21 @@ impl Server {
         let lo = a.offset(f, r.get("start").get("line").int().unwrap_or(0) as usize, r.get("start").get("character").int().unwrap_or(0) as usize);
         let hi = a.offset(f, r.get("end").get("line").int().unwrap_or(0) as usize, r.get("end").get("character").int().unwrap_or(0) as usize);
         let mut out = vec![];
-        // Only quick fixes are offered: a request for other kinds gets nothing.
+        // Quick fixes, and with `source.fixAll` every safe fix of the file at once, as
+        // `uni fix` applies them. A request for other kinds gets nothing.
         let only = params.get("context").get("only");
-        if !only.is_null() && !only.items().iter().any(|k| k.str().map(|k| k.is_empty() || "quickfix".starts_with(k) || k.starts_with("quickfix")).unwrap_or(false)) {
-            return Json::Arr(vec![]);
-        }
-        for d in &a.diags {
-            if a.src.file_index(d.span.lo) != f || d.span.hi < lo || d.span.lo > hi {
-                continue;
-            }
-            for fix in &d.fixes {
-                let mut changes: Vec<(String, Vec<Json>)> = vec![];
+        let wants = |kind: &str| only.is_null() || only.items().iter().any(|k| k.str().map(|k| k.is_empty() || kind.starts_with(k)).unwrap_or(false));
+        let edits_of = |fixes: &[&crate::diag::Fix]| {
+            let mut changes: Vec<(String, Vec<Json>)> = vec![];
+            let mut taken: Vec<Span> = vec![];
+            for fix in fixes {
+                // Two fixes may touch the same text: the first is kept.
+                let clash = |e: &crate::diag::Edit| taken.iter().any(|t| (t.lo < e.span.hi && e.span.lo < t.hi) || *t == e.span);
+                if fix.edits.iter().any(clash) {
+                    continue;
+                }
                 for e in &fix.edits {
+                    taken.push(e.span);
                     let Some(uri) = a.uri(a.src.file_index(e.span.lo)) else { continue };
                     let edit = obj([("range", a.range(e.span)), ("newText", e.replace.as_str().into())]);
                     match changes.iter_mut().find(|(k, _)| *k == uri) {
@@ -533,17 +639,33 @@ impl Server {
                         None => changes.push((uri, vec![edit])),
                     }
                 }
-                let mut title = fix.description.clone();
-                if let Some(c) = title.get(0..1) {
-                    title = format!("{}{}", c.to_uppercase(), &title[1..]);
+            }
+            obj([("changes", Json::Obj(changes.into_iter().map(|(k, v)| (k, v.into())).collect()))])
+        };
+        if wants("quickfix") {
+            let mut seen = HashSet::new();
+            for d in &a.diags {
+                if a.src.file_index(d.span.lo) != f || d.span.hi < lo || d.span.lo > hi {
+                    continue;
                 }
-                out.push(obj([
-                    ("title", title.into()),
-                    ("kind", "quickfix".into()),
-                    ("isPreferred", fix.safe.into()),
-                    ("diagnostics", vec![Self::diagnostic(&a, d)].into()),
-                    ("edit", obj([("changes", Json::Obj(changes.into_iter().map(|(k, v)| (k, v.into())).collect()))])),
-                ]));
+                for fix in &d.fixes {
+                    let mut title = fix.description.clone();
+                    if let Some(c) = title.get(0..1) {
+                        title = format!("{}{}", c.to_uppercase(), &title[1..]);
+                    }
+                    let edit = edits_of(&[fix]);
+                    // Errors that share a cause offer the same fix once.
+                    if !seen.insert((title.clone(), edit.text())) {
+                        continue;
+                    }
+                    out.push(obj([("title", title.into()), ("kind", "quickfix".into()), ("isPreferred", fix.safe.into()), ("diagnostics", vec![Self::diagnostic(&a, d)].into()), ("edit", edit)]));
+                }
+            }
+        }
+        if !only.is_null() && wants("source.fixAll") {
+            let safe: Vec<&crate::diag::Fix> = a.diags.iter().filter(|d| a.src.file_index(d.span.lo) == f).flat_map(|d| d.fixes.iter().filter(|x| x.safe)).collect();
+            if !safe.is_empty() {
+                out.push(obj([("title", "Apply every safe fix".into()), ("kind", "source.fixAll".into()), ("edit", edits_of(&safe))]));
             }
         }
         out.into()
@@ -563,22 +685,28 @@ impl Server {
             if let Some(items) = exact(&a) {
                 return items.into();
             }
+            // With nothing typed after the dot, the name on the next line reads as the one
+            // after it: what may follow is the same.
+            let next = start + text[start..file.base + file.len].len() - text[start..file.base + file.len].trim_start().len();
+            if next > start && text[start..next].contains('\n') && !text[start..offset as usize].contains('\n') {
+                if let Some(d) = a.index.dots.iter().rev().find(|d| d.at as usize == next) {
+                    return d.members.iter().map(member_item).collect::<Vec<_>>().into();
+                }
+            }
             // With nothing after the dot yet, the line does not parse as it stands (the next
             // line reads as its continuation). The program is checked once more with a name
             // put in after the dot, and the answer is read from that.
+            // This check is not kept: the cached analysis stays that of the real text.
             let Some(path) = a.paths[f].clone() else { return Json::Arr(vec![]) };
             let at = offset as usize - file.base;
-            let original = self.docs.get(&path).cloned();
             let mut patched = a.file_text(f).to_string();
             patched.insert_str(at, "x\n");
-            self.docs.insert(path.clone(), patched);
-            self.generation += 1;
-            let items = self.analysis(&path).and_then(|(b, _)| exact(&b)).unwrap_or_default();
-            match original {
-                Some(t) => self.docs.insert(path, t),
-                None => self.docs.remove(&path),
-            };
-            self.generation += 1;
+            let mut docs = self.docs.clone();
+            docs.insert(path.clone(), patched);
+            modules::OVERLAY.with(|o| *o.borrow_mut() = docs);
+            let entry = self.entry_of.get(&path).cloned().unwrap_or(path);
+            let items = analyze(&entry, &self.std_dir).and_then(|b| exact(&b)).unwrap_or_default();
+            modules::OVERLAY.with(|o| *o.borrow_mut() = self.docs.clone());
             return items.into();
         }
         let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0).max(file.base);
@@ -672,14 +800,35 @@ impl Server {
                 _ => {}
             }
         };
-        let mut s = open;
+        // Past type arguments written out, as in `db.transaction<i64>(`.
+        let mut end = open;
+        if end > file.base && text[end - 1] == b'>' {
+            let mut depth = 0i32;
+            let mut j = end;
+            while j > file.base {
+                j -= 1;
+                match text[j] {
+                    b'>' => depth += 1,
+                    b'<' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = j;
+                            break;
+                        }
+                    }
+                    b'(' | b')' | b'{' | b'}' | b'\n' | b';' => break,
+                    _ => {}
+                }
+            }
+        }
+        let mut s = end;
         while s > file.base && is_ident(text[s - 1] as char) {
             s -= 1;
         }
-        if s == open {
+        if s == end {
             return Json::Null;
         }
-        let name = &a.src.text[s..open];
+        let name = &a.src.text[s..end];
         let callable = |k: Kind| matches!(k, Kind::Function | Kind::Method | Kind::Variant);
         let label = match a.index.at(s as u32).filter(|u| callable(u.kind)) {
             Some(u) => u.hover.clone(),
@@ -795,38 +944,18 @@ impl Server {
                         }
                     }
                 }
+                // A multi-line string folds up to its closing quotes.
+                crate::lexer::Tok::Str(_) => {
+                    let (_, l1, _) = a.position(t.span.lo);
+                    let (_, l2, _) = a.position(t.span.hi);
+                    if l2 > l1 + 1 {
+                        out.push(obj([("startLine", l1.into()), ("endLine", (l2 - 1).into())]));
+                    }
+                }
                 _ => {}
             }
         }
         out.into()
-    }
-
-    fn semantic_tokens(&mut self, params: &Json) -> Json {
-        let Some(path) = params.get("textDocument").get("uri").str().and_then(uri_to_path) else { return Json::Null };
-        let Some((a, f)) = self.analysis(&path) else { return Json::Null };
-        let file = &a.src.files[f];
-        let (lo, hi) = (file.base as u32, (file.base + file.len) as u32);
-        let mut data = vec![];
-        let (mut pl, mut pc, mut last_end) = (0usize, 0usize, lo);
-        for u in a.index.uses.iter().filter(|u| u.span.lo >= lo && u.span.hi <= hi) {
-            if u.span.lo < last_end || u.span.hi <= u.span.lo {
-                continue;
-            }
-            let (_, line, col) = a.position(u.span.lo);
-            let len = a.src.text[u.span.lo as usize..u.span.hi as usize].encode_utf16().count();
-            let mut mods = 0;
-            if u.span == u.decl {
-                mods |= 1;
-            }
-            if u.kind == Kind::Constant || (matches!(u.kind, Kind::Variable | Kind::Parameter) && !u.mutable) {
-                mods |= 2;
-            }
-            data.extend([Json::from(line - pl), Json::from(if line == pl { col - pc } else { col }), Json::from(len), Json::from(token_type(u.kind)), Json::from(mods as usize)]);
-            pl = line;
-            pc = col;
-            last_end = u.span.hi;
-        }
-        obj([("data", data.into())])
     }
 
     fn handle(&mut self, msg: &Json) -> bool {
@@ -844,14 +973,21 @@ impl Server {
                     ("referencesProvider", true.into()),
                     ("renameProvider", obj([("prepareProvider", true.into())])),
                     ("documentFormattingProvider", true.into()),
-                    ("codeActionProvider", obj([("codeActionKinds", vec![Json::from("quickfix")].into())])),
+                    ("documentRangeFormattingProvider", true.into()),
+                    ("typeDefinitionProvider", true.into()),
+                    ("implementationProvider", true.into()),
+                    ("documentHighlightProvider", true.into()),
+                    ("callHierarchyProvider", true.into()),
+                    ("selectionRangeProvider", true.into()),
+                    ("codeLensProvider", obj([("resolveProvider", false.into())])),
+                    ("codeActionProvider", obj([("codeActionKinds", vec![Json::from("quickfix"), Json::from("source.fixAll")].into())])),
                     ("completionProvider", obj([("triggerCharacters", vec![Json::from(".")].into())])),
                     ("signatureHelpProvider", obj([("triggerCharacters", vec![Json::from("("), Json::from(",")].into())])),
                     ("documentSymbolProvider", true.into()),
                     ("workspaceSymbolProvider", true.into()),
                     ("inlayHintProvider", true.into()),
                     ("foldingRangeProvider", true.into()),
-                    ("semanticTokensProvider", obj([("legend", legend), ("full", true.into())])),
+                    ("semanticTokensProvider", obj([("legend", legend), ("full", obj([("delta", true.into())])), ("range", true.into())])),
                 ]);
                 self.reply(&id, obj([("capabilities", caps), ("serverInfo", obj([("name", "uni".into()), ("version", env!("CARGO_PKG_VERSION").into())]))]));
             }
@@ -870,6 +1006,7 @@ impl Server {
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => self.generation += 1,
             "textDocument/didClose" => {
                 if let Some(path) = params.get("textDocument").get("uri").str().and_then(uri_to_path) {
+                    self.tokens.remove(&path);
                     self.docs.remove(&path);
                     self.generation += 1;
                 }
@@ -923,8 +1060,44 @@ impl Server {
                 let r = self.folding(&params);
                 self.reply(&id, r)
             }
-            "textDocument/semanticTokens/full" => {
-                let r = self.semantic_tokens(&params);
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" | "textDocument/semanticTokens/range" => {
+                let r = self.semantic_tokens(&params, method);
+                self.reply(&id, r)
+            }
+            "textDocument/typeDefinition" => {
+                let r = self.type_definition(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/implementation" => {
+                let r = self.implementation(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/documentHighlight" => {
+                let r = self.document_highlight(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let r = self.prepare_call_hierarchy(&params);
+                self.reply(&id, r)
+            }
+            "callHierarchy/incomingCalls" => {
+                let r = self.incoming_calls(&params);
+                self.reply(&id, r)
+            }
+            "callHierarchy/outgoingCalls" => {
+                let r = self.outgoing_calls(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/selectionRange" => {
+                let r = self.selection_ranges(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/codeLens" => {
+                let r = self.code_lenses(&params);
+                self.reply(&id, r)
+            }
+            "textDocument/rangeFormatting" => {
+                let r = self.range_formatting(&params);
                 self.reply(&id, r)
             }
             _ if !id.is_null() && !method.is_empty() => self.fail(&id, -32601, &format!("`{}` is not supported", method)),
@@ -960,12 +1133,25 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     // Messages are read on their own thread, so that a burst of edits can be taken in
-    // before anything is checked: only the newest text matters.
+    // before anything is checked: only the newest text matters. A request the editor cancels
+    // is noted at once, so that it is not worked on when its turn comes.
     let (tx, rx) = std::sync::mpsc::channel::<Json>();
+    let cancelled: std::sync::Arc<std::sync::Mutex<HashSet<String>>> = Default::default();
+    let noted = cancelled.clone();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut input = std::io::BufReader::new(stdin.lock());
         while let Some(m) = read_message(&mut input) {
+            if m.get("method").str() == Some("$/cancelRequest") {
+                if let Ok(mut c) = noted.lock() {
+                    // Requests already answered are cancelled too; their ids are forgotten
+                    // now and then.
+                    if c.len() > 10_000 {
+                        c.clear();
+                    }
+                    c.insert(m.get("params").get("id").text());
+                }
+            }
             if tx.send(m).is_err() {
                 break;
             }
@@ -974,7 +1160,9 @@ pub fn run(args: &[String]) -> i32 {
     // Panics are caught where the checker runs; their text would otherwise fill the log.
     std::panic::set_hook(Box::new(|info| eprintln!("uni lsp: internal error: {}", info)));
     let std_dir = std::env::temp_dir().join(format!("uni-std-{}", env!("CARGO_PKG_VERSION")));
-    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir };
+    let (dropper, dropped) = std::sync::mpsc::channel::<Analysis>();
+    std::thread::spawn(move || while dropped.recv().is_ok() {});
+    let mut server = Server { out: std::io::stdout(), docs: HashMap::new(), generation: 0, cache: HashMap::new(), entry_of: HashMap::new(), published: HashMap::new(), std_dir, dropper, tokens: HashMap::new(), token_results: 0 };
     let mut pending: Vec<PathBuf> = vec![];
     loop {
         let msg = if pending.is_empty() {
@@ -983,12 +1171,13 @@ pub fn run(args: &[String]) -> i32 {
                 Err(_) => return 0,
             }
         } else {
-            match rx.try_recv() {
+            // Errors wait until typing pauses for a moment: checking a large program between
+            // two keystrokes would only delay the check of the second.
+            match rx.recv_timeout(DEBOUNCE) {
                 Ok(m) => m,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    // Nothing more is waiting: check what changed and send its errors.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     for p in std::mem::take(&mut pending) {
-                        server.publish(&p);
+                        server.publish_safely(&p);
                     }
                     continue;
                 }
@@ -996,10 +1185,15 @@ pub fn run(args: &[String]) -> i32 {
             }
         };
         let method = msg.get("method").str().unwrap_or("").to_string();
+        let id = msg.get("id").clone();
+        if !id.is_null() && cancelled.lock().map(|mut c| c.remove(&id.text())).unwrap_or(false) {
+            server.fail(&id, -32800, "cancelled");
+            continue;
+        }
         // A request is answered from the newest text, whose errors go out first.
-        if !msg.get("id").is_null() && !pending.is_empty() {
+        if !id.is_null() && !pending.is_empty() {
             for p in std::mem::take(&mut pending) {
-                server.publish(&p);
+                server.publish_safely(&p);
             }
         }
         if matches!(method.as_str(), "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave") {
@@ -1009,8 +1203,20 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
         }
-        if !server.handle(&msg) {
-            return 0;
+        // A mistake in answering one message must not stop the server: the editor would lose
+        // every feature until it is restarted.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.handle(&msg))) {
+            Ok(true) => {}
+            Ok(false) => return 0,
+            Err(_) => {
+                if !id.is_null() {
+                    server.fail(&id, -32603, &format!("uni lsp failed to answer `{}`", method));
+                }
+            }
         }
     }
 }
+
+/// How long typing must pause before the errors of a change are worked out, when no request
+/// asks for them sooner.
+const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(50);

@@ -9,6 +9,54 @@ pub struct Ident {
     pub span: Span,
 }
 
+/// `@name` or `@name(arguments)` before a declaration, a field, a variant or a test.
+#[derive(Clone, Debug)]
+pub struct Attr {
+    pub name: String,
+    /// From `@` to the end of the attribute.
+    pub span: Span,
+    /// The text between the parentheses, as in `@timeout(10)`.
+    pub arg: Option<String>,
+    /// The arguments, when they are numbers and strings, each optionally named:
+    /// `@deprecated("use `fetch`", replace: "fetch")`. None when the parentheses hold
+    /// anything else.
+    pub args: Option<Vec<AttrArg>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AttrArg {
+    /// `replace:` in `replace: "fetch"`.
+    pub name: Option<Ident>,
+    pub value: AttrValue,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttrValue {
+    Number(String),
+    /// A string literal; `false` when it held an interpolation, which an attribute cannot.
+    Str(String, bool),
+}
+
+impl Attr {
+    /// The positional string argument at `index`, as in the message of `@deprecated("...")`.
+    pub fn str_arg(&self, index: usize) -> Option<&str> {
+        let args = self.args.as_ref()?;
+        match &args.iter().filter(|a| a.name.is_none()).nth(index)?.value {
+            AttrValue::Str(s, true) => Some(s),
+            _ => None,
+        }
+    }
+    /// The string argument named `name`, as `replace` in `replace: "fetch"`.
+    pub fn named_str(&self, name: &str) -> Option<(&str, Span)> {
+        let a = self.args.as_ref()?.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == name))?;
+        match &a.value {
+            AttrValue::Str(s, true) => Some((s, a.span)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum TypeExpr {
     Named { name: Ident, args: Vec<TypeExpr>, span: Span },
@@ -53,6 +101,58 @@ pub struct Program {
     pub items: Vec<Item>,
     /// Whether each item is marked `pub`, so other modules can use it.
     pub public: Vec<bool>,
+    /// The module's own documentation: the `//!` lines at the top of the file.
+    pub doc: Option<Doc>,
+}
+
+/// A documentation comment: the `///` lines right above a declaration, or the `//!` lines at
+/// the top of a file, as text without the markers.
+#[derive(Clone, Debug)]
+pub struct Doc {
+    pub text: String,
+    /// From the first marker to the end of the last line.
+    pub span: Span,
+}
+
+impl Item {
+    /// The documentation comment of a declaration.
+    pub fn doc(&self) -> Option<&Doc> {
+        match self {
+            Item::Fn(f) => f.doc.as_ref(),
+            Item::Struct(s) => s.doc.as_ref(),
+            Item::Enum(e) => e.doc.as_ref(),
+            Item::Const(c) => c.doc.as_ref(),
+            Item::Interface(i) => i.doc.as_ref(),
+            Item::Alias(a) => a.doc.as_ref(),
+            Item::Test(_) | Item::Import(_) => None,
+        }
+    }
+
+    /// The attributes written before a declaration.
+    pub fn attrs(&self) -> &[Attr] {
+        match self {
+            Item::Fn(f) => &f.attrs,
+            Item::Struct(s) => &s.attrs,
+            Item::Enum(e) => &e.attrs,
+            Item::Const(c) => &c.attrs,
+            Item::Interface(i) => &i.attrs,
+            Item::Alias(a) => &a.attrs,
+            Item::Test(t) => &t.attrs,
+            Item::Import(i) => &i.attrs,
+        }
+    }
+
+    pub fn set_doc(&mut self, doc: Option<Doc>) {
+        match self {
+            Item::Fn(f) => f.doc = doc,
+            Item::Struct(s) => s.doc = doc,
+            Item::Enum(e) => e.doc = doc,
+            Item::Const(c) => c.doc = doc,
+            Item::Interface(i) => i.doc = doc,
+            Item::Alias(a) => a.doc = doc,
+            Item::Test(_) | Item::Import(_) => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -70,9 +170,11 @@ pub enum Item {
 
 #[derive(Clone, Debug)]
 pub struct AliasDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub ty: TypeExpr,
+    pub doc: Option<Doc>,
 }
 
 /// A type parameter with its bounds: `T: Shape + Ord`.
@@ -84,10 +186,12 @@ pub struct Generic {
 
 #[derive(Clone, Debug)]
 pub struct InterfaceDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     /// Signatures only; their bodies are empty.
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +215,7 @@ pub struct Param {
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: Ident,
-    pub attrs: Vec<Ident>,
+    pub attrs: Vec<Attr>,
     pub generics: Vec<Generic>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
@@ -123,7 +227,10 @@ pub struct FnDecl {
     pub is_async: bool,
     /// `extern fn`: a C function declared by hand, with no body.
     pub is_extern: bool,
+    /// A method or static function marked `pub`, which other modules may use.
+    pub public: bool,
     pub span: Span,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -131,37 +238,50 @@ pub struct Field {
     pub name: Ident,
     pub ty: TypeExpr,
     pub default: Option<Expr>,
+    /// A struct field marked `pub`, which other modules may use.
+    pub public: bool,
+    pub doc: Option<Doc>,
+    /// `@deprecated(...)`, `@experimental`.
+    pub attrs: Vec<Attr>,
 }
 
 #[derive(Clone, Debug)]
 pub struct StructDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Variant {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub fields: Vec<Field>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
 pub struct EnumDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub implements: Vec<TypeExpr>,
     pub variants: Vec<Variant>,
     pub methods: Vec<FnDecl>,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConstDecl {
+    pub attrs: Vec<Attr>,
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
+    pub doc: Option<Doc>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,10 +289,14 @@ pub struct TestDecl {
     pub name: String,
     pub span: Span,
     pub body: Block,
+    /// `@serial`, `@timeout_...`: how `uni test` runs it.
+    pub attrs: Vec<Attr>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ImportDecl {
+    /// `@experimental import mongodb`: this file accepts the module's experimental items.
+    pub attrs: Vec<Attr>,
     pub path: Vec<Ident>,
     pub alias: Option<Ident>,
     pub c_header: Option<String>,
@@ -210,6 +334,8 @@ impl Binding {
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Let { kw: Span, is_var: bool, binding: Binding, ty: Option<TypeExpr>, value: Expr },
+    /// `mut name = place`: a name for a place, through which it is changed in place.
+    MutLet { kw: Span, name: Ident, ty: Option<TypeExpr>, value: Expr },
     Assign { target: Expr, op: Option<BinOp>, op_span: Span, value: Expr },
     Expr(Expr),
     While { cond: Expr, body: Block },
@@ -222,6 +348,19 @@ pub enum Stmt {
     Defer { expr: Expr, span: Span },
     /// `unsafe { ... }`
     Unsafe { body: Block },
+    /// `select { arm... }`: waits for whichever of several operations finishes first.
+    Select { arms: Vec<SelectArm>, span: Span },
+}
+
+/// An arm of `select`: what it waits for, the name its value gets, and what runs when it is
+/// the one that finishes first.
+#[derive(Clone, Debug)]
+pub struct SelectArm {
+    /// `const binding =` (with the span of `const`), or `_ =` as `Binding::Discard`.
+    pub binding: Option<(Span, Binding)>,
+    /// `await task` in async code; `ch.receive_blocking()` or `time.sleep_blocking(ms)` elsewhere.
+    pub wait: Expr,
+    pub body: ArmBody,
 }
 
 #[derive(Clone, Debug)]
@@ -255,6 +394,8 @@ pub struct MatchExpr {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub pats: Vec<Pattern>,
+    /// `if cond` after the patterns: the arm runs only when it holds.
+    pub guard: Option<Expr>,
     pub body: ArmBody,
     pub span: Span,
 }
@@ -421,6 +562,8 @@ pub enum ExprKind {
     CStr(String),
     /// `value.method<T>`, called with explicit type arguments
     GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
+    /// `return`, `break` or `continue` on the right of `??`: leaves instead of giving a value.
+    Jump(Box<Stmt>),
 }
 
 #[derive(Clone, Debug)]

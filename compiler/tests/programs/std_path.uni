@@ -1,0 +1,59 @@
+// The `path` module: joining, normalizing, parts, relative paths, globs and walking.
+// §13/path
+import file
+import fs
+import path
+
+fn main(): Result<void> {
+    print(path.join("src", "main.uni"))
+    print(path.join("/srv", "/etc"))
+    print(path.normalize("a/./b/../c//d/"))
+    print(path.normalize("../../a/.."))
+    print(path.normalize("/../a/../../b"))
+    print(path.normalize(""))
+    print(path.base("/srv/www/index.html"))
+    print(path.base("a/b/"))
+    print(path.base("/"))
+    print(path.dir("/srv/www/index.html"))
+    print(path.dir("/a"))
+    print(path.dir("b.txt"))
+    print(path.dir("a//b"))
+    print(path.ext("photo.tar.gz"))
+    print(path.ext(".profile"))
+    print(path.stem("photo.tar.gz"))
+    print(path.with_ext("notes.md", "html"))
+    print(path.parts("/usr//lib/./x"))
+    print(path.relative("/srv/www", "/srv/logs/a.log")?)
+    print(path.relative("a/b", "a/b/c/d")?)
+    print(path.relative("/x/y", "/x/y")?)
+    print(path.relative("a", "/b").is_error())
+    print(path.within("/srv/www", "css/../img/a.png")?)
+    print(path.within("/srv/www", "../secret").is_error())
+    print(path.matches("src/**/*.uni", "src/a/b/main.uni"))
+    print(path.matches("src/**/*.uni", "src/main.uni"))
+    print(path.matches("*.uni", "src/main.uni"))
+    print(path.matches("file[0-9].txt", "file7.txt"))
+    print(path.matches("file[!0-9].txt", "file7.txt"))
+    print(path.matches("*", ".hidden"))
+    print(path.matches("a*b*c", "aXXbYYc"))
+    print(path.matches("\\*", "*"))
+    const dir = file.temp_dir()?
+    defer file.remove_all(dir) ?? print("not removed")
+    fs.create_dir("{dir}/a/b")?
+    fs.write_text("{dir}/a/x.txt", "")?
+    fs.write_text("{dir}/a/b/y.txt", "")?
+    fs.write_text("{dir}/a/b/z.md", "")?
+    file.symlink("..", "{dir}/a/b/up")?
+    for f in path.glob("{dir}/**/*.txt")? {
+        print(path.relative(dir, f)?)
+    }
+    for f in path.glob("{dir}/a/*")? {
+        print(path.relative(dir, f)?)
+    }
+    for f in path.glob("{dir}/a/**")? {
+        print("** {path.relative(dir, f)?}")
+    }
+    for e in path.walk(dir)? {
+        print("{path.relative(dir, e.path)?} {e.kind} {e.depth}")
+    }
+}

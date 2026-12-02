@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support default values for variant fields yet
+  --> compiler/tests/conformance/23_not_yet_variant_default.uni:3:12
+   |
+ 3 |     Circle(r: f64 = 1.0)
+   |            ^ not supported yet

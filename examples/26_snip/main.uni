@@ -201,7 +201,7 @@ fn edit_text(initial: str): Result<String> {
         args.push(parts[k])
     }
     args.push(path)
-    const status = process.run(parts[0], args)?
+    const status = process.run_blocking(parts[0], args)?
     if status != 0 {
         return error("{editor} stopped with status {status}; nothing saved")
     }
@@ -310,29 +310,30 @@ fn find_notes(book: notes.Store, ui: term.Style, a: Args): Result<void> {
 @blocking
 fn edit_note(mut book: notes.Store, ui: term.Style, a: Args): Result<void> {
     const i = note_at(book, a)?
+    mut note = book.notes[i]
     var changed = false
     if const t = a.title {
-        book.notes[i].title = t.copy()
+        note.title = t.copy()
         changed = true
     }
     if a.messages.len > 0 {
-        book.notes[i].body = a.messages.join("\n")
+        note.body = a.messages.join("\n")
         changed = true
     }
     if a.tags.len > 0 {
-        book.notes[i].tags = a.tags.copy()
+        note.tags = a.tags.copy()
         changed = true
     }
     if !changed {
-        const draft = split_draft(edit_text("{book.notes[i].title}\n\n{book.notes[i].body}\n")?)
+        const draft = split_draft(edit_text("{note.title}\n\n{note.body}\n")?)
         if draft.0.len == 0 {
             return error("the note needs a title; nothing changed")
         }
-        book.notes[i].title = draft.0.copy()
-        book.notes[i].body = draft.1.copy()
+        note.title = draft.0.copy()
+        note.body = draft.1.copy()
     }
     const now = date.unix_ms()
-    book.notes[i].updated = now
+    note.updated = now
     book.save()?
     print(ui.green("✎ Note #{book.notes[i].id} updated"))
     card(ui, book.notes[i], now, "")

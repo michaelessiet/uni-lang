@@ -1,0 +1,5 @@
+fn main() {
+    const n: i64? = 3
+    const doubled = if const v = n { v * 2 }
+    print(doubled)
+}

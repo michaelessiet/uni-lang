@@ -1,0 +1,5 @@
+error[E0104]: cannot convert `bool` to `i64` with `as`
+  --> compiler/tests/conformance/04_as_bool.uni:3:11
+   |
+ 3 |     print(true as i64)
+   |           ^^^^^^^^^^^ `as` converts between numbers, and between integers and `char`

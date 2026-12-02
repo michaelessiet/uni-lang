@@ -1,0 +1,5 @@
+// §21/atomic: an `Atomic` holds an integer type or `bool`; any other type is E0130.
+fn main() {
+    const name = Atomic.new("none")
+    print(name.load())
+}

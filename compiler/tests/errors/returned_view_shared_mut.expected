@@ -1,0 +1,5 @@
+error[E0317]: `first` cannot return a view into a `shared mut` object
+   --> compiler/tests/errors/returned_view_shared_mut.uni:11:16
+    |
+ 11 |         return self.bag.items[0]
+    |                ^^^^^^^^^^^^^^^^^ another handle may change the object while the caller uses the view; return a copy

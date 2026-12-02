@@ -40,7 +40,11 @@ Decisions made, and where the build differs from the plan below:
   program has. The library holds only the functions that differ; everything else is
   declared and reached through the function table. A changed signature compiles the whole
   program, since every caller changes with it. On the notes service this took a reload
-  from over a second to about 190 ms. Ordinary builds are still one C file.
+  from over a second to about 190 ms. The runtime, which every version includes the same,
+  is precompiled when the C compiler is clang, which took a reload of a small HTTP server
+  from about 160 ms to 120 ms. Ordinary debug builds are now one C file per Uni file, each
+  compiled only when its C changes ([compiler/README.md](../compiler/README.md#how-a-program-is-built));
+  `uni dev`'s host and libraries are still one C file each.
 - **Migration copies bytes, it does not run generated code.** The new `main` builds its
   state as usual, and the old state's fields are copied over the fields that match by name
   and layout. So a new field gets whatever `main` gave it, not only a declared default, and
@@ -154,11 +158,11 @@ before step 11, not now.
 
 ## Prerequisites
 
-- **One C file per module, compiled and cached separately.** This is already on the
-  performance list in [dogfooding.md](dogfooding.md), and live reload depends on it: a change
-  must cost only its own module. The runtime's global state moving out of `static` variables
-  is part of that work, and the host needs it too, since the runtime must live in the host and
-  not in the library being replaced.
+- **One C file per module, compiled and cached separately.** Done for ordinary debug builds
+  ([dogfooding.md](dogfooding.md)); a reload instead compiles only the functions that
+  changed. The runtime's global state is out of `static` variables (`UNI_GLOBAL`, the rule
+  at the top of `runtime.h`), so it lives in one place: the runtime's object file, or the
+  host, not the library being replaced.
 - A description of every type's layout, emitted with each build, for comparing versions.
 
 ## Tests

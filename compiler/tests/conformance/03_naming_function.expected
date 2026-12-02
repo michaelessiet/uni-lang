@@ -1,0 +1,6 @@
+error[E0003]: function names use `snake_case`
+  --> compiler/tests/conformance/03_naming_function.uni:2:4
+   |
+ 2 | fn addOne(n: i64): i64 {
+   |    ^^^^^^ found `addOne`
+fix: rename `addOne` to `add_one` (2 places)

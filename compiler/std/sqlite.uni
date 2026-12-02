@@ -1,0 +1,504 @@
+//! SQLite databases. The library, libsqlite3, is loaded when the first database is opened, so
+//! programs build without it. Values reach SQL only through `?` placeholders.
+//!
+//! In async code, statements run on a worker thread and return tasks: `await db.query(...)`.
+//! Each database is one connection, and its statements run one at a time, in the order they
+//! were asked for. Each operation has a `_blocking` version for code that is not async, such as
+//! a plain `main` or a worker thread.
+//!
+//! The values, rows and transactions are those of `sql`, and `Database` implements
+//! `sql.Database`, so code written for `sql` runs on SQLite. (`sql` is imported as `common`
+//! because statements are called `sql` here.)
+import sql as common
+import sys
+
+/// A value in a column, or one bound to a `?` placeholder. `Bool` is stored as 1 or 0.
+pub type Value = common.Value
+
+/// A row of a query's result; see `sql.Row`.
+pub type Row = common.Row
+
+/// What a statement changed: `c.count()` and `c.last_insert_id()`.
+pub type Changes = common.Changes
+
+/// A transaction in progress, given to the body of `db.transaction`.
+pub type Tx = common.Tx
+
+/// An integer value, for a placeholder.
+pub fn int(n: i64): Value {
+    return Value.Int(n)
+}
+
+/// A floating-point value, for a placeholder.
+pub fn real(x: f64): Value {
+    return Value.Real(x)
+}
+
+/// A text value, for a placeholder.
+pub fn text(s: str): Value {
+    return Value.Text(s.copy())
+}
+
+/// A value of bytes, for a placeholder.
+pub fn blob(bytes: [u8]): Value {
+    return Value.Blob(bytes.iter().to_list())
+}
+
+/// `true` as 1 and `false` as 0, as SQLite keeps them.
+pub fn boolean(b: bool): Value {
+    return Value.Int(if b { 1 } else { 0 })
+}
+
+/// The connection itself, closed by `Database.close` or when the last copy of the database is
+/// dropped. Statements reach it through a `Mutex`, which keeps it while they run on worker
+/// threads.
+struct Connection {
+    /// 0 once closed.
+    handle: i64
+
+    fn drop(mut self) {
+        if self.handle != 0 {
+            sys.sqlite_close(self.handle)
+        }
+    }
+}
+
+/// An open database. Copies refer to the same connection, which is closed by `close` or when the
+/// last copy is dropped.
+pub struct Database implements common.Database, common.Executor {
+    conn: Mutex<Connection>
+    /// Holds one value while no statement runs: `true`, or `false` once the database is closed.
+    gate: Channel<bool>
+
+    /// Runs `sql` with `params` bound to its `?` placeholders, in order. Several statements
+    /// separated by `;` run one after another and take the values in turn.
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const conn = self.conn
+        const gate = self.gate
+        return await spawn(() => {
+            const h = conn.lock().handle
+            const r = run_exec(h, sql, params)
+            gate.send(true)
+            return r
+        })
+    }
+
+    /// The rows of one statement, as a list.
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const conn = self.conn
+        const gate = self.gate
+        return await spawn(() => {
+            const h = conn.lock().handle
+            const r = run_query(h, sql, params)
+            gate.send(true)
+            return r
+        })
+    }
+
+    /// Runs `body` in a transaction, which is committed when it returns `Ok` and rolled back
+    /// when it returns an error. Gives back what `body` returns. Other statements on the
+    /// database wait until it has finished. Inside, use `tx`, not the database: a statement on
+    /// `db` would wait for the transaction. When the task is cancelled first, the transaction
+    /// is rolled back, after the statement running then has finished, and the database's other
+    /// statements go on.
+    pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(self.closed())
+        }
+        const conn = self.conn
+        const open = Mutex.new(true)
+        var ended = false
+        defer abandon(self.conn, open, self.gate, ended)
+        const begun = await spawn(() => run_open(mut open.lock(), conn, "begin", []))
+        if const e = begun.err() {
+            ended = true
+            self.gate.send(true)
+            return Err(e.copy())
+        }
+        const result = await body(common.Tx.new(Box.new(TxConn { conn: self.conn, open: open })))
+        const commit = result.is_ok()
+        const finished = await spawn(() => finish(mut open.lock(), conn, commit))
+        ended = true
+        self.gate.send(true)
+        if const e = finished.err() {
+            return Err(e.copy())
+        }
+        return result
+    }
+
+    /// Closes the database, for every copy, once the statements asked for before have run.
+    /// Using it afterwards is an error.
+    pub async fn close(own self) {
+        if await self.gate.receive() ?? false {
+            self.shut()
+        }
+        self.gate.send(false)
+    }
+
+    /// `exec` for code that is not async.
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.conn.lock().handle
+        const r = run_exec(h, sql, params)
+        self.gate.send(true)
+        return r
+    }
+
+    /// `query` for code that is not async.
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.conn.lock().handle
+        const r = run_query(h, sql, params)
+        self.gate.send(true)
+        return r
+    }
+
+    /// `transaction` for code that is not async.
+    @blocking
+    pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(self.closed())
+        }
+        const h = self.conn.lock().handle
+        const begun = run_exec(h, "begin", [])
+        if const e = begun.err() {
+            self.gate.send(true)
+            return Err(e.copy())
+        }
+        const open = Mutex.new(true)
+        const result = body(common.Tx.new(Box.new(TxConn { conn: self.conn, open: open })))
+        const ended = finish(mut open.lock(), self.conn, result.is_ok())
+        self.gate.send(true)
+        if const e = ended.err() {
+            return Err(e.copy())
+        }
+        return result
+    }
+
+    /// `close` for code that is not async.
+    @blocking
+    pub fn close_blocking(own self) {
+        if self.gate.receive_blocking() ?? false {
+            self.shut()
+        }
+        self.gate.send(false)
+    }
+
+    /// Closes the connection; no statement runs, and none will.
+    fn shut(self) {
+        const h = self.conn.lock().handle
+        self.conn.lock().handle = 0
+        sys.sqlite_close(h)
+    }
+
+    /// The gate stays shut for good.
+    fn closed(self): Error {
+        self.gate.send(false)
+        return error("the database is closed")
+    }
+}
+
+/// The connection a transaction runs its statements on. `open` is held while a statement runs,
+/// and is `false` once the transaction has ended.
+struct TxConn implements common.Executor {
+    conn: Mutex<Connection>
+    open: Mutex<bool>
+
+    pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        const conn = self.conn
+        const open = self.open
+        return await spawn(() => run_open(mut open.lock(), conn, sql, params))
+    }
+
+    pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        const conn = self.conn
+        const open = self.open
+        return await spawn(() => query_open(mut open.lock(), conn, sql, params))
+    }
+
+    @blocking
+    pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        return run_open(mut self.open.lock(), self.conn, sql, params)
+    }
+
+    @blocking
+    pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        return query_open(mut self.open.lock(), self.conn, sql, params)
+    }
+}
+
+/// A statement of a transaction, unless it has ended.
+@blocking
+fn run_open(mut open: bool, conn: Mutex<Connection>, sql: str, params: [Value]): Result<Changes> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    const h = conn.lock().handle
+    return run_exec(h, sql, params)
+}
+
+@blocking
+fn query_open(mut open: bool, conn: Mutex<Connection>, sql: str, params: [Value]): Result<List<Row>> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    const h = conn.lock().handle
+    return run_query(h, sql, params)
+}
+
+/// When a transaction's task was cancelled before it ended: a job rolls it back, once the
+/// statement running has finished, and opens the database's gate.
+fn abandon(conn: Mutex<Connection>, open: Mutex<bool>, gate: Channel<bool>, ended: bool) {
+    if ended {
+        return
+    }
+    spawn(() => {
+        roll_back(mut open.lock(), conn)
+        gate.send(true)
+    }).detach()
+}
+
+@blocking
+fn roll_back(mut open: bool, conn: Mutex<Connection>) {
+    if open {
+        open = false
+        const h = conn.lock().handle
+        _ = run_exec(h, "rollback", [])
+    }
+}
+
+/// Opens the database in the file at `path`, creating it when it is missing; `":memory:"` is
+/// a new database in memory. Opening runs on a worker thread.
+pub async fn open(path: str): Result<Database> {
+    const p = path.copy()
+    const h = await spawn(() => sys.sqlite_open(p))?
+    return database(h)
+}
+
+/// `open` for code that is not async.
+///
+/// ```uni
+/// const db = sqlite.open_blocking(":memory:")?
+/// db.exec_blocking("create table notes (id integer primary key, text text)")?
+/// db.exec_blocking("insert into notes (text) values (?)", [sqlite.text("milk")])?
+/// const rows = db.query_blocking("select id, text from notes")?
+/// assert rows[0].text("text") == "milk"
+/// db.close_blocking()
+/// ```
+@blocking
+pub fn open_blocking(path: str): Result<Database> {
+    return database(sys.sqlite_open(path)?)
+}
+
+/// Whether an error is a lock that another connection held for longer than the 5 seconds a
+/// statement waits for it (`database is locked`).
+pub fn is_timeout(e: Error): bool {
+    return e.message.contains("database is locked")
+}
+
+/// Whether an error is a duplicate key in a unique index or primary key.
+pub fn is_duplicate_key(e: Error): bool {
+    return e.message.contains("UNIQUE constraint failed") || e.message.contains("PRIMARY KEY must be unique")
+}
+
+fn database(handle: i64): Database {
+    const gate = Channel<bool>.new()
+    gate.send(true)
+    return Database { conn: Mutex.new(Connection { handle: handle }), gate: gate }
+}
+
+// ---------- running statements, on the thread that holds the connection ----------
+
+/// The start of a statement, for messages.
+fn shown(sql: str): String {
+    const s = sql.trim()
+    if s.len <= 60 {
+        return s.copy()
+    }
+    var end = 57
+    while end > 0 && (s[end] & 192) == 128 {
+        end -= 1
+    }
+    return "{s[0..end]}..."
+}
+
+fn failed(sql: str, e: Error): Error {
+    return error("cannot run \"{shown(sql)}\": {e.message}")
+}
+
+/// `cannot run "select ?": 2 values were given for 1 placeholder`
+fn miscounted(sql: str, values: i64, placeholders: i64): Error {
+    const v = if values == 1 { "1 value was" } else { "{values} values were" }
+    const p = if placeholders == 1 { "1 placeholder" } else { "{placeholders} placeholders" }
+    return error("cannot run \"{shown(sql)}\": {v} given for {p}")
+}
+
+fn bind(st: i64, at: i64, v: Value): Result<void> {
+    return match v {
+        Null => sys.sqlite_bind_null(st, at),
+        Bool(b) => sys.sqlite_bind_int(st, at, if b { 1 } else { 0 }),
+        Int(n) => sys.sqlite_bind_int(st, at, n),
+        Real(x) => sys.sqlite_bind_real(st, at, x),
+        Text(s) => sys.sqlite_bind_text(st, at, s),
+        Blob(b) => sys.sqlite_bind_blob(st, at, b),
+    }
+}
+
+/// Binds the values from `used` on to the statement's placeholders: how many it took, or an error.
+fn bind_all(st: i64, sql: str, params: [Value], used: i64): Result<i64> {
+    const n = sys.sqlite_param_count(st)
+    if used + n > params.len {
+        return Err(miscounted(sql, params.len, used + n))
+    }
+    for i in 0..n {
+        if const e = bind(st, i + 1, params[used + i]).err() {
+            return Err(failed(sql, e))
+        }
+    }
+    return n
+}
+
+/// Runs a prepared statement to its end, adding its rows to `rows` when `keep` is set.
+@blocking
+fn step_all(st: i64, sql: str, mut rows: List<Row>, keep: bool): Result<void> {
+    var names = shared List<String>.new()
+    if keep {
+        var list: List<String> = []
+        for i in 0..sys.sqlite_column_count(st) {
+            list.push(sys.sqlite_column_name(st, i))
+        }
+        names = shared list
+    }
+    while true {
+        const more = sys.sqlite_step(st)
+        if const e = more.err() {
+            return Err(failed(sql, e))
+        }
+        if !(more ?? false) {
+            return
+        }
+        if keep {
+            var values: List<Value> = []
+            for i in 0..names.len {
+                values.push(column(st, i))
+            }
+            rows.push(common.Row.new(names, values))
+        }
+    }
+}
+
+fn column(st: i64, i: i64): Value {
+    return match sys.sqlite_column_type(st, i) {
+        1 => Value.Int(sys.sqlite_column_int(st, i)),
+        2 => Value.Real(sys.sqlite_column_real(st, i)),
+        3 => Value.Text(sys.sqlite_column_text(st, i)),
+        4 => Value.Blob(sys.sqlite_column_blob(st, i)),
+        _ => Value.Null,
+    }
+}
+
+/// Every statement in `sql`, in turn.
+@blocking
+fn run_exec(h: i64, sql: str, params: [Value]): Result<Changes> {
+    var start = 0
+    var used = 0
+    var count = 0
+    var none: List<Row> = []
+    while true {
+        const prepared = sys.sqlite_prepare(h, sql, start)
+        if const e = prepared.err() {
+            return Err(failed(sql, e))
+        }
+        const st = prepared ?? 0
+        if st == 0 {
+            break
+        }
+        start = sys.sqlite_tail(h)
+        const bound = bind_all(st, sql, params, used)
+        if bound.is_error() {
+            sys.sqlite_finalize(st)
+            return Err(bound.err()!.copy())
+        }
+        used += bound ?? 0
+        const ran = step_all(st, sql, mut none, false)
+        sys.sqlite_finalize(st)
+        if const e = ran.err() {
+            return Err(e.copy())
+        }
+        count += sys.sqlite_changes(h)
+    }
+    if used < params.len {
+        return Err(miscounted(sql, params.len, used))
+    }
+    return common.Changes { rows: count, rowid: sys.sqlite_last_id(h) }
+}
+
+/// The rows of the one statement in `sql`.
+@blocking
+fn run_query(h: i64, sql: str, params: [Value]): Result<List<Row>> {
+    const prepared = sys.sqlite_prepare(h, sql, 0)
+    if const e = prepared.err() {
+        return Err(failed(sql, e))
+    }
+    const st = prepared ?? 0
+    if st == 0 {
+        return error("cannot run \"{shown(sql)}\": there is no statement in it")
+    }
+    const tail = sys.sqlite_tail(h)
+    const rest = sys.sqlite_prepare(h, sql, tail)
+    if rest.is_error() || (rest ?? 0) != 0 {
+        sys.sqlite_finalize(rest ?? 0)
+        sys.sqlite_finalize(st)
+        return error("cannot run \"{shown(sql)}\" as a query: it holds more than one statement; `exec` runs several")
+    }
+    const bound = bind_all(st, sql, params, 0)
+    if bound.is_error() {
+        sys.sqlite_finalize(st)
+        return Err(bound.err()!.copy())
+    }
+    if (bound ?? 0) < params.len {
+        sys.sqlite_finalize(st)
+        return Err(miscounted(sql, params.len, bound ?? 0))
+    }
+    var rows: List<Row> = []
+    const ran = step_all(st, sql, mut rows, true)
+    sys.sqlite_finalize(st)
+    if const e = ran.err() {
+        return Err(e.copy())
+    }
+    return rows
+}
+
+/// Ends a transaction: commits, or rolls back. A commit that fails is rolled back.
+@blocking
+fn finish(mut open: bool, conn: Mutex<Connection>, commit: bool): Result<void> {
+    if !open {
+        return error("the transaction has ended")
+    }
+    open = false
+    const h = conn.lock().handle
+    if commit {
+        const done = run_exec(h, "commit", [])
+        if const e = done.err() {
+            const back = run_exec(h, "rollback", [])
+            return Err(e.copy())
+        }
+        return
+    }
+    const back = run_exec(h, "rollback", [])
+    if const e = back.err() {
+        return Err(e.copy())
+    }
+}

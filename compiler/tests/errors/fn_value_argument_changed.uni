@@ -1,0 +1,13 @@
+fn run(f: fn(fn(), str)) {
+    var names: List<String> = ["x".copy()]
+    // A function value is given its arguments as a function is: the closure may clear the
+    // list while `f` uses `names[0]`.
+    f(() => names.clear(), names[0])
+}
+
+fn main() {
+    run((g, s) => {
+        g()
+        print(s)
+    })
+}

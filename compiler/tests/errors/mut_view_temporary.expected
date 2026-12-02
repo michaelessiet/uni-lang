@@ -1,0 +1,6 @@
+error[E0213]: `mut items` needs a place to name, and `make()` is a temporary value
+  --> compiler/tests/errors/mut_view_temporary.uni:6:17
+   |
+ 6 |     mut items = make()
+   |                 ^^^^^^ only a variable, a field, an element or `map.get_or_insert(key, value)` can be named with `mut`
+suggestion: keep the value in a new variable: change `mut` to `var` on line 6

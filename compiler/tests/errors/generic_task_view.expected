@@ -1,0 +1,7 @@
+error[E0315]: `later` keeps values of `T`, so `T` cannot be the view type `str`
+   --> compiler/tests/errors/generic_task_view.uni:11:15
+    |
+  4 | async fn later<T>(own value: T): T {
+    |                       ----- the task keeps `value` until it finishes
+ 11 |     const t = later<str>(text)
+    |               ^^^^^^^^^^^^^^^^ `T` is `str` here, which refers to data owned elsewhere

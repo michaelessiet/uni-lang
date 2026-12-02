@@ -1,0 +1,5 @@
+error[E0115]: `map` takes 1 type argument, found 2
+   --> compiler/tests/errors/method_type_args_count.uni:12:11
+    |
+ 12 |     print(h.map<i64, String>((v) => v).value)
+    |           ^^^^^^^^^^^^^^^^^^ wrong number of type arguments

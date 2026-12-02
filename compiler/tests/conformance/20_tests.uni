@@ -1,0 +1,19 @@
+// §20/test-blocks: a `test` block may use `?`, whose error fails the test; `uni test` prints a
+// line per test and a count, and exits with 1 when a test failed.
+fn parse_port(text: str): Result<u16> {
+    const n = i64.parse(text)?
+    return n as u16
+}
+
+test "parses a port" {
+    assert parse_port("80")? == 80
+}
+
+test "an error fails the test" {
+    const p = parse_port("eighty")?
+    assert p == 80
+}
+
+test "an assertion fails the test" {
+    assert 1 + 1 == 3
+}

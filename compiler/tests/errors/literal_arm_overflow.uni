@@ -1,0 +1,9 @@
+// A literal arm takes the type of the other arms, so it must fit in it.
+fn main() {
+    const small: u8 = 7
+    const x = 0
+    print(match x {
+        0 => 300 * 2,
+        _ => small,
+    })
+}

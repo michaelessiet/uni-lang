@@ -1,0 +1,5 @@
+error[E0101]: expected `bool`, found `i64`
+  --> compiler/tests/errors/guard_not_bool.uni:4:14
+   |
+ 4 |         x if x % 2 => print("odd")
+   |              ^^^^^ a `bool` is needed here

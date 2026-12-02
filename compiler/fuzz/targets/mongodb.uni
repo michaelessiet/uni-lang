@@ -1,0 +1,64 @@
+// MongoDB's wire messages: decode_message on any bytes, a Framer fed them in pieces, and what
+// decodes written back with to_bytes and decoded again. The first byte is the size of pieces.
+// dict: \xdd\x07\x00\x00 \xdc\x07\x00\x00 \x00\x00\x00\x00 \x01\x00\x00\x00 \x02\x00\x00\x00 \x00\x00\x01\x00 documents\x00 ok
+import bson
+import fuzzlib
+@experimental import mongodb
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const step = (data[0] as i64 % 64) + 1
+    const body = data[1..data.len]
+    _ = mongodb.message_size(body)
+    match mongodb.decode_message(body) {
+        Ok(m) => {
+            fuzzlib.check_text("body", m.body.display())
+            for s in m.sequences {
+                fuzzlib.check_text("sequence name", s.name)
+            }
+            match m.to_bytes() {
+                Ok(b) => {
+                    match mongodb.decode_message(b) {
+                        Ok(again) => {
+                            if again.body.display() != m.body.display() {
+                                panic("FUZZ: a message changed in a round trip")
+                            }
+                        }
+                        Err(e) => panic("FUZZ: cannot decode what to_bytes wrote: {e.message}"),
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    var f = mongodb.Framer {}
+    var at = 0
+    while at < body.len {
+        const end = if at + step < body.len { at + step } else { body.len }
+        f.push(body[at..end])
+        at = end
+        var going = true
+        while going {
+            match f.next() {
+                Ok(Some(msg)) => _ = mongodb.decode_message(msg),
+                Ok(None) => going = false,
+                Err(_) => {
+                    going = false
+                    at = body.len
+                }
+            }
+        }
+    }
+    _ = f.pending()
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

@@ -1,0 +1,456 @@
+// `postgres` without a server: reading configurations, SCRAM against RFC 7677, and the wire
+// protocol against a small fake server on a worker thread, which prints what it receives.
+import crypto
+import encoding
+import net
+import postgres
+import sql
+
+fn configs() {
+    const texts = [
+        "postgres://ana:s%40cret@db.example.com:6543/shop?sslmode=require&application_name=web&search_path=app",
+        "postgresql://localhost",
+        "postgres://u@[::1]:5433/d?connect_timeout=3&timeout_ms=250&max_connections=4",
+        "postgres:///x?host=h&port=1&user=me&password=pw",
+        "host=db port=5444 user=app password='it\\'s a secret' dbname=main sslmode=verify-full",
+        "postgres://h:99999/d",
+        "postgres://h/d?sslmode=sometimes",
+        "postgres://h/d?max_connections=0",
+        "postgres://a,b/d",
+        "postgres://h/d?sslcert=client.pem",
+        "user=x password='unclosed",
+        "user",
+    ]
+    for t in texts {
+        match postgres.parse_url(t) {
+            Ok(c) => print("{c} user={c.user} password={c.password} app={c.app_name} connect={c.connect_timeout_ms} timeout={c.timeout_ms} pool={c.max_connections} settings={c.settings}"),
+            Err(e) => print("error: {e.message}"),
+        }
+    }
+    print(postgres.Config { host: "db", user: "app" })
+}
+
+fn scram(): Result<void> {
+    // RFC 7677, section 3.
+    var s = postgres.Scram.new("user", "pencil", "rOprNGfwEbeRWgbNEkqO")
+    print(s.client_first())
+    const final = s.client_final("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")?
+    print(final)
+    print(s.verify("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    print(s.verify("v=AAAATRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    print(s.verify("e=invalid-proof"))
+    var t = postgres.Scram.new("", "pencil", "abc")
+    print(t.client_first())
+    print(t.client_final("r=xyz,s=QSXCR+Q6sek8bf92,i=4096"))
+    print(t.client_final("r=abcdef,s=QSXCR+Q6sek8bf92,i=0"))
+    var odd = postgres.Scram.new("a=b,c", "x", "n")
+    print(odd.client_first())
+}
+
+// ---------- the fake server ----------
+
+struct Wire {
+    conn: net.Conn
+    buf: List<u8> = []
+
+    @blocking
+    fn need(mut self, n: i64): Result<void> {
+        while self.buf.len < n {
+            const part = self.conn.read_blocking()?
+            if part.len == 0 {
+                return error("the client went away")
+            }
+            self.buf.extend(part)
+        }
+    }
+
+    // A message with a type byte.
+    @blocking
+    fn message(mut self): Result<(u8, List<u8>)> {
+        self.need(5)?
+        const len = be32(self.buf, 1)
+        self.need(1 + len)?
+        const kind = self.buf[0]
+        const body = self.buf[5..1 + len].iter().to_list()
+        self.buf = self.buf[1 + len..self.buf.len].iter().to_list()
+        return (kind, body)
+    }
+
+    // The startup message, or an SSLRequest, which have no type byte.
+    @blocking
+    fn startup(mut self): Result<List<u8>> {
+        self.need(4)?
+        const len = be32(self.buf, 0)
+        self.need(len)?
+        const body = self.buf[4..len].iter().to_list()
+        self.buf = self.buf[len..self.buf.len].iter().to_list()
+        return body
+    }
+
+    @blocking
+    fn send(self, kind: u8, body: [u8]): Result<void> {
+        var out: List<u8> = [kind]
+        put32(mut out, body.len + 4)
+        out.extend(body)
+        self.conn.write_bytes_blocking(out)?
+    }
+}
+
+fn be32(d: [u8], at: i64): i64 {
+    return (d[at] as i64 << 24) | (d[at + 1] as i64 << 16) | (d[at + 2] as i64 << 8) | d[at + 3] as i64
+}
+
+fn be16(d: [u8], at: i64): i64 {
+    return (d[at] as i64 << 8) | d[at + 1] as i64
+}
+
+fn put32(mut out: List<u8>, n: i64) {
+    out.push(((n >> 24) & 255) as u8)
+    out.push(((n >> 16) & 255) as u8)
+    out.push(((n >> 8) & 255) as u8)
+    out.push((n & 255) as u8)
+}
+
+fn put16(mut out: List<u8>, n: i64) {
+    out.push(((n >> 8) & 255) as u8)
+    out.push((n & 255) as u8)
+}
+
+fn cstr(mut out: List<u8>, s: str) {
+    out.extend(s.bytes().to_list())
+    out.push(0)
+}
+
+// The 0-terminated strings of a body, from `at`.
+fn strings(b: [u8], at: i64): List<String> {
+    var out: List<String> = []
+    var start = at
+    for i in at..b.len {
+        if b[i] == 0 {
+            out.push(String.from_utf8_lossy(b[start..i]))
+            start = i + 1
+        }
+    }
+    return out
+}
+
+fn auth(code: i64, extra: [u8]): List<u8> {
+    var b = List<u8>.new()
+    put32(mut b, code)
+    b.extend(extra)
+    return b
+}
+
+@blocking
+fn ready(w: Wire): Result<void> {
+    var p = List<u8>.new()
+    cstr(mut p, "server_version")
+    cstr(mut p, "16.0 (fake)")
+    w.send('S', p)?
+    var k = List<u8>.new()
+    put32(mut k, 4242)
+    put32(mut k, 99)
+    w.send('K', k)?
+    w.send('Z', [73])?
+}
+
+fn columns(cols: [(str, i64)]): List<u8> {
+    var b = List<u8>.new()
+    put16(mut b, cols.len)
+    for (name, oid) in cols {
+        cstr(mut b, name)
+        put32(mut b, 0)
+        put16(mut b, 0)
+        put32(mut b, oid)
+        put16(mut b, -1)
+        put32(mut b, -1)
+        put16(mut b, 0)
+    }
+    return b
+}
+
+fn data(values: [[u8]?]): List<u8> {
+    var b = List<u8>.new()
+    put16(mut b, values.len)
+    for v in values {
+        match v {
+            Some(x) => {
+                put32(mut b, x.len)
+                b.extend(x)
+            }
+            None => put32(mut b, -1),
+        }
+    }
+    return b
+}
+
+fn bytes(s: str): List<u8> {
+    return s.bytes().to_list()
+}
+
+fn fields(pairs: [(u8, str)]): List<u8> {
+    var b = List<u8>.new()
+    for (code, text) in pairs {
+        b.push(code)
+        cstr(mut b, text)
+    }
+    b.push(0)
+    return b
+}
+
+// Answers the extended protocol up to `Sync`, printing what the client sent.
+@blocking
+fn extended(mut w: Wire, first: u8, body: [u8]): Result<void> {
+    var kind = first
+    var b = body.iter().to_list()
+    var describe = false
+    var sql = String.new()
+    while kind != 'S' {
+        match kind {
+            'P' => {
+                const s = strings(b, 0)
+                sql = s[1].copy()
+                var at = 0
+                var zeros = 0
+                while zeros < 2 {
+                    if b[at] == 0 {
+                        zeros += 1
+                    }
+                    at += 1
+                }
+                const n = be16(b, at)
+                var oids: List<i64> = []
+                for i in 0..n {
+                    oids.push(be32(b, at + 2 + 4 * i))
+                }
+                print("server: parse \"{sql}\", types {oids}")
+            }
+            'B' => {
+                var at = 2
+                const nf = be16(b, at)
+                var formats: List<i64> = []
+                for i in 0..nf {
+                    formats.push(be16(b, at + 2 + 2 * i))
+                }
+                at += 2 + 2 * nf
+                const np = be16(b, at)
+                at += 2
+                var shown: List<String> = []
+                for i in 0..np {
+                    const len = be32(b, at)
+                    at += 4
+                    if len == 4294967295 {
+                        shown.push("NULL".copy())
+                    } else {
+                        const v = b[at..at + len]
+                        shown.push(if formats.len > i && formats[i] == 1 { "0x{encoding.hex(v)}" } else { "\"{String.from_utf8_lossy(v)}\"" })
+                        at += len
+                    }
+                }
+                print("server: bind formats {formats}, values [{shown.join(", ")}], result formats {be16(b, at)}")
+            }
+            'D' => {
+                describe = true
+            }
+            'E' => {}
+            other => print("server: unexpected {other}"),
+        }
+        const (k, nb) = w.message()?
+        kind = k
+        b = nb
+    }
+    w.send('1', [])?
+    w.send('2', [])?
+    if sql.contains("fail") {
+        w.send('E', fields([('S', "ERROR"), ('V', "ERROR"), ('C', "42P01"), ('M', "relation \"x\" does not exist"), ('D', "Some detail."), ('H', "A hint."), ('P', "15")]))?
+        w.send('Z', [73])?
+        return
+    }
+    if describe {
+        w.send('T', columns([("b", 16), ("i2", 21), ("i8", 20), ("f4", 700), ("f8", 701), ("nan", 701), ("num", 1700), ("t", 25), ("hex", 17), ("esc", 17), ("ts", 1184), ("j", 3802), ("u", 2950), ("other", 99999), ("nothing", 23)]))?
+        w.send('D', data([Some(bytes("t")), Some(bytes("-7")), Some(bytes("9223372036854775807")), Some(bytes("1.5")), Some(bytes("-Infinity")), Some(bytes("NaN")), Some(bytes("1.50")), Some(bytes("héllo")), Some(bytes("\\x00ff10")), Some(bytes("a\\000\\\\b")), Some(bytes("2024-03-09 13:05:00.25+00")), Some(bytes("\{\"k\": 1\}")), Some(bytes("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")), Some(bytes("(1,2)")), None]))?
+        w.send('D', data([Some(bytes("f")), Some(bytes("0")), Some(bytes("1")), Some(bytes("0")), Some(bytes("Infinity")), Some(bytes("1e-9")), Some(bytes("0")), Some(bytes("")), Some(bytes("\\x")), Some(bytes("")), None, None, None, None, Some(bytes("5"))]))?
+    }
+    var n = List<u8>.new()
+    n.extend(fields([('S', "NOTICE"), ('C', "00000"), ('M', "a notice, ignored")]))
+    w.send('N', n)?
+    var tag = List<u8>.new()
+    cstr(mut tag, if describe { "SELECT 2" } else { "INSERT 0 3" })
+    w.send('C', tag)?
+    w.send('Z', [73])?
+}
+
+// One client after another, each as a scenario asks.
+@blocking
+fn serve(l: net.Listener, scenarios: [String]): Result<void> {
+    for scenario in scenarios {
+        const conn = l.accept_blocking(10000)?.with_timeout(10000)
+        var w = Wire { conn: conn.copy() }
+        var start = w.startup()?
+        if be32(start, 0) == 80877103 {
+            print("server: SSLRequest, answered N")
+            conn.write_blocking("N")?
+            if scenario == "no tls" {
+                conn.close()
+                continue
+            }
+            start = w.startup()?
+        }
+        const params = strings(start, 4)
+        print("server: startup {be32(start, 0) >> 16}.{be32(start, 0) & 65535} {params.join(" ")}")
+        if scenario == "md5" {
+            w.send('R', auth(5, [1, 2, 3, 4]))?
+            const (_, p) = w.message()?
+            const inner = encoding.hex(crypto.md5("secretana".bytes().to_list()))
+            var outer = inner.bytes().to_list()
+            outer.extend([1, 2, 3, 4])
+            print("server: md5 password right: {strings(p, 0)[0] == "md5{encoding.hex(crypto.md5(outer))}"}")
+        } else if scenario == "cleartext" {
+            w.send('R', auth(3, []))?
+            const (_, p) = w.message()?
+            print("server: cleartext password {strings(p, 0)[0]}")
+        } else if scenario == "scram" || scenario == "scram, bad server" {
+            var mechanisms = List<u8>.new()
+            cstr(mut mechanisms, "SCRAM-SHA-256-PLUS")
+            cstr(mut mechanisms, "SCRAM-SHA-256")
+            mechanisms.push(0)
+            w.send('R', auth(10, mechanisms))?
+            const (_, first) = w.message()?
+            const mech = strings(first, 0)[0]
+            const at = mech.len + 1
+            const len = be32(first, at)
+            const client_first = String.from_utf8_lossy(first[at + 4..at + 4 + len])
+            print("server: {mech}, {client_first[0..8]}...")
+            const bare = client_first[3..client_first.len]
+            const nonce = "{bare[bare.find("r=")! + 2..bare.len]}server"
+            const salt: List<u8> = [7, 7, 7, 7]
+            const server_first = "r={nonce},s={encoding.base64(salt)},i=4096"
+            w.send('R', auth(11, bytes(server_first)))?
+            const (_, fin) = w.message()?
+            const client_final = String.from_utf8_lossy(fin)
+            const without = client_final[0..client_final.find(",p=")!]
+            const proof = encoding.base64_decode(client_final[client_final.find(",p=")! + 3..client_final.len])?
+            const salted = crypto.pbkdf2_sha256(bytes("pencil"), salt, 4096, 32)
+            const stored = crypto.sha256(crypto.hmac_sha256(salted, bytes("Client Key")))
+            const message = bytes("{bare},{server_first},{without}")
+            const sig = crypto.hmac_sha256(stored, message)
+            var key = List<u8>.new()
+            for i in 0..32 {
+                key.push(proof[i] ^ sig[i])
+            }
+            print("server: proof right: {crypto.equal(crypto.sha256(key), stored)}")
+            const server_sig = if scenario == "scram" { crypto.hmac_sha256(crypto.hmac_sha256(salted, bytes("Server Key")), message) } else { List<u8>.filled(0, 32) }
+            w.send('R', auth(12, bytes("v={encoding.base64(server_sig)}")))?
+            if scenario != "scram" {
+                _ = w.message()
+                conn.close()
+                continue
+            }
+        } else if scenario == "refused" {
+            w.send('E', fields([('S', "FATAL"), ('C', "28000"), ('M', "no pg_hba.conf entry")]))?
+            conn.close()
+            continue
+        } else if scenario == "kerberos" {
+            w.send('R', auth(2, []))?
+            _ = w.message()
+            conn.close()
+            continue
+        }
+        w.send('R', auth(0, []))?
+        ready(w)?
+        while true {
+            const got = w.message()
+            if got.is_error() {
+                print("server: the client went away")
+                break
+            }
+            const (kind, body) = got.ok()!
+            if kind == 'X' {
+                print("server: terminate")
+                break
+            }
+            if scenario == "hang up" {
+                print("server: hangs up")
+                break
+            }
+            if kind == 'Q' {
+                const q = strings(body, 0)[0]
+                print("server: query \"{q}\"")
+                if q.contains("fail") {
+                    w.send('E', fields([('S', "ERROR"), ('C', "22012"), ('M', "division by zero")]))?
+                } else {
+                    var tag = List<u8>.new()
+                    cstr(mut tag, "CREATE TABLE")
+                    w.send('C', tag)?
+                    var a = List<u8>.new()
+                    put32(mut a, 7)
+                    cstr(mut a, "chan")
+                    cstr(mut a, "payload")
+                    w.send('A', a)?
+                    w.send('I', [])?
+                    var del = List<u8>.new()
+                    cstr(mut del, "DELETE 4")
+                    w.send('C', del)?
+                }
+                w.send('Z', [if q == "begin" { 'T' } else { 'I' }])?
+            } else {
+                extended(mut w, kind, body)?
+            }
+        }
+        conn.close()
+    }
+}
+
+// Without the port, which changes from run to run.
+fn show(r: Result<postgres.Database>, port: i64) {
+    match r {
+        Ok(_) => print("connected"),
+        Err(e) => print(e.message.replace(":{port}", ":PORT")),
+    }
+}
+
+async fn client(port: i64): Result<void> {
+    const base = "postgres://ana:secret@127.0.0.1:{port}/shop?sslmode=disable&application_name=t&connect_timeout_ms=5000"
+
+    // md5, then the extended protocol with every kind of value, and the simple one.
+    const db = await postgres.connect(base)?
+    const rows = await db.query("select everything", [sql.Value.Null, sql.boolean(true), sql.int(-42), sql.real(0.5), sql.text("it's ü"), sql.blob([0, 255])])?
+    for i in 0..rows[0].len() {
+        print("  {rows[0].columns()[i]}: {rows[0].at(i)} | {rows[1].at(i)}")
+    }
+    const r = rows[0].copy()
+    print("  {r.bool("b")} {r.int("i8")} {r.real("f4")} {r.real("nan") != r.real("nan")} {r.text("num")} {r.blob("esc")} {r.datetime("ts")?} {r.json("j")?}")
+    print(await db.exec("insert three", [sql.int(1)]))
+    print(await db.exec("create table x (a int); delete from x"))
+    print(await db.query("fail", [sql.int(1)]))
+    print(await db.exec("fail"))
+    await db.close()
+
+    show(await postgres.connect(base.replace("ana:secret", "ana:anything").replace("disable", "require")), port)
+    const cleartext = await postgres.connect(base.replace("disable", "prefer"))?
+    await cleartext.close()
+    const scram = await postgres.connect(base.replace("secret", "pencil"))?
+    await scram.close()
+    show(await postgres.connect(base.replace("secret", "pencil")), port)
+    show(await postgres.connect(base), port)
+    show(await postgres.connect(base), port)
+
+    // A kept connection the server has closed is tried again on a new one.
+    const pool = await postgres.connect(base)?
+    print(await pool.exec("create table y (a int)"))
+    await pool.close()
+}
+
+async fn main(): Result<void> {
+    configs()
+    scram()?
+    print("{postgres.sqlstate(error("cannot run: x (SQLSTATE 23505). Detail: y"))} {postgres.sqlstate(error("x"))}")
+
+    const l = net.listen("127.0.0.1", 0)?
+    const scenarios: List<String> = ["md5", "no tls", "cleartext", "scram", "scram, bad server", "refused", "kerberos", "hang up", "md5"]
+    const port = l.port
+    const server = spawn(() => serve(l, scenarios))
+    const done = await client(port)
+    print(await server)
+    print(done)
+}

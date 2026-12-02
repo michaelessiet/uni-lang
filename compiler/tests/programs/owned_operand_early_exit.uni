@@ -1,0 +1,79 @@
+import os
+
+// A new owned value that waits in a struct literal, a call or a variant while a later operand
+// leaves with `?` is freed. Before the fix each failed call here leaked a copy of `big`.
+struct Pair {
+    a: String
+    b: String
+}
+
+enum Both {
+    Two(a: String, b: String)
+}
+
+fn check(s: str): Result<String> {
+    if s.is_empty() {
+        return error("empty")
+    }
+    return s.copy()
+}
+
+fn make(big: str, s: str): Result<Pair> {
+    return Pair { a: big.copy(), b: check(s)? }
+}
+
+fn take(own a: String, own b: String): i64 {
+    return a.len + b.len
+}
+
+fn call(big: str, s: str): Result<i64> {
+    return take(big.copy(), check(s)?)
+}
+
+fn variant(big: str, s: str): Result<Both> {
+    return Both.Two(big.copy(), check(s)?)
+}
+
+fn listed(big: str, s: str): Result<List<String>> {
+    return [big.copy(), check(s)?]
+}
+
+async fn later(big: str, s: str): Result<Pair> {
+    return Pair { a: big.copy(), b: check(s)? }
+}
+
+async fn run(big: String): i64 {
+    var failed = 0
+    for _ in 0..20000 {
+        if (await later(big, "")).is_error() {
+            failed += 1
+        }
+    }
+    return failed
+}
+
+async fn main(): Result<void> {
+    const big = "x".repeat(4096)
+    var failed = 0
+    for _ in 0..20000 {
+        if make(big, "").is_error() {
+            failed += 1
+        }
+        if call(big, "").is_error() {
+            failed += 1
+        }
+        if variant(big, "").is_error() {
+            failed += 1
+        }
+        if listed(big, "").is_error() {
+            failed += 1
+        }
+    }
+    print(failed)
+    print(make("a", "b")?)
+    print(call("a", "bc")?)
+    print(listed("a", "b")?)
+    print(await run(big.copy()))
+    // A leak in any one of them would have held more than 80 MB.
+    print(os.peak_memory() < 40000000)
+}

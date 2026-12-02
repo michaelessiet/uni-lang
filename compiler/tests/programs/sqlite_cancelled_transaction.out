@@ -1,0 +1,9 @@
+body cleaned up, holding 16 bytes
+after a cancelled wait: 1 note
+after a cancelled statement: 1 note
+first: Ok()
+after a dropped transaction: 2 notes
+commit: Ok()
+kept
+first
+later

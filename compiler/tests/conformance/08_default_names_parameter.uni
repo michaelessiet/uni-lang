@@ -1,0 +1,9 @@
+// §8/defaults: a default is worked out where the function is declared, so it cannot name
+// another parameter.
+fn pad(label: str, width: i64 = label.len) {
+    print(width)
+}
+
+fn main() {
+    pad("ab")
+}

@@ -1,0 +1,5 @@
+error[E0101]: expected 2 values, found 3
+  --> compiler/tests/conformance/18_one_problem.uni:4:20
+   |
+ 4 |     print([1, 2] < [1, 2, 0])
+   |                    ^^^^^^^^^ wrong number of values

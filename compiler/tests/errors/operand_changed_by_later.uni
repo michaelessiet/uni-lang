@@ -1,0 +1,12 @@
+fn wipe(mut items: List<String>): String {
+    items.clear()
+    return "y".copy()
+}
+
+fn main() {
+    var names: List<String> = ["x".copy()]
+    // `names[0]` is worked out first, and `wipe` then frees it.
+    print(names[0] == wipe(mut names))
+    // A number is copied, so this is fine.
+    print(names.len == wipe(mut names).len)
+}

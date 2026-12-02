@@ -1,0 +1,23 @@
+// A guard in parentheses is not a closure: `if (n > 3) =>` ends the guard at the arm's arrow.
+fn size(n: i64?): str {
+    return match n {
+        Some(x) if (x > 3) => "big",
+        Some(x) if (x == 0) || (x < 0) => "none",
+        Some(_) => "small",
+        None => "missing",
+    }
+}
+
+fn main() {
+    print(size(Some(5)))
+    print(size(Some(0)))
+    print(size(Some(2)))
+    print(size(None))
+    // A closure inside a guard is still a closure.
+    const xs = [1, 2, 3]
+    const label = match 2 {
+        k if xs.iter().any((x) => x == k) => "found",
+        _ => "not found",
+    }
+    print(label)
+}

@@ -1,0 +1,66 @@
+// RESP replies: redis.decode on any bytes, a Decoder fed them in pieces, and what decodes
+// written back with to_resp and decoded again. The first byte is the size of the pieces.
+// dict: \r\n + - : $ * _ # , ( ! = % ~ > | $-1 *-1 #t #f ,inf ,-inf ,nan txt: $0 *0
+import fuzzlib
+import redis
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const step = (data[0] as i64 % 64) + 1
+    const body = data[1..data.len]
+    match redis.decode(body) {
+        Ok(r) => {
+            fuzzlib.check_text("display", r.display())
+            _ = r.items()
+            _ = r.at(0)
+            _ = r.as_int()
+            _ = r.as_float()
+            _ = r.get("k")
+            if const t = r.as_text() {
+                fuzzlib.check_text("as_text", t)
+            }
+            match redis.decode(r.to_resp()) {
+                Ok(again) => {
+                    // As bytes: a NaN is not equal to itself.
+                    if again.to_resp() != r.to_resp() {
+                        panic("FUZZ: a reply changed in a round trip: {r} became {again}")
+                    }
+                }
+                Err(e) => panic("FUZZ: cannot decode what to_resp wrote for {r}: {e.message}"),
+            }
+        }
+        Err(_) => {}
+    }
+    // Small pieces of a large reply take time that grows with the square of its length: each
+    // piece scans the reply again from its start.
+    const cut = if body.len > step * 256 { step * 256 } else { body.len }
+    var d = redis.Decoder {}
+    var at = 0
+    while at < cut {
+        const end = if at + step < cut { at + step } else { cut }
+        d.feed(body[at..end])
+        at = end
+        var going = true
+        while going {
+            match d.next() {
+                Ok(Some(r)) => fuzzlib.check_text("display", r.display()),
+                Ok(None) => going = false,
+                Err(_) => {
+                    going = false
+                    at = cut
+                }
+            }
+        }
+    }
+    _ = d.pending()
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

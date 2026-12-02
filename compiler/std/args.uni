@@ -1,0 +1,657 @@
+//! Command-line arguments: flags, options with values, positional arguments and commands, with
+//! generated `--help` text and errors that say what was wrong.
+//!
+//! A `Parser` describes what a program accepts; `parse` reads a list such as `os.args()` into
+//! `Args`, which the program asks for values by name. A mistake in the description itself, such
+//! as two options with one name, is a bug in the program and stops it with a panic.
+import io
+import os
+
+const FLAG = 0
+const OPTION = 1
+const POSITIONAL = 2
+
+/// One thing the program accepts.
+struct Spec {
+    kind: i64
+    name: String
+    short: String = "".copy()
+    help: String = "".copy()
+    default: String? = None
+    required: bool = false
+    many: bool = false
+    value_name: String = "".copy()
+    choices: List<String> = List<String>.new()
+}
+
+/// What a program, or one of its commands, accepts.
+pub struct Parser {
+    name: String
+    about: String = "".copy()
+    specs: List<Spec> = List<Spec>.new()
+    commands: List<Parser> = List<Parser>.new()
+
+    /// A flag such as `--verbose`, or `-v` with `short: "v"`. Flags may be given more than
+    /// once; `Args.count` says how many times.
+    pub fn flag(mut self, name: str, short: str = "", help: str = "") {
+        self.check_name(name, short)
+        self.specs.push(Spec { kind: FLAG, name: name.copy(), short: short.copy(), help: help.copy() })
+    }
+
+    /// An option with a value: `--out file`, `--out=file`, `-o file` or `-ofile`. Without a
+    /// `default` and not `required`, it may be left out. With `many`, it may be given more than
+    /// once and `Args.all` has every value. With `choices`, the value must be one of them.
+    pub fn option(mut self, name: str, short: str = "", help: str = "", default: str? = None, required: bool = false, many: bool = false, value_name: str = "", choices: [str] = []) {
+        self.check_name(name, short)
+        var list = List<String>.new()
+        for c in choices {
+            list.push(c.copy())
+        }
+        self.specs.push(Spec {
+            kind: OPTION,
+            name: name.copy(),
+            short: short.copy(),
+            help: help.copy(),
+            default: own_text(default),
+            required: required,
+            many: many,
+            value_name: if value_name.is_empty() { name.copy() } else { value_name.copy() },
+            choices: list,
+        })
+    }
+
+    /// A positional argument, taken in the order they are declared. With `many`, it takes
+    /// every argument left, and must be the last. An argument that is not `required`, or has
+    /// a `default`, may be left out.
+    pub fn positional(mut self, name: str, help: str = "", required: bool = true, many: bool = false, default: str? = None) {
+        self.check_name(name, "")
+        for s in self.specs {
+            if s.kind == POSITIONAL && s.many {
+                panic("args: positional `{name}` comes after `{s.name}`, which takes every argument left")
+            }
+        }
+        if self.commands.len > 0 {
+            panic("args: `{self.name}` has commands, so it cannot also take positional arguments")
+        }
+        self.specs.push(Spec { kind: POSITIONAL, name: name.copy(), help: help.copy(), required: required && default == None, many: many, default: own_text(default) })
+    }
+
+    /// A command, such as `build` in `tool build --release`. What follows the command's name is
+    /// read with the command's own parser; the parent's options are still accepted after it.
+    pub fn command(mut self, own sub: Parser) {
+        for s in self.specs {
+            if s.kind == POSITIONAL {
+                panic("args: `{self.name}` takes positional arguments, so it cannot also have commands")
+            }
+        }
+        for c in self.commands {
+            if c.name == sub.name {
+                panic("args: two commands are named `{sub.name}`")
+            }
+        }
+        self.commands.push(sub)
+    }
+
+    /// The text `--help` shows.
+    pub fn help(self): String {
+        return self.help_for(self.name)
+    }
+
+    /// Reads arguments as `os.args()` gives them: the first, the program's name, is skipped.
+    /// `--help` or `-h` stops the reading: the `Args` then has the help of the command it came
+    /// after in `help()`, and nothing is checked.
+    pub fn parse(self, argv: [str]): Result<Args> {
+        var a = Args {}
+        collect_names(self, mut a.declared)
+        var program = self.name.copy()
+        if program.is_empty() && argv.len > 0 {
+            program = base_name(argv[0]).copy()
+        }
+        const outer = List<Spec>.new()
+        parse_into(self, program, outer, argv, 1, mut a)?
+        return a
+    }
+
+    /// `parse`, for a program's `main`: on `--help` it prints the help and exits with status
+    /// 0; on a mistake it prints the error and how to get help to standard error, and exits
+    /// with status 2.
+    pub fn parse_or_exit(self, argv: [str]): Args {
+        match self.parse(argv) {
+            Ok(a) => {
+                if const text = a.help() {
+                    io.write(text)
+                    os.exit(0)
+                }
+                return a
+            }
+            Err(e) => {
+                var program = self.name.copy()
+                if program.is_empty() && argv.len > 0 {
+                    program = base_name(argv[0]).copy()
+                }
+                eprint("error: {e.message}")
+                eprint("Run `{program} --help` for more.")
+                os.exit(2)
+            }
+        }
+    }
+
+    fn check_name(self, name: str, short: str) {
+        if name.is_empty() || name.starts_with("-") || name.contains(" ") || name.contains("=") {
+            panic("args: `{name}` is not a good name; write it without dashes, as in `verbose`")
+        }
+        if short.len > 1 || short == "-" || short == "h" {
+            panic("args: the short name of `{name}` must be one character other than `-` and `h`")
+        }
+        if name == "help" {
+            panic("args: `help` is added by itself")
+        }
+        for s in self.specs {
+            if s.name == name {
+                panic("args: two arguments are named `{name}`")
+            }
+            if !short.is_empty() && s.short == short {
+                panic("args: `{s.name}` and `{name}` both use `-{short}`")
+            }
+        }
+    }
+
+    fn find(self, name: str, kind: i64): Spec? {
+        for s in self.specs {
+            if s.name == name && s.kind == kind {
+                return s.copy()
+            }
+        }
+        return None
+    }
+
+    fn help_for(self, program: str): String {
+        var out = "Usage: {program}".copy()
+        var options = 0
+        for s in self.specs {
+            if s.kind != POSITIONAL {
+                options += 1
+            }
+        }
+        if options > 0 {
+            out.push(" [options]")
+        }
+        for s in self.specs {
+            if s.kind == OPTION && s.required {
+                out.push(" --{s.name} <{s.value_name}>")
+            }
+        }
+        if self.commands.len > 0 {
+            out.push(" <command>")
+        }
+        for s in self.specs {
+            if s.kind == POSITIONAL {
+                out.push(" {positional_label(s)}")
+            }
+        }
+        out.push("\n")
+        if !self.about.is_empty() {
+            out.push("\n{self.about}\n")
+        }
+        // Rows of the tables, and how wide their first column is.
+        var rows = List<(String, String)>.new()
+        for s in self.specs {
+            if s.kind == POSITIONAL {
+                rows.push((positional_label(s), describe(s)))
+            }
+        }
+        const positional_rows = rows.len
+        for s in self.specs {
+            if s.kind == POSITIONAL {
+                continue
+            }
+            var left = if s.short.is_empty() { "    ".copy() } else { "-{s.short}, ".copy() }
+            left.push("--{s.name}")
+            if s.kind == OPTION {
+                left.push(" <{s.value_name}>")
+            }
+            rows.push((left, describe(s)))
+        }
+        rows.push(("-h, --help".copy(), "Show this help".copy()))
+        for c in self.commands {
+            rows.push((c.name.copy(), c.about.copy()))
+        }
+        var width = 0
+        for r in rows {
+            if r.0.len > width {
+                width = r.0.len
+            }
+        }
+        for i, r in rows {
+            if i == 0 && positional_rows > 0 {
+                out.push("\nArguments:\n")
+            }
+            if i == positional_rows {
+                out.push("\nOptions:\n")
+            }
+            if i == rows.len - self.commands.len {
+                out.push("\nCommands:\n")
+            }
+            if r.1.is_empty() {
+                out.push("  {r.0}\n")
+            } else {
+                out.push("  {r.0}{" ".repeat(width - r.0.len)}   {r.1}\n")
+            }
+        }
+        if self.commands.len > 0 {
+            out.push("\nRun `{program} <command> --help` for a command's options.\n")
+        }
+        return out
+    }
+}
+
+/// The arguments a program was given.
+pub struct Args {
+    counts: Map<String, i64> = Map<String, i64>.new()
+    values: Map<String, List<String>> = Map<String, List<String>>.new()
+    /// Every name declared, with its kind, to catch a misspelled name in the program.
+    declared: Map<String, i64> = Map<String, i64>.new()
+    commands: List<String> = List<String>.new()
+    help_text: String? = None
+
+    /// Whether the flag was given.
+    pub fn flag(self, name: str): bool {
+        return self.count(name) > 0
+    }
+
+    /// How many times the flag was given, as for `-vvv`.
+    pub fn count(self, name: str): i64 {
+        self.expect(name, FLAG)
+        return self.counts.get(name) ?? 0
+    }
+
+    /// The value of an option or positional argument: the last one given, or else its
+    /// default. `None` when it was left out and has no default.
+    pub fn get(self, name: str): String? {
+        self.expect(name, -1)
+        return match self.values.get(name) {
+            Some(list) => list.last().copy(),
+            None => None,
+        }
+    }
+
+    /// Every value of an option given more than once, or of a positional argument that takes
+    /// many; the default alone when none was given.
+    pub fn all(self, name: str): List<String> {
+        self.expect(name, -1)
+        return match self.values.get(name) {
+            Some(list) => list.copy(),
+            None => List<String>.new(),
+        }
+    }
+
+    /// The value as a whole number; `None` when it was left out, an error when it is not a
+    /// number.
+    pub fn int(self, name: str): Result<i64?> {
+        const text = self.get(name)
+        if const t = text {
+            return match i64.parse(t) {
+                Ok(n) => Some(n),
+                Err(_) => {
+                    const label = if self.declared.get(name) == Some(OPTION) { "`--{name}`" } else { "<{name}>" }
+                    return error("{label} expects a whole number, not \"{t}\"")
+                }
+            }
+        }
+        return None
+    }
+
+    /// The command that was given, with its subcommands after it: `"build"`, or
+    /// `"remote add"`. `None` when the program has no commands.
+    pub fn command(self): String? {
+        if self.commands.len == 0 {
+            return None
+        }
+        return self.commands.join(" ")
+    }
+
+    /// The help text, when `--help` or `-h` was given.
+    pub fn help(self): String? {
+        return self.help_text.copy()
+    }
+
+    fn expect(self, name: str, kind: i64) {
+        match self.declared.get(name) {
+            Some(k) => {
+                if kind == FLAG && k != FLAG {
+                    panic("args: `{name}` is not a flag; read it with `get`")
+                }
+                if kind != FLAG && k == FLAG {
+                    panic("args: `{name}` is a flag; read it with `flag` or `count`")
+                }
+            }
+            None => panic("args: nothing named `{name}` was declared"),
+        }
+    }
+}
+
+/// A parser for a program, or for one of its commands. `name` is shown in the help; for a
+/// program, "" takes it from the first argument.
+pub fn parser(name: str, about: str = ""): Parser {
+    return Parser { name: name.copy(), about: about.copy() }
+}
+
+// ---------- reading ----------
+
+fn collect_names(p: Parser, mut names: Map<String, i64>) {
+    for s in p.specs {
+        names[s.name] = s.kind
+    }
+    for c in p.commands {
+        collect_names(c, mut names)
+    }
+}
+
+/// Reads `argv` from `i` for `p`. `outer` holds the options of the commands it is under, which
+/// are accepted too.
+fn parse_into(p: Parser, program: str, outer: [Spec], argv: [str], start: i64, mut a: Args): Result<void> {
+    var i = start
+    var only_positional = false
+    var next_positional = 0
+    var positionals = List<Spec>.new()
+    for s in p.specs {
+        if s.kind == POSITIONAL {
+            positionals.push(s.copy())
+        }
+    }
+    // Options of this parser and those above it.
+    var known = List<Spec>.new()
+    for s in p.specs {
+        if s.kind != POSITIONAL {
+            known.push(s.copy())
+        }
+    }
+    for s in outer {
+        known.push(s.copy())
+    }
+    while i < argv.len {
+        const arg = argv[i]
+        i += 1
+        if !only_positional && arg == "--" {
+            only_positional = true
+            continue
+        }
+        const is_option = !only_positional && arg.len > 1 && arg.starts_with("-") && !looks_negative(arg, known)
+        if !is_option {
+            if p.commands.len > 0 {
+                for c in p.commands {
+                    if c.name == arg {
+                        set_defaults(p, mut a)
+                        check_required(p, a)?
+                        a.commands.push(c.name.copy())
+                        return parse_into(c, "{program} {c.name}", known, argv, i, mut a)
+                    }
+                }
+                var names = List<String>.new()
+                for c in p.commands {
+                    names.push(c.name.copy())
+                }
+                return error("unknown command `{arg}`{suggest(arg, names, "")}")
+            }
+            if next_positional >= positionals.len {
+                return error("unexpected argument `{arg}`")
+            }
+            const spec = positionals[next_positional]
+            a.values.get_or_insert(spec.name, List<String>.new()).push(arg.copy())
+            if !spec.many {
+                next_positional += 1
+            }
+            continue
+        }
+        if arg.starts_with("--") {
+            const body = arg[2..arg.len]
+            const eq = body.find("=")
+            const name = match eq {
+                Some(e) => body[0..e],
+                None => body,
+            }
+            if name == "help" {
+                a.help_text = Some(p.help_for(program))
+                return
+            }
+            var found: Spec? = None
+            for s in known {
+                if s.name == name {
+                    found = Some(s.copy())
+                    break
+                }
+            }
+            match found {
+                Some(spec) => {
+                    if spec.kind == FLAG {
+                        if eq != None {
+                            return error("`--{name}` is a flag and takes no value")
+                        }
+                        a.counts.get_or_insert(spec.name, 0) += 1
+                    } else {
+                        var value = "".copy()
+                        if const e = eq {
+                            value = body[e + 1..body.len].copy()
+                        } else {
+                            if i >= argv.len || (argv[i].starts_with("--") && argv[i].len > 2) {
+                                return error("`--{name}` needs a value")
+                            }
+                            value = argv[i].copy()
+                            i += 1
+                        }
+                        set_option(spec, value, mut a)?
+                    }
+                }
+                None => {
+                    var names = List<String>.new()
+                    for s in known {
+                        names.push(s.name.copy())
+                    }
+                    return error("unknown option `--{name}`{suggest(name, names, "--")}")
+                }
+            }
+            continue
+        }
+        // Short options, which may be grouped: `-v`, `-vx`, `-o file`, `-ofile`.
+        var j = 1
+        while j < arg.len {
+            // A whole character, which may be more than one byte.
+            var w = 1
+            while j + w < arg.len && arg[j + w] & 0xC0 == 0x80 {
+                w += 1
+            }
+            const letter = arg[j..j + w]
+            j += w
+            if letter == "h" {
+                a.help_text = Some(p.help_for(program))
+                return
+            }
+            var found: Spec? = None
+            for s in known {
+                if s.short == letter {
+                    found = Some(s.copy())
+                    break
+                }
+            }
+            if found == None {
+                return error("unknown option `-{letter}`")
+            }
+            const spec = found!
+            if spec.kind == FLAG {
+                a.counts.get_or_insert(spec.name, 0) += 1
+                continue
+            }
+            var value = "".copy()
+            if j < arg.len {
+                value = arg[j..arg.len].copy()
+            } else {
+                if i >= argv.len || (argv[i].starts_with("--") && argv[i].len > 2) {
+                    return error("`-{letter}` needs a value")
+                }
+                value = argv[i].copy()
+                i += 1
+            }
+            set_option(spec, value, mut a)?
+            break
+        }
+    }
+    set_defaults(p, mut a)
+    check_required(p, a)?
+    if p.commands.len > 0 {
+        var names = List<String>.new()
+        for c in p.commands {
+            names.push("`{c.name}`")
+        }
+        return error("expected a command: {names.join(", ")}")
+    }
+}
+
+fn set_option(spec: Spec, own value: String, mut a: Args): Result<void> {
+    if spec.choices.len > 0 && !spec.choices.contains(value) {
+        var names = List<String>.new()
+        for c in spec.choices {
+            names.push("`{c}`")
+        }
+        return error("`--{spec.name}` must be one of {names.join(", ")}, not \"{value}\"")
+    }
+    if spec.many {
+        a.values.get_or_insert(spec.name, List<String>.new()).push(value)
+    } else {
+        var list = List<String>.new()
+        list.push(value)
+        a.values[spec.name] = list
+    }
+}
+
+/// Puts the defaults of what was not given.
+fn set_defaults(p: Parser, mut a: Args) {
+    for s in p.specs {
+        if const d = s.default {
+            if !a.values.contains(s.name) {
+                var list = List<String>.new()
+                list.push(d.copy())
+                a.values[s.name] = list
+            }
+        }
+    }
+}
+
+/// An error for the first required option or argument that was not given.
+fn check_required(p: Parser, a: Args): Result<void> {
+    for s in p.specs {
+        if s.required && !a.values.contains(s.name) {
+            if s.kind == OPTION {
+                return error("missing required option `--{s.name} <{s.value_name}>`")
+            }
+            return error("missing argument {positional_label(s)}")
+        }
+    }
+}
+
+fn own_text(t: str?): String? {
+    return match t {
+        Some(s) => Some(s.copy()),
+        None => None,
+    }
+}
+
+/// `-5` and `-0.5` are numbers, unless the program has a short option that is a digit.
+fn looks_negative(arg: str, known: [Spec]): bool {
+    if arg.len < 2 || arg[1] < '0' || arg[1] > '9' {
+        return false
+    }
+    for s in known {
+        if s.short == arg[1..2] {
+            return false
+        }
+    }
+    return true
+}
+
+fn positional_label(s: Spec): String {
+    const dots = if s.many { "..." } else { "" }
+    return if s.required { "<{s.name}>{dots}" } else { "[{s.name}]{dots}" }
+}
+
+/// The help of an argument, with what else there is to know about it in parentheses.
+fn describe(s: Spec): String {
+    var notes = List<String>.new()
+    if s.choices.len > 0 {
+        notes.push("one of: {s.choices.join(", ")}")
+    }
+    if const d = s.default {
+        notes.push("default: {d}")
+    }
+    if s.required && s.kind == OPTION {
+        notes.push("required".copy())
+    }
+    if s.many && s.kind == OPTION {
+        notes.push("may be given more than once".copy())
+    }
+    if notes.len == 0 {
+        return s.help.copy()
+    }
+    if s.help.is_empty() {
+        return "({notes.join("; ")})"
+    }
+    return "{s.help} ({notes.join("; ")})"
+}
+
+/// The last part of a path: `tool` for `./bin/tool`.
+fn base_name(path: str): str {
+    var at = 0
+    for i in 0..path.len {
+        if path[i] == '/' {
+            at = i + 1
+        }
+    }
+    return path[at..path.len]
+}
+
+/// "; did you mean `--verbose`?" when one of `names` is close to `name`.
+fn suggest(name: str, names: [String], prefix: str): String {
+    var best = "".copy()
+    var best_distance = 3
+    for n in names {
+        // The distance is at least the difference in length; a long argument is not compared
+        // byte by byte with every name.
+        if name.len > n.len + 2 || n.len > name.len + 2 {
+            continue
+        }
+        const d = distance(name, n)
+        if d < best_distance && d * 3 <= n.len + 1 {
+            best_distance = d
+            best = n.copy()
+        }
+    }
+    if best.is_empty() {
+        return "".copy()
+    }
+    return "; did you mean `{prefix}{best}`?"
+}
+
+/// The edit distance between two names, counting bytes.
+fn distance(a: str, b: str): i64 {
+    var row = List<i64>.new()
+    for j in 0..b.len + 1 {
+        row.push(j)
+    }
+    for i in 1..a.len + 1 {
+        var diagonal = row[0]
+        row[0] = i
+        for j in 1..b.len + 1 {
+            const above = row[j]
+            const cost = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            var best = diagonal + cost
+            if above + 1 < best {
+                best = above + 1
+            }
+            if row[j - 1] + 1 < best {
+                best = row[j - 1] + 1
+            }
+            row[j] = best
+            diagonal = above
+        }
+    }
+    return row[b.len]
+}

@@ -50,7 +50,8 @@ export const trackContext = new ContextTracker({
         return new Context(context, false)
       case t.braceR: case t.parenR: case t.bracketR:
         return pop(context)
-      case t.newline:
+      // A match guard's header ends at the arm's `=>`.
+      case t.newline: case t.arrow:
         return context.header && context.parent ? context.parent : context
     }
     return context
@@ -189,6 +190,10 @@ export const uniTokens = new ExternalTokenizer((input, stack) => {
       input.acceptToken(t.genericOpen)
     }
   } else if (next == 40) {
+    // A condition or a guard is never a closure, so in `Some(x) if (x > 3) =>`
+    // the `(` holds the guard.
+    let context = stack.context
+    if (context && context.header) return
     if (stack.canShift(t.closureOpen) && closureAhead(input)) {
       input.advance()
       input.acceptToken(t.closureOpen)

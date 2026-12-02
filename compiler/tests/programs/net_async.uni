@@ -33,6 +33,19 @@ async fn main(): Result<void> {
     const s2 = serve(secure, 1)
     print(await ask(secure.port, true, "secret")?)
     await s2?
+    // The certificate is for localhost: checked, another name fails; unchecked, it does not.
+    const s3 = serve(secure, 1)
+    const raw = await net.connect("127.0.0.1", secure.port)?
+    const unchecked = await net.start_tls(raw, "elsewhere.test", verify: false)?
+    await unchecked.write("unchecked")?
+    unchecked.finish_writing()
+    print(await unchecked.read_text()?)
+    unchecked.close()
+    await s3?
+    const s4 = serve(secure, 1)
+    const raw2 = await net.connect("127.0.0.1", secure.port)?
+    print(await net.start_tls(raw2, "elsewhere.test"))
+    print("the server saw a failed handshake: {(await s4).is_error()}")
     plain.close()
     secure.close()
     print(await net.connect("127.0.0.1", 1))

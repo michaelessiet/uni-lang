@@ -1,0 +1,11 @@
+interface Store {
+    @blocking
+    fn load(self): i64
+}
+
+async fn total(s: Box<any Store>): i64 {
+    return s.load()
+}
+
+async fn main() {
+}

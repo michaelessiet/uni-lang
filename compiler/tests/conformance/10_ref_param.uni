@@ -1,0 +1,8 @@
+// §10.3/ref-return: `&` appears only in return types; parameters are already views.
+fn first(items: &[i64]): i64 {
+    return items[0]
+}
+
+fn main() {
+    print(first([1]))
+}

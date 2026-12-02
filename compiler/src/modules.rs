@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use crate::ast;
 use crate::diag::Diagnostic;
-use crate::pkg::Packages;
+use crate::pkg::{Packages, Settings};
 use crate::source::Source;
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "process", "sys", "dev"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev", "bench"];
 
 /// Modules of the standard library written in Uni, built into the compiler. Like the others,
 /// no file can replace them. They reach the operating system through the internal `sys` module.
@@ -25,9 +25,36 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("crypto", include_str!("../std/crypto.uni")),
     ("date", include_str!("../std/date.uni")),
     ("json", include_str!("../std/json.uni")),
+    ("bson", include_str!("../std/bson.uni")),
+    ("mongodb", include_str!("../std/mongodb.uni")),
     ("net", include_str!("../std/net.uni")),
     ("http", include_str!("../std/http.uni")),
+    ("sqlite", include_str!("../std/sqlite.uni")),
+    ("mysql", include_str!("../std/mysql.uni")),
+    ("sql", include_str!("../std/sql.uni")),
+    ("postgres", include_str!("../std/postgres.uni")),
+    ("process", include_str!("../std/process.uni")),
+    ("compress", include_str!("../std/compress.uni")),
+    ("regex", include_str!("../std/regex.uni")),
+    ("args", include_str!("../std/args.uni")),
+    ("log", include_str!("../std/log.uni")),
+    ("template", include_str!("../std/template.uni")),
+    ("redis", include_str!("../std/redis.uni")),
+    ("file", include_str!("../std/file.uni")),
+    ("path", include_str!("../std/path.uni")),
+    ("url", include_str!("../std/url.uni")),
+    ("signal", include_str!("../std/signal.uni")),
+    ("csv", include_str!("../std/csv.uni")),
+    ("toml", include_str!("../std/toml.uni")),
+    ("uuid", include_str!("../std/uuid.uni")),
+    ("sync", include_str!("../std/sync.uni")),
+    ("hash", include_str!("../std/hash.uni")),
 ];
+
+/// Modules of the standard library whose whole API is experimental (docs/stability.md):
+/// importing one warns (W0003) unless the package turns on `[features] experimental` or the
+/// import is written `@experimental import NAME`.
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync"];
 
 pub fn std_source(name: &str) -> Option<&'static str> {
     STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
@@ -46,6 +73,8 @@ pub struct Module {
     pub c_prefix: String,
     /// The module each `import` of this file loads, by the start of the import.
     pub links: HashMap<u32, usize>,
+    /// The edition and features of the package the file belongs to.
+    pub settings: Settings,
 }
 
 /// The folder imports start in: the nearest one above the entry file with a `uni.toml`, else
@@ -90,13 +119,55 @@ fn declares(text: &str, name: &str) -> bool {
 }
 
 fn empty(name: String, root: PathBuf, c_prefix: String) -> Module {
-    Module { name, ast: ast::Program { items: vec![], public: vec![] }, root, c_prefix, links: HashMap::new() }
+    Module { name, ast: ast::Program { items: vec![], public: vec![], doc: None }, root, c_prefix, links: HashMap::new(), settings: Settings::loose() }
+}
+
+/// The standard library is checked in the newest edition and may use its own experimental
+/// parts.
+fn std_settings() -> Settings {
+    Settings { edition: crate::edition::NEWEST, experimental: true }
 }
 
 thread_local! {
     /// Files an editor has open, by canonical path: their unsaved text stands in for the
     /// file on disk.
     pub static OVERLAY: std::cell::RefCell<HashMap<PathBuf, String>> = std::cell::RefCell::new(HashMap::new());
+    /// For the language server: files the last load parsed, by path, which the next load
+    /// takes instead of parsing them again when their text and offset are the same.
+    pub static REUSE: std::cell::RefCell<HashMap<String, Parsed>> = std::cell::RefCell::new(HashMap::new());
+    /// The room kept for each file open in an editor: its text and the spaces after it. While
+    /// a changed file fits, the files after it keep their offsets and can be reused.
+    static ROOM: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// A file as parsed before, with where it was and what it said.
+pub struct Parsed {
+    pub base: usize,
+    pub text: String,
+    pub ast: ast::Program,
+}
+
+/// Parses the file just added at `lo..hi`, or takes the tree parsed before for the same text
+/// at the same offset. A file with syntax errors is never kept for reuse.
+fn parse_file(src: &mut Source, path: &str, lo: usize, hi: usize) -> (ast::Program, Vec<Diagnostic>) {
+    let kept = REUSE.with(|r| r.borrow_mut().remove(path));
+    let result = match kept {
+        Some(p) if p.base == lo && p.text == src.text[lo..hi] => (p.ast, vec![]),
+        _ => crate::parser::parse_recovering(&src.text, lo, hi),
+    };
+    // A file open in an editor gets room to grow.
+    if OVERLAY.with(|o| !o.borrow().is_empty() && o.borrow().contains_key(&canon(Path::new(path)))) {
+        let len = hi - lo;
+        let room = ROOM.with(|r| {
+            let mut r = r.borrow_mut();
+            let have = r.get(path).copied().unwrap_or(0);
+            let want = if have >= len { have } else { len + 4096 + len / 4 };
+            r.insert(path.to_string(), want);
+            want
+        });
+        src.leave_room(room - len);
+    }
+    result
 }
 
 /// A source file's text: an editor's unsaved copy if there is one, else the file on disk.
@@ -110,16 +181,26 @@ pub fn read_source(file: &Path) -> std::io::Result<String> {
 /// Every module the entry file needs, the entry first. Errors are missing files, unknown
 /// dependencies and syntax errors; the modules that could be read are returned either way.
 pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages) -> (Source, Vec<Module>, Vec<Diagnostic>) {
+    load_with(entry, text, fallback_root, packages, true)
+}
+
+/// Like `load`, for an entry whose text is not the file at its path: a doc test, shown with
+/// the path of the file its code is in. With `is_file` false that file can still be imported.
+pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages, is_file: bool) -> (Source, Vec<Module>, Vec<Diagnostic>) {
     let mut src = Source::new(entry.to_string(), text);
     let mut diags = vec![];
     let root = project_root(Path::new(entry), fallback_root);
     let project = canon(&root);
     let mut mods: Vec<Module> = vec![];
-    let (p, errors) = crate::parser::parse_recovering(&src.text, 0, src.text.len());
+    let end = src.text.len();
+    let (p, errors) = parse_file(&mut src, entry, 0, end);
     diags.extend(errors);
-    mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new() });
+    let settings = packages.settings_of(&root);
+    mods.push(Module { name: String::new(), ast: p, root: root.clone(), c_prefix: String::new(), links: HashMap::new(), settings });
     let mut by_file: HashMap<PathBuf, usize> = HashMap::new();
-    by_file.insert(canon(Path::new(entry)), 0);
+    if is_file {
+        by_file.insert(canon(Path::new(entry)), 0);
+    }
     let mut i = 0;
     while i < mods.len() {
         let mut wanted = vec![];
@@ -151,11 +232,12 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                     let idx = mods.len();
                     mods[i].links.insert(span.lo, idx);
                     by_file.insert(key.clone(), idx);
-                    let (lo, hi) = src.add_file(key.display().to_string(), text);
+                    let path = key.display().to_string();
+                    let (lo, hi) = src.add_file(path.clone(), text);
                     let c_prefix = format!("{}{}__", STD_PREFIX, dotted);
-                    let (p, errors) = crate::parser::parse_recovering(&src.text, lo, hi);
+                    let (p, errors) = parse_file(&mut src, &path, lo, hi);
                     diags.extend(errors);
-                    mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new() });
+                    mods.push(Module { name: dotted, ast: p, root: PathBuf::from("<std>"), c_prefix, links: HashMap::new(), settings: std_settings() });
                     continue;
                 }
             }
@@ -227,10 +309,12 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
                     continue;
                 }
             };
-            let (lo, hi) = src.add_file(display_path(&file), &text);
-            let (p, errors) = crate::parser::parse_recovering(&src.text, lo, hi);
+            let path = display_path(&file);
+            let (lo, hi) = src.add_file(path.clone(), &text);
+            let (p, errors) = parse_file(&mut src, &path, lo, hi);
             diags.extend(errors);
-            mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new() });
+            let settings = packages.settings_of(&mod_root);
+            mods.push(Module { name: display, ast: p, root: mod_root, c_prefix, links: HashMap::new(), settings });
         }
         i += 1;
     }

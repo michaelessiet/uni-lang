@@ -1,0 +1,5 @@
+// §18/one-problem: one problem gives one error: comparing arrays of two lengths is reported
+// once, not again as a mismatch of the operator.
+fn main() {
+    print([1, 2] < [1, 2, 0])
+}

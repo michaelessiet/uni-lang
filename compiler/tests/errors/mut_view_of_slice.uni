@@ -1,0 +1,8 @@
+fn bump(items: [i64]) {
+    mut first = items[0]
+    first += 1
+}
+
+fn main() {
+    bump([1])
+}

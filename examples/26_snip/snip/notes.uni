@@ -3,13 +3,13 @@ import fs
 import json
 
 pub struct Note {
-    id: i64
-    title: String
-    body: String
-    tags: List<String> = List<String>.new()
-    pinned: bool = false
-    created: i64
-    updated: i64
+    pub id: i64
+    pub title: String
+    pub body: String
+    pub tags: List<String> = List<String>.new()
+    pub pinned: bool = false
+    pub created: i64
+    pub updated: i64
 
     pub fn has_tag(self, tag: str): bool {
         for t in self.tags {
@@ -72,9 +72,9 @@ fn from_json(v: json.Value): Note? {
 }
 
 pub struct Store {
-    path: String
+    pub path: String
     next_id: i64 = 1
-    notes: List<Note> = List<Note>.new()
+    pub notes: List<Note> = List<Note>.new()
 
     // Where the note with this id is in `notes`.
     pub fn index_of(self, id: i64): i64? {

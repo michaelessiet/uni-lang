@@ -1,0 +1,11 @@
+fn main() {
+    var lists: List<List<i64>> = [[1], [2]]
+    var groups = Map<String, List<i64>>.new()
+    var slot = groups.get_or_insert("a", [])
+    slot.push(1)
+    // Pointing a `var` view somewhere else is fine.
+    var other = lists[0]
+    other = lists[1]
+    print(other)
+    print(groups)
+}

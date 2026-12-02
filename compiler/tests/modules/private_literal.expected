@@ -1,0 +1,10 @@
+error[E0508]: `Circle` cannot be created outside module `shapes.circle`: its field `area` is private and has no default
+  --> compiler/tests/modules/private_literal/main.uni:4:15
+   |
+ 4 |     const c = circle.Circle { radius: 2.0 }
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a literal outside the module can give only `pub` fields
+   |
+  --> compiler/tests/modules/private_literal/shapes/circle.uni:3:5
+   |
+ 3 |     area: f64
+   |     ---- declared here without `pub`

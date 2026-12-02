@@ -1,3 +1,35 @@
 bench/build/
 target/
 .DS_Store
+
+# Programs built from the examples. `uni build FILE.uni` names the executable after the file
+# (`uni build examples/01_hello.uni` writes `01_hello` in the current folder), and
+# `uni build FOLDER` after the folder; `uni build .` writes `a.out`. Each has no extension.
+/[0-9][0-9]_*
+examples/[0-9][0-9]_*
+!examples/[0-9][0-9]_*.uni
+!examples/[0-9][0-9]_*.out
+!examples/[0-9][0-9]_*.err
+!examples/[0-9][0-9]_*.h
+!examples/[0-9][0-9]_*.md
+!examples/[0-9][0-9]_*/
+examples/*/[0-9][0-9]_*
+/snip
+/lens
+examples/27_lens/lensx
+a.out
+
+# What else a build can leave: C from `--emit-c`, objects, macOS debug information from `-g`.
+/*.c
+*.o
+*.dSYM/
+
+# Editors' packages and builds.
+node_modules/
+
+# What `uni-fuzz` keeps: the programs it found failing, and its scratch files.
+compiler/fuzz/work/
+
+# What bench/compile writes: the generated projects; and Python's caches.
+bench/compile/out/
+__pycache__/

@@ -1,0 +1,121 @@
+import json
+import log
+
+fn show(l: log.Logger) {
+    for line in l.lines() {
+        print(line)
+    }
+}
+
+// What a request handler might log, with a logger that carries the request's id.
+fn handle(l: log.Logger, path: str) {
+    const req = l.with([("request", "r-{path.len}"), ("path", path)])
+    req.debug("started")
+    if path == "/missing" {
+        req.warn("not found", [("status", "404")])
+        return
+    }
+    req.info("done", [("status", "200"), ("ms", "3")])
+}
+
+fn main(): Result<void> {
+    print("-- text")
+    var l = log.memory()
+    l.debug("starting up")
+    l.info("listening", [("port", "8080"), ("host", "localhost")])
+    l.warn("disk almost full", [("free", "2 GB"), ("path", "/var/data")])
+    l.error("cannot connect", [("error", "connection \"refused\""), ("empty", ""), ("eq", "a=b")])
+    l.info("two\nlines", [("tab", "a\tb"), ("slash", "c:\\x")])
+    show(l)
+
+    print("-- minimum level")
+    var quiet = log.memory(level: log.Level.Warn)
+    quiet.debug("hidden")
+    quiet.info("hidden")
+    quiet.warn("shown")
+    quiet.error("shown too")
+    print(quiet.is_enabled(log.Level.Info))
+    print(quiet.is_enabled(log.Level.Error))
+    print(quiet.level())
+    quiet.set_level(log.Level.Debug)
+    quiet.debug("now shown")
+    quiet.set_level(log.Level.Off)
+    quiet.error("never shown")
+    print(quiet.is_enabled(log.Level.Off))
+    show(quiet)
+    print(log.Level.Debug < log.Level.Info)
+    print(log.Level.Error > log.Level.Warn)
+
+    print("-- fields from `with`")
+    const base = log.memory()
+    handle(base, "/home")
+    handle(base, "/missing")
+    const child = base.with([("service", "api")])
+    child.info("from the child")
+    base.info("from the parent")
+    show(base)
+    print(child.lines().len)
+
+    print("-- JSON lines")
+    const j = log.memory(json: true)
+    j.info("listening", [("port", "8080")])
+    j.with([("user", "ada")]).error("quote \" and \\ and\nnewline", [("k", "v")])
+    j.warn("a field named msg", [("msg", "replaced")])
+    show(j)
+    for line in j.lines() {
+        const v = json.parse(line)?
+        print("{v.get("level")} {v.get("msg")}")
+    }
+
+    print("-- timestamps")
+    const t = log.memory(time: true)
+    t.info("tick")
+    const line = t.lines()[0].copy()
+    print(line.len)
+    print(line[4..5])
+    print(line[10..11])
+    print(line[19..20])
+    print(line[23..line.len])
+    const tj = log.memory(json: true, time: true)
+    tj.info("tick")
+    const tv = json.parse(tj.lines()[0])?
+    print(tv.get("time").as_text()?.len)
+
+    print("-- levels by name")
+    print(log.parse_level("debug"))
+    print(log.parse_level(" WARNING "))
+    print(log.parse_level("Error"))
+    print(log.parse_level("off"))
+    print(log.parse_level("loud"))
+
+    print("-- threads")
+    const common = log.memory()
+    var tasks: List<Task<void>> = []
+    for i in 0..4 {
+        const w = common.with([("worker", "{i}")])
+        tasks.push(spawn(() => {
+            for k in 0..25 {
+                w.info("step", [("k", "{k}")])
+            }
+        }))
+    }
+    while const task = tasks.pop() {
+        task.wait()
+    }
+    const all = common.lines()
+    print(all.len)
+    var whole = 0
+    for x in all {
+        if x.starts_with("INFO  step worker=") {
+            whole += 1
+        }
+    }
+    print(whole)
+
+    print("-- standard error")
+    // These go to standard error, which the test does not compare.
+    const err = log.new(level: log.Level.Debug)
+    err.info("to standard error", [("ok", "true")])
+    log.from_env().info("from the environment")
+    print(err.lines().len)
+}
