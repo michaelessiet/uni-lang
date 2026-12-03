@@ -169,6 +169,9 @@ The programs `compiler/tests/programs/std_font_shape.uni`, `std_font_render.uni`
 - atlases: shelf packing, growth, eviction and packing again, dirty tiles; the glyph cache;
   fallback across Latin, Arabic and Hebrew fonts; the shaping cache over frames.
 
+`std_font_unicode.uni` puts the module together with `unicode` as a line layout will: a paragraph
+cut by `script_runs` and the bidi levels, each piece shaped in its direction, in visual order.
+
 Each runs in a debug build in `examples.rs`, and under AddressSanitizer and UndefinedBehavior
 Sanitizer with gcc and clang. `compiler/tests/font.rs` builds them for aarch64 with a cross
 compiler and runs them under qemu, where the toolchain is installed, and checks the builds that

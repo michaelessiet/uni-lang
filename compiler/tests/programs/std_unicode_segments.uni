@@ -1,0 +1,103 @@
+// std unicode: grapheme clusters, words, sentences and line breaks in several scripts, cursor
+// movement over them, the line-break tailorings, empty text and text that is not valid UTF-8.
+// Built with the sanitizers too.
+
+@experimental import unicode
+
+/// The pieces of `text` between consecutive boundaries, each in brackets.
+fn pieces(text: str, bounds: [i64]): String {
+    var out = String.new()
+    for i in 1..bounds.len {
+        out.push("[{text[bounds[i - 1]..bounds[i]]}]")
+    }
+    return out
+}
+
+fn breaks(text: str, options: unicode.LineOptions): String {
+    var bounds: List<i64> = [0]
+    var hard = String.new()
+    for b in unicode.line_breaks(text, options) {
+        bounds.push(b.offset)
+        if b.mandatory {
+            hard.push(" !{b.offset}")
+        }
+    }
+    return "{pieces(text, bounds)}{hard}"
+}
+
+fn main() {
+    print("-- grapheme clusters")
+    for text in ["e\u{301}a\u{308}", "👨‍👩‍👧‍👦👍🏽❤️", "🇫🇷🇯🇵🇺", "क्षत्रिय", "한국어", "a\r\nb"] {
+        print("{pieces(text, unicode.grapheme_boundaries(text))} {unicode.grapheme_count(text)}")
+    }
+
+    print("-- cursor movement by cluster")
+    const family = "a👨‍👩‍👧b"
+    var at = 0
+    var path = String.new()
+    while at < family.len {
+        at = unicode.next_grapheme_boundary(family, at)
+        path.push(" {at}")
+    }
+    while at > 0 {
+        at = unicode.prev_grapheme_boundary(family, at)
+        path.push(" {at}")
+    }
+    print("right then left:{path}")
+    print("inside the family: next {unicode.next_grapheme_boundary(family, 5)}, prev {unicode.prev_grapheme_boundary(family, 5)}, boundary {unicode.is_grapheme_boundary(family, 5)}")
+
+    print("-- words")
+    for text in ["Hello, world! It's 3,456.78 USD.", "שלום עולם", "日本語のテキスト", "snake_case and e-mail"] {
+        print(pieces(text, unicode.word_boundaries(text)))
+    }
+    const sentence = "Select a word, by double-clicking it."
+    for o in [0, 7, 9, 13, 20] {
+        const w = unicode.word_at(sentence, o)
+        print("word at {o}: \"{sentence[w.start..w.end]}\" (a word: {unicode.is_word(sentence[w.start..w.end])})")
+    }
+    var right = String.new()
+    at = 0
+    while at < sentence.len {
+        at = unicode.next_word_end(sentence, at)
+        right.push(" {at}")
+    }
+    var left = String.new()
+    while at > 0 {
+        at = unicode.prev_word_start(sentence, at)
+        left.push(" {at}")
+    }
+    print("word right:{right}")
+    print("word left:{left}")
+
+    print("-- sentences")
+    const prose = "Mr. Smith arrived at 3 p.m. today. Was he late? \"No!\" she said.\nNew paragraph"
+    print(pieces(prose, unicode.sentence_boundaries(prose)))
+
+    print("-- line breaks")
+    print(breaks("The quick (brown) fox—jumps over 1,000.5 lazy dogs.", unicode.LineOptions {}))
+    print(breaks("Line one\nLine two\r\nthree", unicode.LineOptions {}))
+    print(breaks("中文的句子，没有空格。", unicode.LineOptions {}))
+    const kana = "ちょっとまって"
+    print("strict: {breaks(kana, unicode.LineOptions {})}")
+    print("normal: {breaks(kana, unicode.LineOptions { strictness: Normal })}")
+    print("anywhere: {breaks("abc def", unicode.LineOptions { strictness: Anywhere })}")
+    print("break-all: {breaks("abc def", unicode.LineOptions { word_break: BreakAll })}")
+    print("keep-all: {breaks("한국어 문장입니다", unicode.LineOptions { word_break: KeepAll })}")
+    print("normal Korean: {breaks("한국어 문장입니다", unicode.LineOptions {})}")
+    var lb = unicode.line_breaker()
+    var count = 0
+    while const b = lb.next("one two three") {
+        count += 1
+    }
+    print("a line breaker found {count}, then {lb.next("one two three")}")
+
+    print("-- empty text")
+    print("{unicode.grapheme_boundaries("")} {unicode.word_boundaries("")} {unicode.line_breaks("").len} {unicode.word_at("", 0)}")
+
+    print("-- text that is not valid UTF-8")
+    const bytes: List<u8> = [0x61, 0xFF, 0xE2, 0x82, 0x62, 0xCC, 0x81]
+    const broken = String.from_utf8_lossy(bytes)
+    print("lossy: {unicode.grapheme_count(broken)} clusters in {broken.len} bytes")
+    const cut = "né"[0..2]
+    print("cut in a character: {unicode.grapheme_boundaries(cut)} {unicode.word_boundaries(cut)} {unicode.line_breaks(cut).len}")
+}

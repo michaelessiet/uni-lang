@@ -1,0 +1,5 @@
+x 0.00: [0, 6) Latn LeftToRight, advance 42.98, clusters 0 1 2 3 4 5
+x 42.98: [6, 31) Arab RightToLeft, advance 77.09, clusters 29 27 25 23 21 19 17 17 16 14 12 12 10 8 6
+x 120.06: [31, 32) Arab LeftToRight, advance 4.16, clusters 31
+x 124.22: [32, 38) Latn LeftToRight, advance 49.12, clusters 32 33 34 35 36 37
+line width 173.34

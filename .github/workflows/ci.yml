@@ -67,6 +67,10 @@ jobs:
       # with `std/layout.uni` and compares the frames. Without them that test passes, saying so.
       - name: Yoga for the layout test
         run: sh compiler/tests/layout/fetch_yoga.sh
+      # Unicode's conformance test files, for compiler/tests/unicode.rs, which runs every case of
+      # them against `std/unicode.uni`. Without them those tests pass, saying so.
+      - name: Unicode conformance tests
+        run: sh compiler/tests/unicode/fetch_tests.sh
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast

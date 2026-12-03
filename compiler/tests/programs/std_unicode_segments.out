@@ -1,0 +1,44 @@
+-- grapheme clusters
+[é][ä] 2
+[👨‍👩‍👧‍👦][👍🏽][❤️] 3
+[🇫🇷][🇯🇵][🇺] 3
+[क्ष][त्रि][य] 3
+[한][국][어] 3
+[a][
+][b] 3
+-- cursor movement by cluster
+right then left: 1 19 20 19 1 0
+inside the family: next 19, prev 1, boundary false
+-- words
+[Hello][,][ ][world][!][ ][It's][ ][3,456.78][ ][USD][.]
+[שלום][ ][עולם]
+[日][本][語][の][テキスト]
+[snake_case][ ][and][ ][e][-][mail]
+word at 0: "Select" (a word: true)
+word at 7: "a" (a word: true)
+word at 9: "word" (a word: true)
+word at 13: "," (a word: false)
+word at 20: "double" (a word: true)
+word right: 6 8 13 17 24 33 36 37
+word left: 34 25 18 15 9 7 0
+-- sentences
+[Mr. ][Smith arrived at 3 p.m. today. ][Was he late? ]["No!" ][she said.
+][New paragraph]
+-- line breaks
+[The ][quick ][(brown) ][fox][—][jumps ][over ][1,000.5 ][lazy ][dogs.]
+[Line ][one
+][Line ][two
+][three] !9 !19
+[中][文][的][句][子，][没][有][空][格。]
+strict: [ちょっ][と][まっ][て]
+normal: [ち][ょ][っ][と][ま][っ][て]
+anywhere: [a][b][c][ ][d][e][f]
+break-all: [a][b][c ][d][e][f]
+keep-all: [한국어 ][문장입니다]
+normal Korean: [한][국][어 ][문][장][입][니][다]
+a line breaker found 3, then None
+-- empty text
+[0] [0] 0 Span { start: 0, end: 0 }
+-- text that is not valid UTF-8
+lossy: 5 clusters in 13 bytes
+cut in a character: [0, 1, 2] [0, 1, 2] 1

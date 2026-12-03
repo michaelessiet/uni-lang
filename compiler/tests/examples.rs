@@ -308,7 +308,7 @@ fn sanitized_programs() {
     let mut failures = vec![];
     let mut built = vec![];
     for cc in ["clang", "gcc"] {
-        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "std_unicode_segments", "std_unicode_bidi", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas", "std_font_unicode"] {
             let rel = format!("compiler/tests/programs/{}.uni", name);
             let out = Command::new(env!("CARGO_BIN_EXE_uni"))
                 .args(["run", "--sanitize=address,undefined", &rel])
@@ -636,6 +636,43 @@ fn get_unchecked_is_checked_outside_release() {
         let start = text.find("fn_pick(uni_Slice_i64 items_, int64_t i_, int64_t j_) {").expect("pick");
         let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
         assert_eq!(body.matches("uni_check_index(").count(), checks, "release {}:\n{}", release, body);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §5/top-level: a constant table, an array of literals, is static data that indexing reads in
+/// place. Its C is written once however many places index it, slice it or read it unchecked,
+/// where each use used to copy the whole array into a temporary; an index out of bounds still
+/// stops the program.
+#[test]
+fn constant_tables_are_kept_once() {
+    let dir = std::env::temp_dir().join(format!("uni-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let values: Vec<String> = (0..300).map(|i| (7000 + i).to_string()).collect();
+    let src = format!(
+        "const TABLE: [u16; 300] = [{}]\n\nfn at(i: i64): u16 {{\n    return TABLE[i]\n}}\n\nfn fast(i: i64): u16 {{\n    unsafe {{\n        return TABLE.get_unchecked(i)\n    }}\n}}\n\nfn all(): [u16] {{\n    return TABLE\n}}\n\nfn main() {{\n    var sum = 0\n    for i in 0..300 {{\n        sum += at(i) as i64 + fast(i) as i64\n    }}\n    print(sum)\n    print(all()[299])\n    print(at(sum - sum + 300))\n}}\n",
+        values.join(", ")
+    );
+    let path = dir.join("tables.uni");
+    std::fs::write(&path, src).unwrap();
+    for release in [false, true] {
+        let c = dir.join("tables.c");
+        let mut args = vec!["build", "--emit-c", path.to_str().unwrap(), "-o", c.to_str().unwrap()];
+        if release {
+            args.insert(1, "--release");
+        }
+        let built = uni(&args);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let text = std::fs::read_to_string(&c).unwrap();
+        assert_eq!(text.matches("7000, 7001, 7002").count(), 1, "release {}: the table is written more than once", release);
+        let mut run = vec!["run", path.to_str().unwrap()];
+        if release {
+            run.insert(1, "--release");
+        }
+        let out = uni(&run);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "4289700\n7299\n", "release {}", release);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(101) && stderr.contains("index 300 is out of bounds for length 300"), "release {}: {}", release, stderr);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
