@@ -577,15 +577,21 @@ pub struct Layout {
                     rights.push(g.pen + g.advance)
                 }
             }
-            const n = starts.len
-            for k in 0..n {
-                // The cluster ends where the next one in the text starts.
-                var end = r.end
-                for j in 0..n {
-                    if starts[j] > starts[k] && starts[j] < end {
-                        end = starts[j]
+            // A cluster ends where the next one in the text starts.
+            var sorted = starts.copy()
+            sorted.sort_by((a, b) => a < b)
+            for k in 0..starts.len {
+                var lo = 0
+                var hi = sorted.len
+                while lo < hi {
+                    const mid = (lo + hi) / 2
+                    if sorted[mid] <= starts[k] {
+                        lo = mid + 1
+                    } else {
+                        hi = mid
                     }
                 }
+                const end = if lo < sorted.len { least(sorted[lo], r.end) } else { r.end }
                 self.split_cluster(starts[k], end, lefts[k], rights[k], r.rtl, mut out)
             }
         }
@@ -782,8 +788,8 @@ struct Piece {
     descent: f64
 }
 
-/// Lays out `text` in the styles of `spans` (which cover it in order; what they leave out
-/// takes the style of the span before, or the default one), with `fonts`, shaping through
+/// Lays out `text` in the styles of `spans`, which cover it in order (what they leave out goes
+/// with the span after it, and the last reaches the end), with `fonts`, shaping through
 /// `shapes`. `Typesetter.layout` keeps layouts too.
 pub fn layout(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options = Options {}): Layout {
     const cover = covering(text, spans)
@@ -795,24 +801,17 @@ pub fn layout(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span
 /// The spans, made to cover the whole text in order.
 fn covering(text: str, spans: [Span]): List<Span> {
     var out: List<Span> = []
-    var at = 0
-    var last = Style {}
-    for s in spans {
-        const start = clamp(s.start, at, text.len)
-        const end = clamp(s.end, start, text.len)
-        if start > at {
-            out.push(Span { start: at, end: start, style: last.copy() })
-        }
-        if end > start || (out.len == 0 && spans.len == 1) {
-            out.push(Span { start: start, end: end, style: s.style.copy() })
-        }
-        last = s.style.copy()
-        at = end
+    if spans.len == 0 {
+        out.push(Span { start: 0, end: text.len, style: Style {} })
+        return out
     }
-    if out.len == 0 {
-        out.push(Span { start: 0, end: text.len, style: last.copy() })
-    } else if at < text.len {
-        out.push(Span { start: at, end: text.len, style: last.copy() })
+    // Each span starts where the one before ended, so that what they leave out goes with the
+    // span after it, and the last ends at the end; their indices stay those given.
+    var at = 0
+    for i, s in spans {
+        const end = if i == spans.len - 1 { text.len } else { clamp(s.end, at, text.len) }
+        out.push(Span { start: at, end: end, style: s.style.copy() })
+        at = end
     }
     return out
 }
