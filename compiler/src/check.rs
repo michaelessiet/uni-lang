@@ -10516,7 +10516,9 @@ impl<'a> Checker<'a> {
             }
             let Some(ri) = ri else { continue };
             for (j, (rj, mj, sj)) in roots.iter().enumerate() {
-                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) {
+                // Fields are separate: `self.tree.compute(mut self.texts)` changes two places.
+                let disjoint = || fields_disjoint(&place_fields(&out[i].expr), &place_fields(&out[j].expr));
+                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) && !disjoint() {
                     let name = self.cur.locals[*ri].name.clone();
                     self.err(
                         Diagnostic::new("E0208", format!("`{}` is passed as `mut` and also as another argument", name), *si, "passed as `mut` here")
@@ -12205,6 +12207,57 @@ pub fn place_root(e: &ir::Expr) -> Option<usize> {
         K::Coerce(_, b) => place_root(b),
         _ => None,
     }
+}
+
+/// The fields a place goes through from its root, as far as they tell places apart: fields
+/// of structs and tuples, and boxes and optionals, which their owner holds alone. An index or
+/// a map entry ends the path, since elements are not told apart; a `shared` handle empties it,
+/// since two fields may hold handles to one object.
+fn place_fields(e: &ir::Expr) -> Vec<(bool, usize)> {
+    fn walk(e: &ir::Expr, out: &mut Vec<(bool, usize)>, open: &mut bool) {
+        match &e.kind {
+            K::Field(b, f) => {
+                walk(b, out, open);
+                if *open {
+                    out.push((false, *f));
+                }
+            }
+            K::TupleField(b, f) => {
+                walk(b, out, open);
+                if *open {
+                    out.push((true, *f));
+                }
+            }
+            K::Local(_) => {}
+            K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => walk(b, out, open),
+            K::Index(b, _) | K::ErrorMessage(b) => {
+                walk(b, out, open);
+                *open = false;
+            }
+            K::Builtin(Builtin::MapSlot, args) => {
+                walk(&args[0].expr, out, open);
+                *open = false;
+            }
+            K::Coerce(Coerce::SharedDeref, _) => {
+                out.clear();
+                *open = false;
+            }
+            K::Coerce(_, b) => {
+                walk(b, out, open);
+                *open = false;
+            }
+            _ => *open = false,
+        }
+    }
+    let mut out = vec![];
+    let mut open = true;
+    walk(e, &mut out, &mut open);
+    out
+}
+
+/// Whether two places of one root are apart: their fields differ before either path ends.
+fn fields_disjoint(a: &[(bool, usize)], b: &[(bool, usize)]) -> bool {
+    a.iter().zip(b.iter()).any(|(x, y)| x != y)
 }
 
 /// Whether a place reaches its data through a view (a slice), which cannot be modified.
