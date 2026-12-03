@@ -20,6 +20,12 @@ replaces.
 | [0009](0009-std-api-guidelines.md) | The standard library follows written API guidelines, and postgres, mysql, redis and bson become stable | 2026-12-01 |
 | [0010](0010-named-evaluation-order.md) | Named fields and arguments are worked out in the order they are written | 2026-12-02 |
 | [0011](0011-release-bounds-checks.md) | Release builds check indexes and slices, and `unsafe { x.get_unchecked(i) }` is the opt-out | 2026-12-02 |
+| [0012](0012-c-callbacks-and-structs.md) | C can call Uni through `@export fn` and `extern fn` pointers, and C structs pass by value | 2026-12-02 |
+| [0013](0013-ui-framework-now.md) | Uni gets its own GPU-drawn user interface framework, developed now as an experimental module (replaces the timing of 0007) | 2026-12-02 |
+| [0014](0014-ui-syntax.md) | Interfaces are written as components, with element constructors, children blocks and handlers (replaces the model of 0013) | 2026-12-02 |
+| [0015](0015-children-blocks-and-implicit-members.md) | A block after a call can list a `List<T>` argument, members can be written without their type, and fields holding functions are called like methods | 2026-12-03 |
+| [0016](0016-closure-modes-and-float-literals.md) | Integer literals type as floats where one is expected, and `fn` types carry `mut` and `own` | 2026-12-03 |
+| [0017](0017-component-types.md) | Structs that implement `ui.Component` are component types, called like elements, with `@state` fields | 2026-12-03 |
 
 ## Writing one
 

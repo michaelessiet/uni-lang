@@ -1,0 +1,4 @@
+fn main() {
+    const items = [1, 2, 3]
+    print(items.iter().map((mut x) => x * 2).sum())
+}

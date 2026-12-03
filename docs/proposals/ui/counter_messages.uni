@@ -1,0 +1,37 @@
+// The counter with messages and `update`, the option for larger programs (docs/proposals/ui.md, section 2.11).
+// It does not check yet: `ui.Update<Msg>` is a generic interface and `ui.send` infers a type
+// argument from an implementation, feature F8 of section 5.1, which is not built (E0900).
+@experimental import ui
+
+enum Msg {
+    Increment
+    Decrement
+    Reset(to: i64)
+}
+
+struct Counter implements ui.Component, ui.Update<Msg> {
+    count: i64 = 0
+
+    fn update(mut self, msg: Msg) {
+        match msg {
+            Increment => self.count += 1
+            Decrement => self.count -= 1
+            Reset(to) => self.count = to
+        }
+    }
+
+    fn view(self): ui.View<Counter> {
+        return Column(gap: 12, padding: 16) {
+            Text("Count: {self.count}", size: 20)
+            Row(gap: 8) {
+                Button("-", on_click: ui.send(Decrement))
+                Button("+", on_click: ui.send(Increment))
+                Button("Reset", on_click: ui.send(Reset(0)))
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Counter {})
+}

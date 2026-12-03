@@ -288,7 +288,9 @@ fn params_at(p: &Program, need: Need, t: &Ty, out: &mut Vec<u32>, seen: &mut Has
                 for f in &p.structs[*id].fields {
                     go(&f.ty, out, seen);
                 }
-                if let Some((_, args)) = &p.structs[*id].template {
+                // A copy copies the fields, so a type argument found only behind a handle or a
+                // pointer (`Inst<C> { cell: shared mut Holder<C> }`) is never copied.
+                if let (Some((_, args)), Need::Own) = (&p.structs[*id].template, need) {
                     for a in args {
                         go(a, out, seen);
                     }
@@ -302,7 +304,7 @@ fn params_at(p: &Program, need: Need, t: &Ty, out: &mut Vec<u32>, seen: &mut Has
                         go(&f.ty, out, seen);
                     }
                 }
-                if let Some((_, args)) = &p.enums[*id].template {
+                if let (Some((_, args)), Need::Own) = (&p.enums[*id].template, need) {
                     for a in args {
                         go(a, out, seen);
                     }

@@ -1,0 +1,5 @@
+error[E0405]: `defer` cannot be used in a children block
+   --> compiler/tests/errors/children_defer.uni:12:9
+    |
+ 12 |         defer print("done")
+    |         ^^^^^^^^^^^^^^^^^^^ the block after the call lists the elements of a list; it does not run as a function

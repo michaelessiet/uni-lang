@@ -1,0 +1,72 @@
+// uni: test
+// The counter of docs/proposals/ui/counter.uni, driven by scripted clicks under `uni test`, with
+// layout and scene snapshots: milestone U0's first demo (docs/proposals/ui.md, section 7.1).
+// §11.1/component §11.1/call
+@experimental import ui
+@experimental import ui.testing
+
+struct Counter implements ui.Component {
+    count: i64 = 0
+
+    fn view(self): ui.View<Counter> {
+        return Window("Counter") {
+            Column(gap: 12, padding: 16) {
+                Text("Count: {self.count}", size: 20)
+                Row(gap: 8) {
+                    Button("-", on_click: (mut app) => app.count -= 1)
+                    Button("+", on_click: (mut app) => app.count += 1)
+                }
+            }
+        }
+    }
+}
+
+test "the counter counts" {
+    var app = ui.testing.start(Counter {})
+    app.click(role: Button, label: "+")
+    app.click(role: Button, label: "+")
+    assert app.root.count == 2
+    app.expect_text("Count: 2")
+    app.click(role: Button, label: "-")
+    assert app.root.count == 1
+    app.expect_text("Count: 1")
+}
+
+test "its layout" {
+    var app = ui.testing.start(Counter {})
+    app.expect_layout("""
+        Counter 0,0 800x600
+          Window "Counter" 0,0 800x600
+            Column 0,0 800x98
+              Text "Count: 0" 16,16 768x24
+              Row 16,52 768x30
+                Button "-" 16,52 31x30
+                Button "+" 55,52 31x30
+        """)
+}
+
+// The "+" button is focused and under the pointer after the clicks; then the pointer leaves.
+test "its scene" {
+    var app = ui.testing.start(Counter {})
+    app.click(role: Button, label: "+")
+    app.click(role: Button, label: "+")
+    app.expect_scene("""
+        quad 0 0 800 600 fill=#ffffffff
+        text 16 16 80 24 #1d1d1fff size=20 "Count: 2"
+        quad 16 52 31 30 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+        text 28 58 7 18 #1d1d1fff size=14 "-"
+        quad 55 52 31 30 fill=#f5f5f7ff border=#366ffbff/2 radius=6
+        quad 55 52 31 30 fill=#0000000d radius=6
+        text 67 58 7 18 #1d1d1fff size=14 "+"
+        """)
+    app.click(role: Button, label: "-")
+    app.move_pointer(400, 300)
+    app.expect_scene("""
+        quad 0 0 800 600 fill=#ffffffff
+        text 16 16 80 24 #1d1d1fff size=20 "Count: 1"
+        quad 16 52 31 30 fill=#f5f5f7ff border=#366ffbff/2 radius=6
+        text 28 58 7 18 #1d1d1fff size=14 "-"
+        quad 55 52 31 30 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+        text 67 58 7 18 #1d1d1fff size=14 "+"
+        """)
+}

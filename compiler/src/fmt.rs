@@ -210,7 +210,9 @@ fn space_between(toks: &[Token], src: &str, p: usize, i: usize, pp: Option<&Tok>
     // So is the name of a method: `fn any(self)`.
     let a_is_name = matches!(pp, Some(Tok::Dot | Tok::Fn)) && lexer::token_text(a).chars().all(|c| c.is_ascii_lowercase()) && !lexer::token_text(a).is_empty();
     // Whether `a`, an operator that can be prefix, is used as one here.
-    let prefix_a = matches!(a, Tok::Minus | Tok::Bang | Tok::Amp | Tok::Star | Tok::Tilde) && !pp.map(ends_value).unwrap_or(false) && !(matches!(a, Tok::Star) && matches!(pp, Some(Tok::Dot)));
+    // `p.*` ends a value too: the operator after it is binary, as in `p.* - 1`.
+    let after_deref = matches!(pp, Some(Tok::Star)) && p >= 2 && toks[p - 2].tok == Tok::Dot;
+    let prefix_a = matches!(a, Tok::Minus | Tok::Bang | Tok::Amp | Tok::Star | Tok::Tilde) && !pp.map(ends_value).unwrap_or(false) && !after_deref && !(matches!(a, Tok::Star) && matches!(pp, Some(Tok::Dot)));
     if matches!(b, Tok::Comment) {
         return true;
     }
@@ -247,8 +249,9 @@ fn space_between(toks: &[Token], src: &str, p: usize, i: usize, pp: Option<&Tok>
         return !matches!(b, Tok::LParen | Tok::Dot | Tok::Question | Tok::Gt | Tok::RParen | Tok::Comma | Tok::RBracket);
     }
     match b {
-        // A call or an index right after a value; `fn(...)` in a type.
-        Tok::LParen | Tok::LBracket => return !(ends_value(a) || a_is_name || matches!(a, Tok::Fn)),
+        // A call or an index right after a value; `fn(...)` in a type; an attribute's
+        // arguments, whose name may be a keyword (`@export("name")`).
+        Tok::LParen | Tok::LBracket => return !(ends_value(a) || a_is_name || matches!(a, Tok::Fn) || matches!(pp, Some(Tok::At))),
         _ => {}
     }
     true

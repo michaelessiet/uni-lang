@@ -1,0 +1,8 @@
+// §11.1/state: `@state` is for the fields of a component.
+struct Counter {
+    @state count: i64 = 0
+}
+
+fn main() {
+    print(Counter {}.count)
+}

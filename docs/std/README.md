@@ -21,7 +21,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 - Anything that waits on the operating system (files, standard input, other programs,
   sleeping) is `@blocking`. An async function cannot call it; see
   [the guide](../guide/getting-started.md#11-async-and-threads).
-- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `mongodb`, `signal` and `sync`, a function without a suffix is for async code
+- In `net`, `http`, `process`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `mongodb`, `signal`, `sync` and `watch`, a function without a suffix is for async code
   and returns a task to `await`; the same name with `_blocking` waits on the current thread instead.
 - Anything that can fail returns a `Result`. The error's `message` names the operation, the
   path and the reason: `cannot read "notes.txt": No such file or directory`.
@@ -39,6 +39,11 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`os`](os.md) | Command-line arguments, environment variables, the current directory, exiting |
 | [`process`](process.md) | Running other programs, with pipes, environment and working folder |
 | [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
+| [`watch`](watch.md) | Watching files and folders for changes, with inotify and FSEvents (experimental) |
+| [`ignore`](ignore.md) | `.gitignore` rules, and walking a tree without what they leave out (experimental) |
+| [`fuzzy`](fuzzy.md) | Fuzzy matching of what is typed against names and paths, as file finders rank them (experimental) |
+| [`layout`](layout.md) | Flexbox layout of a tree of boxes, as CSS and Yoga lay them out, for user interfaces (experimental) |
+| [`ui`](ui.md), `ui.testing` | User interfaces as components, headless for now, and their tests (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
@@ -85,6 +90,6 @@ What the library does not have yet, and in what order it is coming, is in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,
   `compress`, `process`, `net`, `http`, `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`,
-  `file`, `path`, `url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are Uni files in
+  `file`, `path`, `url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash` and `watch` are Uni files in
   `compiler/std/`. Their source is the best reference after these pages; go to definition
   in an editor opens it.

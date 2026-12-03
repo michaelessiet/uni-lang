@@ -1,0 +1,14 @@
+// §9.2/implicit-errors: a PascalCase name that is no member of the expected enum.
+enum Align {
+    Start
+    Center
+    End
+}
+
+fn place(align: Align): i64 {
+    return 0
+}
+
+fn main() {
+    print(place(Centre))
+}

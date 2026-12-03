@@ -1,0 +1,9 @@
+struct Bag {
+    names: List<String> = []
+}
+
+fn main() {
+    const both: fn(mut Bag, [String]) = (mut b, names) => print(names.len)
+    var b = Bag {}
+    both(mut b, b.names)
+}

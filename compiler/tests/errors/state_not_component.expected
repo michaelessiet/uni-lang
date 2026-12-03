@@ -1,0 +1,7 @@
+error[E0006]: `@state` on a field of `Counter`, which is not a component
+  --> compiler/tests/errors/state_not_component.uni:3:5
+   |
+ 2 | struct Counter {
+   |        ------- a component is a struct that `implements ui.Component`
+ 3 |     @state count: i64 = 0
+   |     ^^^^^^ only a component's fields can be its state

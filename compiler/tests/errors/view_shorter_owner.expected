@@ -1,0 +1,7 @@
+error[E0305]: `name` would refer to `other`, which is freed at the end of its block
+   --> compiler/tests/errors/view_shorter_owner.uni:11:16
+    |
+ 10 |         const other = "other {name.len}"
+    |               ----- declared here, in a block inside the view's
+ 11 |         name = other
+    |                ^^^^^ `name` is a view, and is used after `other` is gone

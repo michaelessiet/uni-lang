@@ -1,0 +1,68 @@
+// What the `ui` module (docs/proposals/ui.md) still needs, as signatures with stub bodies. The
+// module itself is compiler/std/ui.uni, built for milestone U0, and documented in
+// docs/std/ui.md; this sketch keeps only what it does not have yet. It does not check: it uses a
+// generic interface (F8 of section 5.1), which the compiler refuses with E0900.
+
+pub struct Size {
+    pub width: f64
+    pub height: f64
+}
+
+// Draws paths, quads and text into a `Canvas`.
+pub struct Painter {
+    pub time: f64 = 0
+}
+
+pub enum Curve { Spring, Smooth, Snappy }
+
+pub enum Transition { Fade, Rise, Scale, SlideLeft, SlideRight }
+
+pub struct View<S> {
+    node: i64 = 0
+
+    pub fn Image(path: str, label: str, width: f64? = None, height: f64? = None): View<S> {
+        panic("stub")
+    }
+
+    // Paints with a function given the state, a painter and the size; `animating` asks for frames.
+    pub fn Canvas(paint: fn(S, mut Painter, Size), animating: bool = false, grow: f64 = 0): View<S> {
+        panic("stub")
+    }
+
+    pub fn Memo(version: i64, own build: fn(S): View<S>): View<S> {
+        panic("stub")
+    }
+
+    // A task that produces many values, sent on `out`, each given to `each` in order. Generic
+    // code cannot make a `Channel<T>` yet (section 5.2, item 2).
+    pub fn Stream<K: Hash, T>(key: K, own run: fn(Channel<T>): Task<void>, own each: fn(mut S, own T)): View<S> {
+        panic("stub")
+    }
+
+    pub fn tooltip(own self, text: str): View<S> {
+        panic("stub")
+    }
+
+    pub fn animated(own self, curve: Curve): View<S> {
+        panic("stub")
+    }
+
+    pub fn transition(own self, kind: Transition): View<S> {
+        panic("stub")
+    }
+
+    pub fn context_menu(own self, own items: List<View<S>>): View<S> {
+        panic("stub")
+    }
+}
+
+// ---- Messages, the option for larger programs (section 2.11, F8).
+
+pub interface Update<M> {
+    fn update(mut self, msg: M)
+}
+
+// The handler `(mut app) => app.update(msg)`.
+pub fn send<S: Update<M>, M>(own msg: M): fn(mut S) {
+    panic("stub")
+}

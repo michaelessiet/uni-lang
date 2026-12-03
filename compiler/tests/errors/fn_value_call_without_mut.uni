@@ -1,0 +1,10 @@
+struct Counter {
+    count: i64 = 0
+}
+
+fn main() {
+    const bump: fn(mut Counter) = (mut s) => s.count += 1
+    var c = Counter {}
+    bump(c)
+    print(c.count)
+}

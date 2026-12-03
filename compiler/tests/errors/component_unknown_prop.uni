@@ -1,0 +1,22 @@
+// §11.1/call: a component call names the fields of the component.
+@experimental import ui
+
+struct Line implements ui.Component {
+    title: String
+
+    fn view(self): ui.View<Line> {
+        return Text(self.title)
+    }
+}
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column() {
+            Line(titel: "milk")
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

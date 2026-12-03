@@ -1,0 +1,127 @@
+// A command palette in Vitre's style, as a component (docs/proposals/ui.md, section 2.3).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ has it driven by `ui.testing`.
+@experimental import fuzzy
+@experimental import ui
+
+pub struct Command {
+    title: String
+    detail: String
+}
+
+// The palette: the program gives it the commands, and hears which one ran.
+pub struct CommandPalette implements ui.Component {
+    commands: shared List<Command>      // a handle: passing it copies nothing
+    on_run: ui.Event<i64>               // the index of the command chosen
+    on_close: ui.Event<void>
+    @state query: String = ""
+    @state selected: i64 = 0            // a row of the matches
+
+    // Indexes of the commands that match the query, in order.
+    fn matching(self): List<i64> {
+        var matcher = fuzzy.matcher(self.query)
+        var found: List<i64> = []
+        for i, c in self.commands {
+            if self.query.len == 0 {
+                found.push(i)
+            } else if const _ = matcher.score(c.title) {
+                found.push(i)
+            }
+        }
+        return found
+    }
+
+    fn move_by(mut self, by: i64) {
+        const count = self.matching().len
+        if count > 0 {
+            self.selected = (self.selected + by + count) % count
+        }
+    }
+
+    fn run(self, row: i64) {
+        const found = self.matching()
+        if row < found.len {
+            self.on_run(found[row])
+        }
+    }
+
+    fn command_row(self, index: i64, row: i64): ui.View<CommandPalette> {
+        const c = self.commands[index]
+        return Pressable(padding: 8, radius: 8, selected: row == self.selected,
+            on_click: (me) => me.run(row)) {
+            Text(c.title)
+            Text(c.detail, style: Caption, color: Muted)
+        }
+    }
+
+    fn view(self): ui.View<CommandPalette> {
+        const found = self.matching()
+        const count = found.len
+        return Popover(width: 576, top: 72, blur: 24, on_dismiss: (me) => me.on_close()) {
+            TextField(self.query, placeholder: "Search commands", autofocus: true,
+                on_change: (mut me, text) => {
+                    me.query = text
+                    me.selected = 0
+                },
+                on_submit: (me) => me.run(me.selected))
+            if count == 0 {
+                Text("No matching commands", color: Muted, padding: 16)
+            } else {
+                ListView(count: count, row_height: 44, max_height: 300, scroll_to: self.selected,
+                    row: (me, row) => me.command_row(found[row], row))
+            }
+            Row(gap: 12, padding: 8) {
+                Text("↑↓ to move", style: Caption, color: Muted)
+                Text("↵ to run", style: Caption, color: Muted)
+                Text("esc to close", style: Caption, color: Muted)
+            }
+        }
+            .on_key("up", (mut me) => me.move_by(-1))
+            .on_key("down", (mut me) => me.move_by(1))
+    }
+}
+
+// ---- The program around it.
+
+async fn load_commands(): List<Command> {
+    // In Vitre this asks the sidecar; any async function will do.
+    return [
+        Command { title: "Open settings", detail: "⌘," },
+        Command { title: "New thread", detail: "⌘N" },
+    ]
+}
+
+struct App implements ui.Component {
+    commands: shared List<Command> = shared []
+    palette_open: bool = false
+    last_run: String = ""
+
+    fn run_command(mut self, index: i64) {
+        self.last_run = self.commands[index].title.copy()
+        self.palette_open = false
+    }
+
+    fn view(self): ui.View<App> {
+        return Window("Palette", width: 800, height: 600,
+            on_key: [Key("cmd-k", (mut app) => app.palette_open = !app.palette_open)]) {
+            Stack() {
+                Column(padding: 16, gap: 8) {
+                    Button("Commands", on_click: (mut app) => app.palette_open = true)
+                    Text("Last run: {self.last_run}", color: Muted)
+                }
+                if self.palette_open {
+                    CommandPalette(commands: self.commands, on_run: App.run_command,
+                        on_close: (mut app) => app.palette_open = false)
+                }
+            }
+            if self.commands.len == 0 {
+                Effect(key: "commands", run: () => load_commands(),
+                    then: (mut app, list) => app.commands = shared list)
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

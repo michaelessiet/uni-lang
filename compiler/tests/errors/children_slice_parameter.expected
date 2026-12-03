@@ -1,0 +1,7 @@
+error[E0101]: a block after the call cannot give `xs`, which is a `[i64]`
+   --> compiler/tests/errors/children_slice_parameter.uni:11:17
+    |
+  2 | fn sum(xs: [i64]): i64 {
+    |        -- declared here
+ 11 |     print(sum() {
+    |                 ^ it gives a function to a last parameter of type `fn()`, or the elements of one of type `List<T>`

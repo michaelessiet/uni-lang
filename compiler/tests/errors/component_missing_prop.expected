@@ -1,0 +1,7 @@
+error[E0102]: missing argument `done` for `Line`
+   --> compiler/tests/errors/component_missing_prop.uni:16:13
+    |
+  6 |     done: bool
+    |     ---- `done` declared here
+ 16 |             Line(title: "milk")
+    |             ^^^^^^^^^^^^^^^^^^^ each field without a default is given by the parent

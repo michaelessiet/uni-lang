@@ -1,0 +1,22 @@
+// §8.2/children-refused: a children block cannot wait.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+async fn later(): i64 {
+    return 1
+}
+
+async fn run(): i64 {
+    return total() {
+        await later()
+    }
+}
+
+async fn main() {
+    print(await run())
+}

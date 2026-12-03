@@ -1,0 +1,6 @@
+error[E0215]: this closure takes `mut x`, but the `fn(i64)` expected here takes it read-only
+  --> compiler/tests/conformance/08_closure_mode_mismatch.uni:9:19
+   |
+ 9 |     each([1, 2], (mut x) => print(x))
+   |                   ^^^ declared `mut` here
+suggestion: remove `mut`

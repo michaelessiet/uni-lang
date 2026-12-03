@@ -120,8 +120,9 @@ pub fn area(r: f64): f64 {
 - Inside `{ }` of a struct literal, map or set literal, enum body or `match`,
   entries are separated by a newline or a comma. <!--§3/entries-->
 - **Names are checked by the compiler.** Types, enum variants and interfaces
-  are `PascalCase`. Top-level constants are `UPPER_SNAKE_CASE`. Everything
-  else is `snake_case`. A wrong case is an error with an automatic fix. <!--§3/names-->
+  are `PascalCase`, and so may be constructors (section 9.2). Top-level
+  constants are `UPPER_SNAKE_CASE`. Everything else is `snake_case`. A wrong
+  case is an error with an automatic fix. <!--§3/names-->
 - A name cannot be declared twice in one scope, and a local cannot shadow
   another local of the same function that is still in scope; once a block
   ends, its names may be used again. A local may take the name of a
@@ -203,7 +204,7 @@ interpolation stays on one line. C strings are written on one line. <!--§3/mult
 | `(A, B)` | Tuple; fields are `.0`, `.1` |
 | `T?` | Optional: `Some(value)` or `None` |
 | `Result<T>`, `Result<T, E>` | Success or error (section 9) |
-| `fn(A, B): R` | Function or closure |
+| `fn(A, B): R`, `fn(mut A, own B)` | Function or closure; a parameter may be `mut` or `own`, as a function's (section 8.2) |
 | `shared T`, `shared mut T`, `weak T`, `weak mut T` | Reference-counted handles (section 10.5) |
 | `any Interface` | A value of unknown concrete type behind a method table |
 | `*T` | Raw pointer; usable only inside `unsafe` |
@@ -241,6 +242,16 @@ A `match` arm or an `if` branch made only of number literals, as `(6 & 15) * 2`
 or `if c { 1 } else { 2 }`, takes its type from the other arms or branches:
 in `match x { 0 => (6 & 15) * 2, _ => small }` with `small` a `u8`, both
 arms are `u8`. <!--§4/literal-arms-->
+
+An integer literal where an `f32` or `f64` is expected is a literal of that
+type: `const x: f64 = 1`, `scale(v, 2)`, `x * 2` and `x > 0` with `x` an `f64`,
+the elements of a `List<f64>`, a field, a default, a returned value. It must be
+exact in the type, or it is an error (E0105): `f64` holds every integer up to
+2^53 exactly and `f32` every one up to 2^24, and a larger one only when it has
+no more significant bits than that, as 2^60. This is the literal's type, not a
+conversion: `const n = 12` is an `i64`, and an `i64` value becomes a float only
+with `as`. The literal operands of an operator take the type together, so with
+`x` an `f64`, `7 / 2 * x` divides `7.0` by `2.0`. <!--§4/int-as-float-->
 
 **Conversions.** There are no implicit numeric conversions. `value as T`
 converts between numeric types, and between integers and `char`; nothing else
@@ -467,14 +478,24 @@ each call that leaves its argument out, in the scope where the function is
 declared, so it cannot name another parameter. <!--§8/defaults-->
 
 A named function is a value of a `fn` type wherever one is expected:
-`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
-generic function takes its type arguments from the expected type
+`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. Its
+`mut` and `own` parameters are parameters of the same mode in its type:
+`fn bump(mut n: i64)` is a `fn(mut i64)` (section 8.2). A generic function
+takes its type arguments from the expected type
 (`const id: fn(str): str = identity`). An `async fn` is a value of type
 `fn(A): Task<R>`: calling the value starts the task, with copies of its
 arguments, as a call would (section 21). Extern and `@blocking` functions,
-functions with `mut` or `own` parameters or that return a view, and async
-functions with arguments they cannot copy cannot be used this way (E0139);
+functions that return a view, and async functions with `mut` or `own`
+parameters or with arguments they cannot copy cannot be used this way (E0139);
 wrap the call in a closure instead. <!--§8/fn-values-->
+
+A method or another function of a type is a value written after the type's
+name: `on_click: Counter.increment`, `items.iter().map(Shape.area)`. A method
+is a function whose first parameter is its receiver, so a `mut self` method
+with no other parameters is a `fn(mut Counter)`, and `fn add(mut self, own
+line: String)` a `fn(mut Log, own String)`. A generic type's arguments are
+written, `Stack<i64>.clear`, or come from the expected type, as a generic
+function's do. <!--§8/method-values-->
 
 ### 8.1 Parameter modes
 
@@ -493,7 +514,10 @@ wrap the call in a closure instead. <!--§8/fn-values-->
   is a compile error. <!--§8.1/call-site-->
 - Two `mut` arguments, or a `mut` argument and any other argument that is not
   copied, may not overlap (E0208). This is what lets the compiler tell the C
-  compiler that pointers do not alias. <!--§8.1/no-overlap-->
+  compiler that pointers do not alias. Different fields of one value do not
+  overlap, so `self.tree.compute(mut self.texts)` is fine; a field and a part
+  of it do, and so do two elements of one list and two places reached through
+  `shared` handles, which may be one object. <!--§8.1/no-overlap-->
 - Methods take `self`, `mut self` or `own self` as their first parameter. A
   method call needs no marker on the receiver; a `mut self` method requires the
   receiver to be a `var` (E0201). <!--§8.1/methods-->
@@ -525,18 +549,95 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   returned is its success value, and a body that returns only errors or nothing makes it
   `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
   write the type arguments out (E0107). <!--§8.2/generic-inference-->
+- A `fn` type's parameters may be `mut` or `own`, as a function's are:
+  `fn(mut Counter)`, `fn(mut App, own String): bool`. The modes are part of the
+  type, and a call through the value follows them as a call to a named function
+  does (section 8.1): `handler(mut app)`, with `mut` written at the call
+  (E0202), no overlap with the other arguments (E0208), and an `own` argument
+  moved. As for a named function, a `mut` argument is passed by address and an
+  `own` one moved. A `void` parameter is no parameter: `fn(void)` is `fn()`, so
+  a generic `fn(T)` with `T` as `void` is called with no arguments. <!--§8.2/fn-modes-->
+- A closure parameter is written `mut app` or `own x`, as at call sites, or with
+  a type, `mut app: Counter`. With no `fn` type expected, the closure's type has
+  the modes written. Where one is expected, the closure has its modes, and a
+  parameter written `mut` or `own` must have that mode in it (E0215). One
+  written without a mode is `own` where the type says `own`, as a moved argument
+  needs no marker, and read-only where it says `mut`: a closure that changes
+  nothing may be given a value to change, and one that changes it must say so
+  with `mut`, as a call must (E0204, whose fix writes it). <!--§8.2/closure-modes-->
+- A closure's body may be an assignment, as a `match` arm's may:
+  `(mut app) => app.count += 1`. Where the expected result is `void`, an
+  expression body's value is dropped, as an expression statement's is, so
+  `(mut app) => app.items.remove(i)` is a `fn(mut App)`; a `Result` must still
+  be used (E0117). <!--§8.2/closure-bodies-->
+- A function or closure whose parameter is read-only may be used where a `fn`
+  type gives that parameter as `mut` or `own`, since it changes and keeps
+  nothing: `Counter.show`, a `fn(Counter)`, is a `fn(mut Counter)` where one is
+  expected, and a value it is given to own is dropped when it returns. One that
+  changes or keeps an argument is not a value of a type that lends it read-only,
+  nor of one that gives it to keep rather than change, or to change rather than
+  keep (E0215). A named function or a closure written there takes the expected
+  modes; any other `fn` value is wrapped in a new one that calls it, which owns
+  it where the new value is kept, and uses it in place for the length of a call
+  it is passed to. <!--§8.2/fewer-rights-->
 - If the last parameter of a function has type `fn()`, the call may pass it as
-  a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
-  there are no other arguments. `return` is not allowed inside a trailing
+  a block after the argument list: `repeat(3) { ... }`, or `measure() { ... }` when
+  there are no other arguments. The parentheses are always written, so that
+  `Name { ... }` is a struct literal. `return` is not allowed inside a trailing
   block (E0405), nor in a closure given to an iterator method such as `map`,
   whose body becomes part of the chain's loop: there the body's last
   expression is its value. <!--§8.2/trailing-block-->
+- **Children blocks.** If the last parameter of a function or method has type
+  `List<T>`, in any mode, the block after the argument list is a *children
+  block*: it stands for the list of the values its statements give, and fills
+  that parameter whatever the arguments before it fill, by position or by
+  name. A block after a call whose last parameter is a list was an error
+  before, so this changes no program. <!--§8.2/children-block-->
+
+  ```uni
+  fn menu(title: str, own items: List<String>): Menu { ... }
+
+  const file = menu("File") {
+      "Open"
+      if dirty { "Save" }
+      for name in recent { "Open {name}" }
+  }
+  ```
+- Each expression statement whose value is a `T` adds that value to the list,
+  in the order the statements run. The value moves into the list, as a pushed
+  value does, and a view used in it follows the rules of section 10. An
+  expression of type `void` runs and adds nothing, as a `print` added while
+  debugging does. A value of any other type is E0407. Where `T` is a type
+  parameter that nothing else in the call tells, the first value tells it, so
+  `List.of() { "a" }` is a `List<str>`; a block that then adds nothing is E0107. <!--§8.2/children-elements-->
+- The bodies of `if`, `else`, `match` arms, `for` and `while` inside a children
+  block are children blocks too, adding whatever their statements add, zero or
+  more times. `break` and `continue` end loops inside the block; one that
+  would leave it is E0405. `const`, `var` and `mut` declare names for the
+  statements after them. A closure inside the block is an ordinary closure. <!--§8.2/children-control-->
+- Assignments, `return`, `defer`, `select` and `await` are not allowed in a
+  children block, nor in the expressions inside one (E0405): the block lists
+  the elements of a list; it does not run as a function. A `?` in an element
+  passes an error on from the enclosing function, as in any argument. <!--§8.2/children-refused-->
+- The values are worked out in the order written (section 6). The list is
+  made once, with room for the values written outside loops, and passed as the
+  argument: the cost is the list, as for a list literal. `List.of() { ... }`
+  gives the list itself (section 13). <!--§8.2/children-cost-->
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
   modify the variables around it, cannot be stored, and costs nothing. <!--§8.2/borrowed-->
 - A closure that is returned, stored in a field or a variable, or passed to an
   `own` parameter is **owned**: every variable it uses is moved (or copied, if
   plain) into it when it is made. It cannot capture views. If it captures
   anything, it allocates once. <!--§8.2/owned-->
+- An owned closure that reads a plain field of a variable around it, through
+  fields of structs only, as `item.id` or `item.pos.x`, captures a copy of that
+  field, made when the closure is made, and not the variable. So a handler made
+  in `for item in self.items` may use `item.id`, although `item` is a view it
+  could not keep, and `() => it.id + 1` leaves the rest of an owned `it` where
+  it is. A field reached any other way (by a method, an index, through a box or
+  a `shared` handle), or one that is not plain, is read through the variable,
+  which the closure then captures under the rules above. A borrowed closure, and
+  an async one, refer to the variable as before. <!--§8.2/field-copies-->
 - An owned closure never changes what it captured (E0209). A change would go
   to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
   change `n`. And since calling a `fn` value changes nothing, any `fn` value
@@ -605,6 +706,15 @@ from other files (section 12). Structs are laid out exactly like the
 equivalent C struct; a struct with `drop` has one more field, a `bool` after the
 others (section 10.7). <!--§9.1/structs-->
 
+`x.f(args)` calls the field `f` when the type of `x` has no method named `f`
+and the field holds a function: a `fn` type, an `extern fn` type (in `unsafe`
+code, as any call of one), or a `shared` handle or box of either. Calling a
+function changes nothing (section 8.2), so `x` may be read-only, a `const` or
+a temporary: `listener.on_event(e)`, `policy.delay(attempt)`. A method of the
+same name comes first, so the field is then called as `(x.f)(args)`, and
+`x.copy()` is always the copy. Calling a field of another type is E0103,
+whose label says the field is not a function. <!--§9.1/field-calls-->
+
 Two method names have a meaning of their own. `fn drop(mut self)` runs when a
 value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
 (section 10.7). A struct or an enum may declare them. <!--§9.1/special-methods-->
@@ -630,8 +740,9 @@ match s {
 }
 ```
 
-- In expressions a variant is written `Type.Variant`. Inside `match`, where the
-  type is known, patterns use the bare variant name. <!--§9.2/variants-->
+- In expressions a variant is written `Type.Variant`, or by its name alone
+  where a value of its type is expected (implicit members, below). Inside
+  `match`, where the type is known, patterns use the bare variant name. <!--§9.2/variants-->
 - An arm's body is an expression, a block, or one assignment, `return`,
   `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
   `match` used as a value, an arm that leaves this way gives no value, so the
@@ -670,6 +781,49 @@ enum Tree<T> {
 const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))   // Tree<i64>
 const empty = Tree<str>.Leaf
 ```
+
+**Implicit members.** Where the expected type of an expression is a struct or
+enum `T`, `T?` or `Result<T, E>`, a PascalCase name may be written without
+its type when it names a member of `T` (or of `E`, for a `Result`): a variant,
+or a constructor (below). <!--§9.2/implicit-members-->
+
+```uni
+enum Align { Start, Center, End }
+
+fn place(text: str, align: Align = Start): String { ... }
+
+place("title", align: Center)
+const a: Align = End
+if a == Center { }
+wait(Seconds(5))            // `Duration.Seconds(5)`, a constructor
+```
+
+- The expected type comes from where the expression is: an argument, a field
+  of a struct literal or variant, a `const` or `var` with a declared type, a
+  `return`, an element of a list literal or children block, the other side of
+  `==`, `!=` and the other comparisons, an arm of an `if` or `match` whose type
+  is known, and a parameter's default. A generic type gives its type arguments:
+  `Of(x)` where a `Holder<String>` is expected is `Holder<String>.Of(x)`. <!--§9.2/implicit-context-->
+- The member is looked up before names in scope. Locals, functions and
+  constants are never PascalCase, so it hides only type names, which are not
+  values. Where an optional is expected, `Some` and `None` keep their meaning,
+  and so do `Ok` and `Err` where a `Result` is. A program written without
+  implicit members means what it meant. <!--§9.2/implicit-lookup-->
+- A name that is a member of both `T` and `E` where a `Result<T, E>` is
+  expected is E0148, with a suggestion that writes each type. A PascalCase
+  name that is no member of a struct or enum expected there is E0103, which
+  names the type and its closest member. Where no type is expected, a bare
+  variant or constructor is E0110, with a suggestion that writes its type. <!--§9.2/implicit-errors-->
+- A chain of method calls that starts with a call of an implicit member,
+  `Text("a").tooltip("b")`, looks the member up in the type the chain is
+  expected to give, and each call in it must give that type (E0101). <!--§9.2/implicit-chains-->
+- **Constructors.** A static function declared in a type whose result is that
+  type, with its own type arguments, is a *constructor*:
+  `fn Seconds(n: i64): Duration`. It may be named in PascalCase, as a variant
+  is, and is called like one: `Duration.Seconds(5)`, or `Seconds(5)` where a
+  `Duration` is expected. A PascalCase static function that does not return
+  its own type is E0003, with a fix that renames it, and a variant and a
+  function of one enum may not share a name (E0112). <!--§9.2/constructors-->
 
 ### 9.3 Optionals
 
@@ -852,7 +1006,9 @@ The rules: <!--§10.3/rules-->
    or a return value. It cannot be a field of a struct or enum you declare,
    the contents of a `shared` value, or captured by an owned closure. To keep
    the data, call `.copy()` to get an owner. (A top-level constant may hold
-   views of literals, such as a `[str; 3]`, which point at static data.) <!--§10.3/short-lived-->
+   views of literals, such as a `[str; 3]`, which point at static data.) An
+   owned closure that reads only plain fields of a view keeps copies of those
+   instead (section 8.2). <!--§10.3/short-lived-->
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
@@ -1199,6 +1355,84 @@ call, function value and closure that gives type arguments: <!--§11/type-argume
 The error points at the call that gives the type argument, and at the place in
 the generic code that keeps or copies the value. <!--§11/error-places-->
 
+### 11.1 Component types
+
+The standard library's experimental `ui` module (section 22,
+[docs/proposals/ui.md](docs/proposals/ui.md)) declares the interface
+`Component`, which the compiler knows as it knows `Display`. A struct that
+implements `ui.Component` is a **component type**, and the rules below are
+experimental with the module. <!--§11.1/component-->
+
+```uni
+struct SearchBox implements ui.Component {
+    placeholder: String = "Search"          // a prop, from the parent
+    on_search: ui.Event<String>             // an event, up to the parent
+    @state query: String = ""               // its own, kept between builds
+
+    fn view(self): ui.View<SearchBox> {
+        return Row(gap: 8) {
+            TextField(self.query, placeholder: self.placeholder,
+                on_change: (mut me, text) => me.query = text,
+                on_submit: (me) => me.on_search(me.query))
+        }
+    }
+}
+
+// in any component's view:
+SearchBox(placeholder: "Find a book", on_search: Library.show_results)
+```
+
+- Its `view` must be `fn view(self): ui.View<C>`, with `C` the struct itself:
+  a missing or different `view` is E0137. A component type cannot be generic
+  yet (E0900). <!--§11.1/view-->
+- `@state` before a field makes it the component's own state; its other
+  fields are its **props**. `@state` on a field of a struct that is not a
+  component type is E0006. <!--§11.1/state-->
+- Where a `ui.View<P>` is expected, a component type may be called like a
+  function, which places the component in the view. The call is to a
+  constructor derived from the struct's fields: one parameter for each, of the
+  same name, in declaration order, given by position or by name, and `key:
+  i64? = None` after them, as every element takes. <!--§11.1/call-->
+- A `String` field is a parameter of type `str`, and a `List<T>` field of a
+  type that can be copied one of type `[T]`; the component keeps a copy, as
+  `Text` keeps its text. Any other field is taken as it is: plain values are
+  copied, `shared` handles copied as handles, other owned values moved. <!--§11.1/call-props-->
+- A field of type `ui.Event<T>`, which is `fn(T)`, is a parameter of type
+  `fn(mut P, own T)`, and one of type `ui.Event<void>` a parameter of type
+  `fn(mut P)`: a handler of the parent's. The field holds a function that,
+  when the component calls it (`me.on_search(me.query)`), queues the
+  parent's handler with a copy of the value; queued handlers run right after
+  the component's own handler, innermost component first, in the order they
+  were queued. <!--§11.1/call-events-->
+- A field `children: ui.Children` takes the block after the call, a children
+  block of `ui.View<P>` elements (section 8.2), which the component places with
+  `Slot(self.children)`. A block after the call of a component without one is
+  E0101. <!--§11.1/call-children-->
+- A field with a default is a parameter with that default, an event field with
+  no default one whose default is an event no one hears, and a `children` field
+  one with no children. The argument of an `@state` field is used only the
+  first time the component appears at its place in the view. A field with no
+  default must be given (E0102). <!--§11.1/call-defaults-->
+- The arguments are worked out in the order they are written, as a struct
+  literal's fields are (section 6). <!--§11.1/call-order-->
+- A component call anywhere a view is not expected is E0408: the component's
+  value itself, as `ui.run` takes it, is written as a struct literal. In a
+  struct literal of a component type, an event field with no default and a
+  `children` field may be left out, as in a call. <!--§11.1/call-elsewhere-->
+- Given where one of the component's handlers is expected (`fn(mut C)`, or
+  `fn(mut C, own T)` for an event with a value), `self.on_x`, an event of the
+  component, forwards it: it stands for `(me) => me.on_x()` (or `(me, value)
+  => me.on_x(value)`), which calls the event of the component the handler is
+  given. <!--§11.1/forward-->
+- A component placed by a component call somewhere in the program cannot
+  change its props through a `mut` parameter, in a handler or a `mut self`
+  method (E0409): its parent gives them again each time its view is built. A
+  component that is only ever the root of a program or a test has no parent,
+  and all its fields are its state. <!--§11.1/props-->
+- The compiler writes three methods for each component type, which the
+  framework calls: `ui_instance`, `ui_props` and `ui_listen`. They are not
+  written by hand. <!--§11.1/written-methods-->
+
 ## 12. Modules [core]
 
 ```uni
@@ -1422,7 +1656,9 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§13/string-type-->
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
-`List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
+`List<T>.filled(value, count)` (copies of `value`), `List.of(items)`, which
+gives the list it takes and so the one a children block after it makes
+(`List.of() { "build" }`, section 8.2), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
 `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
 another list's elements. `sort` and `sort_by` keep equal elements in the
@@ -1527,7 +1763,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync` and `hash` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore` and `fuzzy` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1619,6 +1855,7 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `f.read(max)`, `f.read_all()`, `f.read_text()`, `f.write(text)`, `f.write_bytes(data)`, `f.seek(offset, from)`, `f.sync()`, `f.lock()`, `f.try_lock()`, `f.unlock()`, `f.info()` | |
 | `file.reader(f)`, `file.writer(f)` | Buffers: `r.read_line(): Result<String?>`; `w.write_line(text)`, `w.flush()`, `w.close()` |
 | `file.info(path)`, `file.link_info(path)`, `file.set_mode`, `file.symlink`, `file.read_link`, `file.copy`, `file.remove_all`, `file.temp_dir`, `file.temp_file` | `Info { kind, size, modified_ms, mode }` |
+| `file.real_path(path)`, `file.is_not_found(e)`, `file.is_permission_denied(e)` | The path with its links resolved; classifiers for errors of `file`, `fs` and `path` |
 
 | `path` | <!--§13/path--> |
 |---|---|
@@ -1637,6 +1874,22 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `signal.listen(signals)`, `signal.shutdown()` | A `Listener` that catches the signals: `receive()` (async), `receive_blocking()`, `try_receive()`, `close()` |
 | `enum Signal { Interrupt, Terminate, Hangup, Quit, User1, User2, WindowChange, Alarm }` | `s.number()` is this system's number |
 | `signal.ignore(s)`, `signal.reset(s)`, `signal.raise(s)`, `signal.send(pid, s)`, `signal.pid()` | |
+
+| `watch` | <!--§13/watch--> |
+|---|---|
+| `watch.open(path, recursive = true, debounce_ms = 50): Result<Watcher>` | Watches a folder (with its subfolders unless `recursive` is false) or a file; `@blocking`. inotify on Linux, FSEvents on macOS (`watch.backend()`) |
+| `w.receive()`, `w.receive_blocking()`, `w.close()` | A batch of changes, `List<Event>`, once none has come for `debounce_ms`, one event per path; `close` takes `w` |
+| `Event { kind, path, from, is_dir }`, `enum Kind { Created, Modified, Removed, Renamed, Rescan }` | `from` is a rename's old path; `Rescan` means changes were lost and the path must be read again |
+
+| `ignore` | <!--§13/ignore--> |
+|---|---|
+| `ignore.rules(text): Rules`, `r.verdict(rel, is_dir): Verdict`, `r.is_ignored(rel, is_dir)` | git's ignore syntax; `enum Verdict { Unmatched, Ignored, Kept }`, the last pattern that matches decides |
+| `ignore.walk(root, Options): Result<List<Entry>>`, `ignore.repository_root(dir): String?` | `@blocking`; `.gitignore` (in a repository), `.ignore`, `.git/info/exclude`, the global file and `Options.exclude`; hidden names unless `Options.hidden`; `Entry { path, rel, kind, size, modified_ms, depth }` |
+
+| `fuzzy` | <!--§13/fuzzy--> |
+|---|---|
+| `fuzzy.matcher(needle, Options): Matcher`, `m.score(haystack): Match?` | Smith-Waterman with affine gaps, frizbee's scores; `Options { max_typos, scoring }`, `Match { score, end, exact }` |
+| `fuzzy.find(query, files, dirs, limit): Found` | Paths ranked as the fff file finder ranks them; `Item { path, modified_ms, changed }`, `Found { hits, total }`, `Hit { index, is_dir, score }` |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -1698,7 +1951,7 @@ async fn main(): Result<void> {
 
 | `http` server | <!--§13/http-server--> |
 |---|---|
-| `http.listen(port, config)`, `http.listen_tls(port, cert_file, key_file, config)` | `Result<Server>` |
+| `http.listen(port, config, host)`, `http.listen_tls(port, cert_file, key_file, config, host)` | `Result<Server>`; every address, or `host` alone |
 | `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns |
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
@@ -1706,7 +1959,7 @@ async fn main(): Result<void> {
 | `r.get(pattern, h)`, `post`, `put`, `patch`, `delete`, `any`, `route(method, pattern, h)` | Patterns are paths whose parts may be `:name` (one part) or `*name` (the rest): `/users/:id`, `/files/*path`. A path that matches with another method gets 405 and `allow`; `HEAD` uses `GET` routes |
 | `r.use(middleware)` | `type Middleware = fn(Request, Next): Task<Response>`; it may answer itself or call `await next.run(req)` |
 | `r.static_files(prefix, dir)` | Files under `dir`, with content types by extension; a folder serves its `index.html`; `..` and hidden names are refused |
-| `r.websocket(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake |
+| `r.websocket(pattern, h)`, `r.websocket_with_request(pattern, h)` | `h: fn(WebSocket): Task<void>` gets the connection after the handshake; with `_with_request`, `h: fn(Request, WebSocket): Task<void>` also gets the request that asked for it |
 | `r.cors(origin)`, `r.otherwise(h)` | CORS headers and preflight answers; the handler for paths no route matches (else 404) |
 | `req.method`, `req.target`, `req.version`, `req.headers`, `req.body` | The body is `List<u8>` |
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
@@ -1902,8 +2155,13 @@ build, `uni test` and a `--checked` build check them exactly as they check
 check costs time the compiler cannot remove (section 15). <!--§14/get-unchecked-builds-->
 
 - `alloc<T>(count)` returns uninitialized memory. Assigning through a pointer
-  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there:
-  free what you stored with `free`, or by hand for owned fields. <!--§14/alloc-->
+  (`p[i] = v`, `p.field = v`) therefore never drops the value that was there,
+  and the new value moves in: free what you stored with `free`, or by hand for
+  owned fields. <!--§14/alloc-->
+- `p.*` given to an `own` parameter, or returned, moves the value out of the
+  memory, which then holds nothing: `free` it, or assign it a new value. This is
+  how an owned value stored behind a pointer, such as a closure kept for a C
+  callback (below), is taken back and dropped. <!--§14/pointer-move-->
 - `p.field` and `p.method()` reach the value behind a pointer to a struct. <!--§14/through-pointer-->
 - `Arena.new(bytes)` reserves a first block; `alloc<T>` takes aligned memory
   from it and adds blocks as needed. Nothing is freed before `release()`. <!--§14/arena-->
@@ -1933,23 +2191,171 @@ fn open_db(path: str): Result<*c.sqlite3> {
   Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
-  `*void`, enums are `i32`, and C structs keep their layout. A C struct is
-  named `c.name` and used behind a pointer (`*c.FILE`); `alloc<c.name>` and
-  `size_of<c.name>` work because C knows its size (E0606 for a struct by
-  value). A name whose type Uni cannot express, such as a function pointer
-  or `long double`, is E0603 where it is used. <!--§14/mapping-->
+  `*void`, enums are `i32`, a pointer to a function is an `extern fn` type
+  (below), and C structs and unions keep their layout and are named `c.name`
+  (a typedef's name, or the tag's). `const` is dropped. `alloc<c.name>` and
+  `size_of<c.name>` work because C knows the size. A name whose type Uni
+  cannot express, such as `long double` or a pointer to a variadic function, is
+  E0603 where it is used. <!--§14/mapping-->
+- What a header writes about a type without changing it is ignored:
+  nullability qualifiers (`_Nonnull`, `_Nullable`, `_Null_unspecified`), as
+  Apple's headers write them, and attributes such as `noescape`, written
+  directly or through a macro. `int (* _Nonnull)(const void *, const void *)`
+  is `extern fn(*void, *void): i32`. A function that does not return, such as
+  `exit`, is called as any other. A block (`int (^)(int)`) and a function
+  pointer with another calling convention (`ms_abi`) cannot be expressed: E0603
+  where they are used, while the header's other declarations still
+  work. <!--§14/c-annotations-->
+- A C struct or union the headers define is a plain value, like a plain Uni
+  struct: it is passed to and returned from C functions by value, kept in
+  variables, fields and collections, and copied by assignment. Its fields are
+  read and written as `r.origin.x` or `r.origin.x = 0.0`, nested ones too, and
+  through a pointer in `unsafe` (`p.size.width`). A field Uni cannot reach (a
+  bit-field, an array) is E0603 where it is used, and the others still work. It
+  prints as a Uni struct does, `CGPoint { x: 1.0, y: 2.0 }`, and has no `==`
+  (E0104). A struct the headers only declare (`typedef struct sqlite3
+  sqlite3;`) has no known fields or size and is used behind a pointer
+  (`*c.sqlite3`; E0606 by value). <!--§14/c-struct-value-->
+- `c.CGRect { origin: o, size: s }` makes one. A field left out is zero, as in
+  C, so `c.CGRect {}` is all zeros. The values are worked out in the order they
+  are written (section 6). <!--§14/c-struct-literal-->
 - Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
   variadic function such as `printf` are passed as they are: numbers, `bool`
   and pointers. <!--§14/void-pointer-->
 - Calling a C function requires `unsafe`. Reading a constant from a header,
   such as `c.INT_MAX`, does not. <!--§14/c-unsafe-->
 - Function-like macros are not imported. Declare what you need by hand:
-  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only
-  numbers, `bool` and pointers (E0605), and needs `unsafe` to call. <!--§14/extern-->
+  `extern fn puts(text: *u8): i32`. An `extern fn` takes and returns only what
+  C passes by value: numbers, `bool`, raw pointers, `extern fn` pointers and C
+  structs (a header's, or an `extern struct`); it takes no `mut` or `own`
+  parameters and is not generic or `async` (E0605). It needs `unsafe` to
+  call. <!--§14/extern-->
+- `extern struct Name { ... }` declares a struct that C lays out, for the C
+  structs of an API whose headers Uni cannot read, such as Objective-C's or a
+  library's that is linked but not installed with headers. Its fields are laid
+  out in the order written, as the same declaration in C would be, so it can be
+  passed to and returned from an `extern fn` and an `@export fn` by value, and
+  sits inside another C struct. It is a Uni struct in every other way (field
+  defaults, methods, literals, printing), but its fields are only what C can
+  hold: the types an `extern fn` takes, and fixed arrays of them (`[u8; 16]`).
+  It is not generic and has no `drop` or `copy` (E0605). <!--§14/extern-struct-->
 - Headers are found beside the source file and on the C compiler's search
   path (`-I` flags in `UNI_CFLAGS` are honoured). <!--§14/header-search-->
-- **[later]** `@export fn` gives a Uni function a C symbol so C can call it.
-  It is not built yet: the compiler refuses it with E0900. <!--§14/export-->
+
+**Callbacks: C calling Uni.** <!--info-->
+
+```uni
+import c "stdlib.h"
+
+fn ascending(a: *void, b: *void): i32 {
+    unsafe {
+        const x = (a as *i64).*
+        const y = (b as *i64).*
+        return if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+}
+
+@export("Java_com_example_App_onDraw")
+fn on_draw(env: *void, this: *void, time: f64) {
+    print("frame at {time}")
+}
+
+fn sort(p: *i64, n: i64) {
+    unsafe {
+        c.qsort(p, n as u64, 8, ascending)
+    }
+}
+```
+
+- `@export fn name(...)` gives a function declared at the top level of a file
+  the C symbol `name`, and `@export("symbol")` another one, such as a JNI name
+  that is not a Uni name. C declares and calls it as any C function, and the
+  program defines the symbol; Uni calls it as any function. The symbol is a C
+  identifier, not `main` and not starting with `uni_` or `fn_`, which the
+  generated C uses (E0006), and no two functions export the same one
+  (E0112). <!--§14/export-->
+- Its parameters and result are what an `extern fn` takes, by value, and it is
+  not generic or `async` and does not return a view (E0605). C reaches it with
+  C's conventions even where Uni passes a large struct by pointer: the symbol is
+  a small C function that calls the Uni one. <!--§14/export-signature-->
+- A function C calls is synchronous: C waits for it to return. It is
+  `@blocking` if it may block, as any function is (section 21), and it may
+  `spawn` work and collect it with `task.wait()`, but it does not reach the
+  event loop, since only async code calls async functions (E0704). A panic in it,
+  or in anything it calls, ends the whole program with status 101 as a panic
+  anywhere does: nothing unwinds through C's frames. A function C calls reports
+  failure as C expects, with a status it returns, rather than with a
+  panic. <!--§14/export-panic-->
+- `extern fn(i32, *void): i32` is the type of a C function pointer: one word
+  that may be `null`, compared with `==` and printed as an address, as a raw
+  pointer is. Its parameters and result are what an `extern fn` takes. A
+  header's function pointers (`int (*)(const void *, const void *)`, or a
+  typedef of one) have this type, in parameters, variables and struct fields, and
+  a header's function named without a call, as in `c.free`, is
+  one. <!--§14/c-fn-type-->
+- Where an `extern fn` type is expected, a function's name, or a closure
+  literal, becomes a C function pointer, as `ascending` above. C calls it with
+  nothing but its arguments, so it may not carry data: a closure that captures
+  variables cannot become one, nor can a `fn` value held in a variable, which may
+  hold captured data, nor a function that is generic or `async`, takes `mut` or
+  `own` parameters or returns a view (E0607). Any such function qualifies,
+  exported or not. <!--§14/c-fn-convert-->
+- Calling a C function pointer, as `compare(a, b)`, needs `unsafe` (E0601):
+  nothing checks that it is not `null`, or that the function behind it has its
+  type. <!--§14/c-fn-call-->
+- A callback's data travels as C's user-data argument, a `*void` that C hands
+  back to it. The pattern: give C a pointer to the data (`&totals` for a callback
+  that runs before the call returns; memory from `alloc` for one that C keeps)
+  and turn it back into its type with `as` in a function that captures nothing.
+  A closure travels the same way, inside a struct, which is how a callback gets
+  state that a C function pointer cannot capture: <!--§14/c-fn-user-data-->
+
+  ```uni
+  struct Listener {
+      run: fn(i32)
+  }
+
+  // The one C function for every closure: the closure is the user data.
+  fn call_listener(data: *void, event: i32) {
+      unsafe {
+          const listener = data as *Listener
+          const run = listener.run
+          run(event)
+      }
+  }
+
+  fn listen(e: *c.emitter, own run: fn(i32)) {
+      unsafe {
+          const listener = alloc<Listener>(1)
+          listener.* = Listener { run: run }
+          c.emitter_listen(e, call_listener, listener, release_listener)
+      }
+  }
+
+  // C is done with it: the listener moves out, its closure is dropped, and the
+  // memory is freed.
+  fn release_listener(data: *void) {
+      unsafe {
+          const listener = data as *Listener
+          end(listener.*)
+          free(listener)
+      }
+  }
+
+  fn end(own listener: Listener) {}
+  ```
+- A callback may come on a thread Uni did not start, such as a display link's
+  or a file watcher's. There a Uni function is synchronous code, as on a worker
+  thread (section 21): it may allocate, build text, print, call `@blocking`
+  functions, `spawn` and `wait()`, and use `Mutex`, `RwLock`, `Atomic` and
+  `Channel` handles, which is how it hands work to the rest of the program. The
+  runtime keeps no per-thread state that needs setting up: a thread's starts
+  empty, and is ready on C's first call. What it reaches through user data must
+  be safe for threads: those handles, and plain values no other thread uses at
+  the same time. A `shared` handle's count is atomic only where the compiler sees
+  it cross threads (section 21), so a `shared` value reached through a pointer is
+  not copied or dropped on C's thread. A callback must not run after `main` has
+  returned. <!--§14/c-threads-->
 
 **Attributes.** <!--info-->
 
@@ -1957,12 +2363,13 @@ fn open_db(path: str): Result<*c.sqlite3> {
 |---|---|
 | `@reorder` | Lets the compiler reorder floating-point arithmetic in this function, which enables vectorising sums. Results may differ in the last digits |
 | `@inline`, `@noinline` | Inlining hints |
-| `@export` | Expose the function to C |
+| `@export`, `@export("symbol")` | Gives a top-level function a C symbol, its own name or the one given, so C can call it (above) |
 | `@blocking` | Marks a function that may wait on I/O (section 21) |
 | `@bench` | A benchmark for `uni bench`: a function with no parameters that returns nothing (section 20) |
 | `@deprecated("message")`, `@deprecated("message", replace: "name")` | On any declaration, method, field or variant: each use in another file warns (W0002) with the message. With `replace`, the warning's safe fix writes `name`, which must be declared beside it (a function, type or constant of the same file, or a method, field or variant of the same type), and `uni fix` applies it. Matching a deprecated variant does not warn |
 | `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
 | `@experimental` before `import` | This file accepts the experimental items of that module |
+| `@state` | On a field of a component type: the component's own state, kept between builds (section 11.1) |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are
@@ -1970,7 +2377,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `fuzzy`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
@@ -2086,6 +2493,7 @@ costs what the equivalent C costs. <!--§16/costs-intro-->
 | `any Interface` | One indirect call per method call | One method-table pointer |
 | `.copy()` | A deep copy | A second copy |
 | Index and slice bounds checks (section 15) | One compare and branch; none in a `for i in a..b` loop that indexes a variable by `i`, whose range is tested once before the loop | None |
+| A Uni function called by C (`@export`, or as an `extern fn` value) | One direct call from the small C function with C's conventions to the Uni one, which the C compiler may inline | None |
 | Other debug checks | None in release | None in release |
 
 ## 17. How Uni becomes C [core]
@@ -2113,6 +2521,9 @@ one file per source file, each compiled only when its C changes
 | `x?` | `if (r.is_err) return ...;` |
 | `List<T>.filled(value, n)` with an all-zero value | `calloc`, so pages that are never written cost no memory |
 | `@reorder` function | The same function with floating-point reordering enabled for its body only |
+| `extern fn(A): R` | A pointer to a C function `R (*)(A)`; a Uni function given to a header's function is a small C function of exactly the header's type that calls it |
+| `@export("name") fn` | The function, and a C function bound to the symbol `name` with an assembler label that calls it, taking every parameter by value |
+| `extern struct`, a header's struct | `struct` with the same field order; a header's by its own C name |
 
 Release builds compile with full optimisation (`-O3`), and since a release
 build is one C file the C compiler sees the whole program at once.
@@ -2208,9 +2619,9 @@ Code ranges: <!--info-->
 | `E01xx` | Types |
 | `E02xx` | Bindings and mutability |
 | `E03xx` | Ownership, moves and views |
-| `E04xx` | Patterns and control flow |
+| `E04xx` | Patterns and control flow: E0401 a `match` that misses a case, E0402 a function that does not always return, E0403 `break` or `continue` outside a loop, E0404 `?` where the failure cannot be returned, E0405 a statement a trailing block, children block or iterator closure cannot hold, E0406 `?` inside `defer`, E0407 a line of a children block that is neither an element nor `void`, E0408 a component called where no view is expected, E0409 a component changing a prop its parent sets |
 | `E05xx` | Modules and imports |
-| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value |
+| `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value that the headers only declare, E0607 a function value that cannot be a C function pointer |
 | `E07xx` | Async rules |
 | `W0xxx` | Warnings |
 
@@ -2239,6 +2650,7 @@ The first codes, each with a worked example in `examples/errors/`: <!--§18/firs
 | `E0201` | Assignment to a `const` | Safe: change `const` to `var` |
 | `E0202` | A `mut` parameter passed without `mut` | Safe: add `mut` at the call |
 | `E0301` | Use of a moved value | Suggestions: use the new owner, or `.copy()` at the move |
+| `E0215` | A parameter mode that does not fit the `fn` type expected: a closure parameter written `mut` or `own` where the type lends it otherwise, or a function that changes or keeps an argument the type lends read-only | Suggestion: remove the closure's `mut` or `own`, or write the one the type says |
 | `E0302` | A view type stored in a field | Suggestion: the owning type |
 | `E0401` | `match` does not cover a case | Suggestion: an arm for each missing case, which stops the program |
 
@@ -2808,10 +3220,14 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 
 ## 22. User interfaces
 
-Not part of this specification. A `ui` module that draws its own widgets
-from one state value and a `view` function is a future direction, described
-in [docs/proposals/ui.md](docs/proposals/ui.md); it will come back here when
-its open questions are decided, without breaking anything written before.
+Not part of this specification. A `ui` module that draws its own interface
+on the GPU, from components with props, state, a `view` method and handlers, is
+being designed and built as an experimental module (decisions 0013, 0014 and
+0017); its design is in [docs/proposals/ui.md](docs/proposals/ui.md), and its
+first milestone, headless, is built ([docs/std/ui.md](docs/std/ui.md)). The
+language rules it needs, component types, are section 11.1. The module will
+come back here when its API has settled, without breaking anything written
+before.
 
 ## 23. Grammar summary [core]
 
@@ -2842,7 +3258,7 @@ interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 signature    = { attribute } [ "async" ] "fn" NAME "(" [ param { "," param } ] ")" [ ":" return_type ]
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
-extern       = "extern" "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ]
+extern       = "extern" ( "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ] | struct )
 attribute    = "@" NAME [ "(" attr_arg { "," attr_arg } ")" ]
 attr_arg     = [ NAME ":" ] ( NUMBER | STRING )
 
@@ -2850,9 +3266,11 @@ type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]
              | "[" type "]" | "[" type ";" expr "]"
              | "(" type { "," type } ")"
-             | "fn" "(" [ type { "," type } ] ")" [ ":" type ]
+             | "fn" "(" [ fn_param { "," fn_param } ] ")" [ ":" type ]
+             | "extern" "fn" "(" [ type { "," type } ] ")" [ ":" type ]
              | ( "shared" | "weak" ) [ "mut" ] type_atom
              | "*" type_atom | "any" path | "void"
+fn_param     = [ "mut" | "own" ] type
 
 block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
@@ -2883,18 +3301,21 @@ expr         = operand { binary_op operand }
 binary_op    = one of the binary operators of section 6, which gives their precedence
 operand      = { "-" | "!" | "~" | "&" } postfix { "as" type }
 postfix      = primary { "." NAME | "." INT | "?." NAME | "?" | "!" | ".*" | "[" expr "]"
-             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ] }
-primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
+             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ trailing ] }
+trailing     = block, a closure for a last parameter of type fn() or the elements of one of type List<T> (section 8.2)
+primary      = literal | NAME | member | "self" | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
              | type "{" [ field_init { ( "," | newline ) field_init } ] "}"
              | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
                "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
-             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
+             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" closure_body
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
+member       = TYPE_NAME, a variant or constructor of the type expected there (section 9.2)
 field_init   = NAME ":" expr | expr [ ":" expr ]
-closure_param = NAME [ ":" type ]
+closure_param = [ "mut" | "own" ] NAME [ ":" type ]
+closure_body = expr | place assign_op expr | block
 argument     = [ NAME ":" ] [ "mut" ] expr
 literal      = INT | FLOAT | CHAR | STRING | C_STRING | "true" | "false" | "null"
 path         = NAME { "." NAME }
@@ -2917,7 +3338,7 @@ bindings inside tuple bindings, and tuple bindings in `if const`. <!--§23/not-y
 
 None in this specification. Each question it used to list is decided, and the
 decision recorded in [docs/decisions/](docs/decisions/README.md); user
-interfaces, the one direction still open, are a proposal outside it
-([docs/proposals/ui.md](docs/proposals/ui.md)). A new question is raised as an
-issue or a proposal, not here, so that every section of this document says
-what Uni does.
+interfaces, the one direction still open, are an experimental module whose
+design is a proposal outside it ([docs/proposals/ui.md](docs/proposals/ui.md)).
+A new question is raised as an issue or a proposal, not here, so that every
+section of this document says what Uni does.

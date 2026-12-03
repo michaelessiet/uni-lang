@@ -1,0 +1,14 @@
+// §8.2/children-block: the block fills the last parameter, which may not be given before it.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    print(total(items: [1]) {
+        2
+    })
+}

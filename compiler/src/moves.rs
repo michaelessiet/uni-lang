@@ -612,7 +612,7 @@ impl<'a> Mc<'a> {
     /// Whether a value of this type holds a pointer to data, its own or someone else's.
     fn holds_pointer(&self, t: &Ty, seen: &mut Vec<usize>) -> bool {
         match t {
-            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Void | Ty::Never | Ty::Range(_) | Ty::Ptr(_) | Ty::Arena | Ty::CNamed(_) | Ty::Poison => false,
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Void | Ty::Never | Ty::Range(_) | Ty::Ptr(_) | Ty::CFn(..) | Ty::Arena | Ty::CNamed(_) | Ty::Poison => false,
             Ty::Array(e, _) | Ty::Option(e) => self.holds_pointer(e, seen),
             Ty::Result(a, b) => self.holds_pointer(a, seen) || self.holds_pointer(b, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.holds_pointer(t, seen)),
@@ -693,10 +693,16 @@ impl<'a> Mc<'a> {
                     args_of(args, out);
                 }
             }
-            K::CallValue(_, args) => {
+            K::CallValue(f, args) => {
                 if is_view_type(&e.ty) {
-                    for a in args {
-                        self.refs(a, st, false, out);
+                    let modes = match &f.ty {
+                        Ty::Fn(_, _, m) => *m,
+                        _ => crate::types::Modes::READ,
+                    };
+                    for (i, a) in args.iter().enumerate() {
+                        if modes.get(i) != ParamMode::Own {
+                            self.refs(a, st, false, out);
+                        }
                     }
                 }
             }
@@ -1438,8 +1444,12 @@ impl<'a> Mc<'a> {
             }
             K::CallValue(f, args) => {
                 self.expr(f, st);
-                // A function value is given its arguments to read, as a function is.
-                let args: Vec<ir::Arg> = args.iter().map(|a| ir::Arg { expr: a.clone(), mode: ParamMode::Read }).collect();
+                // A function value is given its arguments as its type says, as a function is.
+                let modes = match &f.ty {
+                    Ty::Fn(_, _, m) => *m,
+                    _ => crate::types::Modes::READ,
+                };
+                let args: Vec<ir::Arg> = args.iter().enumerate().map(|(i, a)| ir::Arg { expr: a.clone(), mode: modes.get(i) }).collect();
                 self.arguments(&ir::in_order(&args, &[]), None, st);
                 self.call_changes(None, &args, e.span, st);
             }

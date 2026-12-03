@@ -1,0 +1,12 @@
+struct Pos {
+    x: i64
+    y: i64
+}
+
+fn main() {
+    var p = Pos { x: 1, y: 2 }
+    const move_right = () => {
+        p.x += 1
+    }
+    move_right()
+}

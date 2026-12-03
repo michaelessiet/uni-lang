@@ -1,0 +1,42 @@
+// A WebSocket handler that reads the request that asked for the upgrade, and middleware that
+// refuses an upgrade before the handshake. The server listens on 127.0.0.1 alone.
+import http
+
+async fn greet(req: http.Request, ws: http.WebSocket) {
+    const name = req.query("name") ?? "nobody".copy()
+    const w = await ws.send("hello, {name}")
+    match await ws.receive() {
+        Ok(Some(Text(t))) => {
+            const e = await ws.send("echo: {t}")
+        }
+        _ => {}
+    }
+}
+
+async fn guard(req: http.Request, next: http.Next): http.Response {
+    if req.path() == "/ws" && req.query("name") == Some("mallory".copy()) {
+        return http.text(401, "no\n")
+    }
+    return await next.run(req)
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.use(guard)
+    r.websocket_with_request("/ws", greet)
+    const server = http.listen(0, host: "127.0.0.1")?
+    const running = server.serve(r)
+    const base = "ws://127.0.0.1:{server.port()}"
+    const ws = await http.websocket("{base}/ws?name=ada")?
+    print(await ws.receive())
+    await ws.send("hi")?
+    print(await ws.receive())
+    await ws.copy().close()?
+    print(await ws.receive())
+    match await http.websocket("{base}/ws?name=mallory") {
+        Ok(_) => print("unexpected: the upgrade was accepted")
+        Err(e) => print(e.message.contains("401"))
+    }
+    server.stop()
+    await running?
+}

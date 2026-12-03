@@ -1,0 +1,5 @@
+error[E0405]: `await` cannot be used in a children block
+   --> compiler/tests/errors/children_await.uni:16:9
+    |
+ 16 |         await later()
+    |         ^^^^^^^^^^^^^ wait for the value before the call, and use it in the block

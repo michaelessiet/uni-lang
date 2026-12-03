@@ -1,0 +1,75 @@
+effects: ["commands"]
+commands: 3
+App 0,0 800x600
+  Window "Palette" 0,0 800x600
+    Stack 0,0 800x88
+      Column 0,0 800x88
+        Button "Commands" 16,16 768x30
+        Text "Last run: " 16,54 768x18
+      CommandPalette 0,0 800x88
+        Popover 112,72 576x210
+          TextField "" (Search commands) 120,80 560x30
+          ListView 120,110 560x132
+            Pressable 120,110 560x44
+              Text "Open settings" 128,118 544x18
+              Text "cmd-," 128,136 544x16
+            Pressable 120,154 560x44
+              Text "New thread" 128,162 544x18
+              Text "cmd-n" 128,180 544x16
+            Pressable 120,198 560x44
+              Text "New window" 128,206 544x18
+              Text "cmd-shift-n" 128,224 544x16
+          Row 120,242 560x32
+            Text "↑↓ to move" 128,250 60x16
+            Text "↵ to run" 200,250 48x16
+            Text "esc to close" 260,250 72x16
+
+quad 0 0 800 600 fill=#ffffffff
+quad 16 16 768 30 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+quad 16 16 768 30 fill=#0000000d radius=6
+text 372 22 56 18 #1d1d1fff size=14 "Commands"
+text 16 54 70 18 #6e6e73ff size=14 "Last run: "
+shadow 112 72 576 210 radius=12 blur=24 color=#00000033
+backdrop 112 72 576 210 radius=12 blur=24
+quad 112 72 576 210 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+quad 120 80 560 30 fill=#ffffffff border=#366ffbff/2 radius=6
+text 128 86 105 18 #6e6e73ff size=14 "Search commands"
+quad 120 110 560 44 fill=#366ffb26 radius=8
+text 128 118 91 18 #1d1d1fff size=14 "Open settings"
+text 128 136 30 16 #6e6e73ff size=12 "cmd-,"
+text 128 162 70 18 #1d1d1fff size=14 "New thread"
+text 128 180 30 16 #6e6e73ff size=12 "cmd-n"
+text 128 206 70 18 #1d1d1fff size=14 "New window"
+text 128 224 66 16 #6e6e73ff size=12 "cmd-shift-n"
+text 128 250 60 16 #6e6e73ff size=12 "↑↓ to move"
+text 200 250 48 16 #6e6e73ff size=12 "↵ to run"
+text 260 250 72 16 #6e6e73ff size=12 "esc to close"
+
+focus: root/v/0/1/v/0
+last run: New thread
+App 0,0 800x600
+  Window "Palette" 0,0 800x600
+    Stack 0,0 800x88
+      Column 0,0 800x88
+        Button "Commands" 16,16 768x30
+        Text "Last run: New thread" 16,54 768x18
+      CommandPalette 0,0 800x88
+        Popover 112,72 576x166
+          TextField "new" (Search commands) 120,80 560x30
+          ListView 120,110 560x88
+            Pressable 120,110 560x44
+              Text "New thread" 128,118 544x18
+              Text "cmd-n" 128,136 544x16
+            Pressable 120,154 560x44
+              Text "New window" 128,162 544x18
+              Text "cmd-shift-n" 128,180 544x16
+          Row 120,198 560x32
+            Text "↑↓ to move" 128,206 60x16
+            Text "↵ to run" 200,206 48x16
+            Text "esc to close" 260,206 72x16
+
+last run: New thread
+open: true
+open after a click outside: false
+ok      the palette opens, filters, moves and runs
+1 passed, 0 failed

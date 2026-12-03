@@ -1,0 +1,40 @@
+// §8.2/fn-modes: `fn` types with `mut` and `own` parameters, called as named functions are.
+// §8.2/closure-modes: closure parameters written `mut` and `own`; `own` may be left out, and a
+// parameter without `mut` is read-only where the type says `mut`.
+// §8.2/closure-bodies: an assignment body, and a value dropped where `void` is expected.
+// §8.2/fewer-rights: a function or closure that only reads may be used where `mut` or `own` is
+// expected. §23/fn_param §23/closure_param §23/closure_body
+struct Tally {
+    total: i64 = 0
+    names: List<String> = []
+
+    fn add(mut self, n: i64): i64 {
+        self.total += n
+        return self.total
+    }
+}
+
+fn update(mut t: Tally, f: fn(mut Tally)) {
+    f(mut t)
+}
+
+fn record(mut t: Tally, name: str, f: fn(mut Tally, own String)) {
+    f(mut t, name.copy())
+}
+
+fn main() {
+    var t = Tally {}
+    update(mut t, (mut x) => x.total += 1)
+    update(mut t, (mut x) => x.add(10))
+    update(mut t, (x) => print("total {x.total}"))
+    record(mut t, "ana", (mut x, name) => x.names.push(name))
+    record(mut t, "ben", (mut x, own name: String) => x.names.push(name))
+    record(mut t, "cy", (x, name) => print("{name} not kept, {x.names.len} kept"))
+    const twice: fn(mut Tally) = (mut x) => x.total *= 2
+    twice(mut t)
+    const typed = (mut x: Tally, own name: String) => x.names.push(name)
+    typed(mut t, "dee".copy())
+    const no_param: fn(void) = () => print("no parameter")
+    no_param()
+    print("{t.total} {t.names}")
+}

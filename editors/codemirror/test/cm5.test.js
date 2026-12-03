@@ -63,6 +63,16 @@ test("fixture tokens", () => {
   assert.equal(styleOf('c"/tmp/file"'.slice(0, 2), 'c"/tmp/file"'), "string")
 })
 
+test("C interop: @export, extern struct, C function pointer types, C struct literals", () => {
+  assert.equal(styleOf("@export", '@export("lib_scale")'), "meta")
+  assert.equal(styleOf("extern", "extern struct Vec2"), "keyword")
+  assert.equal(styleOf("Vec2", "extern struct Vec2"), "type")
+  assert.equal(styleOf("extern", "cmp: extern fn"), "keyword")
+  assert.equal(styleOf("fn", "cmp: extern fn"), "keyword")
+  assert.equal(styleOf("i32", "*void): i32"), "type")
+  assert.equal(styleOf("CGRect", "c.CGRect {"), "type")
+})
+
 test("a keyword after a dot or before a colon is a name", () => {
   assert.equal(styleOf("type", "type: str"), "property")
   assert.equal(styleOf("type", "self.type"), "property")
@@ -117,4 +127,15 @@ test("indentation follows the braces", () => {
     }
   }
   assert.deepEqual(got, [0, 4, 8, 12, 4, 0])
+})
+
+test("implicit members, constructors, modes and field attributes", () => {
+  const ts = tokens("struct D {\n    @state n: i64\n    fn Seconds(n: i64): D { return D { n: n } }\n}\nfn f(s: Status): bool {\n    const g = (mut s) => s.n += 1\n    if s == Sending { return Sent }\n    return Seconds(1).n == 0\n}\n")
+  const style = (text, nth = 0) => ts.filter(t => t.text == text)[nth].style
+  assert.equal(style("@state"), "meta")
+  assert.equal(style("Seconds"), "def")
+  assert.equal(style("Sending"), "atom")
+  assert.equal(style("Sent"), "atom")
+  assert.equal(style("Seconds", 1), "type")
+  assert.equal(style("mut"), "keyword")
 })

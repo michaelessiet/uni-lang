@@ -1,0 +1,5 @@
+error[E0900]: this compiler does not support generic component types yet
+  --> compiler/tests/errors/component_generic.uni:4:8
+   |
+ 4 | struct Holder<T> implements ui.Component {
+   |        ^^^^^^ not supported yet

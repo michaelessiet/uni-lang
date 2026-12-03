@@ -1,0 +1,64 @@
+// §9.1/field-calls §9.1/structs: `x.f(args)` calls a field that holds a function when the type
+// has no method `f`: through a read-only parameter, a `const`, a temporary, a `shared` handle,
+// a field of a field, and a generic struct; a method of the same name comes first, and the
+// field is then called as `(x.f)(args)`.
+
+struct Listener {
+    name: String
+    on_event: fn(str): String
+    check: fn(i64): bool
+    count: fn(): i64
+
+    fn check(self, n: i64): bool {
+        return n == 0
+    }
+}
+
+struct Policy {
+    delay: shared fn(i64): i64
+    tries: i64 = 3
+}
+
+struct Client {
+    policy: Policy
+}
+
+struct Mapper<T> {
+    apply: fn(T): T
+}
+
+fn make(): Listener {
+    return Listener { name: "made", on_event: (s) => "made {s}", check: (n) => n > 0, count: () => 1 }
+}
+
+fn shout(l: Listener, text: str): String {
+    return l.on_event(text)
+}
+
+fn main() {
+    const total = 5
+    const l = Listener {
+        name: "l"
+        on_event: (s) => "got {s}"
+        check: (n) => n > 10
+        count: () => total
+    }
+    print(l.on_event("a"))
+    print(shout(l, "b"))
+    print(l.check(0))
+    print((l.check)(20))
+    print(l.count())
+    print(make().on_event("c"))
+
+    const c = Client { policy: Policy { delay: shared (attempt) => attempt * 100 } }
+    for attempt in 1..=c.policy.tries {
+        print(c.policy.delay(attempt))
+    }
+    const handle = shared make()
+    print(handle.on_event("d"))
+
+    const twice = Mapper<i64> { apply: (x) => x * 2 }
+    const upper = Mapper<String> { apply: (s) => s.to_upper() }
+    print(twice.apply(21))
+    print(upper.apply("quiet"))
+}

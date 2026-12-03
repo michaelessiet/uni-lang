@@ -1,0 +1,18 @@
+// §10.3/rules: a view variable pointed at a value declared in a block inside its own is used
+// after that value is freed (a regression test: this was accepted, and read freed memory).
+struct Named {
+    name: String
+}
+
+fn show(own m: Named) {
+    var name = m.name
+    if name.len > 0 {
+        const other = "other {name.len}"
+        name = other
+    }
+    print(name)
+}
+
+fn main() {
+    show(Named { name: "first".copy() })
+}

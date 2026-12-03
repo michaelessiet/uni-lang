@@ -31,10 +31,14 @@ XSD = os.environ.get("KATE_XSD")
 
 def uni_files():
     files = []
-    for folder in ("examples", "compiler/std", "compiler/tests/programs"):
+    for folder in ("examples", "compiler/std", "compiler/tests/programs", "docs/proposals/ui"):
         for path in sorted((REPO / folder).rglob("*.uni")):
             if "errors" not in path.parts and "draft" not in path.parts:
                 files.append(path)
+    # The conformance programs; one with a `.expected` is meant not to compile.
+    for path in sorted((REPO / "compiler" / "tests" / "conformance").glob("*.uni")):
+        if not path.with_suffix(".expected").exists():
+            files.append(path)
     return files
 
 
@@ -166,6 +170,52 @@ class Engine(unittest.TestCase):
         # The lines after a string are code again.
         self.assertEqual(self.style("const", "const path"), keyword)
         self.assertEqual(self.style("const", "const double"), keyword)
+
+        # C interop: `@export(...)`, `extern struct`, `extern fn(...)` types.
+        self.assertEqual(self.style("@export", '@export("lib_scale")'), self.style("@inline"))
+        self.assertEqual(self.style("lib_scale", '@export("lib_scale")'), string)
+        self.assertEqual(self.style("extern", "extern struct Vec2"), keyword)
+        self.assertEqual(self.style("struct", "extern struct Vec2"), keyword)
+        self.assertEqual(self.style("extern", "cmp: extern fn"), keyword)
+        self.assertEqual(self.style("fn", "cmp: extern fn"), keyword)
+        self.assertNotEqual(self.style("i32", "*void): i32"), plain)
+
+        # Implicit members, constructors, modes and method values.
+        member = self.style("Center", "align: Center")
+        type_name = self.style("Clock", "n: i64): Clock")
+        self.assertNotIn(member, (plain, type_name, function))
+        for token, context in (("Divider", "        Divider"), ("Stopped", "== Stopped"),
+                               ("Info", "[Info, Warning]"), ("Warning", "[Info, Warning]")):
+            self.assertEqual(self.style(token, context), member, context)
+        self.assertEqual(self.style("Clock", "app: Clock, own"), type_name)
+        self.assertEqual(self.style("Window", 'Window("Clock")'), function)
+        self.assertEqual(self.style("Seconds", "fn Seconds"), function)
+        self.assertEqual(self.style("reset", "Clock.reset"), function)
+        self.assertEqual(self.style("on_tick", "c.on_tick("), function)
+        self.assertEqual(self.style("mut", "(mut app) =>"), keyword)
+        self.assertEqual(self.style("own", "own String): bool"), keyword)
+        self.assertEqual(self.style("@state", "@state ticks"), self.style("@inline"))
+
+    def test_types_of_parameters_and_fields_stay_types(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".uni", delete=False) as f:
+            f.write("fn f(s: Status, n: Note): Status {\n    const a: Align = End\n    return Sent\n}\n"
+                    "enum E {\n    Pair(first: Point, second: Point)\n}\n")
+        try:
+            cells = self.styled(pathlib.Path(f.name))
+        finally:
+            os.unlink(f.name)
+        text = "".join(ch for ch, _ in cells)
+
+        def style(token, nth=0):
+            at = -1
+            for _ in range(nth + 1):
+                at = text.index(token, at + 1)
+            return cells[at][1]
+        type_name = style("Status")
+        for token, nth in (("Note", 0), ("Align", 0), ("Point", 0), ("Point", 1), ("Status", 1)):
+            self.assertEqual(style(token, nth), type_name, token)
+        self.assertNotEqual(style("End"), type_name)
+        self.assertEqual(style("Sent"), style("End"))
 
 
 if __name__ == "__main__":

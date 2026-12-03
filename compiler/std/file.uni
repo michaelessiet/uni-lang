@@ -506,6 +506,33 @@ pub fn read_link(path: str): Result<String> {
     return sys.file_read_link(path)
 }
 
+/// The absolute path of `path` with every symbolic link, `.` and `..` in it resolved: where it
+/// really is. An error if it, or a directory on the way, is missing.
+///
+/// ```uni
+/// const dir = file.real_path(file.temp_dir()?)?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// file.symlink(dir, "{dir}/self")?
+/// assert file.real_path("{dir}/self/self/.")? == dir
+/// assert file.is_not_found(file.real_path("{dir}/missing").err()!)
+/// ```
+@blocking
+pub fn real_path(path: str): Result<String> {
+    return sys.file_real_path(path)
+}
+
+/// Whether an error from this module, `fs` or `path` says that a file or directory is not
+/// there (`ENOENT`).
+pub fn is_not_found(e: Error): bool {
+    return e.message.ends_with(": No such file or directory")
+}
+
+/// Whether an error from this module, `fs` or `path` says that the program may not do what it
+/// tried (`EACCES` or `EPERM`).
+pub fn is_permission_denied(e: Error): bool {
+    return e.message.ends_with(": Permission denied") || e.message.ends_with(": Operation not permitted")
+}
+
 /// The directory for temporary files: `TMPDIR`, or `/tmp`.
 pub fn temp_root(): String {
     var root = os.env("TMPDIR") ?? "/tmp".copy()

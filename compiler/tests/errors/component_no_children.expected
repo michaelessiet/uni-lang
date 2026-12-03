@@ -1,0 +1,7 @@
+error[E0101]: `Line` takes no block after the call
+   --> compiler/tests/errors/component_no_children.uni:15:33
+    |
+  4 | struct Line implements ui.Component {
+    |        ---- declared here
+ 15 |             Line(title: "milk") {
+    |                                 ^ a component takes children only with a field `children: ui.Children`

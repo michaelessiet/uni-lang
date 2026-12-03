@@ -1,0 +1,67 @@
+// §8.2/field-copies: an owned closure that reads a plain field of a variable around it, through
+// struct fields only, captures a copy of the field, made when the closure is made, and not the
+// variable: a handler made in a loop over a component's items may use `item.id`.
+
+struct Pos {
+    x: i64
+    y: i64
+}
+
+struct Item {
+    id: i64
+    name: String
+    pos: Pos
+}
+
+struct App {
+    items: List<Item> = []
+    log: List<String> = []
+
+    fn delete(mut self, id: i64) {
+        self.log.push("delete {id}")
+    }
+}
+
+struct Handler {
+    run: fn(mut App)
+}
+
+fn handlers(app: App): List<Handler> {
+    var out: List<Handler> = []
+    for item in app.items {
+        out.push(Handler { run: (mut a) => a.delete(item.id) })
+        out.push(Handler { run: (mut a) => a.log.push("{item.id} at {item.pos.x},{item.pos.y}") })
+        // A closure inside the handler uses the handler's copy.
+        out.push(Handler {
+            run: (mut a) => {
+                const twice = () => item.id * 2
+                a.log.push("twice {twice()}")
+            }
+        })
+    }
+    return out
+}
+
+fn run_now(f: fn()) {
+    f()
+}
+
+fn main() {
+    var app = App {}
+    app.items.push(Item { id: 1, name: "one".copy(), pos: Pos { x: 3, y: 4 } })
+    app.items.push(Item { id: 2, name: "two".copy(), pos: Pos { x: 5, y: 6 } })
+    const hs = handlers(app)
+    for h in hs {
+        const run = h.run
+        run(mut app)
+    }
+    print(app.log)
+    // An owned variable keeps its other fields: only the copy of `id` goes into the closure.
+    var it = Item { id: 7, name: "seven".copy(), pos: Pos { x: 0, y: 0 } }
+    const next = () => it.id + 1
+    // The copy was made with the closure.
+    it.id = 100
+    print("{next()} {it.name} {it.id}")
+    // A borrowed closure reads the field where it is, when it runs.
+    run_now(() => print("borrowed {it.id}"))
+}

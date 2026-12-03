@@ -847,3 +847,45 @@ fn deprecated_items_are_struck_through() {
     let actions = c.request("textDocument/codeAction", obj([("textDocument", doc.clone()), ("range", range), ("context", obj([("diagnostics", Json::Arr(d.clone()))]))]));
     assert!(actions.items().iter().any(|a| a.get("title").str() == Some("Use `area` instead")), "{:?}", actions);
 }
+
+/// Children blocks, implicit members and field calls (SPEC.md sections 8.2, 9.1 and 9.2): hover,
+/// definition and completion work on them, also while a block is half typed.
+#[test]
+fn children_blocks_and_implicit_members() {
+    let mut c = Client::start();
+    let file = root().join("compiler/tests/programs/implicit_members.uni");
+    let (doc, text) = c.open(&file);
+    // A bare variant goes to its declaration, and shows it.
+    let d = c.at("textDocument/definition", &doc, at(&text, "align: Center))", 0, 7));
+    assert_eq!(d.get("range").get("start"), &at(&text, "Center, End }", 0, 0));
+    let h = c.at("textDocument/hover", &doc, at(&text, "align: Center))", 0, 7));
+    assert!(h.get("contents").get("value").str().unwrap_or("").contains("Center"), "{:?}", h);
+    // A variant inside a children block.
+    let d = c.at("textDocument/definition", &doc, at(&text, "        Fast\n        if big", 0, 9));
+    assert_eq!(d.get("range").get("start"), &at(&text, "Fast }", 0, 0));
+    let file = root().join("compiler/tests/conformance/09_constructors.uni");
+    let (doc, text) = c.open(&file);
+    // A bare constructor, and one in a chain.
+    let d = c.at("textDocument/definition", &doc, at(&text, "wait(Seconds(2))", 0, 6));
+    assert_eq!(d.get("range").get("start"), &at(&text, "fn Seconds(", 0, 3));
+    let h = c.at("textDocument/hover", &doc, at(&text, "plus(Millis(500))", 0, 6));
+    assert!(h.get("contents").get("value").str().unwrap_or("").contains("fn Duration.Millis(n: i64): Duration"), "{:?}", h);
+    // A field called as a method.
+    let file = root().join("compiler/tests/programs/field_calls.uni");
+    let (doc, text) = c.open(&file);
+    let d = c.at("textDocument/definition", &doc, at(&text, "l.on_event(\"a\")", 0, 3));
+    assert_eq!(d.get("range").get("start"), &at(&text, "on_event: fn(str)", 0, 0));
+    // In a children block, half typed: completion offers the names in scope, and a dot the
+    // members of what is before it.
+    let file = root().join("compiler/tests/programs/children_blocks.uni");
+    let (doc, text) = c.open(&file);
+    let t = text.replacen("        file(\"first\")\n", "        file(\"first\")\n        fi\n        extra.\n", 1);
+    c.change(&doc, &t);
+    let items = labels(&c.at("textDocument/completion", &doc, at(&t, "        fi\n", 0, 10)));
+    assert!(items.contains(&"file".to_string()), "{:?}", items);
+    let items = labels(&c.at("textDocument/completion", &doc, at(&t, "        extra.\n", 0, 14)));
+    assert!(items.contains(&"name".to_string()) && items.contains(&"show".to_string()), "{:?}", items);
+    let h = c.at("textDocument/hover", &doc, at(&t, "folder(\"closed\"", 0, 2));
+    assert!(h.get("contents").get("value").str().unwrap_or("").contains("fn folder("), "{:?}", h);
+    assert!(!c.diagnostics(&file).is_empty());
+}

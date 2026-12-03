@@ -3,6 +3,7 @@
 [
   <!ENTITY name "[A-Za-z_][A-Za-z0-9_]*">
   <!ENTITY escape "\\(?:u\{[0-9a-fA-F]*\}|.)">
+  <!ENTITY member "(?!(?:None|Some|Ok|Err|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\b)[A-Z](?![A-Z0-9_]*\b)[A-Za-z0-9_]*">
   <!ENTITY keywords "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while">
 ]>
 <!-- Uni syntax for KSyntaxHighlighting: Kate, KWrite, KDevelop, and Pandoc (skylighting). -->
@@ -86,12 +87,103 @@
 
     <contexts>
       <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <IncludeRules context="Groups"/>
         <IncludeRules context="Code"/>
         <DetectChar attribute="Symbol" char="{" beginRegion="Brace"/>
         <DetectChar attribute="Symbol" char="}" endRegion="Brace"/>
       </context>
 
+      <!-- The parts of code that span lines: a function's parameters, an enum's
+           body, a closure's parameters and a list of members. `name: Type` in a
+           parameter list or a variant's fields is a type, not a named argument.
+           Not inside an interpolation, which ends with its line. -->
+      <context name="Groups" attribute="Normal Text" lineEndContext="#stay">
+        <WordDetect attribute="Keyword" context="DeclarationName" String="fn"/>
+        <WordDetect attribute="Keyword" context="EnumHead" String="enum"/>
+        <RegExpr attribute="Symbol" context="Parameters" String="\((?=[^()]*\)[ \t]*=&gt;)"/>
+        <RegExpr attribute="Symbol" context="MemberList" String="\[(?=(?:[ \t]*[A-Z]\w*[ \t]*,)+[ \t]*[A-Z]\w*[ \t]*,?[ \t]*\])"/>
+      </context>
+
+      <context name="DeclarationName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <RegExpr attribute="Function" context="#pop!Signature" String="&name;"/>
+      </context>
+
+      <context name="Signature" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Symbol" context="#pop!Parameters" char="("/>
+        <RegExpr attribute="Normal Text" context="#pop" String="(?=[{=])" lookAhead="true"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <context name="Parameters" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Symbol" context="#pop" char=")"/>
+        <DetectChar attribute="Symbol" context="Parameters" char="("/>
+        <DetectChar attribute="Symbol" context="Block" char="{" beginRegion="Brace"/>
+        <RegExpr attribute="Normal Text" String="\b[a-z_][A-Za-z0-9_]*(?=[ \t]*:)"/>
+        <IncludeRules context="Groups"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <context name="EnumHead" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Symbol" context="#pop!EnumBody" char="{" beginRegion="Brace"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <context name="EnumBody" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Symbol" context="#pop" char="}" endRegion="Brace"/>
+        <DetectChar attribute="Symbol" context="Block" char="{" beginRegion="Brace"/>
+        <DetectChar attribute="Symbol" context="Parameters" char="("/>
+        <IncludeRules context="Groups"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <context name="Block" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar attribute="Symbol" context="#pop" char="}" endRegion="Brace"/>
+        <DetectChar attribute="Symbol" context="Block" char="{" beginRegion="Brace"/>
+        <IncludeRules context="Groups"/>
+        <IncludeRules context="Code"/>
+      </context>
+
+      <!-- [Info, Warning] -->
+      <context name="MemberList" attribute="Normal Text" lineEndContext="#pop">
+        <DetectChar attribute="Symbol" context="#pop" char="]"/>
+        <DetectSpaces/>
+        <DetectChar attribute="Symbol" char=","/>
+        <keyword attribute="Data Type" String="types"/>
+        <keyword attribute="Constant" String="constants"/>
+        <RegExpr attribute="Constant" String="\b[A-Z][A-Z0-9_]+\b"/>
+        <RegExpr attribute="Variant" String="\b[A-Z][A-Za-z0-9_]*\b"/>
+      </context>
+
+      <!-- After `return`, `=`, `=>`, `==` or `!=`: a PascalCase name alone is a
+           variant or a constructor of the type expected there (implicit members). -->
+      <context name="AfterValueStart" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <RegExpr attribute="Variant" context="#pop" String="&member;(?=[ \t]*(?:$|[}),]|//))"/>
+      </context>
+
+      <!-- After `==` and `!=`, a `{` opens the body of an `if`. -->
+      <context name="AfterComparison" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <RegExpr attribute="Variant" context="#pop" String="&member;(?=[ \t]*(?:$|[{}),&amp;|]|//))"/>
+      </context>
+
+      <!-- `align: Center` -->
+      <context name="AfterLabel" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectSpaces/>
+        <DetectChar attribute="Symbol" char=":"/>
+        <RegExpr attribute="Variant" context="#pop" String="&member;"/>
+      </context>
+
+      <!-- `Counter.increment`: a method of a type used as a value. -->
+      <context name="MethodValue" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
+        <DetectChar attribute="Symbol" char="."/>
+        <RegExpr attribute="Function" context="#pop" String="[a-z_][A-Za-z0-9_]*"/>
+      </context>
+
       <context name="Code" attribute="Normal Text" lineEndContext="#stay">
+        <!-- A line of a children block that is a name alone: `Divider`. -->
+        <RegExpr attribute="Variant" String="&member;(?=[ \t]*(?://.*)?$)" firstNonSpace="true"/>
         <DetectSpaces/>
         <StringDetect attribute="Documentation" context="DocComment" String="///"/>
         <StringDetect attribute="Documentation" context="DocComment" String="//!"/>
@@ -113,6 +205,15 @@
         <DetectChar attribute="Symbol" context="Member" char="."/>
         <RegExpr attribute="Normal Text" String="\b(?:&keywords;)\b(?=[ \t]*:)"/>
 
+        <!-- A variant or constructor written without its type where a value goes
+             (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+             `align: Center`. -->
+        <WordDetect attribute="Control Flow" context="AfterValueStart" String="return"/>
+        <RegExpr attribute="Operator" context="AfterComparison" String="==|!="/>
+        <RegExpr attribute="Operator" context="AfterValueStart" String="=&gt;|(?&lt;![=!&lt;&gt;+\-*/%&amp;|^])=(?![=&gt;])"/>
+        <RegExpr attribute="Normal Text" context="AfterLabel" String="\b[a-z_][A-Za-z0-9_]*(?=[ \t]*:[ \t]*&member;[ \t]*[,)])"/>
+        <RegExpr attribute="Type" context="MethodValue" String="\b[A-Z][A-Za-z0-9_]*(?=\.[a-z_][A-Za-z0-9_]*\b(?![ \t]*\())"/>
+
         <WordDetect attribute="Keyword" context="FunctionName" String="fn"/>
         <WordDetect attribute="Import" context="Import" String="import"/>
         <keyword attribute="Control Flow" String="control"/>
@@ -121,6 +222,8 @@
         <keyword attribute="Constant" String="constants"/>
         <keyword attribute="Built In" String="builtins"/>
         <RegExpr attribute="Constant" String="\b[A-Z][A-Z0-9_]+\b"/>
+        <!-- `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor. -->
+        <RegExpr attribute="Constructor" String="\b&member;(?=\()"/>
         <RegExpr attribute="Type" String="\b[A-Z][A-Za-z0-9_]*\b"/>
         <RegExpr attribute="Function" String="\b[a-z_][A-Za-z0-9_]*(?=\()"/>
         <DetectIdentifier/>
@@ -203,6 +306,8 @@
       <itemData name="Data Type" defStyleNum="dsDataType" spellChecking="false"/>
       <itemData name="Type" defStyleNum="dsDataType" spellChecking="false"/>
       <itemData name="Constant" defStyleNum="dsConstant" spellChecking="false"/>
+      <itemData name="Variant" defStyleNum="dsConstant" spellChecking="false"/>
+      <itemData name="Constructor" defStyleNum="dsFunction" spellChecking="false"/>
       <itemData name="Built In" defStyleNum="dsBuiltIn" spellChecking="false"/>
       <itemData name="Function" defStyleNum="dsFunction" spellChecking="false"/>
       <itemData name="Member" defStyleNum="dsVariable" spellChecking="false"/>

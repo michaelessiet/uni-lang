@@ -33,12 +33,29 @@ syn match uniBuiltinType "\<\%(i8\|i16\|i32\|i64\|u8\|u16\|u32\|u64\|f32\|f64\|b
 syn match uniBuiltinFunc "\<\%(Some\|Ok\|Err\)\>"
 
 syn match uniFuncDef "\h\w*" contained
+
+" A variant or constructor written without its type where a value goes
+" (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+" `[Info, Warning]`, and a line of a children block that is a name alone. A
+" member is PascalCase, not ALL_CAPS, and not a name with a meaning of its own.
+let s:member = '\%(\%(None\|Some\|Ok\|Err\|String\|List\|Map\|Set\|Box\|Result\|Task\|Mutex\|Channel\|Error\|Arena\)\>\)\@!\u\w*\l\w*\>'
+let s:end = '\ze\s*\%($\|[}),]\|//\)'
+execute 'syn match uniMemberValue "\%(\<return\s\+\|=>\s*\|\%(^\|[^=!<>+\-*/%&|^]\)=\s*\)\@<=' . s:member . s:end . '"'
+" After `==`, a `{` opens the body of an `if`.
+execute 'syn match uniMemberValue "\%([=!]=\s*\)\@<=' . s:member . '\ze\s*\%($\|[{}),&|]\|//\)"'
+execute 'syn match uniMemberValue "\%(^\s*\)\@<=' . s:member . '\ze\s*\%(//.*\)\=$"'
+execute 'syn match uniMemberValue "\%(\[\%(\s*\u\w*\s*,\)*\s*\)\@<=' . s:member . '\ze\%(\s*,\s*\u\w*\)\+\s*,\=\s*]"'
+execute 'syn match uniMemberValue "\%(\[\%(\s*\u\w*\s*,\)\+\s*\)\@<=' . s:member . '\ze\s*,\=\s*]"'
+" `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor.
+execute 'syn match uniConstructor "\<' . s:member . '\ze("'
 syn match uniTypeDef "\u\w*" contained
 
 " A member starts at its dot, so it is found before the keyword rules look
 " at the name. `hs=s+1` leaves the dot itself unhighlighted.
 syn match uniMember "\.\@1<!\.\l\w*"hs=s+1
 syn match uniMethodCall "\.\@1<!\.\l\w*\ze("hs=s+1
+" `Counter.increment`: a method of a type used as a value.
+syn match uniMethodValue "\%(\<\u\w*\)\@<=\.\l\w*\>\%(\s*(\)\@!"hs=s+1
 syn match uniField "\<\%(any\|as\|assert\|async\|await\|break\|const\|continue\|defer\|else\|enum\|export\|extern\|fn\|for\|if\|implements\|import\|in\|interface\|match\|mut\|own\|pub\|return\|shared\|struct\|test\|type\|unsafe\|var\|void\|weak\|while\)\>\ze[ \t]*:"
 
 syn match uniOperator "=>\|??\|&&\|||\|\.\.=\=\|<<=\=\|>>=\=\|[-+*]%\|[-+*/%&|^!=<>]=\=\|[~?]"
@@ -69,7 +86,7 @@ syn match uniDocComment "//[/!].*$" contains=uniTodo,@Spell
 syn region uniBlock start="{" end="}" transparent fold
 
 " Everything that can stand in an expression, for interpolations.
-syn cluster uniCode contains=uniFuncCall,uniType,uniConstant,uniConditional,uniRepeat,uniStatement,uniKeyword,uniStructure,uniStorage,uniModifier,uniInclude,uniBoolean,uniNull,uniSelf,uniBuiltinType,uniBuiltinFunc,uniMember,uniMethodCall,uniField,uniOperator,uniAttribute,uniNumber,uniFloat,uniString,uniCString,uniCharacter,uniBlock
+syn cluster uniCode contains=uniFuncCall,uniType,uniMemberValue,uniConstructor,uniMethodValue,uniConstant,uniConditional,uniRepeat,uniStatement,uniKeyword,uniStructure,uniStorage,uniModifier,uniInclude,uniBoolean,uniNull,uniSelf,uniBuiltinType,uniBuiltinFunc,uniMember,uniMethodCall,uniField,uniOperator,uniAttribute,uniNumber,uniFloat,uniString,uniCString,uniCharacter,uniBlock
 
 syn sync minlines=200
 
@@ -91,6 +108,9 @@ hi def link uniTypeDef Type
 hi def link uniConstant Constant
 hi def link uniFuncDef Function
 hi def link uniFuncCall Function
+hi def link uniConstructor Function
+hi def link uniMethodValue Function
+hi def link uniMemberValue Constant
 hi def link uniMethodCall Function
 hi def link uniMember Identifier
 hi def link uniField Identifier

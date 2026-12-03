@@ -1,0 +1,23 @@
+// §11.1/call-defaults: a prop without a default must be given.
+@experimental import ui
+
+struct Line implements ui.Component {
+    title: String
+    done: bool
+
+    fn view(self): ui.View<Line> {
+        return Text(self.title)
+    }
+}
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column() {
+            Line(title: "milk")
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

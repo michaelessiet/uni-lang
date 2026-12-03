@@ -114,7 +114,7 @@ ImportList { braceL commaSep<ImportName> braceR }
 ImportName { (identifier | capIdent | constIdent) (kw<"as"> (identifier | capIdent | constIdent))? }
 
 fnHead {
-  modifiers? kw<"unsafe">? kw<"async">? kw<"fn"> FunctionName TypeParams? ParamList ReturnType?
+  modifiers? kw<"unsafe">? kw<"async">? kw<"fn"> (FunctionName | ConstructorName) TypeParams? ParamList ReturnType?
 }
 
 FunctionDeclaration { fnHead Block }
@@ -126,6 +126,10 @@ ExternDeclaration {
 }
 
 FunctionName { identifier | memberKw }
+
+// `fn Seconds(n: i64): Duration`: a static function that returns its own type
+// may be named in PascalCase, as a variant is.
+ConstructorName { capIdent }
 
 ParamList { parenL commaSep<Param> parenR }
 
@@ -141,8 +145,9 @@ TypeParam { TypeDefinition (":" type ("+" type)*)? }
 
 Implements { kw<"implements"> type ("," type)* }
 
+// `extern struct Vec2 { x: f32 }` is laid out as C lays it out.
 StructDeclaration {
-  modifiers? kw<"struct"> TypeDefinition TypeParams? Implements? StructBody
+  modifiers? kw<"extern">? kw<"struct"> TypeDefinition TypeParams? Implements? StructBody
 }
 
 StructBody { braceL members<FieldDeclaration | FunctionDeclaration> braceR }
@@ -221,12 +226,18 @@ type {
   OptionalType { type !typeop "?" } |
   ArrayType { bracketL type (";" expression)? bracketR } |
   TupleType { parenL commaSep<type> parenR } |
-  FunctionType { kw<"fn"> parenL commaSep<type> parenR (!typeop ":" type)? } |
+  // `fn(mut S, own T): R`; an `extern fn` type's parameters have no modes.
+  FunctionType {
+    kw<"fn"> parenL commaSep<fnParamType> parenR (!typeop ":" type)? |
+    kw<"extern"> kw<"fn"> parenL commaSep<type> parenR (!typeop ":" type)?
+  } |
   PointerType { "*" type } |
   HandleType { (kw<"shared"> | kw<"weak">) kw<"mut">? type } |
   AnyType { kw<"any"> (TypeName | QualifiedType) } |
   kw<"void">
 }
+
+fnParamType { (kw<"mut"> | kw<"own">)? type }
 
 QualifiedType { TypeName !typeop "." TypeName }
 
@@ -323,13 +334,14 @@ pattern {
 
 PatternArgs { parenL commaSep<pattern> parenR }
 
+// `(mut app) => app.count += 1`: the body may assign, as a match arm's may.
 ClosureExpression {
-  kw<"async">? ClosureParams arrow (expression !closure | Block)
+  kw<"async">? ClosureParams arrow (expression !closure | Block | AssignStatement)
 }
 
 ClosureParams { closureOpen commaSep<ClosureParam> parenR }
 
-ClosureParam { VariableDefinition (":" type)? }
+ClosureParam { (kw<"mut"> | kw<"own">)? VariableDefinition (":" type)? }
 
 VariableDefinition { identifier }
 

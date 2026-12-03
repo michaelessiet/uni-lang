@@ -1,5 +1,5 @@
 // The real Uni sources every highlighter in editors/ is tested on.
-import {readdirSync, statSync, readFileSync} from "node:fs"
+import {readdirSync, statSync, readFileSync, existsSync} from "node:fs"
 import {join, dirname, relative} from "node:path"
 import {fileURLToPath} from "node:url"
 
@@ -17,9 +17,17 @@ function walk(dir, out) {
   return out
 }
 
+// The examples, the standard library, the compiler's test programs, the
+// conformance programs that compile (one with a `.expected` is meant not to),
+// and the interface proposal's examples.
 export function uniFiles() {
   const out = []
   for (const dir of ["examples", "compiler/std", "compiler/tests/programs"]) walk(join(repo, dir), out)
+  const conformance = join(repo, "compiler", "tests", "conformance")
+  for (const path of walk(conformance, [])) {
+    if (!existsSync(path.slice(0, -".uni".length) + ".expected")) out.push(path)
+  }
+  walk(join(repo, "docs", "proposals", "ui"), out)
   return out.map(path => ({path, name: relative(repo, path), text: readFileSync(path, "utf8")}))
 }
 

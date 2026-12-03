@@ -242,10 +242,10 @@
 §14/alloc examples/16_unsafe.uni compiler/tests/programs/unsafe_defer.uni
 §14/import-c compiler/tests/programs/c_headers.uni examples/17_c_interop.uni compiler/tests/errors/c_unknown_name.uni explain:E0603 explain:E0604
 §14/header-direct compiler/tests/programs/c_headers.uni
-§14/mapping compiler/tests/programs/c_headers.uni compiler/tests/errors/c_struct_by_value.uni explain:E0606
+§14/mapping compiler/tests/programs/c_headers.uni compiler/tests/programs/c_structs.uni compiler/tests/errors/c_struct_by_value.uni explain:E0606
 §14/void-pointer compiler/tests/programs/c_headers.uni
 §14/c-unsafe compiler/tests/errors/c_call_outside_unsafe.uni compiler/tests/programs/c_headers.uni
-§14/extern compiler/tests/errors/extern_string_param.uni explain:E0605
+§14/extern compiler/tests/errors/extern_string_param.uni compiler/tests/programs/c_structs.uni explain:E0605
 §14/header-search compiler/tests/programs/c_headers.uni examples/17_c_interop.uni
 §14/attributes examples/18_reorder.uni compiler/tests/stability/deprecated compiler/tests/stability/experimental compiler/tests/tooling.rs explain:E0006
 §14/attribute-args compiler/tests/errors/deprecated_without_message.uni compiler/tests/errors/deprecated_replace_unknown.uni compiler/tests/tooling.rs explain:E0006
@@ -285,7 +285,7 @@
 §18/warnings compiler/tests/warnings/number_interpolation.uni compiler/tests/examples.rs compiler/tests/stability.rs
 §18/warning-codes compiler/tests/warnings/number_interpolation.uni compiler/tests/stability/deprecated compiler/tests/stability/experimental compiler/tests/stability/edition_next explain:W0001
 §18/first-codes-intro examples/errors/naming.uni
-§18/first-codes examples/errors/naming.uni examples/errors/unknown_name.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni examples/errors/missing_mut.uni examples/errors/use_after_move.uni examples/errors/stored_view.uni examples/errors/missing_match_case.uni
+§18/first-codes examples/errors/naming.uni examples/errors/unknown_name.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni examples/errors/missing_mut.uni examples/errors/use_after_move.uni examples/errors/stored_view.uni examples/errors/missing_match_case.uni examples/errors/closure_mode.uni
 
 # 19. Tooling
 §19/commands compiler/tests/examples.rs compiler/tests/tooling.rs compiler/tests/build.rs

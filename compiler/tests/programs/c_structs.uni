@@ -1,0 +1,82 @@
+// §14/c-struct-value §14/c-struct-literal §14/extern-struct: C structs passed to and
+// returned from C by value, their fields read and written (nested ones too, and through a
+// pointer), literals whose missing fields are zero, structs kept in a Uni struct, printing, a
+// union, and an `extern struct` given to and returned from an `extern fn` without a header.
+import c "c_structs.h"
+
+struct Window {
+    title: String
+    frame: c.CGRect
+}
+
+// C's `div_t`, declared by hand: `div` returns it by value.
+extern struct Quotient {
+    quot: i32
+    rem: i32
+}
+
+extern struct Span {
+    start: i64
+    end: i64 = -1
+    ends: [Quotient; 2]
+
+    fn len(self): i64 {
+        return self.end - self.start
+    }
+}
+
+extern fn div(numerator: i32, denominator: i32): Quotient
+
+fn area(r: c.CGRect): f64 {
+    return r.size.width * r.size.height
+}
+
+fn main() {
+    unsafe {
+        var r = c.CGRectMake(10.0, 20.0, 100.0, 50.0)
+        print(r)
+        print(area(r))
+        const center = c.CGRectCenter(r)
+        print("{center.x} {center.y}")
+        print(c.CGRectContainsPoint(r, center))
+        r.origin.x = 200.0
+        r.size.height *= 2.0
+        print(c.CGRectContainsPoint(r, center))
+        const moved = c.CGRectOffset(r, -200.0, 0.0)
+        print("{moved.origin.x} {moved.origin.y} {moved.size.width} {moved.size.height}")
+        c.CGRectInset(&r, 5.0)
+        print(r)
+        const p = &r
+        p.origin.y = 1.5
+        print(p.origin)
+
+        const zero = c.CGRect {}
+        print(zero)
+        const half = c.CGRect { size: c.CGSize { width: 4.0, height: 3.0 }, origin: c.CGPoint { x: 1.0 } }
+        print(half)
+        print(area(half))
+
+        var w = Window { title: "main", frame: half }
+        w.frame.origin.y = 9.0
+        print("{w.title}: {w.frame.origin.x}, {w.frame.origin.y}")
+
+        const red = c.Color { r: 255, a: 128 }
+        print(red)
+        print(c.color_pack(red))
+        var n = c.Number { i: 0 }
+        n.f = 1.0
+        print(n.i == 4607182418800017408)
+
+        const t = c.tagged_make(7)
+        print(t)
+        print(t.id)
+        const nothing: *c.Opaque = null
+        print(nothing)
+
+        const q = div(17, 5)
+        print(q)
+        const s = Span { start: 2, end: 9, ends: [q, div(-9, 4)] }
+        print(s)
+        print(s.len())
+    }
+}

@@ -1,0 +1,155 @@
+// §8.2/fn-modes §8.2/closure-modes §8.2/closure-bodies §8.2/fewer-rights §8/fn-values
+// §8/method-values: `mut` and `own` parameters in `fn` types, closures that take them, methods
+// and functions with them as values, and read-only functions where `mut` or `own` is expected.
+
+struct Counter {
+    count: i64 = 0
+    log: List<String> = []
+
+    fn increment(mut self) {
+        self.count += 1
+    }
+
+    fn show(self) {
+        print("count {self.count}")
+    }
+
+    fn add(mut self, own line: String) {
+        self.log.push(line)
+    }
+
+    fn reset(mut self): i64 {
+        const was = self.count
+        self.count = 0
+        return was
+    }
+}
+
+struct Stack<T> {
+    items: List<T> = []
+
+    fn push(mut self, own x: T) {
+        self.items.push(x)
+    }
+
+    fn size(self): i64 {
+        return self.items.len
+    }
+}
+
+struct Button {
+    label: String
+    on_click: fn(mut Counter)
+}
+
+struct Event<T> {
+    handler: fn(T)
+}
+
+fn apply(mut c: Counter, f: fn(mut Counter)) {
+    f(mut c)
+}
+
+fn give(mut c: Counter, line: str, f: fn(mut Counter, own String)) {
+    f(mut c, line.copy())
+}
+
+fn bump(mut c: Counter) {
+    c.count += 10
+}
+
+fn shout(c: Counter, own line: String) {
+    print("{c.count}: {line}!")
+}
+
+fn twice<T>(mut s: Stack<T>, f: fn(mut Stack<T>, own T), own a: T, own b: T) {
+    f(mut s, a)
+    f(mut s, b)
+}
+
+fn each_mut<T>(mut items: List<T>, f: fn(mut T)) {
+    for mut item in items {
+        f(mut item)
+    }
+}
+
+fn consume<T>(own x: T, f: fn(own T): i64): i64 {
+    return f(x)
+}
+
+fn keep(own f: fn(mut Counter, own String)): fn(mut Counter, own String) {
+    return f
+}
+
+fn reader(): fn(Counter, String) {
+    const prefix = "made".copy()
+    return (c, s) => print("{prefix} {c.count} {s}")
+}
+
+fn fire(e: Event<void>) {
+    const h = e.handler
+    h()
+}
+
+fn main() {
+    var c = Counter {}
+    // Closures that change their parameter, with assignment bodies and dropped values.
+    apply(mut c, (mut s) => s.count += 1)
+    apply(mut c, (mut s) => s.increment())
+    apply(mut c, (mut s) => s.reset())
+    apply(mut c, (mut s: Counter) => {
+        s.count += 2
+    })
+    // Methods and functions as values.
+    apply(mut c, Counter.increment)
+    apply(mut c, bump)
+    // A closure or function that only reads is fine where `mut` is expected.
+    apply(mut c, (s) => print("read {s.count}"))
+    apply(mut c, Counter.show)
+    // `own`: written or left out, and given to a function that only reads it.
+    give(mut c, "hello", (mut s, line) => s.log.push(line))
+    give(mut c, "world", (mut s, own line: String) => s.log.push(line))
+    give(mut c, "again", Counter.add)
+    give(mut c, "loud", shout)
+    print(c.log)
+    // A `fn` value with modes, called with `mut`, kept in a field, and returned.
+    const double: fn(mut Counter) = (mut s) => s.count *= 2
+    double(mut c)
+    print(c.count)
+    const buttons: List<Button> = [
+        Button { label: "plus", on_click: Counter.increment },
+        Button { label: "ten", on_click: (mut s) => s.count += 10 },
+    ]
+    for b in buttons {
+        const click = b.on_click
+        click(mut c)
+        print("{b.label} {c.count}")
+    }
+    // Other `fn` values with fewer rights are wrapped: owned when kept, borrowed in a call.
+    const read_only: fn(Counter, String) = (s, line) => print("{line} at {s.count}")
+    give(mut c, "borrowed", read_only)
+    give(mut c, "still usable", read_only)
+    give(mut c, "made", reader())
+    const kept = keep(reader())
+    kept(mut c, "kept".copy())
+    const take: fn(own String) = (s) => print(s)
+    const name = "moved".copy()
+    take(name)
+    // Generic functions and methods of generic types.
+    var s = Stack<String> {}
+    twice(mut s, Stack<String>.push, "a".copy(), "b".copy())
+    twice(mut s, Stack.push, "c".copy(), "d".copy())
+    const size: fn(Stack<String>): i64 = Stack.size
+    print("{size(s)} {s.items}")
+    var xs: List<i64> = [1, 2, 3]
+    each_mut(mut xs, (mut x) => x *= 2)
+    print(xs)
+    var words: List<String> = ["a".copy(), "b".copy()]
+    each_mut(mut words, (mut w) => w.push("!"))
+    print(words)
+    print(consume("hello".copy(), (t) => t.len))
+    // `fn(void)` is `fn()`.
+    fire(Event<void> { handler: () => print("fired") })
+    const nothing: fn(void) = () => print("no parameter")
+    nothing()
+}

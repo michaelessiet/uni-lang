@@ -1,0 +1,7 @@
+error[E0204]: cannot modify `s` because it is a read-only parameter
+   --> compiler/tests/errors/closure_changes_without_mut.uni:11:25
+    |
+ 11 |     apply(mut c, (s) => s.count += 1)
+    |                         ^^^^^^^ modified here
+    |                   - declared without `mut`; the `fn` type expected lends it to be changed, which the closure must say, as a call does
+fix: change `s` to `mut s` on line 11

@@ -109,12 +109,52 @@ try
   call s:Group("'\\n'", "letter = '\\n'", 'uniCharacter+uniEscape')
   call s:Group("'\"'", "quote = '\"'", 'uniCharacter')
   call s:Group('const', 'const double', 'uniStorage')
+  " C interop: `@export(...)`, `extern struct`, `extern fn(...)` types
+  call s:Group('@export', '@export("lib_scale")', 'uniAttribute')
+  call s:Group('lib_scale', '@export("lib_scale")', 'uniString')
+  call s:Group('extern', 'extern struct Vec2', 'uniStorage')
+  call s:Group('struct', 'extern struct Vec2', 'uniStructure')
+  call s:Group('Vec2', 'extern struct Vec2', 'uniTypeDef')
+  call s:Group('extern', 'cmp: extern fn', 'uniStorage')
+  call s:Group('fn', 'cmp: extern fn', 'uniKeyword')
+  call s:Group('i32', '*void): i32', 'uniBuiltinType')
+  call s:Group('CGRect', 'c.CGRect {', 'uniType')
+  " children blocks, implicit members, constructors, modes, method values, field calls
+  call s:Group('Seconds', 'fn Seconds', 'uniFuncDef')
+  call s:Group('Window', 'Window("Clock")', 'uniConstructor')
+  call s:Group('Divider', '        Divider', 'uniMemberValue')
+  call s:Group('Stopped', '== Stopped', 'uniMemberValue')
+  call s:Group('Info', '[Info, Warning]', 'uniMemberValue')
+  call s:Group('Warning', '[Info, Warning]', 'uniMemberValue')
+  call s:Group('Millis', 'plus(Millis', 'uniConstructor')
+  call s:Group('plus', '.plus(Millis', 'uniMethodCall')
+  call s:Group('Clock', 'n: i64): Clock', 'uniType')
+  call s:Group('Clock', 'app: Clock, own', 'uniType')
+  call s:Group('reset', 'Clock.reset', 'uniMethodValue')
+  call s:Group('on_tick', 'c.on_tick(', 'uniMethodCall')
+  call s:Group('mut', 'fn(mut Clock, own', 'uniModifier')
+  call s:Group('own', 'own String): bool', 'uniModifier')
+  call s:Group('mut', '(mut app) =>', 'uniModifier')
+  call s:Group('@state', '@state ticks', 'uniAttribute')
+  call s:Group('Stack', 'Stack<i64>.clear', 'uniType')
+  " implicit members in a buffer of their own
+  enew
+  setlocal filetype=uni
+  call setline(1, ['fn f(): Status {', '    const a: Align = End', '    const p = Point { x: 1 }', '    return Sent', '}', 'const s: [Shape] = []'])
+  call s:Group('End', '= End', 'uniMemberValue')
+  call s:Group('Sent', 'return Sent', 'uniMemberValue')
+  call s:Group('Align', 'a: Align', 'uniType')
+  call s:Group('Point', 'Point {', 'uniType')
+  call s:Group('Shape', '[Shape]', 'uniType')
+  bwipeout!
 
   " --- every real file: no string or interpolation is still open at the end of a line
   let s:files = []
-  for dir in ['examples', 'compiler/std', 'compiler/tests/programs']
+  for dir in ['examples', 'compiler/std', 'compiler/tests/programs', 'docs/proposals/ui']
     call extend(s:files, filter(globpath(s:repo . '/' . dir, '**/*.uni', 0, 1), 'v:val !~# "/errors/\\|/draft/"'))
   endfor
+  " The conformance programs; one with a `.expected` is meant not to compile.
+  call extend(s:files, filter(globpath(s:repo . '/compiler/tests/conformance', '*.uni', 0, 1), '!filereadable(fnamemodify(v:val, ":r") . ".expected")'))
   let s:open = 0
   for file in s:files
     execute 'silent edit ' . fnameescape(file)

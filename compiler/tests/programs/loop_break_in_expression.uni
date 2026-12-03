@@ -1,0 +1,39 @@
+// §7/break-continue §9.3/coalesce-leaves: a `while true` loop left only by a `break` inside an expression,
+// `next() ?? break`, ends normally, so what the function owns is dropped after it. A regression
+// test: the loop was taken for one that never ends, and a function returning nothing leaked its
+// variables (checked under AddressSanitizer's leak checker).
+
+fn parent(p: str): String? {
+    if p.len > 3 {
+        return p[0..p.len - 1].copy()
+    }
+    return None
+}
+
+fn walk(owner: str) {
+    var at = owner.copy()
+    var steps: List<String> = []
+    while true {
+        const up = parent(at) ?? break
+        steps.push(up.copy())
+        at = up
+    }
+    print("{steps} {at}")
+}
+
+fn count(items: [String]): i64 {
+    var i = 0
+    var seen = "start".copy()
+    while true {
+        const item = if i < items.len { items[i].copy() } else { break }
+        seen.push(item)
+        i += 1
+    }
+    print(seen)
+    return i
+}
+
+fn main() {
+    walk("abcdef")
+    print(count(["x".copy(), "y".copy()]))
+}

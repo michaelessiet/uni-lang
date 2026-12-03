@@ -1,5 +1,88 @@
 //! Types of the checked program.
 
+use crate::ast::ParamMode;
+
+/// The modes of a `fn` type's parameters, two bits each: `fn(mut S, own T)`. Read-only, the
+/// mode of most parameters, is zero, so a type whose parameters are all read-only has no bits
+/// set, whatever their number, and two `fn` types are equal only when their modes are.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Modes(u64);
+
+impl Modes {
+    pub const READ: Modes = Modes(0);
+    /// The most parameters a `fn` type with modes may have.
+    pub const MAX: usize = 32;
+
+    pub fn of(modes: impl IntoIterator<Item = ParamMode>) -> Modes {
+        let mut m = Modes::READ;
+        for (i, mode) in modes.into_iter().enumerate() {
+            m = m.with(i, mode);
+        }
+        m
+    }
+    pub fn get(self, i: usize) -> ParamMode {
+        if i >= Modes::MAX {
+            return ParamMode::Read;
+        }
+        match (self.0 >> (2 * i)) & 3 {
+            1 => ParamMode::Mut,
+            2 => ParamMode::Own,
+            _ => ParamMode::Read,
+        }
+    }
+    pub fn with(self, i: usize, mode: ParamMode) -> Modes {
+        if i >= Modes::MAX {
+            return self;
+        }
+        let bits = match mode {
+            ParamMode::Read => 0,
+            ParamMode::Mut => 1,
+            ParamMode::Own => 2,
+        };
+        Modes((self.0 & !(3 << (2 * i))) | (bits << (2 * i)))
+    }
+    pub fn all_read(self) -> bool {
+        self.0 == 0
+    }
+    /// The modes left when the parameters `keep` says no to are removed: `fn(void)` is `fn()`.
+    pub fn keep(self, keep: &[bool]) -> Modes {
+        Modes::of(keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| self.get(i)))
+    }
+    /// Whether a function with these modes may be used where `want` is expected: each
+    /// parameter has the same mode, or is read-only where `want` says `mut` or `own`, since a
+    /// function that changes and keeps nothing needs neither right.
+    pub fn fits(self, want: Modes) -> bool {
+        (0..Modes::MAX).all(|i| self.get(i) == want.get(i) || self.get(i) == ParamMode::Read)
+    }
+    /// A short mangled form for C names: empty when every parameter is read-only.
+    pub fn mangle(self) -> String {
+        if self.0 == 0 {
+            String::new()
+        } else {
+            format!("m{:x}_", self.0)
+        }
+    }
+}
+
+/// `fn(A, B): R` with the modes of its parameters. A `void` parameter is no parameter, so
+/// `fn(void)` is `fn()`, and a generic `fn(T)` with `T` as `void` takes no argument.
+pub fn fn_ty(ps: Vec<Ty>, r: Ty, m: Modes) -> Ty {
+    if ps.iter().any(|t| *t == Ty::Void) {
+        let keep: Vec<bool> = ps.iter().map(|t| *t != Ty::Void).collect();
+        return Ty::Fn(ps.into_iter().filter(|t| *t != Ty::Void).collect(), Box::new(r), m.keep(&keep));
+    }
+    Ty::Fn(ps, Box::new(r), m)
+}
+
+/// `mut ` or `own ` before a parameter's type, as a `fn` type is written.
+pub fn mode_prefix(m: ParamMode) -> &'static str {
+    match m {
+        ParamMode::Read => "",
+        ParamMode::Mut => "mut ",
+        ParamMode::Own => "own ",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum IntKind {
     I8,
@@ -106,8 +189,11 @@ pub enum Ty {
     Param(u32),
     /// `any Interface`, only behind a `Box`.
     Any(usize),
-    /// `fn(A, B): R`: a function or closure value.
-    Fn(Vec<Ty>, Box<Ty>),
+    /// `fn(A, B): R`: a function or closure value, with the modes of its parameters
+    /// (`fn(mut S, own T)`).
+    Fn(Vec<Ty>, Box<Ty>, Modes),
+    /// `extern fn(A, B): R`: a C function pointer, which may be null; calling one needs `unsafe`.
+    CFn(Vec<Ty>, Box<Ty>),
     /// An unfinished iterator chain, such as `items.iter().map(f)`; never a stored value.
     Iter(Box<Ty>),
     /// `shared T` and `shared mut T` (the bool): a strong reference-counted handle.
@@ -133,7 +219,8 @@ pub enum Ty {
     Ptr(Box<Ty>),
     /// `Arena`: memory freed all at once by `release()`.
     Arena,
-    /// A struct or union from a C header, known only by its C spelling; used behind pointers.
+    /// A struct or union from a C header, by its C spelling (`CGRect`, `struct stat`): behind
+    /// a pointer, or by value when the header defines it.
     CNamed(String),
     /// `text.to_c()`: an owned, NUL-terminated copy of text for C.
     CString,
@@ -159,7 +246,7 @@ impl Ty {
             Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.is_poison(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.is_poison() || b.is_poison(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.is_poison()),
-            Ty::Fn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
+            Ty::Fn(ps, r, _) | Ty::CFn(ps, r) => ps.iter().any(|t| t.is_poison()) || r.is_poison(),
             _ => false,
         }
     }
@@ -184,7 +271,7 @@ impl Ty {
             Ty::Slice(t) | Ty::Array(t, _) | Ty::List(t) | Ty::Boxed(t) | Ty::Option(t) | Ty::Range(t) | Ty::Iter(t) | Ty::Shared(t, _) | Ty::Weak(t, _) | Ty::Task(t) | Ty::Mutex(t) | Ty::Channel(t) | Ty::RwLock(t) | Ty::Atomic(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
             Ty::Result(a, b) | Ty::Map(a, b) => a.has_params() || b.has_params(),
             Ty::Tuple(ts) => ts.iter().any(|t| t.has_params()),
-            Ty::Fn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
+            Ty::Fn(ps, r, _) | Ty::CFn(ps, r) => ps.iter().any(|t| t.has_params()) || r.has_params(),
             _ => false,
         }
     }
@@ -227,12 +314,20 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Range(e) => format!("range of {}", show(e, names)),
         Ty::Param(p) => names.param_name(*p).into(),
         Ty::Any(i) => format!("any {}", names.iface_name(*i)),
-        Ty::Fn(ps, r) => {
-            let ps: Vec<String> = ps.iter().map(|t| show(t, names)).collect();
+        Ty::Fn(ps, r, m) => {
+            let ps: Vec<String> = ps.iter().enumerate().map(|(i, t)| format!("{}{}", mode_prefix(m.get(i)), show(t, names))).collect();
             if **r == Ty::Void {
                 format!("fn({})", ps.join(", "))
             } else {
                 format!("fn({}): {}", ps.join(", "), show(r, names))
+            }
+        }
+        Ty::CFn(ps, r) => {
+            let ps: Vec<String> = ps.iter().map(|t| show(t, names)).collect();
+            if **r == Ty::Void {
+                format!("extern fn({})", ps.join(", "))
+            } else {
+                format!("extern fn({}): {}", ps.join(", "), show(r, names))
             }
         }
         Ty::Iter(e) => format!("iterator of {}", show(e, names)),
@@ -247,8 +342,13 @@ pub fn show(t: &Ty, names: &dyn TypeNames) -> String {
         Ty::Set(e) => format!("Set<{}>", show(e, names)),
         Ty::Ptr(e) => format!("*{}", show(e, names)),
         Ty::Arena => "Arena".into(),
-        Ty::CNamed(n) => format!("c.{}", n.trim_start_matches("struct ").trim_start_matches("union ")),
+        Ty::CNamed(n) => format!("c.{}", c_display(n)),
         Ty::CString => "CString".into(),
         Ty::Poison => "?".into(),
     }
+}
+
+/// A C struct's name as Uni shows it: `CGRect`, or `stat` for `struct stat`.
+pub fn c_display(spelling: &str) -> &str {
+    spelling.trim_start_matches("struct ").trim_start_matches("union ")
 }

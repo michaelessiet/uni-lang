@@ -1,0 +1,7 @@
+struct Counter {
+    count: i64 = 0
+}
+
+fn main() {
+    const f = async (mut c: Counter) => c.count += 1
+}

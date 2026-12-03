@@ -1,0 +1,84 @@
+// §11.1/call §11.1/state: the elements of the `ui` module under `ui.testing`: a long list that
+// builds only the rows it shows and scrolls to keep the selected one in view, a stack with a
+// badge laid over its first child, a popover dismissed by a click outside it, a text field's
+// Backspace and Enter, a disabled button, a password field, the theme resolved when the window
+// paints, and the element state that belongs to the screen (hover, press, focus).
+@experimental import ui
+@experimental import ui.testing
+
+struct Picker implements ui.Component {
+    count: i64 = 100
+    @state selected: i64 = 0
+    @state built: i64 = 0
+    @state open: bool = true
+    @state code: String = ""
+    @state secret: String = "hunter2"
+
+    fn row(self, i: i64): ui.View<Picker> {
+        return Pressable(selected: i == self.selected, padding: 4, on_click: (mut me) => me.selected = i) {
+            Text("row {i}")
+        }
+    }
+
+    fn view(self): ui.View<Picker> {
+        return Window("Picker", width: 300, height: 400, on_key: [Key("down", (mut me) => me.selected += 1), Key("up", (mut me) => me.selected -= 1)]) {
+            Column(gap: 8, padding: 8) {
+                Stack(align: End) {
+                    Text("Inbox", padding: 4)
+                    Text("3", size: 10, background: Danger, radius: 6, color: Rgb(1, 1, 1, 1))
+                }
+                ListView(count: self.count, row_height: 28, max_height: 112, scroll_to: self.selected, row: Picker.row)
+                TextField(self.code, label: "Code", on_change: (mut me, text) => me.code = text.to_upper(), on_submit: (mut me) => me.code = "sent")
+                TextField(self.secret, label: "Secret", kind: Password, on_change: (mut me, text) => me.secret = text)
+                Button("Disabled", disabled: true, on_click: (mut me) => me.selected = -1)
+                if self.open {
+                    Popover(width: 120, top: 300, on_dismiss: (mut me) => me.open = false) {
+                        Text("Popover")
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    var app = ui.testing.start(Picker {})
+    print(app.layout())
+    print(app.scene())
+
+    // Keys bound on the window move the selection; the list scrolls to keep it in view.
+    for _ in 0..5 {
+        app.press("down")
+    }
+    print("selected {app.root.selected}; rows built: {app.count(role: Row)}")
+    print("row 5 at {app.frame_of(text: "row 5").y}, row 0 there: {app.exists(text: "row 0")}")
+
+    // A click outside the popover dismisses it, and goes no further; a disabled button does
+    // nothing.
+    app.click(role: Button, label: "Disabled")
+    print("selected {app.root.selected}, popover open: {app.root.open}")
+    app.click(role: Button, label: "Disabled")
+    print("selected {app.root.selected}")
+    app.click(text: "row 3")
+    print("selected {app.root.selected}")
+
+    // A field's handler may rewrite what is typed; Backspace and Enter reach it too.
+    app.type_text(role: TextField, label: "Code", text: "ab")
+    app.press("backspace")
+    app.type_text(role: TextField, label: "Code", text: "c")
+    print("code {app.root.code}")
+    app.press("enter")
+    print("code {app.root.code}")
+
+    // Hover and press, as the scene shows them.
+    app.hover(text: "row 4")
+    print("hovered: {app.hovered(text: "row 4")}")
+    app.move_pointer(1, 399)
+    print("hovered: {app.hovered(text: "row 4")}")
+
+    // A new theme repaints without building anything.
+    const frames = app.frames()
+    app.set_theme(ui.dark())
+    print(app.scene())
+    print("frames: {app.frames() - frames}")
+}

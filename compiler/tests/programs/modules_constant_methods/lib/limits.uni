@@ -1,0 +1,16 @@
+// Constants of another module, used with methods and fields.
+pub const NAMES: [str; 3] = ["ana", "ben", "cy"]
+pub const GREETING: str = "hello"
+pub const MAX: i64 = 40
+
+pub struct Limit {
+    pub n: i64
+
+    pub fn twice(self): i64 {
+        return self.n * 2
+    }
+
+    pub fn of(n: i64): Limit {
+        return Limit { n: n }
+    }
+}

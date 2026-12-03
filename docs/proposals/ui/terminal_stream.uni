@@ -1,0 +1,44 @@
+// Terminal output streamed into a component with a `Stream` element (docs/proposals/ui.md, section 2.10).
+// It does not check yet: the `Stream` element is not built, since generic code cannot make the
+// `Channel<T>` it needs (section 5.2, item 2); U0's headless platform runs no tasks either.
+@experimental import ui
+import http
+
+// Runs on the event loop beside the interface, sending each chunk on `out`.
+async fn pump(own url: String, own out: Channel<String>) {
+    const ws = match await http.websocket(url, 5000) {
+        Ok(ws) => ws
+        Err(_) => return
+    }
+    while true {
+        match await ws.receive() {
+            Ok(Some(Text(t))) => out.send(t.copy())
+            Ok(Some(Binary(_))) => {}
+            Ok(None) => break
+            Err(_) => break
+        }
+    }
+    out.close()
+}
+
+struct Session implements ui.Component {
+    url: String = "ws://127.0.0.1:3774/terminal"
+    output: String = ""
+
+    fn view(self): ui.View<Session> {
+        const url = self.url.copy()
+        return Window("Terminal", width: 720, height: 480) {
+            Column(padding: 12, gap: 8) {
+                Scroll(grow: 1) {
+                    Text(self.output, style: Code)
+                }
+                Stream(key: self.url, run: (out) => pump(url.copy(), out),
+                    each: (mut app, chunk) => app.output.push(chunk))
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Session {})
+}

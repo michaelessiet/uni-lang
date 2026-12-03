@@ -1,0 +1,16 @@
+// §9.2/constructors: a constructor written bare must be called.
+struct Duration {
+    ms: i64
+
+    fn Seconds(n: i64): Duration {
+        return Duration { ms: n * 1000 }
+    }
+}
+
+fn wait(d: Duration): i64 {
+    return d.ms
+}
+
+fn main() {
+    print(wait(Seconds))
+}

@@ -1,0 +1,5 @@
+error[E0102]: `items` is given twice
+   --> compiler/tests/errors/children_given_twice.uni:11:29
+    |
+ 11 |     print(total(items: [1]) {
+    |                             ^ the block after the call gives `items`, which is given before it too

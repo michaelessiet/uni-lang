@@ -1,0 +1,5 @@
+error[E0103]: `Counter` has no method `count`
+  --> compiler/tests/errors/field_call_not_function.uni:8:13
+   |
+ 8 |     print(c.count())
+   |             ^^^^^ `count` is a field of type `i64`, which is not a function

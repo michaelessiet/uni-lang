@@ -1,0 +1,14 @@
+struct Counter {
+    count: i64 = 0
+}
+
+fn show_all(items: [Counter], show: fn(Counter)) {
+    for c in items {
+        show(c)
+    }
+}
+
+fn main() {
+    const counters: List<Counter> = [Counter {}, Counter { count: 2 }]
+    show_all(counters, (mut c) => print(c.count))
+}

@@ -1,0 +1,128 @@
+// §14/pointers §14/casts §11/copies: raw pointers in generic code, which the `ui` module's
+// retained components rest on. Regression tests for four compiler bugs found while building it:
+// a type parameter was not inferred through a pointer (`out(p)` with `p: *T?`); `mut p.*` and
+// `mut p.field` passed a copy of the memory instead of its address, so the change was lost; a
+// generic struct whose type argument is only behind a handle or a pointer could not be boxed as
+// `any I` when the argument held a closure (E0316), although boxing copies only the handle; and
+// a closure given where an optional `fn` is expected could not tell its parameters' types.
+
+type Maybe<T> = T?
+
+// `slot`'s value, leaving `None` there.
+fn take<T>(mut slot: T?): T? {
+    unsafe {
+        const p = &slot
+        const v = read_out(p)
+        p.* = None
+        return v
+    }
+}
+
+fn read_out<U>(p: *U): U {
+    unsafe {
+        return p.*
+    }
+}
+
+struct Point {
+    x: i64 = 0
+    y: i64 = 0
+}
+
+fn bump(mut p: Point) {
+    p.x += 1
+}
+
+fn bump_x(mut x: i64) {
+    x += 100
+}
+
+interface Runner {
+    fn run(self)
+    fn address(self): *void
+}
+
+// Holds a `C` only behind a pointer and a handle: boxing it copies neither `C`.
+struct Holder<C> implements Runner {
+    at: *C
+    keep: shared mut Kept<C>
+    act: shared fn(mut C)
+
+    fn run(self) {
+        unsafe {
+            (self.act)(mut self.at.*)
+        }
+    }
+
+    fn address(self): *void {
+        unsafe {
+            return &self.keep.boxed as *void
+        }
+    }
+}
+
+struct Kept<C> {
+    boxed: Box<C>? = None
+}
+
+struct Clicks {
+    count: i64 = 0
+    on_click: fn(i64)
+}
+
+fn hold<C>(own value: C, own act: fn(mut C)): Box<any Runner> {
+    var b = Box.new(value)
+    var at: *C = null
+    unsafe {
+        at = &b.*
+    }
+    return Box.new(Holder<C> { at: at, keep: shared mut Kept<C> { boxed: b }, act: shared act })
+}
+
+struct Button {
+    label: String
+    on_submit: fn(mut i64)? = None
+}
+
+fn button(label: str, own on_submit: fn(mut i64)? = None): Button {
+    return Button { label: label.copy(), on_submit: on_submit }
+}
+
+fn main() {
+    var o: Point? = Point { x: 5 }
+    const t = take(mut o)
+    print("{t!.x} {o == None}")
+
+    var p = Point {}
+    const f: fn(mut Point) = bump
+    unsafe {
+        const ptr = &p
+        bump(mut ptr.*)
+        f(mut ptr.*)
+        const g = (mut q: Point) => q.y += 10
+        g(mut ptr.*)
+        bump_x(mut ptr.x)
+    }
+    print("{p.x} {p.y}")
+
+    const r = hold(Clicks { on_click: (n) => print("clicked {n}") }, (mut c) => {
+        c.count += 1
+        c.on_click(c.count)
+    })
+    r.run()
+    r.run()
+    const copy = r.copy()
+    copy.run()
+    unsafe {
+        const kept = r.address() as *Maybe<Box<Clicks>>
+        const mine = take(mut kept.*)!
+        print("count {mine.count}")
+    }
+
+    var n = 1
+    const b = button("go", on_submit: (mut x) => x *= 3)
+    if const s = b.on_submit {
+        s(mut n)
+    }
+    print("{b.label} {n}")
+}

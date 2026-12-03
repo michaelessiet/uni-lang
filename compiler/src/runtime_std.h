@@ -1928,6 +1928,21 @@ static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *er
     return true;
 }
 
+/* The absolute path of `path` with every symbolic link, `.` and `..` resolved (realpath). */
+static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *err) {
+    char *p = uni_cpath(path);
+    char *r = realpath(p, NULL);
+    int code = errno;
+    free(p);
+    if (!r) {
+        *err = uni_io_error("resolve", path, code);
+        return false;
+    }
+    *out = uni_str_to_string((uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    free(r);
+    return true;
+}
+
 /* A new directory, or an empty file when `dir` is false, named `prefix` and six random
  * characters; gives its path. */
 static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_String *err) {
@@ -2096,6 +2111,900 @@ static bool uni_sys_signal_send(int64_t pid, int64_t sig, uni_String *err) {
         return false;
     }
     return true;
+}
+
+/* ---------- watching files and folders (`watch`): inotify on Linux, FSEvents on macOS ----------
+ *
+ * A watcher gathers what changed as records, which `watch` in Uni reads, coalesces and gives
+ * out: a kind byte (`C` created, `M` modified, `D` removed, `R` renamed, `O` overflow: rescan),
+ * `1` for a folder or `0`, then the path and a NUL byte; a rename has its old path first and
+ * then its new one, each ending in NUL. Paths start with the path the watcher was opened
+ * with.
+ *
+ * The event loop waits on one descriptor per watcher: on Linux an epoll descriptor holding
+ * the inotify descriptor and an eventfd, on macOS the read end of a pipe that FSEvents' thread
+ * writes a byte to. Closing makes it readable for good, so every operation still waiting wakes
+ * and finds the watcher closed. Each waiting operation holds a reference, and the watcher is
+ * freed with the last one. */
+#if defined(__linux__)
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#endif
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <limits.h>
+#endif
+
+typedef struct uni_watch {
+    pthread_mutex_t mu;
+    int fd;           /* what the loop waits on */
+    int refs;         /* the Uni value's, and one for each operation waiting */
+    bool closed;
+    bool recursive;
+    char *dir;        /* the folder watched, for the system */
+    char *shown;      /* how event paths start: the path given, or its folder for a file */
+    char *only;       /* watching one file: its name in `dir`; NULL for a folder */
+    uni_String queue; /* records not yet taken */
+#if defined(__linux__)
+    int inotify, wake;
+    struct uni_wd {
+        int wd;
+        char *path;   /* as shown */
+    } *wds;
+    int64_t nwds, capwds;
+#endif
+#if defined(__APPLE__)
+    int wake;         /* the pipe's write end */
+    void *stream;
+    dispatch_queue_t q;
+    char *real;       /* `dir` with links resolved, as FSEvents names paths */
+    size_t real_len;
+    struct timespec start;       /* when the stream started */
+    struct uni_fse_seen *seen;   /* the paths reported, by their real path (a hash table) */
+    size_t seen_cap, seen_used;
+#endif
+} uni_watch;
+
+static void uni_watch_push(uni_watch *w, char kind, bool is_dir, const char *path, const char *to) {
+    char head[2] = {kind, is_dir ? '1' : '0'};
+    uni_string_push_bytes(&w->queue, head, 2);
+    uni_string_push_bytes(&w->queue, path, (int64_t)strlen(path) + 1);
+    if (to) uni_string_push_bytes(&w->queue, to, (int64_t)strlen(to) + 1);
+}
+
+/* `base/name`, or `name` when `base` is empty. */
+static char *uni_watch_join(const char *base, const char *name) {
+    size_t b = strlen(base), n = strlen(name);
+    char *p = (char *)uni_alloc(b + n + 2);
+    size_t at = 0;
+    if (b) {
+        memcpy(p, base, b);
+        at = b;
+        if (base[b - 1] != '/') p[at++] = '/';
+    }
+    memcpy(p + at, name, n);
+    p[at + n] = 0;
+    return p;
+}
+
+static void uni_watch_ref(uni_watch *w) {
+    pthread_mutex_lock(&w->mu);
+    w->refs++;
+    pthread_mutex_unlock(&w->mu);
+}
+
+static void uni_watch_free(uni_watch *w);
+
+static void uni_watch_unref(uni_watch *w) {
+    pthread_mutex_lock(&w->mu);
+    bool last = --w->refs == 0;
+    pthread_mutex_unlock(&w->mu);
+    if (last) uni_watch_free(w);
+}
+
+#if defined(__linux__)
+#define UNI_WATCH_MASK (IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK)
+
+static const char *uni_watch_path_of(uni_watch *w, int wd) {
+    for (int64_t i = 0; i < w->nwds; i++)
+        if (w->wds[i].wd == wd) return w->wds[i].path;
+    return NULL;
+}
+
+/* Watches the folder `real` (shown as `shown`); 0 or an errno. */
+static int uni_watch_add(uni_watch *w, const char *real, const char *shown) {
+    int wd = inotify_add_watch(w->inotify, real, UNI_WATCH_MASK);
+    if (wd < 0) return errno;
+    for (int64_t i = 0; i < w->nwds; i++) {
+        if (w->wds[i].wd == wd) {
+            free(w->wds[i].path);
+            w->wds[i].path = uni_watch_join("", shown);
+            return 0;
+        }
+    }
+    if (w->nwds == w->capwds) uni_grow((void **)&w->wds, &w->capwds, w->nwds + 1, sizeof *w->wds);
+    w->wds[w->nwds].wd = wd;
+    w->wds[w->nwds].path = uni_watch_join("", shown);
+    w->nwds++;
+    return 0;
+}
+
+/* Watches a folder and every folder under it. With `report`, what is already inside is
+ * reported as created: a folder made a moment ago may have been filled before its watch was
+ * added. The first error is kept in `*code`; the rest of the tree is still watched. */
+static void uni_watch_add_tree(uni_watch *w, const char *path, bool report, int *code) {
+    int e = uni_watch_add(w, path, path);
+    if (e) {
+        if (!*code) *code = e;
+        return;
+    }
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d))) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        char *child = uni_watch_join(path, ent->d_name);
+        bool is_dir = ent->d_type == DT_DIR;
+        if (ent->d_type == DT_UNKNOWN) {
+            struct stat st;
+            is_dir = lstat(child, &st) == 0 && S_ISDIR(st.st_mode);
+        }
+        if (report) uni_watch_push(w, 'C', is_dir, child, NULL);
+        if (is_dir) uni_watch_add_tree(w, child, report, code);
+        free(child);
+    }
+    closedir(d);
+}
+
+/* Stops watching `path` and everything under it: it left the tree. */
+static void uni_watch_forget(uni_watch *w, const char *path) {
+    size_t n = strlen(path);
+    for (int64_t i = 0; i < w->nwds; i++) {
+        const char *p = w->wds[i].path;
+        if (!strncmp(p, path, n) && (p[n] == 0 || p[n] == '/')) inotify_rm_watch(w->inotify, w->wds[i].wd);
+    }
+}
+
+/* A folder in the tree was renamed within it: the watches under it take the new name. */
+static void uni_watch_rename(uni_watch *w, const char *from, const char *to) {
+    size_t n = strlen(from);
+    for (int64_t i = 0; i < w->nwds; i++) {
+        char *p = w->wds[i].path;
+        if (!strncmp(p, from, n) && (p[n] == 0 || p[n] == '/')) {
+            char *q = uni_watch_join(to, p[n] ? p + n + 1 : "");
+            if (!p[n]) q[strlen(to)] = 0;
+            free(p);
+            w->wds[i].path = q;
+        }
+    }
+}
+
+/* Whether a watcher of one file cares about `name` in the watched folder. */
+static bool uni_watch_wants(uni_watch *w, const char *dir, const char *name) {
+    return !w->only || (!strcmp(dir, w->shown) && !strcmp(name, w->only));
+}
+
+/* Turns what inotify has into records. Called with the lock held. */
+UNI_GLOBAL _Thread_local char uni_watch_buf[65536] __attribute__((aligned(8)));
+
+static void uni_watch_pump(uni_watch *w) {
+    char *buf = uni_watch_buf;
+    for (;;) {
+        ssize_t n = read(w->inotify, buf, sizeof uni_watch_buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        for (char *p = buf; p < buf + n;) {
+            struct inotify_event *ev = (struct inotify_event *)p;
+            p += sizeof *ev + ev->len;
+            uint32_t m = ev->mask;
+            if (m & IN_Q_OVERFLOW) {
+                uni_watch_push(w, 'O', true, w->only ? w->dir : w->shown, NULL);
+                continue;
+            }
+            if (m & IN_IGNORED) {
+                for (int64_t i = 0; i < w->nwds; i++) {
+                    if (w->wds[i].wd == ev->wd) {
+                        free(w->wds[i].path);
+                        w->wds[i] = w->wds[--w->nwds];
+                        break;
+                    }
+                }
+                continue;
+            }
+            const char *dir = uni_watch_path_of(w, ev->wd);
+            if (!dir || !m) continue;
+            if (ev->len == 0 || !ev->name[0]) {
+                /* The folder itself; a folder under the root is reported by its parent. */
+                if ((m & (IN_DELETE_SELF | IN_MOVE_SELF)) && !w->only && !strcmp(dir, w->shown)) uni_watch_push(w, 'D', true, w->shown, NULL);
+                continue;
+            }
+            bool is_dir = (m & IN_ISDIR) != 0;
+            char *full = uni_watch_join(dir, ev->name);
+            if (m & IN_MOVED_FROM) {
+                /* Its other half, when it follows in the same read. */
+                struct inotify_event *to = NULL;
+                for (char *q = p; q < buf + n;) {
+                    struct inotify_event *e2 = (struct inotify_event *)q;
+                    q += sizeof *e2 + e2->len;
+                    if ((e2->mask & IN_MOVED_TO) && e2->cookie == ev->cookie) {
+                        to = e2;
+                        break;
+                    }
+                }
+                const char *to_dir = to ? uni_watch_path_of(w, to->wd) : NULL;
+                if (to && to_dir) {
+                    char *full2 = uni_watch_join(to_dir, to->name);
+                    to->mask = 0;
+                    /* Watching one file, only its side of the rename counts. */
+                    bool from_ok = uni_watch_wants(w, dir, ev->name), to_ok = uni_watch_wants(w, to_dir, to->name);
+                    if (from_ok && to_ok) uni_watch_push(w, 'R', is_dir, full, full2);
+                    else if (from_ok) uni_watch_push(w, 'D', is_dir, full, NULL);
+                    else if (to_ok) uni_watch_push(w, 'C', is_dir, full2, NULL);
+                    if (is_dir && w->recursive) uni_watch_rename(w, full, full2);
+                    free(full2);
+                } else {
+                    if (uni_watch_wants(w, dir, ev->name)) uni_watch_push(w, 'D', is_dir, full, NULL);
+                    if (is_dir) uni_watch_forget(w, full);
+                }
+            } else if (uni_watch_wants(w, dir, ev->name)) {
+                if (m & IN_CREATE) {
+                    uni_watch_push(w, 'C', is_dir, full, NULL);
+                    if (is_dir && w->recursive) {
+                        int code = 0;
+                        uni_watch_add_tree(w, full, true, &code);
+                        if (code == ENOSPC || code == ENOMEM) uni_watch_push(w, 'O', true, full, NULL);
+                    }
+                } else if (m & IN_MOVED_TO) {
+                    uni_watch_push(w, 'C', is_dir, full, NULL);
+                    if (is_dir && w->recursive) {
+                        int code = 0;
+                        uni_watch_add_tree(w, full, false, &code);
+                        if (code == ENOSPC || code == ENOMEM) uni_watch_push(w, 'O', true, full, NULL);
+                    }
+                } else if (m & IN_DELETE) {
+                    uni_watch_push(w, 'D', is_dir, full, NULL);
+                } else if (m & (IN_MODIFY | IN_ATTRIB)) {
+                    uni_watch_push(w, 'M', is_dir, full, NULL);
+                }
+            }
+            free(full);
+        }
+    }
+}
+
+static bool uni_watch_start(uni_watch *w, uni_str path, uni_String *err) {
+    w->inotify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    w->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    w->fd = epoll_create1(EPOLL_CLOEXEC);
+    if (w->inotify < 0 || w->wake < 0 || w->fd < 0) {
+        *err = uni_io_error("watch", path, errno);
+        return false;
+    }
+    struct epoll_event ev = {0};
+    ev.events = EPOLLIN;
+    ev.data.fd = w->inotify;
+    epoll_ctl(w->fd, EPOLL_CTL_ADD, w->inotify, &ev);
+    ev.data.fd = w->wake;
+    epoll_ctl(w->fd, EPOLL_CTL_ADD, w->wake, &ev);
+    int code = 0;
+    if (w->only) code = uni_watch_add(w, w->dir, w->shown);
+    else if (w->recursive) uni_watch_add_tree(w, w->dir, false, &code);
+    else code = uni_watch_add(w, w->dir, w->shown);
+    if (code) {
+        *err = uni_io_error("watch", path, code);
+        return false;
+    }
+    uni_string_drop(&w->queue);
+    w->queue = (uni_String){0};
+    return true;
+}
+
+static void uni_watch_wake(uni_watch *w) {
+    uint64_t one = 1;
+    if (w->wake >= 0) {
+        ssize_t r = write(w->wake, &one, sizeof one);
+        (void)r;
+    }
+}
+
+static void uni_watch_stop(uni_watch *w) {
+    (void)w;
+}
+
+static void uni_watch_release(uni_watch *w) {
+    if (w->inotify >= 0) close(w->inotify);
+    if (w->wake >= 0) close(w->wake);
+    for (int64_t i = 0; i < w->nwds; i++) free(w->wds[i].path);
+    free(w->wds);
+}
+#elif defined(__APPLE__)
+/* FSEvents, from CoreServices, loaded when first needed so that programs that do not watch do
+ * not link it. Only what is used is declared, as Apple's headers declare it. */
+typedef struct {
+    long version;
+    void *info;
+    const void *(*retain)(const void *);
+    void (*release)(const void *);
+    void *(*copy_description)(const void *);
+} uni_fse_context;
+
+typedef void (*uni_fse_callback)(const void *stream, void *info, size_t n, void *paths, const uint32_t flags[], const uint64_t ids[]);
+
+UNI_GLOBAL struct uni_fse_api {
+    const char *problem;
+    void *(*FSEventStreamCreate)(const void *, uni_fse_callback, uni_fse_context *, const void *, uint64_t, double, uint32_t);
+    void (*FSEventStreamSetDispatchQueue)(void *, dispatch_queue_t);
+    unsigned char (*FSEventStreamStart)(void *);
+    void (*FSEventStreamStop)(void *);
+    void (*FSEventStreamInvalidate)(void *);
+    void (*FSEventStreamRelease)(void *);
+    const void *(*CFStringCreateWithFileSystemRepresentation)(const void *, const char *);
+    const void *(*CFArrayCreate)(const void *, const void **, long, const void *);
+    void (*CFRelease)(const void *);
+    const void *kCFTypeArrayCallBacks;
+} uni_fse;
+
+UNI_GLOBAL pthread_once_t uni_fse_once UNI_INIT(PTHREAD_ONCE_INIT);
+
+static void uni_fse_load_once(void) {
+    void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW | RTLD_LOCAL);
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW | RTLD_LOCAL);
+    if (!cs || !cf) {
+        uni_fse.problem = "the CoreServices framework could not be loaded";
+        return;
+    }
+    bool ok = true;
+#define UNI_FSE_SYM(h, name) ok = ((*(void **)&uni_fse.name = dlsym(h, #name)) != NULL) && ok
+    UNI_FSE_SYM(cs, FSEventStreamCreate);
+    UNI_FSE_SYM(cs, FSEventStreamSetDispatchQueue);
+    UNI_FSE_SYM(cs, FSEventStreamStart);
+    UNI_FSE_SYM(cs, FSEventStreamStop);
+    UNI_FSE_SYM(cs, FSEventStreamInvalidate);
+    UNI_FSE_SYM(cs, FSEventStreamRelease);
+    UNI_FSE_SYM(cf, CFStringCreateWithFileSystemRepresentation);
+    UNI_FSE_SYM(cf, CFArrayCreate);
+    UNI_FSE_SYM(cf, CFRelease);
+#undef UNI_FSE_SYM
+    uni_fse.kCFTypeArrayCallBacks = dlsym(cf, "kCFTypeArrayCallBacks");
+    if (!ok || !uni_fse.kCFTypeArrayCallBacks) uni_fse.problem = "the CoreServices framework has no FSEvents";
+}
+
+enum {
+    UNI_FSE_MUST_SCAN = 0x1,
+    UNI_FSE_USER_DROPPED = 0x2,
+    UNI_FSE_KERNEL_DROPPED = 0x4,
+    UNI_FSE_ROOT_CHANGED = 0x20,
+    UNI_FSE_CREATED = 0x100,
+    UNI_FSE_REMOVED = 0x200,
+    UNI_FSE_META = 0x400,
+    UNI_FSE_RENAMED = 0x800,
+    UNI_FSE_MODIFIED = 0x1000,
+    UNI_FSE_FINDER = 0x2000,
+    UNI_FSE_OWNER = 0x4000,
+    UNI_FSE_XATTR = 0x8000,
+    UNI_FSE_IS_DIR = 0x20000,
+};
+
+/* An FSEvents path as shown: `shown` and the part after `real`; NULL when it is outside the
+ * watch, or deeper than a watcher that is not recursive looks. */
+static char *uni_fse_shown(uni_watch *w, const char *p) {
+    size_t n = w->real_len;
+    if (strncmp(p, w->real, n) || (p[n] && p[n] != '/')) return NULL;
+    const char *rel = p + n;
+    while (*rel == '/') rel++;
+    size_t len = strlen(rel);
+    while (len && rel[len - 1] == '/') len--;
+    char *r = (char *)uni_alloc(len + 1);
+    memcpy(r, rel, len);
+    r[len] = 0;
+    if (w->only ? strcmp(r, w->only) != 0 : (!w->recursive && strchr(r, '/'))) {
+        free(r);
+        return NULL;
+    }
+    char *out = len ? uni_watch_join(w->shown, r) : uni_watch_join("", w->shown);
+    free(r);
+    return out;
+}
+
+/* FSEvents gives a path and flags that gather what happened to it lately: a file made and then
+ * written is still "created" on the next event about it, and events from just before the
+ * stream started may come after it did. So each event is decided by what is on disk now and
+ * what this watcher reported before, as inotify's are by what it saw:
+ *
+ * - The paths reported and their files (inodes) are remembered. A path that still has its
+ *   file was modified, whatever its flags; one with another file was replaced.
+ * - A path not reported before was created if its file was born after the stream started,
+ *   modified if it changed since, and otherwise changed before the stream started: nothing.
+ * - A path that is gone was removed if it was reported, or if its folder changed since the
+ *   stream started. One made and removed (or moved away) before it was reported is nothing.
+ * - A rename is the two halves of a move: consecutive events, or the old path of a file
+ *   reported before and the path that has its inode now. */
+typedef struct uni_fse_seen {
+    char *path; /* NULL: free; UNI_FSE_GONE: was used */
+    uint64_t ino;
+} uni_fse_seen;
+
+#define UNI_FSE_GONE ((char *)1)
+
+/* The slot of `p`, or where it would go. */
+static size_t uni_fse_slot(uni_watch *w, const char *p, bool *found) {
+    uint64_t h = 1469598103934665603ull;
+    for (const char *c = p; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
+    size_t mask = w->seen_cap - 1, i = (size_t)h & mask, free_at = SIZE_MAX;
+    for (;;) {
+        char *k = w->seen[i].path;
+        if (!k) {
+            *found = false;
+            return free_at != SIZE_MAX ? free_at : i;
+        }
+        if (k == UNI_FSE_GONE) {
+            if (free_at == SIZE_MAX) free_at = i;
+        } else if (!strcmp(k, p)) {
+            *found = true;
+            return i;
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+static bool uni_fse_known(uni_watch *w, const char *p, uint64_t *ino) {
+    if (!w->seen_cap) return false;
+    bool found;
+    size_t i = uni_fse_slot(w, p, &found);
+    if (found) *ino = w->seen[i].ino;
+    return found;
+}
+
+static void uni_fse_remember(uni_watch *w, const char *p, uint64_t ino) {
+    if ((w->seen_used + 1) * 4 > w->seen_cap * 3) {
+        /* Rebuilt with room for twice what is live, which drops the slots of forgotten paths. */
+        uni_fse_seen *old = w->seen;
+        size_t old_cap = w->seen_cap, live = 0;
+        for (size_t j = 0; j < old_cap; j++) live += old[j].path && old[j].path != UNI_FSE_GONE;
+        size_t cap = 64;
+        while (cap < (live + 1) * 2) cap *= 2;
+        w->seen = (uni_fse_seen *)uni_alloc_zeroed(cap, sizeof *w->seen);
+        w->seen_cap = cap;
+        w->seen_used = live;
+        for (size_t j = 0; j < old_cap; j++) {
+            if (!old[j].path || old[j].path == UNI_FSE_GONE) continue;
+            bool found;
+            w->seen[uni_fse_slot(w, old[j].path, &found)] = old[j];
+        }
+        free(old);
+    }
+    bool found;
+    size_t i = uni_fse_slot(w, p, &found);
+    if (!found) {
+        if (!w->seen[i].path) w->seen_used++;
+        w->seen[i].path = uni_watch_join("", p);
+    }
+    w->seen[i].ino = ino;
+}
+
+static void uni_fse_forget(uni_watch *w, const char *p) {
+    if (!w->seen_cap) return;
+    bool found;
+    size_t i = uni_fse_slot(w, p, &found);
+    if (found) {
+        free(w->seen[i].path);
+        w->seen[i].path = UNI_FSE_GONE;
+    }
+}
+
+static bool uni_fse_since_start(uni_watch *w, struct timespec t) {
+    return t.tv_sec > w->start.tv_sec || (t.tv_sec == w->start.tv_sec && t.tv_nsec >= w->start.tv_nsec);
+}
+
+/* Whether the folder of `p` changed since the stream started, as removing from it does. */
+static bool uni_fse_parent_changed(uni_watch *w, const char *p) {
+    const char *slash = strrchr(p, '/');
+    if (!slash) return true;
+    size_t n = slash == p ? 1 : (size_t)(slash - p);
+    char *dir = (char *)uni_alloc(n + 1);
+    memcpy(dir, p, n);
+    dir[n] = 0;
+    struct stat st;
+    bool changed = lstat(dir, &st) != 0 || uni_fse_since_start(w, st.st_mtimespec);
+    free(dir);
+    return changed;
+}
+
+/* One path that exists, with what is on disk: `rename` for half of a move whose other half is
+ * outside the watch, or not seen. */
+static bool uni_fse_present(uni_watch *w, const char *p, const char *shown, const struct stat *st, bool rename) {
+    bool is_dir = S_ISDIR(st->st_mode);
+    uint64_t was;
+    bool known = uni_fse_known(w, p, &was);
+    uni_fse_remember(w, p, (uint64_t)st->st_ino);
+    if (known && was == (uint64_t)st->st_ino) {
+        uni_watch_push(w, 'M', is_dir, shown, NULL);
+    } else if (known) {
+        /* Another file at the path: moved over it, or removed and made again. */
+        if (!rename) uni_watch_push(w, 'D', is_dir, shown, NULL);
+        uni_watch_push(w, 'C', is_dir, shown, NULL);
+    } else if (rename || uni_fse_since_start(w, st->st_birthtimespec)) {
+        uni_watch_push(w, 'C', is_dir, shown, NULL);
+    } else if (uni_fse_since_start(w, st->st_ctimespec)) {
+        uni_watch_push(w, 'M', is_dir, shown, NULL);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* One path that is gone. */
+static bool uni_fse_absent(uni_watch *w, const char *p, const char *shown, uint32_t f) {
+    bool is_dir = (f & UNI_FSE_IS_DIR) != 0;
+    uint64_t was;
+    if (uni_fse_known(w, p, &was)) {
+        uni_fse_forget(w, p);
+    } else if ((f & UNI_FSE_CREATED) || !uni_fse_parent_changed(w, p)) {
+        /* Made and gone before it was reported, or gone before the stream started. */
+        return false;
+    }
+    uni_watch_push(w, 'D', is_dir, shown, NULL);
+    return true;
+}
+
+static void uni_fse_callback_fn(const void *stream, void *info, size_t n, void *paths_, const uint32_t flags[], const uint64_t ids[]) {
+    (void)stream;
+    uni_watch *w = (uni_watch *)info;
+    char **paths = (char **)paths_;
+    /* The events taken already, as the second half of a rename. */
+    bool *done = (bool *)uni_alloc_zeroed(n ? n : 1, sizeof(bool));
+    pthread_mutex_lock(&w->mu);
+    bool any = false;
+    for (size_t i = 0; i < n && !w->closed; i++) {
+        if (done[i]) continue;
+        uint32_t f = flags[i];
+        const char *p = paths[i];
+        if (f & (UNI_FSE_USER_DROPPED | UNI_FSE_KERNEL_DROPPED)) {
+            uni_watch_push(w, 'O', true, w->only ? w->dir : w->shown, NULL);
+            any = true;
+            continue;
+        }
+        if (f & UNI_FSE_ROOT_CHANGED) {
+            struct stat rs;
+            if (lstat(w->real, &rs) != 0) {
+                uni_watch_push(w, 'D', true, w->only ? w->dir : w->shown, NULL);
+                any = true;
+            }
+            continue;
+        }
+        char *shown = uni_fse_shown(w, p);
+        if (f & UNI_FSE_MUST_SCAN) {
+            if (shown || !w->only) uni_watch_push(w, 'O', true, shown ? shown : w->shown, NULL);
+            free(shown);
+            any = true;
+            continue;
+        }
+        /* The root's own changes are its entries', reported one by one. */
+        if (shown && !w->only && !strcmp(shown, w->shown)) {
+            free(shown);
+            continue;
+        }
+        struct stat st;
+        bool exists = lstat(p, &st) == 0;
+        if (f & UNI_FSE_RENAMED) {
+            /* The other half: the next event, or the path that now has the inode of a file
+             * reported at this one. */
+            size_t other = SIZE_MAX;
+            struct stat st2;
+            if (i + 1 < n && !done[i + 1] && (flags[i + 1] & UNI_FSE_RENAMED) && ids[i + 1] == ids[i] + 1 && (lstat(paths[i + 1], &st2) == 0) != exists) {
+                other = i + 1;
+            }
+            uint64_t was;
+            if (other == SIZE_MAX && !exists && uni_fse_known(w, p, &was)) {
+                for (size_t j = i + 1; j < n; j++) {
+                    if (!done[j] && (flags[j] & UNI_FSE_RENAMED) && lstat(paths[j], &st2) == 0 && (uint64_t)st2.st_ino == was) {
+                        other = j;
+                        break;
+                    }
+                }
+            }
+            if (other != SIZE_MAX) {
+                done[other] = true;
+                size_t from_i = exists ? other : i, to_i = exists ? i : other;
+                const struct stat *to_st = exists ? &st : &st2;
+                const char *from_p = paths[from_i], *to_p = paths[to_i];
+                char *shown2 = uni_fse_shown(w, paths[other]);
+                if (shown2 && !w->only && !strcmp(shown2, w->shown)) {
+                    free(shown2);
+                    shown2 = NULL;
+                }
+                char *from = exists ? shown2 : shown, *to = exists ? shown : shown2;
+                bool is_dir = S_ISDIR(to_st->st_mode);
+                uint64_t prior;
+                bool from_known = uni_fse_known(w, from_p, &prior);
+                if (from && to) {
+                    /* Made and moved into place before it was reported, as atomic writes do. */
+                    if (!from_known && (flags[from_i] & UNI_FSE_CREATED)) uni_watch_push(w, 'C', is_dir, from, NULL);
+                    uni_fse_forget(w, from_p);
+                    uni_fse_remember(w, to_p, (uint64_t)to_st->st_ino);
+                    uni_watch_push(w, 'R', is_dir, from, to);
+                    any = true;
+                } else if (from) {
+                    any = uni_fse_absent(w, from_p, from, flags[from_i]) || any;
+                } else {
+                    uni_fse_forget(w, from_p);
+                    if (to) any = uni_fse_present(w, to_p, to, to_st, true) || any;
+                }
+                free(shown);
+                free(shown2);
+                continue;
+            }
+            if (shown) {
+                uint64_t was2;
+                bool same = exists && uni_fse_known(w, p, &was2) && was2 == (uint64_t)st.st_ino;
+                any = (exists ? uni_fse_present(w, p, shown, &st, !same) : uni_fse_absent(w, p, shown, f)) || any;
+            }
+            free(shown);
+            continue;
+        }
+        if (shown) any = (exists ? uni_fse_present(w, p, shown, &st, false) : uni_fse_absent(w, p, shown, f)) || any;
+        free(shown);
+    }
+    int wake = w->wake;
+    pthread_mutex_unlock(&w->mu);
+    free(done);
+    if (any) {
+        char b = 1;
+        ssize_t r = write(wake, &b, 1);
+        (void)r;
+    }
+}
+
+static bool uni_watch_start(uni_watch *w, uni_str path, uni_String *err) {
+    pthread_once(&uni_fse_once, uni_fse_load_once);
+    if (uni_fse.problem) {
+        *err = uni_net_error("watch", path, -1, uni_fse.problem);
+        return false;
+    }
+    char real[PATH_MAX];
+    if (!realpath(w->dir, real)) {
+        *err = uni_io_error("watch", path, errno);
+        return false;
+    }
+    w->real = uni_watch_join("", real);
+    w->real_len = strlen(real);
+    while (w->real_len > 1 && w->real[w->real_len - 1] == '/') w->real[--w->real_len] = 0;
+    int p[2];
+    if (!uni_pipe_open(p)) {
+        *err = uni_io_error("watch", path, errno);
+        return false;
+    }
+    fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+    fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);
+    w->fd = p[0];
+    w->wake = p[1];
+    const void *s = uni_fse.CFStringCreateWithFileSystemRepresentation(NULL, w->real);
+    const void *arr = uni_fse.CFArrayCreate(NULL, &s, 1, uni_fse.kCFTypeArrayCallBacks);
+    uni_fse_context ctx = {0, w, NULL, NULL, NULL};
+    /* No defer (0x2), watch root (0x4), file events (0x10); since now; 10 ms latency, the
+     * coalescing is done by `watch`. What changed before this moment is not reported. */
+    clock_gettime(CLOCK_REALTIME, &w->start);
+    w->stream = uni_fse.FSEventStreamCreate(NULL, uni_fse_callback_fn, &ctx, arr, 0xFFFFFFFFFFFFFFFFull, 0.01, 0x2 | 0x4 | 0x10);
+    uni_fse.CFRelease(arr);
+    uni_fse.CFRelease(s);
+    if (!w->stream) {
+        *err = uni_net_error("watch", path, -1, "FSEvents could not make a stream");
+        return false;
+    }
+    w->q = dispatch_queue_create("uni.watch", DISPATCH_QUEUE_SERIAL);
+    uni_fse.FSEventStreamSetDispatchQueue(w->stream, w->q);
+    if (!uni_fse.FSEventStreamStart(w->stream)) {
+        *err = uni_net_error("watch", path, -1, "FSEvents could not start the stream");
+        return false;
+    }
+    return true;
+}
+
+/* Waits for a callback in progress; none comes after. Called without the lock. */
+static void uni_fse_teardown(void *ctx) {
+    uni_watch *w = (uni_watch *)ctx;
+    uni_fse.FSEventStreamStop(w->stream);
+    uni_fse.FSEventStreamInvalidate(w->stream);
+    uni_fse.FSEventStreamRelease(w->stream);
+    w->stream = NULL;
+}
+
+static void uni_watch_stop(uni_watch *w) {
+    if (w->stream && w->q) dispatch_sync_f(w->q, w, uni_fse_teardown);
+    else if (w->stream) {
+        uni_fse.FSEventStreamInvalidate(w->stream);
+        uni_fse.FSEventStreamRelease(w->stream);
+        w->stream = NULL;
+    }
+}
+
+static void uni_watch_wake(uni_watch *w) {
+    char b = 1;
+    if (w->wake >= 0) {
+        ssize_t r = write(w->wake, &b, 1);
+        (void)r;
+    }
+}
+
+/* Empties the pipe; the records are already in the queue. */
+static void uni_watch_pump(uni_watch *w) {
+    char buf[256];
+    while (read(w->fd, buf, sizeof buf) > 0) {}
+}
+
+static void uni_watch_release(uni_watch *w) {
+    uni_watch_stop(w);
+    if (w->q) dispatch_release(w->q);
+    if (w->wake >= 0) close(w->wake);
+    free(w->real);
+    for (size_t i = 0; i < w->seen_cap; i++) {
+        if (w->seen[i].path != UNI_FSE_GONE) free(w->seen[i].path);
+    }
+    free(w->seen);
+}
+#else
+static bool uni_watch_start(uni_watch *w, uni_str path, uni_String *err) {
+    (void)w;
+    *err = uni_net_error("watch", path, -1, "watching files is not supported on this system");
+    return false;
+}
+static void uni_watch_wake(uni_watch *w) { (void)w; }
+static void uni_watch_stop(uni_watch *w) { (void)w; }
+static void uni_watch_pump(uni_watch *w) { (void)w; }
+static void uni_watch_release(uni_watch *w) { (void)w; }
+#endif
+
+static void uni_watch_free(uni_watch *w) {
+    uni_watch_release(w);
+    if (w->fd >= 0) uni_close(w->fd);
+    uni_string_drop(&w->queue);
+    free(w->dir);
+    free(w->shown);
+    free(w->only);
+    pthread_mutex_destroy(&w->mu);
+    free(w);
+}
+
+/* The name of the system's mechanism, or "" where there is none. */
+static uni_str uni_sys_watch_backend(void) {
+#if defined(__linux__)
+    return (uni_str){(const uint8_t *)"inotify", 7};
+#elif defined(__APPLE__)
+    return (uni_str){(const uint8_t *)"fsevents", 8};
+#else
+    return (uni_str){(const uint8_t *)"", 0};
+#endif
+}
+
+/* A watcher of the folder or file `path`; a folder's subfolders too when `recursive`. */
+static bool uni_sys_watch_open(uni_str path, bool recursive, int64_t *out, uni_String *err) {
+    char *p = uni_cpath(path);
+    struct stat st;
+    if (path.len == 0 || stat(p, &st) != 0) {
+        *err = uni_io_error("watch", path, path.len == 0 ? ENOENT : errno);
+        free(p);
+        return false;
+    }
+    /* Trailing slashes are not part of the name ("/" stays). */
+    size_t len = strlen(p);
+    while (len > 1 && p[len - 1] == '/') p[--len] = 0;
+    uni_watch *w = (uni_watch *)uni_alloc_zeroed(1, sizeof *w);
+    pthread_mutex_init(&w->mu, NULL);
+    w->refs = 1;
+    w->fd = -1;
+    w->recursive = recursive;
+#if defined(__linux__)
+    w->inotify = w->wake = -1;
+#elif defined(__APPLE__)
+    w->wake = -1;
+#endif
+    if (S_ISDIR(st.st_mode)) {
+        w->dir = p;
+        w->shown = uni_watch_join("", p);
+    } else {
+        /* One file: its folder is watched, so that a file replaced by a rename, as editors
+         * save, is still followed. */
+        char *slash = strrchr(p, '/');
+        w->only = uni_watch_join("", slash ? slash + 1 : p);
+        if (slash == p) {
+            w->dir = uni_watch_join("", "/");
+            w->shown = uni_watch_join("", "/");
+        } else if (slash) {
+            *slash = 0;
+            w->dir = uni_watch_join("", p);
+            w->shown = uni_watch_join("", p);
+        } else {
+            w->dir = uni_watch_join("", ".");
+            w->shown = uni_watch_join("", "");
+        }
+        w->recursive = false;
+        free(p);
+    }
+    if (!uni_watch_start(w, path, err)) {
+        uni_watch_free(w);
+        return false;
+    }
+    *out = (int64_t)(intptr_t)w;
+    return true;
+}
+
+/* 1 with the records waiting in `*out`, 0 when there are none, -1 once closed. */
+static int uni_watch_take(uni_watch *w, uni_String *out) {
+    pthread_mutex_lock(&w->mu);
+    if (w->closed) {
+        pthread_mutex_unlock(&w->mu);
+        return -1;
+    }
+    uni_watch_pump(w);
+    int r = 0;
+    if (w->queue.len) {
+        *out = w->queue;
+        w->queue = (uni_String){0};
+        r = 1;
+    }
+    pthread_mutex_unlock(&w->mu);
+    return r;
+}
+
+/* Stops watching and wakes every operation still waiting; the Uni value's reference goes. */
+static void uni_sys_watch_close(int64_t h) {
+    uni_watch *w = (uni_watch *)(intptr_t)h;
+    if (!w) return;
+    pthread_mutex_lock(&w->mu);
+    w->closed = true;
+    pthread_mutex_unlock(&w->mu);
+    uni_watch_stop(w);
+    uni_watch_wake(w);
+    uni_watch_unref(w);
+}
+
+enum { UNI_OP_WATCH = 101 };
+
+static int uni_watchop_attempt(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    uni_watch *w = (uni_watch *)op->ssl;
+    int r = uni_watch_take(w, &op->val);
+    if (r == 0) {
+        op->io.events = POLLIN;
+        return 0;
+    }
+    op->ssl = NULL;
+    uni_watch_unref(w);
+    if (r < 0) return uni_netop_fail(op, "watch for changes", "the watcher was closed");
+    return uni_netop_done(op, true);
+}
+
+/* The time ran out with nothing to report: an empty list, not an error. */
+static void uni_watchop_expire(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    if (op->ssl) uni_watch_unref((uni_watch *)op->ssl);
+    op->ssl = NULL;
+    uni_netop_done(op, true);
+}
+
+static void uni_watchop_cleanup(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    free(op->val.ptr);
+    op->val = (uni_String){0};
+    if (op->ssl) uni_watch_unref((uni_watch *)op->ssl);
+    op->ssl = NULL;
+}
+
+/* Waits up to `timeout_ms` (0: no limit) for records. */
+static void uni_netop_watch(uni_netop *op, int64_t h, int64_t timeout_ms) {
+    uni_watch *w = (uni_watch *)(intptr_t)h;
+    uni_netop_init(op, UNI_OP_WATCH, w->fd, 0, timeout_ms);
+    op->io.attempt = uni_watchop_attempt;
+    op->io.expire = uni_watchop_expire;
+    op->io.cleanup = uni_watchop_cleanup;
+    uni_watch_ref(w);
+    op->ssl = w;
+}
+
+static bool uni_sys_watch_read(int64_t h, int64_t timeout_ms, uni_String *out, uni_String *err) {
+    uni_netop op = {0};
+    uni_netop_watch(&op, h, timeout_ms);
+    return uni_netop_run(&op, NULL, out, err);
 }
 
 /* ---------- compression, through zlib loaded when first needed ---------- */

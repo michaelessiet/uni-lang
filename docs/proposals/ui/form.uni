@@ -1,0 +1,107 @@
+// A form with validation (docs/proposals/ui.md, section 2.3).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ has it driven by `ui.testing`.
+@experimental import ui
+import http
+
+// A labelled field that shows its problem once the person has left it, or when the form asks.
+struct Field implements ui.Component {
+    label: String
+    value: String
+    problem: String? = None
+    show_errors: bool = false
+    kind: ui.FieldKind = Plain
+    on_change: ui.Event<String>
+    @state touched: bool = false
+
+    fn view(self): ui.View<Field> {
+        return Column(gap: 4) {
+            TextField(self.value, label: self.label, kind: self.kind,
+                on_change: (me, text) => me.on_change(text),
+                on_blur: (mut me) => me.touched = true)
+            if self.touched || self.show_errors {
+                if const problem = self.problem {
+                    Text(problem, style: Caption, color: Danger)
+                }
+            }
+        }
+    }
+}
+
+enum Status {
+    Editing
+    Sending
+    Sent
+    Failed(reason: String)
+}
+
+fn name_problem(name: str): String? {
+    return if name.trim().len == 0 { "Enter your name" } else { None }
+}
+
+fn email_problem(email: str): String? {
+    if email.trim().len == 0 {
+        return "Enter your email address"
+    }
+    if !email.contains("@") {
+        return "An email address has an @ in it"
+    }
+    return None
+}
+
+async fn send_signup(name: str, email: str): Result<void> {
+    const body = "name={name}&email={email}"
+    const r = await http.post("https://example.com/signup", body, "application/x-www-form-urlencoded")?
+    if !r.is_success() {
+        return error("the server said {r.status}")
+    }
+}
+
+struct Signup implements ui.Component {
+    name: String = ""
+    email: String = ""
+    show_errors: bool = false
+    status: Status = Editing
+
+    fn submit(mut self) {
+        self.show_errors = true
+        if name_problem(self.name) == None && email_problem(self.email) == None {
+            self.status = Sending
+        }
+    }
+
+    fn finish(mut self, own result: Result<void>) {
+        self.status = match result {
+            Ok(_) => Sent
+            Err(e) => Failed("{e}")
+        }
+    }
+
+    fn view(self): ui.View<Signup> {
+        return Window("Sign up", width: 400, height: 380) {
+            Column(gap: 12, padding: 24) {
+                Text("Create an account", style: Title)
+                Field(label: "Name", value: self.name, problem: name_problem(self.name),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.name = text)
+                Field(label: "Email", value: self.email, kind: Email, problem: email_problem(self.email),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.email = text)
+                Button("Sign up", style: Primary, disabled: self.status == Sending, on_click: Signup.submit)
+                match self.status {
+                    Editing => {}
+                    Sending => {
+                        Spinner()
+                        const name = self.name.copy()
+                        const email = self.email.copy()
+                        Effect(key: "signup", run: () => send_signup(name, email), then: Signup.finish)
+                    }
+                    Sent => Text("Thanks! Check your inbox.", color: Success)
+                    Failed(reason) => Text("Could not sign up: {reason}", color: Danger)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Signup {})
+}

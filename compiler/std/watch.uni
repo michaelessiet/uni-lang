@@ -1,0 +1,350 @@
+//! Watching files and folders for changes made by this program or any other: an editor saving
+//! a file, a build writing its output, a folder removed.
+//!
+//! `open` starts watching a folder, with every folder under it unless `recursive` is false,
+//! or one file. A `Watcher` gives changes in batches: `receive` waits for the next batch in
+//! the event loop beside other tasks, and `receive_blocking` on a thread. A batch is what
+//! happened until nothing more had happened for `debounce_ms`, coalesced so that each path
+//! appears once: a file written several times is modified once, a file created and removed
+//! in the same batch is not there at all, and a file removed and made again, as editors save,
+//! is modified.
+//!
+//! When the system loses changes, because they came faster than the program took them, a
+//! batch holds a `Rescan` event for the folder whose contents must be read again.
+//!
+//! Linux watches with inotify and macOS with FSEvents (`backend` says which). On Linux each
+//! folder of a tree takes one of the system's watches, of which there are a limited number
+//! (`/proc/sys/fs/inotify/max_user_watches`).
+//!
+//! ```uni,no_run
+//! import watch
+//!
+//! async fn main(): Result<void> {
+//!     // Opening walks the tree, which is work for a worker thread.
+//!     const w = await spawn(() => watch.open("src"))?
+//!     while true {
+//!         for e in await w.receive()? {
+//!             print(e)                  // "modified src/main.uni"
+//!         }
+//!     }
+//! }
+//! ```
+import sys
+import time
+
+/// What happened to a path.
+pub enum Kind implements Display {
+    /// It was made, or moved into the watched folder from outside it.
+    Created
+    /// Its contents or its attributes changed.
+    Modified
+    /// It was removed, or moved out of the watched folder.
+    Removed
+    /// It was renamed within the watched folder; the event's `from` is its old path.
+    Renamed
+    /// Changes were lost: what is under the event's path must be read again.
+    Rescan
+
+    /// The kind in lower case, as `created`.
+    pub fn display(self): String {
+        return match self {
+            Created => "created",
+            Modified => "modified",
+            Removed => "removed",
+            Renamed => "renamed",
+            Rescan => "rescan",
+        }
+    }
+}
+
+/// One change. Paths start with the path given to `open`; for a watched file, with its
+/// folder as it was written (nothing for a file in the current folder).
+pub struct Event implements Display {
+    /// What happened.
+    pub kind: Kind
+    /// The path that changed; for `Renamed`, its new path.
+    pub path: String
+    /// For `Renamed`, the old path; `None` for every other kind.
+    pub from: String? = None
+    /// Whether the path is a folder, as far as the system said.
+    pub is_dir: bool = false
+
+    /// The kind and the path, as `modified notes/a.txt` or `renamed a.txt to b.txt`.
+    pub fn display(self): String {
+        if const old = self.from {
+            return "{self.kind} {old} to {self.path}"
+        }
+        return "{self.kind} {self.path}"
+    }
+}
+
+/// The system's watcher, closed when the last copy of the `Watcher` is dropped.
+struct Handle {
+    h: i64 = 0
+
+    fn drop(mut self) {
+        if self.h != 0 {
+            sys.watch_close(self.h)
+        }
+    }
+}
+
+/// Watches a folder or a file. Copies refer to the same watcher.
+pub struct Watcher {
+    handle: Mutex<Handle>
+    debounce_ms: i64
+
+    /// Waits for the next batch of changes, without blocking other tasks. An error once the
+    /// watcher is closed.
+    pub async fn receive(self): Result<List<Event>> {
+        var batch = Batch {}
+        while true {
+            const h = self.id()?
+            const first = await sys.watch_read_async(h, 0)?
+            batch.add(first)
+            if self.debounce_ms > 0 {
+                // Until nothing happens for `debounce_ms`, but no longer than ten times that,
+                // so that a stream of changes still gives batches.
+                const until = time.now_ms() + self.debounce_ms * 10
+                while true {
+                    const left = until - time.now_ms()
+                    if left <= 0 {
+                        break
+                    }
+                    const more = await sys.watch_read_async(h, if left < self.debounce_ms { left } else { self.debounce_ms })?
+                    if more.len == 0 {
+                        break
+                    }
+                    batch.add(more)
+                }
+            }
+            if batch.events.len > 0 {
+                return batch.take()
+            }
+        }
+        return batch.take()
+    }
+
+    /// `receive` for code that is not async: waits on this thread.
+    @blocking
+    pub fn receive_blocking(self): Result<List<Event>> {
+        var batch = Batch {}
+        while true {
+            const h = self.id()?
+            const first = sys.watch_read(h, 0)?
+            batch.add(first)
+            if self.debounce_ms > 0 {
+                const until = time.now_ms() + self.debounce_ms * 10
+                while true {
+                    const left = until - time.now_ms()
+                    if left <= 0 {
+                        break
+                    }
+                    const more = sys.watch_read(h, if left < self.debounce_ms { left } else { self.debounce_ms })?
+                    if more.len == 0 {
+                        break
+                    }
+                    batch.add(more)
+                }
+            }
+            if batch.events.len > 0 {
+                return batch.take()
+            }
+        }
+        return batch.take()
+    }
+
+    /// Stops watching, for every copy. A `receive` that is waiting ends with an error. It takes
+    /// the watcher, as `close` does everywhere.
+    pub fn close(own self) {
+        const h = self.handle.lock().h
+        self.handle.lock().h = 0
+        if h != 0 {
+            sys.watch_close(h)
+        }
+    }
+
+    fn id(self): Result<i64> {
+        const h = self.handle.lock().h
+        if h == 0 {
+            return error("cannot watch for changes: the watcher was closed")
+        }
+        return h
+    }
+}
+
+/// Starts watching `path`: a folder, with the folders under it unless `recursive` is false,
+/// or a file. Changes are given in batches once none has come for `debounce_ms`; with 0,
+/// as soon as they are read.
+///
+/// A file is watched through its folder, so a file that is replaced, as editors and atomic
+/// writes replace it, is still followed, and so is one removed and made again.
+///
+/// ```uni
+/// import file
+/// import fs
+/// const dir = file.temp_dir()?
+/// const w = watch.open(dir, debounce_ms: 20)?
+/// fs.write_text("{dir}/a.txt", "hello")?
+/// const batch = w.receive_blocking()?
+/// assert batch[0].kind == watch.Kind.Created && batch[0].path == "{dir}/a.txt"
+/// w.close()
+/// file.remove_all(dir)?
+/// ```
+@blocking
+pub fn open(path: str, recursive: bool = true, debounce_ms: i64 = 50): Result<Watcher> {
+    const h = sys.watch_open(path, recursive)?
+    return Watcher { handle: Mutex.new(Handle { h: h }), debounce_ms: if debounce_ms < 0 { 0 } else { debounce_ms } }
+}
+
+/// The system's way of watching: `"inotify"` on Linux, `"fsevents"` on macOS, and `""` where
+/// `open` cannot watch.
+pub fn backend(): str {
+    return sys.watch_backend()
+}
+
+/// Changes gathered for one batch, one event per path, in the order each path first changed.
+struct Batch {
+    events: List<Event> = []
+    /// Whether each event still stands; a file created and removed leaves an empty slot.
+    live: List<bool> = []
+    /// The slot of each path's event.
+    at: Map<String, i64> = Map<String, i64>.new()
+
+    /// Adds the records the system gave (see `uni_watch` in the runtime).
+    fn add(mut self, records: [u8]) {
+        var i = 0
+        while i + 2 < records.len {
+            const kind = records[i]
+            const is_dir = records[i + 1] == 49
+            i += 2
+            const (path, after) = cut(records, i)
+            i = after
+            if kind == 82 {
+                const (to, next) = cut(records, i)
+                i = next
+                self.renamed(path, to, is_dir)
+            } else if kind == 67 {
+                self.created(path, is_dir)
+            } else if kind == 77 {
+                self.modified(path, is_dir)
+            } else if kind == 68 {
+                self.removed(path, is_dir)
+            } else if kind == 79 {
+                if self.kind_of(path) != Some(Kind.Rescan) {
+                    self.put(Event { kind: Kind.Rescan, path: path, is_dir: true })
+                }
+            }
+        }
+    }
+
+    fn kind_of(self, path: str): Kind? {
+        const slot = self.at.get(path) ?? return None
+        if !self.live[slot] {
+            return None
+        }
+        return self.events[slot].kind
+    }
+
+    /// Sets the event for its path, keeping the path's place.
+    fn put(mut self, own e: Event) {
+        if const slot = self.at.get(e.path) {
+            const s = slot
+            self.events[s] = e
+            self.live[s] = true
+            return
+        }
+        self.at[e.path.copy()] = self.events.len
+        self.events.push(e)
+        self.live.push(true)
+    }
+
+    fn forget(mut self, path: str) {
+        if const slot = self.at.get(path) {
+            const s = slot
+            self.live[s] = false
+        }
+    }
+
+    fn created(mut self, own path: String, is_dir: bool) {
+        const before = self.kind_of(path)
+        // Removed and made again (an editor's save) is a change to what was there.
+        const kind = if before == Some(Kind.Removed) || before == Some(Kind.Modified) { Kind.Modified } else { Kind.Created }
+        self.put(Event { kind: kind, path: path, is_dir: is_dir })
+    }
+
+    fn modified(mut self, own path: String, is_dir: bool) {
+        const before = self.kind_of(path)
+        if before == Some(Kind.Created) || before == Some(Kind.Renamed) || before == Some(Kind.Rescan) {
+            return
+        }
+        self.put(Event { kind: Kind.Modified, path: path, is_dir: is_dir })
+    }
+
+    fn removed(mut self, own path: String, is_dir: bool) {
+        const before = self.kind_of(path)
+        if before == Some(Kind.Created) {
+            self.forget(path)
+            return
+        }
+        if before == Some(Kind.Renamed) {
+            // Renamed and then removed: the old path is what went.
+            const slot = self.at.get(path) ?? return
+            const s = slot
+            const old = self.events[s].from.copy()
+            self.forget(path)
+            if const o = old {
+                self.put(Event { kind: Kind.Removed, path: o.copy(), is_dir: is_dir })
+            }
+            return
+        }
+        self.put(Event { kind: Kind.Removed, path: path, is_dir: is_dir })
+    }
+
+    fn renamed(mut self, own from: String, own to: String, is_dir: bool) {
+        const before = self.kind_of(from)
+        if before == Some(Kind.Created) {
+            // Made in this batch and moved into place, as atomic writes do.
+            self.forget(from)
+            self.created(to, is_dir)
+            return
+        }
+        var origin = from.copy()
+        if before == Some(Kind.Renamed) {
+            const slot = self.at.get(from) ?? return
+            const s = slot
+            if const o = self.events[s].from {
+                origin = o.copy()
+            }
+        }
+        self.forget(from)
+        if origin == to {
+            self.modified(to, is_dir)
+            return
+        }
+        self.put(Event { kind: Kind.Renamed, path: to, from: origin, is_dir: is_dir })
+    }
+
+    /// The batch's events, emptied.
+    fn take(mut self): List<Event> {
+        var out: List<Event> = []
+        while const e = self.events.pop() {
+            const live = self.live.pop() ?? false
+            if live {
+                out.push(e)
+            }
+        }
+        out.reverse()
+        self.at = Map<String, i64>.new()
+        return out
+    }
+}
+
+/// The text from `start` to the next NUL byte, and where the record after it starts.
+fn cut(records: [u8], start: i64): (String, i64) {
+    var end = start
+    while end < records.len && records[end] != 0 {
+        end += 1
+    }
+    return (String.from_utf8_lossy(records[start..end]), end + 1)
+}

@@ -1,0 +1,6 @@
+error[E0215]: this closure takes `own x`, but the `fn(mut Counter)` expected here lends it to be changed in place, with `mut`
+   --> compiler/tests/errors/closure_own_where_mut.uni:11:19
+    |
+ 11 |     apply(mut c, (own x) => print(x.count))
+    |                   ^^^ declared `own` here
+suggestion: change `own` to `mut`

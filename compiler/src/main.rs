@@ -4,6 +4,7 @@ mod ast;
 mod cache;
 mod check;
 mod cimport;
+mod components;
 mod codegen;
 mod dev;
 mod diag;

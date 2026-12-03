@@ -1,0 +1,186 @@
+// §11.1/component §11.1/state §11.1/written-methods §11.1/call §11.1/call-props §11.1/call-events
+// §11.1/call-children §11.1/call-defaults §11.1/forward §11.1/call-order: components with props,
+// `@state`, events with and without a value, children placed with `Slot`, keys that keep a
+// row's state when rows above it go, events forwarded with `on_toggle: self.on_toggle`, keys
+// bound with `on_key:` and `.on_key`, events that bubble up through two components innermost
+// first, and only the components that changed built again.
+@experimental import ui
+@experimental import ui.testing
+
+// A search field and a button, with its own query (decision 0014's example).
+struct SearchBox implements ui.Component {
+    placeholder: String = "Search"
+    on_search: ui.Event<String>
+    @state query: String = ""
+
+    fn view(self): ui.View<SearchBox> {
+        return Row(gap: 8) {
+            TextField(self.query, placeholder: self.placeholder, grow: 1,
+                on_change: (mut me, text) => me.query = text,
+                on_submit: (me) => me.on_search(me.query))
+            Button("Search", on_click: (me) => me.on_search(me.query))
+        }
+    }
+}
+
+// A titled box around the children its parent gives.
+struct Card implements ui.Component {
+    title: String
+    children: ui.Children
+
+    fn view(self): ui.View<Card> {
+        return Column(gap: 4, padding: 8, background: Surface, radius: 8) {
+            Text(self.title, style: Heading)
+            Slot(self.children)
+        }
+    }
+}
+
+// A row that counts its own clicks, and forwards its toggle to the parent.
+struct Line implements ui.Component {
+    title: String
+    done: bool
+    on_toggle: ui.Event<void>
+    @state clicks: i64 = 0
+
+    fn view(self): ui.View<Line> {
+        return Row(gap: 8) {
+            Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)
+            Button("{self.title} clicked {self.clicks}", on_click: (mut me) => me.clicks += 1)
+        }
+    }
+}
+
+// Events up through two levels: the inner one tells the middle one, which tells the app.
+struct Inner implements ui.Component {
+    on_hit: ui.Event<i64>
+
+    fn view(self): ui.View<Inner> {
+        return Button("hit", on_click: (me) => me.on_hit(7))
+    }
+}
+
+struct Middle implements ui.Component {
+    on_report: ui.Event<String>
+    @state seen: i64 = 0
+
+    fn got(mut self, own n: i64) {
+        self.seen += n
+        self.on_report("middle saw {n}")
+    }
+
+    fn view(self): ui.View<Middle> {
+        return Column() {
+            Text("middle {self.seen}")
+            Inner(on_hit: Middle.got)
+        }
+    }
+}
+
+struct Item {
+    id: i64
+    title: String
+    done: bool = false
+}
+
+struct Library implements ui.Component {
+    books: List<String> = ["Dune", "Emma", "Ulysses", "Middlemarch"]
+    results: List<String> = []
+    items: List<Item> = [Item { id: 1, title: "one" }, Item { id: 2, title: "two" }, Item { id: 3, title: "three" }]
+    log: List<String> = []
+    keys: i64 = 0
+
+    fn show_results(mut self, own query: String) {
+        self.results = self.books.iter().filter((b) => b.contains(query)).map((b) => b.copy()).to_list()
+        self.log.push("searched {query}")
+    }
+
+    fn toggle(mut self, id: i64) {
+        for mut item in self.items {
+            if item.id == id {
+                item.done = !item.done
+            }
+        }
+    }
+
+    fn view(self): ui.View<Library> {
+        return Window("Library", width: 400, height: 500, on_key: [Key("cmd-k", (mut app) => app.keys += 1)]) {
+            Column(gap: 12, padding: 16) {
+                SearchBox(placeholder: "Find a book", on_search: Library.show_results)
+                Card(title: "Results") {
+                    for title in self.results {
+                        Text(title)
+                    }
+                    if self.results.len == 0 {
+                        Text("Nothing yet", color: Muted)
+                    }
+                }
+                for item in self.items {
+                    Line(key: item.id, title: item.title, done: item.done, on_toggle: (mut app) => app.toggle(item.id))
+                }
+                Middle(on_report: (mut app, text) => app.log.push(text))
+            }
+        }
+            .on_key("cmd-j", (mut app) => app.keys += 10)
+    }
+}
+
+fn main() {
+    var app = ui.testing.start(Library {})
+    print(app.layout())
+
+    // Typing changes the search box's own state, and builds only it again.
+    const library_builds = app.builds("Library")
+    app.type_text(role: TextField, label: "Find a book", text: "Em")
+    print("query: {app.text_of(role: TextField)}")
+    print("search box built {app.builds("SearchBox")} times, library {app.builds("Library") - library_builds} more")
+
+    // Enter sends the query up; the library's handler runs, and the library is built again.
+    app.press("enter")
+    print("results: {app.root.results}")
+    print("library built again: {app.builds("Library") > library_builds}")
+    app.expect_text("Emma")
+    app.expect_text("Em")
+    app.click(role: Button, label: "Search")
+    print("log: {app.root.log}")
+
+    // A keyed row keeps its own state when the rows above it go.
+    app.click(text: "three clicked 0")
+    app.click(text: "three clicked 1")
+    app.root.items.remove(0)
+    app.root.items.remove(0)
+    app.refresh()
+    print("after the change: {app.exists(text: "three clicked 2")} {app.count(role: Checkbox)}")
+
+    // The checkbox's toggle is the line's own event, forwarded.
+    app.click(role: Checkbox, label: "three")
+    print("three done: {app.root.items[0].done}")
+
+    // Events bubble up innermost first: the middle component's handler, then the app's.
+    app.click(role: Button, label: "hit")
+    app.expect_text("middle 7")
+    print("log: {app.root.log}")
+
+    // Keys: bound on the window as an argument, and around the view with `.on_key`.
+    app.press("cmd-k")
+    app.press("cmd-j")
+    print("keys: {app.root.keys}")
+
+    // Tab moves the focus through the controls in order.
+    app.press("tab")
+    print("focus: {app.focused()}")
+    app.press("tab")
+    print("focus: {app.focused()}")
+    app.press("shift-tab")
+    print("focus: {app.focused()}")
+    print(app.layout())
+
+    // A component started alone writes down the events it sends.
+    var t = ui.testing.start(SearchBox {})
+    t.type_text(role: TextField, label: "Search", text: "rope\n")
+    print("events: {t.events}")
+    assert t.events == ["on_search(\"rope\")"]
+    var lone = ui.testing.start(Middle {})
+    lone.click(role: Button, label: "hit")
+    print("events: {lone.events}")
+}

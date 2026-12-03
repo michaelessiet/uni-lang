@@ -1,0 +1,9 @@
+// §14/c-fn-convert: a closure that captures a variable cannot be a C function pointer.
+extern fn atexit(callback: extern fn()): i32
+
+fn main() {
+    const name = "uni"
+    unsafe {
+        atexit(() => print(name))
+    }
+}

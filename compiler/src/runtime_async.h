@@ -29,6 +29,7 @@ struct uni_task {
     void *aux;                     /* channel receives: the channel */
     void (*on_cancel)(uni_task *); /* tasks that wait outside the event loop */
     void (*on_release)(uni_task *);/* runs when the last reference goes, before the task is freed */
+    void (*on_take)(uni_task *);   /* channel receives: runs when the value is taken */
     int64_t detached_at;           /* detached tasks: index in `uni_detached` */
     int state;                     /* async functions: where to resume */
     int refs;                      /* the handle and the scheduler */
@@ -196,6 +197,7 @@ static bool uni_task_stops(uni_task *t, uni_task *aw) {
 
 static void *uni_task_take(uni_task *t) {
     t->result_taken = true;
+    if (t->on_take) t->on_take(t);
     return t->result;
 }
 
@@ -500,8 +502,9 @@ static void uni_task_wait(uni_task *t, int line, int col) {
 static void uni_task_wait_done(uni_task *t) {
     t->result_taken = true;
     uni_task_release(t);
-    /* Outside a worker, nothing else frees finished jobs when no event loop runs. */
-    if (!uni_is_worker) uni_take_completions();
+    /* On the main thread, nothing else frees finished jobs when no event loop runs. Only that
+     * thread takes them: a worker, or a thread C started, leaves them to it. */
+    if (uni_is_main) uni_take_completions();
 }
 
 static bool uni_task_is_done(uni_task *t) {

@@ -1,0 +1,14 @@
+// §11.1/view: a component type cannot be generic yet.
+@experimental import ui
+
+struct Holder<T> implements ui.Component {
+    value: T
+
+    fn view(self): ui.View<Holder<T>> {
+        return Text("{self.value}")
+    }
+}
+
+fn main() {
+    ui.run(Holder<i64> { value: 1 })
+}

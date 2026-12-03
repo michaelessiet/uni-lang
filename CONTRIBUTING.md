@@ -60,7 +60,7 @@ builds with every check on. The suites:
 - `warnings`: `compiler/tests/warnings/*.uni` against their `.expected` text and `.json`;
   they must still build, and `uni fix` must leave no warning.
 - `regression_programs`: `compiler/tests/programs/*.uni` (and folders) against their `.out`.
-- `sanitized_programs`: a few of those programs, about cancelled tasks and generic copies,
+- `sanitized_programs`: a few of those programs, about cancelled tasks, generic copies and C calling back,
   again with `--sanitize=address,undefined`, where a C compiler here can build with them.
 - `module_errors`, `module_fixes_compile`: programs of several files that must not
   compile, in `compiler/tests/modules/`.

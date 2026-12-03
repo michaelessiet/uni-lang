@@ -1,0 +1,5 @@
+error[E0137]: `Hello` implements `ui.Component`, so its `view` must be `fn view(self): ui.View<Hello>`
+  --> compiler/tests/errors/component_view_wrong_type.uni:7:8
+   |
+ 7 |     fn view(self): ui.View<i64> {
+   |        ^^^^ it returns `View<i64>`

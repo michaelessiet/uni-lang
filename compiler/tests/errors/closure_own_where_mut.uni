@@ -1,0 +1,12 @@
+struct Counter {
+    count: i64 = 0
+}
+
+fn apply(mut c: Counter, f: fn(mut Counter)) {
+    f(mut c)
+}
+
+fn main() {
+    var c = Counter {}
+    apply(mut c, (own x) => print(x.count))
+}

@@ -1,0 +1,16 @@
+struct Item {
+    id: i64
+    name: String
+}
+
+fn labels(items: [Item]): List<fn(): String> {
+    var out: List<fn(): String> = []
+    for item in items {
+        out.push(() => "{item.id}: {item.name}")
+    }
+    return out
+}
+
+fn main() {
+    print(labels([]).len)
+}

@@ -1,0 +1,116 @@
+// §8.2/closure-modes §8.2/fewer-rights §8.2/field-copies §4/int-as-float §8.2/children-block
+// §9.2/implicit-members: a small view tree in the style of docs/proposals/ui/, built with children
+// blocks and constructors written without their type, sizes given as integers where floats are
+// expected, and handlers that are `fn(mut App)`: closures with assignment bodies, methods by name,
+// and closures in a loop that use `item.id`.
+
+enum Align { Start, Center, End }
+
+enum Tone { Normal, Muted }
+
+struct Item {
+    id: i64
+    title: String
+}
+
+struct App {
+    count: i64 = 0
+    next_id: i64 = 1
+    items: List<Item> = []
+
+    fn add(mut self) {
+        self.items.push(Item { id: self.next_id, title: "item {self.next_id}" })
+        self.next_id += 1
+    }
+
+    fn delete(mut self, id: i64) {
+        self.items.retain((item) => item.id != id)
+    }
+
+    fn report(self) {
+        print("report: {self.count} with {self.items.len} items")
+    }
+}
+
+enum View {
+    TextView(text: String, size: f64, tone: Tone)
+    ButtonView(label: String, on_click: fn(mut App))
+    ColumnView(gap: f64, align: Align, children: List<View>)
+
+    fn Text(text: str, size: f64 = 14, tone: Tone = Normal): View {
+        return TextView(text.copy(), size, tone)
+    }
+
+    fn Button(label: str, own on_click: fn(mut App)): View {
+        return ButtonView(label.copy(), on_click)
+    }
+
+    fn Column(gap: f64 = 0, align: Align = Start, own children: List<View>): View {
+        return ColumnView(gap, align, children)
+    }
+}
+
+fn view(app: App): View {
+    return Column(gap: 12, align: Center) {
+        Text("Count {app.count}", size: 20)
+        Button("+", on_click: (mut a) => a.count += 1)
+        Button("-", on_click: (mut a) => a.count -= 1)
+        Button("double", on_click: (mut a) => a.count *= 2)
+        Button("add", on_click: App.add)
+        Button("report", on_click: App.report)
+        for item in app.items {
+            Column(gap: 4) {
+                Text(item.title, tone: Muted)
+                Button("delete {item.id}", on_click: (mut a) => a.delete(item.id))
+            }
+        }
+        if app.count > 2 {
+            Text("big", size: 1.5 * 10)
+        }
+    }
+}
+
+fn show(v: View, depth: i64) {
+    const pad = "  ".repeat(depth)
+    match v {
+        TextView(text, size, tone) => print("{pad}text {text} {size} {tone == Muted}"),
+        ButtonView(label, _) => print("{pad}button {label}"),
+        ColumnView(gap, align, children) => {
+            print("{pad}column {gap} {align == Center}")
+            for c in children {
+                show(c, depth + 1)
+            }
+        }
+    }
+}
+
+// Runs the handler of the button labelled `label`, as a click would.
+fn click(v: View, label: str, mut app: App): bool {
+    match v {
+        ButtonView(l, on_click) if l == label => {
+            on_click(mut app)
+            return true
+        }
+        ColumnView(_, _, children) => {
+            for c in children {
+                if click(c, label, mut app) {
+                    return true
+                }
+            }
+        }
+        _ => {}
+    }
+    return false
+}
+
+fn main() {
+    var app = App {}
+    for label in ["+", "+", "double", "add", "add", "-", "report", "delete 1"] {
+        // Each click builds the view again from the state, as `ui.run` does.
+        const v = view(app)
+        if !click(v, label, mut app) {
+            print("no button {label}")
+        }
+    }
+    show(view(app), 0)
+}

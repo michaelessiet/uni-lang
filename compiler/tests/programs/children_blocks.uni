@@ -1,0 +1,157 @@
+// §8.2/children-block §8.2/children-elements §8.2/children-control §8.2/children-cost
+// §23/trailing: a block after a call fills a last `List<T>` parameter, whatever the arguments
+// before it, with `if`, `match`, `for` and `while` inside, names declared for the lines after
+// them, `void` calls that add nothing, values moved into the list, a method's last parameter,
+// a generic parameter told by the first value, and `List.of`. `?` in an element leaves the
+// function with the list half made.
+
+enum Kind { File, Folder }
+
+struct Node {
+    name: String
+    kind: Kind = File
+    kids: List<Node> = []
+
+    fn show(self, depth: i64) {
+        const mark = match self.kind {
+            File => "-",
+            Folder => "+",
+        }
+        print("{"  ".repeat(depth)}{mark} {self.name}")
+        for k in self.kids {
+            k.show(depth + 1)
+        }
+    }
+}
+
+fn file(name: str): Node {
+    return Node { name: name.copy() }
+}
+
+fn folder(name: str, open: bool = true, own kids: List<Node> = []): Node {
+    const shown = if open { kids } else { List<Node>.new() }
+    return Node { name: name.copy(), kind: Folder, kids: shown }
+}
+
+fn sum(xs: List<i64>): i64 {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn count<T>(own items: List<T>): i64 {
+    return items.len
+}
+
+struct Menu {
+    lines: List<String> = []
+
+    fn add(mut self, title: str, own entries: List<String>) {
+        self.lines.push("[{title}]")
+        for e in entries {
+            self.lines.push("  {e}")
+        }
+    }
+}
+
+fn parse_all(texts: [str]): Result<i64> {
+    const n = count() {
+        for t in texts {
+            i64.parse(t)?
+        }
+    }
+    return n
+}
+
+fn main() {
+    const names = ["a.txt", "b.txt"]
+    const wide = true
+    const extra = file("moved.txt")
+    const tree = folder("root") {
+        file("first")
+        if wide {
+            file("wide")
+        } else {
+            file("narrow")
+        }
+        for n in names {
+            file(n)
+        }
+        folder("closed", open: false) {
+            file("hidden")
+        }
+        folder(open: true, name: "named") {
+            const inner = "inner"
+            file("{inner}.txt")
+        }
+        print("a void call adds nothing")
+        match names.len {
+            0 => file("none"),
+            1 => print("one"),
+            _ => {
+                file("many")
+                file("more")
+            }
+        }
+        extra
+    }
+    tree.show(0)
+
+    var queue: List<i64> = [3, 2, 1]
+    const evens = [1, 2, 3, 4, 5, 6, 7]
+    print(sum() {
+        10
+        for x in evens {
+            if x == 5 {
+                break
+            }
+            if x % 2 == 1 {
+                continue
+            }
+            x * 100
+        }
+        while const q = queue.pop() {
+            q
+        }
+    })
+
+    const release = false
+    const files = ["main.uni", "lib.uni"]
+    const args = List.of() {
+        "build"
+        if release {
+            "--release"
+        }
+        for f in files {
+            f
+        }
+    }
+    print(args)
+    const owned: List<String> = List.of() {
+        "a"
+        "{args.len} args"
+    }
+    print(owned)
+    print(count() {
+        1.5
+        2.5
+    })
+
+    var menu = Menu {}
+    menu.add("File") {
+        "Open"
+        "Save"
+    }
+    menu.add("Empty") {}
+    for line in menu.lines {
+        print(line)
+    }
+
+    print(parse_all(["1", "2"]) ?? -1)
+    match parse_all(["1", "x", "3"]) {
+        Ok(n) => print(n),
+        Err(e) => print(e.message),
+    }
+}

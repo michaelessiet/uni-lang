@@ -103,6 +103,15 @@ and `bench/uni/bench.uni`:
   written in C, so they cost nothing extra. An `extern fn` gets its own C
   name bound to the symbol with an assembler label, so it never conflicts
   with a header's declaration of the same function.
+- C callbacks and structs (SPEC.md section 14, decision 0012): `extern fn(A): R`
+  function pointer types, read from headers too; a function's name or a closure
+  that captures nothing where one is expected; calls through them in `unsafe`;
+  `@export fn` and `@export("symbol")`; C structs and unions by value, with
+  field access, literals and printing (the dump also lists every record the
+  headers define, with its fields); and `extern struct`. An exported function,
+  or one used as a C function pointer, gets a small C function with C's
+  conventions that calls it (`uni_export_NAME`, bound to the symbol with an
+  assembler label, or `uni_cfn_NAME`), so a large struct reaches it by value.
 - Programs of several files (`import shapes.circle`, `import a.b as x`,
   `import a.b.{p, q as r}`, `pub` items, fields and methods), found from the project root (the folder
   with `uni.toml`, or the entry file's folder) by `modules.rs`. All files are
@@ -160,6 +169,19 @@ and `bench/uni/bench.uni`:
 - Returned views (`fn longest(tracks: [Track]): &Track`), compiled to a
   pointer into the caller's data.
 - Closures, `fn(A): R` values and trailing blocks (`repeat(3) { ... }`).
+  A block after a call whose last parameter is a `List<T>` is a children block,
+  one element per line with `if`, `match`, `for` and `while` inside, built as
+  one pre-sized list (`List.of() { ... }` gives it as a value).
+- Implicit members: a variant or a PascalCase constructor (a static function
+  returning its own type) written without its type where the type is expected
+  (`align: Center`, `return Sent`, `wait(Seconds(5))`), and fields of function
+  type called as methods (`listener.on_event(e)`).
+- Component types, with the experimental `ui` module (SPEC.md section 11.1):
+  a struct that implements `ui.Component` is called like an element where a
+  `ui.View<P>` is expected, through a constructor derived from its fields
+  (`check/components.rs`); `@state` fields; and three methods the compiler
+  writes for each component as Uni text parsed into its struct before checking
+  (`components.rs`), so the framework can keep it without knowing its type.
   A closure passed to an ordinary parameter is borrowed: it uses the variables
   around it in place and can modify them. One that is returned, stored or bound
   to a name is owned: it moves or copies what it captures into one allocation,
@@ -185,9 +207,8 @@ and `bench/uni/bench.uni`:
 
 Not yet, each reported as `E0900` rather than miscompiled: generic
 interfaces, the `Iterator` interface, `&mut T` returns,
-nested tuple bindings, `@export`, fields of C structs, function pointers to
-and from C, and Windows. Every runnable example compiles. Trailing blocks need
-parentheses before them (`ui.row { }` without `()` is part of the UI draft).
+nested tuple bindings, array fields and bit-fields of C structs, and Windows. Every runnable example compiles. Trailing blocks and
+children blocks need parentheses before them (`row() { }`).
 
 Known gaps in checking:
 
@@ -244,10 +265,12 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0134 | An interface method without `self` |
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
+| E0137 | A component type whose `view` is missing or is not `fn view(self): ui.View<C>` |
 | E0138 | Copying a value that holds a closure, or boxing one as `any I` |
 | E0141 | A `drop` method that is not `fn drop(mut self)`, or a `copy` of a type with `drop` that is not `fn copy(self): T` |
 | E0140 | A `match` guard that moves a value |
 | E0145 | `Type.from(value)` that fits none, or several, of the type's `from` functions |
+| E0148 | A variant or constructor written without its type that both sides of an expected `Result<T, E>` have (suggestions: write either type) |
 | E0158 | One mutex locked twice in one statement |
 | E0201 | Modifying a `const` binding (safe fix: `var`) |
 | E0202 | A `mut` parameter passed without `mut` (safe fix) |
@@ -267,7 +290,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
 | E0304 | Returning a view of a local or a temporary |
-| E0305 | A view variable given an owned value, or assigned a temporary |
+| E0305 | A view variable given an owned value, or assigned a temporary or a value of a block nested inside its own |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
 | E0310 | Moving a field or a `match` binding out of a value whose type has `drop` |
@@ -279,8 +302,11 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0402 | A function that does not return on every path |
 | E0403 | `break` or `continue` outside a loop |
 | E0404 | `?` in a function that cannot return the failure |
-| E0405 | `return` inside a trailing block or an iterator closure |
+| E0405 | `return` inside a trailing block or an iterator closure; an assignment, `return`, `defer`, `select`, `await`, or a `break` or `continue` that leaves it, in a children block |
 | E0406 | `?` inside `defer` |
+| E0407 | A line of a children block whose value is neither the list's element type nor `void` |
+| E0408 | A component type called where no `ui.View` is expected |
+| E0409 | A component placed by a parent changing one of its props |
 | E0501 | Unknown module, or a missing file for `import a.b` |
 | E0502 | No `main` |
 | E0503 | `main` with the wrong signature |
@@ -289,12 +315,13 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0506 | A private item used from another file (safe fix: add `pub`, for files of the project) |
 | E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
 | E0508 | A private field, method or static function of a type used from another file (safe fix: add `pub`), or a struct literal there that cannot give a private field |
-| E0601 | A raw pointer operation, `alloc`, `free` or `Arena` outside `unsafe` |
+| E0601 | A raw pointer operation, `alloc`, `free`, `Arena` or a call through a C function pointer outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
-| E0603 | A C name the headers do not declare, or whose type Uni cannot express |
+| E0603 | A C name the headers do not declare, or whose type Uni cannot express; a field of a C struct Uni cannot reach |
 | E0604 | C headers that cannot be read (missing header, or clang not installed) |
-| E0605 | A type an `extern fn` or a variadic C argument cannot take |
-| E0606 | A C struct used by value instead of behind a pointer |
+| E0605 | A type an `extern fn`, `@export fn`, `extern fn(...)` type, `extern struct` or variadic C argument cannot take |
+| E0606 | A C struct the headers only declare, used by value instead of behind a pointer |
+| E0607 | A closure that captures, a `fn` value, or a function C cannot call, where a C function pointer is expected |
 | E0701 | `await` outside an `async fn`, or inside a closure |
 | E0702 | Calling a blocking function from one not marked `@blocking` (safe fix) |
 | E0703 | An `async fn` that blocks, or is marked `@blocking` |

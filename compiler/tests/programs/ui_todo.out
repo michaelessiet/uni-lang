@@ -1,0 +1,5 @@
+ok      adding items
+ok      toggling and deleting, through the row's events
+ok      deleting the first item keeps the second's row
+ok      an empty draft adds nothing
+4 passed, 0 failed

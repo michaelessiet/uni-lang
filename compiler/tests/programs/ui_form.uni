@@ -1,0 +1,133 @@
+// uni: test
+// The sign-up form of docs/proposals/ui/form.uni under `ui.testing`: a `Field` component with
+// `@state touched`, set by its `on_blur`, problems shown once a field is left, and an `Effect`
+// given its result. §11.1/state §11.1/call-defaults
+@experimental import ui
+import http
+
+// A labelled field that shows its problem once the person has left it, or when the form asks.
+struct Field implements ui.Component {
+    label: String
+    value: String
+    problem: String? = None
+    show_errors: bool = false
+    kind: ui.FieldKind = Plain
+    on_change: ui.Event<String>
+    @state touched: bool = false
+
+    fn view(self): ui.View<Field> {
+        return Column(gap: 4) {
+            TextField(self.value, label: self.label, kind: self.kind,
+                on_change: (me, text) => me.on_change(text),
+                on_blur: (mut me) => me.touched = true)
+            if self.touched || self.show_errors {
+                if const problem = self.problem {
+                    Text(problem, style: Caption, color: Danger)
+                }
+            }
+        }
+    }
+}
+
+enum Status {
+    Editing
+    Sending
+    Sent
+    Failed(reason: String)
+}
+
+fn name_problem(name: str): String? {
+    return if name.trim().len == 0 { "Enter your name" } else { None }
+}
+
+fn email_problem(email: str): String? {
+    if email.trim().len == 0 {
+        return "Enter your email address"
+    }
+    if !email.contains("@") {
+        return "An email address has an @ in it"
+    }
+    return None
+}
+
+async fn send_signup(name: str, email: str): Result<void> {
+    const body = "name={name}&email={email}"
+    const r = await http.post("https://example.com/signup", body, "application/x-www-form-urlencoded")?
+    if !r.is_success() {
+        return error("the server said {r.status}")
+    }
+}
+
+struct Signup implements ui.Component {
+    name: String = ""
+    email: String = ""
+    show_errors: bool = false
+    status: Status = Editing
+
+    fn submit(mut self) {
+        self.show_errors = true
+        if name_problem(self.name) == None && email_problem(self.email) == None {
+            self.status = Sending
+        }
+    }
+
+    fn finish(mut self, own result: Result<void>) {
+        self.status = match result {
+            Ok(_) => Sent
+            Err(e) => Failed("{e}")
+        }
+    }
+
+    fn view(self): ui.View<Signup> {
+        return Window("Sign up", width: 400, height: 380) {
+            Column(gap: 12, padding: 24) {
+                Text("Create an account", style: Title)
+                Field(label: "Name", value: self.name, problem: name_problem(self.name),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.name = text)
+                Field(label: "Email", value: self.email, kind: Email, problem: email_problem(self.email),
+                    show_errors: self.show_errors, on_change: (mut app, text) => app.email = text)
+                Button("Sign up", style: Primary, disabled: self.status == Sending, on_click: Signup.submit)
+                match self.status {
+                    Editing => {}
+                    Sending => {
+                        Spinner()
+                        const name = self.name.copy()
+                        const email = self.email.copy()
+                        Effect(key: "signup", run: () => send_signup(name, email), then: Signup.finish)
+                    }
+                    Sent => Text("Thanks! Check your inbox.", color: Success)
+                    Failed(reason) => Text("Could not sign up: {reason}", color: Danger)
+                }
+            }
+        }
+    }
+}
+
+@experimental import ui.testing
+
+test "the form shows problems, then signs up" {
+    var app = ui.testing.start(Signup {})
+    app.click(role: Button, label: "Sign up")
+    app.expect_text("Enter your name")
+    app.expect_text("Enter your email address")
+    app.type_text(role: TextField, label: "Name", text: "Ada")
+    app.type_text(role: TextField, label: "Email", text: "ada")
+    app.expect_text("An email address has an @ in it")
+    app.type_text(role: TextField, label: "Email", text: "@example.com")
+    app.click(role: Button, label: "Sign up")
+    print("effects: {app.effects()}")
+    print(app.layout())
+    app.finish_effect("signup", signed_up())
+    app.expect_text("Thanks! Check your inbox.")
+    print("effects: {app.effects()}")
+}
+
+test "a field shows its problem once it is left" {
+    var app = ui.testing.start(Signup {})
+    app.click(role: TextField, label: "Name")
+    print("before leaving: {app.exists(text: "Enter your name")}")
+    app.press("tab")
+    print("after leaving: {app.exists(text: "Enter your name")}")
+}
+
+fn signed_up(): Result<void> {}

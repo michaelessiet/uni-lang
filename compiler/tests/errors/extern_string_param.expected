@@ -2,4 +2,4 @@ error[E0605]: an `extern fn` cannot take `String`
   --> compiler/tests/errors/extern_string_param.uni:1:16
    |
  1 | extern fn puts(text: String): i32
-   |                ^^^^ C functions take numbers, `bool` and raw pointers, passed by value
+   |                ^^^^ C takes numbers, `bool`, raw pointers, `extern fn` pointers and C structs (a header's, or an `extern struct`), by value

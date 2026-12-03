@@ -1,0 +1,5 @@
+error[E0006]: this function cannot be exported as `uni_area`
+  --> compiler/tests/conformance/14_export_symbol.uni:3:1
+   |
+ 3 | @export("uni_area")
+   | ^^^^^^^^^^^^^^^^^^^ `uni_area` is reserved: `main` and names starting with `uni_` or `fn_` belong to the generated C

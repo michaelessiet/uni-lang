@@ -236,7 +236,13 @@ fn is_upper(s: &str) -> bool {
 fn names_follow_their_case() {
     let mut bad = vec![];
     for i in items() {
+        // A constructor, a static function that gives its own type, may be PascalCase as a
+        // variant is (SPEC.md section 9.2): `Edges.All(Points(8))`.
+        let owner = i.parent().rsplit('.').next().unwrap_or("");
+        let constructor = i.kind == "method" && i.params().first().map(|p| p.name != "self").unwrap_or(true) && i.ret() == owner;
+        let constructor = constructor || (i.kind == "method" && is_pascal(i.name()) && !i.decl().contains("(self") && i.decl().contains(&format!("): {}<", owner)));
         let ok = match i.kind.as_str() {
+            "method" if constructor => is_snake(i.name()) || is_pascal(i.name()),
             "function" | "method" | "field" => is_snake(i.name()),
             "struct" | "enum" | "interface" | "type" | "variant" => is_pascal(i.name()),
             "constant" => is_upper(i.name()),

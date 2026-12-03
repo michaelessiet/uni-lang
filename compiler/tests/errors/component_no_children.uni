@@ -1,0 +1,24 @@
+// §11.1/call-children: only a component with a `children` field takes a block.
+@experimental import ui
+
+struct Line implements ui.Component {
+    title: String
+
+    fn view(self): ui.View<Line> {
+        return Text(self.title)
+    }
+}
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column() {
+            Line(title: "milk") {
+                Text("inside")
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

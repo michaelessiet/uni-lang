@@ -1,0 +1,8 @@
+error[E0407]: expected an element of type `i64`, or a call that returns nothing, found `Result<i64>`
+   --> compiler/tests/errors/children_result_element.uni:13:9
+    |
+  2 | fn total(own items: List<i64>): i64 {
+    |          --------- `items` is a list of `i64`
+ 13 |         i64.parse("2")
+    |         ^^^^^^^^^^^^^^ each line of this block adds an element to `items`
+suggestion: pass the error to the caller: add `?` after `i64.parse("2")`

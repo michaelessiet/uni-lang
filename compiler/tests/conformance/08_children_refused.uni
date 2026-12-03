@@ -1,0 +1,13 @@
+// §8.2/children-refused: a children block lists the elements of a list; it cannot assign,
+// `return`, `defer`, `select` or `await` (E0405).
+fn total(own items: List<i64>): i64 {
+    return items.len
+}
+
+fn main() {
+    var seen = 0
+    print(total() {
+        1
+        seen += 1
+    })
+}

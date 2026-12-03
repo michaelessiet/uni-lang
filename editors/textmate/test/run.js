@@ -1,7 +1,7 @@
 // Tests for the Uni TextMate grammar. Run with `npm test` in editors/textmate.
 //
-// 1. Every .uni file in the examples, the standard library and the compiler's test programs
-//    is tokenized. Nothing may throw, and the rule stack must be back at the base at the end
+// 1. Every .uni file in the examples, the standard library, the compiler's test programs and
+//    conformance suite, and the interface proposal's examples is tokenized. Nothing may throw, and the rule stack must be back at the base at the end
 //    of each file: a string or an interpolation that leaks would colour the rest of a file.
 // 2. Fixture lines are tokenized and the scopes of chosen tokens are checked.
 'use strict';
@@ -332,6 +332,30 @@ const cases = [
         ],
     },
     {
+        name: 'C interop: @export, extern struct and C function pointers',
+        src: [
+            '@export("lib_scale")',
+            'extern struct Vec2 { x: f32 }',
+            'extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)',
+            'const r = c.CGRect { origin: o }',
+            'h.* = p.*',
+        ],
+        checks: [
+            ['@', ['punctuation.definition.attribute']],
+            ['export', ['entity.other.attribute-name'], ['storage.modifier']],
+            ['lib_scale', ['string.quoted.double']],
+            ['extern', ['storage.type']],
+            ['struct', ['storage.type.struct']],
+            ['Vec2', ['entity.name.type.struct']],
+            ['f32', ['support.type.primitive']],
+            ['sort', ['entity.name.function']],
+            ['extern#3', ['storage.type']],
+            ['fn#2', ['storage.type.function'], ['entity.name.function']],
+            ['i32', ['support.type.primitive']],
+            ['CGRect', ['entity.name.type'], ['entity.name.type.struct']],
+        ],
+    },
+    {
         name: 'imports',
         src: ['import notes.store as st // comment', 'import lib.geo.{Hidden as H}', 'import c "math.h" link "m"', 'import pkg colors'],
         checks: [
@@ -377,6 +401,105 @@ const cases = [
             ['=>', ['keyword.operator.arrow']],
         ],
     },
+    {
+        name: 'implicit members: a PascalCase name alone where a value goes',
+        src: [
+            'fn place(text: str, align: Align = Start): Status {',
+            '    place("title", align: Center)',
+            '    const a: Align = End',
+            '    if a == Center { return Sent }',
+            '    const levels = [Info, Warning, MAX_LEVEL]',
+            '    const t = match a { Start => Finish, _ => Other }',
+            '    return Sent',
+            '}',
+        ],
+        checks: [
+            ['Align', ['entity.name.type'], ['variable.other.enummember']],
+            ['Start', ['variable.other.enummember']],
+            ['Status', ['entity.name.type'], ['variable.other.enummember']],
+            ['Center', ['variable.other.enummember']],
+            ['Align#2', ['entity.name.type'], ['variable.other.enummember']],
+            ['End', ['variable.other.enummember']],
+            ['Center#2', ['variable.other.enummember']],
+            ['Sent', ['variable.other.enummember']],
+            ['return', ['keyword.control']],
+            ['Info', ['variable.other.enummember']],
+            ['Warning', ['variable.other.enummember']],
+            ['MAX_LEVEL', ['variable.other.constant']],
+            ['Finish', ['variable.other.enummember']],
+            ['Other', ['variable.other.enummember']],
+            ['Sent#2', ['variable.other.enummember']],
+        ],
+    },
+    {
+        name: 'children blocks and calls of constructors',
+        src: [
+            'const v = Window("Clock") {',
+            '    Text("Hi", size: 20)',
+            '    Divider',
+            '    if open { Badge(Seconds(1).plus(Millis(500))) }',
+            '    Checkbox(on, label: "x", on_toggle: (me) => me.on_toggle())',
+            '}',
+        ],
+        checks: [
+            ['Checkbox', ['entity.name.function.constructor'], ['variable.other.enummember']],
+            ['on_toggle#2', ['entity.name.function.method.call']],
+            ['Window', ['entity.name.function.constructor']],
+            ['Text', ['entity.name.function.constructor']],
+            ['Divider', ['variable.other.enummember']],
+            ['Badge', ['entity.name.function.constructor']],
+            ['Seconds', ['entity.name.function.constructor']],
+            ['plus', ['entity.name.function.method.call']],
+            ['Millis', ['entity.name.function.constructor']],
+        ],
+    },
+    {
+        name: 'constructors, field attributes, and parameters and fields that are not members',
+        src: [
+            'struct Duration implements ui.Component {',
+            '    @state ms: i64 = 0',
+            '    fn Seconds(n: i64, unit: Unit): Duration {',
+            '        return Duration { ms: n }',
+            '    }',
+            '}',
+            'enum Shape {',
+            '    Pair(first: Point, second: Point)',
+            '}',
+        ],
+        checks: [
+            ['implements', ['keyword.other.implements']],
+            ['@', ['punctuation.definition.attribute']],
+            ['state', ['entity.other.attribute-name']],
+            ['Seconds', ['entity.name.function.constructor']],
+            ['Unit', ['entity.name.type'], ['variable.other.enummember']],
+            ['Pair', ['variable.other.enummember']],
+            ['Point', ['entity.name.type'], ['variable.other.enummember']],
+            ['Point#2', ['entity.name.type'], ['variable.other.enummember']],
+        ],
+    },
+    {
+        name: 'modes in fn types and closures, assignment bodies, method values and field calls',
+        src: [
+            'struct Button {',
+            '    on_click: fn(mut Counter, own String): bool',
+            '    cb: extern fn(*void): i32',
+            '}',
+            'const bump = (mut s: Counter, own t: String) => s.count += 1',
+            'const inc: fn(mut Counter) = Counter.increment',
+            'listener.on_event(e)',
+        ],
+        checks: [
+            ['mut', ['storage.modifier']],
+            ['own', ['storage.modifier']],
+            ['mut#2', ['storage.modifier']],
+            ['Counter#2', ['entity.name.type'], ['variable.other.enummember']],
+            ['own#2', ['storage.modifier']],
+            ['+=', ['keyword.operator.assignment.compound']],
+            ['Counter#4', ['entity.name.type']],
+            ['increment', ['entity.name.function.method'], ['entity.name.function.method.call']],
+            ['on_event', ['entity.name.function.method.call']],
+        ],
+    },
 ];
 
 function hasScope(scopes, wanted) {
@@ -414,6 +537,11 @@ async function main() {
         ...uniFiles(path.join(root, 'examples'), [path.join(root, 'examples', 'errors'), path.join(root, 'examples', 'draft')]),
         ...uniFiles(path.join(root, 'compiler', 'std'), []),
         ...uniFiles(path.join(root, 'compiler', 'tests', 'programs'), []),
+        // A conformance program with a `.expected` is meant not to compile.
+        ...uniFiles(path.join(root, 'compiler', 'tests', 'conformance'), []).filter(
+            (f) => !fs.existsSync(f.replace(/\.uni$/, '.expected')),
+        ),
+        ...uniFiles(path.join(root, 'docs', 'proposals', 'ui'), []),
     ];
     if (files.length === 0) fail('no .uni files found to tokenize');
     let lineCount = 0;

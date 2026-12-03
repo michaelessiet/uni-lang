@@ -1,0 +1,7 @@
+error[E0307]: this closure keeps `item`, which is a view, so it cannot outlive it
+  --> compiler/tests/errors/closure_captures_view_field.uni:9:18
+   |
+ 8 |     for item in items {
+   |         ---- `item` refers to data owned elsewhere; capture a `.copy()` of what the closure needs instead (it copies the plain fields it reads, such as numbers, by itself)
+ 9 |         out.push(() => "{item.id}: {item.name}")
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a returned or stored closure owns what it captures

@@ -1,0 +1,10 @@
+// §8.2/closure-modes: a closure parameter written `mut` must be `mut` in the `fn` type expected.
+fn each(items: [i64], f: fn(i64)) {
+    for x in items {
+        f(x)
+    }
+}
+
+fn main() {
+    each([1, 2], (mut x) => print(x))
+}

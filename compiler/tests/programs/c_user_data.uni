@@ -1,0 +1,92 @@
+// §14/c-fn-user-data §14/c-fn-convert §14/pointer-move §14/alloc: a C library calls back
+// with the user data it was given: a struct on the caller's stack for a callback that runs at
+// once, memory from `alloc` that C frees with `c.free` (a C function as a pointer), and the
+// standard pattern for a closure, kept in an `alloc`ed struct that one function, capturing
+// nothing, calls through. The closure moves into the memory, and moves out of it to be dropped.
+import c "c_user_data.h"
+
+struct Totals {
+    count: i64
+    sum: i64
+}
+
+struct Counter {
+    hits: i64
+}
+
+// What a closure-based listener keeps: the closure, which owns what it captured.
+struct Handler {
+    run: fn(i32)
+}
+
+fn add_to_totals(data: *void, value: i32) {
+    unsafe {
+        const t = data as *Totals
+        t.count += 1
+        t.sum += value as i64
+    }
+}
+
+fn count_hit(data: *void, event: i32) {
+    unsafe {
+        const counter = data as *Counter
+        counter.hits += event as i64
+    }
+}
+
+// The one function C calls for every closure-based listener: the closure is the data.
+fn call_handler(data: *void, event: i32) {
+    unsafe {
+        const h = data as *Handler
+        const run = h.run
+        run(event)
+    }
+}
+
+// Ends a closure-based listener: the handler moves out of the memory, which is freed, and
+// its closure, with what the closure captured, is dropped at the end of `end`.
+fn release_handler(data: *void) {
+    unsafe {
+        const h = data as *Handler
+        end(h.*)
+        free(h)
+    }
+}
+
+fn end(own handler: Handler) {
+    print("released a handler")
+}
+
+fn listen(e: *c.emitter, own run: fn(i32)) {
+    unsafe {
+        const h = alloc<Handler>(1)
+        h.* = Handler { run: run }
+        c.emitter_listen(e, call_handler, h, release_handler)
+    }
+}
+
+fn main() {
+    var totals = Totals { count: 0, sum: 0 }
+    unsafe {
+        c.for_each_value(1, 10, add_to_totals, &totals)
+    }
+    print("{totals.count} values, sum {totals.sum}")
+
+    const log = shared mut Totals { count: 0, sum: 0 }
+    unsafe {
+        const e = c.emitter_new()
+        const counter = alloc<Counter>(1)
+        counter.* = Counter { hits: 0 }
+        c.emitter_listen(e, count_hit, counter, c.free)
+        listen(e, (event) => {
+            log.count += 1
+            log.sum += event as i64
+        })
+        listen(e, (event) => print("event {event}"))
+        c.emitter_emit(e, 3)
+        c.emitter_emit(e, 4)
+        print("hits {counter.hits}")
+        c.emitter_free(e)
+    }
+    print("{log.count} events, sum {log.sum}")
+}

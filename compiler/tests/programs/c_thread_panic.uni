@@ -1,0 +1,17 @@
+// exit: 101
+// §14/export-panic: a panic in a Uni function that C called, here on a thread C started,
+// ends the whole program with status 101, as a panic anywhere does; nothing unwinds through C.
+import c "c_threads.h"
+
+fn on_tick(data: *void, tick: i32) {
+    const limits = [10, 20]
+    print("tick {tick}")
+    print(limits[tick as i64 + 2])
+}
+
+fn main() {
+    unsafe {
+        c.run_on_new_thread(on_tick, null)
+    }
+    print("not reached")
+}

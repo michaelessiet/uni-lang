@@ -269,3 +269,100 @@ test("attributes with arguments, on fields, variants and imports; pub fields; mu
   assert.deepEqual(nodeNames(text, ["ImportDeclaration", "FieldDeclaration", "Variant", "VariableDeclaration"]),
     ["ImportDeclaration", "FieldDeclaration", "FieldDeclaration", "Variant", "Variant", "VariableDeclaration"])
 })
+
+test("C interop: @export, extern struct, C function pointer types and C struct literals", () => {
+  const text = [
+    "@export(\"lib_scale\")",
+    "fn scale(value: i64): i64 { return value }",
+    "extern struct Span {",
+    "    start: i64",
+    "    end: i64 = -1",
+    "    fn len(self): i64 { return self.end - self.start }",
+    "}",
+    "extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)",
+    "fn main() {",
+    "    unsafe {",
+    "        var compare: extern fn(*void, *void): i32 = null",
+    "        const r = c.CGRect { size: c.CGSize { width: 4.0 } }",
+    "        h.* = Handler { run: run }",
+    "        print((a as *i64).*)",
+    "    }",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  const spans = highlight(text)
+  const cls = token => spans.find(s => s.text == token).cls
+  assert.equal(cls("export"), "attribute")
+  assert.equal(cls("extern"), "keyword definition")
+  assert.equal(cls("Span"), "type-definition")
+  assert.equal(cls("start"), "field-definition")
+  assert.deepEqual(nodeNames(text, ["StructDeclaration", "ExternDeclaration", "FunctionType", "StructLiteral"]),
+    ["StructDeclaration", "ExternDeclaration", "FunctionType", "FunctionType", "StructLiteral", "StructLiteral", "StructLiteral"])
+})
+
+test("children blocks, implicit members and constructors", () => {
+  assert.equal(classOf("Window", 'Window("Clock")'), "type")
+  assert.equal(classOf("Center", "align: Center"), "atom")
+  assert.equal(classOf("Divider", "        Divider"), "atom")
+  assert.equal(classOf("Stopped", "== Stopped"), "atom")
+  assert.equal(classOf("Info", "[Info, Warning]"), "atom")
+  assert.equal(classOf("Warning", "[Info, Warning]"), "atom")
+  assert.equal(classOf("Seconds", "fn Seconds"), "type-definition")
+  assert.equal(classOf("Clock", "): Clock { return Clock {"), "type")
+  const text = [
+    "fn main(): Status {",
+    "    const file = menu(\"File\") {",
+    "        \"Open\"",
+    "        Text(\"Hi\")",
+    "        Divider",
+    "        if dirty { \"Save\" }",
+    "        for name in recent { \"Open {name}\" }",
+    "        while more() { next() }",
+    "        match level { Info => \"i\", _ => \"o\" }",
+    "    }",
+    "    const xs = List.of() { 1 }",
+    "    wait(Seconds(1).plus(Millis(500)))",
+    "    return Sent",
+    "}",
+    "struct Duration {",
+    "    ms: i64",
+    "    fn Seconds(n: i64): Duration { return Duration { ms: n * 1000 } }",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  assert.deepEqual(nodeNames(text, ["ConstructorName", "FunctionName"]), ["FunctionName", "ConstructorName"])
+  const spans = highlight(text)
+  assert.equal(spans.find(s => s.text == "Sent").cls, "atom")
+})
+
+test("modes in fn types and closures, assignment bodies, method values and field calls", () => {
+  assert.equal(classOf("mut", "fn(mut Clock, own"), "keyword modifier")
+  assert.equal(classOf("own", "own String): bool"), "keyword modifier")
+  assert.equal(classOf("mut", "(mut app) =>"), "keyword modifier")
+  assert.equal(classOf("app", "(mut app) =>"), "variable-definition")
+  assert.equal(classOf("own", "own why"), "keyword modifier")
+  assert.equal(classOf("reset", "Clock.reset"), "property")
+  assert.equal(classOf("on_tick", "c.on_tick("), "method-call")
+  assert.equal(classOf("state", "@state"), "attribute")
+  const text = [
+    "struct H {",
+    "    on_click: fn(mut Counter)",
+    "    run: fn(mut S, own T): R",
+    "    cb: extern fn(*void): i32",
+    "}",
+    "fn main() {",
+    "    const a = (mut s) => s.count += 1",
+    "    const b = (own x) => keep(x)",
+    "    const c = (mut s: Counter, own t: String) => s.name = t",
+    "    const inc: fn(mut Counter) = Counter.increment",
+    "    const clear = Stack<i64>.clear",
+    "    listener.on_event(e)",
+    "}"
+  ].join("\n")
+  assert.deepEqual(errorNodes(text), [])
+  assert.deepEqual(nodeNames(text, ["ClosureExpression", "AssignStatement"]),
+    ["ClosureExpression", "AssignStatement", "ClosureExpression", "ClosureExpression", "AssignStatement"])
+  assert.deepEqual(nodeNames(text, ["FunctionType"]), ["FunctionType", "FunctionType", "FunctionType", "FunctionType"])
+  // An `extern fn` type's parameters have no modes.
+  assert.notDeepEqual(errorNodes("struct C {\n    cb: extern fn(mut i64)\n}"), [])
+})

@@ -1,0 +1,6 @@
+error[E0003]: only a constructor, a static function that returns `Duration`, may have a PascalCase name
+  --> compiler/tests/errors/constructor_wrong_result.uni:5:8
+   |
+ 5 |     fn Seconds(n: i64): i64 {
+   |        ^^^^^^^ found `Seconds`
+fix: rename `Seconds` to `seconds` (2 places)

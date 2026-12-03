@@ -119,6 +119,46 @@ test("select, if const, ?? return, own self, attributes with arguments", () => {
   assert.equal(scope("select", "select = 1"), null)
 })
 
+test("C interop: @export, extern struct, C function pointer types, C struct literals", () => {
+  assert.equal(scopeOf("@export", '@export("lib_scale")'), "hljs-meta")
+  assert.equal(scopeOf("extern", "extern struct Vec2"), "hljs-keyword")
+  assert.equal(scopeOf("Vec2", "extern struct Vec2"), "hljs-title")
+  assert.equal(scopeOf("extern", "cmp: extern fn"), "hljs-keyword")
+  assert.equal(scopeOf("fn", "cmp: extern fn"), "hljs-keyword")
+  assert.equal(scopeOf("i32", "*void): i32"), "hljs-type")
+  assert.equal(scopeOf("CGRect", "c.CGRect {"), "hljs-title")
+})
+
+test("children blocks, implicit members and constructors", () => {
+  assert.equal(scopeOf("Seconds", "fn Seconds"), "hljs-title")
+  assert.equal(scopeOf("Window", 'Window("Clock")'), "hljs-title")
+  assert.ok(outerScopes("Window", 'Window("Clock")').includes("invoke__"))
+  assert.equal(scopeOf("Divider", "        Divider"), "hljs-symbol")
+  assert.equal(scopeOf("Stopped", "== Stopped"), "hljs-symbol")
+  assert.equal(scopeOf("Info", "[Info, Warning]"), "hljs-symbol")
+  assert.equal(scopeOf("Warning", "[Info, Warning]"), "hljs-symbol")
+  assert.ok(outerScopes("Millis", "plus(Millis").includes("invoke__"))
+  assert.equal(scopeOf("plus", ".plus(Millis"), "hljs-title")
+  const html = hljs.highlight("fn f(): Status {\n    const a: Align = End\n    return Sent\n}\nconst s: [Shape] = []\n", {language: "uni"}).value
+  const ss = htmlSpans(html)
+  const cls = text => ss.find(s => s.text == text).classes.filter(c => c.startsWith("hljs-")).pop()
+  assert.equal(cls("End"), "hljs-symbol")
+  assert.equal(cls("Sent"), "hljs-symbol")
+  assert.equal(cls("Align"), "hljs-title")
+  assert.equal(cls("Shape"), "hljs-title")
+})
+
+test("modes in fn types and closures, assignment bodies, method values, field calls, field attributes", () => {
+  assert.equal(scopeOf("@state", "@state ticks"), "hljs-meta")
+  assert.equal(scopeOf("mut", "fn(mut Clock, own"), "hljs-keyword")
+  assert.equal(scopeOf("own", "own String): bool"), "hljs-keyword")
+  assert.equal(scopeOf("mut", "(mut app) =>"), "hljs-keyword")
+  assert.equal(scopeOf("own", "own why"), "hljs-keyword")
+  assert.equal(scopeOf("reset", "Clock.reset"), "hljs-title")
+  assert.ok(outerScopes("reset", "Clock.reset").includes("function_"))
+  assert.equal(scopeOf("on_tick", "c.on_tick("), "hljs-title")
+})
+
 test("the CommonJS build registers too", () => {
   const cjs = createRequire(import.meta.url)("../dist/uni.cjs")
   const other = hljs.newInstance()

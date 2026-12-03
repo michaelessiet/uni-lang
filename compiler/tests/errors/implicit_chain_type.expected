@@ -1,0 +1,5 @@
+error[E0101]: expected `Duration`, found `i64`
+   --> compiler/tests/errors/implicit_chain_type.uni:23:16
+    |
+ 23 |     print(wait(Seconds(1).millis().plus(5)))
+    |                ^^^^^^^^^^^^^^^^^^^ a chain that starts with a bare member must give `Duration` at every call, so that the member is found in `Duration`

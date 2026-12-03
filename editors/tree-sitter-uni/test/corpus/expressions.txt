@@ -870,3 +870,126 @@ fn main() {
               (argument
                 (identifier))))
           (return_statement))))))
+
+================================================================================
+C structs, C function pointers and dereferences
+================================================================================
+
+fn f() {
+    unsafe {
+        const zero = c.CGRect {}
+        const half = c.CGRect { size: c.CGSize { width: 4.0 }, origin: o }
+        const x = (a as *i64).*
+        h.* = Handler { run: run }
+        end(h.*)
+        var compare: extern fn(*void, *void): i32 = null
+        c.qsort(p, n as u64, (a: *void, b: *void) => a.* - b.*)
+        const nothing: *c.Opaque = null
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (unsafe_block
+        (block
+          (variable_declaration
+            (identifier)
+            (struct_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (initializer_list)))
+          (variable_declaration
+            (identifier)
+            (struct_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (initializer_list
+                (field_initializer
+                  (identifier)
+                  (struct_expression
+                    (field_expression
+                      (identifier)
+                      (identifier))
+                    (initializer_list
+                      (field_initializer
+                        (identifier)
+                        (float_literal)))))
+                (field_initializer
+                  (identifier)
+                  (identifier)))))
+          (variable_declaration
+            (identifier)
+            (deref_expression
+              (parenthesized_expression
+                (cast_expression
+                  (identifier)
+                  (pointer_type
+                    (type_identifier))))))
+          (assignment_statement
+            (deref_expression
+              (identifier))
+            (struct_expression
+              (identifier)
+              (initializer_list
+                (field_initializer
+                  (identifier)
+                  (identifier)))))
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (deref_expression
+                    (identifier))))))
+          (variable_declaration
+            (identifier)
+            (function_type
+              (parameter_types
+                (pointer_type
+                  (void_type))
+                (pointer_type
+                  (void_type)))
+              (type_identifier))
+            (null_literal))
+          (expression_statement
+            (call_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (arguments
+                (argument
+                  (identifier))
+                (argument
+                  (cast_expression
+                    (identifier)
+                    (type_identifier)))
+                (argument
+                  (closure_expression
+                    (closure_parameters
+                      (closure_parameter
+                        (identifier)
+                        (pointer_type
+                          (void_type)))
+                      (closure_parameter
+                        (identifier)
+                        (pointer_type
+                          (void_type))))
+                    (binary_expression
+                      (deref_expression
+                        (identifier))
+                      (deref_expression
+                        (identifier))))))))
+          (variable_declaration
+            (identifier)
+            (pointer_type
+              (qualified_type
+                (identifier)
+                (type_identifier)))
+            (null_literal)))))))

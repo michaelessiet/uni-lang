@@ -51,6 +51,10 @@ module Rouge
 
       escape = /\\(?:u\{[0-9a-fA-F]*\}|.)/
       format_spec = /:(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})/
+      # A PascalCase name that is a variant or a constructor where it stands alone:
+      # not ALL_CAPS (a constant), nor a name with a meaning of its own.
+      member = /(?!(?:None|Some|Ok|Err|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\b)[A-Z](?![A-Z0-9_]*\b)\w*/
+      value_end = %r/(?=[ \t]*(?:$|[}),]|\/\/))/
 
       state :root do
         mixin :code
@@ -58,6 +62,10 @@ module Rouge
       end
 
       state :code do
+        # A line of a children block that is a name alone: `Divider`.
+        rule %r/^([ \t]*)(#{member})(?=[ \t]*(?:\/\/[^\n]*)?$)/ do
+          groups Text, Name::Constant
+        end
         rule %r/\n/, Text
         rule %r/[ \t\r]+/, Text
         rule %r(//[^\n]*), Comment::Single
@@ -87,8 +95,41 @@ module Rouge
         end
         rule %r/\b(?:#{all_keywords})\b(?=[ \t]*:)/, Name
 
+        # A variant or constructor written without its type where a value goes
+        # (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+        # `align: Center` and `[Info, Warning]`.
+        rule %r/(return)([ \t]+)(#{member})#{value_end}/ do
+          groups Keyword, Text, Name::Constant
+        end
+        rule %r/(==|!=)([ \t]*)(#{member})(?=[ \t]*(?:$|[{}),&|]|\/\/))/ do
+          groups Operator, Text, Name::Constant
+        end
+        rule %r/(=>)([ \t]*)(#{member})(?=[ \t]*(?:$|[,}]|\/\/))/ do
+          groups Operator, Text, Name::Constant
+        end
+        rule %r/(=)([ \t]*)(#{member})#{value_end}/ do
+          groups Operator, Text, Name::Constant
+        end
+        rule %r/([a-z_]\w*)([ \t]*)(:)([ \t]*)(#{member})(?=[ \t]*[,)])/ do
+          groups Name, Text, Punctuation, Text, Name::Constant
+        end
+        rule %r/\[(?=(?:[ \t]*[A-Z]\w*[ \t]*,)+[ \t]*[A-Z]\w*[ \t]*,?[ \t]*\])/, Punctuation, :member_list
+        # `(mut s: Counter, own t: String) =>`: a closure's parameters.
+        rule %r/\((?=[^()\n]*\)[ \t]*=>)/, Punctuation, :params
+
+        # A function's parameters, and an enum's variants' fields: `name: Type`
+        # there is a type, not a named argument.
         rule %r/(fn)(\s+)([A-Za-z_]\w*)/ do
           groups Keyword::Declaration, Text, Name::Function
+          push :signature
+        end
+        rule %r/(enum)(\s+)([A-Z]\w*)/ do
+          groups Keyword::Declaration, Text, Name::Class
+          push :enum_head
+        end
+        # `Counter.increment`: a method of a type used as a value.
+        rule %r/([A-Z]\w*)(\.)([a-z_]\w*)(?![ \t]*\()/ do
+          groups Name::Class, Punctuation, Name::Function
         end
         rule %r/(struct|enum|interface|type)(\s+)([A-Z]\w*)/ do
           groups Keyword::Declaration, Text, Name::Class
@@ -139,6 +180,59 @@ module Rouge
 
         rule %r/=>|\?\?|&&|\|\||<<=?|[+\-*]%|[-+*\/%&|^!=<>]=?|[~?]/, Operator
         rule %r/[()\[\],.:;@]/, Punctuation
+      end
+
+      state :signature do
+        rule %r/\(/ do
+          token Punctuation
+          goto :params
+        end
+        rule(/(?=[{=])/) { pop! }
+        mixin :code
+      end
+
+      state :params do
+        rule %r/\)/, Punctuation, :pop!
+        rule %r/\(/, Punctuation, :params
+        rule %r/\{/, Punctuation, :block
+        rule %r/[a-z_]\w*(?=[ \t]*:)/, Name
+        mixin :code
+      end
+
+      state :enum_head do
+        rule %r/\{/ do
+          token Punctuation
+          goto :enum_body
+        end
+        mixin :code
+      end
+
+      state :enum_body do
+        rule %r/\}/, Punctuation, :pop!
+        rule %r/\{/, Punctuation, :block
+        rule %r/\(/, Punctuation, :params
+        mixin :code
+      end
+
+      state :block do
+        rule %r/\}/, Punctuation, :pop!
+        rule %r/\{/, Punctuation, :block
+        mixin :code
+      end
+
+      state :member_list do
+        rule %r/\]/, Punctuation, :pop!
+        rule %r/[ \t]+/, Text
+        rule %r/,/, Punctuation
+        rule %r/[A-Z]\w*/ do |m|
+          if self.class.constants.include?(m[0])
+            token Keyword::Constant
+          elsif self.class.builtin_types.include?(m[0])
+            token Keyword::Type
+          else
+            token Name::Constant
+          end
+        end
       end
 
       state :import do

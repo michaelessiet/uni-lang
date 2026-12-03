@@ -1,0 +1,47 @@
+// A reusable component, used in one line (docs/proposals/ui.md, section 2.3).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ui_components.uni drives
+// the same component with `ui.testing`.
+@experimental import ui
+
+// A search field and a button. It keeps its own query, and tells its parent when to search.
+pub struct SearchBox implements ui.Component {
+    placeholder: String = "Search"
+    on_search: ui.Event<String>
+    @state query: String = ""
+
+    fn view(self): ui.View<SearchBox> {
+        return Row(gap: 8) {
+            TextField(self.query, placeholder: self.placeholder, grow: 1,
+                on_change: (mut me, text) => me.query = text,
+                on_submit: (me) => me.on_search(me.query))
+            Button("Search", on_click: (me) => me.on_search(me.query))
+        }
+    }
+}
+
+// ---- A program that uses it.
+
+struct Library implements ui.Component {
+    books: List<String> = ["Dune", "Emma", "Ulysses", "Middlemarch"]
+    results: List<String> = []
+
+    fn show_results(mut self, own query: String) {
+        self.results = self.books.iter().filter((b) => b.contains(query)).map((b) => b.copy()).to_list()
+    }
+
+    fn view(self): ui.View<Library> {
+        return Window("Library", width: 400, height: 300) {
+            Column(gap: 12, padding: 16) {
+                SearchBox(placeholder: "Find a book", on_search: Library.show_results)
+                for title in self.results {
+                    Text(title)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Library {})
+}

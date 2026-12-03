@@ -1,0 +1,71 @@
+// §4/int-as-float: an integer literal where an `f32` or `f64` is expected is a literal of that
+// type: arguments, named arguments, fields, defaults, returns, operators with a float on the
+// other side, list elements, branches and constants.
+import math
+
+const SCALE: f64 = 2
+const HALF: f32 = 1 / 2
+const EXACT: f64 = 9007199254740992
+const POWER: f64 = 1152921504606846976
+
+struct Point {
+    x: f64 = 0
+    y: f64 = 1
+}
+
+struct Size {
+    width: f32
+    height: f32 = 10
+}
+
+fn scale(p: Point, by: f64 = 3): Point {
+    return Point { x: p.x * by, y: p.y * by }
+}
+
+fn ratio(a: f64, b: f64): f64 {
+    if b == 0 {
+        return 0
+    }
+    return a / b
+}
+
+fn area(s: Size): f32 {
+    return s.width * s.height
+}
+
+fn main() {
+    // A literal with nothing expected is still an `i64`.
+    const n = 12
+    print("{n} {n / 5}")
+    const x: f64 = 1
+    const y: f32 = -3
+    const z: f64 = -0
+    print("{x} {y} {z}")
+    print(scale(Point { x: 1, y: 2 }, by: 2))
+    print(scale(Point {}))
+    print(ratio(7, 2))
+    print(ratio(7, 0))
+    print(area(Size { width: 4 }))
+    var v = 1.5
+    v += 1
+    v = v * 2
+    print(v)
+    print(2 * v)
+    print("{v > 3} {v == 5} {0 < v}")
+    // The literals of an operator take the type together: 7.0 / 2.0.
+    print(7 / 2 * v)
+    const xs: List<f64> = [1, 2.5, 3]
+    print(xs)
+    const ys = [0.5, 1, 2]
+    print(ys)
+    const big = true
+    const w = if big { 0 } else { v }
+    print(w)
+    const opt: f64? = 4
+    print(opt)
+    print("{SCALE} {HALF} {EXACT} {POWER}")
+    const hex: f64 = 0xff
+    print(hex)
+    print(math.sqrt(16))
+    print(math.pow(2, 10))
+}

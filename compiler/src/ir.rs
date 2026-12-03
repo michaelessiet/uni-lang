@@ -198,6 +198,11 @@ pub enum Coerce {
     /// `i64`, marking the `Index` or `SliceRange` it is part of as one a release build does not
     /// check. Every other build checks it as it checks `x[i]`.
     Unchecked,
+    /// A `fn` value used where a `fn` type gives some of its read-only parameters as `mut` or
+    /// `own` (SPEC.md section 8): a new value that calls it, reading the place it is given or
+    /// dropping the value it is given after the call. With `true` it owns the value it wraps,
+    /// which was moved into it; otherwise it only uses it, while the statement runs.
+    FnModes(bool),
 }
 
 impl Builtin {
@@ -406,6 +411,7 @@ pub enum StdFn {
     SysFileChmod,
     SysFileSymlink,
     SysFileReadLink,
+    SysFileRealPath,
     SysTempMake,
     SysPid,
     SysSignalNumber,
@@ -413,6 +419,11 @@ pub enum StdFn {
     SysSignalAdd,
     SysSignalClose,
     SysSignalPoll,
+    SysWatchBackend,
+    SysWatchOpen,
+    SysWatchRead,
+    SysWatchReadAsync,
+    SysWatchClose,
     SysSignalSet,
     SysSignalSend,
     SysTcpConnect,
@@ -635,7 +646,11 @@ pub enum ExprKind {
     Closure(Box<ClosureLit>),
     /// A named function used as a `fn` value, with its type arguments.
     FnRef(FnId, Vec<Ty>),
-    /// A call through a `fn` value; arguments are read-only.
+    /// A function as a C function pointer (an `extern fn` type): the function itself for an
+    /// `extern fn`, otherwise a C function that calls it with C's conventions.
+    CFnRef(FnId),
+    /// A call through a `fn` value. Each argument is passed in the mode the value's `fn` type
+    /// gives its parameter: read-only, `mut` (the place, by address) or `own` (moved).
     CallValue(Box<Expr>, Vec<Expr>),
     /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
     Iter(Box<IterLoop>),
@@ -763,6 +778,8 @@ pub struct Function {
     pub is_async: bool,
     /// An `extern fn`: a C function with no body, called through its own C declaration.
     pub is_extern: bool,
+    /// `@export`: the C symbol of the function with C's conventions that calls this one.
+    pub export: Option<String>,
     /// Where it is written: its name, or a closure's start. A debug build compiles each
     /// file's functions as a C file of their own (`units.rs`).
     pub span: Span,
@@ -790,6 +807,12 @@ pub struct Program {
     /// `import c` headers, included by the generated C, and libraries to link.
     pub c_headers: Vec<String>,
     pub c_links: Vec<String>,
+    /// The structs and unions the C headers define, by their C spelling, with the fields Uni
+    /// can reach, for field access and printing.
+    pub c_records: std::collections::HashMap<String, Vec<(String, Ty)>>,
+    /// For each C function of the headers, the C spelling of its function pointer parameters
+    /// (`cimport::Probed::fn_params`).
+    pub c_fn_params: std::collections::HashMap<String, Vec<Option<String>>>,
 }
 
 impl crate::types::TypeNames for Program {

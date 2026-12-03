@@ -116,6 +116,11 @@
         if (atoms.propertyIsEnumerable(word)) return "atom"
         if (builtinTypes.propertyIsEnumerable(word)) return "type"
         if (/^[A-Z][A-Z0-9_]+$/.test(word)) return "variable-2"
+        // `return Sent`, `== Sending`: a PascalCase name alone where only a value
+        // can go is a variant or a constructor of the type expected there.
+        // (After `return`, a `{` opens a struct literal; after `==`, the body of an `if`.)
+        if (/^[A-Z]/.test(word) && (state.last == "return" || state.last == "==" || state.last == "!=") &&
+            !stream.match(state.last == "return" ? /^\s*[.{<(]/ : /^\s*[.<(]/, false)) return "atom"
         if (/^[A-Z]/.test(word)) return "type"
         return "variable"
       }

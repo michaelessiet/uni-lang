@@ -1,0 +1,94 @@
+// The `ignore` module: git's ignore syntax, and walking a tree without what the ignore files
+// in it, above it and in the repository leave out; hidden names; and `file.real_path` with the
+// error classifiers it is used with.
+// §13/ignore
+@experimental import ignore
+import file
+import fs
+import path
+
+@blocking
+fn names(root: str, options: ignore.Options): List<String> {
+    var out: List<String> = []
+    for e in ignore.walk(root, options) ?? List<ignore.Entry>.new() {
+        out.push("{e.rel}{if e.kind == file.Kind.Dir { "/" } else { "" }}")
+    }
+    return out
+}
+
+// Whether `d` or a folder above it holds `.git`.
+@blocking
+fn in_repository(d: str): bool {
+    var at = d.copy()
+    while true {
+        if fs.exists(path.join(at, ".git")) {
+            return true
+        }
+        const up = path.dir(at).copy()
+        if up == at || up.is_empty() {
+            return false
+        }
+        at = up
+    }
+    return false
+}
+
+@blocking
+fn main(): Result<void> {
+    const r = ignore.rules("# comment\n*.log\n!keep.log\n/top.txt\nbuild/\ndocs/**/*.md\n\\#hash\n")
+    print("{r.len()} patterns")
+    for (p, d) in [("a.log", false), ("x/keep.log", false), ("top.txt", false), ("x/top.txt", false), ("build", true), ("build", false), ("docs/a/b.md", false), ("docs/b.md", false), ("#hash", false)] {
+        print("{p}: {r.verdict(p, d)}")
+    }
+    print("build/out.o under build/: {r.is_ignored("build/out.o", false)}")
+
+    const dir = file.real_path(file.temp_dir()?)?
+    defer file.remove_all(dir) ?? print("not removed")
+    const repo = "{dir}/repo"
+    fs.create_dir("{repo}/.git/info")?
+    fs.write_text("{repo}/.git/info/exclude", "excluded.txt\n")?
+    fs.write_text("{repo}/.gitignore", "*.log\n!keep.log\nout/\n")?
+    for p in ["a.txt", "a.log", "keep.log", "excluded.txt", ".env", "out/x.o", "src/main.uni", "src/gen/g.uni", "src/notes.tmp"] {
+        const full = "{repo}/{p}"
+        fs.create_dir(file_dir(full))?
+        fs.write_text(full, "x")?
+    }
+    fs.write_text("{repo}/src/.gitignore", "gen/\n")?
+    fs.write_text("{repo}/src/.ignore", "*.tmp\n")?
+    const plain = ignore.Options { git_global: false }
+    print("repository: {ignore.repository_root("{repo}/src/gen") == Some(repo.copy())}")
+    print("default: {names(repo, plain)}")
+    print("hidden: {names(repo, ignore.Options { hidden: true, git_global: false })}")
+    print("exclude: {names(repo, ignore.Options { exclude: ["src/", "!a.log"], git_global: false })}")
+    print("depth 0: {names(repo, ignore.Options { max_depth: 0, git_global: false })}")
+    // From a directory below the top: the top's .gitignore still counts.
+    print("below: {names("{repo}/src", plain)}")
+    // Outside a repository, .gitignore does not count and .ignore does. The temporary folder
+    // may itself be inside a repository (the tests' TMPDIR is under compiler/target), and then
+    // that repository's ignore files count too.
+    fs.create_dir("{dir}/plain")?
+    fs.write_text("{dir}/plain/.gitignore", "*.log\n")?
+    fs.write_text("{dir}/plain/.ignore", "*.tmp\n")?
+    fs.write_text("{dir}/plain/a.log", "x")?
+    fs.write_text("{dir}/plain/b.tmp", "x")?
+    const got = names("{dir}/plain", plain)
+    if in_repository(dir) {
+        print("plain: {!got.contains("a.log") && !got.contains("b.tmp")}")
+    } else {
+        print("plain: {got.len == 1 && got[0] == "a.log"}")
+    }
+
+    file.symlink(repo, "{dir}/link")?
+    print("real path: {(file.real_path("{dir}/link/src/..")?).replace(dir, "D")}")
+    const missing = file.real_path("{dir}/missing").err()!
+    print("{missing.message.replace(dir, "D")}: not found {file.is_not_found(missing)}, denied {file.is_permission_denied(missing)}")
+    print("walk of a missing root fails: {ignore.walk("{dir}/missing").is_error()}")
+}
+
+fn file_dir(p: str): String {
+    var i = p.len
+    while i > 0 && p[i - 1] != '/' {
+        i -= 1
+    }
+    return p[0..i - 1].copy()
+}

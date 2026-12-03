@@ -1,0 +1,7 @@
+error[E0202]: `bump` modifies its argument, so the call must say `mut`
+  --> compiler/tests/errors/fn_value_call_without_mut.uni:8:10
+   |
+ 8 |     bump(c)
+   |          ^ passed without `mut`
+   |     ---- its type, `fn(mut Counter)`, takes it as `mut`
+fix: change `c` to `mut c` on line 8

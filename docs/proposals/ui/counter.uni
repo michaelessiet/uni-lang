@@ -1,20 +1,24 @@
-// The smallest application, in the user interface API of docs/proposals/ui.md, a future direction.
-import ui
+// A counter, the first program (docs/proposals/ui.md, section 2.1).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ has it driven by `ui.testing`.
+@experimental import ui
 
-struct Counter {
-    count: i64
-}
+struct Counter implements ui.Component {
+    count: i64 = 0
 
-fn view(mut state: Counter) {
-    ui.column(spacing: 12) {
-        ui.text("Count: {state.count}")
-        ui.row {
-            if ui.button("-") { state.count -= 1 }
-            if ui.button("+") { state.count += 1 }
+    fn view(self): ui.View<Counter> {
+        return Window("Counter") {
+            Column(gap: 12, padding: 16) {
+                Text("Count: {self.count}", size: 20)
+                Row(gap: 8) {
+                    Button("-", on_click: (mut app) => app.count -= 1)
+                    Button("+", on_click: (mut app) => app.count += 1)
+                }
+            }
         }
     }
 }
 
 fn main() {
-    ui.run(title: "Counter", state: Counter { count: 0 }, view: view)
+    ui.run(Counter {})
 }

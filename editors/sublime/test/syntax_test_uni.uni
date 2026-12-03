@@ -114,3 +114,122 @@ struct Token implements Show {
 test "tokens compare by type" {
 // <- keyword.declaration.uni
 //    ^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.uni
+
+// C interop: an exported function, an extern struct, a C function pointer type.
+@export("lib_scale")
+// <- variable.annotation.uni
+//^^^^^ variable.annotation.uni
+//       ^^^^^^^^^ string.quoted.double.uni
+
+extern struct Vec2 { x: f32 }
+// <- keyword.declaration.uni
+//     ^^^^^^ keyword.declaration.struct.uni
+//            ^^^^ entity.name.struct.uni
+//                      ^^^ support.type.uni
+
+extern fn sort(items: *void, cmp: extern fn(*void, *void): i32)
+// <- keyword.declaration.uni
+//     ^^ keyword.declaration.function.uni
+//        ^^^^ entity.name.function.uni
+//                                ^^^^^^ keyword.declaration.uni
+//                                       ^^ keyword.declaration.uni - entity
+//                                                         ^^^ support.type.uni
+
+    const r = c.CGRect { origin: o }
+//              ^^^^^^ support.class.uni
+
+    h.* = p.*
+//      ^ keyword.operator.assignment.uni
+
+// Children blocks, implicit members, constructors, modes, method values, field calls.
+struct Clock implements ui.Component {
+//     ^^^^^ entity.name.struct.uni
+//           ^^^^^^^^^^ storage.modifier.uni
+
+    @state ticks: i64 = 0
+//  ^^^^^^ variable.annotation.uni
+
+    on_tick: fn(mut Clock, own String): bool
+//           ^^ keyword.declaration.uni
+//              ^^^ storage.modifier.uni
+//                  ^^^^^ support.class.uni
+//                         ^^^ storage.modifier.uni
+//                             ^^^^^^ support.type.uni
+
+    fn Seconds(n: i64, unit: Unit): Clock { return Clock { ticks: n } }
+//     ^^^^^^^ entity.name.function.constructor.uni
+//             ^ variable.parameter.uni
+//                           ^^^^ support.class.uni - constant
+//                                                 ^^^^^ support.class.uni
+
+}
+
+enum Shape {
+    Dot
+//  ^^^ constant.other.member.uni
+
+    Pair(first: Point, second: Point)
+//       ^^^^^ variable.parameter.uni
+//              ^^^^^ support.class.uni - constant
+//                             ^^^^^ support.class.uni - constant
+
+}
+
+fn view(c: Clock, align: Align = Start): Status {
+//         ^^^^^ support.class.uni - constant
+//                       ^^^^^ support.class.uni - constant
+//                               ^^^^^ constant.other.member.uni
+
+    const tick: fn(mut Clock) = Clock.reset
+//                              ^^^^^ support.class.uni
+//                                    ^^^^^ variable.function.uni
+
+    c.on_tick(mut c, "now")
+//    ^^^^^^^ variable.function.uni
+
+    const a: Align = End
+//           ^^^^^ support.class.uni
+//                   ^^^ constant.other.member.uni
+
+    const view = Window("Clock") {
+//               ^^^^^^ variable.function.constructor.uni
+
+        Text("Ticks", align: Center)
+//      ^^^^ variable.function.constructor.uni
+//                           ^^^^^^ constant.other.member.uni
+
+        Divider
+//      ^^^^^^^ constant.other.member.uni
+
+        if c.ticks == Stopped { "stopped" }
+//                    ^^^^^^^ constant.other.member.uni
+
+        for level in [Info, Warning] { Badge(level) }
+//                    ^^^^ constant.other.member.uni
+//                          ^^^^^^^ constant.other.member.uni
+//                                     ^^^^^ variable.function.constructor.uni
+
+        Button("x", on_click: (mut app: Clock, own why: String) => app.ticks = 0)
+//                             ^^^ storage.modifier.uni
+//                                 ^^^ variable.parameter.uni
+//                                      ^^^^^ support.class.uni - constant
+//                                             ^^^ storage.modifier.uni
+//                                                      ^^^^^^ support.type.uni
+
+        Button("+", on_click: (mut app) => app.ticks += 1)
+//                                                   ^^ keyword.operator.assignment.augmented.uni
+
+        wait(Seconds(1).plus(Millis(500)))
+//           ^^^^^^^ variable.function.constructor.uni
+//                      ^^^^ variable.function.uni
+//                           ^^^^^^ variable.function.constructor.uni
+
+    }
+    match c.ticks { 0 => Stopped, _ => Running }
+//                       ^^^^^^^ constant.other.member.uni
+//                                     ^^^^^^^ constant.other.member.uni
+
+    return Sent
+//         ^^^^ constant.other.member.uni
+
+}

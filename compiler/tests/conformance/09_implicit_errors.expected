@@ -1,0 +1,8 @@
+error[E0103]: `Signal` has no variant or constructor `Amberr`
+  --> compiler/tests/conformance/09_implicit_errors.uni:6:23
+   |
+ 3 | enum Signal { Red, Amber, Green }
+   |                    ----- a similar name is declared here
+ 6 |     const s: Signal = Amberr
+   |                       ^^^^^^ a `Signal` is expected here
+suggestion: change `Amberr` to `Amber` on line 6

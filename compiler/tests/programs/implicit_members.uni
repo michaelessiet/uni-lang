@@ -1,0 +1,145 @@
+// §9.2/implicit-members §9.2/implicit-context §9.2/implicit-lookup §9.2/implicit-chains
+// §9.2/variants §23/member: variants written without their type wherever the type is expected:
+// arguments, defaults, declared variables, returns (on both sides of a `Result`), struct and
+// variant fields, list literals, children blocks, comparisons on either side, and the arms of
+// `if` and `match`; `Some` and `None` keep their meaning where an optional is expected, and are
+// a variant where the enum itself is; a chain of calls from a variant. Constructors are in
+// conformance/09_constructors.uni.
+
+enum Align { Start, Center, End }
+
+enum Mode { None, Fast }
+
+enum Level implements Display {
+    Info
+    Warning
+    Failure(code: i64)
+
+    fn bumped(self): Level {
+        return match self {
+            Failure(c) => Failure(c + 1),
+            _ => Failure(0),
+        }
+    }
+
+    fn display(self): String {
+        return match self {
+            Info => "info",
+            Warning => "warning",
+            Failure(c) => "failure {c}",
+        }
+    }
+}
+
+enum Fault { Lost, Late }
+
+fn level_named(text: str): Level {
+    return match text {
+        "warning" => Warning,
+        "info" => Info,
+        _ => Failure(1),
+    }
+}
+
+enum Shape {
+    Circle(radius: f64, align: Align)
+    Square(side: f64)
+}
+
+struct Label {
+    text: String
+    align: Align = Start
+    mode: Mode = None
+}
+
+fn place(text: str, align: Align = Start): String {
+    return match align {
+        Start => "{text}...",
+        Center => "..{text}..",
+        End => "...{text}",
+    }
+}
+
+fn show(l: Level?) {
+    match l {
+        Some(x) => print(x),
+        None => print("no level"),
+    }
+}
+
+fn level_of(n: i64): Result<Level, Fault> {
+    if n < 0 {
+        return Lost
+    }
+    if n > 100 {
+        return Late
+    }
+    return if n > 10 { Warning } else { Info }
+}
+
+fn modes(own items: List<Mode>): i64 {
+    return items.len
+}
+
+fn main() {
+    print(place("a", align: Center))
+    print(place("b", End))
+    print(place("c"))
+    const a: Align = Center
+    var lvl: Level = Info
+    if lvl == Info {
+        print("info first")
+    }
+    lvl = Failure(7)
+    print(lvl)
+    print(Warning == level_named("warning"))
+    print(lvl != Warning)
+    print(a == End)
+    print(Start < a)
+
+    show(Failure(1).bumped().bumped())
+    show(Info)
+    show(None)
+
+    for n in [5, 50, 500, -5] {
+        match level_of(n) {
+            Ok(l) => print(l),
+            Err(Lost) => print("lost"),
+            Err(Late) => print("late"),
+        }
+    }
+
+    const levels: List<Level> = [Info, Warning, Failure(2)]
+    print(levels)
+    const shapes = [Shape.Circle(1.5, align: Center), Shape.Circle(radius: 2.0, align: End)]
+    for s in shapes {
+        match s {
+            Circle(r, al) => print("{r} {place("o", al)}"),
+            Square(side) => print(side),
+        }
+    }
+
+    const label = Label { text: "title", align: End }
+    print(place(label.text, label.align))
+    print(label.mode == None)
+    const maybe: Mode? = None
+    print(maybe == None)
+    const fast: Mode? = Fast
+    print(fast ?? None)
+
+    const big = true
+    const chosen: Align = if big { End } else { Start }
+    const picked: Align = match label.mode {
+        None => Center,
+        Fast => Start,
+    }
+    print(place("x", chosen))
+    print(place("y", picked))
+    print(modes() {
+        None
+        Fast
+        if big {
+            Fast
+        }
+    })
+}

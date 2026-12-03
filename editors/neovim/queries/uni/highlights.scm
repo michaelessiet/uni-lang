@@ -25,6 +25,38 @@
 
 (enum_variant name: (identifier) @constant)
 
+; A PascalCase name alone where a value goes is a variant or a constructor of
+; the type expected there: `align: Center`, `return Sent`, `== Sending`,
+; `[Info, Warning]`, a line of a children block.
+((argument value: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((return_statement (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((binary_expression [left: (identifier) right: (identifier)] @constant)
+  (#match? @constant "^[A-Z]"))
+((list_expression (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((field_initializer value: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((variable_declaration value: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((const_declaration value: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((parameter default: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((field_declaration default: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((match_arm body: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+((expression_statement (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+
+; `Direction.North`: a variant written after its type
+((field_expression
+  value: [(identifier) (generic_expression)]
+  field: (identifier) @constant)
+  (#match? @constant "^[A-Z]"))
+
 ; ---------- types ----------
 
 (type_identifier) @type
@@ -52,6 +84,18 @@
 (qualified_type module: (identifier) @module)
 
 ; ---------- functions ----------
+
+; `Counter.increment`, `Stack<i64>.clear`: a method of a type used as a value;
+; a call of one is highlighted as a call by the patterns after it
+((field_expression
+  value: (identifier) @_type
+  field: (identifier) @function.method)
+  (#match? @_type "^[A-Z]")
+  (#match? @function.method "^[a-z_]"))
+((field_expression
+  value: (generic_expression)
+  field: (identifier) @function.method)
+  (#match? @function.method "^[a-z_]"))
 
 (call_expression
   function: (identifier) @function.call)
@@ -82,6 +126,12 @@
 (function_signature name: (identifier) @function)
 (struct_body (function_declaration name: (identifier) @function.method))
 (enum_body (function_declaration name: (identifier) @function.method))
+; `fn Seconds(n: i64): Duration`: a constructor, named as a variant is
+((struct_body (function_declaration name: (identifier) @constructor))
+  (#match? @constructor "^[A-Z]"))
+((enum_body (function_declaration name: (identifier) @constructor))
+  (#match? @constructor "^[A-Z]"))
+
 (interface_body (function_signature name: (identifier) @function.method))
 
 ; ---------- parameters ----------

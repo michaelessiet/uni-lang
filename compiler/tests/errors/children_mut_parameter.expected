@@ -1,0 +1,7 @@
+error[E0205]: a children block cannot be given to `fill`, which modifies `items`
+  --> compiler/tests/errors/children_mut_parameter.uni:7:12
+   |
+ 2 | fn fill(mut items: List<i64>) {
+   |         --------- declared `mut` here
+ 7 |     fill() {
+   |            ^ the block makes a new list, which is not a variable

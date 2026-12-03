@@ -1,0 +1,25 @@
+// §4/int-as-float: an integer literal where an `f32` or `f64` is expected is a literal of that
+// type, exact in it; with nothing expected it is an `i64`. The literal operands of an operator
+// take the type together.
+struct Size {
+    width: f64
+    height: f32 = 2
+}
+
+fn half(x: f64 = 9): f64 {
+    return x / 2
+}
+
+fn main() {
+    const n = 7
+    print(n / 2)
+    const s = Size { width: 3 }
+    print("{s.width} {s.height}")
+    print("{half()} {half(5)} {half(x: 1)}")
+    const x = 2.5
+    print("{x * 2} {2 * x} {x - 1} {x > 2} {7 / 2 * x}")
+    const sizes: List<f32> = [1, 2, 16777216]
+    print(sizes)
+    const neg: f64 = -0
+    print(neg)
+}

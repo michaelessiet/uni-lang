@@ -1,0 +1,6 @@
+error[E0105]: `9007199254740993` cannot be held exactly in `f64`
+  --> compiler/tests/conformance/04_int_literal_inexact.uni:3:22
+   |
+ 3 |     const big: f64 = 9007199254740993
+   |                      ^^^^^^^^^^^^^^^^ `f64` would hold 9007199254740992 instead
+suggestion: `f64` holds every integer up to 9007199254740992 (2^53) exactly; to take the nearest value, write `9007199254740993.0`
