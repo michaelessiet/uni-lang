@@ -38,4 +38,9 @@ image 2  324.67 0.00 156.00 104.00
 image 3  0.00 110.00 156.00 104.67
 image 4  162.00 110.00 156.67 104.67
 gallery overflowed: false
+-- by baselines (24, 2 + 9, and a bottom of 10)
+big      4.00 4.00 40.00 30.00
+small    44.00 17.00 30.00 14.00
+plain    74.00 18.00 10.00 10.00
+small with none 44.00 14.00 30.00 14.00
 cleared: 0 nodes
