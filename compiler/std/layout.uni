@@ -1,0 +1,2175 @@
+//! Flexbox layout: a tree of boxes with styles in, a frame for each box out, as CSS Flexible
+//! Box Layout and Yoga lay them out. It is the layout engine of the `ui` module
+//! (docs/proposals/ui.md, section 3.4), and usable on its own.
+//!
+//! A `Tree` keeps its nodes in flat lists and is meant to be kept from frame to frame: a node
+//! whose style, children and constraints did not change keeps its sizes, so laying out a tree
+//! where little changed costs little. `compute` lays out the tree under a root in the space
+//! given, and `frame` gives each node's place and size, relative to its parent and rounded to
+//! the pixel grid of `scale`.
+//!
+//! Leaves whose size comes from their content, such as text, are measured: a node with a
+//! `content` size takes that size, and a node marked `measured` asks the `Measure` passed to
+//! `compute_with`, given the space it may take.
+//!
+//! The defaults are Yoga's: a column, items stretched across it, no wrapping, and items that
+//! do not shrink unless `shrink` says so. Sizes are logical pixels.
+//!
+//! ```uni
+//! var tree = layout.Tree {}
+//! const root = tree.add(layout.Style { direction: Row, width: Points(300), height: Points(100), padding: All(Points(10)) })
+//! const side = tree.add_child(root, layout.Style { width: Points(80) })
+//! const main = tree.add_child(root, layout.Style { grow: 1, margin: All(Points(5)) })
+//! tree.compute(root)
+//! assert tree.frame(side) == layout.Frame { x: 10, y: 10, width: 80, height: 80 }
+//! assert tree.frame(main) == layout.Frame { x: 95, y: 15, width: 190, height: 70 }
+//! ```
+//!
+//! The algorithm follows Yoga's (MIT licence, Copyright (c) Meta Platforms, Inc. and
+//! affiliates), whose results it is tested against: left-to-right only, sizes include padding
+//! and border (`box-sizing: border-box`), and positions are relative or absolute.
+
+import math
+
+/// A length: a number of logical pixels, a percentage of the containing box's size, or `Auto`.
+/// `Auto` means the size comes from the content; for a minimum, a maximum or an inset it means
+/// none.
+pub enum Length {
+    Auto
+    Points(value: f64)
+    Percent(value: f64)
+}
+
+/// The main axis, along which the children are placed one after another.
+pub enum Direction {
+    Column
+    Row
+    ColumnReverse
+    RowReverse
+}
+
+/// How children are spread along the main axis.
+pub enum Justify {
+    Start
+    Center
+    End
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+}
+
+/// How children line up across the main axis (`align_items`, `align_self`), and how lines of
+/// a wrapping box are spread (`align_content`). `Auto` is for `align_self` alone: the parent's
+/// `align_items`.
+pub enum Align {
+    Auto
+    Start
+    Center
+    End
+    Stretch
+    Baseline
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+}
+
+/// Whether children that do not fit go on to new lines, and which way those go.
+pub enum Wrap {
+    NoWrap
+    Wrap
+    WrapReverse
+}
+
+/// A `Relative` node takes its place among its siblings and is moved by its insets; an
+/// `Absolute` one is placed by its insets against its parent and takes no space.
+pub enum Position {
+    Relative
+    Absolute
+}
+
+/// `Hidden` takes the node and everything under it out of the layout, with empty frames.
+pub enum Display {
+    Flex
+    Hidden
+}
+
+/// `Scroll` lets the children be as long as they like along the main axis, as a scrolling box
+/// needs; `Visible` and `Hidden` lay out the same.
+pub enum Overflow {
+    Visible
+    Hidden
+    Scroll
+}
+
+/// What the space given to `Measure.measure` means for one axis.
+pub enum MeasureMode {
+    /// The node is this size.
+    Exactly
+    /// The node may be up to this size.
+    AtMost
+    /// No limit; the size given is meaningless.
+    Undefined
+}
+
+/// A length for each side of a box.
+pub struct Edges {
+    pub left: Length = Points(0)
+    pub top: Length = Points(0)
+    pub right: Length = Points(0)
+    pub bottom: Length = Points(0)
+
+    /// The same length on every side.
+    pub fn All(value: Length): Edges {
+        return Edges { left: value, top: value, right: value, bottom: value }
+    }
+
+    /// One length on the left and right, another on the top and bottom.
+    pub fn Symmetric(horizontal: Length, vertical: Length): Edges {
+        return Edges { left: horizontal, top: vertical, right: horizontal, bottom: vertical }
+    }
+}
+
+/// How one node is laid out. Every field has a default, so a style names only what differs.
+pub struct Style {
+    pub direction: Direction = Column
+    pub justify: Justify = Start
+    pub align_items: Align = Stretch
+    pub align_self: Align = Auto
+    pub align_content: Align = Start
+    pub wrap: Wrap = NoWrap
+    pub position: Position = Relative
+    pub display: Display = Flex
+    pub overflow: Overflow = Visible
+    /// How much of the space left over this node takes, against its siblings' `grow`.
+    pub grow: f64 = 0
+    /// How much this node gives up when its siblings do not fit, against their `shrink`,
+    /// weighted by its size.
+    pub shrink: f64 = 0
+    /// The size along the parent's main axis before growing and shrinking; `Auto` takes
+    /// `width` or `height`, or else the content's size.
+    pub basis: Length = Auto
+    pub width: Length = Auto
+    pub height: Length = Auto
+    pub min_width: Length = Auto
+    pub min_height: Length = Auto
+    pub max_width: Length = Auto
+    pub max_height: Length = Auto
+    /// Width over height, kept when one of them is known; `None` for no ratio.
+    pub aspect_ratio: f64? = None
+    pub margin: Edges = Edges {}
+    pub padding: Edges = Edges {}
+    pub border: Edges = Edges {}
+    /// Insets: for a relative node, how far it moves from its place; for an absolute one,
+    /// where it goes in its parent. `Auto` for none.
+    pub left: Length = Auto
+    pub top: Length = Auto
+    pub right: Length = Auto
+    pub bottom: Length = Auto
+    /// The space between columns: between children of a row, or between the lines of a
+    /// wrapping column.
+    pub column_gap: Length = Points(0)
+    /// The space between rows: between children of a column, or between the lines of a
+    /// wrapping row.
+    pub row_gap: Length = Points(0)
+
+    fn margin_at(self, e: i64, width: f64): f64 {
+        return or_zero(resolve(edge(self.margin, e), width))
+    }
+
+    fn padding_at(self, e: i64, width: f64): f64 {
+        return max_or(resolve(edge(self.padding, e), width), 0)
+    }
+
+    fn border_at(self, e: i64): f64 {
+        return max_or(resolve(edge(self.border, e), 0), 0)
+    }
+
+    fn inset(self, e: i64): Length {
+        return match e {
+            0 => self.left
+            1 => self.top
+            2 => self.right
+            _ => self.bottom
+        }
+    }
+
+    fn inset_defined(self, e: i64): bool {
+        return self.inset(e) != Auto
+    }
+
+    fn inset_at(self, e: i64, size: f64): f64 {
+        return or_zero(resolve(self.inset(e), size))
+    }
+
+    fn margin_for_axis(self, axis: Direction, width: f64): f64 {
+        return self.margin_at(inline_start(axis), width) + self.margin_at(inline_end(axis), width)
+    }
+
+    fn start_margin_auto(self, axis: Direction): bool {
+        return edge(self.margin, start_edge(axis)) == Auto
+    }
+
+    fn end_margin_auto(self, axis: Direction): bool {
+        return edge(self.margin, end_edge(axis)) == Auto
+    }
+
+    fn padding_border_start(self, axis: Direction, width: f64): f64 {
+        const e = start_edge(axis)
+        return self.padding_at(e, width) + self.border_at(e)
+    }
+
+    fn padding_border_end(self, axis: Direction, width: f64): f64 {
+        const e = end_edge(axis)
+        return self.padding_at(e, width) + self.border_at(e)
+    }
+
+    fn padding_border_for_axis(self, axis: Direction, width: f64): f64 {
+        const s = inline_start(axis)
+        const e = inline_end(axis)
+        return self.padding_at(s, width) + self.border_at(s) + self.padding_at(e, width) + self.border_at(e)
+    }
+
+    fn border_for_axis(self, axis: Direction): f64 {
+        return self.border_at(inline_start(axis)) + self.border_at(inline_end(axis))
+    }
+
+    fn gap_for_axis(self, axis: Direction, size: f64): f64 {
+        const gap = if is_row(axis) { self.column_gap } else { self.row_gap }
+        return max_or(resolve(gap, size), 0)
+    }
+
+    fn min_size(self, row: bool, size: f64): f64 {
+        return resolve(if row { self.min_width } else { self.min_height }, size)
+    }
+
+    fn max_size(self, row: bool, size: f64): f64 {
+        return resolve(if row { self.max_width } else { self.max_height }, size)
+    }
+
+    fn ratio(self): f64 {
+        return self.aspect_ratio ?? undefined()
+    }
+}
+
+pub struct Size {
+    pub width: f64
+    pub height: f64
+}
+
+/// Where a node is and how big, relative to its parent's top left corner.
+pub struct Frame {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+/// Measures the leaves marked `measured`, for `compute_with`. It is given the node, and for
+/// each axis the space inside the node's padding and border and what that space means; it
+/// returns the content's size, without padding and border.
+pub interface Measure {
+    fn measure(mut self, node: i64, width: f64, width_mode: MeasureMode, height: f64, height_mode: MeasureMode): Size
+}
+
+/// What the last `compute` did, for tests and benchmarks.
+pub struct Stats {
+    /// Nodes laid out, and nodes only measured.
+    pub layouts: i64 = 0
+    pub measures: i64 = 0
+    /// Layouts and measures answered from a node's cache.
+    pub cached_layouts: i64 = 0
+    pub cached_measures: i64 = 0
+    /// Calls of `Measure.measure`.
+    pub measure_calls: i64 = 0
+    /// Lines where every item that could grow or shrink reached its maximum or minimum in
+    /// the first of the two passes that share out the space, and an item's size depends on
+    /// that: the sizes Yoga gives these depend on how its sums of `f32` happen to round.
+    pub saturated_lines: i64 = 0
+    /// Sizes worked out again, though the space given was the same, because a node has
+    /// percentages and its owner's size changed. Yoga would take the earlier size.
+    pub owner_changes: i64 = 0
+    /// Flex bases kept from earlier in the same `compute`, as Yoga keeps them, though the
+    /// space they were worked out in has changed since. Where there are none, the frames do
+    /// not depend on which sizes the caches answered.
+    pub kept_bases: i64 = 0
+}
+
+/// A layout tree: nodes, each with a style, a parent and children, and the frames the last
+/// `compute` gave them. Nodes are numbered from 0; a removed node's number is used again.
+pub struct Tree {
+    /// Physical pixels per logical pixel: frames are rounded to this grid. 0 leaves them
+    /// unrounded.
+    pub scale: f64 = 1
+    /// What the last `compute` did.
+    pub stats: Stats = Stats {}
+    nodes: List<Node> = []
+    kids: List<List<i64>> = []
+    unused: List<i64> = []
+    generation: i64 = 0
+    /// Moves on when `scale` changes, which every cached result depends on.
+    version: i64 = 1
+    last_scale: f64 = 1
+
+    // ---- Building.
+
+    /// A new node with no parent.
+    pub fn add(mut self, style: Style): i64 {
+        if const n = self.unused.pop() {
+            self.nodes[n] = Node { style: style, dims: processed(style), percent: has_percent(style) }
+            return n
+        }
+        const node = Node { style: style, dims: processed(style), percent: has_percent(style) }
+        self.nodes.push(node)
+        self.kids.push([])
+        return self.nodes.len - 1
+    }
+
+    /// A new node, added as the last child of `parent`.
+    pub fn add_child(mut self, parent: i64, style: Style): i64 {
+        const n = self.add(style)
+        self.append(parent, n)
+        return n
+    }
+
+    /// Adds `child`, which has no parent, as the last child of `parent`.
+    pub fn append(mut self, parent: i64, child: i64) {
+        self.insert(parent, self.kids[parent].len, child)
+    }
+
+    /// Adds `child`, which has no parent, as child number `index` of `parent`.
+    pub fn insert(mut self, parent: i64, index: i64, child: i64) {
+        assert self.nodes[child].parent == -1
+        assert self.nodes[parent].content == None && !self.nodes[parent].measured
+        self.kids[parent].insert(index, child)
+        self.nodes[child].parent = parent
+        self.mark_dirty(parent)
+    }
+
+    /// Takes `child` out of its parent's children; it keeps its own.
+    pub fn detach(mut self, child: i64) {
+        const parent = self.nodes[child].parent
+        if parent < 0 {
+            return
+        }
+        self.kids[parent].retain((k) => k != child)
+        self.nodes[child].parent = -1
+        self.mark_dirty(parent)
+    }
+
+    /// Makes `children` the children of `parent`, in that order. Each must be a child of
+    /// `parent` already or have no parent. Nothing is marked dirty when they are the same.
+    pub fn set_children(mut self, parent: i64, children: [i64]) {
+        if self.kids[parent][0..self.kids[parent].len] == children {
+            return
+        }
+        for i in 0..self.kids[parent].len {
+            const c = self.kids[parent][i]
+            self.nodes[c].parent = -1
+        }
+        self.kids[parent].clear()
+        for c in children {
+            assert self.nodes[c].parent == -1
+            self.kids[parent].push(c)
+            self.nodes[c].parent = parent
+        }
+        self.mark_dirty(parent)
+    }
+
+    /// Removes `node` and every node under it, taking it out of its parent first. Their
+    /// numbers are used again by later nodes.
+    pub fn remove(mut self, node: i64) {
+        self.detach(node)
+        self.release(node)
+    }
+
+    fn release(mut self, node: i64) {
+        while const c = self.kids[node].pop() {
+            self.release(c)
+        }
+        self.nodes[node] = Node {}
+        self.unused.push(node)
+    }
+
+    /// Removes every node.
+    pub fn clear(mut self) {
+        self.nodes.clear()
+        self.kids.clear()
+        self.unused.clear()
+    }
+
+    /// How many nodes there are.
+    pub fn len(self): i64 {
+        return self.nodes.len - self.unused.len
+    }
+
+    pub fn parent(self, node: i64): i64? {
+        const p = self.nodes[node].parent
+        return if p < 0 { None } else { p }
+    }
+
+    pub fn children(self, node: i64): [i64] {
+        return self.kids[node]
+    }
+
+    pub fn style(self, node: i64): Style {
+        return self.nodes[node].style
+    }
+
+    /// Gives `node` a new style; its layout and its ancestors' are redone only if the style
+    /// changed.
+    pub fn set_style(mut self, node: i64, style: Style) {
+        if self.nodes[node].style == style {
+            return
+        }
+        self.nodes[node].style = style
+        self.nodes[node].dims = processed(style)
+        self.nodes[node].percent = has_percent(style)
+        self.mark_dirty(node)
+    }
+
+    /// Gives a leaf a size of its own, as an image has, without padding and border; `None`
+    /// takes it away.
+    pub fn set_content(mut self, node: i64, size: Size?) {
+        assert size == None || self.kids[node].len == 0
+        if self.nodes[node].content == size {
+            return
+        }
+        self.nodes[node].content = size
+        self.mark_dirty(node)
+    }
+
+    /// Marks a leaf as measured by the `Measure` given to `compute_with`, as text is.
+    pub fn set_measured(mut self, node: i64, measured: bool) {
+        assert !measured || self.kids[node].len == 0
+        if self.nodes[node].measured == measured {
+            return
+        }
+        self.nodes[node].measured = measured
+        self.mark_dirty(node)
+    }
+
+    /// Asks for `node` and its ancestors to be laid out again, as a measured leaf needs when
+    /// its content changes.
+    pub fn mark_dirty(mut self, node: i64) {
+        var n = node
+        while n >= 0 && !self.nodes[n].dirty {
+            self.nodes[n].dirty = true
+            self.nodes[n].layout.flex_basis = undefined()
+            n = self.nodes[n].parent
+        }
+    }
+
+    /// Whether `node` changed since it was last laid out.
+    pub fn is_dirty(self, node: i64): bool {
+        return self.nodes[node].dirty
+    }
+
+    // ---- Results.
+
+    /// Where `node` is, relative to its parent, and how big, as the last `compute` left it.
+    pub fn frame(self, node: i64): Frame {
+        return self.nodes[node].frame
+    }
+
+    /// Where `node` is relative to the root of its tree.
+    pub fn absolute_frame(self, node: i64): Frame {
+        var f = self.nodes[node].frame
+        var p = self.nodes[node].parent
+        while p >= 0 {
+            f.x += self.nodes[p].frame.x
+            f.y += self.nodes[p].frame.y
+            p = self.nodes[p].parent
+        }
+        return f
+    }
+
+    /// Whether the children of `node` did not fit in it along its main axis.
+    pub fn overflowed(self, node: i64): bool {
+        return self.nodes[node].layout.had_overflow
+    }
+
+    // ---- Laying out.
+
+    /// Lays out the tree under `root` in the space given, `None` for no limit, with no
+    /// `Measure`: a leaf marked `measured` measures as empty.
+    pub fn compute(mut self, root: i64, width: f64? = None, height: f64? = None) {
+        var none = NoMeasure {}
+        self.compute_with(root, mut none, width: width, height: height)
+    }
+
+    /// Lays out the tree under `root` in the space given, `None` for no limit, measuring
+    /// leaves marked `measured` with `measure`.
+    pub fn compute_with<M: Measure>(mut self, root: i64, mut measure: M, width: f64? = None, height: f64? = None) {
+        self.stats = Stats {}
+        if self.scale != self.last_scale {
+            self.last_scale = self.scale
+            self.version += 1
+        }
+        self.generation += 1
+        const ow = width ?? undefined()
+        const oh = height ?? undefined()
+        var w = undefined()
+        var wmode: Sizing = MaxContent
+        const style = self.nodes[root].style
+        if self.has_definite(root, true, ow) {
+            w = self.resolved_dim(root, true, ow) + style.margin_for_axis(Row, ow)
+            wmode = Exact
+        } else if defined(style.max_size(true, ow)) {
+            w = style.max_size(true, ow)
+            wmode = FitContent
+        } else {
+            w = ow
+            wmode = if defined(w) { Exact } else { MaxContent }
+        }
+        var h = undefined()
+        var hmode: Sizing = MaxContent
+        if self.has_definite(root, false, oh) {
+            h = self.resolved_dim(root, false, oh) + style.margin_for_axis(Column, ow)
+            hmode = Exact
+        } else if defined(style.max_size(false, oh)) {
+            h = style.max_size(false, oh)
+            hmode = FitContent
+        } else {
+            h = oh
+            hmode = if defined(h) { Exact } else { MaxContent }
+        }
+        if self.layout_node(mut measure, root, w, h, wmode, hmode, ow, oh, true) {
+            self.set_position(root, ow, oh)
+            self.round(root, 0, 0, true)
+        }
+    }
+
+    // ---- The algorithm, after Yoga's CalculateLayout.cpp.
+
+    fn has_measure(self, n: i64): bool {
+        return self.nodes[n].measured || self.nodes[n].content != None
+    }
+
+    fn dim(self, n: i64, row: bool): Length {
+        return if row { self.nodes[n].dims.0 } else { self.nodes[n].dims.1 }
+    }
+
+    fn has_definite(self, n: i64, row: bool, owner: f64): bool {
+        const v = resolve(self.dim(n, row), owner)
+        return defined(v) && v >= 0
+    }
+
+    fn resolved_dim(self, n: i64, row: bool, reference: f64): f64 {
+        return resolve(self.dim(n, row), reference)
+    }
+
+    fn measured(self, n: i64, axis: Direction): f64 {
+        return if is_row(axis) { self.nodes[n].layout.measured_w } else { self.nodes[n].layout.measured_h }
+    }
+
+    fn set_measured_dim(mut self, n: i64, row: bool, value: f64) {
+        if row {
+            self.nodes[n].layout.measured_w = value
+        } else {
+            self.nodes[n].layout.measured_h = value
+        }
+    }
+
+    fn pos(self, n: i64, e: i64): f64 {
+        return self.nodes[n].layout.pos[e]
+    }
+
+    fn set_pos(mut self, n: i64, e: i64, value: f64) {
+        self.nodes[n].layout.pos[e] = value
+    }
+
+    fn flex_grow(self, n: i64): f64 {
+        if self.nodes[n].parent < 0 {
+            return 0
+        }
+        return self.nodes[n].style.grow
+    }
+
+    fn flex_shrink(self, n: i64): f64 {
+        if self.nodes[n].parent < 0 {
+            return 0
+        }
+        return self.nodes[n].style.shrink
+    }
+
+    fn is_flexible(self, n: i64): bool {
+        return self.nodes[n].style.position != Absolute && (self.flex_grow(n) != 0 || self.flex_shrink(n) != 0)
+    }
+
+    fn is_hidden(self, n: i64): bool {
+        return self.nodes[n].style.display == Hidden
+    }
+
+    fn is_absolute(self, n: i64): bool {
+        return self.nodes[n].style.position == Absolute
+    }
+
+    fn dimension_with_margin(self, n: i64, axis: Direction, width: f64): f64 {
+        return self.measured(n, axis) + self.nodes[n].style.margin_for_axis(axis, width)
+    }
+
+    fn layout_dim_defined(self, n: i64, axis: Direction): bool {
+        const v = self.measured(n, axis)
+        return defined(v) && v >= 0
+    }
+
+    fn bound_within(self, n: i64, axis: Direction, value: f64, axis_size: f64, width_size: f64): f64 {
+        const row = is_row(axis)
+        const min = self.nodes[n].style.min_size(row, axis_size)
+        const max = self.nodes[n].style.max_size(row, axis_size)
+        if max >= 0 && value > max {
+            return max
+        }
+        if min >= 0 && value < min {
+            return min
+        }
+        return value
+    }
+
+    fn bound(self, n: i64, axis: Direction, value: f64, axis_size: f64, width_size: f64): f64 {
+        const pb = self.nodes[n].style.padding_border_for_axis(axis, width_size)
+        return max_or(self.bound_within(n, axis, value, axis_size, width_size), pb)
+    }
+
+    fn align_of(self, parent: i64, child: i64): Align {
+        var align = self.nodes[child].style.align_self
+        if align == Auto {
+            align = self.nodes[parent].style.align_items
+        }
+        if align == Baseline && !is_row(self.nodes[parent].style.direction) {
+            return Start
+        }
+        return align
+    }
+
+    fn is_baseline_layout(self, n: i64): bool {
+        if !is_row(self.nodes[n].style.direction) {
+            return false
+        }
+        if self.nodes[n].style.align_items == Baseline {
+            return true
+        }
+        for i in 0..self.kids[n].len {
+            const c = self.kids[n][i]
+            if !self.is_absolute(c) && self.nodes[c].style.align_self == Baseline {
+                return true
+            }
+        }
+        return false
+    }
+
+    fn baseline(self, n: i64): f64 {
+        var child = -1
+        for i in 0..self.kids[n].len {
+            const c = self.kids[n][i]
+            if self.nodes[c].layout.line > 0 {
+                break
+            }
+            if self.is_absolute(c) {
+                continue
+            }
+            if self.align_of(n, c) == Baseline {
+                child = c
+                break
+            }
+            if child < 0 {
+                child = c
+            }
+        }
+        if child < 0 {
+            return self.nodes[n].layout.measured_h
+        }
+        return self.baseline(child) + self.pos(child, TOP)
+    }
+
+    /// Places a child at its margins and relative insets, before the layout moves it.
+    fn set_position(mut self, n: i64, ow: f64, oh: f64) {
+        const main = self.nodes[n].style.direction
+        const cross = cross_of(main)
+        const rel_main = self.relative_position(n, main, if is_row(main) { ow } else { oh })
+        const rel_cross = self.relative_position(n, cross, if is_row(main) { oh } else { ow })
+        const style = self.nodes[n].style
+        self.set_pos(n, inline_start(main), style.margin_at(inline_start(main), ow) + rel_main)
+        self.set_pos(n, inline_end(main), style.margin_at(inline_end(main), ow) + rel_main)
+        self.set_pos(n, inline_start(cross), style.margin_at(inline_start(cross), ow) + rel_cross)
+        self.set_pos(n, inline_end(cross), style.margin_at(inline_end(cross), ow) + rel_cross)
+    }
+
+    fn relative_position(self, n: i64, axis: Direction, size: f64): f64 {
+        const style = self.nodes[n].style
+        if style.inset_defined(inline_start(axis)) {
+            return style.inset_at(inline_start(axis), size)
+        }
+        return -1 * style.inset_at(inline_end(axis), size)
+    }
+
+    fn layout_node<M: Measure>(mut self, mut m: M, n: i64, aw: f64, ah: f64, wmode: Sizing, hmode: Sizing, ow: f64, oh: f64, perform: bool): bool {
+        const gen = self.generation
+        const visit = (self.nodes[n].dirty && self.nodes[n].layout.generation != gen) || self.nodes[n].layout.version != self.version
+        if visit {
+            self.nodes[n].layout.cache_next = 0
+            self.nodes[n].layout.cached = Cached {}
+        }
+        // -2 when nothing in the cache fits, -1 for the layout's entry, else a measurement's.
+        var hit = -2
+        if self.has_measure(n) {
+            const mr = self.nodes[n].style.margin_for_axis(Row, ow)
+            const mc = self.nodes[n].style.margin_for_axis(Column, ow)
+            if self.cache_fits(wmode, aw, hmode, ah, self.nodes[n].layout.cached, mr, mc) {
+                hit = -1
+            } else {
+                for i in 0..self.nodes[n].layout.cache_next {
+                    if self.cache_fits(wmode, aw, hmode, ah, self.nodes[n].layout.cache[i], mr, mc) {
+                        hit = i
+                        break
+                    }
+                }
+            }
+        } else if perform {
+            const c = self.nodes[n].layout.cached
+            if inexact(c.aw, aw) && inexact(c.ah, ah) && c.wmode == wmode && c.hmode == hmode {
+                hit = -1
+            }
+        } else {
+            for i in 0..self.nodes[n].layout.cache_next {
+                const c = self.nodes[n].layout.cache[i]
+                if inexact(c.aw, aw) && inexact(c.ah, ah) && c.wmode == wmode && c.hmode == hmode {
+                    hit = i
+                    break
+                }
+            }
+        }
+        // A size worked out for an owner of another size is out of date when the node has
+        // percentages, which are of the owner's size. Yoga takes it all the same.
+        if hit != -2 && self.nodes[n].percent {
+            const c = if hit == -1 { self.nodes[n].layout.cached } else { self.nodes[n].layout.cache[hit] }
+            if !(inexact(c.ow, ow) && inexact(c.oh, oh)) {
+                hit = -2
+                self.stats.owner_changes += 1
+            }
+        }
+        if !visit && hit != -2 {
+            const c = if hit == -1 { self.nodes[n].layout.cached } else { self.nodes[n].layout.cache[hit] }
+            self.nodes[n].layout.measured_w = c.cw
+            self.nodes[n].layout.measured_h = c.ch
+            if perform {
+                self.stats.cached_layouts += 1
+            } else {
+                self.stats.cached_measures += 1
+            }
+        } else {
+            self.layout_impl(mut m, n, aw, ah, wmode, hmode, ow, oh, perform)
+            self.nodes[n].layout.version = self.version
+            if hit == -2 {
+                if self.nodes[n].layout.cache_next == CACHE_SIZE {
+                    self.nodes[n].layout.cache_next = 0
+                }
+                const entry = Cached {
+                    aw: aw
+                    ah: ah
+                    ow: ow
+                    oh: oh
+                    wmode: wmode
+                    hmode: hmode
+                    cw: self.nodes[n].layout.measured_w
+                    ch: self.nodes[n].layout.measured_h
+                }
+                if perform {
+                    self.nodes[n].layout.cached = entry
+                } else {
+                    const next = self.nodes[n].layout.cache_next
+                    self.nodes[n].layout.cache[next] = entry
+                    self.nodes[n].layout.cache_next = next + 1
+                }
+            }
+        }
+        const laid_out = visit || hit == -2
+        if perform {
+            const w = self.nodes[n].layout.measured_w
+            const h = self.nodes[n].layout.measured_h
+            if laid_out || w != self.nodes[n].layout.width || h != self.nodes[n].layout.height {
+                self.nodes[n].layout.new_layout = true
+            }
+            self.nodes[n].layout.width = w
+            self.nodes[n].layout.height = h
+            self.nodes[n].dirty = false
+        }
+        self.nodes[n].layout.generation = gen
+        return laid_out
+    }
+
+    fn cache_fits(self, wmode: Sizing, aw: f64, hmode: Sizing, ah: f64, c: Cached, mr: f64, mc: f64): bool {
+        if (defined(c.ch) && c.ch < 0) || (defined(c.cw) && c.cw < 0) {
+            return false
+        }
+        var w = aw
+        var h = ah
+        var lw = c.aw
+        var lh = c.ah
+        if self.scale != 0 {
+            w = round_value(aw, self.scale, false, false)
+            h = round_value(ah, self.scale, false, false)
+            lw = round_value(c.aw, self.scale, false, false)
+            lh = round_value(c.ah, self.scale, false, false)
+        }
+        const same_w = c.wmode == wmode && inexact(lw, w)
+        const same_h = c.hmode == hmode && inexact(lh, h)
+        const w_ok = same_w || size_fits(wmode, aw - mr, c.wmode, c.aw, c.cw)
+        const h_ok = same_h || size_fits(hmode, ah - mc, c.hmode, c.ah, c.ch)
+        return w_ok && h_ok
+    }
+
+    fn layout_impl<M: Measure>(mut self, mut m: M, n: i64, aw: f64, ah: f64, wmode: Sizing, hmode: Sizing, ow: f64, oh: f64, perform: bool) {
+        if perform {
+            self.stats.layouts += 1
+        } else {
+            self.stats.measures += 1
+        }
+        const style = self.nodes[n].style
+        for e in 0..4 {
+            self.nodes[n].layout.margin[e] = style.margin_at(e, ow)
+            self.nodes[n].layout.border[e] = style.border_at(e)
+            self.nodes[n].layout.padding[e] = style.padding_at(e, ow)
+        }
+        const margin_row = self.nodes[n].layout.margin[LEFT] + self.nodes[n].layout.margin[RIGHT]
+        const margin_col = self.nodes[n].layout.margin[TOP] + self.nodes[n].layout.margin[BOTTOM]
+        if self.has_measure(n) {
+            self.measure_leaf(mut m, n, aw - margin_row, ah - margin_col, wmode, hmode, ow, oh)
+            return
+        }
+        const count = self.kids[n].len
+        if count == 0 {
+            self.measure_empty(n, aw - margin_row, ah - margin_col, wmode, hmode, ow, oh)
+            return
+        }
+        if !perform && self.measure_fixed(n, aw - margin_row, ah - margin_col, wmode, hmode, ow, oh) {
+            return
+        }
+        self.nodes[n].layout.had_overflow = false
+
+        // Step 1: values for the rest of the algorithm.
+        const main = style.direction
+        const cross = cross_of(main)
+        const main_row = is_row(main)
+        const wraps = style.wrap != NoWrap
+        const main_owner = if main_row { ow } else { oh }
+        const cross_owner = if main_row { oh } else { ow }
+        const pb_main = style.padding_border_for_axis(main, ow)
+        const pb_cross = style.padding_border_for_axis(cross, ow)
+        const lead_pb_cross = style.padding_border_start(cross, ow)
+        var main_mode = if main_row { wmode } else { hmode }
+        const cross_mode = if main_row { hmode } else { wmode }
+        const pb_row = if main_row { pb_main } else { pb_cross }
+        const pb_col = if main_row { pb_cross } else { pb_main }
+
+        // Step 2: the space available inside, along both axes.
+        const inner_w = self.available_inner(n, true, aw - margin_row, pb_row, ow)
+        const inner_h = self.available_inner(n, false, ah - margin_col, pb_col, oh)
+        var inner_main = if main_row { inner_w } else { inner_h }
+        const inner_cross = if main_row { inner_h } else { inner_w }
+
+        // Step 3: the flex basis of each child.
+        var total_main = self.basis_for_children(mut m, n, inner_w, inner_h, wmode, hmode, main, perform)
+        if count > 1 {
+            total_main += style.gap_for_axis(main, inner_main) * (count - 1) as f64
+        }
+        const main_overflows = main_mode != MaxContent && total_main > inner_main
+        if wraps && main_overflows && main_mode == FitContent {
+            main_mode = Exact
+        }
+
+        // Step 4: children into lines.
+        var start = 0
+        var line_count = 0
+        var total_line_cross = 0.0
+        const cross_gap = style.gap_for_axis(cross, inner_cross)
+        var max_line_main = 0.0
+        while start < count {
+            var line = self.flex_line(n, ow, main_owner, inner_w, inner_main, start, line_count)
+            start = line.end
+            const can_skip = !perform && cross_mode == Exact
+
+            // Step 5: flexible lengths along the main axis.
+            var sized_by_content = false
+            if main_mode != Exact {
+                const min_inner_main = style.min_size(main_row, main_owner) - pb_main
+                const max_inner_main = style.max_size(main_row, main_owner) - pb_main
+                if defined(min_inner_main) && line.size_consumed < min_inner_main {
+                    inner_main = min_inner_main
+                } else if defined(max_inner_main) && line.size_consumed > max_inner_main {
+                    inner_main = max_inner_main
+                } else {
+                    const grow = self.flex_grow(n)
+                    if (defined(line.total_grow) && line.total_grow == 0) || (defined(grow) && grow == 0) {
+                        inner_main = line.size_consumed
+                    }
+                    sized_by_content = true
+                }
+            }
+            if !sized_by_content && defined(inner_main) {
+                line.remaining = inner_main - line.size_consumed
+            } else if line.size_consumed < 0 {
+                line.remaining = -line.size_consumed
+            }
+            if !can_skip {
+                self.resolve_flexible(mut m, n, mut line, main, cross, ow, main_owner, inner_main, inner_cross, inner_w, inner_h, main_overflows, cross_mode, perform)
+            }
+            if line.remaining < 0 {
+                self.nodes[n].layout.had_overflow = true
+            }
+
+            // Step 6: along the main axis, and the line's size across it.
+            self.justify(n, mut line, main, cross, main_mode, cross_mode, main_owner, ow, inner_main, inner_cross, inner_w, perform)
+            var container_cross = inner_cross
+            if cross_mode == MaxContent || cross_mode == FitContent {
+                container_cross = self.bound(n, cross, line.cross_dim + pb_cross, cross_owner, ow) - pb_cross
+            }
+            if !wraps && cross_mode == Exact {
+                line.cross_dim = inner_cross
+            }
+            if !wraps {
+                line.cross_dim = self.bound(n, cross, line.cross_dim + pb_cross, cross_owner, ow) - pb_cross
+            }
+
+            // Step 7: across the main axis.
+            if perform {
+                for i in line.start..line.end {
+                    const c = self.kids[n][i]
+                    if self.is_hidden(c) || self.is_absolute(c) {
+                        continue
+                    }
+                    self.align_child(mut m, n, c, line, main, cross, main_row, wraps, inner_main, inner_cross, inner_w, inner_h, container_cross, lead_pb_cross, total_line_cross)
+                }
+            }
+            const applied_gap = if line_count != 0 { cross_gap } else { 0 }
+            total_line_cross += line.cross_dim + applied_gap
+            max_line_main = max_or(max_line_main, line.main_dim)
+            line_count += 1
+        }
+
+        // Step 8: the lines of a wrapping box.
+        if perform && (wraps || self.is_baseline_layout(n)) {
+            self.align_lines(mut m, n, line_count, total_line_cross, main_row, cross, cross_mode, cross_owner, inner_cross, inner_w, inner_h, pb_cross, lead_pb_cross, cross_gap, ow, oh)
+        }
+
+        // Step 9: the node's own size.
+        self.set_measured_dim(n, true, self.bound(n, Row, aw - margin_row, ow, ow))
+        self.set_measured_dim(n, false, self.bound(n, Column, ah - margin_col, oh, ow))
+        const scrolls = style.overflow == Scroll
+        if main_mode == MaxContent || (!scrolls && main_mode == FitContent) {
+            self.set_measured_dim(n, main_row, self.bound(n, main, max_line_main, main_owner, ow))
+        } else if main_mode == FitContent && scrolls {
+            const content = self.bound_within(n, main, max_line_main, main_owner, ow)
+            self.set_measured_dim(n, main_row, max_or(min_or(inner_main + pb_main, content), pb_main))
+        }
+        if cross_mode == MaxContent || (!scrolls && cross_mode == FitContent) {
+            self.set_measured_dim(n, !main_row, self.bound(n, cross, total_line_cross + pb_cross, cross_owner, ow))
+        } else if cross_mode == FitContent && scrolls {
+            const content = self.bound_within(n, cross, total_line_cross + pb_cross, cross_owner, ow)
+            self.set_measured_dim(n, !main_row, max_or(min_or(inner_cross + pb_cross, content), pb_cross))
+        }
+
+        // Lines were placed as if they did not wrap in reverse.
+        if perform && style.wrap == WrapReverse {
+            const s = start_edge(cross)
+            for i in 0..count {
+                const c = self.kids[n][i]
+                if !self.is_absolute(c) {
+                    self.set_pos(c, s, self.measured(n, cross) - self.pos(c, s) - self.measured(c, cross))
+                }
+            }
+        }
+        if perform {
+            // Step 10: the far edges, for reversed axes.
+            const main_trailing = is_reverse(main)
+            const cross_trailing = is_reverse(cross)
+            if main_trailing || cross_trailing {
+                for i in 0..count {
+                    const c = self.kids[n][i]
+                    if self.is_hidden(c) || self.is_absolute(c) {
+                        continue
+                    }
+                    if main_trailing {
+                        self.set_trailing(n, c, main)
+                    }
+                    if cross_trailing {
+                        self.set_trailing(n, c, cross)
+                    }
+                }
+            }
+            // Step 11: absolute children.
+            self.layout_absolutes(mut m, n, if main_row { main_mode } else { cross_mode })
+        }
+    }
+
+    fn set_trailing(mut self, n: i64, c: i64, axis: Direction) {
+        const v = self.measured(n, axis) - self.measured(c, axis) - self.pos(c, start_edge(axis))
+        self.set_pos(c, end_edge(axis), v)
+    }
+
+    fn align_child<M: Measure>(mut self, mut m: M, n: i64, c: i64, line: Line, main: Direction, cross: Direction, main_row: bool, wraps: bool, inner_main: f64, inner_cross: f64, inner_w: f64, inner_h: f64, container_cross: f64, lead_pb_cross: f64, total_line_cross: f64) {
+        var lead_cross = lead_pb_cross
+        const align = self.align_of(n, c)
+        const cs = self.nodes[c].style
+        if align == Stretch && !cs.start_margin_auto(cross) && !cs.end_margin_auto(cross) {
+            if !self.has_definite(c, is_row(cross), inner_cross) {
+                var child_main = self.measured(c, main)
+                const ratio = cs.ratio()
+                var child_cross = line.cross_dim
+                if defined(ratio) {
+                    child_cross = cs.margin_for_axis(cross, inner_w) + (if main_row { child_main / ratio } else { child_main * ratio })
+                }
+                child_main += cs.margin_for_axis(main, inner_w)
+                var main_mode: Sizing = Exact
+                var cross_mode: Sizing = Exact
+                self.constrain_max(c, main, inner_main, inner_w, mut main_mode, mut child_main)
+                self.constrain_max(c, cross, inner_cross, inner_w, mut cross_mode, mut child_cross)
+                const cw = if main_row { child_main } else { child_cross }
+                const ch = if main_row { child_cross } else { child_main }
+                const cross_fixed = self.nodes[n].style.align_content != Stretch && wraps
+                const wm: Sizing = if is_undef(cw) || (!main_row && cross_fixed) { MaxContent } else { Exact }
+                const hm: Sizing = if is_undef(ch) || (main_row && cross_fixed) { MaxContent } else { Exact }
+                self.layout_node(mut m, c, cw, ch, wm, hm, inner_w, inner_h, true)
+            }
+        } else {
+            const remaining = container_cross - self.dimension_with_margin(c, cross, inner_w)
+            if cs.start_margin_auto(cross) && cs.end_margin_auto(cross) {
+                lead_cross += max_or(0, remaining / 2)
+            } else if cs.end_margin_auto(cross) {
+                // Nothing to add.
+            } else if cs.start_margin_auto(cross) {
+                lead_cross += max_or(0, remaining)
+            } else if align == Start {
+                // Nothing to add.
+            } else if align == Center {
+                lead_cross += remaining / 2
+            } else {
+                lead_cross += remaining
+            }
+        }
+        const s = start_edge(cross)
+        self.set_pos(c, s, self.pos(c, s) + total_line_cross + lead_cross)
+    }
+
+    fn align_lines<M: Measure>(mut self, mut m: M, n: i64, line_count: i64, total_line_cross: f64, main_row: bool, cross: Direction, cross_mode: Sizing, cross_owner: f64, inner_cross: f64, inner_w: f64, inner_h: f64, pb_cross: f64, lead_pb_cross: f64, cross_gap: f64, ow: f64, oh: f64) {
+        var lead_per_line = 0.0
+        var current_lead = lead_pb_cross
+        var extra_per_line = 0.0
+        const cross_row = is_row(cross)
+        var unclamped = total_line_cross + pb_cross
+        if cross_mode == Exact {
+            unclamped = inner_cross + pb_cross
+        } else if self.has_definite(n, cross_row, cross_owner) {
+            unclamped = self.resolved_dim(n, cross_row, cross_owner)
+        }
+        const inner = self.bound(n, cross, unclamped, oh, ow) - pb_cross
+        const remaining = inner - total_line_cross
+        var align = self.nodes[n].style.align_content
+        if remaining < 0 {
+            align = fallback_align(align)
+        }
+        const lines = line_count as f64
+        match align {
+            End => current_lead += remaining
+            Center => current_lead += remaining / 2
+            Stretch => extra_per_line = remaining / lines
+            SpaceAround => {
+                current_lead += remaining / (2 * lines)
+                lead_per_line = remaining / lines
+            }
+            SpaceEvenly => {
+                current_lead += remaining / (lines + 1)
+                lead_per_line = remaining / (lines + 1)
+            }
+            SpaceBetween => {
+                if line_count > 1 {
+                    lead_per_line = remaining / (lines - 1)
+                }
+            }
+            _ => {}
+        }
+        const count = self.kids[n].len
+        var end = 0
+        for li in 0..line_count {
+            const first = end
+            var i = first
+            var line_height = 0.0
+            var max_ascent = 0.0
+            var max_descent = 0.0
+            while i < count {
+                const c = self.kids[n][i]
+                if self.is_hidden(c) {
+                    i += 1
+                    continue
+                }
+                if !self.is_absolute(c) {
+                    if self.nodes[c].layout.line != li {
+                        break
+                    }
+                    if self.layout_dim_defined(c, cross) {
+                        line_height = max_or(line_height, self.measured(c, cross) + self.nodes[c].style.margin_for_axis(cross, inner_w))
+                    }
+                    if self.align_of(n, c) == Baseline {
+                        const ascent = self.baseline(c) + self.nodes[c].style.margin_at(start_edge(Column), inner_w)
+                        const descent = self.nodes[c].layout.measured_h + self.nodes[c].style.margin_for_axis(Column, inner_w) - ascent
+                        max_ascent = max_or(max_ascent, ascent)
+                        max_descent = max_or(max_descent, descent)
+                        line_height = max_or(line_height, max_ascent + max_descent)
+                    }
+                }
+                i += 1
+            }
+            end = i
+            if li != 0 {
+                current_lead += cross_gap
+            }
+            line_height += extra_per_line
+            for j in first..end {
+                const c = self.kids[n][j]
+                if self.is_hidden(c) || self.is_absolute(c) {
+                    continue
+                }
+                const cs = self.nodes[c].style
+                match self.align_of(n, c) {
+                    Start => self.set_pos(c, start_edge(cross), current_lead + cs.inset_at(start_edge(cross), inner_w))
+                    End => {
+                        const v = current_lead + line_height - cs.margin_at(end_edge(cross), inner_w) - self.measured(c, cross)
+                        self.set_pos(c, start_edge(cross), v)
+                    }
+                    Center => self.set_pos(c, start_edge(cross), current_lead + (line_height - self.measured(c, cross)) / 2)
+                    Stretch => {
+                        self.set_pos(c, start_edge(cross), current_lead + cs.margin_at(start_edge(cross), inner_w))
+                        if !self.has_definite(c, cross_row, inner_cross) {
+                            var cw = lead_per_line + line_height
+                            var ch = lead_per_line + line_height
+                            if main_row {
+                                cw = self.nodes[c].layout.measured_w + cs.margin_for_axis(Row, inner_w)
+                            } else {
+                                // Yoga adds the margins across, not along: kept, to give its sizes.
+                                ch = self.nodes[c].layout.measured_h + cs.margin_for_axis(cross, inner_w)
+                            }
+                            if !(inexact(cw, self.nodes[c].layout.measured_w) && inexact(ch, self.nodes[c].layout.measured_h)) {
+                                self.layout_node(mut m, c, cw, ch, Exact, Exact, inner_w, inner_h, true)
+                            }
+                        }
+                    }
+                    Baseline => {
+                        const v = current_lead + max_ascent - self.baseline(c) + cs.inset_at(TOP, inner_cross)
+                        self.set_pos(c, TOP, v)
+                    }
+                    _ => {}
+                }
+            }
+            current_lead = current_lead + lead_per_line + line_height
+        }
+    }
+
+    fn available_inner(self, n: i64, row: bool, available: f64, pb: f64, owner: f64): f64 {
+        var inner = available - pb
+        if defined(inner) {
+            const style = self.nodes[n].style
+            const min = style.min_size(row, owner)
+            const max = style.max_size(row, owner)
+            const min_inner = if is_undef(min) { 0 } else { min - pb }
+            const max_inner = if is_undef(max) { math.INF } else { max - pb }
+            inner = max_or(min_or(inner, max_inner), min_inner)
+        }
+        return inner
+    }
+
+    fn constrain_max(self, n: i64, axis: Direction, owner_axis: f64, ow: f64, mut mode: Sizing, mut size: f64) {
+        const style = self.nodes[n].style
+        const max = style.max_size(is_row(axis), owner_axis) + style.margin_for_axis(axis, ow)
+        match mode {
+            Exact | FitContent => {
+                if defined(max) && !(size < max) {
+                    size = max
+                }
+            }
+            MaxContent => {
+                if defined(max) {
+                    mode = FitContent
+                    size = max
+                }
+            }
+        }
+    }
+
+    fn basis_for_children<M: Measure>(mut self, mut m: M, n: i64, inner_w: f64, inner_h: f64, wmode: Sizing, hmode: Sizing, main: Direction, perform: bool): f64 {
+        var total = 0.0
+        var single = -1
+        const main_mode = if is_row(main) { wmode } else { hmode }
+        const count = self.kids[n].len
+        if main_mode == Exact {
+            for i in 0..count {
+                const c = self.kids[n][i]
+                if self.is_flexible(c) {
+                    if single >= 0 || inexact(self.flex_grow(c), 0) || inexact(self.flex_shrink(c), 0) {
+                        single = -1
+                        break
+                    }
+                    single = c
+                }
+            }
+        }
+        for i in 0..count {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) {
+                self.zero_out(c)
+                self.nodes[c].dirty = false
+                continue
+            }
+            if perform {
+                self.set_position(c, inner_w, inner_h)
+            }
+            if self.is_absolute(c) {
+                continue
+            }
+            if c == single {
+                self.nodes[c].layout.basis_generation = self.generation
+                self.nodes[c].layout.flex_basis = 0
+            } else {
+                self.basis_for_child(mut m, n, c, inner_w, wmode, inner_h, inner_w, inner_h, hmode)
+            }
+            total += self.nodes[c].layout.flex_basis + self.nodes[c].style.margin_for_axis(main, inner_w)
+        }
+        return total
+    }
+
+    fn basis_for_child<M: Measure>(mut self, mut m: M, n: i64, c: i64, width: f64, wmode: Sizing, height: f64, ow: f64, oh: f64, hmode: Sizing) {
+        const main = self.nodes[n].style.direction
+        const main_row = is_row(main)
+        const main_size = if main_row { width } else { height }
+        const main_owner = if main_row { ow } else { oh }
+        const cs = self.nodes[c].style
+        const basis = resolve(cs.basis, main_owner)
+        const row_defined = self.has_definite(c, true, ow)
+        const col_defined = self.has_definite(c, false, oh)
+        if defined(basis) && defined(main_size) {
+            // Worked out again in each `compute`, as Yoga's `WebFlexBasis` does: a percentage
+            // is of a parent whose size may have changed though the child did not.
+            const pb = cs.padding_border_for_axis(main, ow)
+            if is_undef(self.nodes[c].layout.flex_basis) || self.nodes[c].layout.basis_generation != self.generation {
+                self.nodes[c].layout.flex_basis = max_or(basis, pb)
+            } else if !inexact(self.nodes[c].layout.flex_basis, max_or(basis, pb)) {
+                // The basis worked out earlier in this `compute`, in other space, is kept.
+                self.stats.kept_bases += 1
+            }
+        } else if main_row && row_defined {
+            const pb = cs.padding_border_for_axis(Row, ow)
+            self.nodes[c].layout.flex_basis = max_or(self.resolved_dim(c, true, ow), pb)
+        } else if !main_row && col_defined {
+            const pb = cs.padding_border_for_axis(Column, ow)
+            self.nodes[c].layout.flex_basis = max_or(self.resolved_dim(c, false, oh), pb)
+        } else {
+            var cw = undefined()
+            var ch = undefined()
+            var cwm: Sizing = MaxContent
+            var chm: Sizing = MaxContent
+            const margin_row = cs.margin_for_axis(Row, ow)
+            const margin_col = cs.margin_for_axis(Column, ow)
+            if row_defined {
+                cw = self.resolved_dim(c, true, ow) + margin_row
+                cwm = Exact
+            }
+            if col_defined {
+                ch = self.resolved_dim(c, false, oh) + margin_col
+                chm = Exact
+            }
+            const scrolls = self.nodes[n].style.overflow == Scroll
+            if (!main_row && scrolls) || !scrolls {
+                if is_undef(cw) && defined(width) {
+                    cw = width
+                    cwm = FitContent
+                }
+            }
+            if (main_row && scrolls) || !scrolls {
+                if is_undef(ch) && defined(height) {
+                    ch = height
+                    chm = FitContent
+                }
+            }
+            const ratio = cs.ratio()
+            if defined(ratio) {
+                if !main_row && cwm == Exact {
+                    ch = margin_col + (cw - margin_row) / ratio
+                    chm = Exact
+                } else if main_row && chm == Exact {
+                    cw = margin_row + (ch - margin_col) * ratio
+                    cwm = Exact
+                }
+            }
+            const stretches = self.align_of(n, c) == Stretch
+            if !main_row && !row_defined && defined(width) && wmode == Exact && stretches && cwm != Exact {
+                cw = width
+                cwm = Exact
+                if defined(ratio) {
+                    ch = (cw - margin_row) / ratio
+                    chm = Exact
+                }
+            }
+            if main_row && !col_defined && defined(height) && hmode == Exact && stretches && chm != Exact {
+                ch = height
+                chm = Exact
+                if defined(ratio) {
+                    cw = (ch - margin_col) * ratio
+                    cwm = Exact
+                }
+            }
+            self.constrain_max(c, Row, ow, ow, mut cwm, mut cw)
+            self.constrain_max(c, Column, oh, ow, mut chm, mut ch)
+            self.layout_node(mut m, c, cw, ch, cwm, chm, ow, oh, false)
+            const pb = cs.padding_border_for_axis(main, ow)
+            self.nodes[c].layout.flex_basis = max_or(self.measured(c, main), pb)
+        }
+        self.nodes[c].layout.basis_generation = self.generation
+    }
+
+    fn flex_line(mut self, n: i64, ow: f64, main_owner: f64, inner_w: f64, inner_main: f64, start: i64, index: i64): Line {
+        var line = Line { start: start, end: start }
+        const main = self.nodes[n].style.direction
+        const wraps = self.nodes[n].style.wrap != NoWrap
+        const gap = self.nodes[n].style.gap_for_axis(main, inner_main)
+        var consumed_with_min = 0.0
+        const count = self.kids[n].len
+        var i = start
+        while i < count {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || self.is_absolute(c) {
+                i += 1
+                continue
+            }
+            const cs = self.nodes[c].style
+            const first = line.count == 0
+            if cs.start_margin_auto(main) {
+                line.auto_margins += 1
+            }
+            if cs.end_margin_auto(main) {
+                line.auto_margins += 1
+            }
+            const margin = cs.margin_for_axis(main, inner_w)
+            const lead_gap = if first { 0 } else { gap }
+            const basis = self.bound_within(c, main, self.nodes[c].layout.flex_basis, main_owner, ow)
+            if consumed_with_min + basis + margin + lead_gap > inner_main && wraps && line.count > 0 {
+                // A line index set before the break would be wrong; the next line sets it.
+                break
+            }
+            self.nodes[c].layout.line = index
+            consumed_with_min += basis + margin + lead_gap
+            line.size_consumed += basis + margin + lead_gap
+            if self.is_flexible(c) {
+                line.total_grow += self.flex_grow(c)
+                line.total_shrink += -self.flex_shrink(c) * self.nodes[c].layout.flex_basis
+            }
+            line.count += 1
+            line.last = i
+            i += 1
+        }
+        line.end = i
+        if line.total_grow > 0 && line.total_grow < 1 {
+            line.total_grow = 1
+        }
+        if line.total_shrink > 0 && line.total_shrink < 1 {
+            line.total_shrink = 1
+        }
+        line.start_grow = line.total_grow
+        line.start_shrink = line.total_shrink
+        return line
+    }
+
+    fn resolve_flexible<M: Measure>(mut self, mut m: M, n: i64, mut line: Line, main: Direction, cross: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_cross: f64, inner_w: f64, inner_h: f64, main_overflows: bool, cross_mode: Sizing, perform: bool) {
+        const original = line.remaining
+        self.distribute_first(n, mut line, main, ow, main_owner, inner_main, inner_w)
+        const distributed = self.distribute_second(mut m, n, mut line, main, cross, ow, main_owner, inner_main, inner_cross, inner_w, inner_h, main_overflows, cross_mode, perform)
+        line.remaining = original - distributed
+    }
+
+    fn distribute_first(self, n: i64, mut line: Line, main: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_w: f64) {
+        var delta = 0.0
+        for i in line.start..line.end {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || self.is_absolute(c) {
+                continue
+            }
+            const basis = self.bound_within(c, main, self.nodes[c].layout.flex_basis, main_owner, ow)
+            if line.remaining < 0 {
+                const scaled = -self.flex_shrink(c) * basis
+                if defined(scaled) && scaled != 0 {
+                    const base = basis + line.remaining / line.total_shrink * scaled
+                    const bounded = self.bound(c, main, base, inner_main, inner_w)
+                    if defined(base) && defined(bounded) && base != bounded {
+                        delta += bounded - basis
+                        line.total_shrink -= -self.flex_shrink(c) * self.nodes[c].layout.flex_basis
+                    }
+                }
+            } else if defined(line.remaining) && line.remaining > 0 {
+                const grow = self.flex_grow(c)
+                if defined(grow) && grow != 0 {
+                    const base = basis + line.remaining / line.total_grow * grow
+                    const bounded = self.bound(c, main, base, inner_main, inner_w)
+                    if defined(base) && defined(bounded) && base != bounded {
+                        delta += bounded - basis
+                        line.total_grow -= grow
+                    }
+                }
+            }
+        }
+        line.remaining -= delta
+    }
+
+    fn distribute_second<M: Measure>(mut self, mut m: M, n: i64, mut line: Line, main: Direction, cross: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_cross: f64, inner_w: f64, inner_h: f64, main_overflows: bool, cross_mode: Sizing, perform: bool): f64 {
+        var delta = 0.0
+        const main_row = is_row(main)
+        const wraps = self.nodes[n].style.wrap != NoWrap
+        var saturated = false
+        for i in line.start..line.end {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || self.is_absolute(c) {
+                continue
+            }
+            const basis = self.bound_within(c, main, self.nodes[c].layout.flex_basis, main_owner, ow)
+            var size = basis
+            if defined(line.remaining) && line.remaining < 0 {
+                const scaled = -self.flex_shrink(c) * basis
+                if scaled != 0 {
+                    // When the first pass froze every item that shrinks, the factors left
+                    // add up to nothing, or to a rounding error that would scale the space by
+                    // a huge number; both are taken as nothing, for which Yoga gives this.
+                    if vanished(line.total_shrink, line.start_shrink) {
+                        size = self.bound(c, main, basis + scaled, inner_main, inner_w)
+                        saturated = saturated || self.depends_on_rounding(c, main, size, inner_main, inner_w)
+                    } else {
+                        size = self.bound(c, main, basis + (line.remaining / line.total_shrink) * scaled, inner_main, inner_w)
+                    }
+                }
+            } else if defined(line.remaining) && line.remaining > 0 {
+                const grow = self.flex_grow(c)
+                if defined(grow) && grow != 0 {
+                    // Likewise; every item that grows was frozen at its maximum, where an
+                    // infinite size puts it.
+                    if vanished(line.total_grow, line.start_grow) {
+                        size = self.bound(c, main, math.INF, inner_main, inner_w)
+                        saturated = saturated || self.depends_on_rounding(c, main, size, inner_main, inner_w)
+                    } else {
+                        size = self.bound(c, main, basis + line.remaining / line.total_grow * grow, inner_main, inner_w)
+                    }
+                }
+            }
+            delta += size - basis
+            const cs = self.nodes[c].style
+            const margin_main = cs.margin_for_axis(main, inner_w)
+            const margin_cross = cs.margin_for_axis(cross, inner_w)
+            var child_cross = undefined()
+            var child_main = size + margin_main
+            var cross_mode_c: Sizing = MaxContent
+            var main_mode_c: Sizing = Exact
+            const ratio = cs.ratio()
+            const cross_row = is_row(cross)
+            const stretches = self.align_of(n, c) == Stretch && !cs.start_margin_auto(cross) && !cs.end_margin_auto(cross)
+            if defined(ratio) {
+                child_cross = if main_row { (child_main - margin_main) / ratio } else { (child_main - margin_main) * ratio }
+                cross_mode_c = Exact
+                child_cross += margin_cross
+            } else if defined(inner_cross) && !self.has_definite(c, cross_row, inner_cross) && cross_mode == Exact && !(wraps && main_overflows) && stretches {
+                child_cross = inner_cross
+                cross_mode_c = Exact
+            } else if !self.has_definite(c, cross_row, inner_cross) {
+                child_cross = inner_cross
+                cross_mode_c = if is_undef(child_cross) { MaxContent } else { FitContent }
+            } else {
+                child_cross = self.resolved_dim(c, cross_row, inner_cross) + margin_cross
+                const loose_percent = is_percent(self.dim(c, cross_row)) && cross_mode != Exact
+                cross_mode_c = if is_undef(child_cross) || loose_percent { MaxContent } else { Exact }
+            }
+            self.constrain_max(c, main, inner_main, inner_w, mut main_mode_c, mut child_main)
+            self.constrain_max(c, cross, inner_cross, inner_w, mut cross_mode_c, mut child_cross)
+            const requires_stretch = !self.has_definite(c, cross_row, inner_cross) && stretches
+            const cw = if main_row { child_main } else { child_cross }
+            const ch = if main_row { child_cross } else { child_main }
+            const wm = if main_row { main_mode_c } else { cross_mode_c }
+            const hm = if main_row { cross_mode_c } else { main_mode_c }
+            self.layout_node(mut m, c, cw, ch, wm, hm, inner_w, inner_h, perform && !requires_stretch)
+            if self.nodes[c].layout.had_overflow {
+                self.nodes[n].layout.had_overflow = true
+            }
+        }
+        if saturated {
+            self.stats.saturated_lines += 1
+        }
+        return delta
+    }
+
+    /// Whether a size given to an item of a saturated line differs from what a rounding error
+    /// of either sign in the factors left would give: a huge size, or a huge negative one.
+    fn depends_on_rounding(self, c: i64, main: Direction, size: f64, inner_main: f64, inner_w: f64): bool {
+        return size != self.bound(c, main, -math.INF, inner_main, inner_w) || size != self.bound(c, main, math.INF, inner_main, inner_w)
+    }
+
+    fn justify(mut self, n: i64, mut line: Line, main: Direction, cross: Direction, main_mode: Sizing, cross_mode: Sizing, main_owner: f64, ow: f64, inner_main: f64, inner_cross: f64, inner_w: f64, perform: bool) {
+        const style = self.nodes[n].style
+        const lead_pb = style.padding_border_start(main, ow)
+        const trail_pb = style.padding_border_end(main, ow)
+        const gap = style.gap_for_axis(main, inner_main)
+        if main_mode == FitContent && line.remaining > 0 {
+            const min = style.min_size(is_row(main), main_owner)
+            if style_min_defined(style, is_row(main)) && defined(min) {
+                const min_available = min - lead_pb - trail_pb
+                const occupied = inner_main - line.remaining
+                line.remaining = max_or(0, min_available - occupied)
+            } else {
+                line.remaining = 0
+            }
+        }
+        var lead = 0.0
+        var between = gap
+        var justify = style.justify
+        if line.remaining < 0 {
+            justify = fallback_justify(justify)
+        }
+        const items = line.count as f64
+        if line.auto_margins == 0 {
+            match justify {
+                Center => lead = line.remaining / 2
+                End => lead = line.remaining
+                SpaceBetween => {
+                    if line.count > 1 {
+                        between += line.remaining / (items - 1)
+                    }
+                }
+                SpaceEvenly => {
+                    lead = line.remaining / (items + 1)
+                    between += lead
+                }
+                SpaceAround => {
+                    lead = 0.5 * line.remaining / items
+                    between += lead * 2
+                }
+                Start => {}
+            }
+        }
+        line.main_dim = lead_pb + lead
+        line.cross_dim = 0
+        var max_ascent = 0.0
+        var max_descent = 0.0
+        const baseline_layout = self.is_baseline_layout(n)
+        const s = start_edge(main)
+        for i in line.start..line.end {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || self.is_absolute(c) {
+                continue
+            }
+            const cs = self.nodes[c].style
+            if cs.start_margin_auto(main) && line.remaining > 0 {
+                line.main_dim += line.remaining / line.auto_margins as f64
+            }
+            if perform {
+                self.set_pos(c, s, self.pos(c, s) + line.main_dim)
+            }
+            if i != line.last {
+                line.main_dim += between
+            }
+            if cs.end_margin_auto(main) && line.remaining > 0 {
+                line.main_dim += line.remaining / line.auto_margins as f64
+            }
+            const can_skip = !perform && cross_mode == Exact
+            if can_skip {
+                line.main_dim += cs.margin_for_axis(main, inner_w) + self.nodes[c].layout.flex_basis
+                line.cross_dim = inner_cross
+            } else {
+                line.main_dim += self.dimension_with_margin(c, main, inner_w)
+                if baseline_layout {
+                    const ascent = self.baseline(c) + cs.margin_at(start_edge(Column), inner_w)
+                    const descent = self.nodes[c].layout.measured_h + cs.margin_for_axis(Column, inner_w) - ascent
+                    max_ascent = max_or(max_ascent, ascent)
+                    max_descent = max_or(max_descent, descent)
+                } else {
+                    line.cross_dim = max_or(line.cross_dim, self.dimension_with_margin(c, cross, inner_w))
+                }
+            }
+        }
+        line.main_dim += trail_pb
+        if baseline_layout {
+            line.cross_dim = max_ascent + max_descent
+        }
+    }
+
+    fn measure_leaf<M: Measure>(mut self, mut m: M, n: i64, aw: f64, ah: f64, wmode: Sizing, hmode: Sizing, ow: f64, oh: f64) {
+        var available_w = aw
+        var available_h = ah
+        if wmode == MaxContent {
+            available_w = undefined()
+        }
+        if hmode == MaxContent {
+            available_h = undefined()
+        }
+        const l = self.nodes[n].layout
+        const pb_row = l.padding[LEFT] + l.padding[RIGHT] + l.border[LEFT] + l.border[RIGHT]
+        const pb_col = l.padding[TOP] + l.padding[BOTTOM] + l.border[TOP] + l.border[BOTTOM]
+        const inner_w = if is_undef(available_w) { available_w } else { max_or(0, available_w - pb_row) }
+        const inner_h = if is_undef(available_h) { available_h } else { max_or(0, available_h - pb_col) }
+        if wmode == Exact && hmode == Exact {
+            self.set_measured_dim(n, true, self.bound(n, Row, available_w, ow, ow))
+            self.set_measured_dim(n, false, self.bound(n, Column, available_h, oh, ow))
+            return
+        }
+        var size = Size { width: 0, height: 0 }
+        if const content = self.nodes[n].content {
+            size = content
+        } else {
+            self.stats.measure_calls += 1
+            size = m.measure(n, inner_w, measure_mode(wmode), inner_h, measure_mode(hmode))
+        }
+        if is_undef(size.width) || size.width < 0 {
+            size.width = 0
+        }
+        if is_undef(size.height) || size.height < 0 {
+            size.height = 0
+        }
+        const w = if wmode == MaxContent || wmode == FitContent { size.width + pb_row } else { available_w }
+        const h = if hmode == MaxContent || hmode == FitContent { size.height + pb_col } else { available_h }
+        self.set_measured_dim(n, true, self.bound(n, Row, w, ow, ow))
+        self.set_measured_dim(n, false, self.bound(n, Column, h, oh, ow))
+    }
+
+    fn measure_empty(mut self, n: i64, aw: f64, ah: f64, wmode: Sizing, hmode: Sizing, ow: f64, oh: f64) {
+        const l = self.nodes[n].layout
+        var w = aw
+        if wmode == MaxContent || wmode == FitContent {
+            w = l.padding[LEFT] + l.padding[RIGHT] + l.border[LEFT] + l.border[RIGHT]
+        }
+        self.set_measured_dim(n, true, self.bound(n, Row, w, ow, ow))
+        var h = ah
+        if hmode == MaxContent || hmode == FitContent {
+            h = l.padding[TOP] + l.padding[BOTTOM] + l.border[TOP] + l.border[BOTTOM]
+        }
+        self.set_measured_dim(n, false, self.bound(n, Column, h, oh, ow))
+    }
+
+    fn measure_fixed(mut self, n: i64, aw: f64, ah: f64, wmode: Sizing, hmode: Sizing, ow: f64, oh: f64): bool {
+        const w_zero = defined(aw) && wmode == FitContent && aw <= 0
+        const h_zero = defined(ah) && hmode == FitContent && ah <= 0
+        if w_zero || h_zero || (wmode == Exact && hmode == Exact) {
+            const w = if is_undef(aw) || (wmode == FitContent && aw < 0) { 0 } else { aw }
+            const h = if is_undef(ah) || (hmode == FitContent && ah < 0) { 0 } else { ah }
+            self.set_measured_dim(n, true, self.bound(n, Row, w, ow, ow))
+            self.set_measured_dim(n, false, self.bound(n, Column, h, oh, ow))
+            return true
+        }
+        return false
+    }
+
+    fn zero_out(mut self, n: i64) {
+        self.nodes[n].layout = Layout { new_layout: true }
+        self.nodes[n].layout.width = 0
+        self.nodes[n].layout.height = 0
+        for i in 0..self.kids[n].len {
+            const c = self.kids[n][i]
+            self.zero_out(c)
+        }
+    }
+
+    // ---- Absolute children, after Yoga's AbsoluteLayout.cpp. Every node is a containing
+    // block: there is no static position.
+
+    fn layout_absolutes<M: Measure>(mut self, mut m: M, n: i64, wmode: Sizing) {
+        for i in 0..self.kids[n].len {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || !self.is_absolute(c) {
+                continue
+            }
+            const style = self.nodes[n].style
+            const cbw = self.nodes[n].layout.measured_w - style.border_for_axis(Row)
+            const cbh = self.nodes[n].layout.measured_h - style.border_for_axis(Column)
+            self.layout_absolute(mut m, n, c, cbw, cbh, wmode)
+            const main = style.direction
+            const cross = cross_of(main)
+            if is_reverse(main) {
+                self.set_trailing(n, c, main)
+            }
+            if is_reverse(cross) {
+                self.set_trailing(n, c, cross)
+            }
+        }
+    }
+
+    fn layout_absolute<M: Measure>(mut self, mut m: M, n: i64, c: i64, cbw: f64, cbh: f64, wmode: Sizing) {
+        const main = self.nodes[n].style.direction
+        const cross = cross_of(main)
+        const main_row = is_row(main)
+        const cs = self.nodes[c].style
+        const ps = self.nodes[n].style
+        var cw = undefined()
+        var ch = undefined()
+        const margin_row = cs.margin_for_axis(Row, cbw)
+        const margin_col = cs.margin_for_axis(Column, cbw)
+        if self.has_definite(c, true, cbw) {
+            cw = self.resolved_dim(c, true, cbw) + margin_row
+        } else if cs.inset_defined(LEFT) && cs.inset_defined(RIGHT) {
+            cw = self.nodes[n].layout.measured_w - (ps.border_at(LEFT) + ps.border_at(RIGHT)) - (cs.inset_at(LEFT, cbw) + cs.inset_at(RIGHT, cbw))
+            cw = self.bound(c, Row, cw, cbw, cbw)
+        }
+        if self.has_definite(c, false, cbh) {
+            ch = self.resolved_dim(c, false, cbh) + margin_col
+        } else if cs.inset_defined(TOP) && cs.inset_defined(BOTTOM) {
+            ch = self.nodes[n].layout.measured_h - (ps.border_at(TOP) + ps.border_at(BOTTOM)) - (cs.inset_at(TOP, cbh) + cs.inset_at(BOTTOM, cbh))
+            ch = self.bound(c, Column, ch, cbh, cbw)
+        }
+        const ratio = cs.ratio()
+        if is_undef(cw) != is_undef(ch) && defined(ratio) {
+            if is_undef(cw) {
+                cw = margin_row + (ch - margin_col) * ratio
+            } else {
+                ch = margin_col + (cw - margin_row) / ratio
+            }
+        }
+        if is_undef(cw) || is_undef(ch) {
+            var cwm: Sizing = if is_undef(cw) { MaxContent } else { Exact }
+            const chm: Sizing = if is_undef(ch) { MaxContent } else { Exact }
+            if !main_row && is_undef(cw) && wmode != MaxContent && defined(cbw) && cbw > 0 {
+                cw = cbw
+                cwm = FitContent
+            }
+            self.layout_node(mut m, c, cw, ch, cwm, chm, cbw, cbh, false)
+            cw = self.nodes[c].layout.measured_w + cs.margin_for_axis(Row, cbw)
+            ch = self.nodes[c].layout.measured_h + cs.margin_for_axis(Column, cbw)
+        }
+        self.layout_node(mut m, c, cw, ch, Exact, Exact, cbw, cbh, true)
+        self.position_absolute(n, c, main, true, cbw, cbh)
+        self.position_absolute(n, c, cross, false, cbw, cbh)
+    }
+
+    fn position_absolute(mut self, n: i64, c: i64, axis: Direction, is_main: bool, cbw: f64, cbh: f64) {
+        const size = if is_row(axis) { cbw } else { cbh }
+        const cs = self.nodes[c].style
+        const ps = self.nodes[n].style
+        const s = inline_start(axis)
+        const e = inline_end(axis)
+        if cs.inset_defined(s) {
+            const v = cs.inset_at(s, size) + ps.border_at(s) + cs.margin_at(s, size)
+            const flex_start = if s != start_edge(axis) { self.measured(n, axis) - self.measured(c, axis) - v } else { v }
+            self.set_pos(c, start_edge(axis), flex_start)
+        } else if cs.inset_defined(e) {
+            const v = self.measured(n, axis) - self.measured(c, axis) - ps.border_at(e) - cs.margin_at(e, size) - cs.inset_at(e, size)
+            const flex_start = if s != start_edge(axis) { self.measured(n, axis) - self.measured(c, axis) - v } else { v }
+            self.set_pos(c, start_edge(axis), flex_start)
+        } else if is_main {
+            match ps.justify {
+                Start | SpaceBetween => self.absolute_at_start(n, c, axis, cbw)
+                End => self.absolute_at_end(n, c, axis, cbw)
+                Center | SpaceAround | SpaceEvenly => self.absolute_at_center(n, c, axis, cbw)
+            }
+        } else {
+            var align = self.align_of(n, c)
+            if ps.wrap == WrapReverse {
+                if align == End {
+                    align = Start
+                } else if align != Center {
+                    align = End
+                }
+            }
+            match align {
+                End => self.absolute_at_end(n, c, axis, cbw)
+                Center => self.absolute_at_center(n, c, axis, cbw)
+                _ => self.absolute_at_start(n, c, axis, cbw)
+            }
+        }
+    }
+
+    fn absolute_at_start(mut self, n: i64, c: i64, axis: Direction, cbw: f64) {
+        const s = start_edge(axis)
+        const v = self.nodes[c].style.margin_at(s, cbw) + self.nodes[n].layout.border[s] + self.nodes[n].layout.padding[s]
+        self.set_pos(c, s, v)
+    }
+
+    fn absolute_at_end(mut self, n: i64, c: i64, axis: Direction, cbw: f64) {
+        const e = end_edge(axis)
+        const v = self.nodes[n].layout.border[e] + self.nodes[c].style.margin_at(e, cbw) + self.nodes[n].layout.padding[e]
+        self.set_pos(c, start_edge(axis), self.measured(n, axis) - self.measured(c, axis) - v)
+    }
+
+    fn absolute_at_center(mut self, n: i64, c: i64, axis: Direction, cbw: f64) {
+        const s = start_edge(axis)
+        const e = end_edge(axis)
+        const pl = self.nodes[n].layout
+        const content = self.measured(n, axis) - pl.border[s] - pl.border[e] - pl.padding[s] - pl.padding[e]
+        const outer = self.measured(c, axis) + self.nodes[c].style.margin_for_axis(axis, cbw)
+        const v = (content - outer) / 2 + pl.border[s] + self.nodes[c].style.margin_at(s, cbw) + pl.padding[s]
+        self.set_pos(c, s, v)
+    }
+
+    // ---- Rounding to the pixel grid, after Yoga's PixelGrid.cpp.
+
+    /// Works out the frames under `n`, at `left` and `top` in the root. `moved` says that the
+    /// parent was laid out, which may have moved `n`. A subtree that was not laid out, and is
+    /// where it was, keeps its frames.
+    fn round(mut self, n: i64, left: f64, top: f64, moved: bool) {
+        const fresh = self.nodes[n].layout.new_layout
+        if !moved && !fresh && left == self.nodes[n].origin.0 && top == self.nodes[n].origin.1 {
+            return
+        }
+        self.nodes[n].layout.new_layout = false
+        self.nodes[n].origin = (left, top)
+        const l = self.nodes[n].layout
+        const x = l.pos[LEFT]
+        const y = l.pos[TOP]
+        const abs_left = left + x
+        const abs_top = top + y
+        if self.scale == 0 {
+            self.nodes[n].frame = Frame { x: x, y: y, width: l.width, height: l.height }
+        } else {
+            const s = self.scale
+            // A measured leaf is never rounded down, which could cut its text.
+            const text = self.has_measure(n)
+            const frac_w = fraction(l.width * s)
+            const frac_h = fraction(l.height * s)
+            const fractional_w = !inexact(frac_w, 0) && !inexact(frac_w, 1)
+            const fractional_h = !inexact(frac_h, 0) && !inexact(frac_h, 1)
+            const rx = round_value(abs_left, s, false, text)
+            const ry = round_value(abs_top, s, false, text)
+            self.nodes[n].frame = Frame {
+                x: round_value(x, s, false, text)
+                y: round_value(y, s, false, text)
+                width: round_value(abs_left + l.width, s, text && fractional_w, text && !fractional_w) - rx
+                height: round_value(abs_top + l.height, s, text && fractional_h, text && !fractional_h) - ry
+            }
+        }
+        for i in 0..self.kids[n].len {
+            const c = self.kids[n][i]
+            self.round(c, abs_left, abs_top, fresh)
+        }
+    }
+}
+
+// ---- Private parts.
+
+const LEFT: i64 = 0
+const TOP: i64 = 1
+const RIGHT: i64 = 2
+const BOTTOM: i64 = 3
+
+/// Results Yoga keeps for up to this many earlier measurements of a node.
+const CACHE_SIZE: i64 = 8
+
+/// How a size along one axis is worked out: the size given (`Exact`), the content's size
+/// with no limit (`MaxContent`), or the content's size up to the size given (`FitContent`).
+enum Sizing {
+    Exact
+    MaxContent
+    FitContent
+}
+
+/// A size worked out before, and what it was worked out from. Unlike Yoga's, it holds the
+/// owner's size too, which percentages are of: a parent's size can change while the space it
+/// gives a child does not, as when the child's size is fixed.
+struct Cached {
+    aw: f64 = -1
+    ah: f64 = -1
+    ow: f64 = -1
+    oh: f64 = -1
+    wmode: Sizing = MaxContent
+    hmode: Sizing = MaxContent
+    cw: f64 = -1
+    ch: f64 = -1
+}
+
+/// What laying out a node leaves on it, as Yoga's LayoutResults.
+struct Layout {
+    basis_generation: i64 = 0
+    flex_basis: f64 = undefined()
+    generation: i64 = 0
+    version: i64 = 0
+    cache_next: i64 = 0
+    cache: [Cached; 8] = [Cached {}, Cached {}, Cached {}, Cached {}, Cached {}, Cached {}, Cached {}, Cached {}]
+    cached: Cached = Cached {}
+    had_overflow: bool = false
+    /// Laid out since its frame was last worked out.
+    new_layout: bool = false
+    width: f64 = undefined()
+    height: f64 = undefined()
+    measured_w: f64 = undefined()
+    measured_h: f64 = undefined()
+    pos: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    margin: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    border: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    padding: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    line: i64 = 0
+}
+
+struct Node {
+    style: Style = Style {}
+    /// The width and height used: `width` and `height`, or the maximum where the minimum is
+    /// the same.
+    dims: (Length, Length) = (Auto, Auto)
+    /// Whether the style has a percentage, of the owner's size.
+    percent: bool = false
+    parent: i64 = -1
+    content: Size? = None
+    measured: bool = false
+    dirty: bool = false
+    layout: Layout = Layout {}
+    frame: Frame = Frame {}
+    /// Where the parent's frame was, in the root, when `frame` was worked out.
+    origin: (f64, f64) = (undefined(), undefined())
+}
+
+/// A line of children, `kids[start..end]` of its parent with the hidden and absolute ones
+/// left out.
+struct Line {
+    start: i64
+    end: i64
+    /// How many children are in it, and the index of the last.
+    count: i64 = 0
+    last: i64 = -1
+    size_consumed: f64 = 0
+    auto_margins: i64 = 0
+    total_grow: f64 = 0
+    total_shrink: f64 = 0
+    /// The totals before the first pass of `resolve_flexible` took out the frozen items.
+    start_grow: f64 = 0
+    start_shrink: f64 = 0
+    remaining: f64 = 0
+    main_dim: f64 = 0
+    cross_dim: f64 = 0
+}
+
+struct NoMeasure implements Measure {
+    fn measure(mut self, node: i64, width: f64, width_mode: MeasureMode, height: f64, height_mode: MeasureMode): Size {
+        return Size { width: 0, height: 0 }
+    }
+}
+
+fn processed(style: Style): (Length, Length) {
+    var w = style.width
+    var h = style.height
+    if style.max_width != Auto && same_length(style.max_width, style.min_width) {
+        w = style.max_width
+    }
+    if style.max_height != Auto && same_length(style.max_height, style.min_height) {
+        h = style.max_height
+    }
+    return (w, h)
+}
+
+fn same_length(a: Length, b: Length): bool {
+    return match (a, b) {
+        (Points(x), Points(y)) => inexact(x, y)
+        (Percent(x), Percent(y)) => inexact(x, y)
+        (Auto, Auto) => true
+        _ => false
+    }
+}
+
+fn has_percent(s: Style): bool {
+    const lengths = [
+        s.basis, s.width, s.height, s.min_width, s.min_height, s.max_width, s.max_height,
+        s.margin.left, s.margin.top, s.margin.right, s.margin.bottom,
+        s.padding.left, s.padding.top, s.padding.right, s.padding.bottom,
+        s.border.left, s.border.top, s.border.right, s.border.bottom,
+        s.left, s.top, s.right, s.bottom, s.column_gap, s.row_gap,
+    ]
+    for l in lengths {
+        if is_percent(l) {
+            return true
+        }
+    }
+    return false
+}
+
+fn is_percent(l: Length): bool {
+    return match l {
+        Percent(_) => true
+        _ => false
+    }
+}
+
+fn style_min_defined(style: Style, row: bool): bool {
+    return (if row { style.min_width } else { style.min_height }) != Auto
+}
+
+fn undefined(): f64 {
+    return math.INF - math.INF
+}
+
+fn defined(x: f64): bool {
+    return x == x
+}
+
+fn is_undef(x: f64): bool {
+    return x != x
+}
+
+fn or_zero(x: f64): f64 {
+    return if x == x { x } else { 0 }
+}
+
+fn max_or(a: f64, b: f64): f64 {
+    if a == a && b == b {
+        return if a > b { a } else { b }
+    }
+    return if a != a { b } else { a }
+}
+
+fn min_or(a: f64, b: f64): f64 {
+    if a == a && b == b {
+        return if a < b { a } else { b }
+    }
+    return if a != a { b } else { a }
+}
+
+/// Whether a total of flex factors that items were taken out of is nothing, give or take the
+/// rounding of the subtractions.
+fn vanished(total: f64, start: f64): bool {
+    return math.abs(total) <= 0.000000001 * math.abs(start)
+}
+
+fn inexact(a: f64, b: f64): bool {
+    if a == a && b == b {
+        return math.abs(a - b) < 0.0001
+    }
+    return a != a && b != b
+}
+
+fn resolve(l: Length, reference: f64): f64 {
+    return match l {
+        Points(v) => v
+        Percent(v) => v * reference * 0.01
+        Auto => undefined()
+    }
+}
+
+fn edge(e: Edges, i: i64): Length {
+    return match i {
+        0 => e.left
+        1 => e.top
+        2 => e.right
+        _ => e.bottom
+    }
+}
+
+fn is_row(d: Direction): bool {
+    return d == Row || d == RowReverse
+}
+
+fn is_reverse(d: Direction): bool {
+    return d == RowReverse || d == ColumnReverse
+}
+
+fn cross_of(d: Direction): Direction {
+    return if is_row(d) { Column } else { Row }
+}
+
+/// The edge a direction starts at.
+fn start_edge(d: Direction): i64 {
+    return match d {
+        Column => TOP
+        ColumnReverse => BOTTOM
+        Row => LEFT
+        RowReverse => RIGHT
+    }
+}
+
+fn end_edge(d: Direction): i64 {
+    return match d {
+        Column => BOTTOM
+        ColumnReverse => TOP
+        Row => RIGHT
+        RowReverse => LEFT
+    }
+}
+
+/// The edge text starts at along an axis, left to right and top to bottom.
+fn inline_start(d: Direction): i64 {
+    return if is_row(d) { LEFT } else { TOP }
+}
+
+fn inline_end(d: Direction): i64 {
+    return if is_row(d) { RIGHT } else { BOTTOM }
+}
+
+fn fallback_align(a: Align): Align {
+    return match a {
+        SpaceBetween | Stretch | SpaceAround | SpaceEvenly => Start
+        _ => a
+    }
+}
+
+fn fallback_justify(j: Justify): Justify {
+    return match j {
+        SpaceBetween | SpaceAround | SpaceEvenly => Start
+        _ => j
+    }
+}
+
+fn measure_mode(s: Sizing): MeasureMode {
+    return match s {
+        Exact => Exactly
+        MaxContent => Undefined
+        FitContent => AtMost
+    }
+}
+
+fn size_fits(mode: Sizing, size: f64, last_mode: Sizing, last_size: f64, last_computed: f64): bool {
+    // The size given is the size measured before.
+    if mode == Exact && inexact(size, last_computed) {
+        return true
+    }
+    // Measured with no limit before, and that size fits in the limit now.
+    if mode == FitContent && last_mode == MaxContent && (size >= last_computed || inexact(size, last_computed)) {
+        return true
+    }
+    // A tighter limit than before that the size measured then still fits.
+    return last_mode == FitContent && mode == FitContent && defined(last_size) && defined(size) && defined(last_computed) && last_size > size && (last_computed <= size || inexact(size, last_computed))
+}
+
+/// `x` less its whole part, as C's `fmod(x, 1.0)`.
+fn fraction(x: f64): f64 {
+    if x != x || x == math.INF || x == -math.INF {
+        return undefined()
+    }
+    return x - (if x >= 0 { math.floor(x) } else { math.ceil(x) })
+}
+
+fn round_value(value: f64, scale: f64, force_ceil: bool, force_floor: bool): f64 {
+    var scaled = value * scale
+    var frac = fraction(scaled)
+    if frac < 0 {
+        frac += 1
+    }
+    if inexact(frac, 0) {
+        scaled = scaled - frac
+    } else if inexact(frac, 1) {
+        scaled = scaled - frac + 1
+    } else if force_ceil {
+        scaled = scaled - frac + 1
+    } else if force_floor {
+        scaled = scaled - frac
+    } else {
+        scaled = scaled - frac + (if defined(frac) && (frac > 0.5 || inexact(frac, 0.5)) { 1 } else { 0 })
+    }
+    if is_undef(scaled) || is_undef(scale) {
+        return undefined()
+    }
+    return scaled / scale
+}
+
+test "a row with a fixed side and a growing main part" {
+    var tree = Tree {}
+    const root = tree.add(Style { direction: Row, width: Points(300), height: Points(100) })
+    const a = tree.add_child(root, Style { width: Points(100) })
+    const b = tree.add_child(root, Style { grow: 1 })
+    tree.compute(root)
+    assert tree.frame(a) == Frame { x: 0, y: 0, width: 100, height: 100 }
+    assert tree.frame(b) == Frame { x: 100, y: 0, width: 200, height: 100 }
+}
+
+test "an unchanged tree is not laid out again" {
+    var tree = Tree {}
+    const root = tree.add(Style { width: Points(100) })
+    for i in 0..10 {
+        _ = tree.add_child(root, Style { height: Points(10) })
+    }
+    tree.compute(root)
+    assert tree.stats.layouts == 11
+    tree.compute(root)
+    assert tree.stats.layouts == 0 && tree.stats.cached_layouts == 1
+}

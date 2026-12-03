@@ -1,0 +1,133 @@
+// std layout: a window-like tree laid out, changed and laid out again, with measured text,
+// a sized image, an overlay placed by insets, wrapping and rounding to a fractional pixel grid;
+// nodes removed and their numbers used again. Built with the sanitizers too.
+
+@experimental import layout
+
+/// Text as eight pixels a character and sixteen a line, wrapped at the width given.
+struct Texts implements layout.Measure {
+    chars: Map<i64, f64> = Map<i64, f64>.new()
+    calls: i64 = 0
+
+    fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
+        self.calls += 1
+        const natural = (self.chars.get(node) ?? 0) * 8
+        var w = natural
+        if width_mode == Exactly || (width_mode == AtMost && width < natural) {
+            w = width
+        }
+        var lines = 1
+        if w > 0 {
+            while lines as f64 * w < natural {
+                lines += 1
+            }
+        }
+        return layout.Size { width: w, height: lines as f64 * 16 }
+    }
+}
+
+fn show(tree: layout.Tree, name: str, node: i64) {
+    const f = tree.frame(node)
+    print("{name:<8} {f.x:.2} {f.y:.2} {f.width:.2} {f.height:.2}")
+}
+
+fn main() {
+    var tree = layout.Tree {}
+    var texts = Texts {}
+    const window = tree.add(layout.Style { direction: Row, padding: All(Points(10)), column_gap: Points(10) })
+    const sidebar = tree.add_child(window, layout.Style { width: Points(120), row_gap: Points(4) })
+    var items: List<i64> = []
+    for i in 0..3 {
+        const item = tree.add_child(sidebar, layout.Style { padding: Symmetric(Points(8), Points(4)) })
+        tree.set_measured(item, true)
+        texts.chars[item] = (5 + i * 4) as f64
+        items.push(item)
+    }
+    const main = tree.add_child(window, layout.Style { grow: 1, shrink: 1 })
+    const title = tree.add_child(main, layout.Style { margin: layout.Edges { bottom: Points(8) } })
+    tree.set_measured(title, true)
+    texts.chars[title] = 60
+    // Not stretched: Yoga, and so `layout`, gives a stretched item with an aspect ratio in a
+    // wrapping row no height.
+    const gallery = tree.add_child(main, layout.Style { direction: Row, wrap: Wrap, align_items: Start, column_gap: Points(6), row_gap: Points(6) })
+    for _ in 0..5 {
+        const image = tree.add_child(gallery, layout.Style { aspect_ratio: 1.5, width: Percent(30) })
+        _ = image
+    }
+    const badge = tree.add_child(main, layout.Style { position: Absolute, top: Points(-4), right: Points(-4), width: Points(16), height: Points(16) })
+    const spacer = tree.add_child(window, layout.Style { width: Points(30) })
+    tree.set_content(spacer, layout.Size { width: 30, height: 30 })
+
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    print("-- laid out at 640 by 400: {tree.len()} nodes")
+    show(tree, "window", window)
+    show(tree, "sidebar", sidebar)
+    for i, item in items {
+        show(tree, "item {i}", item)
+    }
+    show(tree, "main", main)
+    show(tree, "title", title)
+    show(tree, "gallery", gallery)
+    for i, image in tree.children(gallery) {
+        show(tree, "image {i}", image)
+    }
+    show(tree, "badge", badge)
+    print("badge in window: {tree.absolute_frame(badge)}")
+
+    // Nothing changed: nothing is laid out.
+    const calls = texts.calls
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    print("-- again: {tree.stats.layouts} layouts, {texts.calls - calls} measurements")
+
+    // The same style is no change; a new one lays out the sidebar, its parent and its items.
+    tree.set_style(sidebar, tree.style(sidebar))
+    print("dirty after the same style: {tree.is_dirty(window)}")
+    var wider = tree.style(sidebar)
+    wider.width = Points(160)
+    tree.set_style(sidebar, wider)
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    print("-- a wider sidebar: {tree.stats.layouts} layouts")
+    show(tree, "sidebar", sidebar)
+    show(tree, "title", title)
+
+    // A text changes: only its line of ancestors is laid out again.
+    texts.chars[items[0]] = 40
+    tree.mark_dirty(items[0])
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    print("-- a longer item: {tree.stats.layouts} layouts")
+    show(tree, "item 0", items[0])
+    show(tree, "item 1", items[1])
+
+    // Hidden, the sidebar and its items have empty frames.
+    var hidden = tree.style(sidebar)
+    hidden.display = Hidden
+    tree.set_style(sidebar, hidden)
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    print("-- the sidebar hidden")
+    show(tree, "sidebar", sidebar)
+    show(tree, "item 2", items[2])
+    show(tree, "main", main)
+
+    // Removed, and the numbers used again.
+    tree.remove(sidebar)
+    print("-- removed: {tree.len()} nodes, window has {tree.children(window).len} children")
+    const footer = tree.add_child(window, layout.Style { width: Points(50), height: Points(20) })
+    print("footer is node {footer}, sidebar was {sidebar}")
+    tree.set_children(window, [footer, main, spacer])
+    tree.compute_with(window, mut texts, width: 640, height: 400)
+    show(tree, "footer", footer)
+    show(tree, "main", main)
+
+    // On a grid of 1.5 pixels per point, edges fall on whole pixels.
+    tree.scale = 1.5
+    tree.compute_with(window, mut texts, width: 641, height: 401)
+    print("-- at 1.5 pixels a point")
+    show(tree, "main", main)
+    for i, image in tree.children(gallery) {
+        show(tree, "image {i}", image)
+    }
+    print("gallery overflowed: {tree.overflowed(gallery)}")
+
+    tree.clear()
+    print("cleared: {tree.len()} nodes")
+}
