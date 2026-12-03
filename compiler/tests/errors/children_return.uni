@@ -1,0 +1,19 @@
+// §8.2/children-refused: `return` cannot leave the function from a children block.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn first(): i64 {
+    return total() {
+        1
+        return 2
+    }
+}
+
+fn main() {
+    print(first())
+}

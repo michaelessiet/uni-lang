@@ -1,0 +1,17 @@
+// §8.2/children-control: `break` and `continue` end loops inside the block, not around it.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    for i in 0..3 {
+        print(total() {
+            i
+            continue
+        })
+    }
+}

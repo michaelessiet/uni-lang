@@ -1686,11 +1686,14 @@ Notes per platform:
 Section 2's syntax needs seven changes to the language, and the messages option one more. F1 to F4
 and F7 are general: none mentions `ui`, and each is useful elsewhere. F5 and F6 are about
 components, and name `ui.Component` the way the language already names `Display` (SPEC.md section
-11): an interface the compiler knows. Today's compiler refuses all eight, which is why the examples
-in [ui/](ui/) are not checked yet.
+11): an interface the compiler knows. F1, F2 and F7 are built (decision
+[0015](../decisions/0015-children-blocks-and-implicit-members.md), SPEC.md sections 8.2, 9.1 and
+9.2), with the precise rules that record gives; the compiler still refuses the other five, which is
+why the examples in [ui/](ui/) are not checked yet.
 
-**F1. Children blocks.** SPEC.md section 8.2 lets a block after a call stand for a last parameter of
-type `fn()`. The same block may stand for a last parameter of type `List<T>`:
+**F1. Children blocks. Built** (decision 0015, SPEC.md section 8.2). SPEC.md section 8.2 lets a
+block after a call stand for a last parameter of type `fn()`. The same block may stand for a last
+parameter of type `List<T>`:
 
 ```uni
 Column(gap: 12) {
@@ -1720,10 +1723,11 @@ Column(gap: 12) {
   capacity of the elements written outside loops, and it is passed as the argument. The cost is
   the list, as with a list literal.
 - **Beyond UI**: any builder of a list reads better with it. `List.of`, a new function in the
-  standard library taking `own items: List<T>`, makes it available everywhere:
+  standard library taking `own items: List<T>`, makes it available everywhere (with its
+  parentheses, as the rule above says: `List.of() { ... }`):
 
   ```uni
-  const args = List.of {
+  const args = List.of() {
       "build"
       if release { "--release" }
       for f in files { f.copy() }
@@ -1733,8 +1737,10 @@ Column(gap: 12) {
   and so do menus, HTML and XML writers, SQL builders, `bson.doc`, test tables and command-line
   definitions.
 
-**F2. Implicit members, and constructors that read like variants.** Today a variant is written
-`Type.Variant` in expressions and bare only in `match` patterns (SPEC.md section 9.2).
+**F2. Implicit members, and constructors that read like variants. Built** (decision 0015, SPEC.md
+section 9.2, which also looks in both sides of an expected `Result<T, E>`, with E0148 when both
+have the name). Before it, a variant was written `Type.Variant` in expressions and bare only in
+`match` patterns.
 
 - Where an expression's expected type is known to be a type `T`, or `T?`, a PascalCase name may be
   written without `T.` when it names a member of `T`: a variant of the enum `T`, or a constructor of
@@ -1759,8 +1765,8 @@ Column(gap: 12) {
   like a variant: `Duration.Seconds(5)`, `Color.Hex("#fff")`, `Edges.All(8)`, `Version.Parse("1.2")`
   for library types that are structs inside.
 
-**F3. Integer literals where a float is expected.** *Built*, as SPEC.md section 4 and decision
-[0016](../decisions/0016-closure-modes-and-float-literals.md) state it. An integer literal whose
+**F3. Integer literals where a float is expected. Built** (decision
+[0016](../decisions/0016-closure-modes-and-float-literals.md), SPEC.md section 4). An integer literal whose
 expected type is `f32` or `f64` is a literal of that type: `gap: 12`, `const x: f64 = 1`,
 `scale(v, 2)`. It must be exact in the type (every integer up to 2^53 for `f64`, 2^24 for `f32`,
 and larger ones that have no more significant bits), or it is E0105, the code of a literal that
@@ -1769,8 +1775,8 @@ literal, not a conversion: `const n = 12` is still an `i64`, an `i64` value neve
 without `as`, and design rule 2's "no implicit numeric conversions" stands. **Beyond UI**: all
 numeric code, where `x * 2.0` and `f(1.0)` are today's spelling.
 
-**F4. `mut` and `own` parameters in function types.** *Built*, as SPEC.md sections 8 and 8.2 and
-decision [0016](../decisions/0016-closure-modes-and-float-literals.md) state it, with one addition
+**F4. `mut` and `own` parameters in function types. Built** (decision
+[0016](../decisions/0016-closure-modes-and-float-literals.md), SPEC.md sections 8 and 8.2), with one addition
 approved with it: a closure that keeps what it captures and reads a plain field of a variable
 around it, `item.id` in a loop over the component's items, captures a copy of the field instead of
 the variable, so the examples need no `const id = item.id`. A parameter mode that does not fit the
@@ -1783,8 +1789,8 @@ as values (E0139).
   of named calls (section 8.1): `mut` written at the call site, no overlap between a `mut` argument
   and any other (E0208), an `own` argument moved.
 - **Closures**: a closure parameter is written `mut app` or `own x` (or with types, `mut app: Counter`)
-  where the expected type has that mode; `mut` must be written, as at call sites (E0202), so that
-  the change is visible, and `own` may be left out, as at call sites. Where the expected type says
+  where the expected type has that mode; `mut` must be written, as at call sites, so that
+  the change is visible (a closure that changes a parameter written without it is E0204), and `own` may be left out, as at call sites. Where the expected type says
   `mut` and the closure does not, the error's fix adds it.
 - **Bodies**: a closure body may be an assignment, `(mut app) => app.count += 1`, as a `match` arm may
   be. Where the expected result is `void`, an expression body's value is dropped, so
@@ -1848,11 +1854,13 @@ an error in the E04xx range ("`title` is set by the parent"). `@state` on a fiel
 is not a component type is E0006, as any misplaced attribute is. In the root component every field
 is state, and `@state` there is allowed and changes nothing.
 
-**F7. Calling a field of function type.** Today `l.run(3)` with `run: fn(i64)` a field is E0103
-("`L` has no method `run`"), and the value must be taken out first (`const run = l.run`, then
-`run(3)`), as SPEC.md section 14's listener example does. With F7, `x.f(args)` calls the field `f`
-when `x`'s type has no method `f`; a type may not have both a method and a field of function type
-with one name (E0112). Calling it changes nothing, as calling any `fn` value changes nothing
+**F7. Calling a field of function type. Built** (decision 0015, SPEC.md section 9.1). Before it,
+`l.run(3)` with `run: fn(i64)` a field was E0103 ("`L` has no method `run`"), and the value had to
+be taken out first (`const run = l.run`, then `run(3)`), as SPEC.md section 14's listener example
+does. With F7, `x.f(args)` calls the field `f` when `x`'s type has no method `f`. A type may still
+have both a method and a field of function type with one name, as SPEC.md section 9.1 allowed
+before: the method comes first, and the field is called as `(x.f)(args)`; making that E0112, as
+this proposal first said, would have stopped programs that compile from compiling. Calling it changes nothing, as calling any `fn` value changes nothing
 (SPEC.md section 8.2), so it works through a read-only `x`. This is what lets a component write
 `me.on_search(me.query)`. **Beyond UI**: callbacks kept in structs (listeners, retry policies,
 comparators), which read as methods without wrapper methods.

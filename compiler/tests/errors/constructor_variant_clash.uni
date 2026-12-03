@@ -1,0 +1,13 @@
+// §9.2/constructors: a variant and a function of one enum cannot share a name.
+enum Color {
+    Red
+    Hex(text: String)
+
+    fn Hex(text: str): Color {
+        return Color.Red
+    }
+}
+
+fn main() {
+    print(Color.Red)
+}

@@ -1,0 +1,5 @@
+error[E0102]: `Circle` holds 1 value, so it must be called
+   --> compiler/tests/errors/implicit_payload_not_called.uni:12:16
+    |
+ 12 |     print(area(Circle))
+    |                ^^^^^^ add the values in parentheses

@@ -1,0 +1,8 @@
+error[E0103]: `Align` has no variant or constructor `Centre`
+   --> compiler/tests/errors/implicit_unknown_member.uni:13:17
+    |
+  4 |     Center
+    |     ------ a similar name is declared here
+ 13 |     print(place(Centre))
+    |                 ^^^^^^ an `Align` is expected here
+suggestion: change `Centre` to `Center` on line 13

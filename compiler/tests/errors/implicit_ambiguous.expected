@@ -1,0 +1,12 @@
+error[E0148]: `Sent` could be a member of `Status` and `Fault`
+   --> compiler/tests/errors/implicit_ambiguous.uni:13:12
+    |
+  2 | enum Status {
+    |      ------ `Status` is declared here
+  7 | enum Fault {
+    |      ----- `Fault` is declared here
+ 13 |     return Sent
+    |            ^^^^ a value of each of them is expected here, and each has a `Sent`
+suggestions (choose one):
+  1. write `Status.Sent`
+  2. write `Fault.Sent`

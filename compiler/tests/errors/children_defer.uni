@@ -1,0 +1,15 @@
+// §8.2/children-refused: a children block cannot `defer`.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    print(total() {
+        defer print("done")
+        1
+    })
+}

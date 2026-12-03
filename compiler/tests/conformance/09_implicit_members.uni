@@ -1,0 +1,71 @@
+// §9.2/implicit-members: where a struct or enum `T`, `T?` or `Result<T, E>` is expected, a
+// variant or constructor of `T` (or `E`) may be written without its type.
+// §9.2/implicit-context: arguments, declared variables, returns, list elements, comparisons on
+// either side, arms, and defaults give the expected type; a generic type gives its arguments.
+// §9.2/implicit-lookup: `Some` and `None` keep their meaning where an optional is expected.
+// §9.2/implicit-chains: a chain of calls from a bare member that keeps the type.
+// §9.2/constructors: a static function that returns its own type may be PascalCase.
+// §9.2/variants: a variant by its name alone where its type is expected.
+// §23/member: a bare member in an expression.
+
+enum Signal { Red, Amber, Green, None }
+
+struct Point {
+    x: i64
+    y: i64
+
+    fn Origin(): Point {
+        return Point { x: 0, y: 0 }
+    }
+
+    fn At(x: i64, y: i64): Point {
+        return Point { x: x, y: y }
+    }
+
+    fn moved(self, dx: i64): Point {
+        return Point { x: self.x + dx, y: self.y }
+    }
+}
+
+struct Pair<T> {
+    a: T
+    b: T
+
+    fn Both(own a: T, own b: T): Pair<T> {
+        return Pair { a: a, b: b }
+    }
+}
+
+fn after(s: Signal = Red): Signal {
+    return match s {
+        Red => Green,
+        Green => Amber,
+        Amber => Red,
+        None => None,
+    }
+}
+
+fn show(p: Point?) {
+    match p {
+        Some(q) => print("({q.x}, {q.y})"),
+        None => print("nowhere"),
+    }
+}
+
+fn main() {
+    print(after())
+    print(after(Green))
+    const s: Signal = Amber
+    print(Amber == s)
+    print(s != Red)
+    print(after(None))
+    const maybe: Signal? = None
+    print(maybe == None)
+    show(Origin())
+    show(At(2, 3).moved(1))
+    show(None)
+    const pair: Pair<i64> = Both(7, 8)
+    print(pair.a + pair.b)
+    const all: List<Signal> = [Red, Amber, Green]
+    print(all)
+}

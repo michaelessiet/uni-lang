@@ -1,0 +1,22 @@
+// §9.1/field-calls: `x.f(args)` calls a field that holds a function when the type has no method
+// `f`, through a read-only value; a method of the same name comes first.
+struct Button {
+    label: String
+    on_click: fn(str): String
+    describe: fn(): String
+
+    fn describe(self): String {
+        return "the method"
+    }
+}
+
+fn press(b: Button): String {
+    return b.on_click(b.label)
+}
+
+fn main() {
+    const b = Button { label: "OK", on_click: (l) => "pressed {l}", describe: () => "the field" }
+    print(press(b))
+    print(b.describe())
+    print((b.describe)())
+}

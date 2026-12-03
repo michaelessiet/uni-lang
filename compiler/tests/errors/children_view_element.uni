@@ -1,0 +1,13 @@
+// §8.2/children-elements: an element that is a view of a list's text cannot move into the list.
+fn count(own items: List<String>): i64 {
+    return items.len
+}
+
+fn main() {
+    const names: List<String> = ["ada", "grace"]
+    print(count() {
+        for n in names {
+            n
+        }
+    })
+}

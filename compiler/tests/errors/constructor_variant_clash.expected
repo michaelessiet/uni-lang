@@ -1,0 +1,7 @@
+error[E0112]: `Hex` is both a variant and a function of `Color`
+  --> compiler/tests/errors/constructor_variant_clash.uni:6:8
+   |
+ 4 |     Hex(text: String)
+   |     --- the variant is declared here
+ 6 |     fn Hex(text: str): Color {
+   |        ^^^ the function is declared here

@@ -1,0 +1,7 @@
+error[E0407]: expected an element of type `i64`, or a call that returns nothing, found `bool`
+   --> compiler/tests/conformance/08_children_element_type.uni:10:9
+    |
+  3 | fn total(own items: List<i64>): i64 {
+    |          --------- `items` is a list of `i64`
+ 10 |         true
+    |         ^^^^ each line of this block adds an element to `items`

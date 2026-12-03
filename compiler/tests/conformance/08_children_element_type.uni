@@ -1,0 +1,12 @@
+// §8.2/children-elements: a line of a children block whose value is neither the element type nor
+// `void` is E0407.
+fn total(own items: List<i64>): i64 {
+    return items.len
+}
+
+fn main() {
+    print(total() {
+        1
+        true
+    })
+}

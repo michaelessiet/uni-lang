@@ -1,0 +1,5 @@
+error[E0405]: `continue` cannot leave a children block
+   --> compiler/tests/errors/children_break_out.uni:14:13
+    |
+ 14 |             continue
+    |             ^^^^^^^^ it may end a loop inside the block, not one around the call

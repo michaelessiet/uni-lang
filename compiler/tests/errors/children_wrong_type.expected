@@ -1,0 +1,7 @@
+error[E0407]: expected an element of type `i64`, or a call that returns nothing, found `str`
+   --> compiler/tests/errors/children_wrong_type.uni:13:9
+    |
+  2 | fn total(own items: List<i64>): i64 {
+    |          --------- `items` is a list of `i64`
+ 13 |         "two"
+    |         ^^^^^ each line of this block adds an element to `items`

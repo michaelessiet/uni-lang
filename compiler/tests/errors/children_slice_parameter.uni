@@ -1,0 +1,14 @@
+// §8.2/children-block: a block after the call fills a `fn()` or `List<T>` parameter, not a slice.
+fn sum(xs: [i64]): i64 {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn main() {
+    print(sum() {
+        1
+    })
+}

@@ -1,0 +1,10 @@
+// §9.2/implicit-errors: with no type expected, a bare variant needs its type.
+enum Align {
+    Start
+    Center
+}
+
+fn main() {
+    const a = Center
+    print(a)
+}

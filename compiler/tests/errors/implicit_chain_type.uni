@@ -1,0 +1,24 @@
+// §9.2/implicit-chains: each call of a chain from a bare member must give the expected type.
+struct Duration {
+    ms: i64
+
+    fn Seconds(n: i64): Duration {
+        return Duration { ms: n * 1000 }
+    }
+
+    fn millis(self): i64 {
+        return self.ms
+    }
+
+    fn plus(self, ms: i64): Duration {
+        return Duration { ms: self.ms + ms }
+    }
+}
+
+fn wait(d: Duration): i64 {
+    return d.ms
+}
+
+fn main() {
+    print(wait(Seconds(1).millis().plus(5)))
+}

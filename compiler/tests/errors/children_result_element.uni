@@ -1,0 +1,15 @@
+// §8.2/children-elements: a `Result` of the element type is not one; the fix adds `?`.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main(): Result<void> {
+    print(total() {
+        1
+        i64.parse("2")
+    })
+}

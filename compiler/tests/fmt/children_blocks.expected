@@ -1,0 +1,26 @@
+// §19/fmt: children blocks, implicit members and field calls take the layout of any block and call.
+fn main() {
+    const tree = folder("root") {
+        file("first")
+        if wide { file("wide") } else {
+            file("narrow")
+        }
+        for n in names {
+            folder(n, open: true) {
+                file("{n}-leaf")
+            }
+        }
+        match align {
+            Start => file("start")
+            _ => print("other")
+        }
+    }
+    const empty = folder("e") {}
+    const args = List.of() {
+        "build"
+        if release { "--release" }
+    }
+    place("a", align: Center)
+    wait(Seconds(1).plus(Millis(500)))
+    print(listener.on_event("x"))
+}

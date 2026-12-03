@@ -1,0 +1,17 @@
+// §8.2/children-refused: a children block cannot assign.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    var count = 0
+    print(total() {
+        1
+        count = 2
+    })
+    print(count)
+}
