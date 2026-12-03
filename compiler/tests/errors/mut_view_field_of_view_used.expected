@@ -1,0 +1,9 @@
+error[E0212]: `it` is used while `v`, a mutable view of it, is still in use
+   --> compiler/tests/errors/mut_view_field_of_view_used.uni:10:19
+    |
+  9 |         for mut v in it.values {
+    |                 - `v` is a mutable view of `it`: until its last use, reach `it` only through it
+ 10 |             print(it.values.len)
+    |                   ^^^^^^^^^ used here
+ 11 |             v += 1
+    |             - `v` is still used here

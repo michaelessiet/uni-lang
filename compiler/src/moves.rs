@@ -173,9 +173,10 @@ struct State {
     moved: Locals<Vec<(Path, Moved)>>,
     /// For each view, what it points into.
     borrows: Locals<Vec<Borrow>>,
-    /// For each view, the views it was made from. A change made through a view leaves
-    /// those usable.
-    via: Locals<Vec<LocalId>>,
+    /// For each view, the views it was made from, with the part of each it points into. A
+    /// change made through a view leaves those usable, and a use of another part of one of
+    /// them leaves it usable.
+    via: Locals<Vec<Borrow>>,
     /// For each view, the change to its owner that ended it.
     stale: Locals<Option<Stale>>,
     /// For each `for` loop being run, innermost last: a change to its sequence in this pass.
@@ -421,7 +422,7 @@ fn pat_binds(p: &ir::Pat, path: &mut Path, out: &mut Vec<(LocalId, Path)>) {
 #[derive(Default)]
 struct Refs {
     borrows: Vec<Borrow>,
-    via: Vec<LocalId>,
+    via: Vec<Borrow>,
 }
 
 /// The local and field path a place expression names.
@@ -576,7 +577,7 @@ impl<'a> Mc<'a> {
             if v == id || st.stale[v].is_some() || st.borrows[v].is_empty() {
                 continue;
             }
-            let hit = st.borrows[v].iter().any(|b| b.root == id && overlaps(&b.path, path)) || st.via[v].contains(&id);
+            let hit = st.borrows[v].iter().chain(st.via[v].iter()).any(|b| b.root == id && overlaps(&b.path, path));
             if hit {
                 st.stale[v] = Some(Stale { at: span, owner: id, moved: false, why: Why::Use(self.binding) });
             }
@@ -643,13 +644,22 @@ impl<'a> Mc<'a> {
         if let Some(p) = place_of(e) {
             if self.f.locals[p.root].kind == LocalKind::View {
                 out.borrows.extend(st.borrows[p.root].iter().cloned());
-                out.via.push(p.root);
+                out.via.push(p.clone());
+                // A part of the view is a part of what the views it came from point into.
+                out.via.extend(st.via[p.root].iter().map(|b| {
+                    let mut b = b.clone();
+                    if !b.deep {
+                        b.path.extend_from_slice(&p.path);
+                        b.deep = p.deep;
+                    }
+                    b
+                }));
             } else {
                 // An owner of views, such as a `List<str>`, also points where they point.
                 out.borrows.extend(st.borrows[p.root].iter().cloned());
                 out.borrows.push(p.clone());
+                out.via.extend(st.via[p.root].iter().cloned());
             }
-            out.via.extend(st.via[p.root].iter().copied());
             return;
         }
         let args_of = |args: &[ir::Arg], out: &mut Refs| {
@@ -664,7 +674,7 @@ impl<'a> Mc<'a> {
             K::Move(b) => match place_of(b) {
                 Some(p) => {
                     out.borrows.extend(st.borrows[p.root].iter().cloned());
-                    out.via.extend(st.via[p.root].iter().copied());
+                    out.via.extend(st.via[p.root].iter().cloned());
                 }
                 None => self.refs(b, st, false, out),
             },
@@ -772,7 +782,7 @@ impl<'a> Mc<'a> {
         let l = &self.f.locals[local];
         let points = l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]));
         let mut r = if points { self.refs_of(from, st, true) } else { Refs::default() };
-        for b in &mut r.borrows {
+        for b in r.borrows.iter_mut().chain(r.via.iter_mut()) {
             if !b.deep {
                 b.path.extend_from_slice(path);
                 b.deep = element;
@@ -874,7 +884,7 @@ impl<'a> Mc<'a> {
         // A change made through a view (a `for mut` element, a `mut` binding) changes what
         // the view points into; the view and the views it came from stay usable.
         let through = self.f.locals[p.root].kind == LocalKind::View;
-        let (targets, mut skip) = if through { (st.borrows[p.root].clone(), st.via[p.root].clone()) } else { (vec![p.clone()], vec![]) };
+        let (targets, mut skip) = if through { (st.borrows[p.root].clone(), st.via[p.root].iter().map(|b| b.root).collect()) } else { (vec![p.clone()], vec![]) };
         skip.push(p.root);
         let earlier = self.arg_views.iter().flatten().find(|(bs, _, _)| targets.iter().any(|t| bs.iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)))).map(|(_, sp, part)| (*sp, *part));
         if let Some((arg, part)) = earlier {
@@ -902,6 +912,10 @@ impl<'a> Mc<'a> {
                 }
             }
             if st.stale[v].is_some() || st.borrows[v].is_empty() || (through && skip.contains(&v)) {
+                continue;
+            }
+            // A view made from another part of the view changed through is not in the change.
+            if through && st.via[v].iter().any(|b| b.root == p.root) && st.via[v].iter().all(|b| b.root != p.root || !overlaps(&b.path, &p.path)) {
                 continue;
             }
             let hit = targets.iter().find(|t| st.borrows[v].iter().any(|b| b.root == t.root && overlaps(&b.path, &t.path)));

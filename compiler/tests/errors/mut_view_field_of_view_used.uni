@@ -1,0 +1,14 @@
+struct Item {
+    flag: bool = false
+    values: List<i64> = []
+}
+
+fn main() {
+    var items = [Item { flag: true, values: [1, 2] }]
+    for mut it in items {
+        for mut v in it.values {
+            print(it.values.len)
+            v += 1
+        }
+    }
+}
