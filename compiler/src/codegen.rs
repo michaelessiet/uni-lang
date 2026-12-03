@@ -7618,6 +7618,7 @@ impl<'a> Gen<'a> {
             | Builtin::MathSin
             | Builtin::MathCos
             | Builtin::MathTan
+            | Builtin::MathAtan2
             | Builtin::MathExp
             | Builtin::MathLn
             | Builtin::MathPow
@@ -7632,6 +7633,7 @@ impl<'a> Gen<'a> {
                     Builtin::MathSin => "sin",
                     Builtin::MathCos => "cos",
                     Builtin::MathTan => "tan",
+                    Builtin::MathAtan2 => "atan2",
                     Builtin::MathExp => "exp",
                     Builtin::MathLn => "log",
                     Builtin::MathPow => "pow",

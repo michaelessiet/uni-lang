@@ -232,6 +232,7 @@ pub enum Builtin {
     MathSin,
     MathCos,
     MathTan,
+    MathAtan2,
     MathExp,
     MathLn,
     MathMin,

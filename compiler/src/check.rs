@@ -10963,6 +10963,7 @@ impl<'a> Checker<'a> {
             "sin" => (Builtin::MathSin, 1),
             "cos" => (Builtin::MathCos, 1),
             "tan" => (Builtin::MathTan, 1),
+            "atan2" => (Builtin::MathAtan2, 2),
             "exp" => (Builtin::MathExp, 1),
             "ln" => (Builtin::MathLn, 1),
             "pow" => (Builtin::MathPow, 2),
@@ -13221,7 +13222,7 @@ fn std_exporters(name: &str) -> Vec<&'static str> {
 /// The built-in modules' members worth offering after `math.`, `fs.` and the like.
 fn std_module_members(m: &str) -> &'static [&'static str] {
     match m {
-        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
+        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
         "os" => &["args", "env", "exit", "cwd", "peak_memory"],
