@@ -1,0 +1,9 @@
+// §9.1/field-calls: only a field that holds a function can be called.
+struct Counter {
+    count: i64
+}
+
+fn main() {
+    const c = Counter { count: 1 }
+    print(c.count())
+}

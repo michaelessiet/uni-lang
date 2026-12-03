@@ -1,0 +1,5 @@
+error[E0405]: an assignment cannot be used in a children block
+   --> compiler/tests/conformance/08_children_refused.uni:11:9
+    |
+ 11 |         seen += 1
+    |         ^^^^^^^^^ the block after the call lists the elements of a list; it does not run as a function

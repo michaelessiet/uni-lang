@@ -1,0 +1,10 @@
+// §8.2/children-block: a children block makes a new list, which a `mut` parameter cannot take.
+fn fill(mut items: List<i64>) {
+    items.push(1)
+}
+
+fn main() {
+    fill() {
+        1
+    }
+}

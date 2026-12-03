@@ -1,0 +1,8 @@
+error[E0301]: `name` was moved and can no longer be used
+   --> compiler/tests/errors/children_moved_twice.uni:10:9
+    |
+  9 |         name
+    |         ---- moved here
+ 10 |         name
+    |         ^^^^ used here after the move
+suggestion: keep both: change `name` to `name.copy()` on line 9

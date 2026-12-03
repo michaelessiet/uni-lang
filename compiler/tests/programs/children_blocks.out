@@ -1,0 +1,22 @@
+a void call adds nothing
++ root
+  - first
+  - wide
+  - a.txt
+  - b.txt
+  + closed
+  + named
+    - inner.txt
+  - many
+  - more
+  - moved.txt
+616
+["build", "main.uni", "lib.uni"]
+["a", "3 args"]
+2
+[File]
+  Open
+  Save
+[Empty]
+2
+invalid integer: "x"

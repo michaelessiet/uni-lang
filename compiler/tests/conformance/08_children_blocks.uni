@@ -1,0 +1,71 @@
+// §8.2/children-block: a block after a call fills a last parameter of type `List<T>`, in any
+// mode, whatever the arguments before it fill, by position or by name.
+// §8.2/children-elements: each expression statement of type `T` adds its value, in the order the
+// statements run; a `void` one runs and adds nothing; the first value tells a type parameter.
+// §8.2/children-control: `if`, `else`, `match` arms, `for` and `while` bodies add what their
+// statements add; `break` and `continue` end loops inside; `const` names a value for later lines.
+// §8.2/children-cost: the values are worked out in the order written.
+// §23/trailing: the block after the arguments.
+
+fn names(prefix: str = "", own items: List<String>): String {
+    var out = String.new()
+    for i in items {
+        out.push("{prefix}{i} ")
+    }
+    return out
+}
+
+fn first_of(items: List<i64>): i64 {
+    return items.first() ?? -1
+}
+
+fn kinds<T>(own items: List<T>): i64 {
+    return items.len
+}
+
+fn next(mut n: i64, label: str): String {
+    n += 1
+    print("worked out {label} as {n}")
+    return "{label}{n}"
+}
+
+fn main() {
+    var n = 0
+    print(names() {
+        "plain"
+        next(mut n, "a")
+        if n > 0 {
+            "after-if"
+        } else {
+            "never"
+        }
+        for i in 0..5 {
+            if i == 1 {
+                continue
+            }
+            if i == 3 {
+                break
+            }
+            "loop{i}"
+        }
+        match n {
+            1 => "one",
+            _ => print("not added"),
+        }
+        const last = next(mut n, "b")
+        last
+    })
+    print(names(prefix: "-") {
+        "x"
+        "y"
+    })
+    print(first_of() {
+        print("a void line adds nothing")
+        42
+    })
+    print(kinds() {
+        'a'
+        'b'
+        'c'
+    })
+}

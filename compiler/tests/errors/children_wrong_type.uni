@@ -1,0 +1,15 @@
+// §8.2/children-elements: a line of a children block must give the element type, or nothing.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    print(total() {
+        1
+        "two"
+    })
+}

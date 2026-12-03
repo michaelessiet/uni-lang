@@ -1,0 +1,18 @@
+// §9.2/implicit-errors: a member of both sides of an expected `Result`.
+enum Status {
+    Sending
+    Sent
+}
+
+enum Fault {
+    Sent
+    Lost
+}
+
+fn check(): Result<Status, Fault> {
+    return Sent
+}
+
+fn main() {
+    print(check().is_ok())
+}

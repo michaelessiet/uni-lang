@@ -1,0 +1,5 @@
+error[E0107]: cannot tell the element type of this children block
+  --> compiler/tests/errors/children_untold_type.uni:7:19
+   |
+ 7 |     print(count() {
+   |                   ^ it adds no element; write the type out, as in `List<i64>.new()` for `items`

@@ -1,0 +1,12 @@
+// §8.2/children-elements: an element moves into the list, so a value cannot be added twice.
+fn count(own items: List<String>): i64 {
+    return items.len
+}
+
+fn main() {
+    const name = "ada".copy()
+    print(count() {
+        name
+        name
+    })
+}

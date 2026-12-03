@@ -1,0 +1,10 @@
+// §8.2/children-elements: a generic parameter's element type comes from the first value.
+fn count<T>(own items: List<T>): i64 {
+    return items.len
+}
+
+fn main() {
+    print(count() {
+        print("nothing")
+    })
+}

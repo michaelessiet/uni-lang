@@ -1,0 +1,26 @@
+..a..
+...b
+c...
+info first
+failure 7
+true
+true
+false
+true
+failure 3
+info
+no level
+info
+warning
+late
+lost
+[info, warning, failure 2]
+1.5 ..o..
+2.0 ...o
+...title
+true
+true
+Fast
+...x
+..y..
+3

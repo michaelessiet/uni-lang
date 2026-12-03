@@ -1,0 +1,8 @@
+// §9.2/implicit-errors: a PascalCase name that is no member of the expected enum is E0103, which
+// names the type and its closest member.
+enum Signal { Red, Amber, Green }
+
+fn main() {
+    const s: Signal = Amberr
+    print(s)
+}

@@ -1,0 +1,13 @@
+// §9.2/implicit-members: a variant that holds values must be called, written bare or not.
+enum Shape {
+    Dot
+    Circle(radius: f64)
+}
+
+fn area(s: Shape): f64 {
+    return 0.0
+}
+
+fn main() {
+    print(area(Circle))
+}

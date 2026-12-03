@@ -1,0 +1,6 @@
+error[E0110]: unknown name `Center`
+  --> compiler/tests/errors/implicit_no_expected_type.uni:8:15
+   |
+ 8 |     const a = Center
+   |               ^^^^^^ a variant or constructor is written with its type where no type is expected
+suggestion: write `Align.Center`

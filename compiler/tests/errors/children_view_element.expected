@@ -1,0 +1,6 @@
+error[E0303]: `n` cannot be moved here
+   --> compiler/tests/errors/children_view_element.uni:10:13
+    |
+ 10 |             n
+    |             ^ `n` is a view of data owned elsewhere
+suggestion: make a copy: change `n` to `n.copy()` on line 10

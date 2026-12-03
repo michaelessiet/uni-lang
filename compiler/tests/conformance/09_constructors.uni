@@ -1,0 +1,75 @@
+// §9.2/constructors: a static function declared in a type whose result is that type, with its
+// own type arguments, may be named in PascalCase and is called like a variant: written out, or
+// bare where the type is expected.
+// §9.2/implicit-chains: a chain of calls from a bare constructor, each call giving the type.
+// §9.2/implicit-context: a generic type gives its type arguments to the constructor.
+// §3/names: constructors may be PascalCase.
+
+enum Level implements Display {
+    Info
+    Warning
+    Failure(code: i64)
+
+    fn Parse(text: str): Level {
+        return match text {
+            "warning" => Warning,
+            "info" => Info,
+            _ => Failure(1),
+        }
+    }
+
+    fn display(self): String {
+        return match self {
+            Info => "info",
+            Warning => "warning",
+            Failure(c) => "failure {c}",
+        }
+    }
+}
+
+struct Duration {
+    ms: i64
+
+    fn Seconds(n: i64): Duration {
+        return Duration { ms: n * 1000 }
+    }
+
+    fn Millis(n: i64): Duration {
+        return Duration { ms: n }
+    }
+
+    fn plus(self, other: Duration): Duration {
+        return Duration { ms: self.ms + other.ms }
+    }
+
+    fn doubled(self): Duration {
+        return Duration { ms: self.ms * 2 }
+    }
+}
+
+struct Holder<T> {
+    value: T
+
+    fn Of(own value: T): Holder<T> {
+        return Holder { value: value }
+    }
+}
+
+fn wait(d: Duration?): i64 {
+    return (d ?? Duration.Millis(0)).ms
+}
+
+fn main() {
+    print(Level.Parse("warning"))
+    const l: Level = Parse("other")
+    print(l)
+    print(Duration.Seconds(3).ms)
+    print(wait(Seconds(2)))
+    print(wait(Seconds(1).plus(Millis(500))))
+    print(wait(Millis(250).doubled().plus(Seconds(1))))
+    print(wait(None))
+    const h: Holder<String> = Of("held")
+    print(h.value)
+    const n = Holder<i64>.Of(5)
+    print(n.value)
+}

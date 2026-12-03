@@ -1,0 +1,5 @@
+error[E0102]: `Seconds` is a constructor of `Duration`, so it must be called
+   --> compiler/tests/errors/implicit_constructor_not_called.uni:15:16
+    |
+ 15 |     print(wait(Seconds))
+    |                ^^^^^^^ add the arguments in parentheses

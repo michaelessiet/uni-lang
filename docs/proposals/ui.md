@@ -1686,11 +1686,14 @@ Notes per platform:
 Section 2's syntax needs seven changes to the language, and the messages option one more. F1 to F4
 and F7 are general: none mentions `ui`, and each is useful elsewhere. F5 and F6 are about
 components, and name `ui.Component` the way the language already names `Display` (SPEC.md section
-11): an interface the compiler knows. Today's compiler refuses all eight, which is why the examples
-in [ui/](ui/) are not checked yet.
+11): an interface the compiler knows. F1, F2 and F7 are built (decision
+[0015](../decisions/0015-children-blocks-and-implicit-members.md), SPEC.md sections 8.2, 9.1 and
+9.2), with the precise rules that record gives; the compiler still refuses the other five, which is
+why the examples in [ui/](ui/) are not checked yet.
 
-**F1. Children blocks.** SPEC.md section 8.2 lets a block after a call stand for a last parameter of
-type `fn()`. The same block may stand for a last parameter of type `List<T>`:
+**F1. Children blocks. Built** (decision 0015, SPEC.md section 8.2). SPEC.md section 8.2 lets a
+block after a call stand for a last parameter of type `fn()`. The same block may stand for a last
+parameter of type `List<T>`:
 
 ```uni
 Column(gap: 12) {
@@ -1720,10 +1723,11 @@ Column(gap: 12) {
   capacity of the elements written outside loops, and it is passed as the argument. The cost is
   the list, as with a list literal.
 - **Beyond UI**: any builder of a list reads better with it. `List.of`, a new function in the
-  standard library taking `own items: List<T>`, makes it available everywhere:
+  standard library taking `own items: List<T>`, makes it available everywhere (with its
+  parentheses, as the rule above says: `List.of() { ... }`):
 
   ```uni
-  const args = List.of {
+  const args = List.of() {
       "build"
       if release { "--release" }
       for f in files { f.copy() }
@@ -1733,8 +1737,10 @@ Column(gap: 12) {
   and so do menus, HTML and XML writers, SQL builders, `bson.doc`, test tables and command-line
   definitions.
 
-**F2. Implicit members, and constructors that read like variants.** Today a variant is written
-`Type.Variant` in expressions and bare only in `match` patterns (SPEC.md section 9.2).
+**F2. Implicit members, and constructors that read like variants. Built** (decision 0015, SPEC.md
+section 9.2, which also looks in both sides of an expected `Result<T, E>`, with E0148 when both
+have the name). Before it, a variant was written `Type.Variant` in expressions and bare only in
+`match` patterns.
 
 - Where an expression's expected type is known to be a type `T`, or `T?`, a PascalCase name may be
   written without `T.` when it names a member of `T`: a variant of the enum `T`, or a constructor of
@@ -1840,11 +1846,13 @@ an error in the E04xx range ("`title` is set by the parent"). `@state` on a fiel
 is not a component type is E0006, as any misplaced attribute is. In the root component every field
 is state, and `@state` there is allowed and changes nothing.
 
-**F7. Calling a field of function type.** Today `l.run(3)` with `run: fn(i64)` a field is E0103
-("`L` has no method `run`"), and the value must be taken out first (`const run = l.run`, then
-`run(3)`), as SPEC.md section 14's listener example does. With F7, `x.f(args)` calls the field `f`
-when `x`'s type has no method `f`; a type may not have both a method and a field of function type
-with one name (E0112). Calling it changes nothing, as calling any `fn` value changes nothing
+**F7. Calling a field of function type. Built** (decision 0015, SPEC.md section 9.1). Before it,
+`l.run(3)` with `run: fn(i64)` a field was E0103 ("`L` has no method `run`"), and the value had to
+be taken out first (`const run = l.run`, then `run(3)`), as SPEC.md section 14's listener example
+does. With F7, `x.f(args)` calls the field `f` when `x`'s type has no method `f`. A type may still
+have both a method and a field of function type with one name, as SPEC.md section 9.1 allowed
+before: the method comes first, and the field is called as `(x.f)(args)`; making that E0112, as
+this proposal first said, would have stopped programs that compile from compiling. Calling it changes nothing, as calling any `fn` value changes nothing
 (SPEC.md section 8.2), so it works through a read-only `x`. This is what lets a component write
 `me.on_search(me.query)`. **Beyond UI**: callbacks kept in structs (listeners, retry policies,
 comparators), which read as methods without wrapper methods.

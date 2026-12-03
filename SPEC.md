@@ -120,8 +120,9 @@ pub fn area(r: f64): f64 {
 - Inside `{ }` of a struct literal, map or set literal, enum body or `match`,
   entries are separated by a newline or a comma. <!--§3/entries-->
 - **Names are checked by the compiler.** Types, enum variants and interfaces
-  are `PascalCase`. Top-level constants are `UPPER_SNAKE_CASE`. Everything
-  else is `snake_case`. A wrong case is an error with an automatic fix. <!--§3/names-->
+  are `PascalCase`, and so may be constructors (section 9.2). Top-level
+  constants are `UPPER_SNAKE_CASE`. Everything else is `snake_case`. A wrong
+  case is an error with an automatic fix. <!--§3/names-->
 - A name cannot be declared twice in one scope, and a local cannot shadow
   another local of the same function that is still in scope; once a block
   ends, its names may be used again. A local may take the name of a
@@ -526,11 +527,48 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
   write the type arguments out (E0107). <!--§8.2/generic-inference-->
 - If the last parameter of a function has type `fn()`, the call may pass it as
-  a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
-  there are no other arguments. `return` is not allowed inside a trailing
+  a block after the argument list: `repeat(3) { ... }`, or `measure() { ... }` when
+  there are no other arguments. The parentheses are always written, so that
+  `Name { ... }` is a struct literal. `return` is not allowed inside a trailing
   block (E0405), nor in a closure given to an iterator method such as `map`,
   whose body becomes part of the chain's loop: there the body's last
   expression is its value. <!--§8.2/trailing-block-->
+- **Children blocks.** If the last parameter of a function or method has type
+  `List<T>`, in any mode, the block after the argument list is a *children
+  block*: it stands for the list of the values its statements give, and fills
+  that parameter whatever the arguments before it fill, by position or by
+  name. A block after a call whose last parameter is a list was an error
+  before, so this changes no program. <!--§8.2/children-block-->
+
+  ```uni
+  fn menu(title: str, own items: List<String>): Menu { ... }
+
+  const file = menu("File") {
+      "Open"
+      if dirty { "Save" }
+      for name in recent { "Open {name}" }
+  }
+  ```
+- Each expression statement whose value is a `T` adds that value to the list,
+  in the order the statements run. The value moves into the list, as a pushed
+  value does, and a view used in it follows the rules of section 10. An
+  expression of type `void` runs and adds nothing, as a `print` added while
+  debugging does. A value of any other type is E0407. Where `T` is a type
+  parameter that nothing else in the call tells, the first value tells it, so
+  `List.of() { "a" }` is a `List<str>`; a block that then adds nothing is E0107. <!--§8.2/children-elements-->
+- The bodies of `if`, `else`, `match` arms, `for` and `while` inside a children
+  block are children blocks too, adding whatever their statements add, zero or
+  more times. `break` and `continue` end loops inside the block; one that
+  would leave it is E0405. `const`, `var` and `mut` declare names for the
+  statements after them. A closure inside the block is an ordinary closure. <!--§8.2/children-control-->
+- Assignments, `return`, `defer`, `select` and `await` are not allowed in a
+  children block, nor in the expressions inside one (E0405): the block lists
+  the elements of a list; it does not run as a function. A `?` in an element
+  passes an error on from the enclosing function, as in any argument. <!--§8.2/children-refused-->
+- The values are worked out in the order written (section 6). The list is
+  made once, with room for the values written outside loops, and passed as the
+  argument: the cost is the list, as for a list literal. `List.of() { ... }`
+  gives the list itself (section 13). <!--§8.2/children-cost-->
 - A closure passed to an ordinary parameter is **borrowed**: it may read and
   modify the variables around it, cannot be stored, and costs nothing. <!--§8.2/borrowed-->
 - A closure that is returned, stored in a field or a variable, or passed to an
@@ -605,6 +643,15 @@ from other files (section 12). Structs are laid out exactly like the
 equivalent C struct; a struct with `drop` has one more field, a `bool` after the
 others (section 10.7). <!--§9.1/structs-->
 
+`x.f(args)` calls the field `f` when the type of `x` has no method named `f`
+and the field holds a function: a `fn` type, an `extern fn` type (in `unsafe`
+code, as any call of one), or a `shared` handle or box of either. Calling a
+function changes nothing (section 8.2), so `x` may be read-only, a `const` or
+a temporary: `listener.on_event(e)`, `policy.delay(attempt)`. A method of the
+same name comes first, so the field is then called as `(x.f)(args)`, and
+`x.copy()` is always the copy. Calling a field of another type is E0103,
+whose label says the field is not a function. <!--§9.1/field-calls-->
+
 Two method names have a meaning of their own. `fn drop(mut self)` runs when a
 value's owner ends, and `fn copy(self): T` is how a type with `drop` is copied
 (section 10.7). A struct or an enum may declare them. <!--§9.1/special-methods-->
@@ -630,8 +677,9 @@ match s {
 }
 ```
 
-- In expressions a variant is written `Type.Variant`. Inside `match`, where the
-  type is known, patterns use the bare variant name. <!--§9.2/variants-->
+- In expressions a variant is written `Type.Variant`, or by its name alone
+  where a value of its type is expected (implicit members, below). Inside
+  `match`, where the type is known, patterns use the bare variant name. <!--§9.2/variants-->
 - An arm's body is an expression, a block, or one assignment, `return`,
   `break` or `continue`: `Some(n) => total += n`, `None => return 0`. In a
   `match` used as a value, an arm that leaves this way gives no value, so the
@@ -670,6 +718,49 @@ enum Tree<T> {
 const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))   // Tree<i64>
 const empty = Tree<str>.Leaf
 ```
+
+**Implicit members.** Where the expected type of an expression is a struct or
+enum `T`, `T?` or `Result<T, E>`, a PascalCase name may be written without
+its type when it names a member of `T` (or of `E`, for a `Result`): a variant,
+or a constructor (below). <!--§9.2/implicit-members-->
+
+```uni
+enum Align { Start, Center, End }
+
+fn place(text: str, align: Align = Start): String { ... }
+
+place("title", align: Center)
+const a: Align = End
+if a == Center { }
+wait(Seconds(5))            // `Duration.Seconds(5)`, a constructor
+```
+
+- The expected type comes from where the expression is: an argument, a field
+  of a struct literal or variant, a `const` or `var` with a declared type, a
+  `return`, an element of a list literal or children block, the other side of
+  `==`, `!=` and the other comparisons, an arm of an `if` or `match` whose type
+  is known, and a parameter's default. A generic type gives its type arguments:
+  `Of(x)` where a `Holder<String>` is expected is `Holder<String>.Of(x)`. <!--§9.2/implicit-context-->
+- The member is looked up before names in scope. Locals, functions and
+  constants are never PascalCase, so it hides only type names, which are not
+  values. Where an optional is expected, `Some` and `None` keep their meaning,
+  and so do `Ok` and `Err` where a `Result` is. A program written without
+  implicit members means what it meant. <!--§9.2/implicit-lookup-->
+- A name that is a member of both `T` and `E` where a `Result<T, E>` is
+  expected is E0148, with a suggestion that writes each type. A PascalCase
+  name that is no member of a struct or enum expected there is E0103, which
+  names the type and its closest member. Where no type is expected, a bare
+  variant or constructor is E0110, with a suggestion that writes its type. <!--§9.2/implicit-errors-->
+- A chain of method calls that starts with a call of an implicit member,
+  `Text("a").tooltip("b")`, looks the member up in the type the chain is
+  expected to give, and each call in it must give that type (E0101). <!--§9.2/implicit-chains-->
+- **Constructors.** A static function declared in a type whose result is that
+  type, with its own type arguments, is a *constructor*:
+  `fn Seconds(n: i64): Duration`. It may be named in PascalCase, as a variant
+  is, and is called like one: `Duration.Seconds(5)`, or `Seconds(5)` where a
+  `Duration` is expected. A PascalCase static function that does not return
+  its own type is E0003, with a fix that renames it, and a variant and a
+  function of one enum may not share a name (E0112). <!--§9.2/constructors-->
 
 ### 9.3 Optionals
 
@@ -1422,7 +1513,9 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§13/string-type-->
 
 **Lists.** `List<T>.new()`, `List<T>.with_capacity(n)`,
-`List<T>.filled(value, count)` (copies of `value`), `len`, `list[i]`, `push`, `pop`, `insert`,
+`List<T>.filled(value, count)` (copies of `value`), `List.of(items)`, which
+gives the list it takes and so the one a children block after it makes
+(`List.of() { "build" }`, section 8.2), `len`, `list[i]`, `push`, `pop`, `insert`,
 `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
 `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
 another list's elements. `sort` and `sort_by` keep equal elements in the
@@ -2382,7 +2475,7 @@ Code ranges: <!--info-->
 | `E01xx` | Types |
 | `E02xx` | Bindings and mutability |
 | `E03xx` | Ownership, moves and views |
-| `E04xx` | Patterns and control flow |
+| `E04xx` | Patterns and control flow: E0401 a `match` that misses a case, E0402 a function that does not always return, E0403 `break` or `continue` outside a loop, E0404 `?` where the failure cannot be returned, E0405 a statement a trailing block, children block or iterator closure cannot hold, E0406 `?` inside `defer`, E0407 a line of a children block that is neither an element nor `void` |
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value that the headers only declare, E0607 a function value that cannot be a C function pointer |
 | `E07xx` | Async rules |
@@ -3059,8 +3152,9 @@ expr         = operand { binary_op operand }
 binary_op    = one of the binary operators of section 6, which gives their precedence
 operand      = { "-" | "!" | "~" | "&" } postfix { "as" type }
 postfix      = primary { "." NAME | "." INT | "?." NAME | "?" | "!" | ".*" | "[" expr "]"
-             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ block ] }
-primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
+             | [ "<" type { "," type } ">" ] "(" [ argument { "," argument } ] ")" [ trailing ] }
+trailing     = block, a closure for a last parameter of type fn() or the elements of one of type List<T> (section 8.2)
+primary      = literal | NAME | member | "self" | "(" expr { "," expr } ")"
              | "[" [ expr { "," expr } ] "]"
              | type "{" [ field_init { ( "," | newline ) field_init } ] "}"
              | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
@@ -3069,6 +3163,7 @@ primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
              | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
+member       = TYPE_NAME, a variant or constructor of the type expected there (section 9.2)
 field_init   = NAME ":" expr | expr [ ":" expr ]
 closure_param = NAME [ ":" type ]
 argument     = [ NAME ":" ] [ "mut" ] expr

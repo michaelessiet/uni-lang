@@ -1,0 +1,18 @@
+// §8.2/children-refused: nor from an expression inside one.
+fn total(own items: List<i64>): i64 {
+    var sum = 0
+    for x in items {
+        sum += x
+    }
+    return sum
+}
+
+fn first(xs: List<i64>): i64 {
+    return total() {
+        xs.first() ?? return 0
+    }
+}
+
+fn main() {
+    print(first([1]))
+}
