@@ -9,6 +9,7 @@ machine, and nothing else of the compiler uses them.
 |---|---|---|---|---|
 | HarfBuzz | 15.2.0 | Old MIT ([harfbuzz/COPYING](harfbuzz/COPYING)) | `std font`: shaping | https://github.com/harfbuzz/harfbuzz, release archive `harfbuzz-15.2.0.tar.xz`, SHA-256 `e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb` |
 | FreeType | 2.15.0 | FreeType Licence ([freetype/docs/FTL.TXT](freetype/docs/FTL.TXT)), chosen of its two (see [freetype/LICENSE.TXT](freetype/LICENSE.TXT)) | `std font`: rendering glyphs | https://github.com/freetype/freetype (the official mirror), tag `VER-2-15-0`, commit `37515cf56ba3349656049edbed89ffc6f6466f2d` |
+| Noto Sans | 2.015 | SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)) | `std ui`: its default font | https://github.com/notofonts/notofonts.github.io, commit `2a83f656053d14731e6b5b1596639bffe67c5ef3`, `NotoSans-Regular.ttf` and `NotoSans-Bold.ttf` (SHA-256 in `fonts/make_fonts.py`) |
 
 Each copy is a part of its release, unchanged: the files that `std font` compiles
 (`compiler/std/native/font.toml`) and every file they include, the public headers, and the
@@ -30,6 +31,13 @@ that its documentation say so: *Portions of this software are copyright © 2026 
 Project (https://freetype.org). All rights reserved.* HarfBuzz's licence asks that its
 copyright notice and permission notice be kept with the code, as `harfbuzz/COPYING` keeps
 them.
+
+- **Noto Sans** is cut down by [fonts/make_fonts.py](fonts/make_fonts.py) (with fontTools) to
+  Basic Latin, Latin-1, Latin Extended-A and the punctuation interfaces use, unhinted, with
+  the kerning, ligature and mark features of those alphabets: 28,988 bytes for the regular
+  face and 28,984 for the bold, kept as `NotoSansUI-*.ttf` and as the C arrays of
+  `fonts/ui_font.c`, which `compiler/std/native/ui.toml` compiles into programs that import
+  `ui`. The script checks the sources' hashes and gives the same bytes each time.
 
 ## Where `uni` finds them
 

@@ -181,7 +181,7 @@ The pieces fit together as a text layout does it, once each time a paragraph cha
    words.
 
 `compiler/tests/programs/std_unicode_bidi.uni` does this in miniature, with a column per
-character in place of shaped advances.
+character in place of shaped advances. The [`text`](text.md) module is this layer, with fonts.
 
 ## Conformance
 

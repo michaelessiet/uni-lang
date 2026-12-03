@@ -1,0 +1,75 @@
+typed: "hello world" 11..11, caret at 89.4
+changes: 11
+left twice: "hello world" 9..9, caret at 77.1
+a word left: "hello world" 6..6, caret at 51.9
+a word right: "hello world" 11..11, caret at 89.4
+home: "hello world" 0..0, caret at 16.0
+cmd-right: "hello world" 11..11, caret at 89.4
+select a word back: "hello world" 11..6, caret at 51.9
+left collapses: "hello world" 6..6, caret at 51.9
+click at the start: "hello world" 0..0, caret at 16.0
+typed at the start: "Oh, hello world" 4..4, caret at 43.0
+backspace and delete: "Oh,ello world" 3..3, caret at 39.3
+click after byte 5: "Oh,ello world" 5..5, caret at 50.8
+shift-click after byte 9: "Oh,ello world" 5..9, caret at 77.6
+drag back to 5: "Oh,ello world" 9..5, caret at 50.8
+double click on a word: "Oh,ello world" 8..13, caret at 104.0
+triple click: "Oh,ello world" 0..13, caret at 104.0
+quad 0 0 320 240 fill=#ffffffff
+quad 8 8 304 32 fill=#ffffffff border=#366ffbff/2 radius=6
+quad 51 14 12 20 fill=#366ffb40
+text 16 14 88 20 #1d1d1fff size=14 "Oh,ello world"
+quad 8 48 120 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 54 32 20 #6e6e73ff size=14 "Note"
+quad 8 88 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 94 41 20 #6e6e73ff size=14 "Secret"
+
+quad 0 0 320 240 fill=#ffffffff
+quad 8 8 304 32 fill=#ffffffff border=#366ffbff/2 radius=6
+text 16 14 88 20 #1d1d1fff size=14 "Oh,ello world"
+quad 63 14 1 20 fill=#366ffbff
+quad 8 48 120 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 54 32 20 #6e6e73ff size=14 "Note"
+quad 8 88 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 94 41 20 #6e6e73ff size=14 "Secret"
+
+copied "Oh,ello world"
+a word deleted: "Oh,ello " 8..8, caret at 66.6
+cut: "" 0..0, caret at 16.0
+clipboard "Oh,ello "
+pasted: "two lines" 9..9, caret at 74.6
+accents and emoji: "café 😀" 11..11, caret at 55.3
+backspace: "café " 7..7, caret at 46.9
+left, backspace: "caf " 3..3, caret at 35.4
+quad 0 0 320 240 fill=#ffffffff
+quad 8 8 304 32 fill=#ffffffff border=#366ffbff/2 radius=6
+text 16 14 35 20 #1d1d1fff size=14 "cafni "
+underline 35 31 12 1 #1d1d1fff
+quad 48 14 1 20 fill=#366ffbff
+quad 8 48 120 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 54 32 20 #6e6e73ff size=14 "Note"
+quad 8 88 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 94 41 20 #6e6e73ff size=14 "Secret"
+
+committed: "cafni " 5..5, caret at 47.7
+quad 0 0 320 240 fill=#ffffffff
+quad 8 8 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 14 35 20 #1d1d1fff size=14 "cafni "
+quad 8 48 120 32 fill=#ffffffff border=#366ffbff/2 radius=6
+text -95 54 214 20 #1d1d1fff size=14 "a note much longer than its field" clip=16 48 104 32
+quad 119 54 1 20 fill=#366ffbff
+quad 8 88 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 94 41 20 #6e6e73ff size=14 "Secret"
+
+quad 0 0 320 240 fill=#ffffffff
+quad 8 8 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 14 35 20 #1d1d1fff size=14 "cafni "
+quad 8 48 120 32 fill=#ffffffff border=#366ffbff/2 radius=6
+text 16 54 214 20 #1d1d1fff size=14 "a note much longer than its field" clip=16 48 104 32
+quad 16 54 1 20 fill=#366ffbff
+quad 8 88 304 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 94 41 20 #6e6e73ff size=14 "Secret"
+
+secret "hunter2", copied "two
+lines", selected 7..0
+secret after backspace: "hunte2"

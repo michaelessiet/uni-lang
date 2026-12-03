@@ -1483,8 +1483,8 @@ snapshots.
 | Rasterisation | CoreText on Apple systems (so text looks like the platform's: same hinting, weight and gamma), FreeType elsewhere, grayscale antialiasing with subpixel positioning (four horizontal positions per glyph). *Built* with FreeType 2.15.0 on every system for now, unhinted, colour from COLR version 0 |
 | Glyph atlas | In Uni: an A8 atlas for glyphs and a BGRA atlas for colour glyphs and images, shelf-packed, grown and evicted by use. *Built*: `font.Atlas` and `font.GlyphCache` |
 | Layout cache | Shaped runs keyed by text, font run and size, kept for the frame they were used in and the one before (as GPUI does), so steady-state frames shape nothing. *Built*: `font.ShapeCache` |
-| Line layout | A line is runs of glyphs with positions; wrapping, alignment, truncation with ellipsis, tab stops, hit-testing (point to index), caret and selection rectangles, IME underlines, all in Uni |
-| Rich text | Runs with font, weight, style, size, colour, background, underline, strikethrough, and inline boxes for chips and images, as Vitre's inline code chips and mention chips need |
+| Line layout | A line is runs of glyphs with positions; wrapping, alignment, truncation with ellipsis, tab stops, hit-testing (point to index), caret and selection rectangles, IME underlines, all in Uni. *Built*: `std text` ([docs/std/text.md](../std/text.md)): itemizing by script, level and style, fallback by grapheme, greedy wrapping with emergency breaks, truncation, alignment and justification, line heights on the pixel grid, visual order, hit-testing with affinity across direction changes, selection rectangles, moving by graphemes, words and lines; tab stops not yet |
+| Rich text | Runs with font, weight, style, size, colour, background, underline, strikethrough, and inline boxes for chips and images, as Vitre's inline code chips and mention chips need. *Built*: spans with size, weight and slant (choosing the face from the font list), colour, underline and strikethrough, `RichText` and `Span` in `ui`; backgrounds and inline boxes not yet |
 
 ### 3.4 Layout
 
@@ -2374,13 +2374,17 @@ snapshots. *Language*: F1 to F7; native sources in packages (section 5.7) are st
 Yoga test.
 
 **U1: text (Linux).**
-Native sources in packages (*built*: `[native]` in `uni.toml`, SPEC.md section 12.1,
-[decision 0018](../decisions/0018-native-sources.md)); HarfBuzz and FreeType bound (*built*:
-`std font`, [docs/std/font.md](../std/font.md), with fonts from files, memory and collections,
-shaping, fallback, the shaping cache, rendering at subpixel positions and the glyph atlas); the
-Unicode algorithms in Uni (*built*: `std unicode`, [docs/std/unicode.md](../std/unicode.md));
-line layout, wrapping, truncation, alignment; rich text runs; glyph atlas; hit-testing
-and selection geometry.
+*Built.* Native sources in packages (`[native]` in `uni.toml`, SPEC.md section 12.1,
+[decision 0018](../decisions/0018-native-sources.md)); HarfBuzz and FreeType bound (`std font`,
+[docs/std/font.md](../std/font.md), with fonts from files, memory and collections, shaping,
+fallback, the shaping cache, rendering at subpixel positions and the glyph atlas); the Unicode
+algorithms in Uni (`std unicode`, [docs/std/unicode.md](../std/unicode.md)); line layout,
+wrapping, truncation, alignment, rich text runs, hit-testing and selection geometry (`std text`,
+[docs/std/text.md](../std/text.md)); and `ui` on them ([docs/std/ui.md](../std/ui.md)): text
+elements measured by the layout engine through its `Measure` interface, glyph commands with real
+glyphs and atlas tiles, a default font (Noto Sans, Latin, 58 KB), and text fields with a caret,
+selections, the pointer, the keys, a clipboard and a stand-in for input methods. The demo is
+`compiler/tests/programs/ui_text_gallery.uni`; `ui_text_field.uni` edits fields.
 *Demo*: a text gallery with mixed scripts (Latin, Arabic, Hebrew, CJK, emoji) in the scene snapshot.
 *Tests*: shaping and wrapping snapshots with bundled fonts; bidi conformance from the Unicode test
 files; break opportunities from Unicode's line-break tests.

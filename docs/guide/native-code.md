@@ -126,7 +126,8 @@ vendored with the compiler in `compiler/third_party`: [`font`](../std/font.md) c
 HarfBuzz and FreeType the first time a program that imports it is built, about ten seconds on
 four cores with clang (see
 [decision 0018](../decisions/0018-native-sources.md)), and never again for the same compiler
-and flags.
+and flags; [`ui`](../std/ui.md) compiles its default font, Noto Sans held in C arrays, the same
+way.
 
 ## Not yet
 

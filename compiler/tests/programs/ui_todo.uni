@@ -83,22 +83,22 @@ test "adding items" {
     app.expect_layout("""
         Todo 0,0 360x480
           Window "To do" 0,0 360x480
-            Column 0,0 360x208
-              Text "To do" 16,16 328x24
-              Row 16,52 328x30
-                TextField "" (New item) 16,52 275x30
-                Button "Add" 299,52 45x30
-              TodoRow 16,94 328x28
-                Row 16,94 328x28
-                  Checkbox "milk" 16,99 52x18
-                  Spacer 76,108 232x0
-                  IconButton (Delete milk) 316,94 28x28
-              TodoRow 16,134 328x28
-                Row 16,134 328x28
-                  Checkbox "bread" 16,139 59x18
-                  Spacer 83,148 225x0
-                  IconButton (Delete bread) 316,134 28x28
-              Text "2 left" 16,174 328x18
+            Column 0,0 360x216
+              Text "To do" 16,16 328x28
+              Row 16,56 328x32
+                TextField "" (New item) 16,56 270x32
+                Button "Add" 293,56 51x32
+              TodoRow 16,100 328x28
+                Row 16,100 328x28
+                  Checkbox "milk" 16,104 52x20
+                  Spacer 75,114 233x0
+                  IconButton (Delete milk) 316,100 28x28
+              TodoRow 16,140 328x28
+                Row 16,140 328x28
+                  Checkbox "bread" 16,144 63x20
+                  Spacer 86,154 222x0
+                  IconButton (Delete bread) 316,140 28x28
+              Text "2 left" 16,180 328x20
         """)
 }
 
@@ -115,30 +115,30 @@ test "toggling and deleting, through the row's events" {
     app.expect_layout("""
         Todo 0,0 360x480
           Window "To do" 0,0 360x480
-            Column 0,0 360x168
-              Text "To do" 16,16 328x24
-              Row 16,52 328x30
-                TextField "" (New item) 16,52 275x30
-                Button "Add" 299,52 45x30
-              TodoRow 16,94 328x28
-                Row 16,94 328x28
-                  Checkbox "milk" 16,99 52x18
-                  Spacer 76,108 232x0
-                  IconButton (Delete milk) 316,94 28x28
-              Text "0 left" 16,134 328x18
+            Column 0,0 360x176
+              Text "To do" 16,16 328x28
+              Row 16,56 328x32
+                TextField "" (New item) 16,56 270x32
+                Button "Add" 293,56 51x32
+              TodoRow 16,100 328x28
+                Row 16,100 328x28
+                  Checkbox "milk" 16,104 52x20
+                  Spacer 75,114 233x0
+                  IconButton (Delete milk) 316,100 28x28
+              Text "0 left" 16,140 328x20
         """)
     app.expect_scene("""
         quad 0 0 360 480 fill=#ffffffff
-        text 16 16 50 24 #1d1d1fff size=20 "To do"
-        quad 16 52 275 30 fill=#ffffffff border=#d2d2d7ff/1 radius=6
-        text 24 58 56 18 #6e6e73ff size=14 "New item"
-        quad 299 52 45 30 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-        text 311 58 21 18 #1d1d1fff size=14 "Add"
-        quad 16 100 16 16 fill=#366ffbff border=#d2d2d7ff/1 radius=4
-        text 18 101 12 14 #ffffffff size=12 "✓"
-        text 40 99 28 18 #1d1d1fff size=14 "milk"
-        text 322 100 16 16 #1d1d1fff size=16 "[trash]"
-        text 16 134 42 18 #6e6e73ff size=14 "0 left"
+        text 16 16 51 28 #1d1d1fff size=20 "To do"
+        quad 16 56 270 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+        text 24 62 63 20 #6e6e73ff size=14 "New item"
+        quad 293 56 51 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+        text 305 62 26 20 #1d1d1fff size=14 "Add"
+        quad 16 106 16 16 fill=#366ffbff border=#d2d2d7ff/1 radius=4
+        icon 18 108 12 12 #ffffffff check
+        text 40 104 28 20 #1d1d1fff size=14 "milk"
+        icon 322 106 16 16 #1d1d1fff trash
+        text 16 140 33 20 #6e6e73ff size=14 "0 left"
         """)
 }
 

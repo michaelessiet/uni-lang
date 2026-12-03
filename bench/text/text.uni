@@ -1,0 +1,169 @@
+// How long text takes to lay out and to set up for drawing: a long paragraph and a few
+// thousand short texts with `std text`, and a window of 3,000 text elements under `ui.testing`.
+// See docs/std/text.md for the numbers.
+//
+//     uni run --release bench/text/text.uni [ROUNDS]
+
+@experimental import font
+@experimental import text
+@experimental import ui
+@experimental import ui.testing
+
+import os
+import time
+
+const UI = "compiler/third_party/fonts"
+const TESTS = "compiler/tests/fonts"
+
+@blocking
+fn fallback(): Result<List<font.Font>> {
+    return [font.load("{TESTS}/NotoSansArabic-Subset.ttf")?, font.load("{TESTS}/NotoSansHebrew-Subset.ttf")?, font.load("{TESTS}/NotoSansSC-Subset.otf")?]
+}
+
+@blocking
+fn fonts(): Result<text.Fonts> {
+    var f = text.Fonts {}
+    _ = f.add(font.load("{UI}/NotoSansUI-Regular.ttf")?)
+    _ = f.add(font.load("{UI}/NotoSansUI-Bold.ttf")?)
+    for extra in fallback()? {
+        _ = f.add(extra.copy())
+    }
+    return f
+}
+
+/// A paragraph of about 20,000 bytes: English sentences with an Arabic, a Hebrew or a Chinese
+/// phrase in some of them.
+fn paragraph(): String {
+    var out: String = ""
+    const phrases = ["مرحبا بالعالم", "שלום עולם", "你好，世界"]
+    for i in 0..200 {
+        out.push("The quick brown fox jumps over the lazy dog, sentence {i}. ")
+        if i % 5 == 0 {
+            out.push("{phrases[(i / 5) % 3]} ")
+        }
+    }
+    return out
+}
+
+/// Milliseconds a round, with three decimals.
+fn per_round(start: i64, rounds: i64): String {
+    const ms = (time.now_ms() - start) as f64 / rounds as f64
+    return "{ms:.3} ms"
+}
+
+/// A window of `count` texts in rows of ten, each a label of a few words that wraps in its
+/// column; `changed` changes one of them.
+struct Wall implements ui.Component {
+    count: i64 = 3000
+    changed: i64 = 0
+
+    fn view(self): ui.View<Wall> {
+        return Window("Wall", width: 1280, height: 800) {
+            Column(gap: 2, padding: 8) {
+                for r in 0..self.count / 10 {
+                    Row(gap: 4) {
+                        for c in 0..10 {
+                            const n = r * 10 + c
+                            if n == self.changed {
+                                Text("Changed item {n} number {r}", width: 120)
+                            } else {
+                                Text("Item {n}: the fox {c}", width: 120)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const rounds = if args.len > 1 { i64.parse(args[1])? } else { 10 }
+    const body = text.Style { size: 14 }
+
+    // A long paragraph.
+    const para = paragraph()
+    var start = time.now_ms()
+    var lines = 0
+    for _ in 0..rounds {
+        var setter = text.Typesetter { fonts: fonts()? }
+        lines = setter.layout(para, body, text.Options { width: 600 }).lines.len
+    }
+    print("paragraph: {para.len} bytes, {lines} lines")
+    print("  laid out from nothing: {per_round(start, rounds)}")
+    var setter = text.Typesetter { fonts: fonts()? }
+    _ = setter.layout(para, body, text.Options { width: 600 })
+    start = time.now_ms()
+    for i in 0..rounds {
+        _ = setter.layout(para, body, text.Options { width: (500 + i % 7 * 20) as f64 })
+    }
+    print("  again at another width, its runs shaped already: {per_round(start, rounds)}")
+    start = time.now_ms()
+    for _ in 0..rounds * 100 {
+        _ = setter.layout(para, body, text.Options { width: 600 })
+    }
+    print("  again unchanged, from the typesetter's cache: {per_round(start, rounds * 100)}")
+
+    // A few thousand short texts.
+    var labels: List<String> = []
+    for i in 0..3000 {
+        labels.push("Item {i}: the quick brown fox {i % 17}")
+    }
+    start = time.now_ms()
+    for _ in 0..rounds {
+        var fresh = text.Typesetter { fonts: fonts()? }
+        for l in labels {
+            _ = fresh.layout(l, body, text.Options { width: 150 })
+        }
+    }
+    print("3,000 short texts laid out from nothing: {per_round(start, rounds)}")
+    var kept = text.Typesetter { fonts: fonts()? }
+    for l in labels {
+        _ = kept.layout(l, body, text.Options { width: 150 })
+    }
+    start = time.now_ms()
+    for _ in 0..rounds {
+        for l in labels {
+            _ = kept.layout(l, body, text.Options { width: 150 })
+        }
+        kept.end_frame()
+    }
+    print("  again, unchanged: {per_round(start, rounds)} a frame")
+
+    // A window of text elements.
+    start = time.now_ms()
+    var app = ui.testing.start(Wall {}, fonts: fallback()?)
+    print("window of 3,000 texts: first frame (build, measure, lay out) {per_round(start, 1)}")
+    var s0 = app.text_stats()
+    print("  {s0.layouts} layouts, {s0.shaped} runs shaped")
+    start = time.now_ms()
+    _ = app.scene()
+    print("  first scene: {per_round(start, 1)}, {app.text_stats().rendered} glyphs rendered")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        _ = app.scene()
+    }
+    print("  scene again: {per_round(start, rounds)}")
+    s0 = app.text_stats()
+    start = time.now_ms()
+    for _ in 0..rounds {
+        app.refresh()
+    }
+    var s1 = app.text_stats()
+    print("  frame with every view built again, no text changed: {per_round(start, rounds)}; {s1.layouts - s0.layouts} layouts, {s1.shaped - s0.shaped} runs shaped")
+    start = time.now_ms()
+    for i in 0..rounds {
+        app.root.changed = (i * 37) % 3000
+        app.refresh()
+    }
+    const s2 = app.text_stats()
+    print("  frame with one text changed: {per_round(start, rounds)}; {(s2.layouts - s1.layouts) / rounds} layouts a frame")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        _ = app.scene()
+    }
+    const s3 = app.text_stats()
+    print("  scene after: {per_round(start, rounds)}; {s3.rendered - s2.rendered} glyphs rendered")
+    return
+}

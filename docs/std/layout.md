@@ -45,6 +45,7 @@ out a tree where little changed costs little.
 | `tree.set_style(node, style)` | A new style; the node and its ancestors are laid out again only if it differs |
 | `tree.set_content(node, size)` | A leaf's own size, as an image has, without padding and border (`None` to take it away) |
 | `tree.set_measured(node, true)` | A leaf measured by the `Measure` given to `compute_with`, as text is |
+| `tree.set_baseline(node, distance)` | A leaf's baseline, that far below the top of its content, as text has its first line's (`None` for its bottom) |
 | `tree.mark_dirty(node)` | Lays out a node and its ancestors again: for a measured leaf whose content changed |
 | `tree.is_dirty(node)` | Whether it changed since its last layout |
 | `tree.compute(root, width:, height:)` | Lays out the tree under `root` in the space given; `None` (the default) for no limit |
@@ -134,7 +135,12 @@ maximums, its flex basis for a parent of unknown size, its baselines, its roundi
 - right-to-left layout and the `start` and `end` edges;
 - `position: static`, `display: contents`, `box-sizing: content-box`, the `flex` shorthand,
   `order`, and the intrinsic size keywords (`fit-content`, `max-content`, `stretch`);
-- baseline functions: a node's baseline is its first child's, or its bottom.
+- baseline functions that depend on the node's size: a node's baseline is its first child's,
+  the one given with `set_baseline`, or its bottom.
+
+A leaf given a baseline with `set_baseline` is aligned by it in a row with
+`align_items: Baseline`, as a Yoga node with a baseline function is; the distance is from the
+top of its content, inside its padding and border.
 
 Where it differs from Yoga, on purpose:
 
@@ -196,6 +202,8 @@ core of a 2.3 GHz Xeon, release builds:
 The `ui` core keeps one `Tree` for each window, and a node for each element, found by the
 element's identity (its position and `key`). Each frame, for each element in the new view, it
 calls `set_style` with the element's box arguments and `set_children` with its children's
-nodes, `remove`s the nodes of elements that left, and `mark_dirty`s text whose content changed;
-then `compute_with` the window's size and its text system as the `Measure`, and reads `frame`s
-for painting and hit-testing. What did not change costs nothing.
+nodes, `remove`s the nodes of elements that left, marks text elements `measured` and
+`mark_dirty`s those whose content changed, giving each the baseline of its first line; then
+`compute_with` the window's size and its text system (the [`text`](text.md) module's
+typesetter) as the `Measure`, and reads `frame`s for painting and hit-testing. What did not
+change costs nothing.

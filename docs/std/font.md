@@ -41,13 +41,15 @@ fn main(): Result<void> {
 | `font.face_count(data)` | How many faces the bytes of a font file hold |
 
 A `Font` has `id` (a number no other font of the program has, for cache keys), `family` and
-`style` (the typographic names where the font has them), `index`, `metrics` and `has_color`.
+`style` (the typographic names where the font has them), `index`, `metrics`, `has_color`, and
+`weight` (100 to 900, 400 for regular) and `italic`, from the face's OS/2 table and style name,
+by which [`text`](text.md) chooses a face from a family.
 Copies (`f.copy()`) share the face, which is closed with the last of them. Errors name the file
 and say whether it is not a font or has no such face.
 
 | Method | Gives |
 |---|---|
-| `f.metrics` | `Metrics` in font units: `units_per_em`, `ascender`, `descender` (negative), `line_gap`, `cap_height`, `x_height`, `underline_position`, `underline_thickness`, `glyph_count` |
+| `f.metrics` | `Metrics` in font units: `units_per_em`, `ascender`, `descender` (negative), `line_gap`, `cap_height`, `x_height`, `underline_position`, `underline_thickness`, `strikeout_position`, `strikeout_thickness`, `glyph_count` |
 | `f.line_metrics(size)` | `LineMetrics` in pixels at a size: `ascent`, `descent` (both positive), `line_gap`, `line_height` |
 | `f.glyph_for(c)`, `f.has_char(c)` | The glyph for a character, as `u32?`; whether there is one |
 | `f.advance(glyph, size)` | How far a glyph moves the pen before shaping |
@@ -114,8 +116,8 @@ split those where the direction changes; each piece is then shaped with
 `f.shape(paragraph, size, run: font.Run { start, end, script: tag, direction })`, or with
 `shape_fallback` to split it by font as well. The line breaker adds up the advances between
 break opportunities, and reshapes at a break only where the glyph after it is
-`unsafe_to_break`. Line layout itself, wrapping and the `ui` integration build on both and come
-next.
+`unsafe_to_break`. The [`text`](text.md) module is that layer: line layout, wrapping, rich
+text, hit-testing and selections, on which `ui` sets its text.
 
 ## Rendering
 
@@ -180,5 +182,4 @@ cannot have the libraries.
 ## What is not here yet
 
 System fonts (fontconfig, CoreText, Android's font list), variable font axes, hinting, colour
-glyphs other than COLR version 0, glyph outlines, and CoreText rendering on Apple systems. Line
-layout, wrapping, hit-testing and the `ui` integration come after this module and `unicode`.
+glyphs other than COLR version 0, glyph outlines, and CoreText rendering on Apple systems.

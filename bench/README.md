@@ -18,6 +18,10 @@ For the Unicode text algorithms of `std unicode` (segmentation, line breaking, b
 runs) over 8 MB of mixed scripts, see [unicode/](unicode/) and
 [docs/std/unicode.md](../docs/std/unicode.md#performance).
 
+For line layout with `std text` (a long paragraph and thousands of labels) and a window of
+3,000 text elements in `ui`, see [text/](text/), [docs/std/text.md](../docs/std/text.md#performance)
+and [docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
+
 For the language server on a large project, see [lsp/](#the-language-server) below; for
 compile time and memory on large generated projects, [compile/](#compile-time). For the
 standard library under sustained load (the http server and client, the database pools, soak
