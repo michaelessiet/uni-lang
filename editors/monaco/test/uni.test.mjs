@@ -155,3 +155,43 @@ test("C interop: @export, extern struct, C function pointer types, C struct lite
   assert.equal(typeOf("i32", "*void): i32"), "type")
   assert.equal(typeOf("CGRect", "c.CGRect {"), "type")
 })
+
+test("children blocks, implicit members and constructors", () => {
+  assert.equal(typeOf("Seconds", "fn Seconds"), "function.declaration.constructor")
+  assert.equal(typeOf("Window", 'Window("Clock")'), "function.constructor")
+  assert.equal(typeOf("Text", 'Text("Ticks"'), "function.constructor")
+  assert.equal(typeOf("Center", "align: Center"), "constant.member")
+  assert.equal(typeOf("Divider", "        Divider"), "constant.member")
+  assert.equal(typeOf("Stopped", "== Stopped"), "constant.member")
+  assert.equal(typeOf("Info", "[Info, Warning]"), "constant.member")
+  assert.equal(typeOf("Warning", "[Info, Warning]"), "constant.member")
+  assert.equal(typeOf("Seconds", "wait(Seconds"), "function.constructor")
+  assert.equal(typeOf("plus", ".plus(Millis"), "function.method")
+  assert.equal(typeOf("Millis", "plus(Millis"), "function.constructor")
+  assert.equal(typeOf("Clock", "n: i64): Clock"), "type")
+  // A parameter's or a variant field's type stays a type.
+  const src = "fn f(s: Status, n: Note): Status {\n    return Sent\n}\nenum E {\n    Pair(first: Point, second: Point)\n}\n"
+  const ts = tokenize(src)
+  const at = (text, nth = 0) => {
+    let from = -1
+    for (let i = 0; i <= nth; i++) from = src.indexOf(text, from + 1)
+    return ts.find(t => t.from <= from && t.to > from).type
+  }
+  assert.equal(at("Status"), "type")
+  assert.equal(at("Note"), "type")
+  assert.equal(at("Sent"), "constant.member")
+  assert.equal(at("Point"), "type")
+  assert.equal(at("Point", 1), "type")
+})
+
+test("modes in fn types and closures, assignment bodies, method values, field calls, field attributes", () => {
+  assert.equal(typeOf("@state", "@state ticks"), "annotation")
+  assert.equal(typeOf("mut", "fn(mut Clock, own"), "keyword")
+  assert.equal(typeOf("own", "own String): bool"), "keyword")
+  assert.equal(typeOf("mut", "(mut app) =>"), "keyword")
+  assert.equal(typeOf("Clock", "app: Clock, own"), "type")
+  assert.equal(typeOf("own", "own why"), "keyword")
+  assert.equal(typeOf("+=", "ticks += 1"), "operator")
+  assert.equal(typeOf("reset", "Clock.reset"), "function.method")
+  assert.equal(typeOf("on_tick", "c.on_tick("), "function.method")
+})

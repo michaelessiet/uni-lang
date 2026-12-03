@@ -8,6 +8,10 @@ ace.define("ace/mode/uni_highlight_rules", ["require", "exports", "module", "ace
 
   var keywords = "any|as|assert|async|await|break|const|continue|defer|else|enum|export|extern|fn|for|if|implements|import|in|interface|match|mut|own|pub|return|shared|struct|test|type|unsafe|var|void|weak|while";
   var escape = /\\(?:u\{[0-9a-fA-F]*\}|.)/;
+  // A PascalCase name that is a variant or a constructor where it stands alone:
+  // not ALL_CAPS (a constant), nor a name with a meaning of its own.
+  var member = "(?!(?:None|Some|Ok|Err|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\\b)[A-Z](?![A-Z0-9_]*\\b)\\w*";
+  var valueEnd = "(?=\\s*(?:$|[}),]|//))";
 
   var UniHighlightRules = function () {
     var keywordMapper = this.createKeywordMapper({
@@ -42,8 +46,25 @@ ace.define("ace/mode/uni_highlight_rules", ["require", "exports", "module", "ace
       {token: ["punctuation.operator", "variable.other.member"], regex: /(\.)([a-z_]\w*)/},
       {token: "identifier", regex: new RegExp("\\b(?:" + keywords + ")\\b(?=[ \\t]*:)")},
 
+      // A variant or constructor written without its type where a value goes
+      // (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+      // `[Info, Warning]`, and a line of a children block that is a name alone.
+      {token: ["text", "constant.other.member"], regex: new RegExp("^(\\s*)(" + member + ")(?=\\s*(?://.*)?$)")},
+      {token: ["keyword", "text", "constant.other.member"], regex: new RegExp("(return)(\\s+)(" + member + ")" + valueEnd)},
+      {token: ["keyword.operator", "text", "constant.other.member"], regex: new RegExp("(==|!=)(\\s*)(" + member + ")(?=\\s*(?:$|[{}),&|]|//))")},
+      {token: ["keyword.operator", "text", "constant.other.member"], regex: new RegExp("(=>)(\\s*)(" + member + ")(?=\\s*(?:$|[,}]|//))")},
+      {token: ["keyword.operator", "text", "constant.other.member"], regex: new RegExp("(=)(\\s*)(" + member + ")" + valueEnd)},
+      {token: "constant.other.member", regex: new RegExp("(?<=\\[(?:\\s*[A-Z]\\w*\\s*,)*\\s*)" + member + "(?=(?:\\s*,\\s*[A-Z]\\w*)+\\s*,?\\s*\\])")},
+      {token: "constant.other.member", regex: new RegExp("(?<=\\[(?:\\s*[A-Z]\\w*\\s*,)+\\s*)" + member + "(?=\\s*,?\\s*\\])")},
+
+      // `fn Seconds(n: i64): Duration`: a PascalCase function is a constructor.
+      {token: ["keyword", "text", "entity.name.function.constructor"], regex: /(fn)(\s+)([A-Z]\w*)/},
       {token: ["keyword", "text", "entity.name.function"], regex: /(fn)(\s+)([A-Za-z_]\w*)/},
+      // `Counter.increment`: a method of a type used as a value.
+      {token: ["support.class", "punctuation.operator", "entity.name.function"], regex: /([A-Z]\w*)(\.)([a-z_]\w*)(?!\s*\()/},
       {token: or("constant.other"), regex: /[A-Z][A-Z0-9_]+\b/},
+      // `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor.
+      {token: or("entity.name.function.constructor"), regex: /[A-Z]\w*(?=\()/},
       {token: or("support.class"), regex: /[A-Z]\w*/},
       {token: or("support.function"), regex: /[a-z_]\w*(?=\()/},
       {token: keywordMapper, regex: /[a-z_]\w*/},
