@@ -46,4 +46,22 @@ assert.notStrictEqual(color('fn'), color('clamp'));
 assert.notStrictEqual(color('port out of range'), color('65535'));
 assert.ok(tokens.some((t) => t.content.startsWith('//') && scopes(t).includes('comment.line.double-slash.uni')));
 
+// The interface proposal's syntax: children blocks, implicit members, constructors, modes and
+// method values.
+const ui = readFileSync(new URL('../../../docs/proposals/ui/todo.uni', import.meta.url), 'utf8');
+const uiTokens = highlighter.codeToTokensBase(ui, { lang: 'uni', theme: 'github-dark', includeExplanation: true }).flat();
+const uiChecks = [
+    ['Window', 'entity.name.function.constructor.uni'],
+    ['Center', 'variable.other.enummember.uni'],
+    ['Title', 'variable.other.enummember.uni'],
+    ['add', 'entity.name.function.method.uni'],
+    ['mut', 'storage.modifier.uni'],
+];
+for (const [text, scope] of uiChecks) {
+    const found = uiTokens.filter((t) => t.content.trim() === text);
+    assert.ok(found.length, `no token ${text} in todo.uni`);
+    assert.ok(found.some((t) => scopes(t).includes(scope)), `no ${text} in todo.uni has ${scope}`);
+}
+console.log(`ok      highlighted docs/proposals/ui/todo.uni: ${uiTokens.length} tokens`);
+
 console.log(`ok      highlighted examples/19_tests.uni: ${tokens.length} tokens, ${new Set(tokens.map((t) => t.color)).size} colours`);
