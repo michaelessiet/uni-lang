@@ -1,0 +1,32 @@
+// Decodes every PNG in the folder named on the command line with `image.decode_png` and prints a
+// line for each, as compiler/tests/image/pngsuite.txt holds them: `NAME WIDTH HEIGHT CRC`, the
+// CRC-32 of the pixels as RGBA, or `NAME error` for a file it refuses. Each image decoded is
+// also encoded again and decoded back, which must give the same pixels.
+@experimental import image
+import fs
+import hash
+import os
+
+fn main(): Result<void> {
+    const dir = os.args()[1]
+    for name in fs.list_dir(dir)? {
+        if !name.ends_with(".png") {
+            continue
+        }
+        const stem = name[0..name.len - 4]
+        const bytes = fs.read_bytes("{dir}/{name}")?
+        match image.decode_png(bytes) {
+            Ok(img) => {
+                print("{stem} {img.width} {img.height} {hash.crc32(img.pixels):08x}")
+                const again = image.decode_png(image.encode_png(img))?
+                if again != img {
+                    print("{stem}: encoding and decoding again changed the pixels")
+                }
+            }
+            Err(e) => {
+                print("{stem} error")
+                eprint("{stem}: {e.message}")
+            }
+        }
+    }
+}

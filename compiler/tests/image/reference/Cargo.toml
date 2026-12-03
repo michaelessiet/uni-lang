@@ -1,0 +1,15 @@
+# What wrote compiler/tests/image/pngsuite.txt: the png crate decoding PngSuite, as a reference
+# for `std/image.uni`. Not part of the compiler's build or tests:
+#
+#     cargo run --release --manifest-path compiler/tests/image/reference/Cargo.toml -- \
+#         compiler/target/pngsuite/*.png
+[package]
+name = "pngsuite-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+png = "=0.17.16"
+
+[workspace]

@@ -1,0 +1,81 @@
+// How fast `image` encodes and decodes PNG: a 1024 by 1024 RGBA image that looks like an
+// interface (flat colours, a few gradients, antialiased edges) and one of noise, each encoded at
+// zlib's level 6 and decoded again, in megabytes of RGBA pixels a second. See
+// docs/std/image.md for the numbers.
+//
+//     uni run --release bench/image/image.uni [SIZE] [ROUNDS]
+
+@experimental import image
+
+import os
+import time
+
+fn interface_like(size: i64): image.Image {
+    var img = image.new(size, size, image.Color { r: 245, g: 245, b: 247 })
+    for y in 0..size {
+        for x in 0..size {
+            // Cards with borders, a gradient header, and soft circles.
+            const cx = x % 256
+            const cy = y % 192
+            if cy < 24 {
+                img.set_pixel(x, y, image.Color { r: (54 + cx / 4) as u8, g: 111, b: 251 })
+            } else if cx == 8 || cx == 247 || cy == 30 || cy == 185 {
+                img.set_pixel(x, y, image.Color { r: 210, g: 210, b: 215 })
+            } else {
+                const dx = cx - 128
+                const dy = cy - 100
+                const d = dx * dx + dy * dy
+                if d < 1600 {
+                    const a = if d > 1520 { ((1600 - d) * 3) as u8 } else { 255 }
+                    img.set_pixel(x, y, image.Color { r: 29, g: 29, b: 31, a: a })
+                }
+            }
+        }
+    }
+    return img
+}
+
+fn noise(size: i64): image.Image {
+    var img = image.new(size, size)
+    var s: u64 = 88172645463325252
+    for i in 0..img.pixels.len {
+        s = s ^ (s << 13)
+        s = s ^ (s >> 7)
+        s = s ^ (s << 17)
+        img.pixels[i] = (s & 255) as u8
+    }
+    return img
+}
+
+fn rate(bytes: i64, rounds: i64, ms: i64): f64 {
+    const seconds = if ms <= 0 { 0.001 } else { ms as f64 / 1000 }
+    return (bytes * rounds) as f64 / 1000000 / seconds
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const size = if args.len > 1 { i64.parse(args[1])? } else { 1024 }
+    const rounds = if args.len > 2 { i64.parse(args[2])? } else { 5 }
+    for (name, img) in [("interface", interface_like(size)), ("noise", noise(size))] {
+        var start = time.now_ms()
+        var png: List<u8> = []
+        for _ in 0..rounds {
+            png = image.encode_png(img)
+        }
+        const enc = rate(img.pixels.len, rounds, time.now_ms() - start)
+        start = time.now_ms()
+        var same = false
+        for _ in 0..rounds {
+            same = image.decode_png(png)? == img
+        }
+        const dec = rate(img.pixels.len, rounds, time.now_ms() - start)
+        print("{name:<10} {size}x{size}: {png.len} bytes; encode {enc:>7.1} MB/s, decode {dec:>7.1} MB/s, same: {same}")
+    }
+    // The encoder's own work, without zlib: level 0 stores the filtered rows.
+    const flat = interface_like(size)
+    const start = time.now_ms()
+    for _ in 0..rounds {
+        _ = image.encode_png(flat, level: 0)
+    }
+    print("interface at level 0 (filters only): encode {rate(flat.pixels.len, rounds, time.now_ms() - start):>7.1} MB/s")
+}

@@ -30,6 +30,10 @@ node_modules/
 # What `uni-fuzz` keeps: the programs it found failing, and its scratch files.
 compiler/fuzz/work/
 
+# What a failed `image.check_golden` leaves beside the golden image.
+*.actual.png
+*.diff.png
+
 # What bench/compile writes: the generated projects; and Python's caches.
 bench/compile/out/
 __pycache__/

@@ -71,6 +71,10 @@ jobs:
       # them against `std/unicode.uni`. Without them those tests pass, saying so.
       - name: Unicode conformance tests
         run: sh compiler/tests/unicode/fetch_tests.sh
+      # PngSuite, for compiler/tests/image.rs, which decodes every image of it with
+      # `std/image.uni`. Without it that test passes, saying so.
+      - name: PngSuite for the PNG test
+        run: sh compiler/tests/image/fetch_pngsuite.sh
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast

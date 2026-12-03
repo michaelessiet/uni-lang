@@ -1,0 +1,177 @@
+// std image: PNG round trips in every colour type the encoder writes, at every compression
+// level and through every filter; the header; comparing images and their diff; and malformed
+// input, which must give an error and never stop the program: every truncation of a file,
+// every single-bit flip of its header, chunks with their CRCs fixed up after damage, image data
+// that does not inflate or inflates to too little or too much, and images over the size limit.
+@experimental import image
+import compress
+import hash
+
+fn gradient(w: i64, h: i64, alpha: bool, gray: bool): image.Image {
+    var img = image.new(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            const r = ((x * 255) / (if w > 1 { w - 1 } else { 1 })) as u8
+            const g = if gray { r } else { ((y * 255) / (if h > 1 { h - 1 } else { 1 })) as u8 }
+            const b = if gray { r } else { ((x * 7 + y * 13) % 256) as u8 }
+            const a: u8 = if alpha { ((x + y) * 37 % 256) as u8 } else { 255 }
+            img.set_pixel(x, y, image.Color { r: r, g: g, b: b, a: a })
+        }
+    }
+    return img
+}
+
+fn be32(v: i64): List<u8> {
+    return [((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8]
+}
+
+/// A chunk with its length and a correct CRC.
+fn chunk(kind: str, body: [u8]): List<u8> {
+    var out = be32(body.len)
+    var crc = hash.Crc32 {}
+    crc.write_text(kind)
+    crc.write(body)
+    out.extend(kind.bytes().to_list())
+    out.extend(body)
+    out.extend(be32(crc.sum() as i64))
+    return out
+}
+
+fn ihdr(w: i64, h: i64, depth: u8, color: u8, interlace: u8): List<u8> {
+    var body = be32(w)
+    body.extend(be32(h))
+    body.extend([depth, color, 0, 0, interlace])
+    return chunk("IHDR", body)
+}
+
+/// A PNG made of the signature and the chunks given.
+fn png(chunks: [List<u8>]): List<u8> {
+    var out: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    for c in chunks {
+        out.extend(c)
+    }
+    return out
+}
+
+fn show(what: str, data: [u8]) {
+    match image.decode_png(data) {
+        Ok(img) => print("{what}: {img.width}x{img.height} crc {hash.crc32(img.pixels):08x}")
+        Err(e) => print("{what}: {e.message}")
+    }
+}
+
+/// Each pixel's gray value, and its alpha where it is not opaque.
+fn values(what: str, data: [u8]) {
+    match image.decode_png(data) {
+        Ok(img) => {
+            var rows: List<String> = []
+            for y in 0..img.height {
+                var row: List<String> = []
+                for x in 0..img.width {
+                    const p = img.pixel(x, y)
+                    const v = if p.r == p.g && p.g == p.b { "{p.r}" } else { "{p.r},{p.g},{p.b}" }
+                    row.push(if p.a == 255 { v } else { "{v}/{p.a}" })
+                }
+                rows.push(row.join(" "))
+            }
+            print("{what}: {rows.join(" | ")}")
+        }
+        Err(e) => print("{what}: {e.message}")
+    }
+}
+
+fn main(): Result<void> {
+    // Round trips: the colour type `Auto` picks, and each one asked for.
+    for (name, img) in [("rgba", gradient(37, 23, true, false)), ("rgb", gradient(37, 23, false, false)), ("gray alpha", gradient(37, 23, true, true)), ("gray", gradient(37, 23, false, true)), ("one pixel", gradient(1, 1, true, false)), ("tall", gradient(1, 300, false, false))] {
+        const png = image.encode_png(img)
+        const info = image.png_info(png)?
+        const back = image.decode_png(png)?
+        print("{name}: colour type {info.color_type}, depth {info.bit_depth}, {png.len} bytes, same: {back == img}")
+    }
+    const colour = gradient(64, 48, true, false)
+    for kind in [image.PngColor.Rgba, image.PngColor.Rgb, image.PngColor.GrayAlpha, image.PngColor.Gray] {
+        const back = image.decode_png(image.encode_png(colour, color: kind))?
+        const c = image.compare(colour, back)
+        print("{kind}: {image.png_info(image.encode_png(colour, color: kind))?.color_type}, {c.differing} pixels differ, by up to {c.largest}")
+    }
+    for level in 0..10 {
+        const png = image.encode_png(colour, level: level)
+        print("level {level}: same {image.decode_png(png)? == colour}")
+    }
+
+    // Comparing, with a tolerance, and a diff.
+    var other = colour.copy()
+    other.set_pixel(3, 4, image.Color { r: 0, g: 0, b: 0, a: 255 })
+    other.set_pixel(10, 10, image.Color { r: colour.pixel(10, 10).r +% 2, g: colour.pixel(10, 10).g, b: colour.pixel(10, 10).b, a: colour.pixel(10, 10).a })
+    const exact = image.compare(colour, other)
+    const loose = image.compare(colour, other, tolerance: 2)
+    print("compare: {exact.differing} differ by up to {exact.largest}; with tolerance 2, {loose.differing}; match with 2 allowed: {exact.is_match(max_differing: 2)}")
+    print("different sizes: {image.compare(colour, gradient(3, 3, true, false))}")
+    const d = image.diff(colour, other)
+    print("diff: {d.width}x{d.height}, {d.pixel(3, 4)} at the changed pixel, {d.pixel(0, 0)} elsewhere")
+    const d2 = image.diff(gradient(2, 2, false, false), gradient(3, 1, false, false))
+    print("diff of sizes: {d2.width}x{d2.height}, {d2.pixel(2, 0)}, {d2.pixel(0, 1)}")
+
+    // Every truncation of a small file is refused.
+    const small = image.encode_png(gradient(5, 4, true, false))
+    var refused = 0
+    for n in 0..small.len - 12 {
+        if image.decode_png(small[0..n]).is_error() {
+            refused += 1
+        }
+    }
+    print("truncations refused: {refused} of {small.len - 12}")
+    // Without its IEND chunk, a file whose image data is whole still decodes.
+    show("without IEND", small[0..small.len - 12])
+    // Every bit flipped in the signature and the IHDR chunk is refused.
+    var flips = 0
+    for i in 0..33 {
+        for bit in 0..8 {
+            var bad = small.copy()
+            bad[i] = bad[i] ^ (1 << bit) as u8
+            if image.decode_png(bad).is_error() {
+                flips += 1
+            }
+        }
+    }
+    print("header bit flips refused: {flips} of {33 * 8}")
+
+    // Chunks damaged with their CRCs fixed up, so the decoder reads further.
+    const row: List<u8> = [0, 1, 2, 3, 4]
+    const good_data = compress.zlib([0, 10, 20, 30, 40, 0, 50, 60, 70, 80])?
+    show("valid 4x2 gray", png([ihdr(4, 2, 8, 0, 0), chunk("IDAT", good_data), chunk("IEND", [])]))
+    show("image data in two chunks", png([ihdr(4, 2, 8, 0, 0), chunk("IDAT", good_data[0..5]), chunk("IDAT", good_data[5..good_data.len]), chunk("IEND", [])]))
+    show("filter type 5", png([ihdr(4, 1, 8, 0, 0), chunk("IDAT", compress.zlib([5, 1, 2, 3, 4])?), chunk("IEND", [])]))
+    show("too little data", png([ihdr(4, 2, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("too much data", png([ihdr(4, 1, 8, 0, 0), chunk("IDAT", compress.zlib(List<u8>.filled(0, 5000))?), chunk("IEND", [])]))
+    show("data that is not zlib", png([ihdr(4, 1, 8, 0, 0), chunk("IDAT", [1, 2, 3, 4, 5, 6]), chunk("IEND", [])]))
+    show("zlib cut short", png([ihdr(4, 2, 8, 0, 0), chunk("IDAT", good_data[0..good_data.len - 6]), chunk("IEND", [])]))
+    show("no image data", png([ihdr(4, 2, 8, 0, 0), chunk("IEND", [])]))
+    show("palette image without a palette", png([ihdr(4, 1, 8, 3, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("palette of 4 bytes", png([ihdr(4, 1, 8, 3, 0), chunk("PLTE", [1, 2, 3, 4]), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    values("index past the palette", png([ihdr(4, 1, 8, 3, 0), chunk("PLTE", [255, 0, 0, 0, 255, 0]), chunk("tRNS", [128]), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("transparency longer than the palette", png([ihdr(4, 1, 8, 3, 0), chunk("PLTE", [255, 0, 0]), chunk("tRNS", [1, 2]), chunk("IDAT", compress.zlib([0, 0, 0, 0, 0])?), chunk("IEND", [])]))
+    show("unknown critical chunk", png([ihdr(4, 1, 8, 0, 0), chunk("ABCD", []), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("unknown ancillary chunk", png([ihdr(4, 1, 8, 0, 0), chunk("abCd", [9, 9]), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("chunk type with a digit", png([ihdr(4, 1, 8, 0, 0), chunk("ab1d", []), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("second IHDR", png([ihdr(4, 1, 8, 0, 0), ihdr(4, 1, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("width 0", png([ihdr(0, 1, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("width 2^31", png([ihdr(2147483648, 1, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("interlace method 2", png([ihdr(4, 1, 8, 0, 2), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    var length_overflow = png([ihdr(4, 1, 8, 0, 0)])
+    length_overflow.extend([255, 255, 255, 255, 73, 68, 65, 84, 0, 0, 0, 0])
+    show("chunk length 2^32 - 1", length_overflow)
+    // An image over the limit is refused before anything is decompressed, and a file that
+    // claims a large image but holds little data says so without making room for it all.
+    show("40000 x 40000", png([ihdr(40000, 40000, 8, 6, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    show("20 x 20 with one row", png([ihdr(20, 20, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]))
+    match image.decode_png(png([ihdr(20, 20, 8, 0, 0), chunk("IDAT", compress.zlib(row)?), chunk("IEND", [])]), max_pixels: 100) {
+        Ok(_) => print("over max_pixels: decoded")
+        Err(e) => print("over max_pixels: {e.message}")
+    }
+    show("8000 x 8000 with one row", png([ihdr(8000, 8000, 8, 0, 0), chunk("IDAT", compress.zlib(List<u8>.filled(0, 8001))?), chunk("IEND", [])]))
+    // Bit depths below 8, with and without interlacing, and 16-bit transparency keys.
+    values("1-bit gray", png([ihdr(10, 1, 1, 0, 0), chunk("IDAT", compress.zlib([0, 0b10110011, 0b11000000])?), chunk("IEND", [])]))
+    values("2-bit gray, interlaced 3x3", png([ihdr(3, 3, 2, 0, 1), chunk("IDAT", compress.zlib([0, 0xc0, 0, 0x40, 0, 0xb0, 0, 0x00, 0, 0x40, 0, 0x8c])?), chunk("IEND", [])]))
+    values("16-bit gray with a key", png([ihdr(2, 1, 16, 0, 0), chunk("tRNS", [1, 2]), chunk("IDAT", compress.zlib([0, 1, 2, 1, 3])?), chunk("IEND", [])]))
+}
