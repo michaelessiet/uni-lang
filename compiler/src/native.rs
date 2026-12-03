@@ -263,7 +263,9 @@ fn std_files_dir() -> Result<PathBuf, String> {
         parts.push(text);
     }
     let key = cache::hash(&parts);
-    let base = if cache::enabled() { cache::native_dir() } else { std::env::temp_dir().join(format!("uni-std-native-{}", std::process::id())) };
+    // Without a cache, a folder of the temporary directory named by the same hash, which later
+    // builds find again rather than writing another.
+    let base = if cache::enabled() { cache::native_dir() } else { std::env::temp_dir().join("uni-std-native") };
     let dir = base.join(format!("std-{}", &key[..16]));
     if !dir.join(".complete").is_file() {
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
