@@ -74,3 +74,27 @@ fn area(r: c.CGRect): f64 {
         return r.size.width * (&half).*.size.height
     }
 }
+
+// Children blocks, implicit members, constructors, modes in fn types and closures,
+// methods of a type as values, field calls and field attributes.
+struct Clock implements ui.Component {
+    @state ticks: i64 = 0
+    on_tick: fn(mut Clock, own String): bool
+
+    fn Seconds(n: i64): Clock { return Clock { ticks: n } }
+}
+
+fn view(c: Clock): ui.View<Clock> {
+    const tick: fn(mut Clock) = Clock.reset
+    const empty = Stack<i64>.clear
+    c.on_tick(mut c, "now")
+    return Window("Clock") {
+        Text("Ticks", align: Center)
+        Divider
+        if c.ticks == Stopped { "stopped" }
+        for level in [Info, Warning] { Badge(level) }
+        Button("+", on_click: (mut app) => app.ticks += 1)
+        Button("x", on_click: (mut app: Clock, own why: String) => app.ticks = 0)
+        wait(Seconds(1).plus(Millis(500)))
+    }
+}

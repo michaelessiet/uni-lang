@@ -128,3 +128,14 @@ test("indentation follows the braces", () => {
   }
   assert.deepEqual(got, [0, 4, 8, 12, 4, 0])
 })
+
+test("implicit members, constructors, modes and field attributes", () => {
+  const ts = tokens("struct D {\n    @state n: i64\n    fn Seconds(n: i64): D { return D { n: n } }\n}\nfn f(s: Status): bool {\n    const g = (mut s) => s.n += 1\n    if s == Sending { return Sent }\n    return Seconds(1).n == 0\n}\n")
+  const style = (text, nth = 0) => ts.filter(t => t.text == text)[nth].style
+  assert.equal(style("@state"), "meta")
+  assert.equal(style("Seconds"), "def")
+  assert.equal(style("Sending"), "atom")
+  assert.equal(style("Sent"), "atom")
+  assert.equal(style("Seconds", 1), "type")
+  assert.equal(style("mut"), "keyword")
+})
