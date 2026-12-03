@@ -801,14 +801,25 @@ pub fn open(software: bool = false): Result<Device> {
 
 // ---- Tests
 
-/// A software device for tests (`open(software: true)`), or `None` where there is no Vulkan,
-/// so that a test of pixels passes there without looking; with the environment variable
-/// `UNI_REQUIRE_GPU=1`, as CI on Linux sets it, no Vulkan stops the test instead.
+/// A software device for tests (`open(software: true)`), whose pixels are the golden images
+/// (lavapipe's), or `None` where there is no Vulkan or only a GPU, so that a test of pixels
+/// passes there without looking. `UNI_GPU_DEVICE` picks a device all the same. With the
+/// environment variable `UNI_REQUIRE_GPU=1`, as CI on Linux sets it, no device stops the
+/// test instead.
 pub fn test_device(): Device? {
+    const required = (os.env("UNI_REQUIRE_GPU") ?? "") == "1"
     return match open(software: true) {
-        Ok(d) => d,
+        Ok(d) => {
+            if !d.software && os.env("UNI_GPU_DEVICE") == None {
+                if required {
+                    panic("this test needs a software GPU such as lavapipe, and UNI_REQUIRE_GPU=1: there is only {d.name}")
+                }
+                return None
+            }
+            return d
+        }
         Err(e) => {
-            if (os.env("UNI_REQUIRE_GPU") ?? "") == "1" {
+            if required {
                 panic("this test needs a GPU, and UNI_REQUIRE_GPU=1: {e.message}")
             }
             return None
