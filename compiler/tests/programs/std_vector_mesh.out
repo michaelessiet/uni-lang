@@ -1,0 +1,70 @@
+translate then scale: (22.0, 18.0)
+rotate 90: (0.0, 1.0), scale factor 4.0
+inverse: (7.0, 11.0); a flat transform has none: true
+empty: true, bounds Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+drawing without a move starts at the pen: 5 verbs, MoveTo(0.0, 0.0) MoveTo(0.0, 0.0)
+circle bounds: -10.0 -10.0 20.0 20.0
+rounded rect with a radius past half its height: 10 verbs, bounds Rect { x: 0.0, y: 0.0, width: 10.0, height: 4.0 }
+circle of radius 10 at tolerance 1.0: 9 points, closed true, chords within tolerance: true
+circle of radius 10 at tolerance 0.25: 17 points, closed true, chords within tolerance: true
+circle of radius 10 at tolerance 0.01: 77 points, closed true, chords within tolerance: true
+lone moves: 1 polyline
+"M10 20 L30 40 H50 V60 Z": M10.0,20.0 L30.0,40.0 L50.0,40.0 L50.0,60.0 Z
+"m10 20 l5 5 h5 v5 z l1 1": M10.0,20.0 L15.0,25.0 L20.0,25.0 L20.0,30.0 Z M10.0,20.0 L11.0,21.0
+"M0 0 10 10 20 0": M0.0,0.0 L10.0,10.0 L20.0,0.0
+"m1 1 2 2 3 3": M1.0,1.0 L3.0,3.0 L6.0,6.0
+"M0 0 C1 2 3 4 5 6 S9 10 11 12 s1 1 2 2": M0.0,0.0 C1.0,2.0 3.0,4.0 5.0,6.0 C7.0,8.0 9.0,10.0 11.0,12.0 C13.0,14.0 12.0,13.0 13.0,14.0
+"M0 0 Q5 10 10 0 T20 0 t10 0": M0.0,0.0 Q5.0,10.0 10.0,0.0 Q15.0,-10.0 20.0,0.0 Q25.0,10.0 30.0,0.0
+"M0,0L-1-2.5.5.5e1-1e-1,+3": M0.0,0.0 L-1.0,-2.5 L0.5,5.0 L-0.1,3.0
+"M0 0 A10 10 0 0 1 20 0": M0.0,0.0 C0.0,-5.523 4.477,-10.0 10.0,-10.0 C15.523,-10.0 20.0,-5.523 20.0,0.0
+"M0 0 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0": M0.0,0.0 C0.0,2.761 2.239,5.0 5.0,5.0 C7.761,5.0 10.0,2.761 10.0,0.0 C10.0,-2.761 7.761,-5.0 5.0,-5.0 C2.239,-5.0 0.0,-2.761 0.0,0.0
+"M0 0 a1 1 0 00 1 1": M0.0,0.0 C0.0,0.552 0.448,1.0 1.0,1.0
+"M0 0 A0 5 0 0 1 10 0": M0.0,0.0 L10.0,0.0
+"M0 0 A1 1 0 0 1 10 0": M0.0,0.0 C0.0,-2.761 2.239,-5.0 5.0,-5.0 C7.761,-5.0 10.0,-2.761 10.0,0.0
+"  M 1 , 2 
+ L 3 4  ": M1.0,2.0 L3.0,4.0
+"": 
+"L1 2": invalid SVG path at byte 0: path data must start with a move, M or m
+"Z": invalid SVG path at byte 0: path data must start with a move, M or m
+"M1": invalid SVG path at byte 2: the path data ends where a number should be
+"M1 2 L3 x": invalid SVG path at byte 8: expected a number, found 'x'
+"M1 2 Z 3 4": invalid SVG path at byte 7: Z takes no numbers
+"M0 0 A1 1 0 2 1 3 3": invalid SVG path at byte 12: an arc's flag must be 0 or 1
+"M1e999 0": invalid SVG path at byte 1: the number 1e999 is too large
+"M0 0 é": invalid SVG path at byte 5: expected a number, found byte 195
+rectangle: 10 triangles, ink 800.333 for 800.0 (0.0% off)
+rectangle at scale 4: 10 triangles, ink 799.959 for 800.0 (0.0% off)
+circle: 70 triangles, ink 1242.919 for 1256.637 (1.1% off)
+triangle: 7 triangles, ink 600.509 for 600.0 (0.1% off)
+an L: 28 triangles, ink 515.01 for 500.0 (3.0% off)
+pentagram, non-zero: 47 triangles, ink 1038.244 for 1010.313 (2.8% off)
+pentagram, even-odd: 67 triangles, ink 734.111 for 698.109 (5.2% off)
+ring, even-odd: 218 triangles, ink 959.955 for 942.478 (1.9% off)
+ring, non-zero (both circles the same way): 118 triangles, ink 1258.484 for 1256.637 (0.1% off)
+square with a hole the other way: 40 triangles, ink 820.166 for 800.0 (2.5% off)
+two squares that overlap, non-zero: 38 triangles, ink 716.262 for 700.0 (2.3% off)
+two squares that overlap, even-odd: 56 triangles, ink 620.478 for 600.0 (3.4% off)
+bow tie: 28 triangles, ink 212.459 for 200.0 (6.2% off)
+line, butt caps: 16 triangles, ink 160.004 for 160.0 (0.0% off)
+line, round caps: 54 triangles, ink 172.502 for 172.566 (0.0% off)
+line, square caps: 16 triangles, ink 175.988 for 176.0 (0.0% off)
+hairline 0.5 wide: 10 triangles, ink 20.0 for 20.0 (0.0% off)
+diagonal 2 wide: 16 triangles, ink 100.001 for 100.0 (0.0% off)
+square outline, miter: 24 triangles, ink 479.991 for 480.0 (0.0% off)
+square outline, bevel: 36 triangles, ink 471.875 for 472.0 (0.0% off)
+square outline, round: 72 triangles, ink 476.21 for 476.566 (0.1% off)
+circle outline: 144 triangles, ink 250.642 for 251.327 (0.3% off)
+round dot: 51 triangles, ink 27.891 for 28.274 (1.4% off)
+square dot: 16 triangles, ink 35.999 for 36.0 (0.0% off)
+butt dot: 0 triangles, ink 0.0 for 0.0 (0.0% off)
+sharp corner: ink 290.343 with miter limit 4, 322.489 with 100
+hairpin: 46 triangles, ink 126.415 for 126.283 (0.1% off)
+tight curve: 178 triangles
+most coverage at a vertex: 1.0
+"M0 0 L1e300 1e300 L-1e300 5 Z": meshes of whole triangles: true
+"M0 0 L0 0 L0 0 Z": meshes of whole triangles: true
+"M0 0 L10 0 L20 0 Z": meshes of whole triangles: true
+"M0 0 C0 0 0 0 0 0": meshes of whole triangles: true
+"M3 3 A1e300 1e300 0 1 1 4 4": meshes of whole triangles: true
+NaN and infinity: fill 0, stroke 0, bounds of a NaN-wide stroke Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+scale 0 is taken as 1: 10 triangles

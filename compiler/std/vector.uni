@@ -1,0 +1,1618 @@
+//! Vector graphics: paths of lines, Bézier curves and arcs, 2D affine transforms, SVG path
+//! data, and the tessellation of a path's fill or stroke into antialiased triangles that a
+//! simple GPU pipeline draws, with a CPU rasteriser that draws the same triangles into an
+//! `image.Image`. It is how the `ui` module draws icons and other shapes
+//! ([docs/proposals/ui.md](../../docs/proposals/ui.md), section 3.2: the scene's `Path`).
+//!
+//! A `Path` is built with `move_to`, `line_to`, `quad_to`, `cubic_to`, `arc_to` and `close`,
+//! or the shapes `rect`, `rounded_rect`, `circle` and `ellipse`, or parsed from SVG path data
+//! with `parse_svg_path`. `fill` and `stroke` turn it into a `Mesh`: triangles whose vertices
+//! carry a coverage from 0 to 1. Inside a shape the coverage is 1; along its edges a fringe
+//! one device pixel wide fades it to 0, which antialiases the edges without multisampling.
+//! Triangles of one mesh may overlap: the coverage at a point is the largest of the triangles
+//! over it, which a GPU gets by drawing them into a coverage target with MAX blending.
+//!
+//! ```uni
+//! var p = vector.Path {}
+//! p.move_to(4, 4)
+//! p.line_to(20, 12)
+//! p.line_to(4, 20)
+//! p.close()
+//! const mesh = vector.fill(p)
+//! assert mesh.triangle_count() > 0
+//! var img = image.new(24, 24)
+//! vector.draw(mut img, mesh, image.Color { r: 255 })
+//! assert img.pixel(10, 12).a == 255 && img.pixel(1, 1).a == 0
+//! ```
+@experimental import image
+import math
+
+/// A point, or a vector from the origin.
+pub struct Point {
+    pub x: f64 = 0
+    pub y: f64 = 0
+}
+
+/// A rectangle: its top left corner and its size.
+pub struct Rect {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+// ---- Transforms
+
+/// A 2D affine transform, as SVG's `matrix(a b c d e f)`: a point `x`, `y` goes to
+/// `a * x + c * y + e`, `b * x + d * y + f`. `Transform {}` is the identity.
+pub struct Transform {
+    pub a: f64 = 1
+    pub b: f64 = 0
+    pub c: f64 = 0
+    pub d: f64 = 1
+    pub e: f64 = 0
+    pub f: f64 = 0
+
+    /// This transform and then `next`: a point is moved by `self` first.
+    pub fn then(self, next: Transform): Transform {
+        return Transform {
+            a: next.a * self.a + next.c * self.b
+            b: next.b * self.a + next.d * self.b
+            c: next.a * self.c + next.c * self.d
+            d: next.b * self.c + next.d * self.d
+            e: next.a * self.e + next.c * self.f + next.e
+            f: next.b * self.e + next.d * self.f + next.f
+        }
+    }
+
+    /// Where the transform moves a point.
+    pub fn apply(self, p: Point): Point {
+        return Point { x: self.a * p.x + self.c * p.y + self.e, y: self.b * p.x + self.d * p.y + self.f }
+    }
+
+    /// How much the transform scales lengths, on average: the square root of how much it
+    /// scales areas. A stroke's width is scaled by it.
+    pub fn scale_factor(self): f64 {
+        return math.sqrt(math.abs(self.a * self.d - self.b * self.c))
+    }
+
+    /// The transform that undoes this one, or `None` when it flattens the plane.
+    pub fn invert(self): Transform? {
+        const det = self.a * self.d - self.b * self.c
+        if det == 0 || !finite(det) {
+            return None
+        }
+        const a = self.d / det
+        const b = -self.b / det
+        const c = -self.c / det
+        const d = self.a / det
+        return Transform { a: a, b: b, c: c, d: d, e: -(a * self.e + c * self.f), f: -(b * self.e + d * self.f) }
+    }
+}
+
+/// A transform that moves points by `x`, `y`.
+pub fn translate(x: f64, y: f64): Transform {
+    return Transform { e: x, f: y }
+}
+
+/// A transform that scales by `x` across and `y` down, about the origin.
+pub fn scale(x: f64, y: f64): Transform {
+    return Transform { a: x, d: y }
+}
+
+/// A transform that turns by `degrees` about the origin, clockwise on a screen where y goes
+/// down, as SVG's `rotate` does.
+pub fn rotate(degrees: f64): Transform {
+    const r = degrees * math.PI / 180
+    const c = math.cos(r)
+    const s = math.sin(r)
+    return Transform { a: c, b: s, c: -s, d: c }
+}
+
+// ---- Paths
+
+/// One step of a path. Every subpath starts with a `MoveTo`; `Close` joins it back to its
+/// start.
+pub enum Verb {
+    MoveTo(x: f64, y: f64)
+    LineTo(x: f64, y: f64)
+    QuadTo(cx: f64, cy: f64, x: f64, y: f64)
+    CubicTo(c1x: f64, c1y: f64, c2x: f64, c2y: f64, x: f64, y: f64)
+    Close
+}
+
+/// The kappa of a quarter circle drawn as a cubic Bézier curve.
+const KAPPA: f64 = 0.5522847498307936
+
+/// A path: subpaths of straight lines and curves. Drawing without a `move_to` first starts a
+/// subpath where the pen is (at 0, 0 in a new path, or at the start of the subpath `close`
+/// ended). Arcs are kept as cubic curves.
+pub struct Path {
+    pub verbs: List<Verb> = []
+    start: Point = Point {}
+    pen: Point = Point {}
+    open: bool = false
+
+    /// Starts a subpath at `x`, `y`.
+    pub fn move_to(mut self, x: f64, y: f64) {
+        self.verbs.push(MoveTo(x, y))
+        self.start = Point { x: x, y: y }
+        self.pen = self.start
+        self.open = true
+    }
+
+    fn begin(mut self) {
+        if !self.open {
+            self.verbs.push(MoveTo(self.pen.x, self.pen.y))
+            self.start = self.pen
+            self.open = true
+        }
+    }
+
+    /// A straight line from the pen to `x`, `y`.
+    pub fn line_to(mut self, x: f64, y: f64) {
+        self.begin()
+        self.verbs.push(LineTo(x, y))
+        self.pen = Point { x: x, y: y }
+    }
+
+    /// A quadratic Bézier curve from the pen to `x`, `y`, pulled toward `cx`, `cy`.
+    pub fn quad_to(mut self, cx: f64, cy: f64, x: f64, y: f64) {
+        self.begin()
+        self.verbs.push(QuadTo(cx, cy, x, y))
+        self.pen = Point { x: x, y: y }
+    }
+
+    /// A cubic Bézier curve from the pen to `x`, `y`, with control points `c1x`, `c1y` and
+    /// `c2x`, `c2y`.
+    pub fn cubic_to(mut self, c1x: f64, c1y: f64, c2x: f64, c2y: f64, x: f64, y: f64) {
+        self.begin()
+        self.verbs.push(CubicTo(c1x, c1y, c2x, c2y, x, y))
+        self.pen = Point { x: x, y: y }
+    }
+
+    /// An elliptical arc from the pen to `x`, `y`, as SVG's `A` command draws it: the ellipse
+    /// has radii `rx` and `ry` and is turned by `rotation` degrees; of the four arcs that fit,
+    /// `large_arc` picks one of more than 180 degrees, and `sweep` one drawn clockwise (on a
+    /// screen where y goes down). Radii too small to reach `x`, `y` are scaled up until they
+    /// do; a radius of 0 draws a straight line.
+    pub fn arc_to(mut self, rx: f64, ry: f64, rotation: f64, large_arc: bool, sweep: bool, x: f64, y: f64) {
+        self.begin()
+        const x1 = self.pen.x
+        const y1 = self.pen.y
+        if x1 == x && y1 == y {
+            return
+        }
+        var a = math.abs(rx)
+        var b = math.abs(ry)
+        if a == 0 || b == 0 || !finite(a) || !finite(b) {
+            self.line_to(x, y)
+            return
+        }
+        const phi = rotation * math.PI / 180
+        const cs = math.cos(phi)
+        const sn = math.sin(phi)
+        const dx2 = (x1 - x) / 2
+        const dy2 = (y1 - y) / 2
+        const x1p = cs * dx2 + sn * dy2
+        const y1p = -sn * dx2 + cs * dy2
+        const lambda = (x1p * x1p) / (a * a) + (y1p * y1p) / (b * b)
+        if lambda > 1 {
+            a *= math.sqrt(lambda)
+            b *= math.sqrt(lambda)
+        }
+        const num = a * a * b * b - a * a * y1p * y1p - b * b * x1p * x1p
+        const den = a * a * y1p * y1p + b * b * x1p * x1p
+        var coef = if den > 0 && num > 0 { math.sqrt(num / den) } else { 0.0 }
+        if large_arc == sweep {
+            coef = -coef
+        }
+        const cxp = coef * a * y1p / b
+        const cyp = -coef * b * x1p / a
+        const cx = cs * cxp - sn * cyp + (x1 + x) / 2
+        const cy = sn * cxp + cs * cyp + (y1 + y) / 2
+        const theta = math.atan2((y1p - cyp) / b, (x1p - cxp) / a)
+        var delta = math.atan2((-y1p - cyp) / b, (-x1p - cxp) / a) - theta
+        if !sweep && delta > 0 {
+            delta -= 2 * math.PI
+        } else if sweep && delta < 0 {
+            delta += 2 * math.PI
+        }
+        if !finite(delta) {
+            self.line_to(x, y)
+            return
+        }
+        const n = math.max(1.0, math.ceil(math.abs(delta) / (math.PI / 2) - 0.000001))
+        const step = delta / n
+        const t = 4.0 / 3.0 * math.tan(step / 4)
+        var a0 = theta
+        for i in 0..n as i64 {
+            const a1 = a0 + step
+            const c0 = math.cos(a0)
+            const s0 = math.sin(a0)
+            const c1 = math.cos(a1)
+            const s1 = math.sin(a1)
+            const p1 = arc_point(cx, cy, a, b, cs, sn, c0 - t * s0, s0 + t * c0)
+            const p2 = arc_point(cx, cy, a, b, cs, sn, c1 + t * s1, s1 - t * c1)
+            const last = i == n as i64 - 1
+            const p3 = if last { Point { x: x, y: y } } else { arc_point(cx, cy, a, b, cs, sn, c1, s1) }
+            self.cubic_to(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y)
+            a0 = a1
+        }
+    }
+
+    /// Joins the subpath back to its start; the pen goes there.
+    pub fn close(mut self) {
+        if self.open {
+            self.verbs.push(Close)
+            self.pen = self.start
+            self.open = false
+        }
+    }
+
+    /// A rectangle, as a closed subpath going clockwise from its top left corner.
+    pub fn rect(mut self, x: f64, y: f64, width: f64, height: f64) {
+        self.move_to(x, y)
+        self.line_to(x + width, y)
+        self.line_to(x + width, y + height)
+        self.line_to(x, y + height)
+        self.close()
+    }
+
+    /// A rectangle with corners rounded to `radius`, at most half its shorter side.
+    pub fn rounded_rect(mut self, x: f64, y: f64, width: f64, height: f64, radius: f64) {
+        const r = math.min(radius, math.min(math.abs(width), math.abs(height)) / 2)
+        if !(r > 0) {
+            self.rect(x, y, width, height)
+            return
+        }
+        const k = r * KAPPA
+        const right = x + width
+        const bottom = y + height
+        self.move_to(x + r, y)
+        self.line_to(right - r, y)
+        self.cubic_to(right - r + k, y, right, y + r - k, right, y + r)
+        self.line_to(right, bottom - r)
+        self.cubic_to(right, bottom - r + k, right - r + k, bottom, right - r, bottom)
+        self.line_to(x + r, bottom)
+        self.cubic_to(x + r - k, bottom, x, bottom - r + k, x, bottom - r)
+        self.line_to(x, y + r)
+        self.cubic_to(x, y + r - k, x + r - k, y, x + r, y)
+        self.close()
+    }
+
+    /// A circle about `cx`, `cy`.
+    pub fn circle(mut self, cx: f64, cy: f64, r: f64) {
+        self.ellipse(cx, cy, r, r)
+    }
+
+    /// An ellipse about `cx`, `cy` with radii `rx` across and `ry` down, as a closed subpath of
+    /// four cubic curves going clockwise from its rightmost point.
+    pub fn ellipse(mut self, cx: f64, cy: f64, rx: f64, ry: f64) {
+        const kx = rx * KAPPA
+        const ky = ry * KAPPA
+        self.move_to(cx + rx, cy)
+        self.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry)
+        self.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
+        self.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
+        self.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
+        self.close()
+    }
+
+    /// Adds the subpaths of `other`.
+    pub fn extend(mut self, other: Path) {
+        self.verbs.extend(other.verbs)
+        self.start = other.start
+        self.pen = other.pen
+        self.open = other.open
+    }
+
+    /// The path moved by a transform.
+    pub fn transform(self, t: Transform): Path {
+        var out = Path { start: t.apply(self.start), pen: t.apply(self.pen), open: self.open }
+        for v in self.verbs {
+            out.verbs.push(match v {
+                MoveTo(x, y) => mapped_move(t, x, y)
+                LineTo(x, y) => mapped_line(t, x, y)
+                QuadTo(cx, cy, x, y) => {
+                    const c = t.apply(Point { x: cx, y: cy })
+                    const p = t.apply(Point { x: x, y: y })
+                    Verb.QuadTo(c.x, c.y, p.x, p.y)
+                }
+                CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                    const c1 = t.apply(Point { x: c1x, y: c1y })
+                    const c2 = t.apply(Point { x: c2x, y: c2y })
+                    const p = t.apply(Point { x: x, y: y })
+                    Verb.CubicTo(c1.x, c1.y, c2.x, c2.y, p.x, p.y)
+                }
+                Close => Verb.Close
+            })
+        }
+        return out
+    }
+
+    /// The smallest rectangle holding the path, its curves flattened to within `tolerance`.
+    pub fn bounds(self, tolerance: f64 = 0.1): Rect {
+        return points_bounds(flatten(self, tolerance: tolerance))
+    }
+
+    /// Whether the path draws nothing: it has no lines or curves.
+    pub fn is_empty(self): bool {
+        for v in self.verbs {
+            match v {
+                MoveTo(_, _) | Close => {}
+                _ => return false
+            }
+        }
+        return true
+    }
+}
+
+fn mapped_move(t: Transform, x: f64, y: f64): Verb {
+    const p = t.apply(Point { x: x, y: y })
+    return MoveTo(p.x, p.y)
+}
+
+fn mapped_line(t: Transform, x: f64, y: f64): Verb {
+    const p = t.apply(Point { x: x, y: y })
+    return LineTo(p.x, p.y)
+}
+
+fn arc_point(cx: f64, cy: f64, a: f64, b: f64, cs: f64, sn: f64, ux: f64, uy: f64): Point {
+    return Point { x: cx + a * ux * cs - b * uy * sn, y: cy + a * ux * sn + b * uy * cs }
+}
+
+fn finite(v: f64): bool {
+    return v - v == 0
+}
+
+fn points_bounds(lines: [Polyline]): Rect {
+    var x0 = math.INF
+    var y0 = math.INF
+    var x1 = -math.INF
+    var y1 = -math.INF
+    for l in lines {
+        for p in l.points {
+            x0 = math.min(x0, p.x)
+            y0 = math.min(y0, p.y)
+            x1 = math.max(x1, p.x)
+            y1 = math.max(y1, p.y)
+        }
+    }
+    if x0 > x1 {
+        return Rect {}
+    }
+    return Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+// ---- Flattening
+
+/// A subpath flattened into straight lines: its points in order, and whether it was closed.
+pub struct Polyline {
+    pub points: List<Point> = []
+    pub closed: bool = false
+}
+
+/// The most straight lines one curve is cut into.
+const MAX_PIECES: f64 = 1000
+
+/// The path's subpaths as polylines, each curve cut into straight lines that stray from it by
+/// at most `tolerance`.
+pub fn flatten(path: Path, tolerance: f64 = 0.25): List<Polyline> {
+    const tol = if tolerance > 0.0001 { tolerance } else { 0.0001 }
+    var out: List<Polyline> = []
+    var cur = Polyline {}
+    var pen = Point {}
+    // A subpath of a move alone draws nothing.
+    var drawn = false
+    for v in path.verbs {
+        match v {
+            MoveTo(x, y) => {
+                if drawn {
+                    out.push(cur)
+                }
+                cur = Polyline {}
+                drawn = false
+                pen = Point { x: x, y: y }
+                cur.points.push(pen)
+            }
+            LineTo(x, y) => {
+                drawn = true
+                pen = Point { x: x, y: y }
+                cur.points.push(pen)
+            }
+            QuadTo(cx, cy, x, y) => {
+                drawn = true
+                const ddx = pen.x - 2 * cx + x
+                const ddy = pen.y - 2 * cy + y
+                const n = pieces(math.sqrt(math.sqrt(ddx * ddx + ddy * ddy) / (4 * tol)))
+                for i in 1..=n {
+                    const t = i as f64 / n as f64
+                    const u = 1 - t
+                    cur.points.push(Point { x: u * u * pen.x + 2 * u * t * cx + t * t * x, y: u * u * pen.y + 2 * u * t * cy + t * t * y })
+                }
+                pen = Point { x: x, y: y }
+            }
+            CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                drawn = true
+                const ax = pen.x - 2 * c1x + c2x
+                const ay = pen.y - 2 * c1y + c2y
+                const bx = c1x - 2 * c2x + x
+                const by = c1y - 2 * c2y + y
+                const m = math.max(math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by))
+                const n = pieces(math.sqrt(3 * m / (4 * tol)))
+                for i in 1..=n {
+                    const t = i as f64 / n as f64
+                    const u = 1 - t
+                    const a = u * u * u
+                    const b = 3 * u * u * t
+                    const c = 3 * u * t * t
+                    const d = t * t * t
+                    cur.points.push(Point { x: a * pen.x + b * c1x + c * c2x + d * x, y: a * pen.y + b * c1y + c * c2y + d * y })
+                }
+                pen = Point { x: x, y: y }
+            }
+            Close => {
+                if cur.points.len > 0 {
+                    cur.closed = true
+                    pen = cur.points[0]
+                    out.push(cur)
+                    cur = Polyline {}
+                    drawn = false
+                }
+            }
+        }
+    }
+    if drawn {
+        out.push(cur)
+    }
+    return out
+}
+
+fn pieces(n: f64): i64 {
+    if !(n >= 1) {
+        return 1
+    }
+    if !(n < MAX_PIECES) {
+        return MAX_PIECES as i64
+    }
+    return math.ceil(n) as i64
+}
+
+// ---- Meshes
+
+/// A vertex of a mesh: where it is, and the coverage there, from 0 to 1.
+pub struct Vertex {
+    pub x: f32
+    pub y: f32
+    pub alpha: f32
+}
+
+/// Triangles to draw: every three vertices are one. Where triangles overlap, the coverage is
+/// the largest of theirs. `bounds` holds every vertex.
+pub struct Mesh {
+    pub vertices: List<Vertex> = []
+    pub bounds: Rect = Rect {}
+
+    /// How many triangles the mesh has.
+    pub fn triangle_count(self): i64 {
+        return self.vertices.len / 3
+    }
+
+    /// The mesh moved by `dx`, `dy`.
+    pub fn translate(self, dx: f64, dy: f64): Mesh {
+        var out = Mesh { vertices: List<Vertex>.with_capacity(self.vertices.len), bounds: Rect { x: self.bounds.x + dx, y: self.bounds.y + dy, width: self.bounds.width, height: self.bounds.height } }
+        const fx = dx as f32
+        const fy = dy as f32
+        for v in self.vertices {
+            out.vertices.push(Vertex { x: v.x + fx, y: v.y + fy, alpha: v.alpha })
+        }
+        return out
+    }
+
+    /// Adds the triangles of `other`.
+    pub fn extend(mut self, other: Mesh) {
+        if other.vertices.len == 0 {
+            return
+        }
+        if self.vertices.len == 0 {
+            self.bounds = other.bounds
+        } else {
+            const x0 = math.min(self.bounds.x, other.bounds.x)
+            const y0 = math.min(self.bounds.y, other.bounds.y)
+            const x1 = math.max(self.bounds.x + self.bounds.width, other.bounds.x + other.bounds.width)
+            const y1 = math.max(self.bounds.y + self.bounds.height, other.bounds.y + other.bounds.height)
+            self.bounds = Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+        }
+        self.vertices.extend(other.vertices)
+    }
+
+    /// The share of the area of `rect` the mesh covers, from 0 to 1, by sampling it on a grid
+    /// of `samples` by `samples` points: what tests check the fill of a shape with.
+    pub fn coverage(self, rect: Rect, samples: i64 = 64): f64 {
+        var grid = List<f64>.filled(0, samples * samples)
+        const sx = rect.width / samples as f64
+        const sy = rect.height / samples as f64
+        var i = 0
+        while i + 2 < self.vertices.len {
+            const a = self.vertices[i]
+            const b = self.vertices[i + 1]
+            const c = self.vertices[i + 2]
+            i += 3
+            const x0 = math.min(a.x as f64, math.min(b.x as f64, c.x as f64))
+            const x1 = math.max(a.x as f64, math.max(b.x as f64, c.x as f64))
+            const y0 = math.min(a.y as f64, math.min(b.y as f64, c.y as f64))
+            const y1 = math.max(a.y as f64, math.max(b.y as f64, c.y as f64))
+            const gx0 = clamp_index(math.floor((x0 - rect.x) / sx - 0.5), samples)
+            const gx1 = clamp_index(math.ceil((x1 - rect.x) / sx - 0.5), samples)
+            const gy0 = clamp_index(math.floor((y0 - rect.y) / sy - 0.5), samples)
+            const gy1 = clamp_index(math.ceil((y1 - rect.y) / sy - 0.5), samples)
+            for gy in gy0..gy1 + 1 {
+                for gx in gx0..gx1 + 1 {
+                    const px = rect.x + (gx as f64 + 0.5) * sx
+                    const py = rect.y + (gy as f64 + 0.5) * sy
+                    if const alpha = sample(a, b, c, px, py) {
+                        const k = gy * samples + gx
+                        if alpha > grid[k] {
+                            grid[k] = alpha
+                        }
+                    }
+                }
+            }
+        }
+        var total = 0.0
+        for g in grid {
+            total += g
+        }
+        return total / (samples * samples) as f64
+    }
+}
+
+fn clamp_index(v: f64, n: i64): i64 {
+    if !(v > 0) {
+        return 0
+    }
+    if v >= (n - 1) as f64 {
+        return n - 1
+    }
+    return v as i64
+}
+
+/// The coverage of triangle `a`, `b`, `c` at `px`, `py`, interpolated from its vertices, or
+/// `None` outside it.
+fn sample(a: Vertex, b: Vertex, c: Vertex, px: f64, py: f64): f64? {
+    const ax = a.x as f64
+    const ay = a.y as f64
+    const bx = b.x as f64
+    const by = b.y as f64
+    const cx = c.x as f64
+    const cy = c.y as f64
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if area == 0 {
+        return None
+    }
+    const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area
+    const w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area
+    const w2 = 1 - w0 - w1
+    if w0 < 0 || w1 < 0 || w2 < 0 {
+        return None
+    }
+    return w0 * a.alpha as f64 + w1 * b.alpha as f64 + w2 * c.alpha as f64
+}
+
+/// Collects triangles, dropping those with no area.
+struct Builder {
+    vertices: List<Vertex> = []
+
+    fn tri(mut self, a: Point, aa: f64, b: Point, ba: f64, c: Point, ca: f64) {
+        const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        if !(math.abs(area) > 0.0000000001) || (aa <= 0 && ba <= 0 && ca <= 0) {
+            return
+        }
+        self.vertices.push(Vertex { x: a.x as f32, y: a.y as f32, alpha: aa as f32 })
+        self.vertices.push(Vertex { x: b.x as f32, y: b.y as f32, alpha: ba as f32 })
+        self.vertices.push(Vertex { x: c.x as f32, y: c.y as f32, alpha: ca as f32 })
+    }
+
+    fn quad(mut self, a: Point, aa: f64, b: Point, ba: f64, c: Point, ca: f64, d: Point, da: f64) {
+        self.tri(a, aa, b, ba, c, ca)
+        self.tri(a, aa, c, ca, d, da)
+    }
+
+    fn finish(own self): Mesh {
+        var x0 = math.INF
+        var y0 = math.INF
+        var x1 = -math.INF
+        var y1 = -math.INF
+        for v in self.vertices {
+            x0 = math.min(x0, v.x as f64)
+            y0 = math.min(y0, v.y as f64)
+            x1 = math.max(x1, v.x as f64)
+            y1 = math.max(y1, v.y as f64)
+        }
+        const bounds = if x0 > x1 { Rect {} } else { Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } }
+        return Mesh { vertices: self.vertices, bounds: bounds }
+    }
+}
+
+fn add(p: Point, v: Point, k: f64): Point {
+    return Point { x: p.x + v.x * k, y: p.y + v.y * k }
+}
+
+fn unit(dx: f64, dy: f64): Point {
+    const len = math.sqrt(dx * dx + dy * dy)
+    if !(len > 0) {
+        return Point { x: 1 }
+    }
+    return Point { x: dx / len, y: dy / len }
+}
+
+/// A fringe along the boundary from `p0` to `p1` on the side `n` points to, half a fringe wide:
+/// coverage one half on the line, fading to 0 outside it, with a little triangle past each end
+/// so that corners have no gap.
+fn fringe(mut out: Builder, p0: Point, p1: Point, n: Point, h: f64) {
+    const t = unit(p1.x - p0.x, p1.y - p0.y)
+    const o0 = add(p0, n, h)
+    const o1 = add(p1, n, h)
+    out.quad(p0, 0.5, p1, 0.5, o1, 0, o0, 0)
+    out.tri(p0, 0.5, o0, 0, add(p0, t, -h), 0)
+    out.tri(p1, 0.5, add(p1, t, h), 0, o1, 0)
+}
+
+// ---- Fills
+
+/// How a fill decides what is inside a path whose subpaths overlap or cross themselves:
+/// `NonZero` fills where the subpaths wind around a point a number of times other than zero,
+/// `EvenOdd` where they cross a ray from it an odd number of times (so a hole drawn in the
+/// same direction stays empty).
+pub enum FillRule { NonZero, EvenOdd }
+
+/// An edge of the fill's outline, from its top to its bottom, and which way it went.
+struct Edge {
+    xt: f64
+    yt: f64
+    xb: f64
+    yb: f64
+    dir: i64
+
+    fn x_at(self, y: f64): f64 {
+        if y <= self.yt {
+            return self.xt
+        }
+        if y >= self.yb {
+            return self.xb
+        }
+        return self.xt + (self.xb - self.xt) * (y - self.yt) / (self.yb - self.yt)
+    }
+}
+
+/// Inside between the edges `l` and `r`, from `y0` down to the end of the band it was made in.
+struct Trap {
+    l: i64
+    r: i64
+    y0: f64
+}
+
+/// Part of edge `edge` that bounds the fill, with the inside on its right (`left`) or left.
+struct Side {
+    edge: i64
+    left: bool
+    y0: f64
+    y1: f64
+}
+
+/// The fill of a path as triangles: the inside at coverage 1, and a fringe along its outline.
+/// `scale` is how many device pixels a unit of the path is drawn as, so that the fringe is one
+/// device pixel wide and curves are flattened to within `tolerance` device pixels.
+pub fn fill(path: Path, rule: FillRule = NonZero, scale: f64 = 1, tolerance: f64 = 0.25): Mesh {
+    const s = if scale > 0 && finite(scale) { scale } else { 1.0 }
+    const lines = flatten(path, tolerance: tolerance / s)
+    if lines.len == 1 {
+        if const m = convex_fill(lines[0].points, 1 / s) {
+            return m
+        }
+    }
+    return fill_lines(lines, rule, 1 / s)
+}
+
+/// The fill of one convex polygon: the polygon moved in by half a fringe at coverage 1, and a
+/// fringe from there to half a fringe outside it, so that a pixel's coverage follows how much
+/// of it is inside. `None` when the polygon is not convex or too small to move in.
+fn convex_fill(points: [Point], fw: f64): Mesh? {
+    // The corners, without repeats or the last point when it is the first again.
+    var pts: List<Point> = []
+    for p in points {
+        if !finite(p.x) || !finite(p.y) {
+            return None
+        }
+        if pts.len == 0 || p.x != pts[pts.len - 1].x || p.y != pts[pts.len - 1].y {
+            pts.push(p)
+        }
+    }
+    while pts.len > 1 && pts[0].x == pts[pts.len - 1].x && pts[0].y == pts[pts.len - 1].y {
+        _ = pts.pop()
+    }
+    const n = pts.len
+    if n < 3 {
+        return None
+    }
+    // Convex: every turn the same way, and once round in all.
+    var sign = 0.0
+    var turning = 0.0
+    var area = 0.0
+    var dirs: List<Point> = []
+    for i in 0..n {
+        const a = pts[i]
+        const b = pts[(i + 1) % n]
+        dirs.push(unit(b.x - a.x, b.y - a.y))
+        area += a.x * b.y - b.x * a.y
+    }
+    for i in 0..n {
+        const d0 = dirs[(i + n - 1) % n]
+        const d1 = dirs[i]
+        const cross = d0.x * d1.y - d0.y * d1.x
+        const dot = d0.x * d1.x + d0.y * d1.y
+        if cross != 0 {
+            if sign == 0 {
+                sign = if cross > 0 { 1.0 } else { -1.0 }
+            } else if (cross > 0) != (sign > 0) {
+                return None
+            }
+        } else if dot < 0 {
+            return None
+        }
+        turning += math.atan2(cross, dot)
+    }
+    if math.abs(math.abs(turning) - 2 * math.PI) > 0.001 || area == 0 {
+        return None
+    }
+    const inward = if area > 0 { 1.0 } else { -1.0 }
+    const h = fw / 2
+    var inner: List<Point> = []
+    var outer: List<Point> = []
+    for i in 0..n {
+        const n0 = normal(dirs[(i + n - 1) % n])
+        const n1 = normal(dirs[i])
+        const dot = dirs[(i + n - 1) % n].x * dirs[i].x + dirs[(i + n - 1) % n].y * dirs[i].y
+        var m = Point { x: (n0.x + n1.x) / (1 + dot), y: (n0.y + n1.y) / (1 + dot) }
+        const len = math.sqrt(m.x * m.x + m.y * m.y)
+        if len > 4 {
+            m = Point { x: m.x * 4 / len, y: m.y * 4 / len }
+        }
+        inner.push(add(pts[i], m, inward * h))
+        outer.push(add(pts[i], m, -inward * h))
+    }
+    // Moved in, every side must keep its direction, or the polygon is thinner than a fringe.
+    for i in 0..n {
+        const a = inner[i]
+        const b = inner[(i + 1) % n]
+        if (b.x - a.x) * dirs[i].x + (b.y - a.y) * dirs[i].y <= 0 {
+            return None
+        }
+    }
+    var out = Builder {}
+    for i in 1..n - 1 {
+        out.tri(inner[0], 1, inner[i], 1, inner[i + 1], 1)
+    }
+    for i in 0..n {
+        const j = (i + 1) % n
+        out.quad(inner[i], 1, outer[i], 0, outer[j], 0, inner[j], 1)
+    }
+    return out.finish()
+}
+
+fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
+    var edges: List<Edge> = []
+    var ys: List<f64> = []
+    for l in lines {
+        const n = l.points.len
+        if n < 2 {
+            continue
+        }
+        for i in 0..n {
+            const a = l.points[i]
+            const b = l.points[if i + 1 == n { 0 } else { i + 1 }]
+            if !finite(a.x) || !finite(a.y) || !finite(b.x) || !finite(b.y) || a.y == b.y {
+                continue
+            }
+            if a.y < b.y {
+                edges.push(Edge { xt: a.x, yt: a.y, xb: b.x, yb: b.y, dir: 1 })
+            } else {
+                edges.push(Edge { xt: b.x, yt: b.y, xb: a.x, yb: a.y, dir: -1 })
+            }
+            ys.push(a.y)
+            ys.push(b.y)
+        }
+    }
+    var out = Builder {}
+    if edges.len == 0 {
+        return out.finish()
+    }
+    ys.sort()
+    var levels: List<f64> = []
+    for y in ys {
+        if levels.len == 0 || y > levels[levels.len - 1] {
+            levels.push(y)
+        }
+    }
+    var order: List<i64> = []
+    for i in 0..edges.len {
+        order.push(i)
+    }
+    order.sort_by((a, b) => edges[a].yt < edges[b].yt)
+    var active: List<i64> = []
+    var next = 0
+    var open: List<Trap> = []
+    var sides: List<Side> = []
+    var above: List<(f64, f64)> = []
+    const h = fw / 2
+    for k in 0..levels.len - 1 {
+        const ya = levels[k]
+        const yb = levels[k + 1]
+        active.retain((e) => edges[e].yb > ya)
+        while next < order.len && edges[order[next]].yt <= ya {
+            active.push(order[next])
+            next += 1
+        }
+        var cuts: List<f64> = [ya]
+        crossings(edges, mut active, ya, yb, mut cuts)
+        cuts.push(yb)
+        for c in 0..cuts.len - 1 {
+            const y0 = cuts[c]
+            const y1 = cuts[c + 1]
+            if !(y1 > y0) {
+                continue
+            }
+            const spans = inside_spans(edges, mut active, (y0 + y1) / 2, rule)
+            // Where the inside starts or stops along the line y0: a horizontal piece of outline.
+            var below: List<(f64, f64)> = []
+            for sp in spans {
+                below.push((edges[sp.0].x_at(y0), edges[sp.1].x_at(y0)))
+            }
+            horizontal(mut out, above, below, y0, h)
+            // Trapezoids that go on with the same two edges grow; the others end here.
+            var by_pair = Map<i64, i64>.new()
+            for j, t in open {
+                by_pair[t.l * edges.len + t.r] = j
+            }
+            var going_on = List<bool>.filled(false, open.len)
+            var kept: List<Trap> = []
+            for sp in spans {
+                if const j = by_pair.get(sp.0 * edges.len + sp.1) {
+                    kept.push(open[j])
+                    going_on[j] = true
+                } else {
+                    kept.push(Trap { l: sp.0, r: sp.1, y0: y0 })
+                }
+            }
+            for j, t in open {
+                if !going_on[j] {
+                    trapezoid(mut out, edges, t, y0, mut sides)
+                }
+            }
+            open = kept
+            above.clear()
+            for sp in spans {
+                above.push((edges[sp.0].x_at(y1), edges[sp.1].x_at(y1)))
+            }
+        }
+    }
+    const last = levels[levels.len - 1]
+    for t in open {
+        trapezoid(mut out, edges, t, last, mut sides)
+    }
+    horizontal(mut out, above, List<(f64, f64)>.new(), last, h)
+    // The fringe along the edges, each edge's pieces joined where they meet.
+    sides.sort_by((a, b) => a.edge < b.edge || (a.edge == b.edge && (a.left && !b.left || (a.left == b.left && a.y0 < b.y0))))
+    var i = 0
+    while i < sides.len {
+        const e = sides[i]
+        var y1 = e.y1
+        var j = i + 1
+        while j < sides.len && sides[j].edge == e.edge && sides[j].left == e.left && sides[j].y0 <= y1 + 0.000000001 {
+            y1 = math.max(y1, sides[j].y1)
+            j += 1
+        }
+        const edge = edges[e.edge]
+        const p0 = Point { x: edge.x_at(e.y0), y: e.y0 }
+        const p1 = Point { x: edge.x_at(y1), y: y1 }
+        const t = unit(edge.xb - edge.xt, edge.yb - edge.yt)
+        const n = if e.left { Point { x: -t.y, y: t.x } } else { Point { x: t.y, y: -t.x } }
+        fringe(mut out, p0, p1, n, h)
+        i = j
+    }
+    return out.finish()
+}
+
+/// Adds to `cuts` the heights inside the band from `ya` to `yb` where active edges cross, in
+/// order, so that between two cuts the edges keep their order.
+fn crossings(edges: [Edge], mut active: List<i64>, ya: f64, yb: f64, mut cuts: List<f64>) {
+    sort_at(edges, mut active, ya, yb)
+    const byx = active.copy()
+    var tangled = false
+    for i in 1..byx.len {
+        if edges[byx[i]].x_at(yb) < edges[byx[i - 1]].x_at(yb) {
+            tangled = true
+            break
+        }
+    }
+    if !tangled {
+        return
+    }
+    var found: List<f64> = []
+    for i in 0..byx.len {
+        const ei = edges[byx[i]]
+        const ai = ei.x_at(ya)
+        const bi = ei.x_at(yb)
+        for j in i + 1..byx.len {
+            const ej = edges[byx[j]]
+            const da = ai - ej.x_at(ya)
+            const db = bi - ej.x_at(yb)
+            if (da < 0 && db > 0) || (da > 0 && db < 0) {
+                const y = ya + (yb - ya) * da / (da - db)
+                if y > ya && y < yb {
+                    found.push(y)
+                }
+            }
+        }
+    }
+    found.sort()
+    for y in found {
+        if y > cuts[cuts.len - 1] {
+            cuts.push(y)
+        }
+    }
+}
+
+/// The pairs of edges, left and right, between which the fill is inside at height `y`.
+fn inside_spans(edges: [Edge], mut active: List<i64>, y: f64, rule: FillRule): List<(i64, i64)> {
+    sort_at(edges, mut active, y, y)
+    var spans: List<(i64, i64)> = []
+    var winding = 0
+    var start = -1
+    for e in active {
+        const was = is_inside(winding, rule)
+        winding += edges[e].dir
+        const now = is_inside(winding, rule)
+        if !was && now {
+            start = e
+        } else if was && !now {
+            spans.push((start, e))
+        }
+    }
+    return spans
+}
+
+/// Sorts the edges of `active` by their x at `y`, then at `y2`, in place: by insertion, as the
+/// order changes little from one band to the next.
+fn sort_at(edges: [Edge], mut active: List<i64>, y: f64, y2: f64) {
+    var keys: List<(f64, f64)> = []
+    for e in active {
+        keys.push((edges[e].x_at(y), edges[e].x_at(y2)))
+    }
+    for i in 1..active.len {
+        const k = keys[i]
+        const e = active[i]
+        var j = i
+        while j > 0 && (keys[j - 1].0 > k.0 || (keys[j - 1].0 == k.0 && keys[j - 1].1 > k.1)) {
+            keys[j] = keys[j - 1]
+            active[j] = active[j - 1]
+            j -= 1
+        }
+        keys[j] = k
+        active[j] = e
+    }
+}
+
+fn is_inside(winding: i64, rule: FillRule): bool {
+    return match rule {
+        NonZero => winding != 0
+        EvenOdd => winding % 2 != 0
+    }
+}
+
+/// Draws the trapezoid between two edges from its top down to `y1`, and keeps its sides as
+/// outline.
+fn trapezoid(mut out: Builder, edges: [Edge], t: Trap, y1: f64, mut sides: List<Side>) {
+    const l = edges[t.l]
+    const r = edges[t.r]
+    const tl = Point { x: l.x_at(t.y0), y: t.y0 }
+    const tr = Point { x: r.x_at(t.y0), y: t.y0 }
+    const br = Point { x: r.x_at(y1), y: y1 }
+    const bl = Point { x: l.x_at(y1), y: y1 }
+    if tr.x - tl.x <= 0 && br.x - bl.x <= 0 {
+        return
+    }
+    out.quad(tl, 1, tr, 1, br, 1, bl, 1)
+    sides.push(Side { edge: t.l, left: true, y0: t.y0, y1: y1 })
+    sides.push(Side { edge: t.r, left: false, y0: t.y0, y1: y1 })
+}
+
+/// The fringe along the line `y` where the inside above (the intervals of `above`) and below
+/// it differ.
+fn horizontal(mut out: Builder, above: [(f64, f64)], below: [(f64, f64)], y: f64, h: f64) {
+    if above == below {
+        return
+    }
+    // Every interval's ends, then the stretches between them inside one side only.
+    var marks: List<(f64, i64)> = []
+    for iv in above {
+        if iv.1 > iv.0 {
+            marks.push((iv.0, 1))
+            marks.push((iv.1, -1))
+        }
+    }
+    for iv in below {
+        if iv.1 > iv.0 {
+            marks.push((iv.0, 2))
+            marks.push((iv.1, -2))
+        }
+    }
+    marks.sort_by((a, b) => a.0 < b.0)
+    var up = 0
+    var down = 0
+    var run_start = 0.0
+    var run_side = 0
+    for i in 0..marks.len {
+        const m = marks[i]
+        match m.1 {
+            1 => up += 1
+            -1 => up -= 1
+            2 => down += 1
+            _ => down -= 1
+        }
+        if i + 1 < marks.len && marks[i + 1].0 == m.0 {
+            continue
+        }
+        // From here to the next mark the outline is on one side, or none.
+        const side = if up > 0 && down == 0 { 1 } else if down > 0 && up == 0 { 2 } else { 0 }
+        if side != run_side {
+            if run_side != 0 && m.0 > run_start {
+                horizontal_piece(mut out, run_start, m.0, y, run_side == 1, h)
+            }
+            run_start = m.0
+            run_side = side
+        }
+    }
+}
+
+fn horizontal_piece(mut out: Builder, x0: f64, x1: f64, y: f64, inside_above: bool, h: f64) {
+    const n = if inside_above { Point { y: 1 } } else { Point { y: -1 } }
+    fringe(mut out, Point { x: x0, y: y }, Point { x: x1, y: y }, n, h)
+}
+
+// ---- Strokes
+
+/// How two segments of a stroke meet: in a point (`Miter`, cut to a `Bevel` where the point
+/// would be longer than the stroke's `miter_limit` times its width), rounded, or cut straight.
+pub enum Join { Miter, Round, Bevel }
+
+/// How an open subpath's stroke ends: at the end point, in a half circle, or in a half square
+/// past the end.
+pub enum Cap { Butt, Round, Square }
+
+/// How a path is stroked: the width of the line, and its joins and caps. The defaults are
+/// SVG's.
+pub struct Stroke {
+    pub width: f64 = 1
+    pub join: Join = Miter
+    pub cap: Cap = Butt
+    pub miter_limit: f64 = 4
+}
+
+/// The stroke of a path as triangles: each subpath drawn as a line of the stroke's width, with
+/// coverage 1 in its middle and fading to 0 over one device pixel at its sides and ends. A
+/// line thinner than a device pixel is drawn a pixel wide and fainter, keeping its ink. `scale`
+/// and `tolerance` are as for `fill`.
+pub fn stroke(path: Path, style: Stroke = Stroke {}, scale: f64 = 1, tolerance: f64 = 0.25): Mesh {
+    const s = if scale > 0 && finite(scale) { scale } else { 1.0 }
+    var out = Builder {}
+    if !(style.width > 0) || !finite(style.width) {
+        return out.finish()
+    }
+    const fw = 1 / s
+    const w = style.width
+    const st = Strip {
+        style: style
+        outer: w / 2 + fw / 2
+        inner: math.max(w / 2 - fw / 2, 0)
+        peak: if w >= fw { 1.0 } else { 2 * w / (w + fw) }
+        h: fw / 2
+        tol: tolerance / s
+    }
+    for l in flatten(path, tolerance: tolerance / s) {
+        st.line(mut out, l)
+    }
+    return out.finish()
+}
+
+/// A cross-section of a stroke at a point: its four corners across the line, outer and inner
+/// on each side, and the coverage of the inner ones.
+struct Section {
+    a: Point
+    b: Point
+    c: Point
+    d: Point
+    alpha: f64
+}
+
+/// What stroking needs to know: the style, the half-widths of the profile across the line
+/// (to coverage 0 at `outer`, full coverage within `inner`), the full coverage, half a fringe,
+/// and the flattening tolerance, in the path's units.
+struct Strip {
+    style: Stroke
+    outer: f64
+    inner: f64
+    peak: f64
+    h: f64
+    tol: f64
+
+    /// The cross-section at `p` across offset `m` (a normal, or a miter vector longer than one).
+    fn section(self, p: Point, m: Point, alpha: f64): Section {
+        return Section { a: add(p, m, -self.outer), b: add(p, m, -self.inner), c: add(p, m, self.inner), d: add(p, m, self.outer), alpha: alpha }
+    }
+
+    fn strip(self, mut out: Builder, s: Section, t: Section) {
+        out.quad(s.a, 0, s.b, s.alpha, t.b, t.alpha, t.a, 0)
+        out.quad(s.b, s.alpha, s.c, s.alpha, t.c, t.alpha, t.b, t.alpha)
+        out.quad(s.c, s.alpha, s.d, 0, t.d, 0, t.c, t.alpha)
+    }
+
+    /// The profile swept about `p` from direction `u0` to `u1`, the shorter way round unless
+    /// `half` (which goes through `-dir`, for a round cap): a round join or cap, or with one step
+    /// a bevel.
+    fn sweep(self, mut out: Builder, p: Point, u0: Point, u1: Point, steps_of: f64, round: bool, through: Point = Point {}) {
+        const a0 = math.atan2(u0.y, u0.x)
+        var span = math.atan2(u1.y, u1.x) - a0
+        if steps_of != 0 {
+            span = steps_of
+        } else {
+            if span > math.PI {
+                span -= 2 * math.PI
+            } else if span < -math.PI {
+                span += 2 * math.PI
+            }
+            // Half a turn either way: the way through `through`.
+            if math.abs(math.abs(span) - math.PI) < 0.0001 && (through.x != 0 || through.y != 0) {
+                const mid = a0 + span / 2
+                if math.cos(mid) * through.x + math.sin(mid) * through.y < 0 {
+                    span = -span
+                }
+            }
+        }
+        var steps = 1
+        if round {
+            // A quarter of the tolerance, as the polygon of a small arc loses area to it.
+            const ratio = 1 - self.tol / 4 / self.outer
+            const step = if ratio > -1 && ratio < 1 { 2 * math.atan2(math.sqrt(1 - ratio * ratio), ratio) } else { math.PI / 2 }
+            steps = pieces(math.abs(span) / math.max(step, 0.01))
+        }
+        var prev = u0
+        for i in 1..=steps {
+            const a = a0 + span * i as f64 / steps as f64
+            const u = if i == steps && steps_of == 0 { u1 } else { Point { x: math.cos(a), y: math.sin(a) } }
+            out.tri(p, self.peak, add(p, prev, self.inner), self.peak, add(p, u, self.inner), self.peak)
+            out.quad(add(p, prev, self.inner), self.peak, add(p, prev, self.outer), 0, add(p, u, self.outer), 0, add(p, u, self.inner), self.peak)
+            prev = u
+        }
+    }
+
+    fn line(self, mut out: Builder, l: Polyline) {
+        // Points closer than this are one point.
+        const near = self.tol * 0.01
+        var pts: List<Point> = []
+        for p in l.points {
+            if !finite(p.x) || !finite(p.y) {
+                continue
+            }
+            if pts.len == 0 || math.abs(p.x - pts[pts.len - 1].x) > near || math.abs(p.y - pts[pts.len - 1].y) > near {
+                pts.push(p)
+            }
+        }
+        var closed = l.closed
+        if closed && pts.len > 1 && math.abs(pts[0].x - pts[pts.len - 1].x) <= near && math.abs(pts[0].y - pts[pts.len - 1].y) <= near {
+            _ = pts.pop()
+        }
+        if pts.len == 0 {
+            return
+        }
+        if pts.len == 1 {
+            self.dot(mut out, pts[0])
+            return
+        }
+        if pts.len == 2 {
+            closed = false
+        }
+        const n = pts.len
+        const segs = if closed { n } else { n - 1 }
+        var dirs: List<Point> = []
+        var lens: List<f64> = []
+        for i in 0..segs {
+            const a = pts[i]
+            const b = pts[if i + 1 == n { 0 } else { i + 1 }]
+            dirs.push(unit(b.x - a.x, b.y - a.y))
+            lens.push(math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)))
+        }
+        var prev = self.section(pts[0], normal(dirs[0]), self.peak)
+        var first: Section? = None
+        if closed {
+            // Start at the first point's join, and come back to it at the end.
+            const (closing, opening) = self.joint(mut out, pts[0], dirs[segs - 1], dirs[0], lens[segs - 1], lens[0])
+            prev = opening
+            first = Some(closing)
+        } else {
+            prev = self.cap(mut out, pts[0], Point { x: -dirs[0].x, y: -dirs[0].y }, lens[0], true)
+        }
+        for i in 1..n {
+            if !closed && i == n - 1 {
+                break
+            }
+            const (into, from) = self.joint(mut out, pts[i], dirs[i - 1], dirs[i], lens[i - 1], lens[i])
+            self.strip(mut out, prev, into)
+            prev = from
+        }
+        if const end = first {
+            self.strip(mut out, prev, end)
+        } else {
+            const last = self.cap(mut out, pts[n - 1], dirs[segs - 1], lens[segs - 1], false)
+            self.strip(mut out, prev, last)
+        }
+    }
+
+    /// The join at `p` from a segment going `d0` to one going `d1`: the cross-section the first
+    /// segment ends in and the one the second starts from (the same one where the corner is
+    /// gentle enough for a miter between them), drawing what lies between.
+    fn joint(self, mut out: Builder, p: Point, d0: Point, d1: Point, len0: f64, len1: f64): (Section, Section) {
+        const n0 = normal(d0)
+        const n1 = normal(d1)
+        const cross = d0.x * d1.y - d0.y * d1.x
+        const dot = d0.x * d1.x + d0.y * d1.y
+        if dot > -0.999 {
+            const m = Point { x: (n0.x + n1.x) / (1 + dot), y: (n0.y + n1.y) / (1 + dot) }
+            const length = math.sqrt(m.x * m.x + m.y * m.y)
+            // How far the miter point reaches past what the join asks for, and how far along
+            // each segment its inner corner goes.
+            const half = self.outer
+            const off = match self.style.join {
+                Miter => if length <= self.style.miter_limit { 0.0 } else { half * (length - 1 / length) }
+                Round => half * (length - 1)
+                Bevel => half * (length - 1 / length)
+            }
+            const reach = half * math.abs(cross) / (1 + dot)
+            if off <= self.h * 0.1 && reach <= math.min(len0, len1) {
+                const s = self.section(p, m, self.peak)
+                return (s, s)
+            }
+        }
+        const into = self.section(p, n0, self.peak)
+        const from = self.section(p, n1, self.peak)
+        // The outside of the turn: away from the side it turns to.
+        const side = if cross > 0 { -1.0 } else { 1.0 }
+        const o0 = Point { x: n0.x * side, y: n0.y * side }
+        const o1 = Point { x: n1.x * side, y: n1.y * side }
+        match self.style.join {
+            Miter => {
+                const m = Point { x: (o0.x + o1.x) / (1 + dot), y: (o0.y + o1.y) / (1 + dot) }
+                const length = math.sqrt(m.x * m.x + m.y * m.y)
+                if dot > -0.999 && length <= self.style.miter_limit {
+                    const a = self.peak
+                    out.quad(p, a, add(p, o0, self.inner), a, add(p, m, self.inner), a, add(p, o1, self.inner), a)
+                    out.quad(add(p, o0, self.inner), a, add(p, o0, self.outer), 0, add(p, m, self.outer), 0, add(p, m, self.inner), a)
+                    out.quad(add(p, m, self.inner), a, add(p, m, self.outer), 0, add(p, o1, self.outer), 0, add(p, o1, self.inner), a)
+                } else {
+                    self.sweep(mut out, p, o0, o1, 0, false, through: d0)
+                }
+            }
+            Round => self.sweep(mut out, p, o0, o1, 0, true, through: d0)
+            Bevel => self.sweep(mut out, p, o0, o1, 0, false, through: d0)
+        }
+        return (into, from)
+    }
+
+    /// The cap at end `p` of a segment of length `len`, where `out` points away from the line,
+    /// giving the cross-section the line's strip starts or ends in.
+    fn cap(self, mut mesh: Builder, p: Point, away: Point, len: f64, start: bool): Section {
+        const n = normal(away)
+        // Cross-sections face the way the line goes, as the strip's others do.
+        const across = if start { Point { x: -n.x, y: -n.y } } else { n }
+        match self.style.cap {
+            Round => {
+                // The profile swept half a turn round the end, through `away`.
+                self.sweep(mut mesh, p, n, Point { x: -n.x, y: -n.y }, -math.PI, true)
+                return self.section(p, across, self.peak)
+            }
+            _ => {
+                const ext = if self.style.cap == Square { self.style.width / 2 } else { 0.0 }
+                // Full coverage up to half a fringe inside the end, none half a fringe outside.
+                var back = self.h - ext
+                if back > len / 2 {
+                    back = len / 2
+                }
+                const inside = self.section(add(p, away, -back), across, self.peak)
+                const edge = self.section(add(p, away, ext + self.h), across, 0)
+                self.strip(mut mesh, edge, inside)
+                return inside
+            }
+        }
+    }
+
+    /// A subpath of one point: a round dot or a square for those caps, nothing for butt caps.
+    fn dot(self, mut out: Builder, p: Point) {
+        match self.style.cap {
+            Butt => {}
+            Round => self.sweep(mut out, p, Point { x: 1 }, Point { x: 1 }, 2 * math.PI, true)
+            Square => {
+                const d = Point { x: 1 }
+                const n = normal(d)
+                const e = self.style.width / 2
+                const a = self.section(add(p, d, -(e + self.h)), n, 0)
+                const b = self.section(add(p, d, -(e - self.h)), n, self.peak)
+                const c = self.section(add(p, d, e - self.h), n, self.peak)
+                const z = self.section(add(p, d, e + self.h), n, 0)
+                self.strip(mut out, a, b)
+                self.strip(mut out, b, c)
+                self.strip(mut out, c, z)
+            }
+        }
+    }
+}
+
+fn normal(d: Point): Point {
+    return Point { x: -d.y, y: d.x }
+}
+
+// ---- Drawing into images
+
+/// Draws a mesh into an image in `color`, the image's pixels being `scale` units of the mesh
+/// apart: each pixel's coverage is the largest of the triangles over its centre, and `color`
+/// is blended over it with that coverage (source over). This is what a GPU draws, without one,
+/// for tests.
+pub fn draw(mut target: image.Image, mesh: Mesh, color: image.Color, scale: f64 = 1) {
+    const b = mesh.bounds
+    const x0 = within(math.floor(b.x * scale), 0, target.width)
+    const y0 = within(math.floor(b.y * scale), 0, target.height)
+    const x1 = within(math.ceil((b.x + b.width) * scale) + 1, 0, target.width)
+    const y1 = within(math.ceil((b.y + b.height) * scale) + 1, 0, target.height)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    const w = x1 - x0
+    var cover = List<f32>.filled(0, w * (y1 - y0))
+    var i = 0
+    while i + 2 < mesh.vertices.len {
+        const a = scaled(mesh.vertices[i], scale)
+        const bb = scaled(mesh.vertices[i + 1], scale)
+        const c = scaled(mesh.vertices[i + 2], scale)
+        i += 3
+        const tx0 = within(math.floor(math.min(a.x as f64, math.min(bb.x as f64, c.x as f64)) - 0.5), x0, x1)
+        const tx1 = within(math.ceil(math.max(a.x as f64, math.max(bb.x as f64, c.x as f64)) - 0.5), x0 - 1, x1 - 1)
+        const ty0 = within(math.floor(math.min(a.y as f64, math.min(bb.y as f64, c.y as f64)) - 0.5), y0, y1)
+        const ty1 = within(math.ceil(math.max(a.y as f64, math.max(bb.y as f64, c.y as f64)) - 0.5), y0 - 1, y1 - 1)
+        for y in ty0..ty1 + 1 {
+            for x in tx0..tx1 + 1 {
+                if const alpha = sample(a, bb, c, x as f64 + 0.5, y as f64 + 0.5) {
+                    const k = (y - y0) * w + x - x0
+                    if alpha as f32 > cover[k] {
+                        cover[k] = alpha as f32
+                    }
+                }
+            }
+        }
+    }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            const k = (y - y0) * w + x - x0
+            if cover[k] > 0 {
+                target.blend(x, y, color, cover[k] as f64)
+            }
+        }
+    }
+}
+
+/// `v` as a whole number from `lo` to `hi`; `lo` for NaN.
+fn within(v: f64, lo: i64, hi: i64): i64 {
+    if !(v > lo as f64) {
+        return lo
+    }
+    if v >= hi as f64 {
+        return hi
+    }
+    return v as i64
+}
+
+fn scaled(v: Vertex, s: f64): Vertex {
+    return Vertex { x: (v.x as f64 * s) as f32, y: (v.y as f64 * s) as f32, alpha: v.alpha }
+}
+
+// ---- SVG path data
+
+/// The path that SVG path data (the `d` attribute of a `path` element) draws: every command,
+/// `M L H V C S Q T A Z`, absolute in capitals and relative in small letters, with the numbers
+/// of repeated commands one after another. It fails at the first thing that is not path data,
+/// with the byte where it is.
+pub fn parse_svg_path(d: str): Result<Path> {
+    var r = SvgReader { text: d.copy() }
+    var p = Path {}
+    var cmd: u8 = 0
+    // The control point a smooth curve reflects, and whether the last command left one.
+    var ctrl = Point {}
+    var last: u8 = 0
+    r.skip_space()
+    while r.at < r.text.len {
+        const c = r.text[r.at]
+        if is_command(c) {
+            if cmd == 0 && c != 'M' && c != 'm' {
+                return r.fail("path data must start with a move, M or m")
+            }
+            cmd = c
+            r.at += 1
+        } else if cmd == 0 {
+            return r.fail("path data must start with a command, not {shown(c)}")
+        } else if cmd == 'Z' || cmd == 'z' {
+            return r.fail("Z takes no numbers")
+        }
+        const rel = cmd >= 'a'
+        const pen = p.pen
+        const ox = if rel { pen.x } else { 0.0 }
+        const oy = if rel { pen.y } else { 0.0 }
+        const upper = if rel { cmd - 32 } else { cmd }
+        match upper {
+            'M' => {
+                const x = r.number()?
+                const y = r.number()?
+                p.move_to(ox + x, oy + y)
+                // Pairs after a move are lines.
+                cmd = if rel { 'l' } else { 'L' }
+            }
+            'L' => {
+                const x = r.number()?
+                const y = r.number()?
+                p.line_to(ox + x, oy + y)
+            }
+            'H' => p.line_to(ox + r.number()?, pen.y)
+            'V' => p.line_to(pen.x, oy + r.number()?)
+            'C' => {
+                const x1 = r.number()?
+                const y1 = r.number()?
+                const x2 = r.number()?
+                const y2 = r.number()?
+                const x = r.number()?
+                const y = r.number()?
+                p.cubic_to(ox + x1, oy + y1, ox + x2, oy + y2, ox + x, oy + y)
+                ctrl = Point { x: ox + x2, y: oy + y2 }
+            }
+            'S' => {
+                const x2 = r.number()?
+                const y2 = r.number()?
+                const x = r.number()?
+                const y = r.number()?
+                const c1 = if last == 'C' || last == 'S' { Point { x: 2 * pen.x - ctrl.x, y: 2 * pen.y - ctrl.y } } else { pen }
+                p.cubic_to(c1.x, c1.y, ox + x2, oy + y2, ox + x, oy + y)
+                ctrl = Point { x: ox + x2, y: oy + y2 }
+            }
+            'Q' => {
+                const x1 = r.number()?
+                const y1 = r.number()?
+                const x = r.number()?
+                const y = r.number()?
+                p.quad_to(ox + x1, oy + y1, ox + x, oy + y)
+                ctrl = Point { x: ox + x1, y: oy + y1 }
+            }
+            'T' => {
+                const x = r.number()?
+                const y = r.number()?
+                const c1 = if last == 'Q' || last == 'T' { Point { x: 2 * pen.x - ctrl.x, y: 2 * pen.y - ctrl.y } } else { pen }
+                p.quad_to(c1.x, c1.y, ox + x, oy + y)
+                ctrl = c1
+            }
+            'A' => {
+                const rx = r.number()?
+                const ry = r.number()?
+                const rotation = r.number()?
+                const large = r.flag()?
+                const sweep = r.flag()?
+                const x = r.number()?
+                const y = r.number()?
+                p.arc_to(rx, ry, rotation, large, sweep, ox + x, oy + y)
+            }
+            _ => p.close()
+        }
+        last = upper
+        r.skip_space()
+    }
+    return p
+}
+
+fn shown(c: u8): String {
+    if c >= 32 && c < 127 {
+        return "'{c as char}'"
+    }
+    return "byte {c}"
+}
+
+fn is_command(c: u8): bool {
+    return c == 'M' || c == 'm' || c == 'L' || c == 'l' || c == 'H' || c == 'h' || c == 'V' || c == 'v' || c == 'C' || c == 'c' || c == 'S' || c == 's' || c == 'Q' || c == 'q' || c == 'T' || c == 't' || c == 'A' || c == 'a' || c == 'Z' || c == 'z'
+}
+
+struct SvgReader {
+    text: String
+    at: i64 = 0
+
+    fn fail(self, what: str): Error {
+        return error("invalid SVG path at byte {self.at}: {what}")
+    }
+
+    fn skip_space(mut self) {
+        while self.at < self.text.len {
+            const c = self.text[self.at]
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{c}' {
+                self.at += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    /// Skips spaces and at most one comma between numbers.
+    fn separator(mut self) {
+        self.skip_space()
+        if self.at < self.text.len && self.text[self.at] == ',' {
+            self.at += 1
+            self.skip_space()
+        }
+    }
+
+    fn digits(mut self): i64 {
+        const start = self.at
+        while self.at < self.text.len && self.text[self.at] >= '0' && self.text[self.at] <= '9' {
+            self.at += 1
+        }
+        return self.at - start
+    }
+
+    fn number(mut self): Result<f64> {
+        self.separator()
+        const start = self.at
+        if self.at < self.text.len && (self.text[self.at] == '+' || self.text[self.at] == '-') {
+            self.at += 1
+        }
+        var n = self.digits()
+        if self.at < self.text.len && self.text[self.at] == '.' {
+            self.at += 1
+            n += self.digits()
+        }
+        if n == 0 {
+            self.at = start
+            if start >= self.text.len {
+                return self.fail("the path data ends where a number should be")
+            }
+            return self.fail("expected a number, found {shown(self.text[start])}")
+        }
+        if self.at < self.text.len && (self.text[self.at] == 'e' || self.text[self.at] == 'E') {
+            const mark = self.at
+            self.at += 1
+            if self.at < self.text.len && (self.text[self.at] == '+' || self.text[self.at] == '-') {
+                self.at += 1
+            }
+            if self.digits() == 0 {
+                self.at = mark
+            }
+        }
+        const v = f64.parse(self.text[start..self.at]) ?? 0.0
+        if !finite(v) {
+            const shown = self.text[start..self.at].copy()
+            self.at = start
+            return self.fail("the number {shown} is too large")
+        }
+        return v
+    }
+
+    fn flag(mut self): Result<bool> {
+        self.separator()
+        if self.at < self.text.len && (self.text[self.at] == '0' || self.text[self.at] == '1') {
+            self.at += 1
+            return self.text[self.at - 1] == '1'
+        }
+        return self.fail("an arc's flag must be 0 or 1")
+    }
+}
