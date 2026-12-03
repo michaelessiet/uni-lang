@@ -1355,6 +1355,84 @@ call, function value and closure that gives type arguments: <!--§11/type-argume
 The error points at the call that gives the type argument, and at the place in
 the generic code that keeps or copies the value. <!--§11/error-places-->
 
+### 11.1 Component types
+
+The standard library's experimental `ui` module (section 22,
+[docs/proposals/ui.md](docs/proposals/ui.md)) declares the interface
+`Component`, which the compiler knows as it knows `Display`. A struct that
+implements `ui.Component` is a **component type**, and the rules below are
+experimental with the module. <!--§11.1/component-->
+
+```uni
+struct SearchBox implements ui.Component {
+    placeholder: String = "Search"          // a prop, from the parent
+    on_search: ui.Event<String>             // an event, up to the parent
+    @state query: String = ""               // its own, kept between builds
+
+    fn view(self): ui.View<SearchBox> {
+        return Row(gap: 8) {
+            TextField(self.query, placeholder: self.placeholder,
+                on_change: (mut me, text) => me.query = text,
+                on_submit: (me) => me.on_search(me.query))
+        }
+    }
+}
+
+// in any component's view:
+SearchBox(placeholder: "Find a book", on_search: Library.show_results)
+```
+
+- Its `view` must be `fn view(self): ui.View<C>`, with `C` the struct itself:
+  a missing or different `view` is E0137. A component type cannot be generic
+  yet (E0900). <!--§11.1/view-->
+- `@state` before a field makes it the component's own state; its other
+  fields are its **props**. `@state` on a field of a struct that is not a
+  component type is E0006. <!--§11.1/state-->
+- Where a `ui.View<P>` is expected, a component type may be called like a
+  function, which places the component in the view. The call is to a
+  constructor derived from the struct's fields: one parameter for each, of the
+  same name, in declaration order, given by position or by name, and `key:
+  i64? = None` after them, as every element takes. <!--§11.1/call-->
+- A `String` field is a parameter of type `str`, and a `List<T>` field of a
+  type that can be copied one of type `[T]`; the component keeps a copy, as
+  `Text` keeps its text. Any other field is taken as it is: plain values are
+  copied, `shared` handles copied as handles, other owned values moved. <!--§11.1/call-props-->
+- A field of type `ui.Event<T>`, which is `fn(T)`, is a parameter of type
+  `fn(mut P, own T)`, and one of type `ui.Event<void>` a parameter of type
+  `fn(mut P)`: a handler of the parent's. The field holds a function that,
+  when the component calls it (`me.on_search(me.query)`), queues the
+  parent's handler with a copy of the value; queued handlers run right after
+  the component's own handler, innermost component first, in the order they
+  were queued. <!--§11.1/call-events-->
+- A field `children: ui.Children` takes the block after the call, a children
+  block of `ui.View<P>` elements (section 8.2), which the component places with
+  `Slot(self.children)`. A block after the call of a component without one is
+  E0101. <!--§11.1/call-children-->
+- A field with a default is a parameter with that default, an event field with
+  no default one whose default is an event no one hears, and a `children` field
+  one with no children. The argument of an `@state` field is used only the
+  first time the component appears at its place in the view. A field with no
+  default must be given (E0102). <!--§11.1/call-defaults-->
+- The arguments are worked out in the order they are written, as a struct
+  literal's fields are (section 6). <!--§11.1/call-order-->
+- A component call anywhere a view is not expected is E0408: the component's
+  value itself, as `ui.run` takes it, is written as a struct literal. In a
+  struct literal of a component type, an event field with no default and a
+  `children` field may be left out, as in a call. <!--§11.1/call-elsewhere-->
+- Given where one of the component's handlers is expected (`fn(mut C)`, or
+  `fn(mut C, own T)` for an event with a value), `self.on_x`, an event of the
+  component, forwards it: it stands for `(me) => me.on_x()` (or `(me, value)
+  => me.on_x(value)`), which calls the event of the component the handler is
+  given. <!--§11.1/forward-->
+- A component placed by a component call somewhere in the program cannot
+  change its props through a `mut` parameter, in a handler or a `mut self`
+  method (E0409): its parent gives them again each time its view is built. A
+  component that is only ever the root of a program or a test has no parent,
+  and all its fields are its state. <!--§11.1/props-->
+- The compiler writes three methods for each component type, which the
+  framework calls: `ui_instance`, `ui_props` and `ui_listen`. They are not
+  written by hand. <!--§11.1/written-methods-->
+
 ## 12. Modules [core]
 
 ```uni
@@ -2291,6 +2369,7 @@ fn sort(p: *i64, n: i64) {
 | `@deprecated("message")`, `@deprecated("message", replace: "name")` | On any declaration, method, field or variant: each use in another file warns (W0002) with the message. With `replace`, the warning's safe fix writes `name`, which must be declared beside it (a function, type or constant of the same file, or a method, field or variant of the same type), and `uni fix` applies it. Matching a deprecated variant does not warn |
 | `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
 | `@experimental` before `import` | This file accepts the experimental items of that module |
+| `@state` | On a field of a component type: the component's own state, kept between builds (section 11.1) |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are
@@ -2540,7 +2619,7 @@ Code ranges: <!--info-->
 | `E01xx` | Types |
 | `E02xx` | Bindings and mutability |
 | `E03xx` | Ownership, moves and views |
-| `E04xx` | Patterns and control flow: E0401 a `match` that misses a case, E0402 a function that does not always return, E0403 `break` or `continue` outside a loop, E0404 `?` where the failure cannot be returned, E0405 a statement a trailing block, children block or iterator closure cannot hold, E0406 `?` inside `defer`, E0407 a line of a children block that is neither an element nor `void` |
+| `E04xx` | Patterns and control flow: E0401 a `match` that misses a case, E0402 a function that does not always return, E0403 `break` or `continue` outside a loop, E0404 `?` where the failure cannot be returned, E0405 a statement a trailing block, children block or iterator closure cannot hold, E0406 `?` inside `defer`, E0407 a line of a children block that is neither an element nor `void`, E0408 a component called where no view is expected, E0409 a component changing a prop its parent sets |
 | `E05xx` | Modules and imports |
 | `E06xx` | Unsafe code and C interop: E0601 unsafe operation outside `unsafe`, E0602 calling an `unsafe fn`, E0603 a C name that is missing or unusable, E0604 headers that cannot be read, E0605 a type C cannot take, E0606 a C struct by value that the headers only declare, E0607 a function value that cannot be a C function pointer |
 | `E07xx` | Async rules |
@@ -3143,8 +3222,10 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 
 Not part of this specification. A `ui` module that draws its own interface
 on the GPU, from components with props, state, a `view` method and handlers, is
-being designed and built as an experimental module (decisions 0013 and
-0014); its design is in [docs/proposals/ui.md](docs/proposals/ui.md). It will
+being designed and built as an experimental module (decisions 0013, 0014 and
+0017); its design is in [docs/proposals/ui.md](docs/proposals/ui.md), and its
+first milestone, headless, is built ([docs/std/ui.md](docs/std/ui.md)). The
+language rules it needs, component types, are section 11.1. The module will
 come back here when its API has settled, without breaking anything written
 before.
 

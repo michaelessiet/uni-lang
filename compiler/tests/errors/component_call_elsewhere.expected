@@ -3,4 +3,4 @@ error[E0408]: `Badge` is a component, so calling it places it in a view, which i
     |
  13 |     ui.run(Badge(count: 3))
     |            ^^^^^ nothing here expects a view
-suggestion: for the value itself, write a struct literal: `Badge { ... }`
+suggestion: for the value itself, write a struct literal: `Badge { count: 3 }`

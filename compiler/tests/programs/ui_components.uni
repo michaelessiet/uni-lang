@@ -1,4 +1,4 @@
-// §11.1/component §11.1/state §11.1/call §11.1/call-props §11.1/call-events
+// §11.1/component §11.1/state §11.1/written-methods §11.1/call §11.1/call-props §11.1/call-events
 // §11.1/call-children §11.1/call-defaults §11.1/forward §11.1/call-order: components with props,
 // `@state`, events with and without a value, children placed with `Slot`, keys that keep a
 // row's state when rows above it go, events forwarded with `on_toggle: self.on_toggle`, keys

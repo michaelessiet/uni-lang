@@ -43,6 +43,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`ignore`](ignore.md) | `.gitignore` rules, and walking a tree without what they leave out (experimental) |
 | [`fuzzy`](fuzzy.md) | Fuzzy matching of what is typed against names and paths, as file finders rank them (experimental) |
 | [`layout`](layout.md) | Flexbox layout of a tree of boxes, as CSS and Yoga lay them out, for user interfaces (experimental) |
+| [`ui`](ui.md), `ui.testing` | User interfaces as components, headless for now, and their tests (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |

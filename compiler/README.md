@@ -176,6 +176,12 @@ and `bench/uni/bench.uni`:
   returning its own type) written without its type where the type is expected
   (`align: Center`, `return Sent`, `wait(Seconds(5))`), and fields of function
   type called as methods (`listener.on_event(e)`).
+- Component types, with the experimental `ui` module (SPEC.md section 11.1):
+  a struct that implements `ui.Component` is called like an element where a
+  `ui.View<P>` is expected, through a constructor derived from its fields
+  (`check/components.rs`); `@state` fields; and three methods the compiler
+  writes for each component as Uni text parsed into its struct before checking
+  (`components.rs`), so the framework can keep it without knowing its type.
   A closure passed to an ordinary parameter is borrowed: it uses the variables
   around it in place and can modify them. One that is returned, stored or bound
   to a name is owned: it moves or copies what it captures into one allocation,
@@ -259,6 +265,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0134 | An interface method without `self` |
 | E0135 | An iterator chain that is never finished |
 | E0136 | A closure with the wrong number of parameters |
+| E0137 | A component type whose `view` is missing or is not `fn view(self): ui.View<C>` |
 | E0138 | Copying a value that holds a closure, or boxing one as `any I` |
 | E0141 | A `drop` method that is not `fn drop(mut self)`, or a `copy` of a type with `drop` that is not `fn copy(self): T` |
 | E0140 | A `match` guard that moves a value |
@@ -283,7 +290,7 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0302 | A view type stored in a field |
 | E0303 | Moving out of something borrowed (suggestion: `.copy()`) |
 | E0304 | Returning a view of a local or a temporary |
-| E0305 | A view variable given an owned value, or assigned a temporary |
+| E0305 | A view variable given an owned value, or assigned a temporary or a value of a block nested inside its own |
 | E0306 | A function returning `&T` that returns something no parameter refers to |
 | E0307 | An owned closure capturing a view |
 | E0310 | Moving a field or a `match` binding out of a value whose type has `drop` |
@@ -298,6 +305,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0405 | `return` inside a trailing block or an iterator closure; an assignment, `return`, `defer`, `select`, `await`, or a `break` or `continue` that leaves it, in a children block |
 | E0406 | `?` inside `defer` |
 | E0407 | A line of a children block whose value is neither the list's element type nor `void` |
+| E0408 | A component type called where no `ui.View` is expected |
+| E0409 | A component placed by a parent changing one of its props |
 | E0501 | Unknown module, or a missing file for `import a.b` |
 | E0502 | No `main` |
 | E0503 | `main` with the wrong signature |

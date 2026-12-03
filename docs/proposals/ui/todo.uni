@@ -1,7 +1,6 @@
 // A to-do list: add, toggle, delete, with a `TodoRow` component (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
-// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
-// and `own` in function types, component calls, `@state`, calling event fields).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ has it driven by `ui.testing`.
 @experimental import ui
 
 // One row: its props come from the list, and it tells the list what happened.
@@ -13,9 +12,9 @@ struct TodoRow implements ui.Component {
 
     fn view(self): ui.View<TodoRow> {
         return Row(gap: 8, align: Center) {
-            Checkbox(self.done, label: self.title, on_toggle: (me) => me.on_toggle())
+            Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)
             Spacer()
-            IconButton(Trash, label: "Delete {self.title}", on_click: (me) => me.on_delete())
+            IconButton(Trash, label: "Delete {self.title}", on_click: self.on_delete)
         }
     }
 }

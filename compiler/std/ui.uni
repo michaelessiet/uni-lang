@@ -8,9 +8,8 @@
 //!
 //! This is milestone U0 of the proposal: there are no fonts yet, so text is a placeholder box
 //! (each character `size / 2` wide, `size + 4` high), and the only platform is the headless
-//! one, which `ui.testing` drives. Layout goes through a narrow interface (`LayoutNode` in,
-//! `Frame`s out) with a temporary stacking layout behind it, which the flexbox engine of the
-//! `layout` module replaces.
+//! one, which `ui.testing` drives. Layout is the flexbox engine of the `layout` module, which
+//! keeps one tree per window and lays out again only what changed.
 
 @experimental import layout
 import math
@@ -1075,6 +1074,9 @@ fn box_style(n: Node, stack: Align?): layout.Style {
             l.direction = Row
             l.align_items = Center
         }
+        // The first child of a stack fills it, or keeps its size at its start; the stack's
+        // `align` places the others, laid over it.
+        Stack => l.align_items = if s.align == Stretch { Stretch } else { Start }
         List => l.overflow = Scroll
         _ => {}
     }
@@ -2107,9 +2109,9 @@ pub struct Tester<C> {
         return self.rt.focus.copy()
     }
 
-    /// Whether the element is under the pointer.
+    /// Whether the element is under the pointer: it, or the control it is part of.
     pub fn hovered(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
-        return self.rt.hover == self.find_one(role, label, text, key, "hovered").path
+        return self.rt.hover.len > 0 && under(self.find_one(role, label, text, key, "hovered").path, self.rt.hover)
     }
 
     // ---- Input.

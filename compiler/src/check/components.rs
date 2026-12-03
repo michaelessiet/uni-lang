@@ -206,8 +206,13 @@ impl<'a> Checker<'a> {
                 Some(t) => format!("a `{}` is expected here, not a view", t),
                 None => "nothing here expects a view".to_string(),
             };
-            let d = Diagnostic::new("E0408", format!("`{}` is a component, so calling it places it in a view, which is not expected here", cname), callee, label)
-                .suggestion(format!("for the value itself, write a struct literal: `{} {{ ... }}`", cname), vec![]);
+            let mut d = Diagnostic::new("E0408", format!("`{}` is a component, so calling it places it in a view, which is not expected here", cname), callee, label);
+            // For the value itself: the struct literal, when every argument is named.
+            if args.iter().all(|a| a.name.as_ref().is_some_and(|n| n.name != "key") && kids_block(a).is_none()) {
+                let fields: Vec<String> = args.iter().map(|a| format!("{}: {}", a.name.as_ref().unwrap().name, self.text(a.value.span))).collect();
+                let lit = if fields.is_empty() { format!("{} {{}}", self.text(callee)) } else { format!("{} {{ {} }}", self.text(callee), fields.join(", ")) };
+                d = d.suggestion(format!("for the value itself, write a struct literal: `{}`", lit), vec![edit(span, lit.clone())]);
+            }
             self.err(d);
             return ir::Expr::poison(span);
         };

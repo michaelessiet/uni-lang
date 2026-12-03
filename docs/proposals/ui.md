@@ -8,11 +8,13 @@ module is marked `@experimental`, so it is outside the stability guarantee and d
 section 22, in a minor release, without breaking anything.
 
 This document is the design: the programming model, the layers, the platforms, the language
-features the work needs, what the first application needs, and the order to build it in. Of the
-framework, only the layout engine is built so far (section 3.4, "What is built"). The example
-programs in [ui/](ui/) are written in the proposed syntax, against [ui/ui.uni](ui/ui.uni), a
-sketch of the module's signatures. Today's compiler cannot check them: they
-use the syntax features of section 5.1, and each file says so at its top.
+features the work needs, what the first application needs, and the order to build it in. The
+layout engine (section 3.4, "What is built") and the core of milestone U0 (section 7.1: components,
+the element constructors, identity and retained state, input, the scene, the headless platform
+and `ui.testing`) are built: the module is [compiler/std/ui.uni](../../compiler/std/ui.uni),
+documented in [docs/std/ui.md](../std/ui.md). The example programs in [ui/](ui/) check and run
+with today's compiler, except the two that need what is not built yet (messages, `Stream`), as
+each file says at its top; [ui/ui.uni](ui/ui.uni) sketches what the module still lacks.
 
 ## Contents
 
@@ -364,9 +366,9 @@ struct TodoRow implements ui.Component {
 
     fn view(self): ui.View<TodoRow> {
         return Row(gap: 8, align: Center) {
-            Checkbox(self.done, label: self.title, on_toggle: (me) => me.on_toggle())
+            Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)
             Spacer()
-            IconButton(Trash, label: "Delete {self.title}", on_click: (me) => me.on_delete())
+            IconButton(Trash, label: "Delete {self.title}", on_click: self.on_delete)
         }
     }
 }
@@ -429,7 +431,9 @@ fn main() {
 }
 ```
 
-`TodoRow` is a component with props (`title`, `done`) and two events; it has no state, so it could
+`TodoRow` is a component with props (`title`, `done`) and two events, which it forwards to its
+checkbox and button directly: `on_toggle: self.on_toggle` is the handler that calls the row's
+event (decision 0017). It has no state, so it could
 as well be a function (section 2.4), but as a component it reads like React's `TodoItem` and gains
 an identity of its own. The list's logic is methods of `Todo`, given by name where a handler is
 expected (`on_submit: Todo.add`) or called from one (`app.toggle(id)`), so it can be tested
@@ -838,7 +842,8 @@ struct App implements ui.Component {
     }
 
     fn view(self): ui.View<App> {
-        return Window("Palette", width: 800, height: 600) {
+        return Window("Palette", width: 800, height: 600,
+            on_key: [Key("cmd-k", (mut app) => app.palette_open = !app.palette_open)]) {
             Stack() {
                 Column(padding: 16, gap: 8) {
                     Button("Commands", on_click: (mut app) => app.palette_open = true)
@@ -854,7 +859,6 @@ struct App implements ui.Component {
                     then: (mut app, list) => app.commands = shared list)
             }
         }
-            .on_key("cmd-k", (mut app) => app.palette_open = !app.palette_open)
     }
 }
 
@@ -1086,7 +1090,7 @@ function or component of yours returned, where a named argument would have to be
 
 | Modifier | Does |
 |---|---|
-| `.on_key(chord, handler)` | Runs the handler when the keys are pressed while focus is inside this view: `"up"`, `"escape"`, `"cmd-k"`, `"cmd-k cmd-s"` (checked when the view is first built, in a debug build) |
+| `.on_key(chord, handler)` | Runs the handler when the keys are pressed while focus is inside this view: `"up"`, `"escape"`, `"cmd-k"`, `"cmd-k cmd-s"` (checked when the view is first built, in a debug build). An element written in the view takes the same as an argument, `on_key: [Key("up", handler), ...]`; both forms stay (decision 0017) |
 | `.context_menu() { items }` | A menu on right-click or Control-click |
 | `.tooltip(text)` | A tooltip on hover |
 | `.animated(curve)` | Changes to this view's size, position, opacity and colours move on `curve` (`Spring`, `Smooth`, `Snappy`) instead of jumping |
@@ -1707,10 +1711,11 @@ Notes per platform:
 Section 2's syntax needs seven changes to the language, and the messages option one more. F1 to F4
 and F7 are general: none mentions `ui`, and each is useful elsewhere. F5 and F6 are about
 components, and name `ui.Component` the way the language already names `Display` (SPEC.md section
-11): an interface the compiler knows. F1, F2 and F7 are built (decision
-[0015](../decisions/0015-children-blocks-and-implicit-members.md), SPEC.md sections 8.2, 9.1 and
-9.2), with the precise rules that record gives; the compiler still refuses the other five, which is
-why the examples in [ui/](ui/) are not checked yet.
+11): an interface the compiler knows. F1 to F7 are built: F1, F2 and F7 by decision
+[0015](../decisions/0015-children-blocks-and-implicit-members.md) (SPEC.md sections 8.2, 9.1 and
+9.2), F3 and F4 by [0016](../decisions/0016-closure-modes-and-float-literals.md), and F5 and F6 by
+[0017](../decisions/0017-component-types.md) (SPEC.md section 11.1), each with the precise rules its
+record gives. F8 is not built.
 
 **F1. Children blocks. Built** (decision 0015, SPEC.md section 8.2). SPEC.md section 8.2 lets a
 block after a call stand for a last parameter of type `fn()`. The same block may stand for a last
@@ -1835,7 +1840,9 @@ as values (E0139).
   `db.transaction` bodies that change a value passed in, visitors that edit a tree, sorting with a
   key that moves out, and passing methods such as `Stack.clear` where a function is wanted.
 
-**F5. Component types, and calling them.** A struct that `implements ui.Component` is a *component
+**F5. Component types, and calling them. Built** (decision 0017, SPEC.md section 11.1, which also
+makes an event field with no default optional, decides which components may not change their props
+over the whole program, and lets `self.on_x` forward an event). A struct that `implements ui.Component` is a *component
 type*. The compiler checks that it has `fn view(self): ui.View<C>`, with `C` the struct itself
 (a new error: "`SearchBox` implements `ui.Component`, so its `view` must return `ui.View<SearchBox>`").
 Where a `ui.View<P>` is expected, a component type may be called like a function, which places the
@@ -1867,7 +1874,7 @@ an error, which suggests a struct literal (`SearchBox { ... }`) for the value it
 structs keep one way to be built, the literal; call syntax is only for components, where the call
 means more than building the struct.
 
-**F6. `@state` fields.** In a component type, `@state` before a field (the grammar already allows
+**F6. `@state` fields. Built** (decision 0017, SPEC.md section 11.1). In a component type, `@state` before a field (the grammar already allows
 attributes there) marks it as the component's own state: the framework makes it from its default
 the first time the component appears and keeps it by identity (section 2.7) until the component
 leaves. The component's handlers may change `@state` fields, and only those: assigning to a prop is
@@ -2339,7 +2346,12 @@ gutter decorations; syntax colouring in diffs, which Vitre still lacks.
 Each milestone ends with a demo and with tests in CI. The first four are built and tested entirely
 on Linux; Mac hardware enters at U5 for a short spike and at U7 for real.
 
-**U0: the syntax, then the core, headless, no text (Linux).**
+**U0: the syntax, then the core, headless, no text (Linux).** *Built*: F1 to F7, the
+`ui` module's core on the `layout` engine, the scene, the headless platform and `ui.testing`
+([docs/std/ui.md](../std/ui.md)); the counter and to-do demos are
+`compiler/tests/programs/ui_counter.uni` and `ui_todo.uni`, with the search box, form and palette
+beside them. The headless platform runs no tasks, so a test gives an `Effect` its result
+(`finish_effect`).
 First the syntax features F1 to F7 of section 5.1 in the compiler, each with its SPEC.md text, tests and
 decision record, since every line of interface code is written in them. Then views, the element
 constructors, identity and keys, the flexbox layout with the Yoga differential test, hit-testing,

@@ -1,7 +1,7 @@
 // A reusable component, used in one line (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
-// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
-// and `own` in function types, component calls, `@state`, calling event fields).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ui_components.uni drives
+// the same component with `ui.testing`.
 @experimental import ui
 
 // A search field and a button. It keeps its own query, and tells its parent when to search.

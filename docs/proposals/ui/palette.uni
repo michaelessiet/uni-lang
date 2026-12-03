@@ -1,7 +1,6 @@
 // A command palette in Vitre's style, as a component (docs/proposals/ui.md, section 2.3).
-// Written in the proposed syntax: today's compiler cannot check it. It needs the features of
-// section 5.1: F1 to F7 (children blocks, implicit members, integer literals for floats, `mut`
-// and `own` in function types, component calls, `@state`, calling event fields).
+// It checks and runs with today's compiler and the experimental `ui` module (milestone U0:
+// headless, with placeholder text); compiler/tests/programs/ has it driven by `ui.testing`.
 @experimental import fuzzy
 @experimental import ui
 
@@ -103,7 +102,8 @@ struct App implements ui.Component {
     }
 
     fn view(self): ui.View<App> {
-        return Window("Palette", width: 800, height: 600) {
+        return Window("Palette", width: 800, height: 600,
+            on_key: [Key("cmd-k", (mut app) => app.palette_open = !app.palette_open)]) {
             Stack() {
                 Column(padding: 16, gap: 8) {
                     Button("Commands", on_click: (mut app) => app.palette_open = true)
@@ -119,7 +119,6 @@ struct App implements ui.Component {
                     then: (mut app, list) => app.commands = shared list)
             }
         }
-            .on_key("cmd-k", (mut app) => app.palette_open = !app.palette_open)
     }
 }
 
