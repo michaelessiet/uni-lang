@@ -145,6 +145,16 @@ main() {
     cp "$tmp/$name/uni" "$dir/uni.new"
     chmod 755 "$dir/uni.new"
     mv -f "$dir/uni.new" "$dir/uni"
+    # The vendored C and C++ sources the standard library compiles (std font), where `uni`
+    # looks for them: ../lib/uni/third_party from the folder it is in.
+    if [ -d "$tmp/$name/third_party" ]; then
+        lib="$dir/../lib/uni"
+        mkdir -p "$lib"
+        rm -rf "$lib/third_party.new"
+        cp -R "$tmp/$name/third_party" "$lib/third_party.new"
+        rm -rf "$lib/third_party"
+        mv "$lib/third_party.new" "$lib/third_party"
+    fi
     installed=$("$dir/uni" --version 2> /dev/null) || fail "$dir/uni was installed but does not run"
     say "installed $installed at $dir/uni"
 

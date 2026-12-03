@@ -1,0 +1,39 @@
+# The native code of `std font` (compiler/std/font.uni), read as the [native] table of a
+# uni.toml is (SPEC.md section 12.1): HarfBuzz and FreeType, vendored in compiler/third_party
+# (its README.md), and font.c, the C side of the module. `$third_party` is that folder and
+# `$std` this one, as the build cache holds it.
+[native]
+sources = [
+    # HarfBuzz's amalgamation, in four parts that compile in parallel.
+    "$third_party/harfbuzz/parts/harfbuzz-1.cc",
+    "$third_party/harfbuzz/parts/harfbuzz-2.cc",
+    "$third_party/harfbuzz/parts/harfbuzz-3.cc",
+    "$third_party/harfbuzz/parts/harfbuzz-4.cc",
+    # FreeType's modules for TrueType and CFF outlines, the SFNT tables (with colour layers
+    # and embedded bitmaps) and the anti-aliased rasterizer (ft_modules.h).
+    "$third_party/freetype/src/base/ftsystem.c",
+    "$third_party/freetype/src/base/ftinit.c",
+    "$third_party/freetype/src/base/ftdebug.c",
+    "$third_party/freetype/src/base/ftbase.c",
+    "$third_party/freetype/src/base/ftbitmap.c",
+    "$third_party/freetype/src/base/ftmm.c",
+    "$third_party/freetype/src/sfnt/sfnt.c",
+    "$third_party/freetype/src/truetype/truetype.c",
+    "$third_party/freetype/src/cff/cff.c",
+    "$third_party/freetype/src/psaux/psaux.c",
+    "$third_party/freetype/src/pshinter/pshinter.c",
+    "$third_party/freetype/src/psnames/psnames.c",
+    "$third_party/freetype/src/smooth/smooth.c",
+    "$std/font.c",
+]
+include = ["$third_party/harfbuzz/src", "$third_party/freetype/include", "$std"]
+defines = [
+    "HAVE_PTHREAD",
+    "FT2_BUILD_LIBRARY",
+    "FT_CONFIG_MODULES_H=<ft_modules.h>",
+    "FT_CONFIG_OPTIONS_H=<ft_options.h>",
+]
+# HarfBuzz is written to need no C++ runtime library: no exceptions, no RTTI, no guarded
+# statics, so it links with the C compiler alone.
+cxx_flags = ["-std=c++11", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
+cxx_runtime = false

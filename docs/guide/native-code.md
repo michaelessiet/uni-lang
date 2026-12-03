@@ -119,6 +119,15 @@ A dependency's `[native]` table comes with it: a program that imports one of the
 files compiles and links the package's sources. A package that wraps a C library this way
 works on every target the C compiles for, and its users install nothing.
 
+## The standard library
+
+Modules of the standard library built on C libraries use the same mechanism, from sources
+vendored with the compiler in `compiler/third_party`: [`font`](../std/font.md) compiles
+HarfBuzz and FreeType the first time a program that imports it is built, about ten seconds on
+four cores with clang (see
+[decision 0018](../decisions/0018-native-sources.md)), and never again for the same compiler
+and flags.
+
 ## Not yet
 
 A package's headers are not on the search path of `import c` yet: declare what you call with

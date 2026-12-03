@@ -1,0 +1,41 @@
+(0, 0) 10x8
+(11, 0) 10x7
+(0, 9) 6x12
+(7, 9) 10x8
+(0, 0) 10x8
+pixel of b: 2, of c: 3
+dirty: 4, then 0; 4 images
+(0, 22) 40x4
+64x32, generation 1, a still (0, 0) 10x8, pixel 1
+none
+(0, 0) 15x7
+(0, 8) 15x7
+(0, 8) 15x7
+old none, kept (0, 0) 15x7, generation 1, pixel 8
+24: (0, 0) 18x23 left 3 top 23
+33: (19, 0) 16x19 left 2 top 18
+37: (0, 24) 4x25 left 3 top 25
+37: (5, 24) 4x25 left 2 top 25
+38: (36, 0) 16x19 left 2 top 18
+7: (0, 50) 5x9 left 2 top 4
+1: (0, 0) 0x0 left 0 top 0
+28: (53, 0) 30x23 left 0 top 23
+38: (84, 0) 17x19 left 2 top 18
+39: (102, 0) 11x18 left 2 top 18
+37: (10, 24) 4x25 left 2 top 25
+32: (0, 60) 16x26 left 2 top 25
+2: (15, 24) 5x24 left 2 top 23
+rendered 13, hits 13, atlas 12 glyphs, crc fc9a26f3
+smile: colour true, (0, 0) 14x13, colour atlas 1
+latin [0, 6) Latn LeftToRight: 24 33 37 37 38 1
+arabic [6, 17) Arab RightToLeft: 1 3 34 8 13 15 31
+latin [17, 23) Latn LeftToRight: 28 38 39 37 32 1
+hebrew [23, 40) Hebr RightToLeft: 0 2 3 9 4 5 7 6
+latin [40, 41)  LeftToRight: 2
+[6, 17) Arab RightToLeft: 7 glyphs, advance 37.82
+0
+same run: true, hits 1, misses 1
+3 runs, hits 1, misses 3
+next frame: hits 2, misses 3, 3 runs
+two frames later: 0 runs
+hits 2, misses 4

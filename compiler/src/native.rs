@@ -46,9 +46,10 @@ const SYSTEMS: &[&str] = &["linux", "macos", "android", "ios"];
 
 /// The standard library modules with native code, by module: the table that lists it (read as
 /// a `uni.toml` is) and the files of its own, which are written into the build cache.
-const STD_NATIVE: &[(&str, &str)] = &[];
+const STD_NATIVE: &[(&str, &str)] = &[("font", include_str!("../std/native/font.toml"))];
 
-const STD_FILES: &[(&str, &str)] = &[];
+const STD_FILES: &[(&str, &str)] =
+    &[("font.c", include_str!("../std/native/font.c")), ("ft_modules.h", include_str!("../std/native/ft_modules.h")), ("ft_options.h", include_str!("../std/native/ft_options.h"))];
 
 /// The kind of a source, by its extension.
 #[derive(Clone, Copy, PartialEq, Debug)]

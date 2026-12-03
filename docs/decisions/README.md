@@ -26,6 +26,7 @@ replaces.
 | [0015](0015-children-blocks-and-implicit-members.md) | A block after a call can list a `List<T>` argument, members can be written without their type, and fields holding functions are called like methods | 2026-12-03 |
 | [0016](0016-closure-modes-and-float-literals.md) | Integer literals type as floats where one is expected, and `fn` types carry `mut` and `own` | 2026-12-03 |
 | [0017](0017-component-types.md) | Structs that implement `ui.Component` are component types, called like elements, with `@state` fields | 2026-12-03 |
+| [0018](0018-native-sources.md) | Packages list C and C++ sources in `uni.toml`; the standard library vendors HarfBuzz and FreeType as source | 2026-12-03 |
 
 ## Writing one
 

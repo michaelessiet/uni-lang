@@ -25,11 +25,12 @@ jobs:
       - name: Debuggers, OpenSSL and SQLite (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gdb lldb libssl-dev libsqlite3-0
-      # For compiler/tests/build.rs: musl for `--static`, and an aarch64 cross compiler and
-      # qemu for `--target aarch64-linux-gnu`. Those tests skip where these are missing.
-      - name: musl, an aarch64 cross compiler and qemu (Linux)
+      # For compiler/tests/build.rs, native.rs and font.rs: musl for `--static`, and aarch64
+      # cross compilers (C, and C++ for the vendored HarfBuzz of std font) and qemu for
+      # `--target aarch64-linux-gnu`. Those tests skip where these are missing.
+      - name: musl, aarch64 cross compilers and qemu (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+        run: sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       # A PostgreSQL 16 server for compiler/tests/databases.rs, with a user for each way of
       # signing in and TLS. A service container cannot run on the macOS runner of this matrix.
       - name: PostgreSQL (Linux)

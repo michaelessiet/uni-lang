@@ -1649,6 +1649,10 @@ extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
   with the headers each one included, and compiled in parallel: a build compiles
   only the sources whose text, headers or flags changed, and a program whose Uni
   and native code did not change is not built at all. <!--§12.1/native-cache-->
+- Modules of the standard library that are built on C libraries compile them
+  the same way, from sources that come with the compiler, so that nothing has to
+  be installed on any target: `font` compiles HarfBuzz and FreeType the first
+  time a program that imports it is built with a compiler and its flags. <!--§12.1/native-std-->
 
 ## 13. Strings, collections and printing [std]
 

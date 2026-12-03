@@ -1,0 +1,105 @@
+// std font: the atlas's shelf packing, growth, eviction by use and dirty tiles, the glyph
+// cache over it, fallback across a list of fonts, and the shaping cache's frames.
+@experimental import font
+import hash
+
+const DIR = "compiler/tests/fonts"
+
+fn tile(t: font.Tile?): String {
+    return match t {
+        Some(p) => "({p.x}, {p.y}) {p.width}x{p.height}",
+        None => "none",
+    }
+}
+
+fn image(w: i64, h: i64, value: u8): List<u8> {
+    return List<u8>.filled(value, w * h)
+}
+
+fn main(): Result<void> {
+    // Shelves: images of like height share a row; a taller one starts a new row. A pixel is
+    // kept between images.
+    var atlas = font.Atlas.new(32, 32, max_size: 64)
+    print(tile(atlas.insert("a", 10, 8, image(10, 8, 1))))
+    print(tile(atlas.insert("b", 10, 7, image(10, 7, 2))))
+    print(tile(atlas.insert("c", 6, 12, image(6, 12, 3))))
+    print(tile(atlas.insert("d", 10, 8, image(10, 8, 4))))
+    print(tile(atlas.insert("a", 10, 8, image(10, 8, 9))))
+    print("pixel of b: {atlas.pixels[0 * 32 + 11]}, of c: {atlas.pixels[9 * 32 + 0]}")
+    print("dirty: {atlas.take_dirty().len}, then {atlas.take_dirty().len}; {atlas.len()} images")
+    // Too big for the atlas as it is: it grows, keeping what it holds, and the renderer is
+    // told by the generation.
+    print(tile(atlas.insert("wide", 40, 4, image(40, 4, 5))))
+    print("{atlas.width}x{atlas.height}, generation {atlas.generation}, a still {tile(atlas.get("a"))}, pixel {atlas.pixels[0]}")
+    print(tile(atlas.insert("huge", 80, 4, image(80, 4, 6))))
+
+    // Full at its largest: what the last two frames did not use goes, the rest is packed again.
+    var full = font.Atlas.new(16, 16, max_size: 16)
+    print(tile(full.insert("old", 15, 7, image(15, 7, 7))))
+    full.end_frame()
+    full.end_frame()
+    print(tile(full.insert("kept", 15, 7, image(15, 7, 8))))
+    print(tile(full.insert("new", 15, 7, image(15, 7, 9))))
+    print("old {tile(full.get("old"))}, kept {tile(full.get("kept"))}, generation {full.generation}, pixel {full.pixels[0]}")
+
+    // The glyph cache: each glyph, size and subpixel step rendered once.
+    const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
+    var glyphs = font.GlyphCache {}
+    const run = latin.shape("Hello, World!", 16)
+    var x = 0.0
+    for g in run.glyphs {
+        const s = glyphs.sprite(latin, g.id, 16, 2, x)!
+        x += g.x_advance * 2
+        print("{g.id}: {tile(s.tile)} left {s.left} top {s.top}")
+    }
+    x = 0.0
+    for g in run.glyphs {
+        _ = glyphs.sprite(latin, g.id, 16, 2, x)
+        x += g.x_advance * 2
+    }
+    print("rendered {glyphs.rendered}, hits {glyphs.hits}, atlas {glyphs.alpha.len()} glyphs, crc {hash.crc32(glyphs.alpha.pixels):x}")
+    const color = font.load("{DIR}/UniTestColor.ttf")?
+    const smile = glyphs.sprite(color, color.glyph_for('\u{1f600}')!, 16, 1, 0)!
+    print("smile: colour {smile.color}, {tile(smile.tile)}, colour atlas {glyphs.color.len()}")
+    glyphs.end_frame()
+
+    // Fallback: Latin, then Arabic, then Hebrew; marks stay with their letters, spaces with the
+    // run before, and a character no font has with the font before it.
+    const arabic = font.load("{DIR}/NotoSansArabic-Subset.ttf")?
+    const hebrew = font.load("{DIR}/NotoSansHebrew-Subset.ttf")?
+    const fonts = [latin.copy(), arabic.copy(), hebrew]
+    const text = "Hello \u{0645}\u{0631}\u{062d}\u{0628}\u{0627} World \u{05e9}\u{05b8}\u{05c1}\u{05dc}\u{05d5}\u{05b9}\u{05dd}\u{4f60}!"
+    for s in font.shape_fallback(fonts, text, 16) {
+        const which = if s.font == latin.id { "latin" } else if s.font == arabic.id { "arabic" } else { "hebrew" }
+        var ids: List<String> = []
+        for g in s.glyphs {
+            ids.push("{g.id}")
+        }
+        print("{which} [{s.start}, {s.end}) {s.script} {s.direction}: {ids.join(" ")}")
+    }
+    // A run that bidirectional analysis found: right to left, the Arabic word and the space
+    // after it.
+    for s in font.shape_fallback(fonts, text, 16, run: font.Run { start: 6, end: 17, direction: RightToLeft }) {
+        print("[{s.start}, {s.end}) {s.script} {s.direction}: {s.glyphs.len} glyphs, advance {s.advance:.2}")
+    }
+    print(font.shape_fallback([], "x", 16).len)
+
+    // The shaping cache: a run shaped once, found again in the same frame and the next, and
+    // forgotten after a frame that did not use it.
+    var cache = font.ShapeCache {}
+    const first = cache.shape(latin, "office", 16)
+    const second = cache.shape(latin, "office", 16)
+    print("same run: {same(first, second)}, hits {cache.hits}, misses {cache.misses}")
+    _ = cache.shape(latin, "office", 16, run: font.Run { features: [font.Feature { tag: "liga", value: 0 }] })
+    _ = cache.shape(latin, "office", 20)
+    print("{cache.len()} runs, hits {cache.hits}, misses {cache.misses}")
+    cache.end_frame()
+    _ = cache.shape(latin, "office", 16)
+    print("next frame: hits {cache.hits}, misses {cache.misses}, {cache.len()} runs")
+    cache.end_frame()
+    cache.end_frame()
+    print("two frames later: {cache.len()} runs")
+    _ = cache.shape(latin, "office", 16)
+    print("hits {cache.hits}, misses {cache.misses}")
+    return
+}

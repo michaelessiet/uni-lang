@@ -1,0 +1,62 @@
+// std font: glyphs rendered by FreeType, as small PGM dumps and as CRC-32 checksums of their
+// pixels: at sizes and scale factors, at the four subpixel positions, from a CFF outline, in
+// colour from COLR layers, and empty for a space.
+@experimental import font
+import hash
+
+const DIR = "compiler/tests/fonts"
+
+fn summary(b: font.Bitmap): String {
+    const kind = if b.color { "bgra" } else { "alpha" }
+    return "{b.width}x{b.height} at ({b.left}, {b.top}) {kind} crc {hash.crc32(b.pixels):x}"
+}
+
+fn main(): Result<void> {
+    const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
+    const e = latin.glyph_for('e')!
+    print(latin.render(e, 10)?.pgm())
+    for size in [8.0, 13.0, 16.0, 24.5, 64.0] {
+        print("e at {size}: {summary(latin.render(e, size)?)}")
+    }
+    // Scale factor 2: 16 logical pixels are 32 device pixels.
+    print("e at 16 x 2: {summary(latin.render(e, 16.0 * 2.0)?)}")
+
+    // The four subpixel positions of `subpixel`, each a different coverage.
+    for x in [10.0, 10.2, 10.5, 10.74, 10.9] {
+        const (whole, step) = font.subpixel(x)
+        const b = latin.render(e, 16, x: (step as f64) / (font.SUBPIXEL_STEPS as f64))?
+        print("x {x}: pixel {whole}, step {step}: {summary(b)}")
+    }
+    // Moved up a pixel and a half.
+    print("e up 1.5: {summary(latin.render(e, 16, y: 1.5)?)}")
+
+    // A CFF outline.
+    const cjk = font.load("{DIR}/NotoSansSC-Subset.otf")?
+    const zhong = cjk.glyph_for('\u{4e16}')!
+    print("\u{4e16} at 16: {summary(cjk.render(zhong, 16)?)}")
+    print(cjk.render(cjk.glyph_for('\u{3002}')!, 12)?.pgm())
+
+    // Colour layers: yellow under dark eyes, as premultiplied BGRA; the same glyph without
+    // colour is its outline's coverage.
+    const color = font.load("{DIR}/UniTestColor.ttf")?
+    print("{color.family}: color {color.has_color}")
+    const smile = color.glyph_for('\u{1f600}')!
+    const c = color.render(smile, 8, color: true)?
+    print("smile in colour: {summary(c)}")
+    var row: List<String> = []
+    for x in 0..c.width {
+        const at = (3 * c.width + x) * 4
+        row.push("{c.pixels[at]:02x}{c.pixels[at + 1]:02x}{c.pixels[at + 2]:02x}{c.pixels[at + 3]:02x}")
+    }
+    print("row 3: {row.join(" ")}")
+    print("smile without colour: {summary(color.render(smile, 8)?)}")
+
+    // A space has no pixels.
+    const space = latin.render(latin.glyph_for(' ')!, 16)?
+    print("space: {space.width}x{space.height}, {space.pixels.len} bytes")
+
+    // Glyphs that cannot be rendered.
+    print(latin.render(e, 0).err()!.message)
+    print(latin.render(60000, 16).err()!.message)
+    return
+}
