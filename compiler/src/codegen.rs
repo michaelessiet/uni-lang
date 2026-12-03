@@ -676,7 +676,7 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
                 scan(b, out);
             }
             Ty::Tuple(ts) => ts.iter().for_each(|t| scan(t, out)),
-            Ty::Fn(ps, r) => {
+            Ty::Fn(ps, r, _) => {
                 ps.iter().for_each(|t| scan(t, out));
                 scan(r, out);
             }
@@ -992,7 +992,7 @@ impl<'a> Gen<'a> {
             Ty::Enum(id) => self.p.enums[*id].name.clone(),
             Ty::Param(n) => format!("P{}", n),
             Ty::Any(i) => format!("any_{}", self.p.interfaces[*i].name),
-            Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_"), self.mangle(r)),
+            Ty::Fn(ps, r, m) => format!("Fn{}_{}{}_{}", ps.len(), m.mangle(), ps.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_"), self.mangle(r)),
             Ty::CFn(ps, r) => format!("CFn{}_{}_{}", ps.len(), ps.iter().map(|t| self.mangle(t)).collect::<Vec<_>>().join("_"), self.mangle(r)),
             Ty::Iter(_) => "iter".into(),
             Ty::Shared(e, _) => format!("Rc_{}", self.mangle(e)),
@@ -1147,11 +1147,13 @@ impl<'a> Gen<'a> {
                 s
             }
             // A function or closure: the code, its captured variables, and how to free them.
-            Ty::Fn(ps, r) => {
+            // A `mut` parameter is passed by address, as to a named function.
+            Ty::Fn(ps, r, m) => {
                 let rt = self.c_type(r);
                 let mut args = vec!["void *".to_string()];
-                for p in ps {
-                    args.push(self.c_type(p));
+                for (i, p) in ps.iter().enumerate() {
+                    let ct = self.c_type(p);
+                    args.push(if m.get(i) == ParamMode::Mut { format!("{} *", ct) } else { ct });
                 }
                 format!("{} (*call)({}); void *env; void (*drop)(void *);", rt, args.join(", "))
             }
@@ -2418,19 +2420,38 @@ impl<'a> Gen<'a> {
     }
 
     /// `fty` is the value's type: an async function's task keeps copies of what it is given.
+    /// The value's type may give a read-only parameter of the function as `mut` or `own`
+    /// (SPEC.md section 8): the wrapper then reads the place it is given, or drops the value
+    /// it is given once the function returns.
     fn fn_wrapper(&mut self, fid: usize, fty: &Ty) -> String {
         let f = &self.p.fns[fid];
-        let name = format!("uni_fnval_{}", f.c_name);
-        let Ty::Fn(pts, _) = fty else { unreachable!() };
+        let Ty::Fn(pts, _, modes) = fty else { unreachable!() };
+        let modes = *modes;
+        let name = format!("uni_fnval_{}{}", f.c_name, modes.mangle());
         let rt = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
         let mut params = vec!["void *env".to_string()];
         let mut args = vec![];
+        let mut drops = String::new();
         for (i, &p) in f.params.iter().enumerate() {
             let l = &f.locals[p];
             let pt = pts.get(i).cloned().unwrap_or_else(|| l.ty.clone());
             let ct = self.c_type(&pt);
-            params.push(format!("{} a{}", ct, i));
+            let given = modes.get(i);
+            let takes = match l.kind {
+                LocalKind::Param(m) => m,
+                _ => ParamMode::Read,
+            };
             let a = format!("a{}", i);
+            if given == ParamMode::Mut {
+                params.push(format!("{} *{}", ct, a));
+                args.push(if l.by_ref { a } else { format!("(*{})", a) });
+                continue;
+            }
+            params.push(format!("{} {}", ct, a));
+            if given == ParamMode::Own && takes != ParamMode::Own && self.owned(&pt) {
+                // Given to keep, to a function that only reads it: dropped after the call.
+                drops.push_str(&format!("    {}\n", self.drop_stmt(&pt, &format!("&{}", a))));
+            }
             args.push(if f.is_async && self.owned(&l.ty) {
                 self.copy_to(&pt, &l.ty, &a)
             } else if l.by_ref {
@@ -2440,7 +2461,13 @@ impl<'a> Gen<'a> {
             });
         }
         let call = format!("{}({})", f.c_name, args.join(", "));
-        let body = if f.ret == Ty::Void && !f.is_async { format!("    (void)env;\n    {};\n", call) } else { format!("    (void)env;\n    return {};\n", call) };
+        let body = if f.ret == Ty::Void && !f.is_async {
+            format!("    (void)env;\n    {};\n{}", call, drops)
+        } else if drops.is_empty() {
+            format!("    (void)env;\n    return {};\n", call)
+        } else {
+            format!("    (void)env;\n    {} r = {};\n{}    return r;\n", rt, call, drops)
+        };
         self.helper(&name, format!("static {} {}({})", rt, name, params.join(", ")), move |_| body)
     }
 
@@ -2609,12 +2636,36 @@ impl<'a> Gen<'a> {
         }
         let ft = self.c_type(&f.ty);
         let fv = self.borrow(f);
-        // The views it is given are held while it runs, as in a direct call.
-        let given: Vec<(&ir::Expr, ParamMode)> = args.iter().map(|a| (a, ParamMode::Read)).collect();
+        let modes = match &f.ty {
+            Ty::Fn(_, _, m) => *m,
+            _ => crate::types::Modes::READ,
+        };
+        // A `void` argument, which a generic `fn(T)` with `T` as `void` was given, is no
+        // argument: it is worked out for what it does, first.
+        let mut voids = String::new();
+        for a in args.iter().filter(|a| a.ty == Ty::Void) {
+            let v = self.expr(a);
+            voids.push_str(&format!("{}; ", v));
+        }
+        let args: Vec<&ir::Expr> = args.iter().filter(|a| a.ty != Ty::Void).collect();
+        // The views it is given are held while it runs, as in a direct call; a `mut` argument
+        // is passed by address and an `own` one moved, as to a named function.
+        let given: Vec<(&ir::Expr, ParamMode)> = args.iter().enumerate().map(|(i, a)| (*a, modes.get(i))).collect();
         let (before, mut after, region) = self.call_guards(&given, span);
         self.note(|r| r.any = true);
-        let items: Vec<(&ir::Expr, Pass)> = args.iter().map(|a| (a, Pass::Borrow)).collect();
+        let items: Vec<(&ir::Expr, Pass)> = given
+            .iter()
+            .map(|(a, m)| {
+                let pass = match m {
+                    ParamMode::Mut => Pass::Change,
+                    ParamMode::Own => Pass::Value,
+                    ParamMode::Read => Pass::Borrow,
+                };
+                (*a, pass)
+            })
+            .collect();
         let (pre, mut vals) = self.operands(&items);
+        let pre = format!("{}{}", voids, pre);
         after.push_str(&self.late_holds(&given, &mut vals, region));
         if let Some(r) = region {
             self.close_region(r);
@@ -7173,6 +7224,7 @@ impl<'a> Gen<'a> {
                 }
                 format!("({})->value", v)
             }
+            Coerce::FnModes(owning) => self.fn_adapter(x, to, owning),
             Coerce::ToAny(i) => {
                 let Ty::Boxed(inner) = &x.ty else { unreachable!() };
                 let vt = self.vtable(inner, i);
@@ -7181,6 +7233,66 @@ impl<'a> Gen<'a> {
                 format!("(({}){{ .data = (void *)({}), .vt = &{} }})", bt, v, vt)
             }
         }
+    }
+
+    /// A `fn` value of type `to` that calls `x`, whose type gives some of the parameters that
+    /// `to` takes as `mut` or `own` read-only: it reads the place it is given, and drops a
+    /// value it is given once `x` returns. It holds a copy of `x`, which it frees when it is
+    /// dropped, with `x`'s data when it owns `x`.
+    fn fn_adapter(&mut self, x: &ir::Expr, to: &Ty, owning: bool) -> String {
+        let (Ty::Fn(_, _, from_m), Ty::Fn(ps, r, to_m)) = (&x.ty, to) else { unreachable!() };
+        let (from_m, to_m) = (*from_m, *to_m);
+        let fct = self.c_type(&x.ty);
+        let tct = self.c_type(to);
+        let key = format!("{}_{}", self.mangle(&x.ty), to_m.mangle());
+        let call = format!("uni_fnadapt_{}", key);
+        let rt = self.c_type(r);
+        let mut params = vec!["void *p".to_string()];
+        let mut args = vec!["f->env".to_string()];
+        let mut drops = String::new();
+        for (i, t) in ps.iter().enumerate() {
+            let ct = self.c_type(t);
+            let a = format!("a{}", i);
+            match (to_m.get(i), from_m.get(i)) {
+                (ParamMode::Mut, ParamMode::Mut) => {
+                    params.push(format!("{} *{}", ct, a));
+                    args.push(a);
+                }
+                (ParamMode::Mut, _) => {
+                    params.push(format!("{} *{}", ct, a));
+                    args.push(format!("(*{})", a));
+                }
+                (ParamMode::Own, ParamMode::Read) => {
+                    params.push(format!("{} {}", ct, a));
+                    if self.owned(t) {
+                        drops.push_str(&format!("    {}\n", self.drop_stmt(t, &format!("&{}", a))));
+                    }
+                    args.push(a);
+                }
+                _ => {
+                    params.push(format!("{} {}", ct, a));
+                    args.push(a);
+                }
+            }
+        }
+        let invoke = format!("f->call({})", args.join(", "));
+        let body = if matches!(**r, Ty::Void | Ty::Never) {
+            format!("    {} *f = p;\n    {};\n{}", fct, invoke, drops)
+        } else {
+            format!("    {} *f = p;\n    {} r = {};\n{}    return r;\n", fct, rt, invoke, drops)
+        };
+        let fct2 = fct.clone();
+        self.helper(&call, format!("static {} {}({})", rt, call, params.join(", ")), move |_| body);
+        let drop = format!("uni_fnadapt_drop{}_{}", if owning { "_own" } else { "" }, self.mangle(&x.ty));
+        let drop_body = if owning {
+            format!("    {} *f = p;\n    if (f->drop) f->drop(f->env);\n    free(p);\n", fct2)
+        } else {
+            "    free(p);\n".to_string()
+        };
+        self.helper(&drop, format!("static void {}(void *p)", drop), move |_| drop_body);
+        let v = if owning { self.expr(x) } else { self.borrow(x) };
+        let e = self.fresh_name("fa");
+        format!("({{ {} *{} = uni_alloc(sizeof *{}); *{} = {}; ({}){{ .call = {}, .env = {}, .drop = {} }}; }})", fct, e, e, e, v, tct, call, e, drop)
     }
 
     /// The C initializer of a value for which `is_static_data` holds.
@@ -7266,7 +7378,7 @@ impl<'a> Gen<'a> {
                 format!("{}    {} v = l->ptr[i];\n    memmove(&l->ptr[i], &l->ptr[i + 1], sizeof *l->ptr * (size_t)(l->len - i - 1));\n    l->len--;\n    return v;\n", chk, et)
             }),
             "sort_by" => {
-                let ft = self.c_type(&Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool)));
+                let ft = self.c_type(&Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool), crate::types::Modes::READ));
                 self.helper(&name, format!("static void {}({} *l, {} less)", name, lt, ft), move |_| {
                     format!(
                         "    if (l->len < 2) return;\n    {et} *tmp = uni_alloc(sizeof *tmp * (size_t)l->len);\n    for (int64_t w = 1; w < l->len; w *= 2) {{\n        for (int64_t lo = 0; lo < l->len; lo += 2 * w) {{\n            int64_t mid = lo + w < l->len ? lo + w : l->len, hi = lo + 2 * w < l->len ? lo + 2 * w : l->len;\n            int64_t i = lo, j = mid, k = lo;\n            while (i < mid && j < hi) tmp[k++] = less.call(less.env, l->ptr[j], l->ptr[i]) ? l->ptr[j++] : l->ptr[i++];\n            while (i < mid) tmp[k++] = l->ptr[i++];\n            while (j < hi) tmp[k++] = l->ptr[j++];\n        }}\n        memcpy(l->ptr, tmp, sizeof *tmp * (size_t)l->len);\n    }}\n    free(tmp);\n",
@@ -7275,7 +7387,7 @@ impl<'a> Gen<'a> {
                 })
             }
             "retain" => {
-                let ft = self.c_type(&Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool)));
+                let ft = self.c_type(&Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool), crate::types::Modes::READ));
                 let d = self.drop_stmt(&elem, "&l->ptr[i]");
                 self.helper(&name, format!("static void {}({} *l, {} keep)", name, lt, ft), move |_| {
                     format!("    int64_t w = 0;\n    for (int64_t i = 0; i < l->len; i++) {{\n        if (keep.call(keep.env, l->ptr[i])) l->ptr[w++] = l->ptr[i];\n        else {{ {} }}\n    }}\n    l->len = w;\n", d)

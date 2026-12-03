@@ -1,0 +1,6 @@
+error[E0105]: `16777217` cannot be held exactly in `f32`
+  --> compiler/tests/errors/float_literal_inexact.uni:2:22
+   |
+ 2 |     const big: f32 = 16777217
+   |                      ^^^^^^^^ `f32` would hold 16777216 instead
+suggestion: `f32` holds every integer up to 16777216 (2^24) exactly; to take the nearest value, write `16777217.0`

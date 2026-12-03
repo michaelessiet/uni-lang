@@ -1,0 +1,4 @@
+fn main() {
+    const take: fn(own String) = (s) => print(s)
+    const show: fn(String) = take
+}

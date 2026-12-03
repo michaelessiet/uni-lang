@@ -203,7 +203,7 @@ interpolation stays on one line. C strings are written on one line. <!--§3/mult
 | `(A, B)` | Tuple; fields are `.0`, `.1` |
 | `T?` | Optional: `Some(value)` or `None` |
 | `Result<T>`, `Result<T, E>` | Success or error (section 9) |
-| `fn(A, B): R` | Function or closure |
+| `fn(A, B): R`, `fn(mut A, own B)` | Function or closure; a parameter may be `mut` or `own`, as a function's (section 8.2) |
 | `shared T`, `shared mut T`, `weak T`, `weak mut T` | Reference-counted handles (section 10.5) |
 | `any Interface` | A value of unknown concrete type behind a method table |
 | `*T` | Raw pointer; usable only inside `unsafe` |
@@ -241,6 +241,16 @@ A `match` arm or an `if` branch made only of number literals, as `(6 & 15) * 2`
 or `if c { 1 } else { 2 }`, takes its type from the other arms or branches:
 in `match x { 0 => (6 & 15) * 2, _ => small }` with `small` a `u8`, both
 arms are `u8`. <!--§4/literal-arms-->
+
+An integer literal where an `f32` or `f64` is expected is a literal of that
+type: `const x: f64 = 1`, `scale(v, 2)`, `x * 2` and `x > 0` with `x` an `f64`,
+the elements of a `List<f64>`, a field, a default, a returned value. It must be
+exact in the type, or it is an error (E0105): `f64` holds every integer up to
+2^53 exactly and `f32` every one up to 2^24, and a larger one only when it has
+no more significant bits than that, as 2^60. This is the literal's type, not a
+conversion: `const n = 12` is an `i64`, and an `i64` value becomes a float only
+with `as`. The literal operands of an operator take the type together, so with
+`x` an `f64`, `7 / 2 * x` divides `7.0` by `2.0`. <!--§4/int-as-float-->
 
 **Conversions.** There are no implicit numeric conversions. `value as T`
 converts between numeric types, and between integers and `char`; nothing else
@@ -467,14 +477,24 @@ each call that leaves its argument out, in the scope where the function is
 declared, so it cannot name another parameter. <!--§8/defaults-->
 
 A named function is a value of a `fn` type wherever one is expected:
-`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. A
-generic function takes its type arguments from the expected type
+`list.sort_by(shorter)`, `items.iter().map(double)`, `const f = double`. Its
+`mut` and `own` parameters are parameters of the same mode in its type:
+`fn bump(mut n: i64)` is a `fn(mut i64)` (section 8.2). A generic function
+takes its type arguments from the expected type
 (`const id: fn(str): str = identity`). An `async fn` is a value of type
 `fn(A): Task<R>`: calling the value starts the task, with copies of its
 arguments, as a call would (section 21). Extern and `@blocking` functions,
-functions with `mut` or `own` parameters or that return a view, and async
-functions with arguments they cannot copy cannot be used this way (E0139);
+functions that return a view, and async functions with `mut` or `own`
+parameters or with arguments they cannot copy cannot be used this way (E0139);
 wrap the call in a closure instead. <!--§8/fn-values-->
+
+A method or another function of a type is a value written after the type's
+name: `on_click: Counter.increment`, `items.iter().map(Shape.area)`. A method
+is a function whose first parameter is its receiver, so a `mut self` method
+with no other parameters is a `fn(mut Counter)`, and `fn add(mut self, own
+line: String)` a `fn(mut Log, own String)`. A generic type's arguments are
+written, `Stack<i64>.clear`, or come from the expected type, as a generic
+function's do. <!--§8/method-values-->
 
 ### 8.1 Parameter modes
 
@@ -525,6 +545,37 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   returned is its success value, and a body that returns only errors or nothing makes it
   `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
   write the type arguments out (E0107). <!--§8.2/generic-inference-->
+- A `fn` type's parameters may be `mut` or `own`, as a function's are:
+  `fn(mut Counter)`, `fn(mut App, own String): bool`. The modes are part of the
+  type, and a call through the value follows them as a call to a named function
+  does (section 8.1): `handler(mut app)`, with `mut` written at the call
+  (E0202), no overlap with the other arguments (E0208), and an `own` argument
+  moved. As for a named function, a `mut` argument is passed by address and an
+  `own` one moved. A `void` parameter is no parameter: `fn(void)` is `fn()`, so
+  a generic `fn(T)` with `T` as `void` is called with no arguments. <!--§8.2/fn-modes-->
+- A closure parameter is written `mut app` or `own x`, as at call sites, or with
+  a type, `mut app: Counter`. With no `fn` type expected, the closure's type has
+  the modes written. Where one is expected, the closure has its modes, and a
+  parameter written `mut` or `own` must have that mode in it (E0215). One
+  written without a mode is `own` where the type says `own`, as a moved argument
+  needs no marker, and read-only where it says `mut`: a closure that changes
+  nothing may be given a value to change, and one that changes it must say so
+  with `mut`, as a call must (E0204, whose fix writes it). <!--§8.2/closure-modes-->
+- A closure's body may be an assignment, as a `match` arm's may:
+  `(mut app) => app.count += 1`. Where the expected result is `void`, an
+  expression body's value is dropped, as an expression statement's is, so
+  `(mut app) => app.items.remove(i)` is a `fn(mut App)`; a `Result` must still
+  be used (E0117). <!--§8.2/closure-bodies-->
+- A function or closure whose parameter is read-only may be used where a `fn`
+  type gives that parameter as `mut` or `own`, since it changes and keeps
+  nothing: `Counter.show`, a `fn(Counter)`, is a `fn(mut Counter)` where one is
+  expected, and a value it is given to own is dropped when it returns. One that
+  changes or keeps an argument is not a value of a type that lends it read-only,
+  nor of one that gives it to keep rather than change, or to change rather than
+  keep (E0215). A named function or a closure written there takes the expected
+  modes; any other `fn` value is wrapped in a new one that calls it, which owns
+  it where the new value is kept, and uses it in place for the length of a call
+  it is passed to. <!--§8.2/fewer-rights-->
 - If the last parameter of a function has type `fn()`, the call may pass it as
   a block after the argument list: `repeat(3) { ... }`, or `ui.row { ... }` when
   there are no other arguments. `return` is not allowed inside a trailing
@@ -537,6 +588,15 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   `own` parameter is **owned**: every variable it uses is moved (or copied, if
   plain) into it when it is made. It cannot capture views. If it captures
   anything, it allocates once. <!--§8.2/owned-->
+- An owned closure that reads a plain field of a variable around it, through
+  fields of structs only, as `item.id` or `item.pos.x`, captures a copy of that
+  field, made when the closure is made, and not the variable. So a handler made
+  in `for item in self.items` may use `item.id`, although `item` is a view it
+  could not keep, and `() => it.id + 1` leaves the rest of an owned `it` where
+  it is. A field reached any other way (by a method, an index, through a box or
+  a `shared` handle), or one that is not plain, is read through the variable,
+  which the closure then captures under the rules above. A borrowed closure, and
+  an async one, refer to the variable as before. <!--§8.2/field-copies-->
 - An owned closure never changes what it captured (E0209). A change would go
   to its own copy, so `var n = 0; const bump = () => { n += 1 }` could never
   change `n`. And since calling a `fn` value changes nothing, any `fn` value
@@ -852,7 +912,9 @@ The rules: <!--§10.3/rules-->
    or a return value. It cannot be a field of a struct or enum you declare,
    the contents of a `shared` value, or captured by an owned closure. To keep
    the data, call `.copy()` to get an owner. (A top-level constant may hold
-   views of literals, such as a `[str; 3]`, which point at static data.) <!--§10.3/short-lived-->
+   views of literals, such as a `[str; 3]`, which point at static data.) An
+   owned closure that reads only plain fields of a view keeps copies of those
+   instead (section 8.2). <!--§10.3/short-lived-->
 2. **The owner is frozen while a view is in use.** From the creation of a view
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
@@ -2413,6 +2475,7 @@ The first codes, each with a worked example in `examples/errors/`: <!--§18/firs
 | `E0201` | Assignment to a `const` | Safe: change `const` to `var` |
 | `E0202` | A `mut` parameter passed without `mut` | Safe: add `mut` at the call |
 | `E0301` | Use of a moved value | Suggestions: use the new owner, or `.copy()` at the move |
+| `E0215` | A parameter mode that does not fit the `fn` type expected: a closure parameter written `mut` or `own` where the type lends it otherwise, or a function that changes or keeps an argument the type lends read-only | Suggestion: remove the closure's `mut` or `own`, or write the one the type says |
 | `E0302` | A view type stored in a field | Suggestion: the owning type |
 | `E0401` | `match` does not cover a case | Suggestion: an arm for each missing case, which stops the program |
 
@@ -3026,9 +3089,11 @@ type         = type_atom [ "?" ]
 type_atom    = path [ "<" type { "," type } ">" ]
              | "[" type "]" | "[" type ";" expr "]"
              | "(" type { "," type } ")"
-             | [ "extern" ] "fn" "(" [ type { "," type } ] ")" [ ":" type ]
+             | "fn" "(" [ fn_param { "," fn_param } ] ")" [ ":" type ]
+             | "extern" "fn" "(" [ type { "," type } ] ")" [ ":" type ]
              | ( "shared" | "weak" ) [ "mut" ] type_atom
              | "*" type_atom | "any" path | "void"
+fn_param     = [ "mut" | "own" ] type
 
 block        = "{" { statement } "}"
 statement    = ( "const" | "var" ) binding [ ":" type ] "=" expr
@@ -3066,11 +3131,12 @@ primary      = literal | NAME | "self" | "(" expr { "," expr } ")"
              | "if" condition "{" expr "}" { "else" "if" condition "{" expr "}" }
                "else" "{" expr "}"
              | "match" expr "{" { arm } "}"
-             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" ( expr | block )
+             | [ "async" ] "(" [ closure_param { "," closure_param } ] ")" "=>" closure_body
              | ( "shared" [ "mut" ] | "weak" ) expr
              | "await" expr
 field_init   = NAME ":" expr | expr [ ":" expr ]
-closure_param = NAME [ ":" type ]
+closure_param = [ "mut" | "own" ] NAME [ ":" type ]
+closure_body = expr | place assign_op expr | block
 argument     = [ NAME ":" ] [ "mut" ] expr
 literal      = INT | FLOAT | CHAR | STRING | C_STRING | "true" | "false" | "null"
 path         = NAME { "." NAME }

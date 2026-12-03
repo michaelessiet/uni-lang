@@ -836,8 +836,22 @@ impl<'a> Parser<'a> {
                 self.expect(Tok::Fn)?;
                 self.expect(Tok::LParen)?;
                 let mut params = vec![];
+                let mut modes = vec![];
                 while !self.at(&Tok::RParen) {
+                    // `fn(mut S, own T)`: a function value may change or take its argument.
+                    let mode_span = self.span();
+                    let mode = if self.eat(&Tok::Mut) {
+                        ParamMode::Mut
+                    } else if self.eat(&Tok::Own) {
+                        ParamMode::Own
+                    } else {
+                        ParamMode::Read
+                    };
+                    if c && mode != ParamMode::Read {
+                        return Err(Diagnostic::new("E0001", "an `extern fn` type takes its parameters by value, so they cannot be `mut` or `own`", mode_span, "remove this"));
+                    }
                     params.push(self.ty()?);
+                    modes.push(mode);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -847,7 +861,7 @@ impl<'a> Parser<'a> {
                 if c {
                     TypeExpr::CFn(params, ret, lo.to(self.prev_span()))
                 } else {
-                    TypeExpr::Fn(params, ret, lo.to(self.prev_span()))
+                    TypeExpr::Fn(params, ret, lo.to(self.prev_span()), modes)
                 }
             }
             Tok::Star => {
@@ -1711,9 +1725,17 @@ impl<'a> Parser<'a> {
         let lo = self.expect(Tok::LParen)?;
         let mut params = vec![];
         while !self.at(&Tok::RParen) {
+            // `(mut s) => ...` and `(own x) => ...`, written as at call sites.
+            let (mode, mode_span) = if self.at(&Tok::Mut) {
+                (ParamMode::Mut, Some(self.advance().span))
+            } else if self.at(&Tok::Own) {
+                (ParamMode::Own, Some(self.advance().span))
+            } else {
+                (ParamMode::Read, None)
+            };
             let name = self.ident()?;
             let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
-            params.push((name, ty));
+            params.push(ClosureParam { mode, mode_span, name, ty });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -1722,7 +1744,18 @@ impl<'a> Parser<'a> {
         self.expect(Tok::FatArrow)?;
         let saved = self.no_struct;
         self.no_struct = false;
-        let body = if self.at(&Tok::LBrace) { ClosureBody::Block(self.block()?) } else { ClosureBody::Expr(self.expr()?) };
+        let body = if self.at(&Tok::LBrace) {
+            ClosureBody::Block(self.block()?)
+        } else {
+            // `(mut app) => app.count += 1`: an assignment is a body, as in a `match` arm,
+            // a statement in a block of its own.
+            let blo = self.span();
+            let e = self.expr()?;
+            match self.assignment(e)? {
+                Stmt::Expr(e) => ClosureBody::Expr(e),
+                st => ClosureBody::Block(Block { stmts: vec![st], span: blo.to(self.prev_span()) }),
+            }
+        };
         self.no_struct = saved;
         Ok(Expr { kind: ExprKind::Closure { params, body: Box::new(body), trailing: false }, span: lo.to(self.prev_span()) })
     }

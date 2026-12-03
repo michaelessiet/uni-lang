@@ -3,5 +3,5 @@ fn bump(mut n: i64) {
 }
 
 fn main() {
-    const f = bump
+    const f: fn(i64) = bump
 }

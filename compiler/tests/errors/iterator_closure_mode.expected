@@ -1,0 +1,6 @@
+error[E0215]: the closure passed to `map` is given each value read-only, so it cannot take `mut x`
+  --> compiler/tests/errors/iterator_closure_mode.uni:3:29
+   |
+ 3 |     print(items.iter().map((mut x) => x * 2).sum())
+   |                             ^^^ declared `mut` here
+suggestion: remove `mut`

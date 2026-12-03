@@ -1,0 +1,20 @@
+struct App {
+    count: i64 = 0
+    title: String = ""
+    on_click: fn(mut App, own String) = (mut a, own s) => a.title = s
+
+    fn reset_count(mut self) {
+        self.count = 0
+    }
+}
+
+fn run(f: fn(mut App), g: fn(own String): i64, h: fn(void)) {
+}
+
+fn main() {
+    var app = App {}
+    run((mut a) => a.count += 1, (own s: String) => s.len, () => print("x"))
+    run(App.reset_count, (s) => s.len, () => {})
+    const scale: f64 = 2
+    const half: f32 = 1 / 2
+}

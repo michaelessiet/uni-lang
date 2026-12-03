@@ -1,0 +1,6 @@
+error[E0208]: `b` is passed as `mut` and also as another argument
+  --> compiler/tests/errors/fn_value_own_overlap.uni:8:14
+   |
+ 8 |     both(mut b, b.names)
+   |              ^ passed as `mut` here
+   |                 ------- also passed here

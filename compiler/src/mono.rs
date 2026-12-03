@@ -122,7 +122,7 @@ fn mangle(p: &Program, t: &Ty) -> String {
         Ty::Arena => "Arena".into(),
         Ty::CNamed(n) => format!("C_{}", n.replace(' ', "_")),
         Ty::CString => "CString".into(),
-        Ty::Fn(ps, r) => format!("Fn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
+        Ty::Fn(ps, r, m) => format!("Fn{}_{}{}_{}", ps.len(), m.mangle(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         Ty::CFn(ps, r) => format!("CFn{}_{}_{}", ps.len(), ps.iter().map(|t| mangle(p, t)).collect::<Vec<_>>().join("_"), mangle(p, r)),
         _ => "void".into(),
     }
@@ -165,13 +165,16 @@ fn finalize(p: &mut Program) {
             continue;
         }
         let ret_ref = f.ret_ref;
-        // Closures take their arguments by value whatever calls them; a task keeps copies of its own.
-        let closure = f.closure.is_some() || f.is_async || f.is_extern;
+        // A task keeps copies of its arguments, and C passes them by value.
+        let by_value = f.is_async || f.is_extern;
+        let closure = f.closure.is_some();
         for &id in &f.params.clone() {
             let l = &mut f.locals[id];
             l.by_ref = match l.kind {
-                // Closures take their arguments by value, whatever calls them.
-                _ if closure => false,
+                _ if by_value => false,
+                // Closures take their arguments as their `fn` type says, whatever calls them:
+                // a `mut` one by address (set when the closure was checked), the rest by value.
+                _ if closure => l.by_ref,
                 LocalKind::Param(ParamMode::Mut) => true,
                 // A returned view must point at the caller's data, so such parameters are passed by address.
                 LocalKind::Param(ParamMode::Read) if ret_ref => !matches!(l.ty, Ty::Slice(_) | Ty::Str),
@@ -194,7 +197,7 @@ impl Mono {
             Ty::Range(e) => Ty::Range(Box::new(self.subst(e, map))),
             Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
-            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
+            Ty::Fn(ps, r, m) => crate::types::fn_ty(ps.iter().map(|t| self.subst(t, map)).collect(), self.subst(r, map), *m),
             Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
             Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
             Ty::Task(e) => Ty::Task(Box::new(self.subst(e, map))),

@@ -1,0 +1,4 @@
+fn main() {
+    const big: f32 = 16777217
+    print(big)
+}

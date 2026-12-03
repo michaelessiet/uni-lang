@@ -1,0 +1,7 @@
+error[E0209]: cannot modify `p.x` inside this closure
+  --> compiler/tests/errors/closure_field_copy_changed.uni:9:9
+   |
+ 7 |     var p = Pos { x: 1, y: 2 }
+   |         - keep state that changes between calls in a `shared mut` value and capture its handle, or in a struct with a `mut self` method
+ 9 |         p.x += 1
+   |         ^^^ this closure keeps its own copy of `p.x`, so the change would not reach the `p.x` declared here

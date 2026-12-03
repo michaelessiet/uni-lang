@@ -1,0 +1,24 @@
+// §8.2/field-copies: an owned closure that reads a plain field of a variable around it captures a
+// copy of the field, made when the closure is made: here of a loop element, a view the closure
+// could not keep. §10.3/short-lived
+struct Row {
+    id: i64
+    title: String
+}
+
+fn printers(rows: [Row]): List<fn(): String> {
+    var out: List<fn(): String> = []
+    for row in rows {
+        out.push(() => "row {row.id}")
+    }
+    return out
+}
+
+fn main() {
+    var rows: List<Row> = [Row { id: 1, title: "a".copy() }, Row { id: 2, title: "b".copy() }]
+    const ps = printers(rows)
+    rows.clear()
+    for p in ps {
+        print(p())
+    }
+}

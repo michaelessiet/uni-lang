@@ -1,0 +1,5 @@
+// §4/int-as-float: an integer literal that the float type cannot hold exactly is an error.
+fn main() {
+    const big: f64 = 9007199254740993
+    print(big)
+}

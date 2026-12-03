@@ -7,7 +7,7 @@ use crate::diag::{edit, edit_distance, Diagnostic};
 use crate::exhaust;
 use crate::ir::{self, Builtin, Coerce, ExprKind as K, LocalKind, ViewSource};
 use crate::source::{Source, Span};
-use crate::types::{show, IntKind, Ty, TypeNames, I64};
+use crate::types::{fn_ty, mode_prefix, show, IntKind, Modes, Ty, TypeNames, I64};
 
 mod stability;
 
@@ -221,6 +221,13 @@ struct Ctx {
     /// Views declared with `const` or `var` from a place that could be named with `mut`
     /// instead, with the keyword, for the fix that says so.
     place_views: Vec<(usize, Span)>,
+    /// A closure's read-only parameters whose `fn` type says `mut`: changing one needs
+    /// `mut` written before it, which the error's fix adds.
+    mut_hints: Vec<usize>,
+    /// For a closure that keeps what it captures: the captures that are a copy of a plain field
+    /// of a variable around it (`item.id`), each with the local of the enclosing context it is
+    /// read from and the struct fields on the way, by struct and index.
+    path_caps: Vec<(usize, usize, Vec<(usize, usize)>)>,
 }
 
 impl Ctx {
@@ -255,6 +262,8 @@ impl Ctx {
             scope: Span::default(),
             inferred: vec![],
             place_views: vec![],
+            mut_hints: vec![],
+            path_caps: vec![],
         }
     }
 }
@@ -1725,7 +1734,7 @@ impl<'a> Checker<'a> {
             Ty::Range(e) => Ty::Range(Box::new(self.subst(e, map))),
             Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
-            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.subst(t, map)).collect(), Box::new(self.subst(r, map))),
+            Ty::Fn(ps, r, m) => fn_ty(ps.iter().map(|t| self.subst(t, map)).collect(), self.subst(r, map), *m),
             Ty::Iter(e) => Ty::Iter(Box::new(self.subst(e, map))),
             Ty::Shared(e, m) => Ty::Shared(Box::new(self.subst(e, map)), *m),
             Ty::Weak(e, m) => Ty::Weak(Box::new(self.subst(e, map)), *m),
@@ -1761,7 +1770,7 @@ impl<'a> Checker<'a> {
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) => self.mentions_params(e),
             Ty::Result(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_params(t)),
-            Ty::Fn(ps, r) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
+            Ty::Fn(ps, r, _) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
             Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.mentions_params(e),
             Ty::Map(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.mentions_params(t))).unwrap_or(false),
@@ -2778,13 +2787,16 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ast::TypeExpr::Fn(params, ret, _) => {
+            ast::TypeExpr::Fn(params, ret, span, modes) => {
+                if params.len() > Modes::MAX && modes.iter().any(|m| *m != ParamMode::Read) {
+                    self.err(Diagnostic::new("E0001", format!("a `fn` type with `mut` or `own` parameters takes at most {} of them", Modes::MAX), *span, "too many parameters"));
+                }
                 let ps = params.iter().map(|t| self.resolve_type(t)).collect();
                 let r = match ret {
                     Some(r) => self.resolve_type(r),
                     None => Ty::Void,
                 };
-                Ty::Fn(ps, Box::new(r))
+                fn_ty(ps, r, Modes::of(modes.iter().copied()))
             }
             ast::TypeExpr::CFn(params, ret, _) => {
                 let mut ps = vec![];
@@ -3197,11 +3209,13 @@ impl<'a> Checker<'a> {
         let n = self.outer.len();
         let p = if j - 1 == n { self.cur.locals[parent].clone() } else { self.outer[j - 1].locals[parent].clone() };
         let c = if j == n { &mut self.cur } else { &mut self.outer[j] };
-        if let Some(&(_, own, _)) = c.captures.iter().find(|x| x.0 == parent) {
+        // A copy of one of its fields (`capture_path_in`) is not the variable.
+        if let Some(&(_, own, _)) = c.captures.iter().find(|x| x.0 == parent && !c.path_caps.iter().any(|p| p.0 == x.1)) {
             return own;
         }
         let by_ref = !c.closure_owned;
-        let base = format!("{}_", p.name.trim_start_matches('_'));
+        // A copy of a field (`item.id`) is named by its path.
+        let base = format!("{}_", p.name.trim_start_matches('_').replace('.', "_"));
         let c_name = unique_c_name(c, base.clone(), &base);
         let id = c.locals.len();
         let sources = if by_ref { p.sources.clone() } else { vec![ViewSource::Owner(id)] };
@@ -3226,6 +3240,109 @@ impl<'a> Checker<'a> {
 
     fn lookup_local(&self, name: &str) -> Option<usize> {
         lookup_in(&self.cur, name)
+    }
+
+    /// `item.id` read in a closure that keeps what it captures, where `item` is a variable of
+    /// an enclosing function and the field is a plain value: the closure captures a copy of the
+    /// field, made when it is made, not the variable, which may be a view it could not keep
+    /// (SPEC.md section 8.2). The path is struct fields only, each one visible here. `None`
+    /// when this does not apply, and the field is then read as any other.
+    fn captured_path(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span) -> Option<ir::Expr> {
+        if self.outer.is_empty() {
+            return None;
+        }
+        let mut names = vec![name];
+        let mut b = base;
+        let root = loop {
+            match &b.kind {
+                ast::ExprKind::Field(inner, n) => {
+                    names.push(n);
+                    b = inner;
+                }
+                ast::ExprKind::Name(root) => break root,
+                _ => return None,
+            }
+        };
+        names.reverse();
+        if self.lookup_local(&root.name).is_some() {
+            return None;
+        }
+        let n = self.outer.len();
+        let (level, id) = (0..n).rev().find_map(|level| lookup_in(&self.outer[level], &root.name).map(|id| (level, id)))?;
+        let ctx = |c: &Self, j: usize| if j == n { (c.cur.closure_owned, c.cur.is_async) } else { (c.outer[j].closure_owned, c.outer[j].is_async) };
+        if !(level + 1..=n).any(|j| ctx(self, j).0) || (level + 1..=n).any(|j| ctx(self, j).1) {
+            return None;
+        }
+        let mut t = self.outer[level].locals[id].ty.clone();
+        let mut steps = vec![];
+        for n in &names {
+            let Ty::Struct(sid) = t else { return None };
+            let fi = self.structs[sid].fields.iter().position(|f| f.name == n.name)?;
+            if !self.member_visible(self.structs[sid].fields[fi].span, self.field_public(sid, fi)) {
+                return None;
+            }
+            steps.push((sid, fi));
+            t = self.structs[sid].fields[fi].ty.clone();
+        }
+        if !is_plain_copy(&t, self) || t.is_poison() {
+            return None;
+        }
+        for (n, &(sid, fi)) in names.iter().zip(&steps) {
+            self.add_ref(Sym::Field(sid, fi), n.span);
+        }
+        let text = format!("{}.{}", root.name, names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join("."));
+        // Through each closure in turn: a borrowed one refers to what it uses, so the path
+        // goes on from its capture of the variable; the first that keeps what it captures
+        // keeps the copy, which those inside it then use.
+        let mut cur = id;
+        let mut rest = steps;
+        for j in level + 1..=n {
+            if ctx(self, j).0 && !rest.is_empty() {
+                cur = self.capture_path_in(j, cur, std::mem::take(&mut rest), &text, t.clone());
+            } else {
+                cur = self.capture_in(j, cur);
+            }
+        }
+        self.cur.local_refs[cur].push(span);
+        let ty = self.cur.locals[cur].ty.clone();
+        let mut e = self.mk(K::Local(cur), ty, root.span);
+        for &(sid, fi) in &rest {
+            let ft = self.structs[sid].fields[fi].ty.clone();
+            e = self.mk(K::Field(Box::new(e), fi), ft, span);
+        }
+        e.span = span;
+        Some(e)
+    }
+
+    /// A copy of the plain field at `steps` of local `parent` of context `j - 1`, captured by
+    /// closure `j`, which keeps what it captures. One capture for each path, however often
+    /// the closure reads it.
+    fn capture_path_in(&mut self, j: usize, parent: usize, steps: Vec<(usize, usize)>, text: &str, ty: Ty) -> usize {
+        let n = self.outer.len();
+        let p = if j - 1 == n { self.cur.locals[parent].clone() } else { self.outer[j - 1].locals[parent].clone() };
+        let c = if j == n { &mut self.cur } else { &mut self.outer[j] };
+        if let Some(&(own, _, _)) = c.path_caps.iter().find(|x| x.1 == parent && x.2 == steps) {
+            return own;
+        }
+        let base = format!("{}_", text.trim_start_matches('_').replace('.', "_"));
+        let c_name = unique_c_name(c, base.clone(), &base);
+        let id = c.locals.len();
+        c.locals.push(ir::Local {
+            name: text.to_string(),
+            ty,
+            c_name,
+            kind: LocalKind::Capture(false),
+            mutable: false,
+            by_ref: false,
+            decl: p.decl,
+            kw: None,
+            sources: vec![ViewSource::Owner(id)],
+        });
+        c.local_refs.push(vec![]);
+        c.local_loops.push(0);
+        c.captures.push((parent, id, false));
+        c.path_caps.push((id, parent, steps));
+        id
     }
 
     fn push_scope(&mut self) {
@@ -4109,7 +4226,16 @@ impl<'a> Checker<'a> {
                     format!("cannot modify `{}` because it is a read-only parameter", l.name)
                 };
                 let mut d = Diagnostic::new("E0204", msg, span, action.map(|a| a.to_string()).unwrap_or("modified here".into()));
-                d = d.related(l.decl, if l.name == "self" { "declared read-only here; write `mut self` to allow changes" } else { "declared read-only here; write `mut` before it to allow changes" });
+                if self.cur.mut_hints.contains(&root) {
+                    // A closure given a value to change, which must say so, as a call does.
+                    let line = self.line_of(l.decl);
+                    d = d.related(l.decl, "declared without `mut`; the `fn` type expected lends it to be changed, which the closure must say, as a call does").fix(
+                        format!("change `{}` to `mut {}` on line {}", l.name, l.name, line),
+                        vec![edit(Span::empty_at(l.decl.lo), "mut ")],
+                    );
+                } else {
+                    d = d.related(l.decl, if l.name == "self" { "declared read-only here; write `mut self` to allow changes" } else { "declared read-only here; write `mut` before it to allow changes" });
+                }
                 self.err(d);
                 false
             }
@@ -4707,6 +4833,12 @@ impl<'a> Checker<'a> {
         if !self.is_owned(&e.ty) || e.ty.is_poison() {
             return e;
         }
+        // A `fn` value that is kept with other modes owns the value it calls.
+        if let K::Coerce(Coerce::FnModes(false), _) = &e.kind {
+            let ir::Expr { kind: K::Coerce(_, inner), ty, span } = e else { unreachable!() };
+            let inner = self.consume(*inner);
+            return self.mk(K::Coerce(Coerce::FnModes(true), Box::new(inner)), ty, span);
+        }
         if matches!(e.ty, Ty::Shared(..) | Ty::Weak(..) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_)) {
             // A handle stays usable: taking it copies it, unless this is the source's last use.
             let cat = self.category(&e);
@@ -5016,6 +5148,7 @@ impl<'a> Checker<'a> {
             (Ty::Ptr(_), Ty::Ptr(v)) if **v == Ty::Void => true,
             (Ty::Ptr(n), Ty::Ptr(_) | Ty::CFn(..)) if **n == Ty::Never => true,
             (Ty::List(a), Ty::Slice(b)) | (Ty::Array(a, _), Ty::Slice(b)) => a == b,
+            (Ty::Fn(a, r1, m1), Ty::Fn(b, r2, m2)) => a == b && r1 == r2 && m1.fits(*m2),
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => true,
             (f, Ty::Option(inner)) => self.can_coerce(f, inner),
             (f, Ty::Result(v, e)) => self.can_coerce(f, v) || f == &**e,
@@ -5117,6 +5250,28 @@ impl<'a> Checker<'a> {
                 return ir::Expr::poison(span);
             }
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => return self.mk(K::Coerce(Coerce::ArraySlice, Box::new(e)), target.clone(), span),
+            // A function with fewer rights than the type gives: one that changes and keeps
+            // nothing may be given a value to change or to keep.
+            (Ty::Fn(a, r1, m1), Ty::Fn(b, r2, m2)) if a == b && r1 == r2 => {
+                if m1.fits(*m2) {
+                    return self.mk(K::Coerce(Coerce::FnModes(false), Box::new(e)), target.clone(), span);
+                }
+                let k = (0..a.len()).find(|&k| m1.get(k) != m2.get(k) && m1.get(k) != ParamMode::Read).unwrap_or(0);
+                let (found, want) = (self.show(&e.ty), self.show(target));
+                let has = if m1.get(k) == ParamMode::Mut { "changes" } else { "keeps" };
+                let given = match m2.get(k) {
+                    ParamMode::Read => "lends it read-only",
+                    ParamMode::Mut => "lends it to be changed, not kept",
+                    ParamMode::Own => "gives it to keep, not to change in the caller's place",
+                };
+                self.err(Diagnostic::new(
+                    "E0215",
+                    format!("expected `{}`, found `{}`", want, found),
+                    span,
+                    format!("this function {} its argument {}, but the type expected {}", has, k + 1, given),
+                ));
+                return ir::Expr::poison(span);
+            }
             (Ty::Boxed(a), t) if self.can_coerce(a, t) => {
                 // A box's copy used where its value is wanted: copy just the value.
                 if let K::Builtin(Builtin::Copy, args) = &e.kind {
@@ -5461,7 +5616,7 @@ impl<'a> Checker<'a> {
                 // A closure where a C function pointer is expected: checked as a `fn` of the
                 // same signature, then made one if it captures nothing.
                 Some(Ty::CFn(ps, r)) => {
-                    let fty = Ty::Fn(ps.clone(), r.clone());
+                    let fty = Ty::Fn(ps.clone(), r.clone(), Modes::READ);
                     // Checked as borrowed, so that capturing anything is the one error.
                     self.borrow_closure = true;
                     let c = self.closure(params, body, *trailing, span, Some(&fty));
@@ -5522,14 +5677,29 @@ impl<'a> Checker<'a> {
         let target = exp.map(literal_target).cloned();
         let kind = match &target {
             Some(Ty::Int(k)) => *k,
-            Some(Ty::F32) | Some(Ty::F64) => {
-                let shown = self.show(target.as_ref().unwrap());
-                let fixed = format!("{}{}.0", if neg { "-" } else { "" }, text);
-                self.err(
-                    Diagnostic::new("E0101", format!("expected `{}`, found an integer", shown), span, format!("{} `{}` is needed here", article(&shown), shown))
-                        .fix(format!("write `{}`", fixed), vec![edit(span, fixed.clone())]),
-                );
-                return ir::Expr::poison(span);
+            // Where a float is expected, an integer literal is a literal of that type
+            // (SPEC.md section 4): `gap: 12`, `x * 2`. Not a conversion: it must be exact.
+            Some(t @ (Ty::F32 | Ty::F64)) => {
+                let exact = match t {
+                    Ty::F32 => (value as f32) as i128 == value,
+                    _ => (value as f64) as i128 == value,
+                };
+                if !exact {
+                    let shown = self.show(t);
+                    let (bits, limit) = if *t == Ty::F32 { (24, "16777216") } else { (53, "9007199254740992") };
+                    let written = format!("{}{}", if neg { "-" } else { "" }, text);
+                    let near = if *t == Ty::F32 { format!("{}", (value as f32) as i128) } else { format!("{}", (value as f64) as i128) };
+                    self.err(
+                        Diagnostic::new("E0105", format!("`{}` cannot be held exactly in `{}`", written, shown), span, format!("`{}` would hold {} instead", shown, near))
+                            .suggestion(
+                                format!("`{}` holds every integer up to {} (2^{}) exactly; to take the nearest value, write `{}.0`", shown, limit, bits, text),
+                                vec![edit(Span::empty_at(span.hi), ".0")],
+                            ),
+                    );
+                    return ir::Expr::poison(span);
+                }
+                let lit = format!("{}{}.0", if neg { "-" } else { "" }, v);
+                return self.mk(K::Float(lit), t.clone(), span);
             }
             _ => IntKind::I64,
         };
@@ -5727,7 +5897,7 @@ impl<'a> Checker<'a> {
     fn closure_to_c_fn(&mut self, c: ir::Expr) -> ir::Expr {
         let span = c.span;
         let (ps, r) = match &c.ty {
-            Ty::Fn(ps, r) => (ps.clone(), r.clone()),
+            Ty::Fn(ps, r, m) if m.all_read() => (ps.clone(), r.clone()),
             _ => return c,
         };
         let K::Closure(lit) = &c.kind else { return c };
@@ -5748,8 +5918,14 @@ impl<'a> Checker<'a> {
         self.mk(K::CFnRef(fid), Ty::CFn(ps, r), span)
     }
 
-    /// A named function used as a value, as in `items.sort_by(shorter)`.
+    /// A named function used as a value, as in `items.sort_by(shorter)`, or a method, as in
+    /// `on_click: Counter.increment`: a function whose first parameter is its receiver.
+    /// `subst` holds the type arguments its type gives a method (`Stack<i64>.clear`).
     fn fn_value(&mut self, f: usize, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
+        self.fn_value_with(f, id, span, exp, HashMap::new())
+    }
+
+    fn fn_value_with(&mut self, f: usize, id: &ast::Ident, span: Span, exp: Option<&Ty>, mut subst: HashMap<u32, Ty>) -> ir::Expr {
         if let Some(Ty::CFn(..)) = exp {
             return self.c_fn_value(f, id, span);
         }
@@ -5762,8 +5938,8 @@ impl<'a> Checker<'a> {
             Some("it is `@blocking`, which a `fn` value cannot say; wrap the call in a closure")
         } else if info.ret_ref {
             Some("it returns a view (`&T`)")
-        } else if info.params.iter().any(|p| p.mode != ParamMode::Read) {
-            Some("it has a `mut` or `own` parameter, and `fn` values take their arguments read-only")
+        } else if info.params.len() > Modes::MAX && info.params.iter().any(|p| p.mode != ParamMode::Read) {
+            Some("it has more than 32 parameters, some of them `mut` or `own`; wrap the call in a closure")
         } else {
             None
         };
@@ -5772,21 +5948,25 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         let params: Vec<Ty> = info.params.iter().map(|p| p.ty.clone()).collect();
+        let own_modes = Modes::of(info.params.iter().map(|p| p.mode));
         // Calling an async function as a value starts its task.
         let ret = if info.is_async { Ty::Task(Box::new(info.ret.clone())) } else { info.ret.clone() };
         let tparams = info.tparams.clone();
-        let mut subst = HashMap::new();
-        if !tparams.is_empty() {
+        let expected = exp.map(|t| match t {
+            Ty::Option(i) => &**i,
+            o => o,
+        });
+        let expected = match expected {
+            Some(Ty::Fn(eps, er, em)) => Some((eps.clone(), er.clone(), *em)),
+            _ => None,
+        };
+        if tparams.iter().any(|p| !subst.contains_key(p)) {
             // The type arguments come from the `fn` type the value is used as.
-            if let Some(Ty::Fn(eps, er)) = exp.map(|t| match t {
-                Ty::Option(i) => &**i,
-                o => o,
-            }) {
-                let (eps, er) = (eps.clone(), er.clone());
-                for (p, e) in params.iter().zip(&eps) {
+            if let Some((eps, er, _)) = &expected {
+                for (p, e) in params.iter().zip(eps) {
                     self.unify(p, e, &mut subst, &tparams);
                 }
-                self.unify(&ret, &er, &mut subst, &tparams);
+                self.unify(&ret, er, &mut subst, &tparams);
             }
             if tparams.iter().any(|p| !subst.contains_key(p)) {
                 self.err(Diagnostic::new("E0107", format!("cannot tell the type arguments of `{}` here", id.name), span, format!("use it where a `fn` type is expected, or write them out in a closure: `(x) => {}(x)`", id.name)));
@@ -5796,7 +5976,33 @@ impl<'a> Checker<'a> {
         let params: Vec<Ty> = params.iter().map(|t| self.subst(t, &subst)).collect();
         let ret = self.subst(&ret, &subst);
         let targs: Vec<Ty> = tparams.iter().map(|p| subst[p].clone()).collect();
-        self.mk(K::FnRef(f, targs), Ty::Fn(params, Box::new(ret)), span)
+        // Where a `fn` type is expected, the value takes its modes, when each parameter has
+        // the same mode or is read-only: a function that changes and keeps nothing may be
+        // given a value to change or to keep. The wrapper the value calls bridges the two.
+        let modes = match &expected {
+            Some((eps, _, em)) if eps.len() == params.len() && own_modes != *em => {
+                if !own_modes.fits(*em) {
+                    let k = (0..params.len()).find(|&k| own_modes.get(k) != em.get(k) && own_modes.get(k) != ParamMode::Read).unwrap_or(0);
+                    let p = &self.fns[f].params[k];
+                    let (pname, pmode, pspan) = (p.name.clone(), p.mode, p.span);
+                    let want = em.get(k);
+                    let shown = self.show(&fn_ty(eps.clone(), ret.clone(), *em));
+                    let has = if pmode == ParamMode::Mut { format!("changes its argument `{}`", pname) } else { format!("keeps its argument `{}`", pname) };
+                    let given = match want {
+                        ParamMode::Read => "lends it read-only",
+                        ParamMode::Mut => "lends it to be changed, not kept",
+                        ParamMode::Own => "gives it to keep, not to change in the caller's place",
+                    };
+                    let d = Diagnostic::new("E0215", format!("`{}` {}, but the `{}` expected here {}", id.name, has, shown, given), span, format!("a `{}` is expected here", shown))
+                        .related(pspan, format!("declared `{}{}` here", mode_prefix(pmode), pname));
+                    self.err(d);
+                    return ir::Expr::poison(span);
+                }
+                *em
+            }
+            _ => own_modes,
+        };
+        self.mk(K::FnRef(f, targs), fn_ty(params, ret, modes), span)
     }
 
     fn name_value(&mut self, id: &ast::Ident, span: Span, exp: Option<&Ty>) -> ir::Expr {
@@ -6109,7 +6315,35 @@ impl<'a> Checker<'a> {
             self.err(Diagnostic::new("E0505", format!("module `{}` has no item `{}`", m, name.name), name.span, "not provided"));
             return ir::Expr::poison(span);
         }
-        if let Some(t) = self.type_of_name(base) {
+        // `Stack<i64>.clear`: a method of a generic struct, its type arguments written.
+        let written_struct = match &base.kind {
+            ast::ExprKind::TypePath { name: tn, args } if matches!(self.globals.get(&tn.name), Some(Sym::Struct(_))) && self.lookup_local(&tn.name).is_none() => {
+                Some(self.resolve_type(&ast::TypeExpr::Named { name: tn.clone(), args: args.clone(), span: base.span }))
+            }
+            _ => None,
+        };
+        if let Some(t) = written_struct.or_else(|| self.type_of_name(base)) {
+            // `Counter.increment`: a method, or a function of the type, as a value.
+            let method = match &t {
+                Ty::Struct(sid) => self.structs[*sid].methods.get(&name.name).copied(),
+                Ty::Enum(eid) => self.enums[*eid].methods.get(&name.name).copied(),
+                _ => None,
+            };
+            if let Some(f) = method {
+                self.add_ref(Sym::Fn(f), name.span);
+                self.check_fn_visible(f, name.span, "used here");
+                // A generic type written without its type arguments takes them from the `fn`
+                // type expected, as a generic function does.
+                let written = !matches!(base.kind, ast::ExprKind::Name(_));
+                let subst = match &t {
+                    Ty::Struct(sid) if written || self.structs[*sid].tparams.is_empty() => self.struct_subst(*sid),
+                    Ty::Enum(eid) if written || self.enums[*eid].tparams.is_empty() => self.enum_subst(*eid),
+                    _ => HashMap::new(),
+                };
+                let tn = self.show(&t);
+                let id = ast::Ident { name: format!("{}.{}", tn, name.name), span: name.span };
+                return self.fn_value_with(f, &id, span, _exp, subst);
+            }
             let t = match t {
                 Ty::Enum(tid) if !self.enums[tid].tparams.is_empty() => match self.enum_target(tid, _exp) {
                     Some(i) => Ty::Enum(i),
@@ -6144,6 +6378,9 @@ impl<'a> Checker<'a> {
             let tn = self.show(&t);
             self.err(Diagnostic::new("E0103", format!("`{}` has no constant `{}`", tn, name.name), name.span, "call a function with `()`, or use a value of this type"));
             return ir::Expr::poison(span);
+        }
+        if let Some(e) = self.captured_path(base, name, span) {
+            return e;
         }
         let b = self.expr(base, None);
         let b = self.auto_deref(b);
@@ -7296,6 +7533,15 @@ impl<'a> Checker<'a> {
                 match (&v.kind, &ty) {
                     (K::Int(n), Ty::Int(k)) if *n >= k.min() && *n <= k.max() => v.ty = ty.clone(),
                     (K::Float(_), Ty::F32 | Ty::F64) => v.ty = ty.clone(),
+                    // `if c { 0 } else { x }` with `x` a float: the literal is one too, when exact.
+                    (K::Int(n), Ty::F32) if (*n as f32) as i128 == *n => {
+                        v.kind = K::Float(format!("{}.0", n));
+                        v.ty = ty.clone();
+                    }
+                    (K::Int(n), Ty::F64) if (*n as f64) as i128 == *n => {
+                        v.kind = K::Float(format!("{}.0", n));
+                        v.ty = ty.clone();
+                    }
                     _ => {}
                 }
             }
@@ -8269,16 +8515,18 @@ impl<'a> Checker<'a> {
     }
 
     /// A call through a `fn` value: `f(x)` where `f` is a variable, or any expression of `fn` type.
+    /// Its arguments follow the modes of its type as a named function's follow its parameters'
+    /// (SPEC.md section 8.1): `mut` written at the call and the place changed, `own` moved.
     fn call_value(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> ir::Expr {
         let f = self.expr(callee, None);
         // A function behind a `shared` handle or a `Box` is called directly.
         let f = if matches!(&f.ty, Ty::Shared(t, _) | Ty::Boxed(t) if matches!(**t, Ty::Fn(..))) { self.auto_deref(f) } else { f };
-        let (params, ret) = match &f.ty {
-            Ty::Fn(ps, r) => (ps.clone(), (**r).clone()),
+        let (params, ret, modes) = match &f.ty {
+            Ty::Fn(ps, r, m) => (ps.clone(), (**r).clone(), *m),
             Ty::CFn(ps, r) => {
                 // C code, through a pointer nothing checks: it may be null, or wrong.
                 self.need_unsafe("calling a C function pointer", span);
-                (ps.clone(), (**r).clone())
+                (ps.clone(), (**r).clone(), Modes::READ)
             }
             Ty::Poison => {
                 for a in args {
@@ -8296,16 +8544,66 @@ impl<'a> Checker<'a> {
             self.arity_error("this function value", params.len(), args.len(), span);
             return ir::Expr::poison(span);
         }
+        let callee_text = self.text(callee.span).to_string();
+        let fname = if callee_text.len() <= 32 && !callee_text.contains('\n') { format!("`{}`", callee_text) } else { "this function value".to_string() };
         let mut out = vec![];
-        for (a, pt) in args.iter().zip(&params) {
-            self.no_named(a);
-            if matches!(a.value.kind, ast::ExprKind::Closure { .. }) && matches!(pt, Ty::Fn(..)) {
+        for (i, (a, pt)) in args.iter().zip(&params).enumerate() {
+            if let Some(n) = &a.name {
+                self.err(Diagnostic::new("E0103", "this function's arguments cannot be named", n.span, "remove the name"));
+            }
+            let mode = modes.get(i);
+            if mode == ParamMode::Mut {
+                let v = self.expr(&a.value, Some(pt));
+                if v.ty.is_poison() || pt.is_poison() {
+                    out.push(ir::Arg { expr: v, mode });
+                    continue;
+                }
+                if a.mut_span.is_none() {
+                    let text = self.text(a.value.span);
+                    let line = self.line_of(a.value.span);
+                    self.err(
+                        Diagnostic::new("E0202", format!("{} modifies its argument, so the call must say `mut`", fname), a.value.span, "passed without `mut`")
+                            .related(callee.span, format!("its type, `{}`, takes it as `mut`", self.show(&f.ty)))
+                            .fix(format!("change `{}` to `mut {}` on line {}", text, text, line), vec![edit(a.value.span, format!("mut {}", text))]),
+                    );
+                }
+                if v.ty != *pt {
+                    let want = self.show(pt);
+                    let found = self.show(&v.ty);
+                    self.err(Diagnostic::new("E0101", format!("expected `{}`, found `{}`", want, found), a.value.span, format!("a `mut` argument must be exactly {} `{}`", article(&want), want)));
+                    out.push(ir::Arg { expr: ir::Expr::poison(a.value.span), mode });
+                    continue;
+                }
+                if !is_place(&v) {
+                    self.err(Diagnostic::new("E0205", "only a variable or one of its fields can be passed as `mut`", a.value.span, "this is a temporary value"));
+                    out.push(ir::Arg { expr: ir::Expr::poison(a.value.span), mode });
+                    continue;
+                }
+                if a.mut_span.is_some() {
+                    self.check_mutable(&v, a.value.span, Some(&format!("{} modifies it here", fname)));
+                }
+                out.push(ir::Arg { expr: v, mode });
+                continue;
+            }
+            if let Some(m) = a.mut_span {
+                let what = if mode == ParamMode::Own { "takes this argument" } else { "does not modify this argument" };
+                self.err(
+                    Diagnostic::new("E0203", format!("{} {}, so the call must not say `mut`", fname, what), m, "remove `mut`")
+                        .fix("remove `mut`", vec![edit(Span { lo: m.lo, hi: a.value.span.lo }, "")]),
+                );
+            }
+            if mode == ParamMode::Read && matches!(a.value.kind, ast::ExprKind::Closure { .. }) && matches!(pt, Ty::Fn(..)) {
                 self.borrow_closure = true;
             }
             let v = self.expr(&a.value, Some(pt));
-            let v = self.element_views(v, pt);
-            out.push(self.coerce(v, pt));
+            self.borrow_closure = false;
+            let v = if mode == ParamMode::Read { self.element_views(v, pt) } else { v };
+            let v = self.coerce(v, pt);
+            let v = if mode == ParamMode::Own { self.consume(v) } else { v };
+            out.push(ir::Arg { expr: v, mode });
         }
+        self.mut_overlap(&mut out, span);
+        let out = out.into_iter().map(|a| a.expr).collect();
         self.mk(K::CallValue(Box::new(f), out), ret, span)
     }
 
@@ -8313,11 +8611,24 @@ impl<'a> Checker<'a> {
     /// `async (a) => body`. The body becomes a hidden async function that takes the closure's
     /// parameters and then what it captures; the closure itself is `(a) => hidden(a, captures)`.
     /// So each call starts a task with its own copies, which may outlive the closure.
-    fn async_closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, span: Span, exp: Option<&Ty>) -> ir::Expr {
+    fn async_closure(&mut self, params: &[ast::ClosureParam], body: &ast::ClosureBody, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let borrowed = std::mem::take(&mut self.borrow_closure);
         self.spawn_closure = false;
+        // A task keeps its arguments until it finishes, after the call that started it.
+        let exp_modes = match exp {
+            Some(Ty::Fn(_, _, m)) => *m,
+            _ => Modes::READ,
+        };
+        for (i, p) in params.iter().enumerate() {
+            let m = if p.mode != ParamMode::Read { p.mode } else { exp_modes.get(i) };
+            if m != ParamMode::Read {
+                let word = if m == ParamMode::Mut { "mut" } else { "own" };
+                self.err(Diagnostic::new("E0705", format!("an async closure cannot take `{} {}`", word, p.name.name), p.mode_span.unwrap_or(p.name.span), "each task it starts keeps a copy of its arguments until it finishes"));
+                return ir::Expr::poison(span);
+            }
+        }
         let (exp_params, exp_ret) = match exp {
-            Some(Ty::Fn(ps, r)) if ps.len() == params.len() => match &**r {
+            Some(Ty::Fn(ps, r, _)) if ps.len() == params.len() => match &**r {
                 Ty::Task(inner) => (Some(ps.clone()), Some((**inner).clone())),
                 r if r.is_poison() => (Some(ps.clone()), None),
                 r => {
@@ -8326,7 +8637,7 @@ impl<'a> Checker<'a> {
                     return ir::Expr::poison(span);
                 }
             },
-            Some(Ty::Fn(ps, _)) => {
+            Some(Ty::Fn(ps, _, _)) => {
                 let n = ps.len();
                 self.err(Diagnostic::new(
                     "E0136",
@@ -8343,8 +8654,9 @@ impl<'a> Checker<'a> {
         // parameters, and each copy of the closure calls the matching copy of it.
         let tparams = self.cur.tparams.clone();
         let mut ptys = vec![];
-        for (i, (name, t)) in params.iter().enumerate() {
-            let ty = match (t, &exp_params) {
+        for (i, p) in params.iter().enumerate() {
+            let name = &p.name;
+            let ty = match (&p.ty, &exp_params) {
                 (Some(t), _) => self.resolve_type(t),
                 (None, Some(ps)) => ps[i].clone(),
                 (None, None) => {
@@ -8365,7 +8677,8 @@ impl<'a> Checker<'a> {
         let c_name = format!("uni_closure_{}_{}_task", self.closure_home.0, self.closure_home.1);
         let hidden = format!("async closure {}", self.closure_count);
         let mut infos = vec![];
-        for ((name, _), ty) in params.iter().zip(&ptys) {
+        for (p, ty) in params.iter().zip(&ptys) {
+            let name = &p.name;
             let copied = self.closure_task_copy(ty);
             if copied.is_none() && !is_plain_copy(ty, self) && !ty.is_poison() {
                 let shown = self.show(ty);
@@ -8415,7 +8728,7 @@ impl<'a> Checker<'a> {
         self.outer.push(saved);
         let saved_ref = std::mem::replace(&mut self.cur_ret_ref, false);
         let mut pids = vec![];
-        for (i, (name, _)) in params.iter().enumerate() {
+        for (i, name) in params.iter().map(|p| &p.name).enumerate() {
             let (ty, mode) = match &self.fns[fid].params[i].copied {
                 Some(t) => (t.clone(), ParamMode::Own),
                 None => (ptys[i].clone(), ParamMode::Read),
@@ -8518,7 +8831,7 @@ impl<'a> Checker<'a> {
         }
         // The closure: `(a) => hidden(a, captures)`.
         let name_of = |n: &ast::Ident| ast::Arg { name: None, mut_span: None, value: ast::Expr { kind: ast::ExprKind::Name(n.clone()), span: n.span } };
-        let mut args: Vec<ast::Arg> = params.iter().map(|(n, _)| name_of(n)).collect();
+        let mut args: Vec<ast::Arg> = params.iter().map(|p| name_of(&p.name)).collect();
         args.extend(cap_names.iter().map(name_of));
         let hidden_name = ast::Ident { name: hidden.clone(), span };
         let callee = if tparams.is_empty() {
@@ -8529,7 +8842,7 @@ impl<'a> Checker<'a> {
             ast::Expr { kind: ast::ExprKind::TypePath { name: hidden_name, args }, span }
         };
         let call = ast::ClosureBody::Expr(ast::Expr { kind: ast::ExprKind::Call { callee: Box::new(callee), args }, span });
-        let fty = Ty::Fn(ptys, Box::new(Ty::Task(Box::new(ret))));
+        let fty = Ty::Fn(ptys, Box::new(Ty::Task(Box::new(ret))), Modes::READ);
         self.globals.insert(hidden.clone(), Sym::Fn(fid));
         self.borrow_closure = borrowed;
         let value = self.closure(params, &call, false, span, Some(&fty));
@@ -8537,13 +8850,13 @@ impl<'a> Checker<'a> {
         value
     }
 
-    fn closure(&mut self, params: &[(ast::Ident, Option<ast::TypeExpr>)], body: &ast::ClosureBody, trailing: bool, span: Span, exp: Option<&Ty>) -> ir::Expr {
+    fn closure(&mut self, params: &[ast::ClosureParam], body: &ast::ClosureBody, trailing: bool, span: Span, exp: Option<&Ty>) -> ir::Expr {
         let borrowed = std::mem::take(&mut self.borrow_closure) || trailing;
         let for_spawn = std::mem::take(&mut self.spawn_closure);
         let blocking = if for_spawn { Blocking::Allowed } else { self.cur.blocking };
-        let (exp_params, exp_ret) = match exp {
-            Some(Ty::Fn(ps, r)) if ps.len() == params.len() => (Some(ps.clone()), Some((**r).clone())),
-            Some(Ty::Fn(ps, _)) => {
+        let (exp_params, exp_ret, exp_modes) = match exp {
+            Some(Ty::Fn(ps, r, m)) if ps.len() == params.len() => (Some(ps.clone()), Some((**r).clone()), Some(*m)),
+            Some(Ty::Fn(ps, _, _)) => {
                 let n = ps.len();
                 self.err(Diagnostic::new(
                     "E0136",
@@ -8553,26 +8866,34 @@ impl<'a> Checker<'a> {
                 ));
                 return ir::Expr::poison(span);
             }
-            _ => (None, None),
+            _ => (None, None, None),
         };
+        // With nothing expected of its result, a body's value is dropped, as an expression
+        // statement's is: `(mut app) => app.items.remove(i)` is a `fn(mut App)`.
+        let drop_value = exp_ret == Some(Ty::Void) && matches!(body, ast::ClosureBody::Expr(_));
         let (start_ret, exp_ret) = closure_ret_start(exp_ret);
         let mut ptys = vec![];
-        for (i, (name, t)) in params.iter().enumerate() {
-            let ty = match (t, &exp_params) {
+        for (i, p) in params.iter().enumerate() {
+            let ty = match (&p.ty, &exp_params) {
                 (Some(t), _) => self.resolve_type(t),
                 (None, Some(ps)) => ps[i].clone(),
                 (None, None) => {
                     self.err(Diagnostic::new(
                         "E0107",
-                        format!("cannot tell the type of closure parameter `{}`", name.name),
-                        name.span,
-                        format!("write it out, as in `({}: i64) => ...`", name.name),
+                        format!("cannot tell the type of closure parameter `{}`", p.name.name),
+                        p.name.span,
+                        format!("write it out, as in `({}{}: i64) => ...`", mode_prefix(p.mode), p.name.name),
                     ));
                     Ty::Poison
                 }
             };
             ptys.push(ty);
         }
+        // The modes of the closure's type, and how its body may use each parameter: as
+        // written, except that `own` may be left out, as at call sites, and a parameter
+        // written without `mut` where `mut` is expected is read-only, which the closure may
+        // be, as it changes nothing.
+        let (modes, local_modes) = self.closure_modes(params, &ptys, exp_modes, exp);
         self.closure_count += 1;
         let fid = self.fns.len();
         self.closure_home.1 += 1;
@@ -8616,12 +8937,24 @@ impl<'a> Checker<'a> {
         self.outer.push(saved);
         let saved_ref = std::mem::replace(&mut self.cur_ret_ref, false);
         let mut pids = vec![];
-        for ((name, _), ty) in params.iter().zip(&ptys) {
-            let id = self.new_local(&name.name, ty.clone(), LocalKind::Param(ParamMode::Read), false, name.span, None);
-            self.cur.locals[id].sources = vec![ViewSource::Param];
+        for (i, (p, ty)) in params.iter().zip(&ptys).enumerate() {
+            let mode = local_modes[i];
+            let id = self.new_local(&p.name.name, ty.clone(), LocalKind::Param(mode), mode != ParamMode::Read, p.name.span, None);
+            self.cur.locals[id].sources = if mode == ParamMode::Own { vec![ViewSource::Owner(id)] } else { vec![ViewSource::Param] };
+            // A `mut` parameter, and a read-only one where the type says `mut`, is a pointer.
+            self.cur.locals[id].by_ref = modes.get(i) == ParamMode::Mut;
+            if mode == ParamMode::Read && modes.get(i) == ParamMode::Mut {
+                self.cur.mut_hints.push(id);
+            }
             pids.push(id);
         }
         let block = match body {
+            ast::ClosureBody::Expr(e) if drop_value => {
+                let stmt = ast::Stmt::Expr(e.clone());
+                let mut out = vec![];
+                self.stmt(&stmt, &mut out);
+                ir::Block { stmts: out }
+            }
             ast::ClosureBody::Expr(e) => {
                 let v = match &exp_ret {
                     Some(r) => self.expr_as(e, r),
@@ -8664,12 +8997,26 @@ impl<'a> Checker<'a> {
         // What the closure captures, as values of the enclosing function.
         let mut inits = vec![];
         let mut caps = vec![];
-        for &(parent, own, by_ref) in &ctx.captures {
+        // Copies of fields first, read before any capture moves the variable they are in.
+        let mut order: Vec<(usize, usize, bool)> = ctx.captures.clone();
+        order.sort_by_key(|&(_, own, _)| !ctx.path_caps.iter().any(|x| x.0 == own));
+        for &(parent, own, by_ref) in &order {
             let pty = self.cur.locals[parent].ty.clone();
             // Point at the first use inside the closure.
             let at = ctx.local_refs.get(own).and_then(|r| r.first().copied()).unwrap_or(span);
             let place = self.mk(K::Local(parent), pty.clone(), at);
             self.cur.local_refs[parent].push(span);
+            if let Some((_, _, steps)) = ctx.path_caps.iter().find(|x| x.0 == own) {
+                // `item.id`: a copy of the field, made now.
+                let mut e = place;
+                for &(sid, fi) in steps {
+                    let ft = self.structs[sid].fields[fi].ty.clone();
+                    e = self.mk(K::Field(Box::new(e), fi), ft, at);
+                }
+                inits.push(e);
+                caps.push((own, false));
+                continue;
+            }
             if by_ref {
                 inits.push(place);
             } else {
@@ -8678,10 +9025,13 @@ impl<'a> Checker<'a> {
                 if is_view_type(&pty) || view_local {
                     let name = self.cur.locals[parent].name.clone();
                     let decl = self.cur.locals[parent].decl;
-                    self.err(
-                        Diagnostic::new("E0307", format!("this closure keeps `{}`, which is a view, so it cannot outlive it", name), span, "a returned or stored closure owns what it captures")
-                            .related(decl, format!("`{}` refers to data owned elsewhere; capture a `.copy()` instead", name)),
-                    );
+                    // A struct's plain fields would have been copied: say so.
+                    let note = if matches!(pty, Ty::Struct(_)) {
+                        format!("`{}` refers to data owned elsewhere; capture a `.copy()` of what the closure needs instead (it copies the plain fields it reads, such as numbers, by itself)", name)
+                    } else {
+                        format!("`{}` refers to data owned elsewhere; capture a `.copy()` instead", name)
+                    };
+                    self.err(Diagnostic::new("E0307", format!("this closure keeps `{}`, which is a view, so it cannot outlive it", name), span, "a returned or stored closure owns what it captures").related(decl, note));
                     inits.push(place);
                 } else {
                     inits.push(self.consume(place));
@@ -8709,8 +9059,57 @@ impl<'a> Checker<'a> {
             export: None,
         });
         let targs = tparams.iter().map(|p| Ty::Param(*p)).collect();
-        let ty = Ty::Fn(ptys, Box::new(ret));
+        let ty = Ty::Fn(ptys, Box::new(ret), modes);
         self.mk(K::Closure(Box::new(ir::ClosureLit { fid, targs, captures: inits, owned: !borrowed })), ty, span)
+    }
+
+    /// The modes of a closure's `fn` type, and the mode each parameter has in its body. With
+    /// no `fn` type expected, they are as written. Where one is expected, a parameter written
+    /// `mut` or `own` must have that mode in it (E0215); one written without a mode is `own`
+    /// where `own` is expected, as an argument needs no marker to be moved, and read-only where
+    /// `mut` is, since a function that changes nothing may be given a value to change.
+    fn closure_modes(&mut self, params: &[ast::ClosureParam], ptys: &[Ty], exp_modes: Option<Modes>, exp: Option<&Ty>) -> (Modes, Vec<ParamMode>) {
+        if params.len() > Modes::MAX && params.iter().any(|p| p.mode != ParamMode::Read) {
+            let at = params[Modes::MAX].name.span;
+            self.err(Diagnostic::new("E0001", format!("a closure with `mut` or `own` parameters takes at most {} of them", Modes::MAX), at, "too many parameters"));
+        }
+        let Some(want) = exp_modes else {
+            let local: Vec<ParamMode> = params.iter().map(|p| p.mode).collect();
+            return (Modes::of(local.iter().copied()), local);
+        };
+        let mut local = vec![];
+        for (i, p) in params.iter().enumerate() {
+            let w = want.get(i);
+            local.push(match (p.mode, w) {
+                (ParamMode::Read, ParamMode::Own) => ParamMode::Own,
+                (m, w) if m == w => m,
+                (ParamMode::Read, _) => ParamMode::Read,
+                (m, w) => {
+                    if !ptys.get(i).is_some_and(|t| t.is_poison()) {
+                        let shown = exp.map(|t| self.show(t)).unwrap_or_default();
+                        let given = match w {
+                            ParamMode::Read => "takes it read-only",
+                            ParamMode::Mut => "lends it to be changed in place, with `mut`",
+                            ParamMode::Own => "gives it to the closure to own",
+                        };
+                        let written = if m == ParamMode::Mut { "mut" } else { "own" };
+                        let ms = p.mode_span.unwrap_or(p.name.span);
+                        let (desc, text) = match w {
+                            ParamMode::Mut => (format!("change `{}` to `mut`", written), "mut".to_string()),
+                            _ => (format!("remove `{}`", written), String::new()),
+                        };
+                        let edit_span = if text.is_empty() { Span { lo: ms.lo, hi: p.name.span.lo } } else { ms };
+                        self.err(
+                            Diagnostic::new("E0215", format!("this closure takes `{} {}`, but the `{}` expected here {}", written, p.name.name, shown, given), ms, format!("declared `{}` here", written))
+                                .suggestion(desc, vec![edit(edit_span, text)]),
+                        );
+                    }
+                    m
+                }
+            });
+        }
+        let modes = Modes::of((0..params.len()).map(|i| want.get(i)));
+        (modes, local)
     }
 
     fn no_named(&mut self, a: &ast::Arg) {
@@ -9002,7 +9401,7 @@ impl<'a> Checker<'a> {
         let c = self.expr(&a.value, None);
         self.spawn_closure = false;
         let ret = match &c.ty {
-            Ty::Fn(_, r) => (**r).clone(),
+            Ty::Fn(_, r, _) => (**r).clone(),
             _ => return ir::Expr::poison(span),
         };
         if let K::Closure(lit) = &c.kind {
@@ -9064,7 +9463,7 @@ impl<'a> Checker<'a> {
                     self.unify(x, y, subst, own);
                 }
             }
-            (Ty::Fn(xs, r1), Ty::Fn(ys, r2)) if xs.len() == ys.len() => {
+            (Ty::Fn(xs, r1, _), Ty::Fn(ys, r2, _)) if xs.len() == ys.len() => {
                 for (x, y) in xs.iter().zip(ys) {
                     self.unify(x, y, subst, own);
                 }
@@ -9100,7 +9499,7 @@ impl<'a> Checker<'a> {
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) => self.unbound(e, subst, own),
             Ty::Result(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Tuple(ts) => ts.iter().any(|t| self.unbound(t, subst, own)),
-            Ty::Fn(ps, r) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
+            Ty::Fn(ps, r, _) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
             Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.unbound(e, subst, own),
             Ty::Map(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Struct(id) => self.structs[*id].template.as_ref().map(|(_, a)| a.iter().any(|t| self.unbound(t, subst, own))).unwrap_or(false),
@@ -9289,7 +9688,14 @@ impl<'a> Checker<'a> {
                     self.err(Diagnostic::new("E0136", format!("the closure passed to `{}` takes one parameter, found {}", method, params.len()), arg.span, "expected one parameter"));
                     (None, ir::Expr::poison(arg.span))
                 } else {
-                    let (pname, pty) = &params[0];
+                    let (pname, pty) = (&params[0].name, &params[0].ty);
+                    if let Some(ms) = params[0].mode_span {
+                        let word = self.text(ms).to_string();
+                        self.err(
+                            Diagnostic::new("E0215", format!("the closure passed to `{}` is given each value read-only, so it cannot take `{} {}`", method, word, pname.name), ms, format!("declared `{}` here", word))
+                                .suggestion(format!("remove `{}`", word), vec![edit(Span { lo: ms.lo, hi: pname.span.lo }, "")]),
+                        );
+                    }
                     if let Some(t) = pty {
                         let declared = self.resolve_type(t);
                         if declared != *param_ty && !declared.is_poison() && !param_ty.is_poison() {
@@ -9318,11 +9724,11 @@ impl<'a> Checker<'a> {
             _ => {
                 // A `fn` value: called on each element.
                 let id = self.new_local("_it", param_ty.clone(), kind, false, arg.span, None);
-                let fty = Ty::Fn(vec![param_ty.clone()], Box::new(exp.cloned().unwrap_or(Ty::Poison)));
+                let fty = Ty::Fn(vec![param_ty.clone()], Box::new(exp.cloned().unwrap_or(Ty::Poison)), Modes::READ);
                 let f = self.expr(arg, if exp.is_some() { Some(&fty) } else { None });
                 match f.ty.clone() {
-                    Ty::Fn(ps, r) if ps.len() == 1 => {
-                        let f = self.coerce(f, &Ty::Fn(vec![param_ty.clone()], r.clone()));
+                    Ty::Fn(ps, r, _) if ps.len() == 1 => {
+                        let f = self.coerce(f, &Ty::Fn(vec![param_ty.clone()], r.clone(), Modes::READ));
                         let x = self.mk(K::Local(id), param_ty.clone(), arg.span);
                         let call = self.mk(K::CallValue(Box::new(f), vec![x]), (*r).clone(), arg.span);
                         let call = match exp {
@@ -9646,9 +10052,15 @@ impl<'a> Checker<'a> {
                 },
             }
         }
-        // Mutable arguments must not overlap any other argument. A plain value is copied in
-        // every mode (SPEC.md section 8.1), so it may come from what a `mut` argument changes:
-        // the copy is made when the arguments are worked out, never a pointer into the place.
+        self.mut_overlap(&mut out, span);
+        let order = ir::order_of(&written, out.len());
+        (out, order)
+    }
+
+    /// Mutable arguments must not overlap any other argument. A plain value is copied in
+    /// every mode (SPEC.md section 8.1), so it may come from what a `mut` argument changes:
+    /// the copy is made when the arguments are worked out, never a pointer into the place.
+    fn mut_overlap(&mut self, out: &mut [ir::Arg], span: Span) {
         let roots: Vec<(Option<usize>, ParamMode, Span)> = out.iter().map(|a| (place_root(&a.expr), a.mode, a.expr.span)).collect();
         for (j, (rj, mj, _)) in roots.iter().enumerate() {
             let copied = matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self);
@@ -9674,8 +10086,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let order = ir::order_of(&written, out.len());
-        (out, order)
     }
 
     /// Reports each parameter of closure argument `a` that has no written type and whose
@@ -9690,12 +10100,13 @@ impl<'a> Checker<'a> {
             },
             _ => return,
         };
-        let Ty::Fn(eps, _) = p_ty else { return };
+        let Ty::Fn(eps, _, _) = p_ty else { return };
         if eps.len() != params.len() {
             return;
         }
-        for ((name, written), ep) in params.iter().zip(eps) {
-            if written.is_some() || !self.unbound(ep, subst, own) {
+        for (p, ep) in params.iter().zip(eps) {
+            let name = &p.name;
+            if p.ty.is_some() || !self.unbound(ep, subst, own) {
                 continue;
             }
             let mut ps = vec![];
@@ -9730,7 +10141,7 @@ impl<'a> Checker<'a> {
                 self.params_in(b, out);
             }
             Ty::Tuple(ts) => ts.iter().for_each(|t| self.params_in(t, out)),
-            Ty::Fn(ps, r) => {
+            Ty::Fn(ps, r, _) => {
                 ps.iter().for_each(|t| self.params_in(t, out));
                 self.params_in(r, out);
             }
@@ -9753,13 +10164,13 @@ impl<'a> Checker<'a> {
     /// closure takes a `Poison` result as one to infer from its body; an unknown `Result` or
     /// optional keeps its shape, so that a plain value the closure returns is its success value.
     fn closure_hint(&mut self, t: &Ty, subst: &HashMap<u32, Ty>, own: &[u32]) -> Ty {
-        let Ty::Fn(ps, r) = t else { return Ty::Poison };
+        let Ty::Fn(ps, r, m) = t else { return Ty::Poison };
         let mut hint = vec![];
         for p in ps {
             hint.push(if self.unbound(p, subst, own) { Ty::Poison } else { self.subst(p, subst) });
         }
         let r = self.result_hint(r, subst, own);
-        Ty::Fn(hint, Box::new(r))
+        Ty::Fn(hint, Box::new(r), *m)
     }
 
     fn result_hint(&mut self, r: &Ty, subst: &HashMap<u32, Ty>, own: &[u32]) -> Ty {
@@ -10005,8 +10416,9 @@ impl<'a> Checker<'a> {
             self.arity_error(&format!("`math.{}`", name.name), n, args.len(), span);
             return ir::Expr::poison(span);
         }
-        // f64 by default; f32 when the first argument is f32.
-        let first = self.expr(&args[0].value, None);
+        // f64 by default; f32 when the first argument is f32. A literal is an `f64`, an
+        // integer one too (`math.sqrt(2)`).
+        let first = self.expr(&args[0].value, Some(&Ty::F64));
         let t = if first.ty == Ty::F32 { Ty::F32 } else { Ty::F64 };
         let first = self.coerce(first, &t);
         let mut out = vec![ir::Arg { expr: first, mode: ParamMode::Read }];
@@ -10875,8 +11287,8 @@ impl<'a> Checker<'a> {
                     "first" => Some((Builtin::ListFirst, vec![], Ty::Option(Box::new(elem.clone())), false)),
                     "last" => Some((Builtin::ListLast, vec![], Ty::Option(Box::new(elem.clone())), false)),
                     "contains" => Some((Builtin::ListContains, vec![(elem.clone(), ParamMode::Read)], Ty::Bool, false)),
-                    "sort_by" => Some((Builtin::ListSortBy, vec![(Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool)), ParamMode::Read)], Ty::Void, true)),
-                    "retain" => Some((Builtin::ListRetain, vec![(Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool)), ParamMode::Read)], Ty::Void, true)),
+                    "sort_by" => Some((Builtin::ListSortBy, vec![(Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool), Modes::READ), ParamMode::Read)], Ty::Void, true)),
+                    "retain" => Some((Builtin::ListRetain, vec![(Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool), Modes::READ), ParamMode::Read)], Ty::Void, true)),
                     _ => None,
                 };
                 if let Some((b, params, rt, mutating)) = spec {
@@ -10900,7 +11312,8 @@ impl<'a> Checker<'a> {
                     let mut out = vec![ir::Arg { expr: recv, mode: if mutating { ParamMode::Mut } else { ParamMode::Read } }];
                     for (a, (pt, pm)) in args.iter().zip(params) {
                         self.no_named(a);
-                        if matches!(pt, Ty::Fn(..)) && matches!(a.value.kind, ast::ExprKind::Closure { .. }) {
+                        // A closure given to keep (`fns.push(() => ...)`) is owned.
+                        if pm == ParamMode::Read && matches!(pt, Ty::Fn(..)) && matches!(a.value.kind, ast::ExprKind::Closure { .. }) {
                             self.borrow_closure = true;
                         }
                         let x = self.expr_as(&a.value, &pt);
@@ -11765,8 +12178,13 @@ impl<'a> Checker<'a> {
             K::IfaceCall(n, args, order) => K::IfaceCall(n, self.lift_args(args, &order, out), order),
             K::DynCall(i, m, args, order) => K::DynCall(i, m, self.lift_args(args, &order, out), order),
             K::CallValue(f, args) => {
+                // A `mut` argument stays a place, as for a named function.
+                let modes = match &f.ty {
+                    Ty::Fn(_, _, m) => *m,
+                    _ => Modes::READ,
+                };
                 let mut kids = vec![(*f, false)];
-                kids.extend(args.into_iter().map(|a| (a, false)));
+                kids.extend(args.into_iter().enumerate().map(|(i, a)| (a, modes.get(i) == ParamMode::Mut)));
                 let mut v = self.lift_list(kids, out);
                 let f = v.remove(0);
                 K::CallValue(Box::new(f), v)
@@ -12313,7 +12731,7 @@ impl<'a> Checker<'a> {
             Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Iter(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Task(e) | Ty::Mutex(e) | Ty::Channel(e) | Ty::RwLock(e) | Ty::Atomic(e) | Ty::Set(e) => self.ty_decl_span(e),
             Ty::Result(a, b) | Ty::Map(b, a) => self.ty_decl_span(a).or_else(|| self.ty_decl_span(b)),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.ty_decl_span(t)),
-            Ty::Fn(_, r) => self.ty_decl_span(r),
+            Ty::Fn(_, r, _) => self.ty_decl_span(r),
             _ => None,
         };
         found.filter(|s| *s != Span::default())

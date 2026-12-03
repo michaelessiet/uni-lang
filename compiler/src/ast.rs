@@ -67,8 +67,8 @@ pub enum TypeExpr {
     Void(Span),
     /// `any Interface`
     Any(Ident, Span),
-    /// `fn(A, B): R`
-    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// `fn(A, B): R`, with the mode written before each parameter: `fn(mut S, own T)`
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span, Vec<ParamMode>),
     /// `extern fn(A, B): R`, a C function pointer
     CFn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
     /// `shared T`, `shared mut T`, `weak T`, `weak mut T`
@@ -89,7 +89,7 @@ impl TypeExpr {
             | TypeExpr::Optional(_, span)
             | TypeExpr::Void(span)
             | TypeExpr::Any(_, span)
-            | TypeExpr::Fn(_, _, span)
+            | TypeExpr::Fn(_, _, span, _)
             | TypeExpr::CFn(_, _, span)
             | TypeExpr::Handle { span, .. }
             | TypeExpr::Ptr(_, span)
@@ -549,8 +549,8 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Paren(Box<Expr>),
-    /// `(x, y: i64) => body`; `trailing` for a block written after a call's arguments.
-    Closure { params: Vec<(Ident, Option<TypeExpr>)>, body: Box<ClosureBody>, trailing: bool },
+    /// `(x, mut y: i64) => body`; `trailing` for a block written after a call's arguments.
+    Closure { params: Vec<ClosureParam>, body: Box<ClosureBody>, trailing: bool },
     /// `async (a) => body`: a closure whose body may `await`; calling it starts a task.
     AsyncClosure(Box<Expr>),
     /// `shared value`, `shared mut value`, or `weak handle`.
@@ -569,6 +569,16 @@ pub enum ExprKind {
     GenericField(Box<Expr>, Ident, Vec<TypeExpr>),
     /// `return`, `break` or `continue` on the right of `??`: leaves instead of giving a value.
     Jump(Box<Stmt>),
+}
+
+/// A closure's parameter: `x`, `x: i64`, `mut s` or `own x: String`.
+#[derive(Clone, Debug)]
+pub struct ClosureParam {
+    pub mode: ParamMode,
+    /// The `mut` or `own` keyword, when one is written.
+    pub mode_span: Option<Span>,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
 }
 
 #[derive(Clone, Debug)]

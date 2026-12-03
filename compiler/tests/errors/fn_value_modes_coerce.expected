@@ -1,0 +1,5 @@
+error[E0215]: expected `fn(String)`, found `fn(own String)`
+  --> compiler/tests/errors/fn_value_modes_coerce.uni:3:30
+   |
+ 3 |     const show: fn(String) = take
+   |                              ^^^^ this function keeps its argument 1, but the type expected lends it read-only

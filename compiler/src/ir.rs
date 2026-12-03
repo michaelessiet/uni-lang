@@ -198,6 +198,11 @@ pub enum Coerce {
     /// `i64`, marking the `Index` or `SliceRange` it is part of as one a release build does not
     /// check. Every other build checks it as it checks `x[i]`.
     Unchecked,
+    /// A `fn` value used where a `fn` type gives some of its read-only parameters as `mut` or
+    /// `own` (SPEC.md section 8): a new value that calls it, reading the place it is given or
+    /// dropping the value it is given after the call. With `true` it owns the value it wraps,
+    /// which was moved into it; otherwise it only uses it, while the statement runs.
+    FnModes(bool),
 }
 
 impl Builtin {
@@ -644,7 +649,8 @@ pub enum ExprKind {
     /// A function as a C function pointer (an `extern fn` type): the function itself for an
     /// `extern fn`, otherwise a C function that calls it with C's conventions.
     CFnRef(FnId),
-    /// A call through a `fn` value; arguments are read-only.
+    /// A call through a `fn` value. Each argument is passed in the mode the value's `fn` type
+    /// gives its parameter: read-only, `mut` (the place, by address) or `own` (moved).
     CallValue(Box<Expr>, Vec<Expr>),
     /// An iterator chain: unfinished while `sink` is `None`, otherwise one loop producing a value.
     Iter(Box<IterLoop>),

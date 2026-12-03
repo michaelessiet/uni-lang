@@ -1,0 +1,39 @@
+// §8/method-values: a method or function of a type is a value written after the type's name;
+// a method's receiver is its first parameter. §8/fn-values: a function's `mut` and `own`
+// parameters are parameters of its type.
+struct Counter {
+    count: i64 = 0
+
+    fn increment(mut self) {
+        self.count += 1
+    }
+
+    fn get(self): i64 {
+        return self.count
+    }
+
+    fn start(): Counter {
+        return Counter { count: 100 }
+    }
+}
+
+fn bump(mut n: i64) {
+    n += 5
+}
+
+fn main() {
+    var c = Counter {}
+    const inc: fn(mut Counter) = Counter.increment
+    inc(mut c)
+    inc(mut c)
+    const get = Counter.get
+    print(get(c))
+    const start: fn(): Counter = Counter.start
+    print(start().count)
+    var n = 1
+    const f = bump
+    f(mut n)
+    print(n)
+    const counters: List<Counter> = [Counter {}, Counter.start()]
+    print(counters.iter().map(Counter.get).sum())
+}
