@@ -127,7 +127,8 @@ HarfBuzz and FreeType the first time a program that imports it is built, about t
 four cores with clang (see
 [decision 0018](../decisions/0018-native-sources.md)), and never again for the same compiler
 and flags; [`ui`](../std/ui.md) compiles its default font, Noto Sans held in C arrays, the same
-way.
+way, and its GPU renderer, `ui.gpu`, a C file against the vendored Vulkan headers, which loads
+Vulkan with `dlopen` when it is first used, so nothing needs to be installed to build.
 
 ## Not yet
 

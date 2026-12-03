@@ -2390,6 +2390,17 @@ selections, the pointer, the keys, a clipboard and a stand-in for input methods.
 files; break opportunities from Unicode's line-break tests.
 
 **U2: the GPU renderer, headless (Linux).**
+*Built*: `ui.gpu` ([docs/std/ui.md](../std/ui.md#the-gpu-renderer-uigpu)), the Vulkan backend,
+loaded with `dlopen` and run on lavapipe in tests and CI; its shaders in GLSL, compiled to
+SPIR-V (embedded) and to MSL (checked in), with a check that they match; quads with borders and
+corners of four radii, analytic shadows, straight and wavy underlines, both sprite kinds from
+the font atlases (dirty tiles uploaded), paths as triangles with a coverage a vertex, layers
+with rounded clips and an opacity, and glass (a separable Gaussian on a halved copy, tinted);
+primitives placed on levels by overlap and batched into instanced draws; read-back, and PNG
+through a stopgap encoder in `ui.gpu` until the `image` module has one. `ui.testing` has
+`render` and `expect_png`, and `ui.run` `UNI_UI_RENDER`. The demo is
+`compiler/tests/programs/ui_render.uni`, `ui_gpu.uni` tests the renderer itself, and
+`bench/render/render.uni` times it.
 The Vulkan backend on lavapipe; GLSL shaders with glslang and SPIRV-Cross (MSL generated and
 checked in, not yet run); quads, shadows, paths, underlines, both sprite kinds, backdrop blur,
 layers and clips; read-back to PNG with an encoder in Uni.

@@ -46,7 +46,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`font`](font.md) | Fonts from files and memory, text shaping with HarfBuzz, glyphs rendered with FreeType and packed into atlases, for user interfaces (experimental) |
 | [`unicode`](unicode.md) | Grapheme clusters, words, sentences and line breaks; the bidirectional algorithm; script runs; character properties (experimental) |
 | [`text`](text.md) | Paragraphs of rich text laid out in lines with fonts, bidirectional order and wrapping; hit-testing, carets and selections (experimental) |
-| [`ui`](ui.md), `ui.testing` | User interfaces as components, with real text, headless for now, and their tests (experimental) |
+| [`ui`](ui.md), `ui.testing`, `ui.gpu` | User interfaces as components, with real text, headless for now, drawn with the GPU, and their tests (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
