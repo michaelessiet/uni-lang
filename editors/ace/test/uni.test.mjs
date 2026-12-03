@@ -160,3 +160,32 @@ test("C interop: @export, extern struct, C function pointer types, C struct lite
   assert.equal(typeOf("i32", "*void): i32"), "support.type")
   assert.equal(typeOf("CGRect", "c.CGRect {"), "support.class")
 })
+
+test("children blocks, implicit members and constructors", () => {
+  assert.equal(typeOf("Seconds", "fn Seconds"), "entity.name.function.constructor")
+  assert.equal(typeOf("Window", 'Window("Clock")'), "entity.name.function.constructor")
+  assert.equal(typeOf("Text", 'Text("Ticks"'), "entity.name.function.constructor")
+  assert.equal(typeOf("Divider", "        Divider"), "constant.other.member")
+  assert.equal(typeOf("Stopped", "== Stopped"), "constant.other.member")
+  assert.equal(typeOf("Info", "[Info, Warning]"), "constant.other.member")
+  assert.equal(typeOf("Warning", "[Info, Warning]"), "constant.other.member")
+  assert.equal(typeOf("Seconds", "wait(Seconds"), "entity.name.function.constructor")
+  assert.equal(typeOf("Millis", "plus(Millis"), "entity.name.function.constructor")
+  assert.equal(typeOf("Clock", "n: i64): Clock"), "support.class")
+  const {tokens: ts} = tokenize("fn f(): Status {\n    const a: Align = End\n    return Sent\n}\nconst s: [Shape] = []\n")
+  const type = value => ts.find(t => t.value == value).type
+  assert.equal(type("End"), "constant.other.member")
+  assert.equal(type("Sent"), "constant.other.member")
+  assert.equal(type("Align"), "support.class")
+  assert.equal(type("Shape"), "support.class")
+})
+
+test("modes in fn types and closures, assignment bodies, method values, field calls, field attributes", () => {
+  assert.equal(typeOf("@state", "@state ticks"), "meta.annotation")
+  assert.equal(typeOf("mut", "fn(mut Clock, own"), "keyword")
+  assert.equal(typeOf("own", "own String): bool"), "keyword")
+  assert.equal(typeOf("mut", "(mut app) =>"), "keyword")
+  assert.equal(typeOf("own", "own why"), "keyword")
+  assert.equal(typeOf("reset", "Clock.reset"), "entity.name.function")
+  assert.equal(typeOf("on_tick", "c.on_tick("), "entity.name.function")
+})

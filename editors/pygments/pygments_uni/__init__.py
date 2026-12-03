@@ -23,6 +23,13 @@ BUILTIN_TYPES = (
 
 ESCAPE = r"\\(?:u\{[0-9a-fA-F]*\}|.)"
 FORMAT_SPEC = r":(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})"
+# A PascalCase name that is a variant or a constructor where it stands alone:
+# not ALL_CAPS (a constant), nor a name with a meaning of its own.
+MEMBER = (
+    r"(?!(?:None|Some|Ok|Err|" + "|".join(t for t in BUILTIN_TYPES if t[0].isupper()) + r")\b)"
+    r"[A-Z](?![A-Z0-9_]*\b)\w*"
+)
+VALUE_END = r"(?=[ \t]*(?:$|[}),]|//))"
 
 
 class UniLexer(RegexLexer):
@@ -39,6 +46,7 @@ class UniLexer(RegexLexer):
             (r"[{}]", Punctuation),
         ],
         "code": [
+            (r"^([ \t]*)(" + MEMBER + r")(?=[ \t]*(?://[^\n]*)?$)", bygroups(Whitespace, Name.Constant)),
             (r"\n", Whitespace),
             (r"[ \t\r]+", Whitespace),
             (r"//[^\n]*", Comment.Single),
@@ -60,7 +68,26 @@ class UniLexer(RegexLexer):
             (r"(\.)([a-z_]\w*)", bygroups(Punctuation, Name.Attribute)),
             (r"(\.)(\d+)", bygroups(Punctuation, Number.Integer)),
             (words(ALL_KEYWORDS, prefix=r"\b", suffix=r"\b(?=[ \t]*:)"), Name),
-            (r"(fn)(\s+)([A-Za-z_]\w*)", bygroups(Keyword.Declaration, Whitespace, Name.Function)),
+            # A variant or constructor written without its type where a value goes
+            # (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+            # `align: Center` and `[Info, Warning]`. A line of a children block that
+            # is a name alone is the first rule of this state.
+            (r"(return)([ \t]+)(" + MEMBER + r")" + VALUE_END, bygroups(Keyword, Whitespace, Name.Constant)),
+            (r"(==|!=)([ \t]*)(" + MEMBER + r")(?=[ \t]*(?:$|[{}),&|]|//))",
+             bygroups(Operator, Whitespace, Name.Constant)),
+            (r"(=>)([ \t]*)(" + MEMBER + r")(?=[ \t]*(?:$|[,}]|//))", bygroups(Operator, Whitespace, Name.Constant)),
+            (r"(=)([ \t]*)(" + MEMBER + r")" + VALUE_END, bygroups(Operator, Whitespace, Name.Constant)),
+            (r"([a-z_]\w*)([ \t]*)(:)([ \t]*)(" + MEMBER + r")(?=[ \t]*[,)])",
+             bygroups(Name, Whitespace, Punctuation, Whitespace, Name.Constant)),
+            (r"\[(?=(?:[ \t]*[A-Z]\w*[ \t]*,)+[ \t]*[A-Z]\w*[ \t]*,?[ \t]*\])", Punctuation, "member-list"),
+            # `(mut s: Counter, own t: String) =>`: a closure's parameters.
+            (r"\((?=[^()\n]*\)[ \t]*=>)", Punctuation, "params"),
+            # A function's parameters, and an enum's variants' fields: `name: Type`
+            # there is a type, not a named argument.
+            (r"(fn)(\s+)([A-Za-z_]\w*)", bygroups(Keyword.Declaration, Whitespace, Name.Function), "signature"),
+            (r"(enum)(\s+)([A-Z]\w*)", bygroups(Keyword.Declaration, Whitespace, Name.Class), "enum-head"),
+            # `Counter.increment`: a method of a type used as a value.
+            (r"([A-Z]\w*)(\.)([a-z_]\w*)(?![ \t]*\()", bygroups(Name.Class, Punctuation, Name.Function)),
             (r"(struct|enum|interface|type)(\s+)([A-Z]\w*)",
              bygroups(Keyword.Declaration, Whitespace, Name.Class)),
             (r"(import)(\s+)((?:pkg|c)\b(?=\s+[\w\"]))?",
@@ -77,6 +104,42 @@ class UniLexer(RegexLexer):
             (r"[a-z_]\w*", Name),
             (r"=>|\?\?|&&|\|\||<<=?|[+\-*]%|[-+*/%&|^!=<>]=?|[~?]", Operator),
             (r"[()\[\],.:;@]", Punctuation),
+        ],
+        "signature": [
+            (r"\(", Punctuation, ("#pop", "params")),
+            (r"(?=[{=])", Text, "#pop"),
+            include("code"),
+        ],
+        "params": [
+            (r"\)", Punctuation, "#pop"),
+            (r"\(", Punctuation, "#push"),
+            (r"\{", Punctuation, "block"),
+            (r"[a-z_]\w*(?=[ \t]*:)", Name),
+            include("code"),
+        ],
+        "enum-head": [
+            (r"\{", Punctuation, ("#pop", "enum-body")),
+            include("code"),
+        ],
+        "enum-body": [
+            (r"\}", Punctuation, "#pop"),
+            (r"\{", Punctuation, "block"),
+            (r"\(", Punctuation, "params"),
+            include("code"),
+        ],
+        "block": [
+            (r"\}", Punctuation, "#pop"),
+            (r"\{", Punctuation, "#push"),
+            include("code"),
+        ],
+        "member-list": [
+            (r"\]", Punctuation, "#pop"),
+            (r"[ \t]+", Whitespace),
+            (r",", Punctuation),
+            (words(("None",), prefix=r"\b", suffix=r"\b"), Keyword.Constant),
+            (words(BUILTIN_TYPES, prefix=r"\b", suffix=r"\b"), Keyword.Type),
+            (r"[A-Z][A-Z0-9_]+\b", Name.Constant),
+            (r"[A-Z]\w*", Name.Constant),
         ],
         "import": [
             (r"[ \t]+", Whitespace),

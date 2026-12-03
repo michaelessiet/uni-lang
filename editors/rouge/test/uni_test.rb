@@ -10,9 +10,13 @@ REPO = File.expand_path('../../..', __dir__)
 FIXTURE = File.read(File.join(REPO, 'editors/codemirror/test/fixture.uni'), encoding: 'utf-8')
 
 def uni_files
-  %w(examples compiler/std compiler/tests/programs).flat_map do |dir|
+  files = %w(examples compiler/std compiler/tests/programs docs/proposals/ui).flat_map do |dir|
     Dir.glob(File.join(REPO, dir, '**/*.uni')).sort
   end.reject { |path| path.include?('/errors/') || path.include?('/draft/') }
+  # The conformance programs; one with a `.expected` is meant not to compile.
+  files + Dir.glob(File.join(REPO, 'compiler/tests/conformance/*.uni')).sort.reject do |path|
+    File.exist?(path.sub(/\.uni\z/, '.expected'))
+  end
 end
 
 class UniLexerTest < Minitest::Test
@@ -136,5 +140,39 @@ class UniLexerTest < Minitest::Test
     assert_equal Keyword::Declaration, token_at('fn', 'cmp: extern fn')
     assert_equal Keyword::Type, token_at('i32', '*void): i32')
     assert_equal Name::Class, token_at('CGRect', 'c.CGRect {')
+  end
+
+  def test_children_blocks_implicit_members_constructors
+    assert_equal Name::Function, token_at('Seconds', 'fn Seconds')
+    assert_equal Name::Class, token_at('Window', 'Window("Clock")')
+    assert_equal Name::Constant, token_at('Center', 'align: Center')
+    assert_equal Name::Constant, token_at('Divider', '        Divider')
+    assert_equal Name::Constant, token_at('Stopped', '== Stopped')
+    assert_equal Name::Constant, token_at('Info', '[Info, Warning]')
+    assert_equal Name::Constant, token_at('Warning', '[Info, Warning]')
+    assert_equal Name::Function, token_at('plus', '.plus(Millis')
+    assert_equal Name::Class, token_at('Clock', 'n: i64): Clock')
+  end
+
+  def test_types_of_parameters_and_fields_stay_types
+    text = "fn f(s: Status, n: Note): Status {\n    const a: Align = End\n    return Sent\n}\n" \
+           "enum E {\n    Pair(first: Point, second: Point)\n}\n" \
+           "const g = (mut s: Counter, own t: String) => s.name = t\n"
+    tokens = lex(text)
+    kind = ->(name) { tokens.find { |_, value| value == name }[0] }
+    %w(Status Note Align Point Counter).each { |name| assert_equal Name::Class, kind.(name), name }
+    assert_equal Name::Constant, kind.('End')
+    assert_equal Name::Constant, kind.('Sent')
+    assert_equal [Name::Class, Name::Class], tokens.select { |_, value| value == 'Point' }.map(&:first)
+  end
+
+  def test_modes_method_values_field_calls_attributes
+    assert_equal Name::Decorator, token_at('@state', '@state ticks')
+    assert_equal Keyword, token_at('mut', 'fn(mut Clock, own')
+    assert_equal Keyword, token_at('own', 'own String): bool')
+    assert_equal Keyword, token_at('mut', '(mut app) =>')
+    assert_equal Keyword, token_at('own', 'own why')
+    assert_equal Name::Function, token_at('reset', 'Clock.reset')
+    assert_equal Name::Function, token_at('on_tick', 'c.on_tick(')
   end
 end

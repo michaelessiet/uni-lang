@@ -172,7 +172,13 @@ function expressionFamily(header) {
 function closure($, body) {
   return prec.right(
     PREC.closure,
-    seq(optional('async'), field('parameters', $.closure_parameters), '=>', field('body', choice($.block, body))),
+    seq(
+      optional('async'),
+      field('parameters', $.closure_parameters),
+      '=>',
+      // `(mut app) => app.count += 1`: an assignment is a body, as in a `match` arm.
+      field('body', choice($.block, body, alias($._closure_assignment, $.assignment_statement))),
+    ),
   );
 }
 
@@ -433,16 +439,22 @@ export default grammar({
     function_type: $ =>
       prec.right(
         PREC.type,
-        // `extern fn(*void, *void): i32` is a C function pointer.
-        seq(
-          optional('extern'),
-          'fn',
-          field('parameters', $.parameter_types),
-          optional(seq(':', field('return_type', $._type))),
+        choice(
+          // `fn(mut S, own T): R`: a parameter may be `mut` or `own`, as a function's.
+          seq('fn', field('parameters', $.parameter_types), optional(seq(':', field('return_type', $._type)))),
+          // `extern fn(*void, *void): i32` is a C function pointer; its parameters have no modes.
+          seq(
+            'extern',
+            'fn',
+            field('parameters', alias($._extern_parameter_types, $.parameter_types)),
+            optional(seq(':', field('return_type', $._type))),
+          ),
         ),
       ),
 
-    parameter_types: $ => seq('(', commaSep($._type), ')'),
+    parameter_types: $ => seq('(', commaSep(seq(optional(choice('mut', 'own')), $._type)), ')'),
+
+    _extern_parameter_types: $ => seq('(', commaSep($._type), ')'),
 
     pointer_type: $ => prec(PREC.type + 1, seq('*', $._type)),
 
@@ -658,7 +670,18 @@ export default grammar({
 
     closure_parameters: $ => seq(alias($._closure_open, '('), commaSep($.closure_parameter), ')'),
 
-    closure_parameter: $ => seq(field('name', $.identifier), optional(seq(':', field('type', $._type)))),
+    // `(mut s)`, `(own x: String)`: written as at call sites.
+    closure_parameter: $ =>
+      seq(optional(choice('mut', 'own')), field('name', $.identifier), optional(seq(':', field('type', $._type)))),
+
+    _closure_assignment: $ =>
+      prec.right(
+        seq(
+          field('left', $._expression),
+          field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
+          field('right', $._expression),
+        ),
+      ),
 
     if_expression: $ =>
       seq(

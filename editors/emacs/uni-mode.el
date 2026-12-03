@@ -172,6 +172,98 @@ expression pair up, and strings inside it are skipped."
         (setq found t)))
     found))
 
+(defconst uni--member-regexp
+  "\\_<[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\\_>"
+  "A PascalCase name that is not ALL_CAPS: a type, a variant or a constructor.")
+
+(defconst uni--not-members '("None" "Some" "Ok" "Err" "String" "List" "Map" "Set" "Box" "Result"
+                             "Task" "Mutex" "Channel" "Error" "Arena")
+  "PascalCase names with a meaning of their own, never implicit members.")
+
+(defun uni--parameter-list-p (open)
+  "Non-nil if the `(' at OPEN holds parameters or a variant's fields.
+That is a function's parameters (`fn name<T>('), a closure's (the `)'
+is followed by `=>') or the fields of a variant in an enum's body."
+  (save-excursion
+    (goto-char open)
+    (or (looking-back "\\_<fn[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\\(?:<[^()\n]*>\\)?[ \t]*"
+                      (line-beginning-position))
+        (save-excursion
+          (condition-case nil
+              (progn (forward-sexp) (looking-at "[ \t]*=>"))
+            (scan-error nil)))
+        (and (looking-back "^[ \t]*[A-Z][A-Za-z0-9_]*" (line-beginning-position))
+             (let ((brace (nth 1 (syntax-ppss open))))
+               (and brace
+                    (progn (goto-char brace)
+                           (looking-back "\\_<enum[ \t]+[A-Z][^{}\n]*" (line-beginning-position)))))))))
+
+(defun uni--implicit-member-p (start end)
+  "Non-nil if the PascalCase name from START to END stands where a value goes.
+Then it is a variant or a constructor of the type expected there (an
+implicit member): `return Sent', `== Sending', `= End', `=> Other',
+`align: Center', `[Info, Warning]', or a line of a children block that
+is a name alone."
+  (save-excursion
+    (let ((after (progn (goto-char end) (skip-chars-forward " \t") (point)))
+          (value-end "$\\|[]}),]\\|//"))
+      (goto-char start)
+      (cond
+       ((looking-back "^[ \t]*" (line-beginning-position))
+        (progn (goto-char after) (looking-at "$\\|//")))
+       ((looking-back "\\(?:\\_<return[ \t]+\\|=>[ \t]*\\|\\(?:^\\|[^-=!<>+*/%&|^]\\)=[ \t]*\\)"
+                      (line-beginning-position))
+        (progn (goto-char after) (looking-at value-end)))
+       ;; After `==', a `{' opens the body of an `if'.
+       ((looking-back "[=!]=[ \t]*" (line-beginning-position))
+        (progn (goto-char after) (looking-at "$\\|[]{}),&|]\\|//")))
+       ((looking-back "\\_<[a-z_][A-Za-z0-9_]*[ \t]*:[ \t]*" (line-beginning-position))
+        (let ((open (nth 1 (syntax-ppss start))))
+          (and open (eq (char-after open) ?\()
+               (not (uni--parameter-list-p open))
+               (progn (goto-char after) (looking-at "[,)]")))))
+       (t
+        (let ((open (nth 1 (syntax-ppss start))))
+          (and open (eq (char-after open) ?\[)
+               (progn (goto-char open)
+                      (looking-at "\\[\\(?:[ \t]*[A-Z][A-Za-z0-9_]*[ \t]*,\\)+[ \t]*[A-Z][A-Za-z0-9_]*[ \t]*,?[ \t]*\\]")))))))))
+
+(defun uni--match-implicit-member (limit)
+  "Find the next implicit member before LIMIT (see `uni--implicit-member-p')."
+  (let (found)
+    (while (and (not found) (re-search-forward uni--member-regexp limit t))
+      (let ((start (match-beginning 0))
+            (end (match-end 0)))
+        ;; Not a type before `.', `(', `<': `Shape.Circle', `Text(...)', `List<T>'.
+        (when (and (not (member (match-string 0) uni--not-members))
+                   (not (eq (char-before start) ?.))
+                   (save-match-data (not (looking-at "[ \t]*[.(<]")))
+                   (uni--in-code-p start)
+                   (save-match-data (uni--implicit-member-p start end)))
+          (setq found t))))
+    found))
+
+(defun uni--match-constructor-call (limit)
+  "Find the next call of a variant or constructor before LIMIT, as `Text(\"Hi\")'."
+  (let (found)
+    (while (and (not found) (re-search-forward (concat "\\(" uni--member-regexp "\\)(") limit t))
+      (when (and (not (member (match-string 1) uni--not-members))
+                 (not (eq (char-before (match-beginning 1)) ?.))
+                 (uni--in-code-p (match-beginning 1)))
+        (setq found t)))
+    found))
+
+(defun uni--match-method-value (limit)
+  "Find the next method of a type used as a value before LIMIT.
+As in `Counter.increment'; group 1 is the method's name."
+  (let (found)
+    (while (and (not found)
+                (re-search-forward "\\_<[A-Z][A-Za-z0-9_]*\\.\\([a-z_][A-Za-z0-9_]*\\)\\_>" limit t))
+      (when (and (uni--in-code-p (match-beginning 0))
+                 (save-match-data (not (looking-at "[ \t]*("))))
+        (setq found t)))
+    found))
+
 (defconst uni--keyword-regexp (concat "\\_<" (regexp-opt uni-keywords) "\\_>"))
 (defconst uni--constant-regexp (concat "\\_<" (regexp-opt uni-constants) "\\_>"))
 (defconst uni--builtin-type-regexp (concat "\\_<" (regexp-opt uni-builtin-types) "\\_>"))
@@ -182,12 +274,18 @@ expression pair up, and strings inside it are skipped."
     (,(concat "\\_<fn\\s-+\\(" uni--name-regexp "\\)") 1 font-lock-function-name-face)
     (,(concat "\\_<\\(?:struct\\|enum\\|interface\\|type\\)\\s-+\\([A-Z][A-Za-z0-9_]*\\)")
      1 font-lock-type-face)
+    ;; `Counter.increment': a method of a type used as a value.
+    (uni--match-method-value 1 font-lock-function-name-face)
     ;; A name after a dot: a property or a method, never a keyword.
     (,(concat "[^.]\\.\\([a-z_][A-Za-z0-9_]*\\)\\_>(") 1 'uni-function-call-face)
     (,(concat "[^.]\\.\\([a-z_][A-Za-z0-9_]*\\)\\_>") 1 'uni-property-face)
     ((lambda (limit) (uni--match-word uni--keyword-regexp limit)) . font-lock-keyword-face)
     ((lambda (limit) (uni--match-word uni--constant-regexp limit)) . font-lock-constant-face)
     (,uni--builtin-type-regexp . font-lock-type-face)
+    ;; A variant or constructor written without its type where a value goes,
+    ;; and a call of one: `align: Center', `return Sent', `Text("Hi")'.
+    (uni--match-implicit-member . font-lock-constant-face)
+    (uni--match-constructor-call 1 'uni-function-call-face)
     ("\\_<[A-Z][A-Z0-9_]+\\_>" . font-lock-constant-face)
     ("\\_<[A-Z][A-Za-z0-9_]*\\_>" . font-lock-type-face)
     ("\\_<\\([a-z_][A-Za-z0-9_]*\\)(" 1 'uni-function-call-face)

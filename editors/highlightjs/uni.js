@@ -130,6 +130,32 @@ export default function uni(hljs) {
     scope: "title.function.invoke"
   }
   const CONSTANT = {relevance: 0, scope: "variable.constant", match: /\b[A-Z][A-Z0-9_]+\b/}
+  // A variant or constructor written without its type where a value goes
+  // (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+  // `[Info, Warning]`, and a line of a children block that is a name alone.
+  // Not ALL_CAPS (a constant), nor a name with a meaning of its own.
+  const MEMBER_NAME = "(?!(?:" + [...TYPES, ...LITERALS, ...BUILT_INS].join("|") + ")\\b)[A-Z](?![A-Z0-9_]*\\b)\\w*"
+  const VALUE_END = /(?=\s*(?:$|[}),]|\/\/))/
+  const IMPLICIT_MEMBER = {
+    relevance: 0,
+    variants: [
+      {match: [/^[ \t]*/, regex.concat(MEMBER_NAME, /(?=[ \t]*(?:\/\/.*)?$)/)], scope: {2: "symbol"}},
+      {match: [/\breturn/, /\s+/, regex.concat(MEMBER_NAME, VALUE_END)], scope: {1: "keyword", 3: "symbol"}},
+      {match: [/==|!=/, /\s*/, regex.concat(MEMBER_NAME, /(?=\s*(?:$|[{}),&|]|\/\/))/)], scope: {1: "operator", 3: "symbol"}},
+      {match: [/=>/, /\s*/, regex.concat(MEMBER_NAME, /(?=\s*(?:$|[,}]|\/\/))/)], scope: {1: "operator", 3: "symbol"}},
+      {match: [/(?<![=!<>+\-*\/%&|^])=(?![=>])/, /\s*/, regex.concat(MEMBER_NAME, VALUE_END)], scope: {1: "operator", 3: "symbol"}},
+      {match: regex.concat(/(?<=\[(?:\s*[A-Z]\w*\s*,)*\s*)/, MEMBER_NAME, /(?=(?:\s*,\s*[A-Z]\w*)+\s*,?\s*\])/), scope: "symbol"},
+      {match: regex.concat(/(?<=\[(?:\s*[A-Z]\w*\s*,)+\s*)/, MEMBER_NAME, /(?=\s*,?\s*\])/), scope: "symbol"}
+    ]
+  }
+  // `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor.
+  const CONSTRUCTOR_CALL = {relevance: 0, match: regex.concat(/\b/, MEMBER_NAME, /(?=\()/), scope: "title.class.invoke"}
+  // `Counter.increment`: a method of a type used as a value.
+  const METHOD_VALUE = {
+    relevance: 0,
+    match: [regex.concat(/\b/, MEMBER_NAME), /\./, /[a-z_]\w*(?!\s*\()/],
+    scope: {1: "title.class", 3: "title.function"}
+  }
   const TYPE_NAME = {
     relevance: 0,
     match: regex.concat("\\b(?!(?:" + [...TYPES, ...LITERALS, ...BUILT_INS].join("|") + ")\\b)", /[A-Z]\w*/),
@@ -143,7 +169,8 @@ export default function uni(hljs) {
 
   const CODE = [
     COMMENT, C_STRING, MULTILINE_STRING, STRING, CHAR, NUMBER, ATTRIBUTE, RANGE, MEMBER, FIELD_NAMED_AS_KEYWORD,
-    FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, SELECT, DISTINCTIVE, CALL, CONSTANT, TYPE_NAME, OPERATOR
+    FUNCTION_DEFINITION, TYPE_DEFINITION, TEST, SELECT, DISTINCTIVE, IMPLICIT_MEMBER, METHOD_VALUE, CALL, CONSTANT,
+    CONSTRUCTOR_CALL, TYPE_NAME, OPERATOR
   ]
   BRACES.contains = [BRACES, ...CODE]
   INTERPOLATION.contains = [FORMAT_SPEC, BRACES, ...CODE]

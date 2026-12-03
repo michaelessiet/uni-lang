@@ -13,6 +13,14 @@
 
   var escape = /\\(?:u\{[0-9a-fA-F]*\}|.)/
 
+  // A PascalCase name that is a variant or a constructor where it stands alone:
+  // not ALL_CAPS (a constant), nor a name with a meaning of its own.
+  var member = /(?!(?:None|Some|Ok|Err|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\b)[A-Z](?![A-Z0-9_]*\b)\w*/.source
+  var valueEnd = /(?=[ \t]*(?:$|[}),]|\/\/))/.source
+  function withMember(pattern) {
+    return RegExp(pattern.source.replace(/<member>/g, member).replace(/<end>/g, valueEnd), "m")
+  }
+
   Prism.languages.uni = {
     "comment": {
       pattern: /\/\/.*/,
@@ -64,6 +72,35 @@
       pattern: /@[A-Za-z_]\w*/,
       alias: "annotation"
     },
+    // A variant or constructor written without its type where a value goes
+    // (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+    // and a line of a children block that is a name alone.
+    "implicit-member": [
+      {
+        pattern: withMember(/(^[ \t]*|\breturn[ \t]+|=>[ \t]*|(?:^|[^=!<>+\-*\/%&|^])=[ \t]*)<member><end>/),
+        lookbehind: true,
+        alias: "symbol"
+      },
+      {
+        // After `==`, a `{` opens the body of an `if`.
+        pattern: withMember(/((?:==|!=)[ \t]*)<member>(?=[ \t]*(?:$|[{}),&|]|\/\/))/),
+        lookbehind: true,
+        alias: "symbol"
+      },
+    ],
+    // `[Info, Warning]`: a list of two or more PascalCase names.
+    "member-list": {
+      pattern: /\[(?:[ \t]*[A-Z]\w*[ \t]*,)+[ \t]*[A-Z]\w*[ \t]*,?[ \t]*\]/,
+      inside: {
+        "constant": /\b(?:None|[A-Z][A-Z0-9_]+)\b/,
+        "builtin": /\b(?:String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\b/,
+        "implicit-member": {
+          pattern: /\b[A-Z]\w*\b/,
+          alias: "symbol"
+        },
+        "punctuation": /[[\],]/
+      }
+    },
     "function-definition": {
       pattern: /(\bfn\s+)[A-Za-z_]\w*/,
       lookbehind: true,
@@ -75,6 +112,12 @@
         lookbehind: true
       }
     ],
+    // `Counter.increment`: a method of a type used as a value.
+    "method-value": {
+      pattern: /(\b[A-Z]\w*\.)[a-z_]\w*\b(?![ \t]*\()/,
+      lookbehind: true,
+      alias: "function"
+    },
     // A name after a dot or before a colon is never a keyword:
     // `token.type`, `items.any(f)`, `Token { type: "x" }`.
     "method": {
@@ -95,6 +138,11 @@
       alias: "keyword"
     },
     "builtin": /\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena)\b/,
+    // `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor.
+    "constructor": {
+      pattern: RegExp("\\b" + member + "(?=\\()"),
+      alias: "class-name"
+    },
     "type-name": {
       pattern: /\b[A-Z]\w*\b/,
       alias: "class-name"

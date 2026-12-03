@@ -82,6 +82,32 @@ if args then
   check(text:find("1 passed") ~= nil and text:find(args[2], 1, true) ~= nil, "the test runs alone: " .. text:gsub("%s+$", ""):gsub("\n", " | "))
 end
 
+-- A file with constructors, implicit members, and modes in fn types and closures: the
+-- server reads it, and lists the constructors as functions of their types.
+local function symbols_of(path)
+  vim.cmd("edit " .. vim.fn.fnameescape(path))
+  local b = vim.api.nvim_get_current_buf()
+  vim.wait(10000, function()
+    return vim.lsp.get_active_clients({ bufnr = b, name = "uni" })[1] ~= nil
+  end, 50)
+  local result = vim.lsp.buf_request_sync(b, "textDocument/documentSymbol", { textDocument = vim.lsp.util.make_text_document_params(b) }, 10000)
+  local found = {}
+  local function walk(list, parent)
+    for _, symbol in ipairs(list or {}) do
+      found[(parent and parent .. "." or "") .. symbol.name] = true
+      walk(symbol.children, symbol.name)
+    end
+  end
+  for _, response in pairs(result or {}) do
+    walk(response.result)
+  end
+  return found
+end
+local constructors = symbols_of(repo .. "/compiler/tests/conformance/09_constructors.uni")
+check(constructors["Duration.Seconds"] and constructors["Duration.Millis"] and constructors["Level.Parse"], "constructors are symbols of their types")
+local modes = symbols_of(repo .. "/compiler/tests/conformance/08_fn_modes.uni")
+check(modes["update"] ~= nil, "a file with modes in fn types and closures has its symbols")
+
 client.stop()
 print(failures == 0 and "all passed" or (failures .. " failed"))
 os.exit(failures == 0 and 0 or 1)

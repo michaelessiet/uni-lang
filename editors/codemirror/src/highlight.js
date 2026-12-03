@@ -37,6 +37,13 @@ export const uniHighlighting = styleTags({
   "FieldDeclaration/FieldName": t.definition(t.propertyName),
   ArgumentName: t.labelName,
   TypeName: t.typeName,
+  // A PascalCase name alone where only a value can go is a variant or a
+  // constructor of the type expected there: `align: Center`, `return Sent`,
+  // `== Sending`, `[Info, Warning]`, a line of a children block.
+  "Argument/TypeName ReturnStatement/TypeName BinaryExpression/TypeName ListExpression/TypeName Entry/TypeName MatchArm/TypeName ExpressionStatement/TypeName": t.atom,
+  // `Text("Hi")`, `Seconds(5)`, `Some(x)`: a call of a variant or constructor.
+  "CallExpression/TypeName": t.function(t.typeName),
+  ConstructorName: t.function(t.definition(t.typeName)),
   TypeDefinition: t.definition(t.typeName),
   VariantName: t.definition(t.typeName),
   Namespace: t.namespace,
