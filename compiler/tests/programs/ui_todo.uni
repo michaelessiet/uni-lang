@@ -135,9 +135,9 @@ test "toggling and deleting, through the row's events" {
         quad 293 56 51 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
         text 305 62 26 20 #1d1d1fff size=14 "Add"
         quad 16 106 16 16 fill=#366ffbff border=#d2d2d7ff/1 radius=4
-        icon 18 108 12 12 #ffffffff check
+        path 19 110 10 8 #ffffffff check triangles=51
         text 40 104 28 20 #1d1d1fff size=14 "milk"
-        icon 322 106 16 16 #1d1d1fff trash
+        path 323 106 14 16 #1d1d1fff trash triangles=276
         text 16 140 33 20 #6e6e73ff size=14 "0 left"
         """)
 }

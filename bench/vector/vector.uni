@@ -1,0 +1,76 @@
+// How fast `vector` tessellates and the CPU rasteriser draws: every icon of `ui` stroked at 16
+// pixels, a circle of radius 200 filled, and a star of 200 points filled by both rules. See
+// docs/std/vector.md for the numbers.
+//
+//     uni run --release bench/vector/vector.uni [ROUNDS]
+
+@experimental import image
+@experimental import ui
+@experimental import vector
+
+import math
+import os
+import time
+
+fn report(name: str, rounds: i64, ms: i64, triangles: i64) {
+    const us = (ms * 1000) as f64 / rounds as f64
+    print("{name:<34} {us:>9.1} us   ({triangles} triangles)")
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const rounds = if args.len > 1 { i64.parse(args[1])? } else { 200 }
+    var icons: List<vector.Path> = []
+    for s in ui.symbols() {
+        const k = 16.0 / 24.0
+        icons.push(vector.parse_svg_path(ui.symbol_path(s))?.transform(vector.scale(k, k)))
+    }
+    const style = vector.Stroke { width: 2.0 * 16 / 24, join: Round, cap: Round }
+    var start = time.now_ms()
+    var tris = 0
+    for _ in 0..rounds {
+        tris = 0
+        for p in icons {
+            tris += vector.stroke(p, style: style).triangle_count()
+        }
+    }
+    report("{icons.len} icons stroked at 16 px", rounds, time.now_ms() - start, tris)
+
+    var circle = vector.Path {}
+    circle.circle(200, 200, 200)
+    start = time.now_ms()
+    for _ in 0..rounds {
+        tris = vector.fill(circle).triangle_count()
+    }
+    report("circle of radius 200 filled", rounds, time.now_ms() - start, tris)
+
+    var star = vector.Path {}
+    for i in 0..200 {
+        const a = i as f64 * 2 * math.PI * 99 / 200
+        if i == 0 {
+            star.move_to(200 + 190 * math.cos(a), 200 + 190 * math.sin(a))
+        } else {
+            star.line_to(200 + 190 * math.cos(a), 200 + 190 * math.sin(a))
+        }
+    }
+    star.close()
+    start = time.now_ms()
+    const few = if rounds > 20 { rounds / 20 } else { 1 }
+    for _ in 0..few {
+        tris = vector.fill(star).triangle_count()
+    }
+    report("star of 200 crossing edges, non-zero", few, time.now_ms() - start, tris)
+    start = time.now_ms()
+    for _ in 0..few {
+        tris = vector.fill(star, rule: EvenOdd).triangle_count()
+    }
+    report("star of 200 crossing edges, even-odd", few, time.now_ms() - start, tris)
+
+    const mesh = vector.fill(circle)
+    start = time.now_ms()
+    for _ in 0..few {
+        var img = image.new(400, 400)
+        vector.draw(mut img, mesh, image.Color {})
+    }
+    report("circle drawn by the CPU, 400x400", few, time.now_ms() - start, mesh.triangle_count())
+}

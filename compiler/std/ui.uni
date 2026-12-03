@@ -16,6 +16,7 @@
 @experimental import font
 @experimental import layout
 @experimental import text
+@experimental import vector
 import math
 import os
 
@@ -60,8 +61,6 @@ pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround }
 pub enum ButtonStyle { Primary, Secondary, Ghost, Outline, Danger }
 
 pub enum FieldKind { Plain, Email, Password, Number, Search }
-
-pub enum Symbol { Trash, Pencil, Star, Search, Plus, Close, Chevron, Folder, File, Terminal, Globe }
 
 pub enum Anchor { Top, Bottom }
 
@@ -1472,6 +1471,13 @@ pub enum Command {
     Shadow(rect: Rect, radius: f64, blur: f64, color: Rgba)
     /// Blurs what is drawn behind a rectangle.
     Backdrop(rect: Rect, radius: f64, blur: f64)
+    /// A shape filled or stroked, as triangles: every three of `vertices` are one, in logical
+    /// pixels, each with its coverage from 0 to 1, tessellated for the window's scale factor
+    /// so that the fringe that antialiases the edges is one device pixel wide. Where
+    /// triangles overlap, the coverage is the largest of theirs (a GPU draws them into a
+    /// coverage target with MAX blending), and `color` is drawn through it. `rect` holds every
+    /// vertex; `name` says what the shape is, as an icon's Lucide name, for the scene's text.
+    Path(rect: Rect, color: Rgba, vertices: List<vector.Vertex>, name: String)
     /// Glyphs of one line of text in one colour: `rect` is the part of the line box they
     /// cover, `baseline` the line's, `text` what they show (in the order of the text within
     /// each run, the runs left to right), and `glyphs` each glyph's sprite in the window's
@@ -1479,8 +1485,6 @@ pub enum Command {
     Glyphs(rect: Rect, baseline: f64, color: Rgba, size: f64, text: String, glyphs: List<GlyphSprite>, clip: Rect?)
     /// A line under or through text, or under the text an input method is composing.
     Underline(rect: Rect, color: Rgba)
-    /// A symbol, until icons are drawn as paths: `name` is the symbol's.
-    Icon(rect: Rect, color: Rgba, name: String)
 }
 
 /// A glyph to draw: the font it is of (its `id`) and its number, the device pixel its
@@ -1516,6 +1520,7 @@ fn rect_text(r: Rect): String {
 }
 
 /// The scene as text, a command a line: stable, readable in a diff, and the same everywhere.
+/// A path shows its bounds, colour, name and how many triangles it has, not its vertices.
 /// A line of text shows its box, colour, size and text; with `glyphs`, each of its glyphs
 /// follows on a line of its own: its number, where it is drawn and its tile, in the coverage
 /// atlas (`a`) or the colour atlas (`c`).
@@ -1551,7 +1556,13 @@ pub fn dump(scene: Scene, glyphs: bool = false): String {
                 }
             }
             Underline(r, color) => out.push("underline {rect_text(r)} {hex_color(color)}")
-            Icon(r, color, name) => out.push("icon {rect_text(r)} {hex_color(color)} {name}")
+            Path(r, color, vertices, name) => {
+                out.push("path {rect_text(r)} {hex_color(color)}")
+                if name.len > 0 {
+                    out.push(" {name}")
+                }
+                out.push(" triangles={vertices.len / 3}")
+            }
         }
         out.push("\n")
     }
@@ -1613,6 +1624,8 @@ struct Runtime {
     clipboard: String = ""
     /// The text field the pointer is selecting in while it is down.
     dragging: String = ""
+    /// Icons tessellated, by name, size, weight and scale factor, at the origin.
+    icons: Map<String, vector.Mesh> = Map<String, vector.Mesh>.new()
 
     /// Places a component at `path`: the one kept there, given the new value's props, or the
     /// new one when there was none of its type. Then builds its view.
@@ -2590,9 +2603,15 @@ fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
             overlay(t, n, hovered, pressed, mut scene)
             const s = Rect { x: r.x + (r.width - 16) / 2, y: r.y + (r.height - 16) / 2, width: 16, height: 16 }
-            scene.commands.push(Icon(s, if n.style.disabled { t.muted } else { t.foreground }, symbol_text(n.style.symbol)))
+            if const symbol = n.style.symbol {
+                paint_icon(mut rt, symbol, s, if n.style.disabled { t.muted } else { t.foreground }, 2, mut scene)
+            }
         }
-        Icon => scene.commands.push(Icon(r, text_color(t, n, t.foreground), symbol_text(n.style.symbol)))
+        Icon => {
+            if const symbol = n.style.symbol {
+                paint_icon(mut rt, symbol, r, text_color(t, n, t.foreground), 2, mut scene)
+            }
+        }
         Checkbox | Switch => {
             const w = if n.kind == Switch { 28.0 } else { 16.0 }
             const b = Rect { x: r.x, y: r.y + (r.height - 16) / 2, width: w, height: 16 }
@@ -2605,7 +2624,7 @@ fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
                 const knob = Rect { x: if on { b.x + 14 } else { b.x + 2 }, y: b.y + 2, width: 12, height: 12 }
                 scene.commands.push(Quad(knob, t.elevated, None, 0, 6))
             } else if on {
-                scene.commands.push(Icon(Rect { x: b.x + 2, y: b.y + 2, width: 12, height: 12 }, t.on_primary, "check"))
+                paint_icon(mut rt, Check, Rect { x: b.x + 2, y: b.y + 2, width: 12, height: 12 }, t.on_primary, 3, mut scene)
             }
             const l = rt.texts.line(n.text, 14, 400)
             const color = if n.style.disabled { t.muted } else { t.foreground }
@@ -2623,7 +2642,7 @@ fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
             overlay(t, n, hovered, pressed, mut scene)
         }
-        Spinner => scene.commands.push(Quad(r, None, t.accent, 2, r.width / 2))
+        Spinner => paint_icon(mut rt, LoaderCircle, r, t.accent, 2, mut scene)
         Divider => scene.commands.push(Quad(r, fill ?? t.border, None, 0, 0))
         Popover => scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, n.style.radius))
         _ => {
@@ -2821,22 +2840,21 @@ fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
     }
 }
 
-fn symbol_text(s: Symbol?): String {
-    const name = match s {
-        Some(Trash) => "trash"
-        Some(Pencil) => "pencil"
-        Some(Star) => "star"
-        Some(Search) => "search"
-        Some(Plus) => "plus"
-        Some(Close) => "close"
-        Some(Chevron) => "chevron"
-        Some(Folder) => "folder"
-        Some(File) => "file"
-        Some(Terminal) => "terminal"
-        Some(Globe) => "globe"
-        None => "?"
+/// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
+/// once for each size and scale factor, and moved into place.
+fn paint_icon(mut rt: Runtime, symbol: Symbol, r: Rect, color: Rgba, weight: f64, mut scene: Scene) {
+    const name = symbol_name(symbol)
+    const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
+    if !rt.icons.contains(key) {
+        const k = math.min(r.width, r.height) / 24
+        const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
+        const style = vector.Stroke { width: weight * k, join: Round, cap: Round }
+        const at = vector.translate((r.width - 24 * k) / 2, (r.height - 24 * k) / 2)
+        rt.icons[key] = vector.stroke(path.transform(vector.scale(k, k).then(at)), style: style, scale: rt.texts.scale)
     }
-    return name.copy()
+    const mesh = rt.icons[key].translate(r.x, r.y)
+    const b = mesh.bounds
+    scene.commands.push(Path(Rect { x: b.x, y: b.y, width: b.width, height: b.height }, color, mesh.vertices, name.copy()))
 }
 
 /// The tree with each node's frame, as text: one node a line, indented under its parent.
@@ -3120,6 +3138,11 @@ pub struct Tester<C> {
     /// each line of text too.
     pub fn scene(mut self, glyphs: bool = false): String {
         return dump(self.rt.paint(), glyphs: glyphs)
+    }
+
+    /// Paints a frame and gives its scene itself, the draw commands a renderer draws.
+    pub fn paint(mut self): Scene {
+        return self.rt.paint()
     }
 
     /// Stops the test, showing both, unless the layout is `want`.

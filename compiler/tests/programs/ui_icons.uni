@@ -1,0 +1,74 @@
+// ui: icons drawn as paths. Icon, IconButton (and disabled), a checked Checkbox's check mark and
+// a Spinner each paint a `path` command: Lucide's strokes tessellated into triangles. The scene's
+// text shows their bounds and triangle counts; the triangles themselves, drawn by the CPU
+// rasteriser, are compared with compiler/tests/vector/ui_icons.png.
+@experimental import image
+@experimental import ui
+@experimental import ui.testing
+@experimental import vector
+
+struct Toolbar implements ui.Component {
+    @state done: bool = true
+    @state clicks: i64 = 0
+
+    fn view(self): ui.View<Toolbar> {
+        return Window("Icons", width: 240, height: 96) {
+            Column(gap: 8, padding: 8) {
+                Row(gap: 4) {
+                    IconButton(Search, label: "Search", on_click: (mut me) => me.clicks += 1)
+                    IconButton(Plus, label: "Add", on_click: (mut me) => me.clicks += 1)
+                    IconButton(Close, label: "Close", disabled: true, on_click: (mut me) => me.clicks += 1)
+                    IconButton(ChevronDown, label: "More", on_click: (mut me) => me.clicks += 1)
+                    Icon(TriangleAlert, label: "Warning", color: Danger, size: 24)
+                    Spinner()
+                }
+                Checkbox(self.done, label: "Done", on_toggle: (mut me) => me.done = !me.done)
+            }
+        }
+    }
+}
+
+fn channel(v: f64): u8 {
+    return (if v <= 0 { 0.0 } else if v >= 1 { 255.0 } else { v * 255 + 0.5 }) as u8
+}
+
+/// The scene's paths drawn over white, as a renderer would draw them.
+fn draw_paths(scene: ui.Scene, w: i64, h: i64): image.Image {
+    var img = image.new(w, h, image.Color { r: 255, g: 255, b: 255 })
+    for c in scene.commands {
+        match c {
+            // Quads too, as rounded rectangles filled and stroked, so the check mark shows.
+            Quad(r, fill, border, bw, radius) => {
+                var p = vector.Path {}
+                p.rounded_rect(r.x, r.y, r.width, r.height, radius)
+                if const f = fill {
+                    vector.draw(mut img, vector.fill(p), image.Color { r: channel(f.r), g: channel(f.g), b: channel(f.b), a: channel(f.a) })
+                }
+                if const b = border {
+                    var edge = vector.Path {}
+                    edge.rounded_rect(r.x + bw / 2, r.y + bw / 2, r.width - bw, r.height - bw, radius - bw / 2)
+                    vector.draw(mut img, vector.stroke(edge, style: vector.Stroke { width: bw }), image.Color { r: channel(b.r), g: channel(b.g), b: channel(b.b), a: channel(b.a) })
+                }
+            }
+            Path(r, color, vertices, _) => {
+                const mesh = vector.Mesh { vertices: vertices.copy(), bounds: vector.Rect { x: r.x, y: r.y, width: r.width, height: r.height } }
+                vector.draw(mut img, mesh, image.Color { r: channel(color.r), g: channel(color.g), b: channel(color.b), a: channel(color.a) })
+            }
+            _ => {}
+        }
+    }
+    return img
+}
+
+@blocking
+fn main() {
+    var app = ui.testing.start(Toolbar {})
+    print(app.scene())
+    match image.check_golden(draw_paths(app.paint(), 240, 96), "compiler/tests/vector/ui_icons.png", tolerance: 1) {
+        Ok(_) => print("the paths draw as the golden")
+        Err(e) => print(e.message)
+    }
+    // Unchecked, the check mark goes.
+    app.click(role: Checkbox, label: "Done")
+    print("checked: {app.root.done}; paths: {app.scene().split("\n").filter((l) => l.starts_with("path")).count()}")
+}

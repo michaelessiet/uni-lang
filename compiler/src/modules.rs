@@ -52,7 +52,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("watch", include_str!("../std/watch.uni")),
     ("ignore", include_str!("../std/ignore.uni")),
     ("fuzzy", include_str!("../std/fuzzy.uni")),
-    ("ui", include_str!("../std/ui.uni")),
+    // The icons are made by third_party/lucide/make_icons.py, in a file of their own.
+    ("ui", concat!(include_str!("../std/ui.uni"), include_str!("../std/ui/icons.uni"))),
     ("ui.testing", include_str!("../std/ui/testing.uni")),
     ("layout", include_str!("../std/layout.uni")),
     ("font", include_str!("../std/font.uni")),
