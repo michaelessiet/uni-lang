@@ -1,0 +1,1114 @@
+//! The GPU renderer of user interfaces (docs/proposals/ui.md, sections 3.2 and 5.10):
+//! rounded rectangles with borders, shadows, lines under text, glyphs from the font atlases,
+//! paths, layers with clips and opacity, and glass, drawn with Vulkan into an image that can
+//! be read back. Experimental: write `@experimental import ui.gpu`. The `ui` module draws its
+//! scenes with it (`ui.testing`'s `render` and `expect_png`, and `UNI_UI_RENDER` for `ui.run`).
+//!
+//! A `Frame` is what to draw, in device pixels, in order. Building it batches the primitives:
+//! each one is placed at the lowest level above everything it overlaps, so primitives that do
+//! not overlap are drawn together whatever their order, and a frame of thousands of rectangles
+//! and glyphs is a few instanced draws. `Device.render` draws a frame into a `Target`, and
+//! `Device.read` gives its pixels.
+//!
+//! ```uni,ignore
+//! const device = gpu.open()?
+//! const target = device.target(200, 100)?
+//! var frame = gpu.Frame.new(200, 100, clear: gpu.Color { r: 1, g: 1, b: 1 })
+//! frame.quad(gpu.Rect { x: 10, y: 10, width: 80, height: 40 }, gpu.Color { r: 0.2, g: 0.4, b: 1 }, radii: gpu.Corners.all(8))
+//! _ = device.render(mut frame, target)?
+//! device.read(target)?.save_png("out.png")?
+//! ```
+//!
+//! The backend is Vulkan 1.0, loaded when a device is opened, so programs build everywhere
+//! and `open` fails where there is no Vulkan; the C side is compiler/std/native/gpu.c, and the
+//! shaders are GLSL in compiler/std/ui/shaders, compiled to SPIR-V (and to Metal for the Metal
+//! backend to come) by its build.py.
+
+@experimental import font
+import compress
+import fs
+import hash
+import math
+import os
+
+// ---- The C side (compiler/std/native/gpu.c).
+
+extern fn uni_gpu_open(software: i32, error: *u8, error_len: i64): *void
+extern fn uni_gpu_close(g: *void)
+extern fn uni_gpu_text(g: *void, which: i32, buf: *u8, cap: i64): i64
+extern fn uni_gpu_software(g: *void): i32
+extern fn uni_gpu_atlas(g: *void, which: i32, width: i32, height: i32, pixels: *u8, tiles: *i32, n: i32): i32
+extern fn uni_gpu_target(g: *void, width: i32, height: i32): *void
+extern fn uni_gpu_target_free(g: *void, t: *void)
+extern fn uni_gpu_render(g: *void, t: *void, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
+extern fn uni_gpu_read(g: *void, t: *void, out: *u8): i32
+
+// The pipelines, as gpu.c numbers them, and the floats of an instance of each (a vertex of a
+// path).
+const QUAD = 0
+const SHADOW = 1
+const UNDERLINE = 2
+const MONO = 3
+const POLY = 4
+const PATH = 5
+const KINDS = 6
+const FLOATS: [i64; 6] = [24, 16, 12, 16, 16, 8]
+
+// The operations of a frame.
+const OP_BEGIN = 1
+const OP_END = 2
+const OP_DRAW = 3
+const OP_BLUR = 4
+const OP_BACKDROP = 5
+const OP_LAYER = 6
+
+/// How many layers with an opacity may be inside one another.
+pub const MAX_LAYERS = 8
+
+/// The side of the squares the frame is cut into to find what a primitive overlaps.
+const CELL = 64.0
+
+// ---- Geometry and colour
+
+/// A rectangle in device pixels.
+pub struct Rect {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+/// A colour with red, green, blue and alpha from 0 to 1, alpha not premultiplied.
+pub struct Color {
+    pub r: f64 = 0
+    pub g: f64 = 0
+    pub b: f64 = 0
+    pub a: f64 = 1
+}
+
+/// The radii of a rectangle's four corners.
+pub struct Corners {
+    pub top_left: f64 = 0
+    pub top_right: f64 = 0
+    pub bottom_right: f64 = 0
+    pub bottom_left: f64 = 0
+
+    /// The same radius at every corner.
+    pub fn all(r: f64): Corners {
+        return Corners { top_left: r, top_right: r, bottom_right: r, bottom_left: r }
+    }
+
+    fn any(self): bool {
+        return self.top_left > 0 || self.top_right > 0 || self.bottom_right > 0 || self.bottom_left > 0
+    }
+}
+
+/// The widths of a border's four sides.
+pub struct Edges {
+    pub top: f64 = 0
+    pub right: f64 = 0
+    pub bottom: f64 = 0
+    pub left: f64 = 0
+
+    /// The same width on every side.
+    pub fn all(w: f64): Edges {
+        return Edges { top: w, right: w, bottom: w, left: w }
+    }
+
+    fn any(self): bool {
+        return self.top > 0 || self.right > 0 || self.bottom > 0 || self.left > 0
+    }
+}
+
+fn least(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+fn most(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+/// The part of `a` inside `b`, with no width or height when they do not meet.
+fn intersect(a: Rect, b: Rect): Rect {
+    const x0 = math.max(a.x, b.x)
+    const y0 = math.max(a.y, b.y)
+    const x1 = math.min(a.x + a.width, b.x + b.width)
+    const y1 = math.min(a.y + a.height, b.y + b.height)
+    return Rect { x: x0, y: y0, width: math.max(0.0, x1 - x0), height: math.max(0.0, y1 - y0) }
+}
+
+// ---- Frames
+
+/// What a frame did: draw calls, primitives drawn and left out (outside their clip), passes
+/// over a surface, backdrops blurred, layers drawn on surfaces of their own, and clips.
+pub struct Stats {
+    pub draws: i64 = 0
+    pub primitives: i64 = 0
+    pub culled: i64 = 0
+    pub passes: i64 = 0
+    pub blurs: i64 = 0
+    pub layers: i64 = 0
+    pub clips: i64 = 0
+}
+
+/// A primitive of the part of the frame being gathered: its pipeline, its level (above
+/// everything it overlaps), where its floats are, and the box it draws in, grown by a pixel.
+struct Item {
+    kind: i64
+    order: i64
+    start: i64
+    floats: i64
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+}
+
+/// A clip on the stack: its index among the frame's clips, its rectangle, and the rounded
+/// rectangle it keeps, when there is one.
+struct ClipEntry {
+    index: i64
+    rect: Rect
+    round: Rect = Rect {}
+    radii: Corners = Corners {}
+}
+
+/// A layer on the stack: whether it pushed a clip, and when it has an opacity, the surface
+/// it is drawn on, the one below, and the clip and rectangle it is laid back with.
+struct LayerEntry {
+    clipped: bool = false
+    surface: i64 = 0
+    parent: i64 = 0
+    opacity: f64 = 1
+    clip: i64 = 0
+    bounds: Rect = Rect {}
+}
+
+/// What to draw, in device pixels from the top left, in the order it is drawn: build it with
+/// its methods and give it to `Device.render`. Colours are not premultiplied; the frame
+/// premultiplies them, and blends as premultiplied alpha, source over, for colour and alpha
+/// alike.
+pub struct Frame {
+    pub width: i64
+    pub height: i64
+    pub stats: Stats = Stats {}
+    // What the C side runs: the instances, the clips (twelve floats each), the operations'
+    // numbers and the operations.
+    data: List<f32> = []
+    clips: List<f32> = []
+    params: List<f32> = []
+    ops: List<i32> = []
+    // The part of the frame being gathered, up to the next pass: its primitives, their floats
+    // by pipeline, and the squares of the frame with the primitives that touch each.
+    items: List<Item> = []
+    staging: List<List<f32>> = []
+    cells: List<List<i64>> = []
+    columns: i64 = 1
+    rows: i64 = 1
+    clip_stack: List<ClipEntry> = []
+    layers: List<LayerEntry> = []
+    surface: i64 = 0
+    depth: i64 = 0
+    finished: bool = false
+
+    /// A frame of `width` by `height` device pixels, cleared to `clear` (transparent unless
+    /// given).
+    pub fn new(width: i64, height: i64, clear: Color = Color { a: 0 }): Frame {
+        var f = Frame { width: width, height: height }
+        for _ in 0..KINDS {
+            f.staging.push([])
+        }
+        f.columns = math.ceil(width as f64 / CELL) as i64 + 1
+        f.rows = math.ceil(height as f64 / CELL) as i64 + 1
+        for _ in 0..f.columns * f.rows {
+            f.cells.push([])
+        }
+        const whole = Rect { width: width as f64, height: height as f64 }
+        f.clip_stack.push(ClipEntry { index: 0, rect: whole })
+        f.put_clip(whole, Rect {}, Corners {})
+        const p = f.param4(clear.r * clear.a, clear.g * clear.a, clear.b * clear.a, clear.a)
+        f.op4(OP_BEGIN, 0, 0, p)
+        f.stats.passes += 1
+        return f
+    }
+
+    // ---- Primitives
+
+    /// A rectangle: its fill, its border over the fill with the four sides' widths, and the
+    /// radii of its corners, antialiased.
+    pub fn quad(mut self, rect: Rect, fill: Color?, border: Color? = None, widths: Edges = Edges {}, radii: Corners = Corners {}) {
+        const f = fill ?? Color { a: 0 }
+        const b = border ?? Color { a: 0 }
+        if f.a <= 0 && (b.a <= 0 || !widths.any()) {
+            return
+        }
+        if !self.place(QUAD, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height) {
+            return
+        }
+        self.put4(QUAD, rect.x, rect.y, rect.width, rect.height)
+        self.put_color(QUAD, f)
+        self.put_color(QUAD, b)
+        self.put4(QUAD, widths.top, widths.right, widths.bottom, widths.left)
+        self.put_corners(QUAD, radii)
+        self.put4(QUAD, self.clip() as f64, 0, 0, 0)
+        self.done(QUAD)
+    }
+
+    /// The shadow of a rounded rectangle, blurred as CSS's `box-shadow` blurs: `blur` is twice
+    /// the deviation of the Gaussian. It is drawn whole, under where the rectangle goes.
+    pub fn shadow(mut self, rect: Rect, radii: Corners, blur: f64, color: Color) {
+        if color.a <= 0 {
+            return
+        }
+        const sigma = math.max(blur / 2, 0.01)
+        const m = 3 * sigma + 1
+        if !self.place(SHADOW, rect.x - m, rect.y - m, rect.x + rect.width + m, rect.y + rect.height + m) {
+            return
+        }
+        self.put4(SHADOW, rect.x, rect.y, rect.width, rect.height)
+        self.put_corners(SHADOW, radii)
+        self.put_color(SHADOW, color)
+        self.put4(SHADOW, sigma, self.clip() as f64, 0, 0)
+        self.done(SHADOW)
+    }
+
+    /// A line under or through text, filling `rect`, or a wave along it `thickness` thick.
+    pub fn underline(mut self, rect: Rect, color: Color, wavy: bool = false, thickness: f64 = 1) {
+        if color.a <= 0 || !self.place(UNDERLINE, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height) {
+            return
+        }
+        self.put4(UNDERLINE, rect.x, rect.y, rect.width, rect.height)
+        self.put_color(UNDERLINE, color)
+        self.put4(UNDERLINE, thickness, if wavy { 1.0 } else { 0.0 }, self.clip() as f64, 0)
+        self.done(UNDERLINE)
+    }
+
+    /// A monochrome sprite: a tile of the coverage atlas drawn at `dest` in `color`, such as a
+    /// glyph. A tile drawn at its own size is copied pixel for pixel.
+    pub fn sprite(mut self, dest: Rect, tile: font.Tile, color: Color) {
+        if color.a <= 0 || tile.width <= 0 || !self.place(MONO, dest.x, dest.y, dest.x + dest.width, dest.y + dest.height) {
+            return
+        }
+        self.put4(MONO, dest.x, dest.y, dest.width, dest.height)
+        self.put4(MONO, tile.x as f64, tile.y as f64, tile.width as f64, tile.height as f64)
+        self.put_color(MONO, color)
+        self.put4(MONO, self.clip() as f64, 0, 0, 0)
+        self.done(MONO)
+    }
+
+    /// A polychrome sprite: a tile of the colour atlas (premultiplied blue, green, red, alpha)
+    /// drawn at `dest`, such as a colour emoji or an image, with an opacity, in grays, and with
+    /// rounded corners.
+    pub fn color_sprite(mut self, dest: Rect, tile: font.Tile, opacity: f64 = 1, grayscale: bool = false, radii: Corners = Corners {}) {
+        if opacity <= 0 || tile.width <= 0 || !self.place(POLY, dest.x, dest.y, dest.x + dest.width, dest.y + dest.height) {
+            return
+        }
+        self.put4(POLY, dest.x, dest.y, dest.width, dest.height)
+        self.put4(POLY, tile.x as f64, tile.y as f64, tile.width as f64, tile.height as f64)
+        self.put_corners(POLY, radii)
+        self.put4(POLY, opacity, if grayscale { 1.0 } else { 0.0 }, self.clip() as f64, 0)
+        self.done(POLY)
+    }
+
+    /// A path, as triangles in one colour: `vertices` holds three numbers a vertex (x, y and
+    /// the coverage there, 0 to 1, by which a tessellator antialiases its edges) and three
+    /// vertices a triangle.
+    pub fn path(mut self, vertices: [f32], color: Color) {
+        const n = vertices.len / 3
+        if color.a <= 0 || n < 3 {
+            return
+        }
+        var x0 = vertices[0] as f64
+        var y0 = vertices[1] as f64
+        var x1 = x0
+        var y1 = y0
+        for i in 1..n {
+            const x = vertices[i * 3] as f64
+            const y = vertices[i * 3 + 1] as f64
+            x0 = math.min(x0, x)
+            y0 = math.min(y0, y)
+            x1 = math.max(x1, x)
+            y1 = math.max(y1, y)
+        }
+        if !self.place(PATH, x0, y0, x1, y1) {
+            return
+        }
+        const clip = self.clip() as f32
+        const r = (color.r * color.a) as f32
+        const g = (color.g * color.a) as f32
+        const b = (color.b * color.a) as f32
+        const a = color.a as f32
+        mut s = self.staging[PATH]
+        for i in 0..(n / 3) * 3 {
+            s.push(vertices[i * 3])
+            s.push(vertices[i * 3 + 1])
+            s.push(vertices[i * 3 + 2])
+            s.push(clip)
+            s.push(r)
+            s.push(g)
+            s.push(b)
+            s.push(a)
+        }
+        self.done(PATH)
+    }
+
+    /// Glass: what was drawn behind the rounded rectangle so far, blurred by a Gaussian of
+    /// deviation `blur` (as CSS's `backdrop-filter: blur()`), saturated, tinted and laid back
+    /// inside it. It ends the pass: what came before is drawn first.
+    pub fn backdrop(mut self, rect: Rect, radii: Corners, blur: f64, tint: Color = Color { a: 0 }, saturation: f64 = 1) {
+        const visible = intersect(rect, self.clip_stack[self.clip_stack.len - 1].rect)
+        if visible.width <= 0 || visible.height <= 0 {
+            self.stats.culled += 1
+            return
+        }
+        if blur <= 0 {
+            self.quad(rect, tint, radii: radii)
+            return
+        }
+        self.flush()
+        self.ops.push(OP_END as i32)
+        const m = 3 * blur
+        const region = self.param4(rect.x - m, rect.y - m, rect.width + 2 * m, rect.height + 2 * m)
+        self.params.push(blur as f32)
+        self.op3(OP_BLUR, self.surface, region)
+        self.op4(OP_BEGIN, self.surface, 1, -1)
+        const p = self.param4(rect.x, rect.y, rect.width, rect.height)
+        _ = self.param4(radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left)
+        _ = self.param4(tint.r * tint.a, tint.g * tint.a, tint.b * tint.a, tint.a)
+        _ = self.param4(saturation, self.clip() as f64, 0, 0)
+        self.ops.push(OP_BACKDROP as i32)
+        self.ops.push(p as i32)
+        self.stats.blurs += 1
+        // The passes gpu.c makes: a copy, halved as many times as keeps the deviation at three
+        // pixels or less, the blur across and down, and the pass that goes on after it.
+        var copies = 1
+        var dev = blur
+        var factor = 1
+        while dev > 3 && factor < 16 {
+            factor *= 2
+            dev /= 2
+            if factor > 2 {
+                copies += 1
+            }
+        }
+        self.stats.passes += copies + 3
+        self.stats.primitives += 1
+    }
+
+    // ---- Layers
+
+    /// Starts a layer: what is drawn until `pop_layer` is cut to `clip` (with rounded
+    /// corners when `radii` are given), and laid on what is below with `opacity`, as one
+    /// image. A layer with an opacity below 1 is drawn on a surface of its own; the others
+    /// only clip. Inside a rounded clip, an inner clip without corners keeps the rounded one,
+    /// and an inner clip with corners replaces it, clipping as its rectangle only.
+    pub fn push_layer(mut self, clip: Rect? = None, radii: Corners = Corners {}, opacity: f64 = 1) {
+        var e = LayerEntry { opacity: opacity, clip: self.clip() }
+        if const c = clip {
+            self.push_clip(c, radii)
+            e.clipped = true
+        }
+        if opacity < 1 && self.depth < MAX_LAYERS {
+            e.parent = self.surface
+            e.bounds = self.clip_stack[self.clip_stack.len - 1].rect
+            self.flush()
+            self.ops.push(OP_END as i32)
+            self.depth += 1
+            e.surface = self.depth
+            self.surface = self.depth
+            const p = self.param4(0, 0, 0, 0)
+            self.op4(OP_BEGIN, self.surface, 0, p)
+            self.stats.passes += 1
+            self.stats.layers += 1
+        }
+        self.layers.push(e)
+    }
+
+    /// Ends the last layer started.
+    pub fn pop_layer(mut self) {
+        const top = self.layers.pop()
+        if const e = top {
+            if e.surface > 0 {
+                self.flush()
+                self.ops.push(OP_END as i32)
+                self.surface = e.parent
+                self.depth -= 1
+                self.op4(OP_BEGIN, self.surface, 1, -1)
+                const p = self.param4(e.bounds.x, e.bounds.y, e.bounds.width, e.bounds.height)
+                _ = self.param4(e.opacity, e.clip as f64, 0, 0)
+                self.op3(OP_LAYER, e.surface, p)
+                self.stats.passes += 1
+            }
+            if e.clipped {
+                _ = self.clip_stack.pop()
+            }
+        }
+    }
+
+    /// Ends the frame: closes the layers left open and gathers what is left. `Device.render`
+    /// does this.
+    pub fn finish(mut self) {
+        if self.finished {
+            return
+        }
+        while self.layers.len > 0 {
+            self.pop_layer()
+        }
+        self.flush()
+        self.ops.push(OP_END as i32)
+        self.finished = true
+    }
+
+    // ---- Inside
+
+    fn clip(self): i64 {
+        return self.clip_stack[self.clip_stack.len - 1].index
+    }
+
+    fn push_clip(mut self, rect: Rect, radii: Corners) {
+        const top = self.clip_stack[self.clip_stack.len - 1]
+        var e = ClipEntry { index: self.clips.len / 12, rect: intersect(top.rect, rect), round: top.round, radii: top.radii }
+        if radii.any() {
+            e.round = rect
+            e.radii = radii
+        }
+        self.put_clip(e.rect, e.round, e.radii)
+        self.clip_stack.push(e)
+        self.stats.clips += 1
+    }
+
+    fn put_clip(mut self, rect: Rect, round: Rect, radii: Corners) {
+        for v in [rect.x, rect.y, rect.width, rect.height, round.x, round.y, round.width, round.height, radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left] {
+            self.clips.push(v as f32)
+        }
+    }
+
+    fn param4(mut self, a: f64, b: f64, c: f64, d: f64): i64 {
+        const at = self.params.len
+        self.params.push(a as f32)
+        self.params.push(b as f32)
+        self.params.push(c as f32)
+        self.params.push(d as f32)
+        return at
+    }
+
+    fn op3(mut self, op: i64, a: i64, b: i64) {
+        self.ops.push(op as i32)
+        self.ops.push(a as i32)
+        self.ops.push(b as i32)
+    }
+
+    fn op4(mut self, op: i64, a: i64, b: i64, c: i64) {
+        self.op3(op, a, b)
+        self.ops.push(c as i32)
+    }
+
+    fn put4(mut self, kind: i64, a: f64, b: f64, c: f64, d: f64) {
+        mut s = self.staging[kind]
+        s.push(a as f32)
+        s.push(b as f32)
+        s.push(c as f32)
+        s.push(d as f32)
+    }
+
+    fn put_color(mut self, kind: i64, c: Color) {
+        self.put4(kind, c.r * c.a, c.g * c.a, c.b * c.a, c.a)
+    }
+
+    fn put_corners(mut self, kind: i64, r: Corners) {
+        self.put4(kind, r.top_left, r.top_right, r.bottom_right, r.bottom_left)
+    }
+
+    /// Finds the level of a primitive drawing in the box x0, y0 to x1, y1: one above the
+    /// highest of the primitives gathered whose boxes it meets. False, and nothing to draw,
+    /// when the box is outside the clip.
+    fn place(mut self, kind: i64, x0: f64, y0: f64, x1: f64, y1: f64): bool {
+        const c = self.clip_stack[self.clip_stack.len - 1].rect
+        const bx0 = math.max(x0, c.x) - 1
+        const by0 = math.max(y0, c.y) - 1
+        const bx1 = math.min(x1, c.x + c.width) + 1
+        const by1 = math.min(y1, c.y + c.height) + 1
+        if bx1 - bx0 <= 2 || by1 - by0 <= 2 {
+            self.stats.culled += 1
+            return false
+        }
+        const c0 = most(0, least(self.columns - 1, math.floor(bx0 / CELL) as i64))
+        const c1 = most(0, least(self.columns - 1, math.floor(bx1 / CELL) as i64))
+        const r0 = most(0, least(self.rows - 1, math.floor(by0 / CELL) as i64))
+        const r1 = most(0, least(self.rows - 1, math.floor(by1 / CELL) as i64))
+        var order = 0
+        for row in r0..r1 + 1 {
+            for col in c0..c1 + 1 {
+                for i in self.cells[row * self.columns + col] {
+                    const it = self.items[i]
+                    if it.order >= order && it.x0 < bx1 && it.x1 > bx0 && it.y0 < by1 && it.y1 > by0 {
+                        order = it.order + 1
+                    }
+                }
+            }
+        }
+        const index = self.items.len
+        for row in r0..r1 + 1 {
+            for col in c0..c1 + 1 {
+                self.cells[row * self.columns + col].push(index)
+            }
+        }
+        self.items.push(Item { kind: kind, order: order, start: self.staging[kind].len, floats: 0, x0: bx0, y0: by0, x1: bx1, y1: by1 })
+        return true
+    }
+
+    /// Marks the primitive placed last as written.
+    fn done(mut self, kind: i64) {
+        const last = self.items.len - 1
+        self.items[last].floats = self.staging[kind].len - self.items[last].start
+        self.stats.primitives += 1
+    }
+
+    /// Draws what was gathered: level by level, each level's primitives by pipeline, the
+    /// pipeline the level before ended with first, and one draw for each run of a pipeline.
+    fn flush(mut self) {
+        if self.items.len == 0 {
+            return
+        }
+        var levels = 0
+        for it in self.items {
+            levels = most(levels, it.order + 1)
+        }
+        var by_level: List<List<i64>> = []
+        for _ in 0..levels {
+            by_level.push([])
+        }
+        for i, it in self.items {
+            by_level[it.order].push(i)
+        }
+        var kind = -1
+        var first = 0
+        var floats = 0
+        for level in by_level {
+            var present = [false, false, false, false, false, false]
+            for i in level {
+                present[self.items[i].kind] = true
+            }
+            var sequence: List<i64> = []
+            if kind >= 0 && present[kind] {
+                sequence.push(kind)
+            }
+            for k in 0..KINDS {
+                if present[k] && k != kind {
+                    sequence.push(k)
+                }
+            }
+            for k in sequence {
+                if k != kind {
+                    self.draw(kind, first, floats)
+                    kind = k
+                    first = self.data.len
+                    floats = 0
+                }
+                for i in level {
+                    const it = self.items[i]
+                    if it.kind == k {
+                        self.data.extend(self.staging[k][it.start..it.start + it.floats])
+                        floats += it.floats
+                    }
+                }
+            }
+        }
+        self.draw(kind, first, floats)
+        self.items.clear()
+        for mut s in self.staging {
+            s.clear()
+        }
+        for mut c in self.cells {
+            c.clear()
+        }
+    }
+
+    fn draw(mut self, kind: i64, first: i64, floats: i64) {
+        if kind < 0 || floats == 0 {
+            return
+        }
+        self.op4(OP_DRAW, kind, first, floats / FLOATS[kind])
+        self.stats.draws += 1
+    }
+}
+
+// ---- Devices and targets
+
+/// The device's C handle, closed with the last copy of the device and its targets.
+struct Handle {
+    ptr: *void
+
+    fn drop(mut self) {
+        unsafe {
+            uni_gpu_close(self.ptr)
+        }
+    }
+}
+
+/// A target's C handle, which keeps its device open.
+struct TargetHandle {
+    device: shared Handle
+    ptr: *void
+
+    fn drop(mut self) {
+        unsafe {
+            uni_gpu_target_free(self.device.ptr, self.ptr)
+        }
+    }
+}
+
+/// What a device has of an atlas: its size and generation when it was last sent whole.
+struct Sent {
+    width: i64 = 0
+    height: i64 = 0
+    generation: i64 = -1
+}
+
+/// A GPU, or a software renderer standing in for one, ready to draw: `name` is the device's,
+/// as its driver gives it, and `software` says whether it draws with the processor (as Mesa's
+/// lavapipe does).
+pub struct Device {
+    pub name: String
+    pub software: bool
+    handle: shared Handle
+    /// What it has of the coverage atlas and of the colour atlas, which copies share.
+    sent: shared mut List<Sent>
+
+    /// An offscreen surface of `width` by `height` device pixels to draw into, RGBA with 8
+    /// bits a channel. A window's surface will give targets the same way, one for each frame.
+    pub fn target(self, width: i64, height: i64): Result<Target> {
+        if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+            return error("cannot make a target of {width} by {height} pixels")
+        }
+        var ptr: *void = null
+        unsafe {
+            ptr = uni_gpu_target(self.handle.ptr, width as i32, height as i32)
+        }
+        if ptr == null {
+            return error("cannot make a target of {width} by {height} pixels: {self.last_error()}")
+        }
+        return Target { width: width, height: height, handle: shared TargetHandle { device: self.handle, ptr: ptr } }
+    }
+
+    /// Brings the device's copy of a font atlas up to date: its tiles written since the last
+    /// time, or all of it after it grew or was packed again. An atlas of one byte a pixel is
+    /// the coverage atlas that `Frame.sprite` reads, one of four the colour atlas of
+    /// `Frame.color_sprite`.
+    pub fn upload(self, mut atlas: font.Atlas): Result<void> {
+        const which = if atlas.bytes_per_pixel == 1 { 0 } else { 1 }
+        const sent = self.sent[which]
+        const dirty = atlas.take_dirty()
+        var status: i32 = 0
+        if sent.width != atlas.width || sent.height != atlas.height || sent.generation != atlas.generation {
+            unsafe {
+                status = uni_gpu_atlas(self.handle.ptr, which as i32, atlas.width as i32, atlas.height as i32, &atlas.pixels[0], null, -1)
+            }
+            self.sent[which] = Sent { width: atlas.width, height: atlas.height, generation: atlas.generation }
+        } else if dirty.len > 0 {
+            var tiles = List<i32>.with_capacity(dirty.len * 4)
+            for t in dirty {
+                tiles.push(t.x as i32)
+                tiles.push(t.y as i32)
+                tiles.push(t.width as i32)
+                tiles.push(t.height as i32)
+            }
+            unsafe {
+                status = uni_gpu_atlas(self.handle.ptr, which as i32, atlas.width as i32, atlas.height as i32, &atlas.pixels[0], &tiles[0], dirty.len as i32)
+            }
+        }
+        if status != 0 {
+            return error("cannot send an atlas to the GPU: {self.last_error()}")
+        }
+        return
+    }
+
+    /// Draws a frame into a target, after finishing it, and says what it took.
+    pub fn render(self, mut frame: Frame, target: Target): Result<Stats> {
+        if frame.width != target.width || frame.height != target.height {
+            return error("a frame of {frame.width} by {frame.height} pixels cannot be drawn into a target of {target.width} by {target.height}")
+        }
+        frame.finish()
+        var status: i32 = 0
+        unsafe {
+            const data: *f32 = if frame.data.len > 0 { &frame.data[0] } else { null }
+            const params: *f32 = if frame.params.len > 0 { &frame.params[0] } else { null }
+            status = uni_gpu_render(self.handle.ptr, target.handle.ptr, data, frame.data.len, &frame.clips[0], frame.clips.len / 12, params, frame.params.len, &frame.ops[0], frame.ops.len)
+        }
+        if status != 0 {
+            return error("cannot draw the frame: {self.last_error()}")
+        }
+        return frame.stats
+    }
+
+    /// The pixels of a target: RGBA, 8 bits a channel, alpha premultiplied, rows from the top.
+    pub fn read(self, target: Target): Result<Image> {
+        var pixels = List<u8>.filled(0, target.width * target.height * 4)
+        var status: i32 = 0
+        unsafe {
+            status = uni_gpu_read(self.handle.ptr, target.handle.ptr, &pixels[0])
+        }
+        if status != 0 {
+            return error("cannot read the target: {self.last_error()}")
+        }
+        return Image { width: target.width, height: target.height, pixels: pixels }
+    }
+
+    fn last_error(self): String {
+        return text_of(self.handle.ptr, 1)
+    }
+}
+
+fn text_of(ptr: *void, which: i32): String {
+    var buf = List<u8>.filled(0, 512)
+    var n: i64 = 0
+    unsafe {
+        n = uni_gpu_text(ptr, which, &buf[0], buf.len)
+    }
+    return String.from_utf8_lossy(buf[0..least(n, buf.len)])
+}
+
+/// A surface a device draws frames into, `width` by `height` device pixels.
+pub struct Target {
+    pub width: i64
+    pub height: i64
+    handle: shared TargetHandle
+}
+
+/// Opens a device: a GPU of the machine, or with `software` a software renderer first (such
+/// as Mesa's lavapipe, which draws the same pixels on every machine, as tests want). The
+/// environment variable `UNI_GPU_DEVICE` picks the first device whose name contains it. An
+/// error where there is no Vulkan, or no device.
+pub fn open(software: bool = false): Result<Device> {
+    var buf = List<u8>.filled(0, 512)
+    var ptr: *void = null
+    unsafe {
+        ptr = uni_gpu_open(if software { 1 } else { 0 }, &buf[0], buf.len - 1)
+    }
+    if ptr == null {
+        var n = 0
+        while n < buf.len && buf[n] != 0 {
+            n += 1
+        }
+        return error("cannot open a GPU: {String.from_utf8_lossy(buf[0..n])}")
+    }
+    var soft: i32 = 0
+    unsafe {
+        soft = uni_gpu_software(ptr)
+    }
+    return Device { name: text_of(ptr, 0), software: soft != 0, handle: shared Handle { ptr: ptr }, sent: shared mut [Sent {}, Sent {}] }
+}
+
+// ---- Tests
+
+/// A software device for tests (`open(software: true)`), or `None` where there is no Vulkan,
+/// so that a test of pixels passes there without looking; with the environment variable
+/// `UNI_REQUIRE_GPU=1`, as CI on Linux sets it, no Vulkan stops the test instead.
+pub fn test_device(): Device? {
+    return match open(software: true) {
+        Ok(d) => d,
+        Err(e) => {
+            if (os.env("UNI_REQUIRE_GPU") ?? "") == "1" {
+                panic("this test needs a GPU, and UNI_REQUIRE_GPU=1: {e.message}")
+            }
+            return None
+        }
+    }
+}
+
+/// Stops the test unless `image` matches the PNG file at `path` (from the current directory):
+/// at most `max_differing` pixels may differ by more than `tolerance` in a channel. On a
+/// mismatch the image is written beside the file, its name ending in `.actual.png`. With the
+/// environment variable `UNI_UPDATE_GOLDEN=1`, the file is written instead.
+@blocking
+pub fn expect_png(image: Image, path: str, tolerance: i64 = 2, max_differing: i64 = 0) {
+    if (os.env("UNI_UPDATE_GOLDEN") ?? "") == "1" {
+        if const e = image.save_png(path).err() {
+            panic("`expect_png` cannot write {path}: {e.message}")
+        }
+        return
+    }
+    const want = match load_png(path) {
+        Ok(i) => i,
+        Err(e) => panic("`expect_png` has no image to compare with: {e.message}; UNI_UPDATE_GOLDEN=1 writes it"),
+    }
+    const d = compare(image, want, tolerance)
+    if d.pixels > max_differing {
+        const stem = if path.ends_with(".png") { path[0..path.len - 4] } else { path }
+        const actual = "{stem}.actual.png"
+        _ = image.save_png(actual)
+        panic("the image drawn is not {path}: {d.pixels} pixels differ by more than {tolerance} (at most {max_differing} may), by up to {d.most}, the first at {d.x},{d.y}; the image drawn is in {actual}, and UNI_UPDATE_GOLDEN=1 makes it the expected one")
+    }
+}
+
+// ---- Images
+
+/// An image: `width` by `height` pixels, RGBA with 8 bits a channel, rows from the top, alpha
+/// premultiplied unless `premultiplied` is false.
+pub struct Image {
+    pub width: i64
+    pub height: i64
+    pub pixels: List<u8>
+    pub premultiplied: bool = true
+
+    /// The pixel at `x`, `y`: red, green, blue and alpha.
+    pub fn pixel(self, x: i64, y: i64): [u8; 4] {
+        const at = (y * self.width + x) * 4
+        return [self.pixels[at], self.pixels[at + 1], self.pixels[at + 2], self.pixels[at + 3]]
+    }
+
+    /// The image with its alpha not premultiplied, as PNG files hold it.
+    pub fn straight(self): Image {
+        if !self.premultiplied {
+            return self.copy()
+        }
+        var out = List<u8>.with_capacity(self.pixels.len)
+        var i = 0
+        while i < self.pixels.len {
+            const a = self.pixels[i + 3] as i64
+            for k in 0..3 {
+                const c = self.pixels[i + k] as i64
+                out.push(if a == 0 { 0 } else { least(255, (c * 255 + a / 2) / a) as u8 })
+            }
+            out.push(a as u8)
+            i += 4
+        }
+        return Image { width: self.width, height: self.height, pixels: out, premultiplied: false }
+    }
+
+    /// The image as a PNG file: RGBA, 8 bits a channel, alpha not premultiplied.
+    pub fn png(self): Result<List<u8>> {
+        return encode_png(self)
+    }
+
+    /// Writes the image to a PNG file.
+    @blocking
+    pub fn save_png(self, path: str): Result<void> {
+        fs.write_bytes(path, self.png()?)?
+        return
+    }
+}
+
+/// How two images differ: how many pixels differ by more than the tolerance in some channel,
+/// the largest difference in a channel, and the first pixel that differs (-1, -1 if none).
+pub struct Difference {
+    pub pixels: i64 = 0
+    pub most: i64 = 0
+    pub x: i64 = -1
+    pub y: i64 = -1
+}
+
+/// Compares two images of the same size channel by channel, their alpha not premultiplied.
+/// Images of different sizes differ in every pixel.
+pub fn compare(a: Image, b: Image, tolerance: i64): Difference {
+    if a.width != b.width || a.height != b.height {
+        return Difference { pixels: most(a.width * a.height, b.width * b.height), most: 255, x: 0, y: 0 }
+    }
+    const sa = a.straight()
+    const sb = b.straight()
+    var d = Difference {}
+    for i in 0..a.width * a.height {
+        var worst = 0
+        for k in 0..4 {
+            const delta = (sa.pixels[i * 4 + k] as i64) - (sb.pixels[i * 4 + k] as i64)
+            worst = most(worst, if delta < 0 { -delta } else { delta })
+        }
+        d.most = most(d.most, worst)
+        if worst > tolerance {
+            if d.pixels == 0 {
+                d.x = i % a.width
+                d.y = i / a.width
+            }
+            d.pixels += 1
+        }
+    }
+    return d
+}
+
+/// Reads a PNG file.
+@blocking
+pub fn load_png(path: str): Result<Image> {
+    const data = fs.read_bytes(path)?
+    return match decode_png(data) {
+        Ok(image) => image,
+        Err(e) => error("cannot read {path}: {e.message}"),
+    }
+}
+
+// ---- PNG, until the `image` module has it: RGBA with 8 bits a channel to write; RGBA, RGB,
+// gray and gray with alpha of 8 bits to read, not interlaced.
+
+fn put_u32(mut out: List<u8>, v: i64) {
+    out.push(((v >> 24) & 255) as u8)
+    out.push(((v >> 16) & 255) as u8)
+    out.push(((v >> 8) & 255) as u8)
+    out.push((v & 255) as u8)
+}
+
+fn get_u32(data: [u8], at: i64): i64 {
+    return ((data[at] as i64) << 24) | ((data[at + 1] as i64) << 16) | ((data[at + 2] as i64) << 8) | (data[at + 3] as i64)
+}
+
+fn chunk(mut out: List<u8>, kind: str, body: [u8]) {
+    put_u32(mut out, body.len)
+    var typed = List<u8>.with_capacity(body.len + 4)
+    for b in kind.bytes() {
+        typed.push(b)
+    }
+    typed.extend(body)
+    out.extend(typed)
+    put_u32(mut out, hash.crc32(typed) as i64)
+}
+
+fn paeth(a: i64, b: i64, c: i64): i64 {
+    const p = a + b - c
+    const pa = if p > a { p - a } else { a - p }
+    const pb = if p > b { p - b } else { b - p }
+    const pc = if p > c { p - c } else { c - p }
+    if pa <= pb && pa <= pc {
+        return a
+    }
+    return if pb <= pc { b } else { c }
+}
+
+/// Filters a row of `bpp`-byte pixels with filter `kind` against the row above.
+fn filter_row(kind: i64, row: [u8], above: [u8], bpp: i64, mut out: List<u8>) {
+    for i in 0..row.len {
+        const x = row[i] as i64
+        const a = if i >= bpp { row[i - bpp] as i64 } else { 0 }
+        const b = above[i] as i64
+        const c = if i >= bpp { above[i - bpp] as i64 } else { 0 }
+        const p = match kind {
+            1 => a
+            2 => b
+            3 => (a + b) / 2
+            4 => paeth(a, b, c)
+            _ => 0
+        }
+        out.push(((x - p) & 255) as u8)
+    }
+}
+
+/// An image as PNG bytes: each row filtered by whichever filter gives the smallest sum of
+/// magnitudes, as libpng chooses.
+pub fn encode_png(image: Image): Result<List<u8>> {
+    const s = image.straight()
+    const stride = s.width * 4
+    var raw = List<u8>.with_capacity((stride + 1) * s.height)
+    const zeros = List<u8>.filled(0, stride)
+    var candidate = List<u8>.with_capacity(stride)
+    var best = List<u8>.with_capacity(stride)
+    for y in 0..s.height {
+        const row = s.pixels[y * stride..(y + 1) * stride]
+        const above = if y == 0 { zeros[0..stride] } else { s.pixels[(y - 1) * stride..y * stride] }
+        var best_kind = 0
+        var best_sum = -1
+        for kind in 0..5 {
+            candidate.clear()
+            filter_row(kind, row, above, 4, mut candidate)
+            var sum = 0
+            for v in candidate {
+                sum += if v < 128 { v as i64 } else { 256 - v as i64 }
+            }
+            if best_sum < 0 || sum < best_sum {
+                best_sum = sum
+                best_kind = kind
+                best.clear()
+                best.extend(candidate)
+            }
+        }
+        raw.push(best_kind as u8)
+        raw.extend(best)
+    }
+    var out: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    var header: List<u8> = []
+    put_u32(mut header, s.width)
+    put_u32(mut header, s.height)
+    header.extend([8, 6, 0, 0, 0])
+    chunk(mut out, "IHDR", header)
+    chunk(mut out, "IDAT", compress.zlib(raw, level: 9)?)
+    chunk(mut out, "IEND", [])
+    return out
+}
+
+/// Reads PNG bytes into an image with alpha not premultiplied.
+pub fn decode_png(data: [u8]): Result<Image> {
+    const signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    if data.len < 8 || data[0..8] != signature[0..8] {
+        return error("not a PNG file")
+    }
+    var at = 8
+    var width = 0
+    var height = 0
+    var channels = 0
+    var packed: List<u8> = []
+    while at + 8 <= data.len {
+        const len = get_u32(data, at)
+        const kind = String.from_utf8_lossy(data[at + 4..at + 8])
+        if at + 12 + len > data.len {
+            return error("a PNG chunk runs past the end of the file")
+        }
+        const body = data[at + 8..at + 8 + len]
+        if kind == "IHDR" {
+            width = get_u32(body, 0)
+            height = get_u32(body, 4)
+            channels = match body[9] {
+                0 => 1
+                2 => 3
+                4 => 2
+                6 => 4
+                _ => 0
+            }
+            if body[8] != 8 || channels == 0 || body[12] != 0 {
+                return error("only PNG images of 8 bits a channel, not indexed or interlaced, can be read")
+            }
+        } else if kind == "IDAT" {
+            packed.extend(body)
+        } else if kind == "IEND" {
+            break
+        }
+        at += 12 + len
+    }
+    if width <= 0 || height <= 0 {
+        return error("the PNG file has no image header")
+    }
+    const raw = compress.zlib_decode(packed)?
+    const stride = width * channels
+    if raw.len < (stride + 1) * height {
+        return error("the PNG file's image data is cut short")
+    }
+    var rows = List<u8>.filled(0, stride * height)
+    for y in 0..height {
+        const kind = raw[y * (stride + 1)] as i64
+        const from = y * (stride + 1) + 1
+        for i in 0..stride {
+            const x = raw[from + i] as i64
+            const a = if i >= channels { rows[y * stride + i - channels] as i64 } else { 0 }
+            const b = if y > 0 { rows[(y - 1) * stride + i] as i64 } else { 0 }
+            const c = if i >= channels && y > 0 { rows[(y - 1) * stride + i - channels] as i64 } else { 0 }
+            const p = match kind {
+                1 => a
+                2 => b
+                3 => (a + b) / 2
+                4 => paeth(a, b, c)
+                _ => 0
+            }
+            rows[y * stride + i] = ((x + p) & 255) as u8
+        }
+    }
+    var pixels = List<u8>.with_capacity(width * height * 4)
+    for i in 0..width * height {
+        const p = i * channels
+        if channels >= 3 {
+            pixels.push(rows[p])
+            pixels.push(rows[p + 1])
+            pixels.push(rows[p + 2])
+        } else {
+            pixels.push(rows[p])
+            pixels.push(rows[p])
+            pixels.push(rows[p])
+        }
+        pixels.push(if channels == 4 { rows[p + 3] } else if channels == 2 { rows[p + 1] } else { 255 })
+    }
+    return Image { width: width, height: height, pixels: pixels, premultiplied: false }
+}

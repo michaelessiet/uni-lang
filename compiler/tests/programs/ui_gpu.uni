@@ -1,0 +1,265 @@
+// uni: test
+// The GPU renderer, `ui.gpu` (milestone U2 of docs/proposals/ui.md, section 7.1): frames
+// batched into few draws, PNG files written and read, and, where there is Vulkan (Mesa's
+// lavapipe in CI), shapes drawn against a golden image, premultiplied blending, layers with an
+// opacity, clips, sprites from atlases, paths and glass. Without Vulkan the drawing tests pass
+// without looking, unless UNI_REQUIRE_GPU=1; UNI_UPDATE_GOLDEN=1 writes the golden images.
+@experimental import font
+@experimental import ui.gpu
+
+const GOLDEN = "compiler/tests/golden"
+
+fn rgb(r: f64, g: f64, b: f64, a: f64 = 1): gpu.Color {
+    return gpu.Color { r: r, g: g, b: b, a: a }
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64): gpu.Rect {
+    return gpu.Rect { x: x, y: y, width: width, height: height }
+}
+
+// A frame is batched as it is built, with no GPU: what does not overlap is drawn together.
+
+test "rows of a list are two draws, however many there are" {
+    var f = gpu.Frame.new(800, 800)
+    const glyph = font.Tile { x: 0, y: 0, width: 7, height: 10 }
+    for i in 0..1000 {
+        const x = ((i % 10) * 80) as f64
+        const y = ((i / 10) * 8) as f64
+        f.quad(rect(x, y, 78, 5), rgb(0.9, 0.9, 0.9))
+        f.sprite(rect(x + 2, y, 7, 4), glyph, rgb(0, 0, 0))
+        f.sprite(rect(x + 12, y, 7, 4), glyph, rgb(0, 0, 0))
+    }
+    f.finish()
+    assert f.stats.primitives == 3000
+    assert f.stats.draws == 2
+    assert f.stats.passes == 1
+}
+
+test "what overlaps keeps its order" {
+    var f = gpu.Frame.new(100, 100)
+    const glyph = font.Tile { x: 0, y: 0, width: 7, height: 10 }
+    // A quad, a glyph over it, a quad over the glyph, a glyph over that: four levels.
+    f.quad(rect(0, 0, 50, 50), rgb(1, 0, 0))
+    f.sprite(rect(10, 10, 7, 10), glyph, rgb(0, 0, 0))
+    f.quad(rect(5, 5, 20, 20), rgb(0, 1, 0))
+    f.sprite(rect(10, 10, 7, 10), glyph, rgb(0, 0, 0))
+    // Beside them, out of the way, a quad and a glyph join the first two levels' draws.
+    f.quad(rect(60, 60, 10, 10), rgb(0, 0, 1))
+    f.sprite(rect(80, 80, 7, 10), glyph, rgb(0, 0, 0))
+    f.finish()
+    assert f.stats.draws == 4
+}
+
+test "a level starts with the pipeline the level before ended with" {
+    var f = gpu.Frame.new(200, 100)
+    const glyph = font.Tile { x: 0, y: 0, width: 7, height: 10 }
+    // Level 0: a quad, and a glyph apart from it; level 1: a glyph on the quad, and a quad on
+    // the first glyph.
+    f.quad(rect(0, 0, 50, 50), rgb(1, 0, 0))
+    f.sprite(rect(60, 0, 7, 10), glyph, rgb(0, 0, 0))
+    f.sprite(rect(10, 10, 7, 10), glyph, rgb(0, 0, 0))
+    f.quad(rect(60, 0, 10, 10), rgb(0, 1, 0))
+    f.finish()
+    // The quad of level 0, both glyphs in one draw, the quad of level 1.
+    assert f.stats.draws == 3
+}
+
+test "clips and layers" {
+    var f = gpu.Frame.new(100, 100)
+    f.push_layer(clip: rect(10, 10, 20, 20), radii: gpu.Corners.all(4))
+    f.quad(rect(0, 0, 100, 100), rgb(1, 0, 0))
+    // Outside the clip: left out.
+    f.quad(rect(50, 50, 10, 10), rgb(1, 0, 0))
+    f.pop_layer()
+    f.push_layer(opacity: 0.5)
+    f.quad(rect(0, 0, 10, 10), rgb(0, 0, 1))
+    f.pop_layer()
+    f.backdrop(rect(20, 20, 40, 40), gpu.Corners.all(8), 6)
+    // Off the frame: left out.
+    f.backdrop(rect(200, 200, 40, 40), gpu.Corners.all(8), 6)
+    f.finish()
+    assert f.stats.clips == 1
+    assert f.stats.culled == 2
+    assert f.stats.layers == 1
+    assert f.stats.blurs == 1
+    assert f.stats.primitives == 3
+}
+
+// PNG files, with no GPU.
+
+test "a PNG file is read back as it was written" {
+    var pixels: List<u8> = []
+    for y in 0..13 {
+        for x in 0..17 {
+            pixels.extend([(x * 15) as u8, (y * 19) as u8, ((x + y) * 7) as u8, if x == 0 { 0 } else { 255 }])
+        }
+    }
+    const image = gpu.Image { width: 17, height: 13, pixels: pixels, premultiplied: false }
+    const data = image.png()?
+    assert String.from_utf8_lossy(data[1..4]) == "PNG"
+    const back = gpu.decode_png(data)?
+    assert back.width == 17 && back.height == 13
+    assert back.pixels == image.pixels
+    assert gpu.compare(image, back, 0).pixels == 0
+    // Premultiplied pixels are written straight.
+    const pre = gpu.Image { width: 1, height: 1, pixels: [64, 32, 0, 128] }
+    assert gpu.decode_png(pre.png()?)?.pixel(0, 0) == [128, 64, 0, 128]
+    assert gpu.decode_png("not a png".bytes().to_list()).err()!.message == "not a PNG file"
+}
+
+test "images are compared with a tolerance" {
+    const a = gpu.Image { width: 2, height: 1, pixels: [10, 20, 30, 255, 0, 0, 0, 255] }
+    const b = gpu.Image { width: 2, height: 1, pixels: [12, 20, 30, 255, 0, 9, 0, 255] }
+    const d = gpu.compare(a, b, 2)
+    assert d.pixels == 1 && d.most == 9 && d.x == 1 && d.y == 0
+    assert gpu.compare(a, b, 9).pixels == 0
+}
+
+// Drawing, where there is Vulkan.
+
+/// An atlas of coverage with a filled square and a ring, and one of colour with a red and
+/// blue checker, as `font.GlyphCache` would fill them.
+fn atlases(): (font.Atlas, font.Atlas, font.Tile, font.Tile, font.Tile) {
+    var alpha = font.Atlas.new(64, 64)
+    var square = List<u8>.filled(255, 100)
+    var ring: List<u8> = []
+    for y in 0..12 {
+        for x in 0..12 {
+            const dx = x as f64 - 5.5
+            const dy = y as f64 - 5.5
+            const d = dx * dx + dy * dy
+            ring.push(if d < 36 && d > 12 { 255 } else { 0 })
+        }
+    }
+    const a = alpha.insert("square", 10, 10, square)!
+    const b = alpha.insert("ring", 12, 12, ring)!
+    var color = font.Atlas.new(32, 32, bytes_per_pixel: 4)
+    var checker: List<u8> = []
+    for y in 0..8 {
+        for x in 0..8 {
+            // Blue, green, red, alpha.
+            checker.extend(if (x / 2 + y / 2) % 2 == 0 { [0, 0, 255, 255] } else { [255, 0, 0, 255] })
+        }
+    }
+    const c = color.insert("checker", 8, 8, checker)!
+    return (alpha, color, a, b, c)
+}
+
+/// A diamond as a path, antialiased by a fringe a pixel wide whose outer vertices have no
+/// coverage, as a tessellator gives it.
+fn diamond(cx: f32, cy: f32, r: f32): List<f32> {
+    const inner: [f32; 8] = [cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy]
+    const outer: [f32; 8] = [cx, cy - r - 1.4, cx + r + 1.4, cy, cx, cy + r + 1.4, cx - r - 1.4, cy]
+    var v: List<f32> = []
+    v.extend([inner[0], inner[1], 1, inner[2], inner[3], 1, inner[4], inner[5], 1])
+    v.extend([inner[0], inner[1], 1, inner[4], inner[5], 1, inner[6], inner[7], 1])
+    for i in 0..4 {
+        const j = (i + 1) % 4
+        v.extend([inner[i * 2], inner[i * 2 + 1], 1, inner[j * 2], inner[j * 2 + 1], 1, outer[i * 2], outer[i * 2 + 1], 0])
+        v.extend([inner[j * 2], inner[j * 2 + 1], 1, outer[j * 2], outer[j * 2 + 1], 0, outer[i * 2], outer[i * 2 + 1], 0])
+    }
+    return v
+}
+
+test "shapes, against a golden image" {
+    if const device = gpu.test_device() {
+        var (alpha, color, square, ring, checker) = atlases()
+        device.upload(mut alpha)?
+        device.upload(mut color)?
+        const target = device.target(240, 160)?
+        var f = gpu.Frame.new(240, 160, clear: rgb(1, 1, 1))
+        // Fills, borders and corners of four radii.
+        f.quad(rect(8, 8, 60, 40), rgb(0.2, 0.4, 1), radii: gpu.Corners { top_left: 0, top_right: 8, bottom_right: 16, bottom_left: 4 })
+        f.quad(rect(76, 8, 60, 40), rgb(1, 1, 1), border: rgb(0.1, 0.1, 0.1), widths: gpu.Edges { top: 1, right: 2, bottom: 4, left: 1 }, radii: gpu.Corners.all(10))
+        f.quad(rect(144, 8, 40, 40), rgb(1, 0.3, 0.3, 0.6), border: rgb(0, 0, 0, 0.5), widths: gpu.Edges.all(3), radii: gpu.Corners.all(20))
+        // A shadow under a card.
+        f.shadow(rect(196, 12, 32, 32), gpu.Corners.all(6), 12, rgb(0, 0, 0, 0.5))
+        f.quad(rect(196, 12, 32, 32), rgb(1, 1, 1), radii: gpu.Corners.all(6))
+        // Lines under text, straight and wavy.
+        f.underline(rect(8, 56, 100, 1), rgb(0, 0, 0))
+        f.underline(rect(8, 62, 100, 6), rgb(0.9, 0.1, 0.1), wavy: true, thickness: 1.5)
+        // Sprites from both atlases, one tinted, one in grays, one stretched.
+        f.sprite(rect(120, 56, 10, 10), square, rgb(0.3, 0.6, 0.2))
+        f.sprite(rect(134, 56, 12, 12), ring, rgb(0.6, 0.2, 0.6))
+        f.color_sprite(rect(150, 56, 8, 8), checker)
+        f.color_sprite(rect(162, 56, 8, 8), checker, grayscale: true)
+        f.color_sprite(rect(174, 56, 16, 16), checker, opacity: 0.5, radii: gpu.Corners.all(4))
+        // A path.
+        f.path(diamond(215, 64, 12), rgb(0.1, 0.5, 0.3))
+        // A rounded clip, inside it a rectangular one.
+        f.push_layer(clip: rect(8, 80, 70, 70), radii: gpu.Corners.all(16))
+        f.quad(rect(0, 70, 100, 100), rgb(0.95, 0.6, 0.1))
+        f.push_layer(clip: rect(40, 60, 60, 60))
+        f.quad(rect(0, 70, 100, 100), rgb(0.2, 0.2, 0.8))
+        f.pop_layer()
+        f.pop_layer()
+        // A layer with an opacity: two squares that overlap fade as one.
+        f.push_layer(opacity: 0.5)
+        f.quad(rect(90, 84, 30, 30), rgb(1, 0, 0))
+        f.quad(rect(105, 99, 30, 30), rgb(0, 0, 1))
+        f.pop_layer()
+        // Glass over stripes.
+        for i in 0..8 {
+            f.quad(rect(150 + (i * 10) as f64, 80, 5, 72), rgb(0, 0, 0))
+        }
+        f.backdrop(rect(160, 96, 64, 40), gpu.Corners.all(10), 4, tint: rgb(1, 1, 1, 0.3), saturation: 1.2)
+        const stats = device.render(mut f, target)?
+        const image = device.read(target)?
+        gpu.expect_png(image, "{GOLDEN}/ui_gpu_shapes.png")
+        // The layer: where the squares overlap is the blue square at half its alpha, as
+        // anywhere else on it, not the two blended.
+        assert image.pixel(125, 110) == image.pixel(130, 125)
+        // The glass: the stripes behind it are blurred, those beside it are not.
+        assert image.pixel(152, 120)[0] == 0 && image.pixel(157, 120)[0] == 255
+        const g = image.pixel(192, 116)[0] as i64
+        assert g > 100 && g < 230
+        assert stats.blurs == 1 && stats.layers == 1
+    }
+}
+
+// Vitre's vendored GPUI had additive alpha, under which two translucent fills over a
+// transparent window made it opaque (docs/proposals/ui.md, section 3.2).
+test "translucent fills over a transparent surface stay translucent" {
+    if const device = gpu.test_device() {
+        const target = device.target(40, 20)?
+        var f = gpu.Frame.new(40, 20)
+        f.quad(rect(0, 0, 30, 20), rgb(1, 0, 0, 0.5))
+        f.quad(rect(10, 0, 30, 20), rgb(1, 0, 0, 0.5))
+        _ = device.render(mut f, target)?
+        const image = device.read(target)?
+        // Premultiplied: one fill is half red at half alpha; two are three quarters of each.
+        const one = image.pixel(5, 10)
+        const two = image.pixel(20, 10)
+        assert one[3] >= 127 && one[3] <= 128 && one[0] == one[3]
+        assert two[3] >= 191 && two[3] <= 192 && two[0] == two[3]
+        assert image.pixel(5, 10)[1] == 0
+        // Straight, as PNG holds it: red, at three quarters.
+        assert image.straight().pixel(20, 10) == [255, 0, 0, two[3]]
+    }
+}
+
+test "tiles added to an atlas are drawn after an upload" {
+    if const device = gpu.test_device() {
+        var atlas = font.Atlas.new(16, 16)
+        _ = atlas.insert("a", 4, 4, List<u8>.filled(255, 16))!
+        device.upload(mut atlas)?
+        const b = atlas.insert("b", 4, 4, List<u8>.filled(128, 16))!
+        // Only the new tile goes, and then nothing.
+        device.upload(mut atlas)?
+        device.upload(mut atlas)?
+        const target = device.target(8, 8)?
+        var f = gpu.Frame.new(8, 8)
+        f.sprite(rect(2, 2, 4, 4), b, rgb(1, 1, 1))
+        _ = device.render(mut f, target)?
+        assert device.read(target)?.pixel(3, 3) == [128, 128, 128, 128]
+    }
+}
+
+test "a frame is drawn only into a target of its size" {
+    if const device = gpu.test_device() {
+        const target = device.target(8, 8)?
+        var f = gpu.Frame.new(9, 8)
+        assert device.render(mut f, target).err()!.message == "a frame of 9 by 8 pixels cannot be drawn into a target of 8 by 8"
+        assert device.target(0, 8).err()!.message == "cannot make a target of 0 by 8 pixels"
+    }
+}
