@@ -18,10 +18,14 @@ FIXTURE = (REPO / "editors" / "codemirror" / "test" / "fixture.uni").read_text(e
 
 def uni_files():
     files = []
-    for folder in ("examples", "compiler/std", "compiler/tests/programs"):
+    for folder in ("examples", "compiler/std", "compiler/tests/programs", "docs/proposals/ui"):
         for path in sorted((REPO / folder).rglob("*.uni")):
             if "errors" not in path.parts and "draft" not in path.parts:
                 files.append(path)
+    # The conformance programs; one with a `.expected` is meant not to compile.
+    for path in sorted((REPO / "compiler" / "tests" / "conformance").glob("*.uni")):
+        if not path.with_suffix(".expected").exists():
+            files.append(path)
     return files
 
 
@@ -147,6 +151,45 @@ class Fixture(unittest.TestCase):
         self.assertIs(token_at("fn", "cmp: extern fn"), Keyword.Declaration)
         self.assertIs(token_at("i32", "*void): i32"), Keyword.Type)
         self.assertIs(token_at("CGRect", "c.CGRect {"), Name.Class)
+
+
+class NewSyntax(unittest.TestCase):
+    """Children blocks, implicit members, constructors, modes, method values, field calls."""
+
+    def test_children_blocks_implicit_members_constructors(self):
+        self.assertIs(token_at("Seconds", "fn Seconds"), Name.Function)
+        self.assertIs(token_at("Window", 'Window("Clock")'), Name.Class)
+        self.assertIs(token_at("Center", "align: Center"), Name.Constant)
+        self.assertIs(token_at("Divider", "        Divider"), Name.Constant)
+        self.assertIs(token_at("Stopped", "== Stopped"), Name.Constant)
+        self.assertIs(token_at("Info", "[Info, Warning]"), Name.Constant)
+        self.assertIs(token_at("Warning", "[Info, Warning]"), Name.Constant)
+        self.assertIs(token_at("plus", ".plus(Millis"), Name.Function)
+        self.assertIs(token_at("Clock", "n: i64): Clock"), Name.Class)
+
+    def test_types_of_parameters_and_fields_stay_types(self):
+        text = (
+            "fn f(s: Status, n: Note): Status {\n    const a: Align = End\n    return Sent\n}\n"
+            "enum E {\n    Pair(first: Point, second: Point)\n}\n"
+            "const g = (mut s: Counter, own t: String) => s.name = t\n"
+        )
+        kinds = {}
+        for _, kind, value in tokens_of(text):
+            kinds.setdefault(value, kind)
+        for name in ("Status", "Note", "Align", "Point", "Counter"):
+            self.assertIs(kinds[name], Name.Class, name)
+        self.assertIs(kinds["End"], Name.Constant)
+        self.assertIs(kinds["Sent"], Name.Constant)
+        self.assertEqual([k for _, k, v in tokens_of(text) if v == "Point"], [Name.Class, Name.Class])
+
+    def test_modes_method_values_field_calls_attributes(self):
+        self.assertIs(token_at("@state", "@state ticks"), Name.Decorator)
+        self.assertIs(token_at("mut", "fn(mut Clock, own"), Keyword)
+        self.assertIs(token_at("own", "own String): bool"), Keyword)
+        self.assertIs(token_at("mut", "(mut app) =>"), Keyword)
+        self.assertIs(token_at("own", "own why"), Keyword)
+        self.assertIs(token_at("reset", "Clock.reset"), Name.Function)
+        self.assertIs(token_at("on_tick", "c.on_tick("), Name.Function)
 
 
 class Registration(unittest.TestCase):
