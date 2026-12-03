@@ -1044,9 +1044,14 @@ impl<'a> Checker<'a> {
             self.link_imports(p);
         }
         self.enter(0);
-        self.resolve_bounds();
+        self.resolve_bounds(0);
         self.resolve_interfaces();
+        let before_methods = self.tparams.len();
         self.resolve_fields();
+        // Methods' own type parameters, `fn visit<M: Measure>(mut self, ...)`, are made with the
+        // methods, after the bounds of the others were resolved.
+        self.resolve_bounds(before_methods);
+        self.enter(0);
         self.compute_owned();
         self.check_recursive_types();
         self.resolve_signatures();
@@ -1473,8 +1478,9 @@ impl<'a> Checker<'a> {
         params.iter().map(|&p| (self.tparams[p as usize].name.clone(), p)).collect()
     }
 
-    fn resolve_bounds(&mut self) {
-        for p in 0..self.tparams.len() {
+    /// Resolves the bounds of the type parameters made from `from` on.
+    fn resolve_bounds(&mut self, from: usize) {
+        for p in from..self.tparams.len() {
             self.enter(self.module_at(self.tparams[p].span));
             let decl = self.tparams[p].decl;
             let mut bounds = vec![];
