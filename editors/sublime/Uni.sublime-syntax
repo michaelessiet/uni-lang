@@ -12,16 +12,122 @@ variables:
   builtin_types: 'i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|String|List|Map|Set|Box|Result|Task|Mutex|Channel|Error|Arena'
   escape: '\\(?:u\{[0-9a-fA-F]*\}|.)'
   format_spec: ':(?=[<>.x\d])(?:[<>]\d+|\d*)(?:\.\d+)?x?(?=\})'
+  # A PascalCase name that is a variant or a constructor where it stands alone:
+  # not ALL_CAPS (a constant), nor a name with a meaning of its own.
+  member: '(?!(?:None|Some|Ok|Err|{{builtin_types}})\b)[A-Z](?![A-Z0-9_]*\b)[A-Za-z0-9_]*'
+  value_end: '(?=[ \t]*(?:$|[}),]|//))'
 
 contexts:
   main:
+    - include: groups
     - include: code
     - match: '\{'
       scope: punctuation.section.block.begin.uni
     - match: '\}'
       scope: punctuation.section.block.end.uni
 
+  # The parts of code that span lines: a function's parameters, an enum's body,
+  # a closure's parameters and a list of members. Not inside an interpolation,
+  # which ends with its line.
+  groups:
+    # `fn name<T>(params)`: `name: Type` there is a parameter, not a named argument.
+    - match: '\b(fn)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.function.uni
+        2: entity.name.function.constructor.uni
+      push: signature
+    - match: '\b(fn)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.function.uni
+        2: entity.name.function.uni
+      push: signature
+    - match: '\b(enum)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.enum.uni
+        2: entity.name.enum.uni
+      push: enum-head
+    # `(mut s: Counter, own t: String) =>`: a closure's parameters.
+    - match: '\((?=[^()\n]*\)[ \t]*=>)'
+      scope: punctuation.section.group.begin.uni
+      push: parameters
+    # `[Info, Warning]`
+    - match: '\[(?=(?:[ \t]*[A-Z]\w*[ \t]*,)+[ \t]*[A-Z]\w*[ \t]*,?[ \t]*\])'
+      scope: punctuation.section.brackets.begin.uni
+      push: member-list
+
+  signature:
+    - match: '\('
+      scope: punctuation.section.group.begin.uni
+      set: parameters
+    - match: '(?=[{=])'
+      pop: true
+    - include: code
+
+  parameters:
+    - match: '\)'
+      scope: punctuation.section.group.end.uni
+      pop: true
+    - match: '\('
+      scope: punctuation.section.group.begin.uni
+      push: parameters
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      push: block
+    - match: '\b[a-z_][A-Za-z0-9_]*(?=[ \t]*:)'
+      scope: variable.parameter.uni
+    - include: groups
+    - include: code
+
+  enum-head:
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      set: enum-body
+    - include: code
+
+  enum-body:
+    - match: '\}'
+      scope: punctuation.section.block.end.uni
+      pop: true
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      push: block
+    # A variant's fields: `Pair(first: Point, second: Point)`.
+    - match: '\('
+      scope: punctuation.section.group.begin.uni
+      push: parameters
+    - include: groups
+    - include: code
+
+  block:
+    - match: '\}'
+      scope: punctuation.section.block.end.uni
+      pop: true
+    - match: '\{'
+      scope: punctuation.section.block.begin.uni
+      push: block
+    - include: groups
+    - include: code
+
+  member-list:
+    - match: '\]'
+      scope: punctuation.section.brackets.end.uni
+      pop: true
+    - match: ','
+      scope: punctuation.separator.uni
+    - match: '\bNone\b'
+      scope: constant.language.null.uni
+    - match: '\b(?:{{builtin_types}})\b'
+      scope: support.type.uni
+    - match: '\b[A-Z][A-Z0-9_]+\b'
+      scope: variable.other.constant.uni
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: constant.other.member.uni
+
   code:
+    # A line of a children block that is a name alone: `Divider`.
+    - match: '^([ \t]*)({{member}})(?=[ \t]*(?://.*)?$)'
+      captures:
+        2: constant.other.member.uni
     - include: comments
     - include: strings
     - include: numbers
@@ -49,6 +155,41 @@ contexts:
     - match: '\b(?:{{keywords}})\b(?=[ \t]*:)'
       scope: variable.other.member.uni
 
+    # A variant or constructor written without its type where a value goes
+    # (implicit members): `return Sent`, `== Sending`, `= End`, `=> Other`,
+    # `align: Center`.
+    - match: '\b(return)[ \t]+({{member}}){{value_end}}'
+      captures:
+        1: keyword.control.uni
+        2: constant.other.member.uni
+    - match: '(==|!=)[ \t]*({{member}})(?=[ \t]*(?:$|[{}),&|]|//))'
+      captures:
+        1: keyword.operator.comparison.uni
+        2: constant.other.member.uni
+    - match: '(=>)[ \t]*({{member}})(?=[ \t]*(?:$|[,}]|//))'
+      captures:
+        1: keyword.operator.arrow.uni
+        2: constant.other.member.uni
+    - match: '(?<![=!<>+\-*/%&|^])(=)(?![=>])[ \t]*({{member}}){{value_end}}'
+      captures:
+        1: keyword.operator.assignment.uni
+        2: constant.other.member.uni
+    - match: '\b([a-z_][A-Za-z0-9_]*)[ \t]*(:)[ \t]*({{member}})(?=[ \t]*[,)])'
+      captures:
+        1: variable.other.uni
+        2: punctuation.separator.type.uni
+        3: constant.other.member.uni
+    # `Counter.increment`: a method of a type used as a value.
+    - match: '\b([A-Z][A-Za-z0-9_]*)(\.)([a-z_][A-Za-z0-9_]*)\b(?![ \t]*\()'
+      captures:
+        1: support.class.uni
+        2: punctuation.accessor.dot.uni
+        3: variable.function.uni
+
+    - match: '\b(fn)\s+([A-Z][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.declaration.function.uni
+        2: entity.name.function.constructor.uni
     - match: '\b(fn)\s+({{ident}})'
       captures:
         1: keyword.declaration.function.uni
@@ -95,6 +236,9 @@ contexts:
       scope: support.function.uni
     - match: '\b[A-Z][A-Z0-9_]+\b'
       scope: variable.other.constant.uni
+    # `Text("Hi")`, `Seconds(5)`: a call of a variant or constructor.
+    - match: '\b{{member}}(?=\()'
+      scope: variable.function.constructor.uni
     - match: '\b[A-Z][A-Za-z0-9_]*\b'
       scope: support.class.uni
     - match: '\b[a-z_][A-Za-z0-9_]*(?=\()'

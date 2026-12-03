@@ -37,10 +37,14 @@ SYNTEST = os.environ.get("SYNTEST") or shutil.which("syntest")
 
 def uni_files():
     files = []
-    for folder in ("examples", "compiler/std", "compiler/tests/programs"):
+    for folder in ("examples", "compiler/std", "compiler/tests/programs", "docs/proposals/ui"):
         for path in sorted((REPO / folder).rglob("*.uni")):
             if "errors" not in path.parts and "draft" not in path.parts:
                 files.append(path)
+    # The conformance programs; one with a `.expected` is meant not to compile.
+    for path in sorted((REPO / "compiler" / "tests" / "conformance").glob("*.uni")):
+        if not path.with_suffix(".expected").exists():
+            files.append(path)
     return files
 
 
@@ -211,6 +215,20 @@ class Bat(unittest.TestCase):
         self.assertEqual(self.colour("extern", "extern struct Vec2"), keyword)
         self.assertEqual(self.colour("extern", "cmp: extern fn"), keyword)
         self.assertEqual(self.colour("fn", "cmp: extern fn"), keyword)
+
+        # Implicit members, constructors, modes and method values.
+        member = self.colour("Center", "align: Center")
+        type_name = self.colour("Clock", "n: i64): Clock")
+        self.assertNotEqual(member, type_name)
+        self.assertNotEqual(member, plain)
+        for token, context in (("Divider", "        Divider"), ("Stopped", "== Stopped"),
+                               ("Info", "[Info, Warning]"), ("Warning", "[Info, Warning]")):
+            self.assertEqual(self.colour(token, context), member, context)
+        self.assertEqual(self.colour("Clock", "app: Clock, own"), type_name)
+        self.assertEqual(self.colour("mut", "(mut app) =>"), self.colour("mut", "mut out"))
+        self.assertEqual(self.colour("own", "own String): bool"), self.colour("mut", "mut out"))
+        self.assertEqual(self.colour("@state", "@state ticks"), self.colour("@inline"))
+        self.assertEqual(self.colour("Seconds", "fn Seconds"), function)
 
 
 @unittest.skipUnless(SYNTEST, "syntect's syntest is not installed (set $SYNTEST or put it on the PATH)")
