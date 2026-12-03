@@ -1,0 +1,25 @@
+struct Inner {
+    items: List<i64> = []
+}
+
+struct Outer {
+    inner: Inner = Inner {}
+    lists: List<List<i64>> = []
+    h: shared mut Inner = shared mut Inner {}
+    g: shared mut Inner = shared mut Inner {}
+}
+
+fn both(mut a: List<i64>, mut b: List<i64>) {
+    a.push(b.len)
+}
+
+fn whole(mut a: Inner, mut b: List<i64>) {
+    a.items.push(b.len)
+}
+
+fn main() {
+    var o = Outer {}
+    whole(mut o.inner, mut o.inner.items)
+    both(mut o.lists[0], mut o.lists[1])
+    both(mut o.h.items, mut o.g.items)
+}

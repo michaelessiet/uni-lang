@@ -1,0 +1,285 @@
+// Reads layout cases on standard input, lays each out with `layout`, and prints every node's
+// frame: the Uni half of the tests in compiler/tests/layout.rs, whose comment describes the
+// format. `yoga_driver.cpp` is the other half.
+
+@experimental import layout
+
+import io
+
+/// Measures the nodes with text as Yoga's tests do (`IntrinsicSizeMeasure` in its
+/// tests/util/TestUtil.cpp): ten pixels a character and a line, words wrapped at spaces.
+struct Texts implements layout.Measure {
+    /// The length of each word of each node's text, by node.
+    words: Map<i64, List<f64>> = Map<i64, List<f64>>.new()
+
+    fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
+        const words = self.words.get(node) ?? return layout.Size { width: 0, height: 0 }
+        var chars = 0.0
+        var longest = 0.0
+        for i, w in words {
+            chars += w
+            if i > 0 {
+                chars += 1
+            }
+            if w > longest {
+                longest = w
+            }
+        }
+        const per_char = 10.0
+        var measured_w = chars * per_char
+        if width_mode == Exactly {
+            measured_w = width
+        } else if width_mode == AtMost && width < measured_w {
+            measured_w = width
+        }
+        const wrap_at = if longest * per_char > measured_w { longest * per_char } else { measured_w }
+        var measured_h = text_height(words, chars, wrap_at, per_char)
+        if height_mode == Exactly {
+            measured_h = height
+        } else if height_mode == AtMost && height < measured_h {
+            measured_h = height
+        }
+        return layout.Size { width: measured_w, height: measured_h }
+    }
+}
+
+fn text_height(words: [f64], chars: f64, width: f64, per_char: f64): f64 {
+    if chars * per_char <= width {
+        return per_char
+    }
+    var lines = 1.0
+    var current = 0.0
+    for w in words {
+        const ww = w * per_char
+        if ww > width {
+            if current > 0 {
+                lines += 1
+            }
+            lines += 1
+            current = 0
+        } else if current + ww <= width {
+            current += ww + per_char
+        } else {
+            lines += 1
+            current = ww + per_char
+        }
+    }
+    return (if current == 0 { lines - 1 } else { lines }) * per_char
+}
+
+fn length(text: str): Result<layout.Length> {
+    if text == "auto" {
+        return layout.Length.Auto
+    }
+    if text.ends_with("%") {
+        return layout.Length.Percent(f64.parse(text[0..text.len - 1])?)
+    }
+    return layout.Length.Points(f64.parse(text)?)
+}
+
+fn align(text: str): Result<layout.Align> {
+    return match text {
+        "auto" => layout.Align.Auto
+        "start" => layout.Align.Start
+        "center" => layout.Align.Center
+        "end" => layout.Align.End
+        "stretch" => layout.Align.Stretch
+        "baseline" => layout.Align.Baseline
+        "space-between" => layout.Align.SpaceBetween
+        "space-around" => layout.Align.SpaceAround
+        "space-evenly" => layout.Align.SpaceEvenly
+        _ => error("unknown alignment {text}")
+    }
+}
+
+/// Changes `style` by one `key=value`.
+fn apply(mut style: layout.Style, key: str, value: str): Result<void> {
+    match key {
+        "dir" => {
+            style.direction = match value {
+                "row" => Row
+                "column" => Column
+                "row-reverse" => RowReverse
+                "column-reverse" => ColumnReverse
+                _ => return error("unknown direction {value}")
+            }
+        }
+        "justify" => {
+            style.justify = match value {
+                "start" => Start
+                "center" => Center
+                "end" => End
+                "space-between" => SpaceBetween
+                "space-around" => SpaceAround
+                "space-evenly" => SpaceEvenly
+                _ => return error("unknown justify {value}")
+            }
+        }
+        "ai" => style.align_items = align(value)?
+        "as" => style.align_self = align(value)?
+        "ac" => style.align_content = align(value)?
+        "wrap" => {
+            style.wrap = match value {
+                "nowrap" => NoWrap
+                "wrap" => Wrap
+                "wrap-reverse" => WrapReverse
+                _ => return error("unknown wrap {value}")
+            }
+        }
+        "pos" => style.position = if value == "absolute" { Absolute } else { Relative }
+        "display" => style.display = if value == "none" { Hidden } else { Flex }
+        "overflow" => {
+            style.overflow = match value {
+                "visible" => Visible
+                "hidden" => Hidden
+                "scroll" => Scroll
+                _ => return error("unknown overflow {value}")
+            }
+        }
+        "grow" => style.grow = f64.parse(value)?
+        "shrink" => style.shrink = f64.parse(value)?
+        "basis" => style.basis = length(value)?
+        "w" => style.width = length(value)?
+        "h" => style.height = length(value)?
+        "minw" => style.min_width = length(value)?
+        "minh" => style.min_height = length(value)?
+        "maxw" => style.max_width = length(value)?
+        "maxh" => style.max_height = length(value)?
+        "ar" => style.aspect_ratio = f64.parse(value)?
+        "ml" => style.margin.left = length(value)?
+        "mt" => style.margin.top = length(value)?
+        "mr" => style.margin.right = length(value)?
+        "mb" => style.margin.bottom = length(value)?
+        "pl" => style.padding.left = length(value)?
+        "pt" => style.padding.top = length(value)?
+        "pr" => style.padding.right = length(value)?
+        "pb" => style.padding.bottom = length(value)?
+        "bl" => style.border.left = length(value)?
+        "bt" => style.border.top = length(value)?
+        "br" => style.border.right = length(value)?
+        "bb" => style.border.bottom = length(value)?
+        "left" => style.left = length(value)?
+        "top" => style.top = length(value)?
+        "right" => style.right = length(value)?
+        "bottom" => style.bottom = length(value)?
+        "gapc" => style.column_gap = length(value)?
+        "gapr" => style.row_gap = length(value)?
+        _ => return error("unknown style {key}")
+    }
+}
+
+fn size(text: str): Result<f64?> {
+    if text == "u" {
+        return None
+    }
+    return f64.parse(text)?
+}
+
+/// One case: the tree being built, and where its laying out stands.
+struct Case {
+    tree: layout.Tree = layout.Tree {}
+    texts: Texts = Texts {}
+    width: f64? = None
+    height: f64? = None
+    passes: i64 = 0
+
+    fn node(mut self, words: [str]): Result<void> {
+        const id = i64.parse(words[1])?
+        const parent = i64.parse(words[2])?
+        var style = layout.Style {}
+        var content: layout.Size? = None
+        var measured = false
+        for w in words[3..words.len] {
+            const eq = w.find("=") ?? return error("bad word {w}")
+            const key = w[0..eq]
+            const value = w[eq + 1..w.len]
+            if key == "content" {
+                const parts: List<str> = value.split(",").to_list()
+                content = layout.Size { width: f64.parse(parts[0])?, height: f64.parse(parts[1])? }
+            } else if key == "text" {
+                var lengths: List<f64> = []
+                for part in value.split(",") {
+                    lengths.push(f64.parse(part)?)
+                }
+                self.texts.words[id] = lengths
+                measured = true
+            } else {
+                apply(mut style, key, value)?
+            }
+        }
+        const n = self.tree.add(style)
+        if n != id {
+            return error("node {id} is out of order")
+        }
+        if parent >= 0 {
+            self.tree.append(parent, n)
+        }
+        self.tree.set_content(n, content)
+        self.tree.set_measured(n, measured)
+    }
+
+    /// `set ID key=value ...`: changes a node's style, for a later `compute`.
+    fn set(mut self, words: [str]): Result<void> {
+        const id = i64.parse(words[1])?
+        var style = self.tree.style(id)
+        for w in words[2..words.len] {
+            const eq = w.find("=") ?? return error("bad word {w}")
+            apply(mut style, w[0..eq], w[eq + 1..w.len])?
+        }
+        self.tree.set_style(id, style)
+    }
+
+    fn compute(mut self) {
+        self.tree.compute_with(0, mut self.texts, width: self.width, height: self.height)
+        self.passes += 1
+        if self.passes > 1 {
+            print("pass {self.passes}")
+        }
+        for n in 0..self.tree.len() {
+            const f = self.tree.frame(n)
+            print("{n} {f.x:.3} {f.y:.3} {f.width:.3} {f.height:.3}")
+        }
+        // Where Yoga's sizes depend on how its `f32` sums round (compiler/tests/layout.rs).
+        if self.tree.stats.saturated_lines > 0 {
+            print("saturated")
+        }
+        if self.tree.stats.owner_changes > 0 {
+            print("owner")
+        }
+        if self.tree.stats.kept_bases > 0 {
+            print("kept")
+        }
+    }
+}
+
+fn main(): Result<void> {
+    const input = io.read_all()
+    var case = Case {}
+    for line in input.lines() {
+        const words: List<str> = line.split(" ").filter((w) => w.len > 0).to_list()
+        if words.len == 0 || words[0].starts_with("#") {
+            continue
+        }
+        match words[0] {
+            "case" => {
+                case = Case {}
+                print("case {words[1]}")
+            }
+            "avail" => {
+                case.width = size(words[1])?
+                case.height = size(words[2])?
+            }
+            "scale" => case.tree.scale = f64.parse(words[1])?
+            "node" => case.node(words)?
+            "set" => case.set(words)?
+            "compute" => case.compute()
+            "expect" => {}
+            "end" => {
+                if case.passes == 0 {
+                    case.compute()
+                }
+            }
+            _ => return error("unknown line: {line}")
+        }
+    }
+}

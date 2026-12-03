@@ -1,0 +1,41 @@
+-- laid out at 640 by 400: 15 nodes
+window   0.00 0.00 640.00 400.00
+sidebar  10.00 10.00 120.00 380.00
+item 0   0.00 0.00 120.00 24.00
+item 1   0.00 28.00 120.00 24.00
+item 2   0.00 56.00 120.00 24.00
+main     140.00 10.00 450.00 380.00
+title    0.00 0.00 450.00 32.00
+gallery  0.00 40.00 450.00 186.00
+image 0  0.00 0.00 135.00 90.00
+image 1  141.00 0.00 135.00 90.00
+image 2  282.00 0.00 135.00 90.00
+image 3  0.00 96.00 135.00 90.00
+image 4  141.00 96.00 135.00 90.00
+badge    438.00 -4.00 16.00 16.00
+badge in window: Frame { x: 578.0, y: 6.0, width: 16.0, height: 16.0 }
+-- again: 0 layouts, 0 measurements
+dirty after the same style: false
+-- a wider sidebar: 9 layouts
+sidebar  10.00 10.00 160.00 380.00
+title    0.00 0.00 410.00 32.00
+-- a longer item: 2 layouts
+item 0   0.00 0.00 160.00 56.00
+item 1   0.00 60.00 160.00 24.00
+-- the sidebar hidden
+sidebar  0.00 0.00 0.00 0.00
+item 2   0.00 0.00 0.00 0.00
+main     10.00 10.00 580.00 380.00
+-- removed: 11 nodes, window has 2 children
+footer is node 1, sidebar was 1
+footer   10.00 10.00 50.00 20.00
+main     70.00 10.00 520.00 380.00
+-- at 1.5 pixels a point
+main     70.00 10.00 521.33 381.33
+image 0  0.00 0.00 156.00 104.00
+image 1  162.00 0.00 156.67 104.00
+image 2  324.67 0.00 156.00 104.00
+image 3  0.00 110.00 156.00 104.67
+image 4  162.00 110.00 156.67 104.67
+gallery overflowed: false
+cleared: 0 nodes

@@ -1067,10 +1067,15 @@ impl<'a> Checker<'a> {
             self.link_imports(p);
         }
         self.enter(0);
-        self.resolve_bounds();
+        self.resolve_bounds(0);
         self.resolve_interfaces();
         self.find_ui_component();
+        let before_methods = self.tparams.len();
         self.resolve_fields();
+        // Methods' own type parameters, `fn visit<M: Measure>(mut self, ...)`, are made with the
+        // methods, after the bounds of the others were resolved.
+        self.resolve_bounds(before_methods);
+        self.enter(0);
         self.compute_owned();
         self.check_recursive_types();
         self.resolve_signatures();
@@ -1510,8 +1515,9 @@ impl<'a> Checker<'a> {
         params.iter().map(|&p| (self.tparams[p as usize].name.clone(), p)).collect()
     }
 
-    fn resolve_bounds(&mut self) {
-        for p in 0..self.tparams.len() {
+    /// Resolves the bounds of the type parameters made from `from` on.
+    fn resolve_bounds(&mut self, from: usize) {
+        for p in from..self.tparams.len() {
             self.enter(self.module_at(self.tparams[p].span));
             let decl = self.tparams[p].decl;
             let mut bounds = vec![];
@@ -10614,7 +10620,9 @@ impl<'a> Checker<'a> {
             }
             let Some(ri) = ri else { continue };
             for (j, (rj, mj, sj)) in roots.iter().enumerate() {
-                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) {
+                // Fields are separate: `self.tree.compute(mut self.texts)` changes two places.
+                let disjoint = || fields_disjoint(&place_fields(&out[i].expr), &place_fields(&out[j].expr));
+                if i != j && *rj == Some(*ri) && !(matches!(*mj, ParamMode::Read | ParamMode::Own) && is_plain_copy(&out[j].expr.ty, self)) && !disjoint() {
                     let name = self.cur.locals[*ri].name.clone();
                     self.err(
                         Diagnostic::new("E0208", format!("`{}` is passed as `mut` and also as another argument", name), *si, "passed as `mut` here")
@@ -12303,6 +12311,57 @@ pub fn place_root(e: &ir::Expr) -> Option<usize> {
         K::Coerce(_, b) => place_root(b),
         _ => None,
     }
+}
+
+/// The fields a place goes through from its root, as far as they tell places apart: fields
+/// of structs and tuples, and boxes and optionals, which their owner holds alone. An index or
+/// a map entry ends the path, since elements are not told apart; a `shared` handle empties it,
+/// since two fields may hold handles to one object.
+fn place_fields(e: &ir::Expr) -> Vec<(bool, usize)> {
+    fn walk(e: &ir::Expr, out: &mut Vec<(bool, usize)>, open: &mut bool) {
+        match &e.kind {
+            K::Field(b, f) => {
+                walk(b, out, open);
+                if *open {
+                    out.push((false, *f));
+                }
+            }
+            K::TupleField(b, f) => {
+                walk(b, out, open);
+                if *open {
+                    out.push((true, *f));
+                }
+            }
+            K::Local(_) => {}
+            K::Coerce(Coerce::BoxDeref, b) | K::Unwrap(b) => walk(b, out, open),
+            K::Index(b, _) | K::ErrorMessage(b) => {
+                walk(b, out, open);
+                *open = false;
+            }
+            K::Builtin(Builtin::MapSlot, args) => {
+                walk(&args[0].expr, out, open);
+                *open = false;
+            }
+            K::Coerce(Coerce::SharedDeref, _) => {
+                out.clear();
+                *open = false;
+            }
+            K::Coerce(_, b) => {
+                walk(b, out, open);
+                *open = false;
+            }
+            _ => *open = false,
+        }
+    }
+    let mut out = vec![];
+    let mut open = true;
+    walk(e, &mut out, &mut open);
+    out
+}
+
+/// Whether two places of one root are apart: their fields differ before either path ends.
+fn fields_disjoint(a: &[(bool, usize)], b: &[(bool, usize)]) -> bool {
+    a.iter().zip(b.iter()).any(|(x, y)| x != y)
 }
 
 /// Whether a place reaches its data through a view (a slice), which cannot be modified.

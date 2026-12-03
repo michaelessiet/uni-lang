@@ -1,0 +1,4947 @@
+# Yoga's generated conformance tests (yoga v3.2.1), left to right, converted by
+# convert_yoga_tests.py. Copyright (c) Meta Platforms, Inc. and affiliates; MIT licence.
+# 436 cases; left out: YGBoxSizingContentBox (23), YGDisplayContents (9), YGPositionTypeStatic (63), skipped by Yoga (17).
+
+case absolute_layout_width_height_start_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 left=10 top=10
+expect 0 0 0 100 100
+expect 1 10 10 10 10
+end
+
+case absolute_layout_width_height_left_auto_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 left=auto right=10
+expect 0 0 0 100 100
+expect 1 80 0 10 10
+end
+
+case absolute_layout_width_height_left_right_auto
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 left=10 right=auto
+expect 0 0 0 100 100
+expect 1 10 0 10 10
+end
+
+case absolute_layout_width_height_left_auto_right_auto
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 left=auto right=auto
+expect 0 0 0 100 100
+expect 1 0 0 10 10
+end
+
+case absolute_layout_width_height_end_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 right=10 bottom=10
+expect 0 0 0 100 100
+expect 1 80 80 10 10
+end
+
+case absolute_layout_start_top_end_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute left=10 right=10 top=10 bottom=10
+expect 0 0 0 100 100
+expect 1 10 10 80 80
+end
+
+case absolute_layout_width_height_start_top_end_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=10 h=10 left=10 right=10 top=10 bottom=10
+expect 0 0 0 100 100
+expect 1 10 10 10 10
+end
+
+case do_not_clamp_height_of_absolute_node_to_height_of_its_overflow_hidden_parent
+avail u u
+node 0 -1 dir=row pos=absolute overflow=hidden w=50 h=50
+node 1 0 pos=absolute left=0 top=0
+node 2 1 w=100 h=100
+expect 0 0 0 50 50
+expect 1 0 0 100 100
+expect 2 0 0 100 100
+end
+
+case absolute_layout_within_border
+avail u u
+node 0 -1 pos=absolute w=100 h=100 ml=10 mr=10 mt=10 mb=10 pl=10 pr=10 pt=10 pb=10 bl=10 br=10 bt=10 bb=10
+node 1 0 pos=absolute w=50 h=50 left=0 top=0
+node 2 0 pos=absolute w=50 h=50 right=0 bottom=0
+node 3 0 pos=absolute w=50 h=50 left=0 top=0 ml=10 mr=10 mt=10 mb=10
+node 4 0 pos=absolute w=50 h=50 right=0 bottom=0 ml=10 mr=10 mt=10 mb=10
+expect 0 10 10 100 100
+expect 1 10 10 50 50
+expect 2 40 40 50 50
+expect 3 20 20 50 50
+expect 4 30 30 50 50
+end
+
+case absolute_layout_align_items_and_justify_content_center
+avail u u
+node 0 -1 justify=center ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40
+expect 0 0 0 110 100
+expect 1 25 30 60 40
+end
+
+case absolute_layout_align_items_and_justify_content_flex_end
+avail u u
+node 0 -1 justify=end ai=end pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40
+expect 0 0 0 110 100
+expect 1 50 60 60 40
+end
+
+case absolute_layout_justify_content_center
+avail u u
+node 0 -1 justify=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40
+expect 0 0 0 110 100
+expect 1 0 30 60 40
+end
+
+case absolute_layout_align_items_center
+avail u u
+node 0 -1 ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40
+expect 0 0 0 110 100
+expect 1 25 0 60 40
+end
+
+case absolute_layout_align_items_center_on_child_only
+avail u u
+node 0 -1 pos=absolute grow=1 w=110 h=100
+node 1 0 as=center pos=absolute w=60 h=40
+expect 0 0 0 110 100
+expect 1 25 0 60 40
+end
+
+case absolute_layout_align_items_and_justify_content_center_and_top_position
+avail u u
+node 0 -1 justify=center ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40 top=10
+expect 0 0 0 110 100
+expect 1 25 10 60 40
+end
+
+case absolute_layout_align_items_and_justify_content_center_and_bottom_position
+avail u u
+node 0 -1 justify=center ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40 bottom=10
+expect 0 0 0 110 100
+expect 1 25 50 60 40
+end
+
+case absolute_layout_align_items_and_justify_content_center_and_left_position
+avail u u
+node 0 -1 justify=center ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40 left=5
+expect 0 0 0 110 100
+expect 1 5 30 60 40
+end
+
+case absolute_layout_align_items_and_justify_content_center_and_right_position
+avail u u
+node 0 -1 justify=center ai=center pos=absolute grow=1 w=110 h=100
+node 1 0 pos=absolute w=60 h=40 right=5
+expect 0 0 0 110 100
+expect 1 45 30 60 40
+end
+
+case position_root_with_rtl_should_position_withoutdirection
+avail u u
+node 0 -1 pos=absolute w=52 h=52 left=72
+expect 0 72 0 52 52
+end
+
+case absolute_layout_percentage_bottom_based_on_parent_height
+avail u u
+node 0 -1 pos=absolute w=100 h=200
+node 1 0 pos=absolute w=10 h=10 top=50%
+node 2 0 pos=absolute w=10 h=10 bottom=50%
+node 3 0 pos=absolute w=10 top=10% bottom=10%
+expect 0 0 0 100 200
+expect 1 0 100 10 10
+expect 2 0 90 10 10
+expect 3 0 20 10 160
+end
+
+case absolute_layout_in_wrap_reverse_column_container
+avail u u
+node 0 -1 pos=absolute wrap=wrap-reverse w=100 h=100
+node 1 0 pos=absolute w=20 h=20
+expect 0 0 0 100 100
+expect 1 80 0 20 20
+end
+
+case absolute_layout_in_wrap_reverse_row_container
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap-reverse w=100 h=100
+node 1 0 pos=absolute w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 80 20 20
+end
+
+case absolute_layout_in_wrap_reverse_column_container_flex_end
+avail u u
+node 0 -1 pos=absolute wrap=wrap-reverse w=100 h=100
+node 1 0 as=end pos=absolute w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 0 20 20
+end
+
+case absolute_layout_in_wrap_reverse_row_container_flex_end
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap-reverse w=100 h=100
+node 1 0 as=end pos=absolute w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 0 20 20
+end
+
+case percent_absolute_position_infinite_height
+avail u u
+node 0 -1 pos=absolute w=300
+node 1 0 w=300
+node 2 0 pos=absolute w=20% h=20% left=20% top=20%
+expect 0 0 0 300 0
+expect 1 0 0 300 0
+expect 2 60 0 60 0
+end
+
+case absolute_layout_percentage_height_based_on_padded_parent
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pt=10 bt=10
+node 1 0 pos=absolute w=100 h=50%
+expect 0 0 0 100 100
+expect 1 0 20 100 45
+end
+
+case absolute_layout_percentage_height_based_on_padded_parent_and_align_items_center
+avail u u
+node 0 -1 justify=center ai=center w=100 h=100 pt=20 pb=20
+node 1 0 pos=absolute w=100 h=50%
+expect 0 0 0 100 100
+expect 1 0 25 100 50
+end
+
+case absolute_layout_padding_left
+avail u u
+node 0 -1 pos=absolute w=200 h=200 pl=100
+node 1 0 pos=absolute w=50 h=50
+expect 0 0 0 200 200
+expect 1 100 0 50 50
+end
+
+case absolute_layout_padding_right
+avail u u
+node 0 -1 pos=absolute w=200 h=200 pr=100
+node 1 0 pos=absolute w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 0 50 50
+end
+
+case absolute_layout_padding_top
+avail u u
+node 0 -1 pos=absolute w=200 h=200 pt=100
+node 1 0 pos=absolute w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 100 50 50
+end
+
+case absolute_layout_padding_bottom
+avail u u
+node 0 -1 pos=absolute w=200 h=200 pb=100
+node 1 0 pos=absolute w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 0 50 50
+end
+
+case absolute_layout_column_reverse_margin_border
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=200 h=200
+node 1 0 pos=absolute w=50 h=50 left=5 right=3 ml=3 mr=4 bl=1 br=7
+expect 0 0 0 200 200
+expect 1 8 150 50 50
+end
+
+case align_content_flex_start_nowrap
+avail u u
+node 0 -1 dir=row pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_flex_start_wrap
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+expect 3 0 10 50 10
+expect 4 50 10 50 10
+expect 5 0 20 50 10
+end
+
+case align_content_flex_start_wrap_singleline
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_flex_start_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_flex_start_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 30 160 20
+expect 4 20 60 160 20
+end
+
+case align_content_flex_start_without_height_on_children
+avail u u
+node 0 -1 pos=absolute wrap=wrap w=100 h=100
+node 1 0 w=50
+node 2 0 w=50 h=10
+node 3 0 w=50
+node 4 0 w=50 h=10
+node 5 0 w=50
+expect 0 0 0 100 100
+expect 1 0 0 50 0
+expect 2 0 0 50 10
+expect 3 0 10 50 0
+expect 4 0 10 50 10
+expect 5 0 20 50 0
+end
+
+case align_content_flex_start_with_flex
+avail u u
+node 0 -1 pos=absolute wrap=wrap w=100 h=120
+node 1 0 grow=1 basis=0% w=50
+node 2 0 grow=1 basis=0% w=50 h=10
+node 3 0 w=50
+node 4 0 grow=1 shrink=1 basis=0% w=50
+node 5 0 w=50
+expect 0 0 0 100 120
+expect 1 0 0 50 40
+expect 2 0 40 50 40
+expect 3 0 80 50 0
+expect 4 0 80 50 40
+expect 5 0 120 50 0
+end
+
+case align_content_flex_end_nowrap
+avail u u
+node 0 -1 dir=row ac=end pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_flex_end_wrap
+avail u u
+node 0 -1 dir=row ac=end pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 90 50 10
+expect 2 50 90 50 10
+expect 3 0 100 50 10
+expect 4 50 100 50 10
+expect 5 0 110 50 10
+end
+
+case align_content_flex_end_wrap_singleline
+avail u u
+node 0 -1 dir=row ac=end pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 110 50 10
+expect 2 50 110 50 10
+end
+
+case align_content_flex_end_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=end wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 -50 160 20
+expect 3 20 -30 160 20
+expect 4 20 -10 160 20
+end
+
+case align_content_flex_end_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=end wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 -70 160 20
+expect 3 20 -40 160 20
+expect 4 20 -10 160 20
+end
+
+case align_content_center_nowrap
+avail u u
+node 0 -1 dir=row ac=center pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_center_wrap
+avail u u
+node 0 -1 dir=row ac=center pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 45 50 10
+expect 2 50 45 50 10
+expect 3 0 55 50 10
+expect 4 50 55 50 10
+expect 5 0 65 50 10
+end
+
+case align_content_center_wrap_singleline
+avail u u
+node 0 -1 dir=row ac=center pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 55 50 10
+expect 2 50 55 50 10
+end
+
+case align_content_center_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=center wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 -25 160 20
+expect 3 20 -5 160 20
+expect 4 20 15 160 20
+end
+
+case align_content_center_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=center wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 -35 160 20
+expect 3 20 -5 160 20
+expect 4 20 25 160 20
+end
+
+case align_content_space_between_nowrap
+avail u u
+node 0 -1 dir=row ac=space-between pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_space_between_wrap
+avail u u
+node 0 -1 dir=row ac=space-between pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+expect 3 0 55 50 10
+expect 4 50 55 50 10
+expect 5 0 110 50 10
+end
+
+case align_content_space_between_wrap_singleline
+avail u u
+node 0 -1 dir=row ac=space-between pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_space_between_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-between wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_space_between_wrapped_negative_space_row_reverse
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row-reverse justify=center ac=space-between wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_space_between_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-between wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 30 160 20
+expect 4 20 60 160 20
+end
+
+case align_content_space_around_nowrap
+avail u u
+node 0 -1 dir=row ac=space-around pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_space_around_wrap
+avail u u
+node 0 -1 dir=row ac=space-around pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 15 50 10
+expect 2 50 15 50 10
+expect 3 0 55 50 10
+expect 4 50 55 50 10
+expect 5 0 95 50 10
+end
+
+case align_content_space_around_wrap_singleline
+avail u u
+node 0 -1 dir=row ac=space-around pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 55 50 10
+expect 2 50 55 50 10
+end
+
+case align_content_space_around_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-around wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_space_around_wrapped_negative_space_row_reverse
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row-reverse justify=center ac=space-around wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_space_around_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-around wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 30 160 20
+expect 4 20 60 160 20
+end
+
+case align_content_space_evenly_nowrap
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 0 50 10
+expect 2 50 0 50 10
+end
+
+case align_content_space_evenly_wrap
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+node 3 0 w=50 h=10
+node 4 0 w=50 h=10
+node 5 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 23 50 10
+expect 2 50 23 50 10
+expect 3 0 55 50 10
+expect 4 50 55 50 10
+expect 5 0 88 50 10
+end
+
+case align_content_space_evenly_wrap_singleline
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=140 h=120
+node 1 0 w=50 h=10
+node 2 0 w=50 h=10
+expect 0 0 0 140 120
+expect 1 0 55 50 10
+expect 2 50 55 50 10
+end
+
+case align_content_space_evenly_wrapped_negative_space
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-evenly wrap=wrap h=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 20 160 20
+expect 4 20 40 160 20
+end
+
+case align_content_space_evenly_wrapped_negative_space_gap
+avail u u
+node 0 -1 pos=absolute w=320 h=320 bl=60 br=60 bt=60 bb=60
+node 1 0 dir=row justify=center ac=space-evenly wrap=wrap h=10 gapc=10 gapr=10
+node 2 1 w=80% h=20
+node 3 1 w=80% h=20
+node 4 1 w=80% h=20
+expect 0 0 0 320 320
+expect 1 60 60 200 10
+expect 2 20 0 160 20
+expect 3 20 30 160 20
+expect 4 20 60 160 20
+end
+
+case align_content_stretch
+avail u u
+node 0 -1 ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 0
+expect 2 0 0 50 0
+expect 3 0 0 50 0
+expect 4 0 0 50 0
+expect 5 0 0 50 0
+end
+
+case align_content_stretch_row
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 50
+expect 2 50 0 50 50
+expect 3 100 0 50 50
+expect 4 0 50 50 50
+expect 5 50 50 50 50
+end
+
+case align_content_stretch_row_with_children
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 1 grow=1 shrink=1 basis=0%
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+node 6 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 50
+expect 2 0 0 50 50
+expect 3 50 0 50 50
+expect 4 100 0 50 50
+expect 5 0 50 50 50
+expect 6 50 50 50 50
+end
+
+case align_content_stretch_row_with_flex
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 grow=1 shrink=1 basis=0% w=50
+node 3 0 w=50
+node 4 0 grow=1 shrink=1 basis=0% w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 100
+expect 2 50 0 0 100
+expect 3 50 0 50 100
+expect 4 100 0 0 100
+expect 5 100 0 50 100
+end
+
+case align_content_stretch_row_with_flex_no_shrink
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 grow=1 shrink=1 basis=0% w=50
+node 3 0 w=50
+node 4 0 grow=1 basis=0% w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 100
+expect 2 50 0 0 100
+expect 3 50 0 50 100
+expect 4 100 0 0 100
+expect 5 100 0 50 100
+end
+
+case align_content_stretch_row_with_margin
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50 ml=10 mr=10 mt=10 mb=10
+node 3 0 w=50
+node 4 0 w=50 ml=10 mr=10 mt=10 mb=10
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 40
+expect 2 60 10 50 20
+expect 3 0 40 50 40
+expect 4 60 50 50 20
+expect 5 0 80 50 20
+end
+
+case align_content_stretch_row_with_padding
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50 pl=10 pr=10 pt=10 pb=10
+node 3 0 w=50
+node 4 0 w=50 pl=10 pr=10 pt=10 pb=10
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 50
+expect 2 50 0 50 50
+expect 3 100 0 50 50
+expect 4 0 50 50 50
+expect 5 50 50 50 50
+end
+
+case align_content_stretch_row_with_single_row
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 100
+expect 2 50 0 50 100
+end
+
+case align_content_stretch_row_with_fixed_height
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50 h=60
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 80
+expect 2 50 0 50 60
+expect 3 100 0 50 80
+expect 4 0 80 50 20
+expect 5 50 80 50 20
+end
+
+case align_content_stretch_row_with_max_height
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50 maxh=20
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 50
+expect 2 50 0 50 20
+expect 3 100 0 50 50
+expect 4 0 50 50 50
+expect 5 50 50 50 50
+end
+
+case align_content_stretch_row_with_min_height
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50 minh=80
+node 3 0 w=50
+node 4 0 w=50
+node 5 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 90
+expect 2 50 0 50 90
+expect 3 100 0 50 90
+expect 4 0 90 50 10
+expect 5 50 90 50 10
+end
+
+case align_content_stretch_column
+avail u u
+node 0 -1 ac=stretch pos=absolute wrap=wrap w=100 h=150
+node 1 0 h=50
+node 2 1 grow=1 shrink=1 basis=0%
+node 3 0 grow=1 shrink=1 basis=0% h=50
+node 4 0 h=50
+node 5 0 h=50
+node 6 0 h=50
+expect 0 0 0 100 150
+expect 1 0 0 50 50
+expect 2 0 0 50 50
+expect 3 0 50 50 0
+expect 4 0 50 50 50
+expect 5 0 100 50 50
+expect 6 50 0 50 50
+end
+
+case align_content_stretch_is_not_overriding_align_items
+avail u u
+node 0 -1 ac=stretch pos=absolute
+node 1 0 dir=row ac=stretch ai=center w=100 h=100
+node 2 1 ac=stretch w=10 h=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 45 10 10
+end
+
+case align_content_stretch_with_min_cross_axis
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=500 minh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 500
+expect 1 0 0 400 200
+expect 2 0 250 400 200
+end
+
+case align_content_stretch_with_max_cross_axis
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=500 maxh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 400
+expect 1 0 0 400 200
+expect 2 0 200 400 200
+end
+
+case align_content_stretch_with_max_cross_axis_and_border_padding
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=500 maxh=500 pl=2 pr=2 pt=2 pb=2 bl=5 br=5 bt=5 bb=5
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 414
+expect 1 7 7 400 200
+expect 2 7 207 400 200
+end
+
+case align_content_space_evenly_with_min_cross_axis
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=500 minh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 500
+expect 1 0 33 400 200
+expect 2 0 267 400 200
+end
+
+case align_content_space_evenly_with_max_cross_axis
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=500 maxh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 400
+expect 1 0 0 400 200
+expect 2 0 200 400 200
+end
+
+case align_content_space_evenly_with_max_cross_axis_violated
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=500 maxh=300
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 300
+expect 1 0 0 400 200
+expect 2 0 200 400 200
+end
+
+case align_content_space_evenly_with_max_cross_axis_violated_padding_and_border
+avail u u
+node 0 -1 dir=row ac=space-evenly pos=absolute wrap=wrap w=500 maxh=300 pl=2 pr=2 pt=2 pb=2 bl=5 br=5 bt=5 bb=5
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 300
+expect 1 7 7 400 200
+expect 2 7 207 400 200
+end
+
+case align_content_space_around_and_align_items_flex_end_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=space-around ai=end pos=absolute wrap=wrap w=300 h=300
+node 1 0 w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 88 150 50
+expect 2 150 38 120 100
+expect 3 0 213 120 50
+end
+
+case align_content_space_around_and_align_items_center_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=space-around ai=center pos=absolute wrap=wrap w=300 h=300
+node 1 0 w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 63 150 50
+expect 2 150 38 120 100
+expect 3 0 213 120 50
+end
+
+case align_content_space_around_and_align_items_flex_start_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=space-around ai=start pos=absolute wrap=wrap w=300 h=300
+node 1 0 w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 38 150 50
+expect 2 150 38 120 100
+expect 3 0 213 120 50
+end
+
+case align_content_flex_start_stretch_doesnt_influence_line_box_dim
+avail u u
+node 0 -1 dir=row pos=absolute w=400 pl=20 pr=20 pt=20 pb=20
+node 1 0 w=100 h=100 mr=20
+node 2 0 dir=row wrap=wrap grow=1 shrink=1
+node 3 2 w=30 h=30 mr=20
+node 4 2 w=30 h=30 mr=20
+node 5 2 w=30 h=30 mr=20
+node 6 2 w=30 h=30 mr=20
+node 7 2 w=30 h=30 mr=20
+node 8 0 w=50 h=50 ml=20
+expect 0 0 0 400 140
+expect 1 20 20 100 100
+expect 2 140 20 170 100
+expect 3 0 0 30 30
+expect 4 50 0 30 30
+expect 5 100 0 30 30
+expect 6 0 30 30 30
+expect 7 50 30 30 30
+expect 8 330 20 50 50
+end
+
+case align_content_stretch_stretch_does_influence_line_box_dim
+avail u u
+node 0 -1 dir=row pos=absolute w=400 pl=20 pr=20 pt=20 pb=20
+node 1 0 w=100 h=100 mr=20
+node 2 0 dir=row ac=stretch wrap=wrap grow=1 shrink=1
+node 3 2 w=30 h=30 mr=20
+node 4 2 w=30 h=30 mr=20
+node 5 2 w=30 h=30 mr=20
+node 6 2 w=30 h=30 mr=20
+node 7 2 w=30 h=30 mr=20
+node 8 0 w=50 h=50 ml=20
+expect 0 0 0 400 140
+expect 1 20 20 100 100
+expect 2 140 20 170 100
+expect 3 0 0 30 30
+expect 4 50 0 30 30
+expect 5 100 0 30 30
+expect 6 0 50 30 30
+expect 7 50 50 30 30
+expect 8 330 20 50 50
+end
+
+case align_content_space_evenly_stretch_does_influence_line_box_dim
+avail u u
+node 0 -1 dir=row pos=absolute w=400 pl=20 pr=20 pt=20 pb=20
+node 1 0 w=100 h=100 mr=20
+node 2 0 dir=row ac=stretch wrap=wrap grow=1 shrink=1
+node 3 2 w=30 h=30 mr=20
+node 4 2 w=30 h=30 mr=20
+node 5 2 w=30 h=30 mr=20
+node 6 2 w=30 h=30 mr=20
+node 7 2 w=30 h=30 mr=20
+node 8 0 w=50 h=50 ml=20
+expect 0 0 0 400 140
+expect 1 20 20 100 100
+expect 2 140 20 170 100
+expect 3 0 0 30 30
+expect 4 50 0 30 30
+expect 5 100 0 30 30
+expect 6 0 50 30 30
+expect 7 50 50 30 30
+expect 8 330 20 50 50
+end
+
+case align_content_stretch_and_align_items_flex_end_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=stretch ai=end pos=absolute wrap=wrap w=300 h=300
+node 1 0 as=start w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 0 150 50
+expect 2 150 75 120 100
+expect 3 0 250 120 50
+end
+
+case align_content_stretch_and_align_items_flex_start_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=stretch ai=start pos=absolute wrap=wrap w=300 h=300
+node 1 0 as=end w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 125 150 50
+expect 2 150 0 120 100
+expect 3 0 175 120 50
+end
+
+case align_content_stretch_and_align_items_center_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=stretch ai=center pos=absolute wrap=wrap w=300 h=300
+node 1 0 as=end w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 125 150 50
+expect 2 150 38 120 100
+expect 3 0 213 120 50
+end
+
+case align_content_stretch_and_align_items_stretch_with_flex_wrap
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=300 h=300
+node 1 0 as=end w=150 h=50
+node 2 0 w=120 h=100
+node 3 0 w=120 h=50
+expect 0 0 0 300 300
+expect 1 0 125 150 50
+expect 2 150 0 120 100
+expect 3 0 175 120 50
+end
+
+case align_items_stretch
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 h=10
+expect 0 0 0 100 100
+expect 1 0 0 100 10
+end
+
+case align_items_center
+avail u u
+node 0 -1 ai=center pos=absolute w=100 h=100
+node 1 0 w=10 h=10
+expect 0 0 0 100 100
+expect 1 45 0 10 10
+end
+
+case align_items_flex_start
+avail u u
+node 0 -1 ai=start pos=absolute w=100 h=100
+node 1 0 w=10 h=10
+expect 0 0 0 100 100
+expect 1 0 0 10 10
+end
+
+case align_items_flex_end
+avail u u
+node 0 -1 ai=end pos=absolute w=100 h=100
+node 1 0 w=10 h=10
+expect 0 0 0 100 100
+expect 1 90 0 10 10
+end
+
+case align_baseline
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 30 50 20
+end
+
+case align_baseline_child
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20
+node 3 2 w=50 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 40 50 20
+expect 3 0 0 50 10
+end
+
+case align_baseline_child_multiline
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=60
+node 2 0 dir=row wrap=wrap w=50 h=25
+node 3 2 w=25 h=20
+node 4 2 w=25 h=10
+node 5 2 w=25 h=20
+node 6 2 w=25 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 60
+expect 2 50 40 50 25
+expect 3 0 0 25 20
+expect 4 25 0 25 10
+expect 5 0 20 25 20
+expect 6 25 20 25 10
+end
+
+case align_baseline_child_multiline_override
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=60
+node 2 0 dir=row wrap=wrap w=50 h=25
+node 3 2 w=25 h=20
+node 4 2 as=baseline w=25 h=10
+node 5 2 w=25 h=20
+node 6 2 as=baseline w=25 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 60
+expect 2 50 50 50 25
+expect 3 0 0 25 20
+expect 4 25 0 25 10
+expect 5 0 20 25 20
+expect 6 25 20 25 10
+end
+
+case align_baseline_child_multiline_no_override_on_secondline
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=60
+node 2 0 dir=row wrap=wrap w=50 h=25
+node 3 2 w=25 h=20
+node 4 2 w=25 h=10
+node 5 2 w=25 h=20
+node 6 2 as=baseline w=25 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 60
+expect 2 50 40 50 25
+expect 3 0 0 25 20
+expect 4 25 0 25 10
+expect 5 0 20 25 20
+expect 6 25 20 25 10
+end
+
+case align_baseline_child_top
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50 top=10
+node 2 0 w=50 h=20
+node 3 2 w=50 h=10
+expect 0 0 0 100 100
+expect 1 0 10 50 50
+expect 2 50 40 50 20
+expect 3 0 0 50 10
+end
+
+case align_baseline_child_top2
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20 top=5
+node 3 2 w=50 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 45 50 20
+expect 3 0 0 50 10
+end
+
+case align_baseline_double_nested_child
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50
+node 2 1 w=50 h=20
+node 3 0 w=50 h=20
+node 4 3 w=50 h=15
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 0 0 50 20
+expect 3 50 5 50 20
+expect 4 0 0 50 15
+end
+
+case align_baseline_column
+avail u u
+node 0 -1 ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 0 50 50 20
+end
+
+case align_baseline_child_margin
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100
+node 1 0 w=50 h=50 ml=5 mr=5 mt=5 mb=5
+node 2 0 w=50 h=20
+node 3 2 w=50 h=10 ml=1 mr=1 mt=1 mb=1
+expect 0 0 0 100 100
+expect 1 5 5 50 50
+expect 2 60 44 50 20
+expect 3 1 1 50 10
+end
+
+case align_baseline_child_padding
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute w=100 h=100 pl=5 pr=5 pt=5 pb=5
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20 pl=5 pr=5 pt=5 pb=5
+node 3 2 w=50 h=10
+expect 0 0 0 100 100
+expect 1 5 5 50 50
+expect 2 55 40 50 20
+expect 3 5 5 50 10
+end
+
+case align_baseline_multiline
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute wrap=wrap w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=20
+node 3 2 w=50 h=10
+node 4 0 w=50 h=20
+node 5 4 w=50 h=10
+node 6 0 w=50 h=50
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 40 50 20
+expect 3 0 0 50 10
+expect 4 0 100 50 20
+expect 5 0 0 50 10
+expect 6 50 60 50 50
+end
+
+case align_baseline_multiline_row_and_column
+avail u u
+node 0 -1 dir=row ai=baseline pos=absolute wrap=wrap w=100 h=100
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+node 3 2 w=50 h=10
+node 4 0 w=50 h=20
+node 5 4 w=50 h=10
+node 6 0 w=50 h=20
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 40 50 50
+expect 3 0 0 50 10
+expect 4 0 100 50 20
+expect 5 0 0 50 10
+expect 6 50 90 50 20
+end
+
+case align_items_center_child_with_margin_bigger_than_parent
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=52 h=52
+node 1 0 ai=center
+node 2 1 w=52 h=52 ml=10 mr=10
+expect 0 0 0 52 52
+expect 1 -10 0 72 52
+expect 2 10 0 52 52
+end
+
+case align_items_flex_end_child_with_margin_bigger_than_parent
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=52 h=52
+node 1 0 ai=end
+node 2 1 w=52 h=52 ml=10 mr=10
+expect 0 0 0 52 52
+expect 1 -10 0 72 52
+expect 2 10 0 52 52
+end
+
+case align_items_center_child_without_margin_bigger_than_parent
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=52 h=52
+node 1 0 ai=center
+node 2 1 w=72 h=72
+expect 0 0 0 52 52
+expect 1 -10 -10 72 72
+expect 2 0 0 72 72
+end
+
+case align_items_flex_end_child_without_margin_bigger_than_parent
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=52 h=52
+node 1 0 ai=end
+node 2 1 w=72 h=72
+expect 0 0 0 52 52
+expect 1 -10 -10 72 72
+expect 2 0 0 72 72
+end
+
+case align_center_should_size_based_on_content
+avail u u
+node 0 -1 ai=center pos=absolute w=100 h=100 mt=20
+node 1 0 justify=center shrink=1
+node 2 1 grow=1 shrink=1
+node 3 2 w=20 h=20
+expect 0 0 20 100 100
+expect 1 40 0 20 20
+expect 2 0 0 20 20
+expect 3 0 0 20 20
+end
+
+case align_stretch_should_size_based_on_parent
+avail u u
+node 0 -1 pos=absolute w=100 h=100 mt=20
+node 1 0 justify=center shrink=1
+node 2 1 grow=1 shrink=1
+node 3 2 w=20 h=20
+expect 0 0 20 100 100
+expect 1 0 0 100 20
+expect 2 0 0 100 20
+expect 3 0 0 20 20
+end
+
+case align_flex_start_with_shrinking_children
+avail u u
+node 0 -1 pos=absolute w=500 h=500
+node 1 0 ai=start
+node 2 1 grow=1 shrink=1
+node 3 2 grow=1 shrink=1
+expect 0 0 0 500 500
+expect 1 0 0 500 0
+expect 2 0 0 0 0
+expect 3 0 0 0 0
+end
+
+case align_flex_start_with_stretching_children
+avail u u
+node 0 -1 pos=absolute w=500 h=500
+node 1 0
+node 2 1 grow=1 shrink=1
+node 3 2 grow=1 shrink=1
+expect 0 0 0 500 500
+expect 1 0 0 500 0
+expect 2 0 0 500 0
+expect 3 0 0 500 0
+end
+
+case align_flex_start_with_shrinking_children_with_stretch
+avail u u
+node 0 -1 pos=absolute w=500 h=500
+node 1 0 ai=start
+node 2 1 grow=1 shrink=1
+node 3 2 grow=1 shrink=1
+expect 0 0 0 500 500
+expect 1 0 0 500 0
+expect 2 0 0 0 0
+expect 3 0 0 0 0
+end
+
+case align_flex_end_with_row_reverse
+avail u u
+node 0 -1 ai=end pos=absolute wrap=wrap w=100 h=75
+node 1 0 w=50 h=50 ml=3 mr=5
+node 2 0 w=50 h=50
+expect 0 0 0 100 75
+expect 1 3 0 50 50
+expect 2 58 0 50 50
+end
+
+case align_stretch_with_row_reverse
+avail u u
+node 0 -1 pos=absolute wrap=wrap w=100 h=75
+node 1 0 w=50 h=50 ml=3 mr=5
+node 2 0 w=50 h=50
+expect 0 0 0 100 75
+expect 1 3 0 50 50
+expect 2 58 0 50 50
+end
+
+case align_self_center
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 as=center w=10 h=10
+expect 0 0 0 100 100
+expect 1 45 0 10 10
+end
+
+case align_self_flex_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 as=end w=10 h=10
+expect 0 0 0 100 100
+expect 1 90 0 10 10
+end
+
+case align_self_flex_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 as=start w=10 h=10
+expect 0 0 0 100 100
+expect 1 0 0 10 10
+end
+
+case align_self_flex_end_override_flex_start
+avail u u
+node 0 -1 ai=start pos=absolute w=100 h=100
+node 1 0 as=end w=10 h=10
+expect 0 0 0 100 100
+expect 1 90 0 10 10
+end
+
+case align_self_baseline
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 as=baseline w=50 h=50
+node 2 0 as=baseline w=50 h=20
+node 3 2 w=50 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 50 40 50 20
+expect 3 0 0 50 10
+end
+
+case android_news_feed
+avail u u
+node 0 -1 ac=stretch pos=absolute w=1080
+node 1 0
+node 2 1 ac=stretch
+node 3 2 ac=stretch
+node 4 3 dir=row ac=stretch ai=start ml=36 mt=24
+node 5 4 dir=row ac=stretch
+node 6 5 ac=stretch w=120 h=120
+node 7 4 ac=stretch shrink=1 mr=36 pl=36 pr=36 pt=21 pb=18
+node 8 7 dir=row ac=stretch shrink=1
+node 9 7 ac=stretch shrink=1
+node 10 2 ac=stretch
+node 11 10 dir=row ac=stretch ai=start ml=174 mt=24
+node 12 11 dir=row ac=stretch
+node 13 12 ac=stretch w=72 h=72
+node 14 11 ac=stretch shrink=1 mr=36 pl=36 pr=36 pt=21 pb=18
+node 15 14 dir=row ac=stretch shrink=1
+node 16 14 ac=stretch shrink=1
+expect 0 0 0 1080 240
+expect 1 0 0 1080 240
+expect 2 0 0 1080 240
+expect 3 0 0 1080 144
+expect 4 36 24 1044 120
+expect 5 0 0 120 120
+expect 6 0 0 120 120
+expect 7 120 0 72 39
+expect 8 36 21 0 0
+expect 9 36 21 0 0
+expect 10 0 144 1080 96
+expect 11 174 24 906 72
+expect 12 0 0 72 72
+expect 13 0 0 72 72
+expect 14 72 0 72 39
+expect 15 36 21 0 0
+expect 16 36 21 0 0
+end
+
+case zero_aspect_ratio_behaves_like_auto
+avail u u
+node 0 -1 pos=absolute w=300 h=300
+node 1 0 w=50
+expect 0 0 0 300 300
+expect 1 0 0 50 0
+end
+
+case auto_width
+avail u u
+node 0 -1 dir=row pos=absolute w=auto h=50
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+node 3 0 w=50 h=50
+expect 0 0 0 150 50
+expect 1 0 0 50 50
+expect 2 50 0 50 50
+expect 3 100 0 50 50
+end
+
+case auto_height
+avail u u
+node 0 -1 pos=absolute w=50 h=auto
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+node 3 0 w=50 h=50
+expect 0 0 0 50 150
+expect 1 0 0 50 50
+expect 2 0 50 50 50
+expect 3 0 100 50 50
+end
+
+case auto_flex_basis
+avail u u
+node 0 -1 pos=absolute w=50
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+node 3 0 w=50 h=50
+expect 0 0 0 50 150
+expect 1 0 0 50 50
+expect 2 0 50 50 50
+expect 3 0 100 50 50
+end
+
+case auto_position
+avail u u
+node 0 -1 pos=absolute w=50 h=50
+node 1 0 w=25 h=25 right=auto
+expect 0 0 0 50 50
+expect 1 0 0 25 25
+end
+
+case auto_margin
+avail u u
+node 0 -1 pos=absolute w=50 h=50
+node 1 0 w=25 h=25 ml=auto
+expect 0 0 0 50 50
+expect 1 25 0 25 25
+end
+
+case border_no_size
+avail u u
+node 0 -1 pos=absolute bl=10 br=10 bt=10 bb=10
+expect 0 0 0 20 20
+end
+
+case border_container_match_child
+avail u u
+node 0 -1 pos=absolute bl=10 br=10 bt=10 bb=10
+node 1 0 w=10 h=10
+expect 0 0 0 30 30
+expect 1 10 10 10 10
+end
+
+case border_flex_child
+avail u u
+node 0 -1 pos=absolute w=100 h=100 bl=10 br=10 bt=10 bb=10
+node 1 0 grow=1 w=10
+expect 0 0 0 100 100
+expect 1 10 10 10 80
+end
+
+case border_stretch_child
+avail u u
+node 0 -1 pos=absolute w=100 h=100 bl=10 br=10 bt=10 bb=10
+node 1 0 h=10
+expect 0 0 0 100 100
+expect 1 10 10 80 10
+end
+
+case border_center_child
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=100 h=100 bl=10 br=20 bb=20
+node 1 0 w=10 h=10
+expect 0 0 0 100 100
+expect 1 40 35 10 10
+end
+
+case box_sizing_border_box_simple
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=5 pr=5 pt=5 pb=5 bl=10 br=10 bt=10 bb=10
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_percent
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=50% h=25% pl=4 pr=4 pt=4 pb=4 bl=16 br=16 bt=16 bb=16
+expect 0 0 0 100 100
+expect 1 0 0 50 40
+end
+
+case box_sizing_border_box_absolute
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute h=25% pl=12 pr=12 pt=12 pb=12 bl=8 br=8 bt=8 bb=8
+expect 0 0 0 100 100
+expect 1 0 0 40 40
+end
+
+case box_sizing_border_box_padding_only
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=5 pr=5 pt=5 pb=5
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_padding_only_percent
+avail u u
+node 0 -1 pos=absolute w=100 h=150
+node 1 0 w=50 h=75 pl=10% pr=10% pt=10% pb=10%
+expect 0 0 0 100 150
+expect 1 0 0 50 75
+end
+
+case box_sizing_border_box_border_only
+avail u u
+node 0 -1 pos=absolute w=100 h=100 bl=10 br=10 bt=10 bb=10
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_border_only_percent
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=50%
+expect 0 0 0 100 100
+expect 1 0 0 50 0
+end
+
+case box_sizing_border_box_no_padding_no_border
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_children
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=5 pr=5 pt=5 pb=5 bl=10 br=10 bt=10 bb=10
+node 1 0 w=25 h=25
+node 2 0 w=25 h=25
+node 3 0 w=25 h=25
+node 4 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 15 15 25 25
+expect 2 15 40 25 25
+expect 3 15 65 25 25
+expect 4 15 90 25 25
+end
+
+case box_sizing_border_box_siblings
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=25 h=25
+node 2 0 w=25 h=25 pl=10 pr=10 pt=10 pb=10 bl=10 br=10 bt=10 bb=10
+node 3 0 w=25 h=25
+node 4 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 0 0 25 25
+expect 2 0 25 40 40
+expect 3 0 65 25 25
+expect 4 0 90 25 25
+end
+
+case box_sizing_border_box_max_width
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 maxw=50 h=25 pl=5 pr=5 pt=5 pb=5 bl=15 br=15 bt=15 bb=15
+node 2 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 0 0 50 40
+expect 2 0 40 25 25
+end
+
+case box_sizing_border_box_max_height
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=50 maxh=50 pl=5 pr=5 pt=5 pb=5 bl=15 br=15 bt=15 bb=15
+node 2 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 0 0 50 40
+expect 2 0 40 25 25
+end
+
+case box_sizing_border_box_min_width
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 minw=50 h=25 pl=5 pr=5 pt=5 pb=5 bl=15 br=15 bt=15 bb=15
+node 2 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 0 0 100 40
+expect 2 0 40 25 25
+end
+
+case box_sizing_border_box_min_height
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=50 minh=50 pl=5 pr=5 pt=5 pb=5 bl=15 br=15 bt=15 bb=15
+node 2 0 w=25 h=25
+expect 0 0 0 100 100
+expect 1 0 0 50 50
+expect 2 0 50 25 25
+end
+
+case box_sizing_border_box_no_height_no_width
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pl=2 pr=2 pt=2 pb=2 bl=7 br=7 bt=7 bb=7
+expect 0 0 0 100 100
+expect 1 0 0 100 18
+end
+
+case box_sizing_border_box_nested
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=15 pr=15 pt=15 pb=15 bl=3 br=3 bt=3 bb=3
+node 1 0 w=20 h=20 pl=2 pr=2 pt=2 pb=2 bl=7 br=7 bt=7 bb=7
+node 2 1 w=10 h=5 pl=1 pr=1 pt=1 pb=1 bl=2 br=2 bt=2 bb=2
+expect 0 0 0 100 100
+expect 1 18 18 20 20
+expect 2 9 9 10 6
+end
+
+case box_sizing_border_box_flex_basis_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 basis=50 h=25 pl=5 pr=5 pt=5 pb=5 bl=10 br=10 bt=10 bb=10
+expect 0 0 0 100 100
+expect 1 0 0 50 30
+end
+
+case box_sizing_border_box_flex_basis_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 basis=50 h=25 pl=5 pr=5 pt=5 pb=5 bl=10 br=10 bt=10 bb=10
+expect 0 0 0 100 100
+expect 1 0 0 100 50
+end
+
+case box_sizing_border_box_padding_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=5
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_padding_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pr=5
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_border_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100 bl=5
+expect 0 0 0 100 100
+end
+
+case box_sizing_border_box_border_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100 br=5
+expect 0 0 0 100 100
+end
+
+case wrap_child
+avail u u
+node 0 -1 pos=absolute
+node 1 0 w=100 h=100
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+end
+
+case wrap_grandchild
+avail u u
+node 0 -1 pos=absolute
+node 1 0
+node 2 1 w=100 h=100
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 0 100 100
+end
+
+case display_none
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1
+node 2 0 grow=1 display=none
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 0 0 0
+end
+
+case display_none_fixed_size
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1
+node 2 0 w=20 h=20 display=none
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 0 0 0
+end
+
+case display_none_with_margin
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 w=20 h=20 display=none ml=10 mr=10 mt=10 mb=10
+node 2 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 0 0
+expect 2 0 0 100 100
+end
+
+case display_none_with_child
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1 shrink=1 basis=0%
+node 2 0 grow=1 shrink=1 basis=0% display=none
+node 3 2 grow=1 shrink=1 basis=0% w=20
+node 4 0 grow=1 shrink=1 basis=0%
+expect 0 0 0 100 100
+expect 1 0 0 50 100
+expect 2 0 0 0 0
+expect 3 0 0 0 0
+expect 4 50 0 50 100
+end
+
+case display_none_with_position
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1
+node 2 0 grow=1 display=none top=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 0 0 0
+end
+
+case display_none_with_position_absolute
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 pos=absolute w=100 h=100 display=none
+expect 0 0 0 100 100
+expect 1 0 0 0 0
+end
+
+case flex_direction_column_no_height
+avail u u
+node 0 -1 pos=absolute w=100
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 100 30
+expect 1 0 0 100 10
+expect 2 0 10 100 10
+expect 3 0 20 100 10
+end
+
+case flex_direction_row_no_width
+avail u u
+node 0 -1 dir=row pos=absolute h=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 30 100
+expect 1 0 0 10 100
+expect 2 10 0 10 100
+expect 3 20 0 10 100
+end
+
+case flex_direction_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 100 100
+expect 1 0 0 100 10
+expect 2 0 10 100 10
+expect 3 0 20 100 10
+end
+
+case flex_direction_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 0 10 100
+expect 2 10 0 10 100
+expect 3 20 0 10 100
+end
+
+case flex_direction_column_reverse
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 100 100
+expect 1 0 90 100 10
+expect 2 0 80 100 10
+expect 3 0 70 100 10
+end
+
+case flex_direction_row_reverse
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_margin_left
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 ml=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 100 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_margin_start
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 ml=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 100 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_margin_right
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 mr=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_margin_end
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 mr=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_column_reverse_margin_top
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 mt=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 100 100 100
+expect 1 0 100 10 0
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+end
+
+case flex_direction_column_reverse_margin_bottom
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 mb=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 100 10 0
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+end
+
+case flex_direction_row_reverse_padding_left
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 pl=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_padding_start
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 pl=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_padding_right
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 pr=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 -10 0 10 100
+expect 2 -20 0 10 100
+expect 3 -30 0 10 100
+end
+
+case flex_direction_row_reverse_padding_end
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 pr=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 -10 0 10 100
+expect 2 -20 0 10 100
+expect 3 -30 0 10 100
+end
+
+case flex_direction_column_reverse_padding_top
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 pt=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 100 10 0
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+end
+
+case flex_direction_column_reverse_padding_bottom
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 pb=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 0 10 0
+expect 2 0 0 10 0
+expect 3 0 0 10 0
+end
+
+case flex_direction_row_reverse_border_left
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 bl=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_border_start
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 bl=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 90 0 10 100
+expect 2 80 0 10 100
+expect 3 70 0 10 100
+end
+
+case flex_direction_row_reverse_border_right
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 br=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 -10 0 10 100
+expect 2 -20 0 10 100
+expect 3 -30 0 10 100
+end
+
+case flex_direction_row_reverse_border_end
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100 br=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 -10 0 10 100
+expect 2 -20 0 10 100
+expect 3 -30 0 10 100
+end
+
+case flex_direction_column_reverse_border_top
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 bt=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 100 10 0
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+end
+
+case flex_direction_column_reverse_border_bottom
+avail u u
+node 0 -1 dir=column-reverse pos=absolute w=100 h=100 bb=100
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 100 100
+expect 1 0 0 10 0
+expect 2 0 0 10 0
+expect 3 0 0 10 0
+end
+
+case flex_direction_row_reverse_pos_left
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100 left=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 100 0 100 100
+expect 2 90 0 10 100
+expect 3 80 0 10 100
+expect 4 70 0 10 100
+end
+
+case flex_direction_row_reverse_pos_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100 left=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 100 0 100 100
+expect 2 90 0 10 100
+expect 3 80 0 10 100
+expect 4 70 0 10 100
+end
+
+case flex_direction_row_reverse_pos_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100 right=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 -100 0 100 100
+expect 2 90 0 10 100
+expect 3 80 0 10 100
+expect 4 70 0 10 100
+end
+
+case flex_direction_row_reverse_pos_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100 right=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 -100 0 100 100
+expect 2 90 0 10 100
+expect 3 80 0 10 100
+expect 4 70 0 10 100
+end
+
+case flex_direction_column_reverse_pos_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100 top=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 100 100 100
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_column_reverse_pos_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100 bottom=100
+node 2 1 w=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 -100 100 100
+expect 2 0 100 10 0
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_row_reverse_inner_pos_left
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 left=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 10 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_pos_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 right=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 80 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_col_reverse_inner_pos_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 top=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 10 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_col_reverse_inner_pos_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 bottom=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 80 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_row_reverse_inner_margin_left
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 ml=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_margin_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 mr=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 80 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_col_reverse_inner_margin_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 mt=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 90 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_col_reverse_inner_margin_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 mb=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 80 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_row_reverse_inner_marign_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 ml=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_margin_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 mr=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 80 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_border_left
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 bl=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_border_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 br=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_col_reverse_inner_border_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 bt=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 90 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_col_reverse_inner_border_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 bb=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 90 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_row_reverse_inner_border_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 bl=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_border_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 br=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_padding_left
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pl=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_padding_right
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pr=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_col_reverse_inner_padding_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pt=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 90 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_col_reverse_inner_padding_bottom
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=column-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pb=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 90 10 10
+expect 3 0 100 10 0
+expect 4 0 100 10 0
+end
+
+case flex_direction_row_reverse_inner_padding_start
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pl=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_row_reverse_inner_padding_end
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 dir=row-reverse w=100 h=100
+node 2 1 pos=absolute w=10 h=10 pr=10
+node 3 1 w=10
+node 4 1 w=10
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 90 0 10 10
+expect 3 90 0 10 100
+expect 4 80 0 10 100
+end
+
+case flex_direction_alternating_with_percent
+avail u u
+node 0 -1 pos=absolute w=200 h=300
+node 1 0 dir=row w=50% h=50% left=10% top=10%
+expect 0 0 0 200 300
+expect 1 20 30 100 150
+end
+
+case flex_basis_flex_grow_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 grow=1 basis=50
+node 2 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 100 75
+expect 2 0 75 100 25
+end
+
+case flex_shrink_flex_grow_row
+avail u u
+node 0 -1 dir=row pos=absolute w=500 h=500
+node 1 0 shrink=1 w=500 h=100
+node 2 0 shrink=1 w=500 h=100
+expect 0 0 0 500 500
+expect 1 0 0 250 100
+expect 2 250 0 250 100
+end
+
+case flex_shrink_flex_grow_child_flex_shrink_other_child
+avail u u
+node 0 -1 dir=row pos=absolute w=500 h=500
+node 1 0 shrink=1 w=500 h=100
+node 2 0 grow=1 shrink=1 w=500 h=100
+expect 0 0 0 500 500
+expect 1 0 0 250 100
+expect 2 250 0 250 100
+end
+
+case flex_basis_flex_grow_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1 basis=50
+node 2 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 75 100
+expect 2 75 0 25 100
+end
+
+case flex_basis_flex_shrink_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 shrink=1 basis=100
+node 2 0 basis=50
+expect 0 0 0 100 100
+expect 1 0 0 100 50
+expect 2 0 50 100 50
+end
+
+case flex_basis_flex_shrink_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 shrink=1 basis=100
+node 2 0 basis=50
+expect 0 0 0 100 100
+expect 1 0 0 50 100
+expect 2 50 0 50 100
+end
+
+case flex_shrink_to_zero
+avail u u
+node 0 -1 pos=absolute h=75
+node 1 0 w=50 h=50
+node 2 0 shrink=1 w=50 h=50
+node 3 0 w=50 h=50
+expect 0 0 0 50 75
+expect 1 0 0 50 50
+expect 2 0 50 50 0
+expect 3 0 50 50 50
+end
+
+case flex_basis_overrides_main_size
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 100 100
+expect 1 0 0 100 60
+expect 2 0 60 100 20
+expect 3 0 80 100 20
+end
+
+case flex_grow_shrink_at_most
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0
+node 2 1 grow=1 shrink=1
+expect 0 0 0 100 100
+expect 1 0 0 100 0
+expect 2 0 0 100 0
+end
+
+case flex_grow_less_than_factor_one
+avail u u
+node 0 -1 pos=absolute w=200 h=500
+node 1 0 grow=0.2 basis=40
+node 2 0 grow=0.2
+node 3 0 grow=0.4
+expect 0 0 0 200 500
+expect 1 0 0 200 132
+expect 2 0 132 200 92
+expect 3 0 224 200 184
+end
+
+case wrap_column
+avail u u
+node 0 -1 pos=absolute wrap=wrap h=100
+node 1 0 w=30 h=30
+node 2 0 w=30 h=30
+node 3 0 w=30 h=30
+node 4 0 w=30 h=30
+expect 0 0 0 60 100
+expect 1 0 0 30 30
+expect 2 0 30 30 30
+expect 3 0 60 30 30
+expect 4 30 0 30 30
+end
+
+case wrap_row
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=100
+node 1 0 w=30 h=30
+node 2 0 w=30 h=30
+node 3 0 w=30 h=30
+node 4 0 w=30 h=30
+expect 0 0 0 100 60
+expect 1 0 0 30 30
+expect 2 30 0 30 30
+expect 3 60 0 30 30
+expect 4 0 30 30 30
+end
+
+case wrap_row_align_items_flex_end
+avail u u
+node 0 -1 dir=row ai=end pos=absolute wrap=wrap w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=30
+expect 0 0 0 100 60
+expect 1 0 20 30 10
+expect 2 30 10 30 20
+expect 3 60 0 30 30
+expect 4 0 30 30 30
+end
+
+case wrap_row_align_items_center
+avail u u
+node 0 -1 dir=row ai=center pos=absolute wrap=wrap w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=30
+expect 0 0 0 100 60
+expect 1 0 10 30 10
+expect 2 30 5 30 20
+expect 3 60 0 30 30
+expect 4 0 30 30 30
+end
+
+case flex_wrap_children_with_min_main_overriding_flex_basis
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=100
+node 1 0 basis=50 minw=55 h=50
+node 2 0 basis=50 minw=55 h=50
+expect 0 0 0 100 100
+expect 1 0 0 55 50
+expect 2 0 50 55 50
+end
+
+case flex_wrap_wrap_to_child_height
+avail u u
+node 0 -1 pos=absolute
+node 1 0 dir=row ai=start wrap=wrap
+node 2 1 w=100
+node 3 2 w=100 h=100
+node 4 0 w=100 h=100
+expect 0 0 0 100 200
+expect 1 0 0 100 100
+expect 2 0 0 100 100
+expect 3 0 0 100 100
+expect 4 0 100 100 100
+end
+
+case flex_wrap_align_stretch_fits_one_row
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=150 h=100
+node 1 0 w=50
+node 2 0 w=50
+expect 0 0 0 150 100
+expect 1 0 0 50 0
+expect 2 50 0 50 0
+end
+
+case wrap_reverse_row_align_content_flex_start
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap-reverse w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 100 80
+expect 1 0 70 30 10
+expect 2 30 60 30 20
+expect 3 60 50 30 30
+expect 4 0 10 30 40
+expect 5 30 0 30 50
+end
+
+case wrap_reverse_row_align_content_center
+avail u u
+node 0 -1 dir=row ac=center pos=absolute wrap=wrap-reverse w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 100 80
+expect 1 0 70 30 10
+expect 2 30 60 30 20
+expect 3 60 50 30 30
+expect 4 0 10 30 40
+expect 5 30 0 30 50
+end
+
+case wrap_reverse_row_single_line_different_size
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap-reverse w=300
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 300 50
+expect 1 0 40 30 10
+expect 2 30 30 30 20
+expect 3 60 20 30 30
+expect 4 90 10 30 40
+expect 5 120 0 30 50
+end
+
+case wrap_reverse_row_align_content_stretch
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap-reverse w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 100 80
+expect 1 0 70 30 10
+expect 2 30 60 30 20
+expect 3 60 50 30 30
+expect 4 0 10 30 40
+expect 5 30 0 30 50
+end
+
+case wrap_reverse_row_align_content_space_around
+avail u u
+node 0 -1 dir=row ac=space-around pos=absolute wrap=wrap-reverse w=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 100 80
+expect 1 0 70 30 10
+expect 2 30 60 30 20
+expect 3 60 50 30 30
+expect 4 0 10 30 40
+expect 5 30 0 30 50
+end
+
+case wrap_reverse_column_fixed_size
+avail u u
+node 0 -1 ai=center pos=absolute wrap=wrap-reverse w=200 h=100
+node 1 0 w=30 h=10
+node 2 0 w=30 h=20
+node 3 0 w=30 h=30
+node 4 0 w=30 h=40
+node 5 0 w=30 h=50
+expect 0 0 0 200 100
+expect 1 170 0 30 10
+expect 2 170 10 30 20
+expect 3 170 30 30 30
+expect 4 170 60 30 40
+expect 5 140 0 30 50
+end
+
+case wrapped_row_within_align_items_center
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 dir=row wrap=wrap
+node 2 1 w=150 h=80
+node 3 1 w=80 h=80
+expect 0 0 0 200 200
+expect 1 0 0 200 160
+expect 2 0 0 150 80
+expect 3 0 80 80 80
+end
+
+case wrapped_row_within_align_items_flex_start
+avail u u
+node 0 -1 ai=start pos=absolute w=200 h=200
+node 1 0 dir=row wrap=wrap
+node 2 1 w=150 h=80
+node 3 1 w=80 h=80
+expect 0 0 0 200 200
+expect 1 0 0 200 160
+expect 2 0 0 150 80
+expect 3 0 80 80 80
+end
+
+case wrapped_row_within_align_items_flex_end
+avail u u
+node 0 -1 ai=end pos=absolute w=200 h=200
+node 1 0 dir=row wrap=wrap
+node 2 1 w=150 h=80
+node 3 1 w=80 h=80
+expect 0 0 0 200 200
+expect 1 0 0 200 160
+expect 2 0 0 150 80
+expect 3 0 80 80 80
+end
+
+case wrapped_column_max_height
+avail u u
+node 0 -1 justify=center ac=center ai=center pos=absolute wrap=wrap w=700 h=500
+node 1 0 w=100 h=500 maxh=200
+node 2 0 w=200 h=200 ml=20 mr=20 mt=20 mb=20
+node 3 0 w=100 h=100
+expect 0 0 0 700 500
+expect 1 250 30 100 200
+expect 2 200 250 200 200
+expect 3 420 200 100 100
+end
+
+case wrapped_column_max_height_flex
+avail u u
+node 0 -1 justify=center ac=center ai=center pos=absolute wrap=wrap w=700 h=500
+node 1 0 grow=1 shrink=1 basis=0% w=100 h=500 maxh=200
+node 2 0 grow=1 shrink=1 basis=0% w=200 h=200 ml=20 mr=20 mt=20 mb=20
+node 3 0 w=100 h=100
+expect 0 0 0 700 500
+expect 1 300 0 100 180
+expect 2 250 200 200 180
+expect 3 300 400 100 100
+end
+
+case wrap_nodes_with_content_sizing_overflowing_margin
+avail u u
+node 0 -1 pos=absolute w=500 h=500
+node 1 0 dir=row wrap=wrap w=85
+node 2 1
+node 3 2 w=40 h=40
+node 4 1 mr=10
+node 5 4 w=40 h=40
+expect 0 0 0 500 500
+expect 1 0 0 85 80
+expect 2 0 0 40 40
+expect 3 0 0 40 40
+expect 4 0 40 40 40
+expect 5 0 0 40 40
+end
+
+case wrap_nodes_with_content_sizing_margin_cross
+avail u u
+node 0 -1 pos=absolute w=500 h=500
+node 1 0 dir=row wrap=wrap w=70
+node 2 1
+node 3 2 w=40 h=40
+node 4 1 mt=10
+node 5 4 w=40 h=40
+expect 0 0 0 500 500
+expect 1 0 0 70 90
+expect 2 0 0 40 40
+expect 3 0 0 40 40
+expect 4 0 50 40 40
+expect 5 0 0 40 40
+end
+
+case wrap_with_min_cross_axis
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=500 minh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 500
+expect 1 0 0 400 200
+expect 2 0 200 400 200
+end
+
+case wrap_with_max_cross_axis
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=500 maxh=500
+node 1 0 w=400 h=200
+node 2 0 w=400 h=200
+expect 0 0 0 500 400
+expect 1 0 0 400 200
+expect 2 0 200 400 200
+end
+
+case nowrap_expands_flexline_box_to_min_cross
+avail u u
+node 0 -1 dir=row pos=absolute minh=400
+node 1 0 grow=1 shrink=1 basis=0%
+expect 0 0 0 0 400
+expect 1 0 0 0 400
+end
+
+case wrap_does_not_impose_min_cross_onto_single_flexline
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap minh=400
+node 1 0 grow=1 shrink=1 basis=0%
+expect 0 0 0 0 400
+expect 1 0 0 0 0
+end
+
+case column_gap_flexible
+avail u u
+node 0 -1 dir=row pos=absolute w=80 h=100 gapc=10 gapr=20
+node 1 0 grow=1 shrink=1 basis=0%
+node 2 0 grow=1 shrink=1 basis=0%
+node 3 0 grow=1 shrink=1 basis=0%
+expect 0 0 0 80 100
+expect 1 0 0 20 100
+expect 2 30 0 20 100
+expect 3 60 0 20 100
+end
+
+case column_gap_inflexible
+avail u u
+node 0 -1 dir=row pos=absolute w=80 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 80 100
+expect 1 0 0 20 100
+expect 2 30 0 20 100
+expect 3 60 0 20 100
+end
+
+case column_gap_mixed_flexible
+avail u u
+node 0 -1 dir=row pos=absolute w=80 h=100 gapc=10
+node 1 0 w=20
+node 2 0 grow=1 shrink=1 basis=0%
+node 3 0 w=20
+expect 0 0 0 80 100
+expect 1 0 0 20 100
+expect 2 30 0 20 100
+expect 3 60 0 20 100
+end
+
+case column_gap_child_margins
+avail u u
+node 0 -1 dir=row pos=absolute w=80 h=100 gapc=10
+node 1 0 grow=1 shrink=1 basis=0% ml=2 mr=2
+node 2 0 grow=1 shrink=1 basis=0% ml=10 mr=10
+node 3 0 grow=1 shrink=1 basis=0% ml=15 mr=15
+expect 0 0 0 80 100
+expect 1 2 0 2 100
+expect 2 26 0 2 100
+expect 3 63 0 2 100
+end
+
+case column_row_gap_wrapping
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=80 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+node 7 0 w=20 h=20
+node 8 0 w=20 h=20
+node 9 0 w=20 h=20
+expect 0 0 0 80 100
+expect 1 0 0 20 20
+expect 2 30 0 20 20
+expect 3 60 0 20 20
+expect 4 0 40 20 20
+expect 5 30 40 20 20
+expect 6 60 40 20 20
+expect 7 0 80 20 20
+expect 8 30 80 20 20
+expect 9 60 80 20 20
+end
+
+case column_gap_start_index
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=80 gapc=10 gapr=20
+node 1 0 pos=absolute w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+expect 0 0 0 80 20
+expect 1 0 0 20 20
+expect 2 0 0 20 20
+expect 3 30 0 20 20
+expect 4 60 0 20 20
+end
+
+case column_gap_justify_flex_start
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 0 0 20 100
+expect 2 30 0 20 100
+expect 3 60 0 20 100
+end
+
+case column_gap_justify_center
+avail u u
+node 0 -1 dir=row justify=center pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 10 0 20 100
+expect 2 40 0 20 100
+expect 3 70 0 20 100
+end
+
+case column_gap_justify_flex_end
+avail u u
+node 0 -1 dir=row justify=end pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 20 0 20 100
+expect 2 50 0 20 100
+expect 3 80 0 20 100
+end
+
+case column_gap_justify_space_between
+avail u u
+node 0 -1 dir=row justify=space-between pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 0 0 20 100
+expect 2 40 0 20 100
+expect 3 80 0 20 100
+end
+
+case column_gap_justify_space_around
+avail u u
+node 0 -1 dir=row justify=space-around pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 3 0 20 100
+expect 2 40 0 20 100
+expect 3 77 0 20 100
+end
+
+case column_gap_justify_space_evenly
+avail u u
+node 0 -1 dir=row justify=space-evenly pos=absolute w=100 h=100 gapc=10
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 5 0 20 100
+expect 2 40 0 20 100
+expect 3 75 0 20 100
+end
+
+case column_gap_wrap_align_flex_start
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=100 h=100 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 0 20 20
+expect 2 30 0 20 20
+expect 3 60 0 20 20
+expect 4 0 40 20 20
+expect 5 30 40 20 20
+expect 6 60 40 20 20
+end
+
+case column_gap_wrap_align_center
+avail u u
+node 0 -1 dir=row ac=center pos=absolute wrap=wrap w=100 h=100 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 20 20 20
+expect 2 30 20 20 20
+expect 3 60 20 20 20
+expect 4 0 60 20 20
+expect 5 30 60 20 20
+expect 6 60 60 20 20
+end
+
+case column_gap_wrap_align_flex_end
+avail u u
+node 0 -1 dir=row ac=end pos=absolute wrap=wrap w=100 h=100 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 40 20 20
+expect 2 30 40 20 20
+expect 3 60 40 20 20
+expect 4 0 80 20 20
+expect 5 30 80 20 20
+expect 6 60 80 20 20
+end
+
+case column_gap_wrap_align_space_between
+avail u u
+node 0 -1 dir=row ac=space-between pos=absolute wrap=wrap w=100 h=100 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 0 20 20
+expect 2 30 0 20 20
+expect 3 60 0 20 20
+expect 4 0 80 20 20
+expect 5 30 80 20 20
+expect 6 60 80 20 20
+end
+
+case column_gap_wrap_align_space_around
+avail u u
+node 0 -1 dir=row ac=space-around pos=absolute wrap=wrap w=100 h=100 gapc=10 gapr=20
+node 1 0 w=20 h=20
+node 2 0 w=20 h=20
+node 3 0 w=20 h=20
+node 4 0 w=20 h=20
+node 5 0 w=20 h=20
+node 6 0 w=20 h=20
+expect 0 0 0 100 100
+expect 1 0 10 20 20
+expect 2 30 10 20 20
+expect 3 60 10 20 20
+expect 4 0 70 20 20
+expect 5 30 70 20 20
+expect 6 60 70 20 20
+end
+
+case column_gap_wrap_align_stretch
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=300 h=300 gapc=5
+node 1 0 grow=1 minw=60
+node 2 0 grow=1 minw=60
+node 3 0 grow=1 minw=60
+node 4 0 grow=1 minw=60
+node 5 0 grow=1 minw=60
+expect 0 0 0 300 300
+expect 1 0 0 71 150
+expect 2 76 0 72 150
+expect 3 153 0 71 150
+expect 4 229 0 71 150
+expect 5 0 150 300 150
+end
+
+case column_gap_determines_parent_width
+avail u u
+node 0 -1 dir=row pos=absolute h=100 gapc=10
+node 1 0 w=10
+node 2 0 w=20
+node 3 0 w=30
+expect 0 0 0 80 100
+expect 1 0 0 10 100
+expect 2 20 0 20 100
+expect 3 50 0 30 100
+end
+
+case row_gap_align_items_stretch
+avail u u
+node 0 -1 dir=row ac=stretch pos=absolute wrap=wrap w=100 h=200 gapc=10 gapr=20
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+node 4 0 w=20
+node 5 0 w=20
+node 6 0 w=20
+expect 0 0 0 100 200
+expect 1 0 0 20 90
+expect 2 30 0 20 90
+expect 3 60 0 20 90
+expect 4 0 110 20 90
+expect 5 30 110 20 90
+expect 6 60 110 20 90
+end
+
+case row_gap_align_items_end
+avail u u
+node 0 -1 dir=row ai=end pos=absolute wrap=wrap w=100 h=200 gapc=10 gapr=20
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+node 4 0 w=20
+node 5 0 w=20
+node 6 0 w=20
+expect 0 0 0 100 200
+expect 1 0 0 20 0
+expect 2 30 0 20 0
+expect 3 60 0 20 0
+expect 4 0 20 20 0
+expect 5 30 20 20 0
+expect 6 60 20 20 0
+end
+
+case row_gap_column_child_margins
+avail u u
+node 0 -1 pos=absolute w=100 h=200 gapr=10
+node 1 0 grow=1 shrink=1 basis=0% mt=2 mb=2
+node 2 0 grow=1 shrink=1 basis=0% mt=10 mb=10
+node 3 0 grow=1 shrink=1 basis=0% mt=15 mb=15
+expect 0 0 0 100 200
+expect 1 0 2 100 42
+expect 2 0 66 100 42
+expect 3 0 143 100 42
+end
+
+case row_gap_row_wrap_child_margins
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=100 h=200 gapr=10
+node 1 0 w=60 mt=2 mb=2
+node 2 0 w=60 mt=10 mb=10
+node 3 0 w=60 mt=15 mb=15
+expect 0 0 0 100 200
+expect 1 0 2 60 0
+expect 2 0 24 60 0
+expect 3 0 59 60 0
+end
+
+case row_gap_determines_parent_height
+avail u u
+node 0 -1 pos=absolute w=100 gapr=10
+node 1 0 h=10
+node 2 0 h=20
+node 3 0 h=30
+expect 0 0 0 100 80
+expect 1 0 0 100 10
+expect 2 0 20 100 20
+expect 3 0 50 100 30
+end
+
+case row_gap_percent_wrapping
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 h=700 pl=10 pr=10 pt=10 pb=10 gapc=10% gapr=10%
+node 1 0 w=100 h=100
+node 2 0 w=100 h=100
+node 3 0 w=100 h=100
+node 4 0 w=100 h=100
+node 5 0 w=100 h=100
+expect 0 0 0 300 700
+expect 1 10 10 100 100
+expect 2 138 10 100 100
+expect 3 10 178 100 100
+expect 4 138 178 100 100
+expect 5 10 346 100 100
+end
+
+case row_gap_percent_determines_parent_height
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 gapc=10% gapr=10%
+node 1 0 w=100 h=100
+node 2 0 w=100 h=100
+node 3 0 w=100 h=100
+node 4 0 w=100 h=100
+node 5 0 w=100 h=100
+expect 0 0 0 300 300
+expect 1 0 0 100 100
+expect 2 130 0 100 100
+expect 3 0 100 100 100
+expect 4 130 100 100 100
+expect 5 0 200 100 100
+end
+
+case row_gap_percent_wrapping_with_both_content_padding_and_item_padding
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 h=700 pl=10 pr=10 pt=10 pb=10 gapc=10% gapr=10%
+node 1 0 w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 2 0 w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 3 0 w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 4 0 w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 5 0 w=100 h=100 pl=10 pr=10 pt=10 pb=10
+expect 0 0 0 300 700
+expect 1 10 10 100 100
+expect 2 138 10 100 100
+expect 3 10 178 100 100
+expect 4 138 178 100 100
+expect 5 10 346 100 100
+end
+
+case row_gap_percent_wrapping_with_both_content_padding
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 h=700 pl=10 pr=10 pt=10 pb=10 gapc=10% gapr=10%
+node 1 0 w=100 h=100
+node 2 0 w=100 h=100
+node 3 0 w=100 h=100
+node 4 0 w=100 h=100
+node 5 0 w=100 h=100
+expect 0 0 0 300 700
+expect 1 10 10 100 100
+expect 2 138 10 100 100
+expect 3 10 178 100 100
+expect 4 138 178 100 100
+expect 5 10 346 100 100
+end
+
+case row_gap_percent_wrapping_with_content_margin
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 h=700 ml=10 mr=10 mt=10 mb=10 gapc=10% gapr=10%
+node 1 0 w=100 h=100
+node 2 0 w=100 h=100
+node 3 0 w=100 h=100
+node 4 0 w=100 h=100
+node 5 0 w=100 h=100
+expect 0 10 10 300 700
+expect 1 0 0 100 100
+expect 2 130 0 100 100
+expect 3 0 170 100 100
+expect 4 130 170 100 100
+expect 5 0 340 100 100
+end
+
+case row_gap_percent_wrapping_with_content_margin_and_padding
+avail u u
+node 0 -1 dir=row pos=absolute wrap=wrap w=300 h=700 ml=10 mr=10 mt=10 mb=10 pl=10 pr=10 pt=10 pb=10 gapc=10% gapr=10%
+node 1 0 w=100 h=100
+node 2 0 w=100 h=100
+node 3 0 w=100 h=100
+node 4 0 w=100 h=100
+node 5 0 w=100 h=100
+expect 0 10 10 300 700
+expect 1 10 10 100 100
+expect 2 138 10 100 100
+expect 3 10 178 100 100
+expect 4 138 178 100 100
+expect 5 10 346 100 100
+end
+
+case row_gap_percent_wrapping_with_flexible_content
+avail u u
+node 0 -1 dir=row pos=absolute w=300 h=300 gapc=10% gapr=10%
+node 1 0 grow=1 shrink=1 basis=0%
+node 2 0 grow=1 shrink=1 basis=0%
+node 3 0 grow=1 shrink=1 basis=0%
+expect 0 0 0 300 300
+expect 1 0 0 80 300
+expect 2 110 0 80 300
+expect 3 220 0 80 300
+end
+
+case row_gap_percent_wrapping_with_mixed_flexible_content
+avail u u
+node 0 -1 dir=row pos=absolute w=300 h=300 gapc=10% gapr=10%
+node 1 0 w=10
+node 2 0 grow=1 shrink=1 basis=0%
+node 3 0 w=10%
+expect 0 0 0 300 300
+expect 1 0 0 10 300
+expect 2 40 0 200 300
+expect 3 270 0 30 300
+end
+
+case contains_inner_text_long_word
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row text=130
+expect 0 0 0 2000 2000
+expect 1 0 0 1300 10
+end
+
+case contains_inner_text_no_width_no_height
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 2000 70
+end
+
+case contains_inner_text_no_width_no_height_long_word_in_paragraph
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,135,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 2000 70
+end
+
+case contains_inner_text_fixed_width
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row w=100 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 100 1290
+end
+
+case contains_inner_text_no_width_fixed_height
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row h=20 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 2000 20
+end
+
+case contains_inner_text_fixed_width_fixed_height
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row w=50 h=20 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 50 20
+end
+
+case contains_inner_text_max_width_max_height
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row maxw=50 maxh=20 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 50 20
+end
+
+case contains_inner_text_max_width
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row maxw=100 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 100 1290
+end
+
+case contains_inner_text_fixed_width_shorter_text
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row w=100 text=5,5
+expect 0 0 0 2000 2000
+expect 1 0 0 100 20
+end
+
+case contains_inner_text_fixed_height_shorter_text
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row h=100 text=5,5
+expect 0 0 0 2000 2000
+expect 1 0 0 110 100
+end
+
+case contains_inner_text_max_height
+avail u u
+node 0 -1 ai=start pos=absolute w=2000 h=2000
+node 1 0 dir=row maxh=20 text=5,5,5,3,5,11,10,5,3,8,2,6,2,7,7,2,8,7,3,9,3,8,3,7,11,5,3,5,8,4,9,5,10,5,7,5,6,4,8,3,6,5,12,3,2,5,3,6,10,9,3,3,4,7,5,5,7,7,3,4,4,3,9,6,5,7,5,6,12,8,2,2,3,4,7,5,8,7,5,3,4,12,8,7,4,7,3,6,5,12,4,6,2,2,2,5,9,7,3,3,4,6,3,8,5,3,5,9,4,9,5,9,5,9,8,6,3,7,9,9,6,3,4,5,8,2,8,5,10,10,4,5,6,2,8,4,6,2,8,7,7,6,3,6,4,3,4,4,10,3,9,6,10,5,6,6,2,4,10,3,4,7,5,10,2,2,6,3,4,9,10,4,2,3,3,5,6,8,3,2,4,5,4,4,1,5,6,9,3,2,11,6
+expect 0 0 0 2000 2000
+expect 1 0 0 2000 20
+end
+
+case justify_content_row_flex_start
+avail u u
+node 0 -1 dir=row pos=absolute w=102 h=102
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 102 102
+expect 1 0 0 10 102
+expect 2 10 0 10 102
+expect 3 20 0 10 102
+end
+
+case justify_content_row_flex_end
+avail u u
+node 0 -1 dir=row justify=end pos=absolute w=102 h=102
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 102 102
+expect 1 72 0 10 102
+expect 2 82 0 10 102
+expect 3 92 0 10 102
+end
+
+case justify_content_row_center
+avail u u
+node 0 -1 dir=row justify=center pos=absolute w=102 h=102
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 102 102
+expect 1 36 0 10 102
+expect 2 46 0 10 102
+expect 3 56 0 10 102
+end
+
+case justify_content_row_space_between
+avail u u
+node 0 -1 dir=row justify=space-between pos=absolute w=102 h=102
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 102 102
+expect 1 0 0 10 102
+expect 2 46 0 10 102
+expect 3 92 0 10 102
+end
+
+case justify_content_row_space_around
+avail u u
+node 0 -1 dir=row justify=space-around pos=absolute w=102 h=102
+node 1 0 w=10
+node 2 0 w=10
+node 3 0 w=10
+expect 0 0 0 102 102
+expect 1 12 0 10 102
+expect 2 46 0 10 102
+expect 3 80 0 10 102
+end
+
+case justify_content_column_flex_start
+avail u u
+node 0 -1 pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 0 102 10
+expect 2 0 10 102 10
+expect 3 0 20 102 10
+end
+
+case justify_content_column_flex_end
+avail u u
+node 0 -1 justify=end pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 72 102 10
+expect 2 0 82 102 10
+expect 3 0 92 102 10
+end
+
+case justify_content_column_center
+avail u u
+node 0 -1 justify=center pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 36 102 10
+expect 2 0 46 102 10
+expect 3 0 56 102 10
+end
+
+case justify_content_column_space_between
+avail u u
+node 0 -1 justify=space-between pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 0 102 10
+expect 2 0 46 102 10
+expect 3 0 92 102 10
+end
+
+case justify_content_column_space_around
+avail u u
+node 0 -1 justify=space-around pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 12 102 10
+expect 2 0 46 102 10
+expect 3 0 80 102 10
+end
+
+case justify_content_row_min_width_and_margin
+avail u u
+node 0 -1 dir=row justify=center pos=absolute minw=50 ml=100
+node 1 0 w=20 h=20
+expect 0 100 0 50 20
+expect 1 15 0 20 20
+end
+
+case justify_content_row_max_width_and_margin
+avail u u
+node 0 -1 dir=row justify=center pos=absolute w=100 maxw=80 ml=100
+node 1 0 w=20 h=20
+expect 0 100 0 80 20
+expect 1 30 0 20 20
+end
+
+case justify_content_column_min_height_and_margin
+avail u u
+node 0 -1 justify=center pos=absolute minh=50 mt=100
+node 1 0 w=20 h=20
+expect 0 0 100 20 50
+expect 1 0 15 20 20
+end
+
+case justify_content_column_max_height_and_margin
+avail u u
+node 0 -1 justify=center pos=absolute h=100 maxh=80 mt=100
+node 1 0 w=20 h=20
+expect 0 0 100 20 80
+expect 1 0 30 20 20
+end
+
+case justify_content_column_space_evenly
+avail u u
+node 0 -1 justify=space-evenly pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 0 18 102 10
+expect 2 0 46 102 10
+expect 3 0 74 102 10
+end
+
+case justify_content_row_space_evenly
+avail u u
+node 0 -1 dir=row justify=space-evenly pos=absolute w=102 h=102
+node 1 0 h=10
+node 2 0 h=10
+node 3 0 h=10
+expect 0 0 0 102 102
+expect 1 26 0 0 10
+expect 2 51 0 0 10
+expect 3 77 0 0 10
+end
+
+case justify_content_min_width_with_padding_child_width_greater_than_parent
+avail u u
+node 0 -1 ac=stretch pos=absolute w=1000 h=1584
+node 1 0 dir=row ac=stretch
+node 2 1 dir=row justify=center ac=stretch minw=400 pl=100 pr=100
+node 3 2 dir=row ac=stretch w=300 h=100
+expect 0 0 0 1000 1584
+expect 1 0 0 1000 100
+expect 2 0 0 500 100
+expect 3 100 0 300 100
+end
+
+case justify_content_min_width_with_padding_child_width_lower_than_parent
+avail u u
+node 0 -1 ac=stretch pos=absolute w=1080 h=1584
+node 1 0 dir=row ac=stretch
+node 2 1 dir=row justify=center ac=stretch minw=400 pl=100 pr=100
+node 3 2 dir=row ac=stretch w=199 h=100
+expect 0 0 0 1080 1584
+expect 1 0 0 1080 100
+expect 2 0 0 400 100
+expect 3 101 0 199 100
+end
+
+case justify_content_space_between_indefinite_container_dim_with_free_space
+avail u u
+node 0 -1 ai=center pos=absolute w=300
+node 1 0 dir=row justify=space-between minw=200
+node 2 1 w=50 h=50
+node 3 1 w=50 h=50
+expect 0 0 0 300 50
+expect 1 50 0 200 50
+expect 2 0 0 50 50
+expect 3 150 0 50 50
+end
+
+case justify_content_flex_start_row_reverse
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 80 0 20 100
+expect 2 60 0 20 100
+expect 3 40 0 20 100
+end
+
+case justify_content_flex_end_row_reverse
+avail u u
+node 0 -1 dir=row-reverse pos=absolute w=100 h=100
+node 1 0 w=20
+node 2 0 w=20
+node 3 0 w=20
+expect 0 0 0 100 100
+expect 1 80 0 20 100
+expect 2 60 0 20 100
+expect 3 40 0 20 100
+end
+
+case justify_content_overflow_row_flex_start
+avail u u
+node 0 -1 dir=row pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 0 0 40 102
+expect 2 40 0 40 102
+expect 3 80 0 40 102
+end
+
+case justify_content_overflow_row_flex_end
+avail u u
+node 0 -1 dir=row justify=end pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 -18 0 40 102
+expect 2 22 0 40 102
+expect 3 62 0 40 102
+end
+
+case justify_content_overflow_row_center
+avail u u
+node 0 -1 dir=row justify=center pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 -9 0 40 102
+expect 2 31 0 40 102
+expect 3 71 0 40 102
+end
+
+case justify_content_overflow_row_space_between
+avail u u
+node 0 -1 dir=row justify=space-between pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 0 0 40 102
+expect 2 40 0 40 102
+expect 3 80 0 40 102
+end
+
+case justify_content_overflow_row_space_around
+avail u u
+node 0 -1 dir=row justify=space-around pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 0 0 40 102
+expect 2 40 0 40 102
+expect 3 80 0 40 102
+end
+
+case justify_content_overflow_row_space_evenly
+avail u u
+node 0 -1 dir=row justify=space-evenly pos=absolute w=102 h=102
+node 1 0 w=40
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 0 0 40 102
+expect 2 40 0 40 102
+expect 3 80 0 40 102
+end
+
+case justify_content_overflow_row_space_evenly_auto_margin
+avail u u
+node 0 -1 dir=row justify=space-evenly pos=absolute w=102 h=102
+node 1 0 w=40 mr=auto
+node 2 0 w=40
+node 3 0 w=40
+expect 0 0 0 102 102
+expect 1 0 0 40 102
+expect 2 40 0 40 102
+expect 3 80 0 40 102
+end
+
+case margin_start
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 w=10 ml=10
+expect 0 0 0 100 100
+expect 1 10 0 10 100
+end
+
+case margin_top
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 h=10 mt=10
+expect 0 0 0 100 100
+expect 1 0 10 100 10
+end
+
+case margin_end
+avail u u
+node 0 -1 dir=row justify=end pos=absolute w=100 h=100
+node 1 0 w=10 mr=10
+expect 0 0 0 100 100
+expect 1 80 0 10 100
+end
+
+case margin_bottom
+avail u u
+node 0 -1 justify=end pos=absolute w=100 h=100
+node 1 0 h=10 mb=10
+expect 0 0 0 100 100
+expect 1 0 80 100 10
+end
+
+case margin_and_flex_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1 ml=10 mr=10
+expect 0 0 0 100 100
+expect 1 10 0 80 100
+end
+
+case margin_and_flex_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 grow=1 mt=10 mb=10
+expect 0 0 0 100 100
+expect 1 0 10 100 80
+end
+
+case margin_and_stretch_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1 mt=10 mb=10
+expect 0 0 0 100 100
+expect 1 0 10 100 80
+end
+
+case margin_and_stretch_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 grow=1 ml=10 mr=10
+expect 0 0 0 100 100
+expect 1 10 0 80 100
+end
+
+case margin_with_sibling_row
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1 mr=10
+node 2 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 45 100
+expect 2 55 0 45 100
+end
+
+case margin_with_sibling_column
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 grow=1 mb=10
+node 2 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 100 45
+expect 2 0 55 100 45
+end
+
+case margin_auto_bottom
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mb=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 0 50 50
+expect 2 75 150 50 50
+end
+
+case margin_auto_top
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mt=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 100 50 50
+expect 2 75 150 50 50
+end
+
+case margin_auto_bottom_and_top
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mt=auto mb=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 50 50 50
+expect 2 75 150 50 50
+end
+
+case margin_auto_bottom_and_top_justify_center
+avail u u
+node 0 -1 justify=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mt=auto mb=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 50 50 50
+expect 2 0 150 50 50
+end
+
+case margin_auto_multiple_children_column
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mt=auto
+node 2 0 w=50 h=50 mt=auto
+node 3 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 25 50 50
+expect 2 75 100 50 50
+expect 3 75 150 50 50
+end
+
+case margin_auto_multiple_children_row
+avail u u
+node 0 -1 dir=row ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mr=auto
+node 2 0 w=50 h=50 mr=auto
+node 3 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 75 50 50
+expect 2 75 75 50 50
+expect 3 150 75 50 50
+end
+
+case margin_auto_left_and_right_column
+avail u u
+node 0 -1 dir=row ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 50 75 50 50
+expect 2 150 75 50 50
+end
+
+case margin_auto_left_and_right
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 0 50 50
+expect 2 0 50 50 50
+end
+
+case margin_auto_start_and_end_column
+avail u u
+node 0 -1 dir=row ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 50 75 50 50
+expect 2 150 75 50 50
+end
+
+case margin_auto_start_and_end
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 0 50 50
+expect 2 0 50 50 50
+end
+
+case margin_auto_left_and_right_column_and_center
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 75 0 50 50
+expect 2 75 50 50 50
+end
+
+case margin_auto_left
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 150 0 50 50
+expect 2 75 50 50 50
+end
+
+case margin_auto_right
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 0 50 50
+expect 2 75 50 50 50
+end
+
+case margin_auto_left_and_right_stretch
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 w=50 h=50 ml=auto mr=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 50 0 50 50
+expect 2 150 0 50 50
+end
+
+case margin_auto_top_and_bottom_stretch
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 w=50 h=50 mt=auto mb=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 0 50 50 50
+expect 2 0 150 50 50
+end
+
+case margin_should_not_be_part_of_max_height
+avail u u
+node 0 -1 pos=absolute w=250 h=250
+node 1 0 w=100 h=100 maxh=100 mt=20
+expect 0 0 0 250 250
+expect 1 0 20 100 100
+end
+
+case margin_should_not_be_part_of_max_width
+avail u u
+node 0 -1 pos=absolute w=250 h=250
+node 1 0 w=100 maxw=100 h=100 ml=20
+expect 0 0 0 250 250
+expect 1 20 0 100 100
+end
+
+case margin_auto_left_right_child_bigger_than_parent
+avail u u
+node 0 -1 justify=center pos=absolute w=52 h=52
+node 1 0 w=72 h=72 ml=auto mr=auto
+expect 0 0 0 52 52
+expect 1 0 -10 72 72
+end
+
+case margin_auto_left_child_bigger_than_parent
+avail u u
+node 0 -1 justify=center pos=absolute w=52 h=52
+node 1 0 w=72 h=72 ml=auto
+expect 0 0 0 52 52
+expect 1 0 -10 72 72
+end
+
+case margin_fix_left_auto_right_child_bigger_than_parent
+avail u u
+node 0 -1 justify=center pos=absolute w=52 h=52
+node 1 0 w=72 h=72 ml=10 mr=auto
+expect 0 0 0 52 52
+expect 1 10 -10 72 72
+end
+
+case margin_auto_left_fix_right_child_bigger_than_parent
+avail u u
+node 0 -1 justify=center pos=absolute w=52 h=52
+node 1 0 w=72 h=72 ml=auto mr=10
+expect 0 0 0 52 52
+expect 1 0 -10 72 72
+end
+
+case margin_auto_top_stretching_child
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 grow=1 shrink=1 basis=0% mt=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 100 0 0 150
+expect 2 75 150 50 50
+end
+
+case margin_auto_left_stretching_child
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 grow=1 shrink=1 basis=0% ml=auto
+node 2 0 w=50 h=50
+expect 0 0 0 200 200
+expect 1 200 0 0 150
+expect 2 75 150 50 50
+end
+
+case margin_auto_overflowing_container
+avail u u
+node 0 -1 ai=center pos=absolute w=200 h=200
+node 1 0 w=50 h=150 mb=auto
+node 2 0 w=50 h=150
+expect 0 0 0 200 200
+expect 1 75 0 50 150
+expect 2 75 150 50 150
+end
+
+case max_width
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 maxw=50 h=10
+expect 0 0 0 100 100
+expect 1 0 0 50 10
+end
+
+case max_height
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 w=10 maxh=50
+expect 0 0 0 100 100
+expect 1 0 0 10 50
+end
+
+case justify_content_min_max
+avail u u
+node 0 -1 justify=center pos=absolute w=100 minh=100 maxh=200
+node 1 0 w=60 h=60
+expect 0 0 0 100 100
+expect 1 0 20 60 60
+end
+
+case align_items_min_max
+avail u u
+node 0 -1 ai=center pos=absolute minw=100 maxw=200 h=100
+node 1 0 w=60 h=60
+expect 0 0 0 100 100
+expect 1 20 0 60 60
+end
+
+case justify_content_overflow_min_max
+avail u u
+node 0 -1 justify=center pos=absolute minh=100 maxh=110
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+node 3 0 w=50 h=50
+expect 0 0 0 50 110
+expect 1 0 -20 50 50
+expect 2 0 30 50 50
+expect 3 0 80 50 50
+end
+
+case flex_grow_to_min
+avail u u
+node 0 -1 pos=absolute w=100 minh=100 maxh=500
+node 1 0 grow=1 shrink=1
+node 2 0 h=50
+expect 0 0 0 100 100
+expect 1 0 0 100 50
+expect 2 0 50 100 50
+end
+
+case flex_grow_in_at_most_container
+avail u u
+node 0 -1 dir=row ai=start pos=absolute w=100 h=100
+node 1 0 dir=row
+node 2 1 grow=1 basis=0
+expect 0 0 0 100 100
+expect 1 0 0 0 0
+expect 2 0 0 0 0
+end
+
+case flex_grow_child
+avail u u
+node 0 -1 dir=row pos=absolute
+node 1 0 grow=1 basis=0 h=100
+expect 0 0 0 0 100
+expect 1 0 0 0 100
+end
+
+case flex_grow_within_constrained_min_max_column
+avail u u
+node 0 -1 pos=absolute minh=100 maxh=200
+node 1 0 grow=1
+node 2 0 h=50
+expect 0 0 0 0 100
+expect 1 0 0 0 50
+expect 2 0 50 0 50
+end
+
+case flex_grow_within_max_width
+avail u u
+node 0 -1 pos=absolute w=200 h=100
+node 1 0 dir=row maxw=100
+node 2 1 grow=1 h=20
+expect 0 0 0 200 100
+expect 1 0 0 100 20
+expect 2 0 0 100 20
+end
+
+case flex_grow_within_constrained_max_width
+avail u u
+node 0 -1 pos=absolute w=200 h=100
+node 1 0 dir=row maxw=300
+node 2 1 grow=1 h=20
+expect 0 0 0 200 100
+expect 1 0 0 200 20
+expect 2 0 0 200 20
+end
+
+case flex_root_ignored
+avail u u
+node 0 -1 pos=absolute grow=1 w=100 minh=100 maxh=500
+node 1 0 grow=1 basis=200
+node 2 0 h=100
+expect 0 0 0 100 300
+expect 1 0 0 100 200
+expect 2 0 200 100 100
+end
+
+case flex_grow_root_minimized
+avail u u
+node 0 -1 pos=absolute w=100 minh=100 maxh=500
+node 1 0 grow=1 minh=100 maxh=500
+node 2 1 grow=1 basis=200
+node 3 1 h=100
+expect 0 0 0 100 300
+expect 1 0 0 100 300
+expect 2 0 0 100 200
+expect 3 0 200 100 100
+end
+
+case flex_grow_height_maximized
+avail u u
+node 0 -1 pos=absolute w=100 h=500
+node 1 0 grow=1 minh=100 maxh=500
+node 2 1 grow=1 basis=200
+node 3 1 h=100
+expect 0 0 0 100 500
+expect 1 0 0 100 500
+expect 2 0 0 100 400
+expect 3 0 400 100 100
+end
+
+case flex_grow_within_constrained_min_row
+avail u u
+node 0 -1 dir=row pos=absolute minw=100 h=100
+node 1 0 grow=1
+node 2 0 w=50
+expect 0 0 0 100 100
+expect 1 0 0 50 100
+expect 2 50 0 50 100
+end
+
+case flex_grow_within_constrained_min_column
+avail u u
+node 0 -1 pos=absolute minh=100
+node 1 0 grow=1
+node 2 0 h=50
+expect 0 0 0 0 100
+expect 1 0 0 0 50
+expect 2 0 50 0 50
+end
+
+case flex_grow_within_constrained_max_row
+avail u u
+node 0 -1 pos=absolute w=200
+node 1 0 dir=row maxw=100 h=100
+node 2 1 shrink=1 basis=100
+node 3 1 w=50
+expect 0 0 0 200 100
+expect 1 0 0 100 100
+expect 2 0 0 50 100
+expect 3 50 0 50 100
+end
+
+case flex_grow_within_constrained_max_column
+avail u u
+node 0 -1 pos=absolute w=100 maxh=100
+node 1 0 shrink=1 basis=100
+node 2 0 h=50
+expect 0 0 0 100 100
+expect 1 0 0 100 50
+expect 2 0 50 100 50
+end
+
+case child_min_max_width_flexing
+avail u u
+node 0 -1 dir=row pos=absolute w=120 h=50
+node 1 0 grow=1 basis=0 minw=60
+node 2 0 grow=1 basis=50% maxw=20
+expect 0 0 0 120 50
+expect 1 0 0 100 50
+expect 2 100 0 20 50
+end
+
+case min_width_overrides_width
+avail u u
+node 0 -1 pos=absolute w=50 minw=100
+expect 0 0 0 100 0
+end
+
+case max_width_overrides_width
+avail u u
+node 0 -1 pos=absolute w=200 maxw=100
+expect 0 0 0 100 0
+end
+
+case min_height_overrides_height
+avail u u
+node 0 -1 pos=absolute h=50 minh=100
+expect 0 0 0 0 100
+end
+
+case max_height_overrides_height
+avail u u
+node 0 -1 pos=absolute h=200 maxh=100
+expect 0 0 0 0 100
+end
+
+case min_max_percent_no_width_height
+avail u u
+node 0 -1 ai=start pos=absolute w=100 h=100
+node 1 0 minw=10% maxw=10% minh=10% maxh=10%
+expect 0 0 0 100 100
+expect 1 0 0 10 10
+end
+
+case padding_no_size
+avail u u
+node 0 -1 pos=absolute pl=10 pr=10 pt=10 pb=10
+expect 0 0 0 20 20
+end
+
+case padding_container_match_child
+avail u u
+node 0 -1 pos=absolute pl=10 pr=10 pt=10 pb=10
+node 1 0 w=10 h=10
+expect 0 0 0 30 30
+expect 1 10 10 10 10
+end
+
+case padding_flex_child
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 1 0 grow=1 w=10
+expect 0 0 0 100 100
+expect 1 10 10 10 80
+end
+
+case padding_stretch_child
+avail u u
+node 0 -1 pos=absolute w=100 h=100 pl=10 pr=10 pt=10 pb=10
+node 1 0 h=10
+expect 0 0 0 100 100
+expect 1 10 10 80 10
+end
+
+case padding_center_child
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=100 h=100 pl=10 pr=20 pb=20
+node 1 0 w=10 h=10
+expect 0 0 0 100 100
+expect 1 40 35 10 10
+end
+
+case child_with_padding_align_end
+avail u u
+node 0 -1 justify=end ai=end pos=absolute w=200 h=200
+node 1 0 w=100 h=100 pl=20 pr=20 pt=20 pb=20
+expect 0 0 0 200 200
+expect 1 100 100 100 100
+end
+
+case physical_and_relative_edge_defined
+avail u u
+node 0 -1 pos=absolute w=200 h=200 pl=20 pr=50
+node 1 0 w=100% h=50
+expect 0 0 0 200 200
+expect 1 20 0 130 50
+end
+
+case percentage_width_height
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 w=30% h=30%
+expect 0 0 0 200 200
+expect 1 0 0 60 60
+end
+
+case percentage_position_left_top
+avail u u
+node 0 -1 dir=row pos=absolute w=400 h=400
+node 1 0 w=45% h=55% left=10% top=20%
+expect 0 0 0 400 400
+expect 1 40 80 180 220
+end
+
+case percentage_position_bottom_right
+avail u u
+node 0 -1 dir=row pos=absolute w=500 h=500
+node 1 0 w=55% h=15% right=20% bottom=10%
+expect 0 0 0 500 500
+expect 1 -100 -50 275 75
+end
+
+case percentage_flex_basis
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 grow=1 basis=50%
+node 2 0 grow=1 basis=25%
+expect 0 0 0 200 200
+expect 1 0 0 125 200
+expect 2 125 0 75 200
+end
+
+case percentage_flex_basis_cross
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 grow=1 basis=50%
+node 2 0 grow=1 basis=25%
+expect 0 0 0 200 200
+expect 1 0 0 200 125
+expect 2 0 125 200 75
+end
+
+case percentage_flex_basis_main_max_height
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 grow=1 basis=10% maxh=60%
+node 2 0 grow=4 basis=10% maxh=20%
+expect 0 0 0 200 200
+expect 1 0 0 52 120
+expect 2 52 0 148 40
+end
+
+case percentage_flex_basis_cross_max_height
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 grow=1 basis=10% maxh=60%
+node 2 0 grow=4 basis=10% maxh=20%
+expect 0 0 0 200 200
+expect 1 0 0 200 120
+expect 2 0 120 200 40
+end
+
+case percentage_flex_basis_main_max_width
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 grow=1 basis=15% maxw=60%
+node 2 0 grow=4 basis=10% maxw=20%
+expect 0 0 0 200 200
+expect 1 0 0 120 200
+expect 2 120 0 40 200
+end
+
+case percentage_flex_basis_cross_max_width
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 grow=1 basis=10% maxw=60%
+node 2 0 grow=4 basis=15% maxw=20%
+expect 0 0 0 200 200
+expect 1 0 0 120 50
+expect 2 0 50 40 150
+end
+
+case percentage_flex_basis_main_min_width
+avail u u
+node 0 -1 dir=row pos=absolute w=200 h=200
+node 1 0 grow=1 basis=15% minw=60%
+node 2 0 grow=4 basis=10% minw=20%
+expect 0 0 0 200 200
+expect 1 0 0 120 200
+expect 2 120 0 80 200
+end
+
+case percentage_flex_basis_cross_min_width
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 grow=1 basis=10% minw=60%
+node 2 0 grow=4 basis=15% minw=20%
+expect 0 0 0 200 200
+expect 1 0 0 200 50
+expect 2 0 50 200 150
+end
+
+case percentage_multiple_nested_with_padding_margin_and_percentage_values
+avail u u
+node 0 -1 pos=absolute w=200 h=200
+node 1 0 grow=1 basis=10% minw=60% ml=5 mr=5 mt=5 mb=5 pl=3 pr=3 pt=3 pb=3
+node 2 1 w=50% ml=5 mr=5 mt=5 mb=5 pl=3% pr=3% pt=3% pb=3%
+node 3 2 w=45% ml=5% mr=5% mt=5% mb=5% pl=3 pr=3 pt=3 pb=3
+node 4 0 grow=4 basis=15% minw=20%
+expect 0 0 0 200 200
+expect 1 5 5 190 48
+expect 2 8 8 92 25
+expect 3 10 10 36 6
+expect 4 0 58 200 142
+end
+
+case percentage_margin_should_calculate_based_only_on_width
+avail u u
+node 0 -1 pos=absolute w=200 h=100
+node 1 0 grow=1 ml=10% mr=10% mt=10% mb=10%
+node 2 1 w=10 h=10
+expect 0 0 0 200 100
+expect 1 20 20 160 60
+expect 2 0 0 10 10
+end
+
+case percentage_padding_should_calculate_based_only_on_width
+avail u u
+node 0 -1 pos=absolute w=200 h=100
+node 1 0 grow=1 pl=10% pr=10% pt=10% pb=10%
+node 2 1 w=10 h=10
+expect 0 0 0 200 100
+expect 1 0 0 200 100
+expect 2 20 20 10 10
+end
+
+case percentage_absolute_position
+avail u u
+node 0 -1 pos=absolute w=200 h=100
+node 1 0 pos=absolute w=10 h=10 left=30% top=10%
+expect 0 0 0 200 100
+expect 1 60 10 10 10
+end
+
+case percentage_width_height_undefined_parent_size
+avail u u
+node 0 -1 pos=absolute
+node 1 0 w=50% h=50%
+expect 0 0 0 0 0
+expect 1 0 0 0 0
+end
+
+case percent_within_flex_grow
+avail u u
+node 0 -1 dir=row pos=absolute w=350 h=100
+node 1 0 w=100
+node 2 0 grow=1
+node 3 2 w=100%
+node 4 0 w=100
+expect 0 0 0 350 100
+expect 1 0 0 100 100
+expect 2 100 0 150 100
+expect 3 0 0 150 0
+expect 4 250 0 100 100
+end
+
+case percentage_container_in_wrapping_container
+avail u u
+node 0 -1 justify=center ai=center pos=absolute w=200 h=200
+node 1 0
+node 2 1 dir=row justify=center w=100%
+node 3 2 w=50 h=50
+node 4 2 w=50 h=50
+expect 0 0 0 200 200
+expect 1 50 75 100 50
+expect 2 0 0 100 50
+expect 3 0 0 50 50
+expect 4 50 0 50 50
+end
+
+case percent_absolute_position
+avail u u
+node 0 -1 pos=absolute w=60 h=50
+node 1 0 dir=row pos=absolute w=100% h=50 left=50%
+node 2 1 w=100%
+node 3 1 w=100%
+expect 0 0 0 60 50
+expect 1 30 0 60 50
+expect 2 0 0 60 50
+expect 3 60 0 60 50
+end
+
+case percent_of_minmax_main
+avail u u
+node 0 -1 dir=row pos=absolute minw=60 maxw=60 h=50
+node 1 0 w=50% h=20
+expect 0 0 0 60 50
+expect 1 0 0 30 20
+end
+
+case percent_of_minmax_cross_stretched
+avail u u
+node 0 -1 pos=absolute minw=60 maxw=60 h=50
+node 1 0 w=50% h=20
+expect 0 0 0 60 50
+expect 1 0 0 30 20
+end
+
+case percent_absolute_of_minmax_cross_stretched
+avail u u
+node 0 -1 pos=absolute minw=60 maxw=60 h=50
+node 1 0 pos=absolute w=50% h=20
+expect 0 0 0 60 50
+expect 1 0 0 30 20
+end
+
+case percent_of_minmax_cross_unstretched
+avail u u
+node 0 -1 ai=start pos=absolute minw=60 maxw=60 h=50
+node 1 0 w=50% h=20
+expect 0 0 0 60 50
+expect 1 0 0 30 20
+end
+
+case percent_of_max_cross_unstretched
+avail u u
+node 0 -1 ai=start pos=absolute maxw=60 h=50
+node 1 0 w=50% h=20
+expect 0 0 0 0 50
+expect 1 0 0 0 20
+end
+
+case rounding_flex_basis_flex_grow_row_width_of_100
+avail u u
+node 0 -1 dir=row pos=absolute w=100 h=100
+node 1 0 grow=1
+node 2 0 grow=1
+node 3 0 grow=1
+expect 0 0 0 100 100
+expect 1 0 0 33 100
+expect 2 33 0 34 100
+expect 3 67 0 33 100
+end
+
+case rounding_flex_basis_flex_grow_row_prime_number_width
+avail u u
+node 0 -1 dir=row pos=absolute w=113 h=100
+node 1 0 grow=1
+node 2 0 grow=1
+node 3 0 grow=1
+node 4 0 grow=1
+node 5 0 grow=1
+expect 0 0 0 113 100
+expect 1 0 0 23 100
+expect 2 23 0 22 100
+expect 3 45 0 23 100
+expect 4 68 0 22 100
+expect 5 90 0 23 100
+end
+
+case rounding_flex_basis_flex_shrink_row
+avail u u
+node 0 -1 dir=row pos=absolute w=101 h=100
+node 1 0 shrink=1 basis=100
+node 2 0 basis=25
+node 3 0 basis=25
+expect 0 0 0 101 100
+expect 1 0 0 51 100
+expect 2 51 0 25 100
+expect 3 76 0 25 100
+end
+
+case rounding_flex_basis_overrides_main_size
+avail u u
+node 0 -1 pos=absolute w=100 h=113
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 100 113
+expect 1 0 0 100 64
+expect 2 0 64 100 25
+expect 3 0 89 100 24
+end
+
+case rounding_total_fractial
+avail u u
+node 0 -1 pos=absolute w=87.4 h=113.4
+node 1 0 grow=0.7 basis=50.3 h=20.3
+node 2 0 grow=1.6 h=10
+node 3 0 grow=1.1 h=10.7
+expect 0 0 0 87 113
+expect 1 0 0 87 59
+expect 2 0 59 87 30
+expect 3 0 89 87 24
+end
+
+case rounding_total_fractial_nested
+avail u u
+node 0 -1 pos=absolute w=87.4 h=113.4
+node 1 0 grow=0.7 basis=50.3 h=20.3
+node 2 1 grow=1 basis=0.3 h=9.9 bottom=13.3
+node 3 1 grow=4 basis=0.3 h=1.1 top=13.3
+node 4 0 grow=1.6 h=10
+node 5 0 grow=1.1 h=10.7
+expect 0 0 0 87 113
+expect 1 0 0 87 59
+expect 2 0 -13 87 12
+expect 3 0 25 87 47
+expect 4 0 59 87 30
+expect 5 0 89 87 24
+end
+
+case rounding_fractial_input_1
+avail u u
+node 0 -1 pos=absolute w=100 h=113.4
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 100 113
+expect 1 0 0 100 64
+expect 2 0 64 100 25
+expect 3 0 89 100 24
+end
+
+case rounding_fractial_input_2
+avail u u
+node 0 -1 pos=absolute w=100 h=113.6
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 100 114
+expect 1 0 0 100 65
+expect 2 0 65 100 24
+expect 3 0 89 100 25
+end
+
+case rounding_fractial_input_3
+avail u u
+node 0 -1 pos=absolute w=100 h=113.4 top=0.3
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 100 114
+expect 1 0 0 100 65
+expect 2 0 64 100 24
+expect 3 0 89 100 25
+end
+
+case rounding_fractial_input_4
+avail u u
+node 0 -1 pos=absolute w=100 h=113.4 top=0.7
+node 1 0 grow=1 basis=50 h=20
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 1 100 113
+expect 1 0 0 100 64
+expect 2 0 64 100 25
+expect 3 0 89 100 24
+end
+
+case rounding_inner_node_controversy_horizontal
+avail u u
+node 0 -1 dir=row pos=absolute w=320
+node 1 0 grow=1 h=10
+node 2 0 grow=1 h=10
+node 3 2 grow=1 h=10
+node 4 0 grow=1 h=10
+expect 0 0 0 320 10
+expect 1 0 0 107 10
+expect 2 107 0 106 10
+expect 3 0 0 106 10
+expect 4 213 0 107 10
+end
+
+case rounding_inner_node_controversy_vertical
+avail u u
+node 0 -1 pos=absolute h=320
+node 1 0 grow=1 w=10
+node 2 0 grow=1 w=10
+node 3 2 grow=1 w=10
+node 4 0 grow=1 w=10
+expect 0 0 0 10 320
+expect 1 0 0 10 107
+expect 2 0 107 10 106
+expect 3 0 0 10 106
+expect 4 0 213 10 107
+end
+
+case rounding_inner_node_controversy_combined
+avail u u
+node 0 -1 dir=row pos=absolute w=640 h=320
+node 1 0 grow=1 h=100%
+node 2 0 grow=1 h=100%
+node 3 2 grow=1 w=100%
+node 4 2 grow=1 w=100%
+node 5 4 grow=1 w=100%
+node 6 2 grow=1 w=100%
+node 7 0 grow=1 h=100%
+expect 0 0 0 640 320
+expect 1 0 0 213 320
+expect 2 213 0 214 320
+expect 3 0 0 214 107
+expect 4 0 107 214 106
+expect 5 0 0 214 106
+expect 6 0 213 214 107
+expect 7 427 0 213 320
+end
+
+case nested_overflowing_child
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0
+node 2 1 w=200 h=200
+expect 0 0 0 100 100
+expect 1 0 0 100 200
+expect 2 0 0 200 200
+end
+
+case nested_overflowing_child_in_constraint_parent
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=100 h=100
+node 2 1 w=200 h=200
+expect 0 0 0 100 100
+expect 1 0 0 100 100
+expect 2 0 0 200 200
+end
+
+case parent_wrap_child_size_overflowing_parent
+avail u u
+node 0 -1 pos=absolute w=100 h=100
+node 1 0 w=100
+node 2 1 w=100 h=200
+expect 0 0 0 100 100
+expect 1 0 0 100 200
+expect 2 0 0 100 200
+end
+
+case static_position_absolute_child_containing_block_content_box
+avail u u
+node 0 -1 pos=absolute
+node 1 0 w=400 h=400 pl=100 pr=100 pt=100 pb=100
+node 2 1 pos=absolute w=50% h=50
+expect 0 0 0 400 400
+expect 1 0 0 400 400
+expect 2 100 100 200 50
+end
+
+case static_position_relative_child_containing_block_content_box
+avail u u
+node 0 -1 pos=absolute
+node 1 0 w=400 h=400 pl=100 pr=100 pt=100 pb=100
+node 2 1 w=50% h=50
+expect 0 0 0 400 400
+expect 1 0 0 400 400
+expect 2 100 100 100 50
+end

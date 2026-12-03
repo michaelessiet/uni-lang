@@ -514,7 +514,10 @@ function's do. <!--§8/method-values-->
   is a compile error. <!--§8.1/call-site-->
 - Two `mut` arguments, or a `mut` argument and any other argument that is not
   copied, may not overlap (E0208). This is what lets the compiler tell the C
-  compiler that pointers do not alias. <!--§8.1/no-overlap-->
+  compiler that pointers do not alias. Different fields of one value do not
+  overlap, so `self.tree.compute(mut self.texts)` is fine; a field and a part
+  of it do, and so do two elements of one list and two places reached through
+  `shared` handles, which may be one object. <!--§8.1/no-overlap-->
 - Methods take `self`, `mut self` or `own self` as their first parameter. A
   method call needs no marker on the receiver; a `mut self` method requires the
   receiver to be a `var` (E0201). <!--§8.1/methods-->

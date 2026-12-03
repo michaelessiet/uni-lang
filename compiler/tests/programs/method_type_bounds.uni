@@ -1,0 +1,45 @@
+// A method's own type parameter with a bound, `fn compute<M: Measure>(mut self, ...)`, in a
+// struct and in an enum. Its bound was never resolved, so calling `m.measure` was E0103;
+// found while writing `std/layout.uni`.
+
+interface Measure {
+    fn measure(mut self, width: f64): f64
+}
+
+struct Text implements Measure {
+    calls: i64 = 0
+
+    fn measure(mut self, width: f64): f64 {
+        self.calls += 1
+        return width / 2
+    }
+}
+
+struct Tree {
+    sizes: List<f64> = []
+
+    fn compute<M: Measure>(mut self, mut m: M, width: f64) {
+        self.sizes.push(m.measure(width))
+        if width > 10 {
+            self.compute(mut m, width / 4)
+        }
+    }
+}
+
+enum Shape {
+    Square(side: f64)
+
+    fn measured<M: Measure>(self, mut m: M): f64 {
+        return match self {
+            Square(side) => m.measure(side)
+        }
+    }
+}
+
+fn main() {
+    var tree = Tree {}
+    var text = Text {}
+    tree.compute(mut text, 100)
+    print("{tree.sizes} {text.calls}")
+    print(Shape.Square(6).measured(mut text))
+}
