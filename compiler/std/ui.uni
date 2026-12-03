@@ -6,16 +6,18 @@
 //! are its own, kept between builds. `ui.run(App {})` runs a program; `ui.testing` drives one
 //! with scripted input.
 //!
-//! This is milestones U0 and U1 of the proposal. Text is set with real fonts by the `text`
+//! This is milestones U0 to U2 of the proposal. Text is set with real fonts by the `text`
 //! module (shaped with HarfBuzz, wrapped, aligned, in bidirectional order) in a default font
 //! that comes with the module, Noto Sans, and any fonts a program adds; the only platform is
 //! the headless one, which `ui.testing` drives. Layout is the flexbox engine of the `layout`
 //! module, which keeps one tree per window, lays out again only what changed, and measures
-//! text through the window's typesetter.
+//! text through the window's typesetter. A scene is drawn with the GPU by `ui.gpu` (`draw`,
+//! and `Tester.render`), into an image.
 
 @experimental import font
 @experimental import layout
 @experimental import text
+@experimental import ui.gpu
 import math
 import os
 
@@ -1481,6 +1483,16 @@ pub enum Command {
     Underline(rect: Rect, color: Rgba)
     /// A symbol, until icons are drawn as paths: `name` is the symbol's.
     Icon(rect: Rect, color: Rgba, name: String)
+    /// Triangles in one colour, as a path's tessellation gives them: `vertices` holds three
+    /// numbers a vertex, x, y and the coverage there (0 to 1, which antialiases an edge with
+    /// a fringe of triangles fading out), in logical pixels, and three vertices a triangle.
+    /// `rect` holds them all.
+    Path(rect: Rect, color: Rgba, vertices: List<f32>)
+    /// Starts a layer: what is drawn until its `EndLayer` is cut to `clip`, with corners of
+    /// `radius`, and laid on what is below with `opacity`, as one image.
+    Layer(clip: Rect?, radius: f64, opacity: f64)
+    /// Ends the last layer started.
+    EndLayer
 }
 
 /// A glyph to draw: the font it is of (its `id`) and its number, the device pixel its
@@ -1552,6 +1564,20 @@ pub fn dump(scene: Scene, glyphs: bool = false): String {
             }
             Underline(r, color) => out.push("underline {rect_text(r)} {hex_color(color)}")
             Icon(r, color, name) => out.push("icon {rect_text(r)} {hex_color(color)} {name}")
+            Path(r, color, vertices) => out.push("path {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
+            Layer(clip, radius, opacity) => {
+                out.push("layer")
+                if const box = clip {
+                    out.push(" clip={rect_text(box)}")
+                }
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+                if opacity < 1 {
+                    out.push(" opacity={opacity:.2}")
+                }
+            }
+            EndLayer => out.push("end layer")
         }
         out.push("\n")
     }
@@ -1567,6 +1593,77 @@ fn either(a: Rgba?, b: Rgba?): Rgba? {
 
 fn mix(a: Rgba, alpha: f64): Rgba {
     return Rgba { r: a.r, g: a.g, b: a.b, a: a.a * alpha }
+}
+
+// ---- Drawing a scene with the GPU (`ui.gpu`).
+
+fn gpu_color(c: Rgba): gpu.Color {
+    return gpu.Color { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+fn gpu_rect(r: Rect, scale: f64): gpu.Rect {
+    return gpu.Rect { x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale }
+}
+
+/// Draws a scene into a frame of the GPU renderer, `scale` device pixels to the logical one.
+/// An `Icon` is a rounded square outline until icons are paths.
+pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
+    for c in scene.commands {
+        match c {
+            Quad(r, fill, border, bw, radius) => {
+                const f: gpu.Color? = if const x = fill { Some(gpu_color(x)) } else { None }
+                const b: gpu.Color? = if const x = border { Some(gpu_color(x)) } else { None }
+                const w = if border != None { bw * scale } else { 0.0 }
+                frame.quad(gpu_rect(r, scale), f, border: b, widths: gpu.Edges.all(w), radii: gpu.Corners.all(radius * scale))
+            }
+            Shadow(r, radius, blur, color) => frame.shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color))
+            Backdrop(r, radius, blur) => frame.backdrop(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale)
+            Glyphs(_, _, color, _, _, sprites, clip) => {
+                if const box = clip {
+                    frame.push_layer(clip: gpu_rect(box, scale))
+                }
+                const ink = gpu_color(color)
+                for g in sprites {
+                    const dest = gpu.Rect { x: g.x as f64, y: g.y as f64, width: g.tile.width as f64, height: g.tile.height as f64 }
+                    if g.color {
+                        frame.color_sprite(dest, g.tile)
+                    } else {
+                        frame.sprite(dest, g.tile, ink)
+                    }
+                }
+                if clip != None {
+                    frame.pop_layer()
+                }
+            }
+            Underline(r, color) => frame.underline(gpu_rect(r, scale), gpu_color(color))
+            Icon(r, color, _) => {
+                const inset = Rect { x: r.x + 2, y: r.y + 2, width: r.width - 4, height: r.height - 4 }
+                frame.quad(gpu_rect(inset, scale), None, border: gpu_color(color), widths: gpu.Edges.all(1.5 * scale), radii: gpu.Corners.all(3 * scale))
+            }
+            Path(_, color, vertices) => {
+                if scale == 1 {
+                    frame.path(vertices, gpu_color(color))
+                } else {
+                    var scaled = List<f32>.with_capacity(vertices.len)
+                    for i, v in vertices {
+                        scaled.push(if i % 3 == 2 { v } else { v * scale as f32 })
+                    }
+                    frame.path(scaled, gpu_color(color))
+                }
+            }
+            Layer(clip, radius, opacity) => {
+                const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
+                frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
+            }
+            EndLayer => frame.pop_layer()
+        }
+    }
+}
+
+/// The GPU a window draws with, and the target it draws into, made when it is first drawn.
+struct Renderer {
+    device: gpu.Device
+    target: gpu.Target
 }
 
 // ---- The runtime: the components it keeps, the tree, the element state that belongs to the
@@ -1613,6 +1710,10 @@ struct Runtime {
     clipboard: String = ""
     /// The text field the pointer is selecting in while it is down.
     dragging: String = ""
+    /// The GPU the window is drawn with, once it is.
+    renderer: Renderer? = None
+    /// What the last frame drawn with the GPU took.
+    rendered: gpu.Stats = gpu.Stats {}
 
     /// Places a component at `path`: the one kept there, given the new value's props, or the
     /// new one when there was none of its type. Then builds its view.
@@ -2225,6 +2326,39 @@ struct Runtime {
         self.tree = tree
         return scene
     }
+
+    /// Opens the GPU the window is drawn with, a software renderer first (so that pixels are
+    /// the same on every machine), unless it is open.
+    fn open_renderer(mut self): Result<void> {
+        if self.renderer == None {
+            const device = gpu.open(software: true)?
+            const target = device.target(1, 1)?
+            self.renderer = Renderer { device: device, target: target }
+        }
+        return
+    }
+
+    /// The window as it is now, drawn with the GPU: its scene drawn into a target of its size
+    /// in device pixels, with the glyphs its atlases gained sent first.
+    fn render(mut self): Result<gpu.Image> {
+        self.open_renderer()?
+        const scene = self.paint()
+        const scale = self.texts.scale
+        const w = math.ceil(self.width * scale) as i64
+        const h = math.ceil(self.height * scale) as i64
+        var r = take(mut self.renderer)!
+        if r.target.width != w || r.target.height != h {
+            r.target = r.device.target(w, h)?
+        }
+        r.device.upload(mut self.glyphs.alpha)?
+        r.device.upload(mut self.glyphs.color)?
+        var frame = gpu.Frame.new(w, h)
+        draw(scene, mut frame, scale: scale)
+        self.rendered = r.device.render(mut frame, r.target)?
+        const image = r.device.read(r.target)?
+        self.renderer = r
+        return image
+    }
 }
 
 fn unmount(own m: Mounted): Box<any Instance> {
@@ -2395,7 +2529,10 @@ fn paint_layer(mut rt: Runtime, n: Node, mut scene: Scene) {
     if n.style.blur > 0 {
         scene.commands.push(Backdrop(r, n.style.radius, n.style.blur))
     }
+    // What the popover holds stays inside its rounded corners.
+    scene.commands.push(Layer(Some(r), n.style.radius, 1))
     paint_node(mut rt, n, mut scene)
+    scene.commands.push(EndLayer)
 }
 
 fn text_color(t: Theme, n: Node, otherwise: Rgba): Rgba {
@@ -2529,6 +2666,11 @@ fn clip_rect(a: Rect, to: Rect): Rect? {
 }
 
 fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // An element with an opacity is drawn as one image, laid on what is below.
+    const faded = n.style.opacity < 1
+    if faded {
+        scene.commands.push(Layer(None, 0, n.style.opacity))
+    }
     const t = rt.theme.copy()
     const r = n.frame
     const hovered = rt.hover == n.path && !n.style.disabled
@@ -2632,10 +2774,21 @@ fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
         }
     }
+    // A list and a scroll view show their content inside their box.
+    const clips = n.kind == List || n.kind == Scroll
+    if clips {
+        scene.commands.push(Layer(Some(r), n.style.radius, 1))
+    }
     for c in n.children {
         if c.kind != Popover {
             paint_node(mut rt, c, mut scene)
         }
+    }
+    if clips {
+        scene.commands.push(EndLayer)
+    }
+    if faded {
+        scene.commands.push(EndLayer)
     }
 }
 
@@ -2877,7 +3030,9 @@ pub struct TextStats {
 /// headless platform so far, which takes no input of its own, so `run` returns once the frame
 /// is painted; `ui.testing` drives a program with scripted input instead. Text is set in the
 /// default font and then in `fonts`. With the environment variable `UNI_UI_DUMP` set to
-/// `layout` or `scene`, it prints that frame's layout or scene.
+/// `layout` or `scene`, it prints that frame's layout or scene; with `UNI_UI_RENDER` set to
+/// a file name, it draws the frame with the GPU and writes it there as a PNG image.
+@blocking
 pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     var rt = Runtime {}
     if fonts.len > 0 {
@@ -2893,6 +3048,16 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
         print(out)
     } else if dump_what == "scene" {
         print(dump(rt.paint()))
+    }
+    if const out = os.env("UNI_UI_RENDER") {
+        match rt.render() {
+            Ok(image) => {
+                if const e = image.save_png(out).err() {
+                    eprint("UNI_UI_RENDER: {e.message}")
+                }
+            }
+            Err(e) => eprint("UNI_UI_RENDER: {e.message}")
+        }
     }
 }
 
@@ -3130,6 +3295,49 @@ pub struct Tester<C> {
     /// Stops the test, showing both, unless the scene is `want`.
     pub fn expect_scene(mut self, want: str) {
         expect_same("scene", self.scene(), want)
+    }
+
+    /// The window drawn with the GPU (`ui.gpu`), a software renderer such as Mesa's lavapipe
+    /// first, so that it is the same on every machine: RGBA, alpha premultiplied. An error
+    /// where there is no Vulkan.
+    pub fn render(mut self): Result<gpu.Image> {
+        return self.rt.render()
+    }
+
+    /// What the last `render` (or `expect_png`) drew: draw calls, primitives, passes, blurs
+    /// and layers.
+    pub fn render_stats(self): gpu.Stats {
+        return self.rt.rendered
+    }
+
+    /// The scene of the window as it is now, as `scene()` shows it, to draw with `ui.draw`.
+    pub fn paint(mut self): Scene {
+        return self.rt.paint()
+    }
+
+    /// Stops the test unless the window, drawn with the GPU, matches the PNG file at `path`
+    /// (from the current directory): at most `max_differing` pixels may differ by more than
+    /// `tolerance` in a channel. On a mismatch the drawing is written beside the file, its name
+    /// ending in `.actual.png`. With `UNI_UPDATE_GOLDEN=1` the file is written instead. Where
+    /// there is no Vulkan it does nothing, unless `UNI_REQUIRE_GPU=1`, as in CI on Linux.
+    @blocking
+    pub fn expect_png(mut self, path: str, tolerance: i64 = 2, max_differing: i64 = 0) {
+        if self.rt.renderer == None {
+            if const device = gpu.test_device() {
+                const target = match device.target(1, 1) {
+                    Ok(t) => t,
+                    Err(e) => panic("`expect_png` cannot draw the window: {e.message}"),
+                }
+                self.rt.renderer = Renderer { device: device, target: target }
+            } else {
+                return
+            }
+        }
+        const image = match self.rt.render() {
+            Ok(i) => i,
+            Err(e) => panic("`expect_png` cannot draw the window: {e.message}"),
+        }
+        gpu.expect_png(image, path, tolerance: tolerance, max_differing: max_differing)
     }
 
     /// How many times the views of components of type `name` were built, in all: a change to

@@ -299,7 +299,8 @@ fn regression_programs() {
 /// tasks free what they hold, and generic code is never given what it cannot keep or copy; C
 /// calls Uni back, on its own threads too, and owned values kept behind raw pointers for C are
 /// freed once; file watchers are freed with their last reference, after the operations waiting on
-/// them. Each is built with clang and with gcc, whichever of them can build with
+/// them; the GPU renderer draws, with its Vulkan driver, where there is one. Each is built with
+/// clang and with gcc, whichever of them can build with
 /// `--sanitize=address,undefined` here: their UBSans check different things (only clang's
 /// reports `NULL + 0` and `memcpy(NULL, p, 0)`, which `empty_buffers` makes). Skipped where
 /// neither can.
@@ -308,10 +309,13 @@ fn sanitized_programs() {
     let mut failures = vec![];
     let mut built = vec![];
     for cc in ["clang", "gcc"] {
-        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "std_unicode_segments", "std_unicode_bidi", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas", "std_font_unicode", "std_text_layout", "std_text_hit", "ui_text_field", "ui_text_gallery"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "std_unicode_segments", "std_unicode_bidi", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas", "std_font_unicode", "std_text_layout", "std_text_hit", "ui_text_field", "ui_text_gallery", "ui_gpu", "ui_render"] {
             let rel = format!("compiler/tests/programs/{}.uni", name);
+            // A program of tests is run with `uni test`, as its `// uni:` line says.
+            let src = read(&rel);
+            let how = if directive(&src, "uni").as_deref() == Some("test") { "test" } else { "run" };
             let out = Command::new(env!("CARGO_BIN_EXE_uni"))
-                .args(["run", "--sanitize=address,undefined", &rel])
+                .args([how, "--sanitize=address,undefined", &rel])
                 .current_dir(root())
                 .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
                 .env("UNI_CC", cc)

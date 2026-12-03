@@ -1,0 +1,19 @@
+// Run by compiler/tests/gpu.rs: `ui.run` with UNI_UI_RENDER set draws its first frame with
+// the GPU and writes it as a PNG file.
+@experimental import ui
+
+struct Hello implements ui.Component {
+    clicks: i64 = 0
+
+    fn view(self): ui.View<Hello> {
+        return Window("Hello", width: 200, height: 80) {
+            Column(padding: 16) {
+                Button("Hello, {self.clicks}", style: Primary, on_click: (mut me) => me.clicks += 1)
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Hello {})
+}

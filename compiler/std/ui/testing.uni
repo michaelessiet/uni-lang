@@ -24,8 +24,9 @@
 //! `start` gives a `ui.Tester`: `root` is the component, which handlers change as they would
 //! on screen; `click`, `type_text`, `press` and `move_pointer` send input found by role and
 //! label, by text or by key, and run a frame; `layout()` and `scene()` give the frame as text,
-//! for snapshots (`expect_layout`, `expect_scene`). A component started alone writes down the
-//! events it sends to the parent it does not have, in `events`.
+//! for snapshots (`expect_layout`, `expect_scene`); `render()` draws it with the GPU, and
+//! `expect_png(path)` compares the drawing with a golden image. A component started alone
+//! writes down the events it sends to the parent it does not have, in `events`.
 
 @experimental import font
 import ui

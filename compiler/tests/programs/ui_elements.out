@@ -23,11 +23,13 @@ quad 0 0 300 400 fill=#ffffffff
 text 12 12 38 20 #1d1d1fff size=14 "Inbox"
 quad 286 22 6 14 fill=#e5484dff radius=6
 text 286 22 6 14 #ffffffff size=10 "3"
+layer clip=8 44 284 112
 quad 8 44 284 28 fill=#366ffb26
 text 12 48 36 20 #1d1d1fff size=14 "row 0"
 text 12 76 36 20 #1d1d1fff size=14 "row 1"
 text 12 104 36 20 #1d1d1fff size=14 "row 2"
 text 12 132 36 20 #1d1d1fff size=14 "row 3"
+end layer
 quad 8 164 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 text 16 170 34 20 #6e6e73ff size=14 "Code"
 quad 8 204 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
@@ -35,8 +37,10 @@ text 16 210 37 20 #1d1d1fff size=14 "•••••••"
 quad 8 244 284 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
 text 121 250 57 20 #6e6e73ff size=14 "Disabled"
 shadow 90 300 120 36 radius=12 blur=24 color=#00000033
+layer clip=90 300 120 36 radius=12
 quad 90 300 120 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 text 98 308 55 20 #1d1d1fff size=14 "Popover"
+end layer
 
 selected 5; rows built: 4
 row 5 at 132.0, row 0 there: false
@@ -51,11 +55,13 @@ quad 0 0 300 400 fill=#1c1c1eff
 text 12 12 38 20 #f5f5f7ff size=14 "Inbox"
 quad 286 22 6 14 fill=#ff6369ff radius=6
 text 286 22 6 14 #ffffffff size=10 "3"
+layer clip=8 44 284 112
 text 12 48 36 20 #f5f5f7ff size=14 "row 2"
 quad 8 72 284 28 fill=#4c82ff26
 text 12 76 36 20 #f5f5f7ff size=14 "row 3"
 text 12 104 36 20 #f5f5f7ff size=14 "row 4"
 text 12 132 36 20 #f5f5f7ff size=14 "row 5"
+end layer
 quad 8 164 284 32 fill=#3a3a3cff border=#4c82ffff/2 radius=6
 text 16 170 28 20 #f5f5f7ff size=14 "sent"
 quad 44 170 1 20 fill=#4c82ffff

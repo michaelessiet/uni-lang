@@ -31,10 +31,12 @@ text 362 22 75 20 #1d1d1fff size=14 "Commands"
 text 16 56 61 20 #6e6e73ff size=14 "Last run: "
 shadow 112 72 576 213 radius=12 blur=24 color=#00000033
 backdrop 112 72 576 213 radius=12 blur=24
+layer clip=112 72 576 213 radius=12
 quad 112 72 576 213 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 quad 120 80 560 32 fill=#ffffffff border=#366ffbff/2 radius=6
 text 128 86 121 20 #6e6e73ff size=14 "Search commands"
 quad 128 86 1 20 fill=#366ffbff
+layer clip=120 112 560 132
 quad 120 112 560 44 fill=#366ffb26 radius=8
 text 128 120 92 20 #1d1d1fff size=14 "Open settings"
 text 128 140 31 17 #6e6e73ff size=12 "cmd-,"
@@ -42,9 +44,11 @@ text 128 164 76 20 #1d1d1fff size=14 "New thread"
 text 128 184 36 17 #6e6e73ff size=12 "cmd-n"
 text 128 208 84 20 #1d1d1fff size=14 "New window"
 text 128 228 64 17 #6e6e73ff size=12 "cmd-shift-n"
+end layer
 text 128 252 63 17 #6e6e73ff size=12 "↑↓ to move"
 text 203 252 45 17 #6e6e73ff size=12 "↵ to run"
 text 260 252 65 17 #6e6e73ff size=12 "esc to close"
+end layer
 
 focus: root/v/0/1/v/0
 last run: New thread
