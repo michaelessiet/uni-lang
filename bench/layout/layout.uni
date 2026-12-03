@@ -1,0 +1,137 @@
+// How long `layout` takes on a tree the size of a busy window: 10,101 nodes, a quarter of them
+// measured text. See docs/std/layout.md for the numbers, and bench/layout/yoga.cpp for the same
+// tree laid out with Yoga.
+//
+//     uni run --release bench/layout/layout.uni [ROUNDS]
+
+@experimental import layout
+
+import math
+import os
+import time
+
+/// Text as ten pixels a character and fifteen a line, wrapped at the width given.
+struct Texts implements layout.Measure {
+    /// The length in characters of each node's text, by node; 0 for nodes without text.
+    chars: List<f64> = []
+
+    fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
+        const natural = self.chars[node] * 10
+        var w = natural
+        if width_mode == Exactly || (width_mode == AtMost && width < natural) {
+            w = width
+        }
+        var lines = 1.0
+        if w > 0 && natural > w {
+            lines = math.ceil(natural / w)
+        }
+        return layout.Size { width: w, height: lines * 15 }
+    }
+}
+
+/// A column of 100 sections, each a wrapping row of 10 cards, each a header row (an icon, a
+/// title and a badge), a body of text, a divider and a footer row (two labels): 1 + 100 +
+/// 1,000 + 9,000 nodes.
+fn build(mut tree: layout.Tree, mut texts: Texts): i64 {
+    const root = tree.add(layout.Style { padding: All(Points(16)), row_gap: Points(12) })
+    texts.chars.push(0)
+    for s in 0..100 {
+        const section = tree.add_child(root, layout.Style { direction: Row, wrap: Wrap, column_gap: Points(8), row_gap: Points(8) })
+        texts.chars.push(0)
+        for c in 0..10 {
+            const card = tree.add_child(section, layout.Style { width: Points(220), padding: All(Points(12)), border: All(Points(1)), row_gap: Points(6) })
+            texts.chars.push(0)
+            const header = tree.add_child(card, layout.Style { direction: Row, align_items: Center, column_gap: Points(8) })
+            texts.chars.push(0)
+            const icon = tree.add_child(header, layout.Style { width: Points(16), height: Points(16) })
+            texts.chars.push(0)
+            const title = tree.add_child(header, layout.Style { grow: 1, shrink: 1 })
+            tree.set_measured(title, true)
+            texts.chars.push((8 + (s + c) % 13) as f64)
+            const badge = tree.add_child(header, layout.Style { padding: Symmetric(Points(6), Points(2)) })
+            tree.set_content(badge, layout.Size { width: 18, height: 12 })
+            texts.chars.push(0)
+            const body = tree.add_child(card, layout.Style { shrink: 1 })
+            tree.set_measured(body, true)
+            texts.chars.push((20 + (s * 7 + c * 3) % 90) as f64)
+            _ = tree.add_child(card, layout.Style { height: Points(1) })
+            texts.chars.push(0)
+            const footer = tree.add_child(card, layout.Style { direction: Row, justify: SpaceBetween })
+            texts.chars.push(0)
+            const left = tree.add_child(footer, layout.Style {})
+            tree.set_content(left, layout.Size { width: 40, height: 14 })
+            texts.chars.push(0)
+            const right = tree.add_child(footer, layout.Style {})
+            tree.set_content(right, layout.Size { width: 60, height: 14 })
+            texts.chars.push(0)
+            _ = icon
+            _ = body
+        }
+    }
+    return root
+}
+
+/// Milliseconds a round, as a string with three decimals.
+fn per_round(start: i64, rounds: i64): String {
+    const ms = (time.now_ms() - start) as f64 / rounds as f64
+    return "{ms:.3} ms"
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const rounds = if args.len > 1 { i64.parse(args[1])? } else { 50 }
+
+    // Built and laid out from nothing each round, as without a kept tree.
+    var start = time.now_ms()
+    var nodes = 0
+    for _ in 0..rounds {
+        var tree = layout.Tree {}
+        var texts = Texts {}
+        const root = build(mut tree, mut texts)
+        tree.compute_with(root, mut texts, width: 1280, height: 800)
+        nodes = tree.len()
+    }
+    print("nodes: {nodes}")
+    print("build and lay out: {per_round(start, rounds)}")
+
+    var tree = layout.Tree {}
+    var texts = Texts {}
+    const root = build(mut tree, mut texts)
+    start = time.now_ms()
+    for _ in 0..rounds {
+        var fresh = layout.Tree {}
+        var fresh_texts = Texts {}
+        _ = build(mut fresh, mut fresh_texts)
+    }
+    print("build only: {per_round(start, rounds)}")
+
+    tree.compute_with(root, mut texts, width: 1280, height: 800)
+    print("first layout: {tree.stats.layouts} layouts, {tree.stats.measures} measures, {tree.stats.measure_calls} text measurements")
+
+    // Nothing changed: the root's cached layout answers.
+    start = time.now_ms()
+    for _ in 0..rounds * 100 {
+        tree.compute_with(root, mut texts, width: 1280, height: 800)
+    }
+    print("unchanged: {per_round(start, rounds * 100)} ({tree.stats.layouts} layouts)")
+
+    // One card's text changes: its card, section and the root are laid out again.
+    start = time.now_ms()
+    var total_layouts = 0
+    for i in 0..rounds * 10 {
+        const card = tree.children(tree.children(root)[i % 100])[i % 10]
+        const body = tree.children(card)[1]
+        texts.chars[body] = (20 + i % 90) as f64
+        tree.mark_dirty(body)
+        tree.compute_with(root, mut texts, width: 1280, height: 800)
+        total_layouts += tree.stats.layouts
+    }
+    print("one text changed: {per_round(start, rounds * 10)} ({total_layouts / (rounds * 10)} layouts)")
+
+    // The window is resized: everything is laid out again.
+    start = time.now_ms()
+    for i in 0..rounds {
+        tree.compute_with(root, mut texts, width: (1000 + i % 2 * 280) as f64, height: 800)
+    }
+    print("window resized: {per_round(start, rounds)} ({tree.stats.layouts} layouts, {tree.stats.measure_calls} text measurements)")
+}

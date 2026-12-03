@@ -8,9 +8,10 @@ module is marked `@experimental`, so it is outside the stability guarantee and d
 section 22, in a minor release, without breaking anything.
 
 This document is the design: the programming model, the layers, the platforms, the language
-features the work needs, what the first application needs, and the order to build it in. Nothing
-here is built yet. The example programs in [ui/](ui/) are written in the proposed syntax, against
-[ui/ui.uni](ui/ui.uni), a sketch of the module's signatures. Today's compiler cannot check them: they
+features the work needs, what the first application needs, and the order to build it in. Of the
+framework, only the layout engine is built so far (section 3.4, "What is built"). The example
+programs in [ui/](ui/) are written in the proposed syntax, against [ui/ui.uni](ui/ui.uni), a
+sketch of the module's signatures. Today's compiler cannot check them: they
 use the syntax features of section 5.1, and each file says so at its top.
 
 ## Contents
@@ -1506,6 +1507,26 @@ binding Yoga behind the same interface is the fallback.
 Lengths are logical pixels as `f64` in the API, written as integer literals where they are whole
 (`gap: 12`, F3); the scene converts to `f32` device pixels, rounding edges to the pixel grid as GPUI
 does.
+
+**What is built (U0).** The engine is the experimental standard module `layout`
+([compiler/std/layout.uni](../../compiler/std/layout.uni), documented in
+[docs/std/layout.md](../std/layout.md)), a module of its own rather than `ui.layout` until the
+standard library has submodules; `ui` drives it and a program may use it alone. It is Yoga's
+algorithm translated to Uni: a `Tree` of nodes in flat lists, kept across frames, each with a
+plain `Style` (direction, justify, the three aligns, wrap, gaps, padding, margin and border, sizes
+with minimums and maximums in points or percent, grow, shrink and basis, aspect ratio, absolute
+position with insets, hidden nodes, scrolling); leaves with a size of their own or measured
+through a generic `Measure` given to `compute_with`, for text; Yoga's caches, so a node whose
+style, children and space did not change is not laid out again; and rounding to the pixel grid
+of a scale factor. Left out for now: right to left, `position: static`, `display: contents`,
+`box-sizing: content-box` and baseline functions. It passes the 436 of Yoga's generated
+conformance tests that use only what it has, and agrees with Yoga 3.2.1, built from source in
+the differential test, on 2,897 of 3,000 random trees, the rest being three documented places
+where Yoga's `f32` arithmetic or its cache gives a size that depends on rounding or on the order
+of its work. A 10,101-node tree lays out in about 6 ms from nothing and 0.1 ms after one text
+changes, against Yoga's 16 ms and 1.3 ms. The Yoga test is a harness in `compiler/tests/`
+that builds Yoga with the C++ compiler, not native sources in packages (section 5.7), which
+are left for U1, where HarfBuzz needs them in every program and not only in one test.
 
 ### 3.5 Elements and widgets
 

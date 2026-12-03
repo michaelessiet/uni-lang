@@ -1,0 +1,53 @@
+// Two `mut` arguments that are different fields of one variable do not overlap (SPEC.md
+// section 8.1), through `self` too: `self.tree.compute(mut self.texts)`. They were refused as
+// E0208; found while writing `std/layout.uni`. compiler/tests/errors/mut_field_overlap.uni
+// has the places that still overlap.
+
+struct Text {
+    calls: i64 = 0
+
+    fn measure(mut self, width: f64): f64 {
+        self.calls += 1
+        return width / 2
+    }
+}
+
+struct Tree {
+    sizes: List<f64> = []
+
+    fn compute(mut self, mut text: Text, width: f64) {
+        self.sizes.push(text.measure(width))
+    }
+}
+
+struct Pair {
+    a: List<i64> = []
+    b: List<i64> = []
+    point: (List<i64>, List<i64>) = ([], [])
+}
+
+fn fill(mut a: List<i64>, mut b: List<i64>, n: i64) {
+    a.push(n)
+    b.push(n * 10)
+}
+
+struct Window {
+    tree: Tree = Tree {}
+    texts: Text = Text {}
+
+    fn layout(mut self) {
+        self.tree.compute(mut self.texts, 100)
+        self.tree.compute(mut self.texts, 40)
+    }
+}
+
+fn main() {
+    var w = Window {}
+    w.layout()
+    w.tree.compute(mut w.texts, 8)
+    print("{w.tree.sizes} {w.texts.calls}")
+    var p = Pair {}
+    fill(mut p.a, mut p.b, 1)
+    fill(mut p.point.0, mut p.point.1, 2)
+    print("{p.a} {p.b} {p.point.0} {p.point.1}")
+}

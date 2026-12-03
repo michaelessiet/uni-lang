@@ -1,0 +1,189 @@
+# Hand-written layout cases, for what Yoga's generated tests leave out: measured text and
+# content, rounding to fractional pixel grids, aspect ratios, scrolling boxes and layouts redone
+# after a change. The `expect` lines are Yoga's frames (v3.2.1), checked by
+# compiler/tests/layout.rs against Yoga where it is available.
+
+case text_wraps_in_a_column
+avail 120 u
+node 0 -1 pl=10 pr=10
+node 1 0 text=5,3,7,2,9
+node 2 0 text=12
+expect 0 0 0 120 40
+expect 1 10 0 100 30
+expect 2 10 30 100 10
+end
+
+case text_shrinks_beside_a_fixed_icon
+avail 200 u
+node 0 -1 dir=row ai=center gapc=8
+node 1 0 w=24 h=24
+node 2 0 shrink=1 text=6,6,6,6,6
+node 3 0 content=30,12
+expect 0 0 0 200 30
+expect 1 0 3 24 24
+expect 2 32 0 130 30
+expect 3 170 9 30 12
+end
+
+case text_grows_and_measures_once_more
+avail 300 100
+node 0 -1 dir=row
+node 1 0 grow=1 text=4,4
+node 2 0 grow=2 text=10
+node 3 0 w=50
+expect 0 0 0 300 100
+expect 1 0 0 110 100
+expect 2 110 0 140 100
+expect 3 250 0 50 100
+end
+
+case content_with_padding_and_border
+avail u u
+node 0 -1 dir=row ai=end
+node 1 0 pl=4 pt=2 pr=4 pb=2 bl=1 bt=1 br=1 bb=1 content=40,20
+node 2 0 content=10,50
+expect 0 0 0 60 50
+expect 1 0 24 50 26
+expect 2 50 0 10 50
+end
+
+case rounding_at_two_pixels_a_point
+avail 101 u
+scale 2
+node 0 -1 dir=row
+node 1 0 grow=1 h=10
+node 2 0 grow=1 h=10
+node 3 0 grow=1 h=10
+expect 0 0 0 101 10
+expect 1 0 0 33.5 10
+expect 2 33.5 0 34 10
+expect 3 67.5 0 33.5 10
+end
+
+case rounding_at_three_pixels_a_point
+avail 100 50
+scale 3
+node 0 -1 dir=row justify=space-evenly
+node 1 0 w=10.2 h=10
+node 2 0 w=20.4 h=10
+node 3 0 w=30.6 h=10
+expect 0 0 0 100 50
+expect 1 9.667 0 10.333 10
+expect 2 29.667 0 20.333 10
+expect 3 59.667 0 30.667 10
+end
+
+case rounding_text_up_at_one_and_a_half
+avail 99 u
+scale 1.5
+node 0 -1 dir=row
+node 1 0 grow=1 text=3,4
+node 2 0 grow=1 h=17.3
+expect 0 0 0 99.333 17.333
+expect 1 0 0 90 17.333
+expect 2 89.333 0 10 17.333
+end
+
+case aspect_ratio_from_width
+avail 300 300
+node 0 -1 ai=start
+node 1 0 w=120 ar=1.5
+node 2 0 h=40 ar=2
+node 3 0 w=50% ar=0.5
+expect 0 0 0 300 300
+expect 1 0 0 120 80
+expect 2 0 80 80 40
+expect 3 0 120 150 300
+end
+
+case aspect_ratio_with_grow
+avail 400 200
+node 0 -1 dir=row ai=start
+node 1 0 grow=1 ar=2
+node 2 0 grow=1 ar=1 maxh=50
+expect 0 0 0 400 200
+expect 1 0 0 200 100
+expect 2 200 0 200 50
+end
+
+case scrolling_column_keeps_its_children_whole
+avail 200 150
+node 0 -1
+node 1 0 overflow=scroll h=100
+node 2 1 h=80 shrink=1
+node 3 1 h=80 shrink=1
+node 4 1 text=30
+expect 0 0 0 200 150
+expect 1 0 0 200 100
+expect 2 0 0 200 45
+expect 3 0 45 200 45
+expect 4 0 90 200 10
+end
+
+case absolute_overlay_with_insets
+avail 300 200
+node 0 -1 pl=10 pt=10 bl=2 bt=2
+node 1 0 h=50
+node 2 0 pos=absolute left=0 top=0 right=0 bottom=0
+node 3 0 pos=absolute right=10 bottom=10 w=30 h=20
+node 4 0 pos=absolute left=50% top=25% w=10% h=10%
+expect 0 0 0 300 200
+expect 1 12 12 288 50
+expect 2 2 2 298 198
+expect 3 260 170 30 20
+expect 4 151 52 30 19
+end
+
+case absolute_centered_by_justify_and_align
+avail 200 100
+node 0 -1 justify=center ai=center
+node 1 0 pos=absolute w=40 h=20
+node 2 0 pos=absolute text=4
+expect 0 0 0 200 100
+expect 1 80 40 40 20
+expect 2 80 45 40 10
+end
+
+case relayout_after_a_width_changes
+avail 400 u
+node 0 -1 dir=row gapc=10
+node 1 0 w=100 text=5,5
+node 2 0 grow=1 text=8,8,8
+compute
+set 1 w=200
+compute
+expect 0 0 0 400 10
+expect 1 0 0 200 10
+expect 2 210 0 260 10
+end
+
+case relayout_after_a_node_is_hidden
+avail 300 100
+node 0 -1 dir=row
+node 1 0 grow=1
+node 2 0 grow=1
+node 3 0 w=60
+compute
+set 1 display=none
+compute
+set 1 display=flex
+set 3 w=90
+compute
+expect 0 0 0 300 100
+expect 1 0 0 105 100
+expect 2 105 0 105 100
+expect 3 210 0 90 100
+end
+
+case relayout_after_the_direction_changes
+avail 200 200
+node 0 -1 justify=space-between
+node 1 0 w=50 h=50
+node 2 0 w=50 h=50
+compute
+set 0 dir=row-reverse ai=end
+compute
+expect 0 0 0 200 200
+expect 1 150 150 50 50
+expect 2 0 150 50 50
+end

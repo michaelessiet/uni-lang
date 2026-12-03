@@ -1,0 +1,41 @@
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:22:15
+    |
+ 22 |     whole(mut o.inner, mut o.inner.items)
+    |               ^^^^^^^ passed as `mut` here
+    |                            ------------- also passed here
+
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:22:28
+    |
+ 22 |     whole(mut o.inner, mut o.inner.items)
+    |                            ^^^^^^^^^^^^^ passed as `mut` here
+    |               ------- also passed here
+
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:23:14
+    |
+ 23 |     both(mut o.lists[0], mut o.lists[1])
+    |              ^^^^^^^^^^ passed as `mut` here
+    |                              ---------- also passed here
+
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:23:30
+    |
+ 23 |     both(mut o.lists[0], mut o.lists[1])
+    |                              ^^^^^^^^^^ passed as `mut` here
+    |              ---------- also passed here
+
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:24:14
+    |
+ 24 |     both(mut o.h.items, mut o.g.items)
+    |              ^^^^^^^^^ passed as `mut` here
+    |                             --------- also passed here
+
+error[E0208]: `o` is passed as `mut` and also as another argument
+   --> compiler/tests/errors/mut_field_overlap.uni:24:29
+    |
+ 24 |     both(mut o.h.items, mut o.g.items)
+    |                             ^^^^^^^^^ passed as `mut` here
+    |              --------- also passed here
