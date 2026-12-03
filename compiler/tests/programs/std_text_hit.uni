@@ -1,0 +1,144 @@
+// std text: hit-testing, carets, selections and cursor movement (docs/std/text.md), across
+// bidirectional text: a point to a caret position, a caret position to where it is drawn,
+// the rectangles of a selection that crosses a change of direction, moving by graphemes on
+// screen (where the same offset is drawn in two places, told apart by its affinity), by words
+// and by lines, and the edits of a text field.
+@experimental import font
+@experimental import text
+
+const UI = "compiler/third_party/fonts"
+const TESTS = "compiler/tests/fonts"
+
+@blocking
+fn setter(): Result<text.Typesetter> {
+    var f = text.Fonts {}
+    _ = f.add(font.load("{UI}/NotoSansUI-Regular.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansArabic-Subset.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansHebrew-Subset.ttf")?)
+    _ = f.add(font.load("{TESTS}/UniTestColor.ttf")?)
+    return text.Typesetter { fonts: f }
+}
+
+fn pos(p: text.Position): String {
+    return if p.upstream { "{p.offset}<" } else { "{p.offset}" }
+}
+
+/// The caret positions met moving from one end of the text to the other on screen, with the
+/// x each is drawn at.
+fn walk(l: text.Layout, start: text.Position, right: bool): String {
+    var out: List<String> = []
+    var at = start
+    for _ in 0..40 {
+        const c = l.caret(at.offset, at.upstream)
+        out.push("{pos(at)}@{c.x:.1}")
+        const next = l.move_visually(at, right)
+        if next == at {
+            break
+        }
+        at = next
+    }
+    return out.join(" ")
+}
+
+fn rects(rs: [text.Rect]): String {
+    var out: List<String> = []
+    for r in rs {
+        out.push("{r.x:.1}+{r.width:.1}")
+    }
+    return out.join(", ")
+}
+
+fn sel(s: text.Selection): String {
+    return "{s.anchor}..{s.focus}{if s.upstream { "<" } else { "" }}"
+}
+
+fn main(): Result<void> {
+    var ts = setter()?
+    const body = text.Style { size: 16 }
+
+    // Left to right with a Hebrew word: "abc " is bytes 0..4, the Hebrew 4..12, " def" 12..16.
+    const mixed = "abc שלום def"
+    const l = ts.layout(mixed, body)
+    print("\"{mixed}\": {l.width:.2} wide")
+    print("right: {walk(l, text.Position { offset: 0 }, true)}")
+    print("left:  {walk(l, text.Position { offset: mixed.len, upstream: true }, false)}")
+    var hits: List<String> = []
+    for x in [-5.0, 3.0, 25.0, 33.0, 40.0, 50.0, 64.0, 69.0, 90.0, 200.0] {
+        hits.push("{x}: {pos(l.hit(x, 10))}")
+    }
+    print("hits: {hits.join(", ")}")
+    print("carets: 4 at {l.caret(4).x:.2}, 4 upstream at {l.caret(4, upstream: true).x:.2}, 12 at {l.caret(12).x:.2}, 12 upstream at {l.caret(12, upstream: true).x:.2}")
+    // A selection from "c" into the Hebrew word is two stretches on screen.
+    print("select 2..8: {rects(l.selection_rects(2, 8))}")
+    print("select 2..14: {rects(l.selection_rects(2, 14))}")
+    print("select all: {rects(l.selection_rects(0, mixed.len))}")
+
+    // A right-to-left paragraph with an English word and digits in it.
+    const rtl = "שלום abc 123 עולם"
+    const r = ts.layout(rtl, body)
+    print("\"{rtl}\": {r.width:.2} wide, rtl {r.lines[0].rtl}")
+    print("right: {walk(r, text.Position { offset: rtl.len, upstream: true }, true)}")
+    print("left:  {walk(r, text.Position { offset: 0 }, false)}")
+    print("select 2..12: {rects(r.selection_rects(2, 12))}")
+    print("start of the text drawn at {r.caret(0).x:.2}, its end at {r.caret(rtl.len).x:.2}")
+
+    // Arabic: a ligature (lam-alef) is one glyph for two characters, split for the caret.
+    const ar = "لا مرحبا"
+    const a = ts.layout(ar, body)
+    var stops: List<String> = []
+    for o in [0, 2, 4, 5] {
+        stops.push("{o} at {a.caret(o).x:.2}")
+    }
+    print("lam-alef: {stops.join(", ")}")
+
+    // Graphemes: a combining accent and an emoji are one caret stop each.
+    const g = "e\u{0301}x😀y"
+    const gl = ts.layout(g, body)
+    print("graphemes: {walk(gl, text.Position { offset: 0 }, true)}")
+
+    // Several lines: a point below a line, moving up and down keeping the x, and the end of a
+    // wrapped line drawn there with an upstream affinity.
+    const para = "The quick brown fox jumps over the lazy dog."
+    const p = ts.layout(para, body, text.Options { width: 120 })
+    print("lines: {p.lines.len}; hit below the last: {pos(p.hit(30, 500))}; above the first: {pos(p.hit(30, -5))}")
+    const down = p.move_lines(text.Position { offset: 6 }, 1)
+    const down2 = p.move_lines(down, 1, x: p.caret(6).x)
+    print("down from 6: {pos(down)}, again: {pos(down2)}; up from 2: {pos(p.move_lines(text.Position { offset: 2 }, -1))}")
+    print("10 at line {p.caret(10).line} x {p.caret(10).x:.2}, upstream at line {p.caret(10, upstream: true).line} x {p.caret(10, upstream: true).x:.2}")
+    print("across lines: {rects(p.selection_rects(4, 26))}")
+
+    // Moving a selection.
+    var s = text.Selection.at(4)
+    s = p.move_selection(s, WordRight)
+    print("word right from 4: {sel(s)}")
+    s = p.move_selection(s, WordRight, extend: true)
+    print("and with shift: {sel(s)}")
+    s = p.move_selection(s, Left)
+    print("left collapses: {sel(s)}")
+    s = p.move_selection(s, LineEnd)
+    print("line end: {sel(s)}, drawn on line {p.caret(s.focus, s.upstream).line}")
+    s = p.move_selection(s, Right)
+    print("right from there: {sel(s)}")
+    s = p.move_selection(s, LineStart, extend: true)
+    print("shift-home: {sel(s)}")
+    s = p.move_selection(s, End)
+    print("end: {sel(s)}")
+    s = p.move_selection(s, WordLeft)
+    print("word left: {sel(s)}")
+
+    // Edits.
+    var e = text.replace("hello world", text.Selection { anchor: 6, focus: 11 }, "there")
+    print("replace: \"{e.text}\" {sel(e.selection)}")
+    e = text.delete_backward("caf\u{00e9}s 😀", text.Selection.at(11))
+    print("backspace an emoji: \"{e.text}\" {sel(e.selection)}")
+    e = text.delete_backward("e\u{0301}x", text.Selection.at(3))
+    print("backspace an accented letter: {e.text.len} bytes left, {sel(e.selection)}")
+    e = text.delete_backward("one two three", text.Selection.at(13), word: true)
+    print("backspace a word: \"{e.text}\" {sel(e.selection)}")
+    e = text.delete_forward("one two three", text.Selection.at(3), word: true)
+    print("delete a word forward: \"{e.text}\" {sel(e.selection)}")
+    e = text.delete_forward("ab", text.Selection.at(2))
+    print("delete at the end: \"{e.text}\" {sel(e.selection)}")
+    print("double click at 9 of \"{para}\": {sel(text.word_selection(para, 9))}")
+    return
+}

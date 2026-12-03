@@ -1,0 +1,106 @@
+// std text: line layout snapshots (docs/std/text.md). Paragraphs in the default font of `ui`
+// (Noto Sans, compiler/third_party/fonts) with the test fonts for Arabic, Hebrew, Chinese and
+// a colour emoji as fallback: wrapping, a word wider than the line, line breaks in the text,
+// truncation with an ellipsis, alignment and justification, bidirectional lines, rich spans
+// with sizes, weights and lines through them, line heights, and the typesetter's cache.
+@experimental import font
+@experimental import text
+
+const UI = "compiler/third_party/fonts"
+const TESTS = "compiler/tests/fonts"
+
+@blocking
+fn fonts(): Result<text.Fonts> {
+    var f = text.Fonts {}
+    _ = f.add(font.load("{UI}/NotoSansUI-Regular.ttf")?)
+    _ = f.add(font.load("{UI}/NotoSansUI-Bold.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansArabic-Subset.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansHebrew-Subset.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansSC-Subset.otf")?)
+    _ = f.add(font.load("{TESTS}/UniTestColor.ttf")?)
+    return f
+}
+
+/// A layout as text: each line with its bytes, box and baseline, and its runs left to right
+/// with their font, span, direction and place.
+fn show(title: str, l: text.Layout) {
+    print("{title}: {l.width:.2} x {l.height:.2}, baseline {l.baseline:.2}{if l.truncated { ", truncated" } else { "" }}")
+    for line in l.lines {
+        const cut = if line.truncated { " cut" } else { "" }
+        const hard = if line.hard { " hard" } else { "" }
+        const dir = if line.rtl { " rtl" } else { "" }
+        const shown = l.text[line.start..line.content_end].replace("\t", "\\t")
+        print("  [{line.start}, {line.end}) x {line.x:.2} w {line.width:.2} top {line.top:.2} h {line.height:.2} base {line.baseline:.2}{dir}{hard}{cut} \"{shown}\"")
+        for r in line.runs {
+            const what = if r.ellipsis { "ellipsis" } else { "\"{l.text[r.start..r.end].replace("\t", "\\t")}\"" }
+            const d = if r.rtl { "rtl" } else { "ltr" }
+            print("    font {r.font} span {r.span} {d} x {r.x:.2} w {r.width:.2} {r.glyphs.len} glyphs {what}")
+        }
+    }
+}
+
+fn main(): Result<void> {
+    var setter = text.Typesetter { fonts: fonts()? }
+    print("fallback for 400: {setter.fonts.fallback(400, false)}, 700: {setter.fonts.fallback(700, false)}, 600: {setter.fonts.fallback(600, false)}, 300: {setter.fonts.fallback(300, false)}")
+    const body = text.Style { size: 16 }
+    const pangram = "The quick brown fox jumps over the lazy dog."
+
+    show("one line", setter.layout(pangram, body))
+    show("wrapped at 120", setter.layout(pangram, body, text.Options { width: 120 }))
+    show("a word wider than the line", setter.layout("Supercalifragilistic expialidocious", body, text.Options { width: 70 }))
+    show("line breaks", setter.layout("one\ntwo  \n\nfour\n", body))
+    show("CR LF and a tab", setter.layout("a\tb\r\nc", body))
+    show("empty", setter.layout("", body))
+
+    // Truncation.
+    show("two lines at most", setter.layout(pangram, body, text.Options { width: 120, max_lines: 2 }))
+    show("one line at most, no wrap", setter.layout(pangram, body, text.Options { width: 120, wrap: false }))
+    show("cut without an ellipsis", setter.layout(pangram, body, text.Options { width: 120, max_lines: 1, ellipsis: "" }))
+    show("an ellipsis of three dots", setter.layout(pangram, body, text.Options { width: 120, max_lines: 1, ellipsis: "..." }))
+
+    // Alignment.
+    for a in [text.Align.Start, text.Align.Center, text.Align.End, text.Align.Right] {
+        show("{a} in 200", setter.layout("Hello there, world", body, text.Options { width: 200, align: a }))
+    }
+    show("justified", setter.layout(pangram, body, text.Options { width: 150, align: Justify }))
+
+    // Bidirectional text, in a left-to-right and a right-to-left paragraph.
+    const mixed = "Hello مرحبا بالعالم world"
+    show("mixed, ltr", setter.layout(mixed, body))
+    show("mixed, rtl", setter.layout(mixed, body, text.Options { direction: Rtl }))
+    show("arabic wrapped", setter.layout("مرحبا بالعالم مرحبا بالعالم", body, text.Options { width: 110 }))
+    show("hebrew aligned to start", setter.layout("שלום עולם", body, text.Options { width: 150 }))
+    show("hebrew with ellipsis", setter.layout("שלום עולם שלום עולם", body, text.Options { width: 100, max_lines: 1 }))
+
+    // Fallback: each character from the first font that has it.
+    show("five scripts", setter.layout("Hi مرحبا שלום 你好，世界 😀!", body, text.Options { width: 160 }))
+    show("a missing character", setter.layout("a\u{0E01}b", body))
+
+    // Rich text.
+    var rich = text.Rich {}
+    rich.push("Small ", text.Style { size: 12 })
+    rich.push("bold ", text.Style { size: 16, weight: 700 })
+    rich.push("big", text.Style { size: 24, underline: true })
+    rich.push(" struck", text.Style { size: 16, strikethrough: true, color: 0xff0000ff })
+    const r = setter.layout_rich(rich.text, rich.spans, text.Options { width: 140 })
+    show("rich", r)
+    for d in r.decorations() {
+        print("  {if d.strikethrough { "through" } else { "under" }} span {d.span}: {d.rect.x:.2} {d.rect.y:.2} {d.rect.width:.2} {d.rect.height:.2}")
+    }
+    print("  colour of span 3: {r.spans[3].style.color:08x}")
+
+    // Line heights, and baselines on the pixel grid.
+    show("line height 1.5", setter.layout("one two", body, text.Options { width: 40, line_height: 1.5 }))
+    show("on the pixel grid", setter.layout("one two", body, text.Options { width: 40, scale: 2 }))
+
+    // The cache: the same layout again is found; another width is made.
+    const hits = setter.hits
+    const misses = setter.misses
+    _ = setter.layout(pangram, body, text.Options { width: 120 })
+    _ = setter.layout(pangram, body, text.Options { width: 121 })
+    print("cache: {setter.hits - hits} found, {setter.misses - misses} made")
+    setter.end_frame()
+    setter.end_frame()
+    print("after two frames: {setter.len()} layouts kept")
+    return
+}
