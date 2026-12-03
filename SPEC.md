@@ -1600,6 +1600,56 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 Packages come from git for now; a registry of short names can be added later
 as one more kind of source. <!--info-->
 
+**Native code.** A package can carry C and C++ code of its own, compiled with
+the program. <!--info-->
+
+```toml
+[native]
+sources = ["c/blur.c", "c/fast.cc", "vendor/zstd/lib/common/*.c"]
+include = ["c/include", "vendor/zstd/lib"]
+defines = ["ZSTD_MULTITHREAD", "LEVEL=3"]
+flags = ["-Wall"]
+cxx_flags = ["-std=c++17"]
+libraries = ["z"]
+
+[native.target.macos]
+frameworks = ["Accelerate"]
+```
+
+```uni
+extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
+```
+
+- `[native]` in the `uni.toml` of a program or a package lists C (`.c`), C++
+  (`.cc`, `.cpp`, `.cxx`), Objective-C (`.m`) and Objective-C++ (`.mm`)
+  sources, which are compiled and linked into every program that uses the
+  package: the program itself, or a program that imports one of the package's
+  files. Uni reaches them through `extern fn` and `extern struct` (section 14). <!--§12.1/native-->
+- Paths are relative to the folder of the `uni.toml`, and `*` in a file name
+  matches any text. `include` folders are given to the compiler as `-I`,
+  `defines` as `-D` (`NAME` or `NAME=VALUE`), `flags` to every source and
+  `cxx_flags` to C++ ones; `libraries` are linked with `-l`, or as files when
+  they are paths, and `frameworks` with `-framework`, on Apple's systems only.
+  A source that is missing, a pattern that matches nothing, an unknown key and a
+  value of the wrong type are errors that name the `uni.toml`, before anything
+  is compiled. <!--§12.1/native-keys-->
+- `[native.target.OS]` adds to `[native]` for builds for one system: `linux`,
+  `macos`, `android` or `ios`. <!--§12.1/native-target-->
+- Each source is compiled with the program's C compiler, C++ with the C++
+  compiler that goes with it (`clang++` for `clang`, `g++` for a `gcc`, `zig
+  c++` for `zig cc`, or `UNI_CXX`), and with the program's flags: debug or
+  optimised (an optimised build defines `NDEBUG`), `--sanitize`, `--target`,
+  `--static`, `--profile`, `--cpu native` and `UNI_CFLAGS`, so that the code
+  matches the program it goes into; a release build of it holds no path of the
+  machine either. A source that does not compile stops the build with the
+  compiler's messages. C++ links the C++ standard library unless the table says
+  `cxx_runtime = false`. A static build with musl compiles C++ only with zig,
+  since `musl-gcc` has no C++ compiler. <!--§12.1/native-compile-->
+- The objects are kept in the build cache by compiler, flags, path and text,
+  with the headers each one included, and compiled in parallel: a build compiles
+  only the sources whose text, headers or flags changed, and a program whose Uni
+  and native code did not change is not built at all. <!--§12.1/native-cache-->
+
 ## 13. Strings, collections and printing [std]
 
 **Printing.** `print(value)` writes any value and a newline to standard

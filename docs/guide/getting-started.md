@@ -913,6 +913,9 @@ A callback's data travels as the `*void` user-data argument C APIs have; a closu
 captures variables cannot be a C function pointer. SPEC.md section 14 shows the pattern,
 and what a callback may do on a thread that C started.
 
+C and C++ sources of your own go in `uni.toml`, under `[native]`, and are compiled and linked
+with the program: [C and C++ in a package](native-code.md).
+
 ## Where next
 
 - [The standard library](../std/README.md): files, processes, time, JSON, HTTP and the rest.

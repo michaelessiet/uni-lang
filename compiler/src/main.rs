@@ -21,6 +21,7 @@ mod lsp;
 mod modules;
 mod objects;
 mod mono;
+mod native;
 mod moves;
 mod parser;
 mod pkg;
@@ -846,6 +847,20 @@ fn static_warning(l: &Loaded, opts: &BuildOptions) {
     }
 }
 
+/// The native code of a program compiled for these options (`native.rs`), as what goes on its
+/// link command: for builds outside `build`, the coverage build and the host of `uni dev`.
+/// `None` when it failed, which has been said.
+fn native_link(l: &Loaded, opts: &BuildOptions) -> Option<native::Built> {
+    let result = native::collect(&l.mods, toolchain::target_os(opts)).and_then(|n| native::build(&n, opts));
+    match result {
+        Ok(b) => Some(b),
+        Err(e) => {
+            ui::error(&e);
+            None
+        }
+    }
+}
+
 /// Builds a program, or finds it in the build cache. `None` when it has errors, which have
 /// been printed.
 fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
@@ -855,7 +870,31 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
     // executable, which the cache does not keep.
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(timings::time("cache key", || cache::key(src, &opts.settings(), &cc_of(opts)))) } else { None };
+    // Native code from `[native]` tables and the standard library: its sources and headers are
+    // part of the key, through a fingerprint of their objects (`native.rs`).
+    let natives = match native::collect(&l.mods, toolchain::target_os(opts)) {
+        Ok(n) => n,
+        Err(e) => {
+            ui::error(&e);
+            return None;
+        }
+    };
+    let settings = |natives: &[native::Native]| -> Result<String, String> {
+        if natives.is_empty() {
+            return Ok(opts.settings());
+        }
+        Ok(format!("{} native={}", opts.settings(), native::fingerprint(natives, opts)?))
+    };
+    let mut key = None;
+    if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug {
+        match settings(&natives) {
+            Ok(s) => key = Some(timings::time("cache key", || cache::key(src, &s, &cc_of(opts)))),
+            Err(e) => {
+                ui::error(&e);
+                return None;
+            }
+        }
+    }
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
         static_warning(l, opts);
@@ -865,11 +904,29 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     static_warning(l, opts);
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
+    let built = if natives.is_empty() {
+        None
+    } else {
+        match timings::time("native", || native::build(&natives, opts)) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                drop(_spinner);
+                ui::error(&e);
+                return None;
+            }
+        }
+    };
+    // The executable is kept under the key its native objects have now that they are built,
+    // which is the key the next build of the same program works out.
+    if key.is_some() && built.is_some() {
+        key = settings(&natives).ok().map(|s| cache::key(src, &s, &cc_of(opts)));
+    }
+    let native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
     let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
         let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
-        let build = |out: &Path| objects::build(&parts, &program, src, out, opts);
+        let build = |out: &Path| objects::build(&parts, &program, src, out, opts, &native_link);
         if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
             if !build(&staged) {
                 let _ = std::fs::remove_file(&staged);
@@ -894,6 +951,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
         extra.push(format!("-I{}", dir.display()));
     }
+    extra.extend(native_link.iter().cloned());
     for l in &program.c_links {
         extra.push(format!("-l{}", l));
     }

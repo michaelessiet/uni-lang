@@ -27,7 +27,7 @@ pub fn enabled() -> bool {
 }
 
 /// A file's size and modification time: enough to tell one build of a tool from another.
-fn identity(path: &Path) -> String {
+pub fn identity(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(m) => {
             let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
@@ -149,6 +149,18 @@ pub fn runtime_dir() -> PathBuf {
     dir().join("runtime")
 }
 
+/// Where the object files of native sources are kept (`native.rs`), with the headers each
+/// one included, and the standard library's own native files.
+pub fn native_dir() -> PathBuf {
+    dir().join("native")
+}
+
+/// Removes the oldest native object files beyond the limit, with the list of headers kept
+/// beside each.
+pub fn prune_native() {
+    prune(&native_dir(), MAX_OBJECTS * 2);
+}
+
 /// The object file for a key, if there is one. Using it marks it as recent.
 pub fn object(key: &str) -> Option<PathBuf> {
     let path = objects_dir().join(format!("{}.o", key));
@@ -204,5 +216,6 @@ pub fn clear() -> (usize, u64) {
     walk(&dir(), false, &mut n, &mut bytes);
     walk(&objects_dir(), true, &mut parts, &mut bytes);
     walk(&runtime_dir(), true, &mut parts, &mut bytes);
+    walk(&native_dir(), true, &mut parts, &mut bytes);
     (n, bytes)
 }
