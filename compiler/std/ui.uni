@@ -12,6 +12,7 @@
 //! `Frame`s out) with a temporary stacking layout behind it, which the flexbox engine of the
 //! `layout` module replaces.
 
+@experimental import layout
 import math
 import os
 
@@ -1003,303 +1004,212 @@ struct EffectRef {
 
 type Maybe<T> = T?
 
-// ---- Layout, behind a narrow interface: a tree of nodes with styles goes in, and a frame for
-// each node comes out, in the order of a walk that visits a node before its children. The
-// flexbox engine of the `layout` module replaces `compute` and keeps this interface.
-
-/// How a layout node places its children.
-pub enum Direction {
-    Column
-    Row
-    /// On top of each other.
-    Layer
-}
-
-/// A layout node's style: the subset of flexbox the elements use.
-pub struct LayoutStyle {
-    pub direction: Direction = Column
-    pub gap: f64 = 0
-    pub padding_top: f64 = 0
-    pub padding_right: f64 = 0
-    pub padding_bottom: f64 = 0
-    pub padding_left: f64 = 0
-    pub width: f64? = None
-    pub height: f64? = None
-    pub min_width: f64? = None
-    pub min_height: f64? = None
-    pub max_width: f64? = None
-    pub max_height: f64? = None
-    pub grow: f64 = 0
-    /// Where children go across the direction (`Stretch` fills).
-    pub align: Align = Stretch
-    /// Where they go along it, when none grows.
-    pub justify: Justify = Start
-}
-
-pub struct LayoutNode {
-    pub style: LayoutStyle = LayoutStyle {}
-    /// A leaf's own size, measured (text): its size when the style gives none.
-    pub measured: Size? = None
-    pub children: List<LayoutNode> = []
-}
-
-pub struct Size {
-    pub width: f64 = 0
-    pub height: f64 = 0
-}
-
-/// A node's place: `x` and `y` from its parent's top left corner.
-pub struct Frame {
-    pub x: f64 = 0
-    pub y: f64 = 0
-    pub width: f64 = 0
-    pub height: f64 = 0
-}
-
-/// Lays out `root` in a space of `available`: a frame for each node, the root first and each
-/// node before its children.
-pub fn compute(root: LayoutNode, available: Size): List<Frame> {
-    var out: List<Frame> = []
-    const w = root.style.width ?? available.width
-    const h = root.style.height ?? available.height
-    place(root, 0, 0, clamp_w(root.style, w), clamp_h(root.style, h), mut out)
-    return out
-}
-
-fn clamp_w(s: LayoutStyle, w: f64): f64 {
-    var v = w
-    if const m = s.max_width {
-        v = math.min(v, m)
-    }
-    if const m = s.min_width {
-        v = math.max(v, m)
-    }
-    return v
-}
-
-fn clamp_h(s: LayoutStyle, h: f64): f64 {
-    var v = h
-    if const m = s.max_height {
-        v = math.min(v, m)
-    }
-    if const m = s.min_height {
-        v = math.max(v, m)
-    }
-    return v
-}
-
-/// A node's size from its content, before any growing or stretching.
-fn intrinsic(n: LayoutNode): Size {
-    const s = n.style
-    var w = 0.0
-    var h = 0.0
-    if const m = n.measured {
-        w = m.width
-        h = m.height
-    } else {
-        var count = 0
-        for c in n.children {
-            const k = intrinsic(c)
-            match s.direction {
-                Column => {
-                    w = math.max(w, k.width)
-                    h += k.height
-                }
-                Row => {
-                    w += k.width
-                    h = math.max(h, k.height)
-                }
-                Layer => {
-                    w = math.max(w, k.width)
-                    h = math.max(h, k.height)
-                }
-            }
-            count += 1
-        }
-        if count > 1 {
-            match s.direction {
-                Column => h += s.gap * (count - 1) as f64
-                Row => w += s.gap * (count - 1) as f64
-                Layer => {}
-            }
-        }
-        w += s.padding_left + s.padding_right
-        h += s.padding_top + s.padding_bottom
-    }
-    return Size { width: clamp_w(s, s.width ?? w), height: clamp_h(s, s.height ?? h) }
-}
-
-fn place(n: LayoutNode, x: f64, y: f64, w: f64, h: f64, mut out: List<Frame>) {
-    out.push(Frame { x: x, y: y, width: w, height: h })
-    const s = n.style
-    const cx = s.padding_left
-    const cy = s.padding_top
-    const cw = math.max(0.0, w - s.padding_left - s.padding_right)
-    const ch = math.max(0.0, h - s.padding_top - s.padding_bottom)
-    const count = n.children.len
-    if count == 0 {
-        return
-    }
-    if s.direction == Layer {
-        for c in n.children {
-            const k = intrinsic(c)
-            const cw2 = if s.align == Stretch && c.style.width == None { cw } else { k.width }
-            const ch2 = if s.align == Stretch && c.style.height == None { ch } else { k.height }
-            const (ox, oy) = match s.align {
-                Center => ((cw - cw2) / 2, (ch - ch2) / 2)
-                End => (cw - cw2, ch - ch2)
-                _ => (0.0, 0.0)
-            }
-            place(c, cx + ox, cy + oy, clamp_w(c.style, cw2), clamp_h(c.style, ch2), mut out)
-        }
-        return
-    }
-    const column = s.direction == Column
-    const main = if column { ch } else { cw }
-    const cross = if column { cw } else { ch }
-    var sizes: List<Size> = []
-    var used = s.gap * (count - 1) as f64
-    var grow = 0.0
-    for c in n.children {
-        const k = intrinsic(c)
-        used += if column { k.height } else { k.width }
-        grow += c.style.grow
-        sizes.push(k)
-    }
-    const free = main - used
-    var pos = 0.0
-    var between = s.gap
-    if grow == 0 && free > 0 {
-        match s.justify {
-            Center => pos = free / 2
-            End => pos = free
-            SpaceBetween => {
-                if count > 1 {
-                    between += free / (count - 1) as f64
-                }
-            }
-            SpaceAround => {
-                pos = free / (count * 2) as f64
-                between += free / count as f64
-            }
-            Start => {}
-        }
-    }
-    for i, c in n.children {
-        const k = sizes[i]
-        var along = if column { k.height } else { k.width }
-        if grow > 0 && c.style.grow > 0 {
-            along = math.max(0.0, along + free * c.style.grow / grow)
-        }
-        var across = if column { k.width } else { k.height }
-        const fixed_across = if column { c.style.width != None } else { c.style.height != None }
-        if s.align == Stretch && !fixed_across {
-            across = cross
-        }
-        const off = match s.align {
-            Center => (cross - across) / 2
-            End => cross - across
-            _ => 0.0
-        }
-        if column {
-            place(c, cx + off, cy + pos, clamp_w(c.style, across), clamp_h(c.style, along), mut out)
-        } else {
-            place(c, cx + pos, cy + off, clamp_w(c.style, along), clamp_h(c.style, across), mut out)
-        }
-        pos += along + between
-    }
-}
-
-// ---- From nodes to layout nodes and back.
+// ---- Layout: the flexbox engine of the `layout` module. The runtime keeps one `layout.Tree`
+// for the window, with a node for each element, found by the element's identity; each frame it
+// gives every element's node its style, its content's size and its children, removes the nodes
+// of elements that left, and lays out what changed.
 
 /// The placeholder size of a line of text, until there are fonts.
-fn text_size(text: str, size: f64): Size {
-    return Size { width: text.chars().count() as f64 * size / 2, height: size + 4 }
+fn text_size(text: str, size: f64): layout.Size {
+    return layout.Size { width: text.chars().count() as f64 * size / 2, height: size + 4 }
 }
 
 fn font_size(n: Node): f64 {
     return n.style.size ?? style_size(n.style.text_style)
 }
 
-fn layout_style(n: Node): LayoutStyle {
+fn points(v: f64?): layout.Length {
+    if const x = v {
+        return Points(x)
+    }
+    return Auto
+}
+
+fn edges(s: Style): layout.Edges {
+    return layout.Edges { left: Points(s.padding_left), top: Points(s.padding_top), right: Points(s.padding_right), bottom: Points(s.padding_bottom) }
+}
+
+fn align_items(a: Align): layout.Align {
+    return match a {
+        Start => Start
+        Center => Center
+        End => End
+        Stretch => Stretch
+        Baseline => Baseline
+    }
+}
+
+fn justify(j: Justify): layout.Justify {
+    return match j {
+        Start => Start
+        Center => Center
+        End => End
+        SpaceBetween => SpaceBetween
+        SpaceAround => SpaceAround
+    }
+}
+
+/// An element's box arguments as a flexbox style. `stack` says how its parent lays it out: a
+/// child of a `Stack` after the first is laid over the first, placed by the stack's `align`.
+fn box_style(n: Node, stack: Align?): layout.Style {
     const s = n.style
-    var l = LayoutStyle {
-        gap: s.gap,
-        padding_top: s.padding_top,
-        padding_right: s.padding_right,
-        padding_bottom: s.padding_bottom,
-        padding_left: s.padding_left,
-        width: s.width,
-        height: s.height,
-        min_width: s.min_width,
-        min_height: s.min_height,
-        max_width: s.max_width,
-        max_height: s.max_height,
+    var l = layout.Style {
+        justify: justify(s.justify),
+        align_items: align_items(s.align),
         grow: s.grow,
-        align: s.align,
-        justify: s.justify,
+        width: points(s.width),
+        height: points(s.height),
+        min_width: points(s.min_width),
+        min_height: points(s.min_height),
+        max_width: points(s.max_width),
+        max_height: points(s.max_height),
+        padding: edges(s),
     }
     match n.kind {
-        Row => l.direction = Row
-        Stack | Component => l.direction = Layer
-        Window => {
-            l.width = None
-            l.height = None
+        Row => {
+            l.direction = Row
+            l.column_gap = Points(s.gap)
         }
+        Column | Scroll | Pressable | Popover | Window => l.row_gap = Points(s.gap)
         Checkbox | Switch => {
             l.direction = Row
-            l.gap = 8
-            l.align = Center
+            l.align_items = Center
         }
+        List => l.overflow = Scroll
         _ => {}
+    }
+    if const a = stack {
+        l.position = Absolute
+        match a {
+            Start => {
+                l.left = Points(0)
+                l.top = Points(0)
+            }
+            End => {
+                l.right = Points(0)
+                l.bottom = Points(0)
+            }
+            Center => {
+                l.left = Points(0)
+                l.top = Points(0)
+                l.right = Points(0)
+                l.bottom = Points(0)
+                l.margin = layout.Edges.All(Auto)
+            }
+            _ => {
+                l.left = Points(0)
+                l.top = Points(0)
+                l.right = Points(0)
+                l.bottom = Points(0)
+            }
+        }
     }
     return l
 }
 
-/// The layout node for `n`; popovers are left out of the flow and added to `layers`.
-fn layout_node(n: Node, mut layers: List<String>): LayoutNode {
-    var l = LayoutNode { style: layout_style(n) }
-    match n.kind {
-        Text => l.measured = text_size(n.text, font_size(n))
+/// The size of a leaf's content, from what it shows.
+fn content_size(n: Node): layout.Size? {
+    return match n.kind {
+        Text => text_size(n.text, font_size(n))
         Button => {
             const t = text_size(n.text, 14)
-            l.measured = Size { width: t.width + n.style.padding_left + n.style.padding_right, height: t.height + n.style.padding_top + n.style.padding_bottom }
+            layout.Size { width: t.width, height: t.height }
         }
         TextField => {
             const shown = if n.text.len > 0 { text_size(n.text, 14) } else { text_size(n.label, 14) }
-            l.measured = Size { width: math.max(160.0, shown.width + 16), height: 30 }
+            layout.Size { width: math.max(144.0, shown.width), height: shown.height }
         }
         Checkbox | Switch => {
             const t = text_size(n.text, 14)
             const box_w = if n.kind == Switch { 28.0 } else { 16.0 }
-            l.measured = Size { width: box_w + 8 + t.width, height: math.max(18.0, t.height) }
+            layout.Size { width: box_w + 8 + t.width, height: math.max(18.0, t.height) }
         }
-        Spacer => l.measured = Size {}
-        Divider => l.measured = Size { width: 1, height: 1 }
-        Spinner | Icon | IconButton => l.measured = Size { width: n.style.width ?? 16, height: n.style.height ?? 16 }
-        _ => {}
+        Spacer => layout.Size { width: 0, height: 0 }
+        Divider => layout.Size { width: 1, height: 1 }
+        Spinner | Icon | IconButton => layout.Size { width: n.style.width ?? 16, height: n.style.height ?? 16 }
+        _ => None
     }
-    for c in n.children {
-        if c.kind == Popover {
-            layers.push(c.path.copy())
-            continue
-        }
-        l.children.push(layout_node(c, mut layers))
-    }
-    return l
 }
 
-/// Gives each node of `n`, not in a popover, its frame from `frames`, from position `at`.
-fn assign(mut n: Node, frames: [Frame], mut at: i64, ox: f64, oy: f64) {
-    const f = frames[at]
-    n.frame = Rect { x: ox + f.x, y: oy + f.y, width: f.width, height: f.height }
-    at += 1
-    const (x, y) = (n.frame.x, n.frame.y)
-    for mut c in n.children {
-        if c.kind == Popover {
-            continue
+/// The layout of a window: the engine's tree, and the node of each element, by identity.
+struct Boxes {
+    tree: layout.Tree = layout.Tree {}
+    ids: Map<String, i64> = Map<String, i64> {}
+    /// The elements laid out by the frame in progress.
+    live: Set<String> = Set<String> {}
+
+    fn id(mut self, path: str): i64 {
+        if const id = self.ids.get(path) {
+            return id
         }
-        assign(mut c, frames, mut at, x, y)
+        const id = self.tree.add(layout.Style {})
+        self.ids[path.copy()] = id
+        return id
+    }
+
+    /// Gives the node of `n` and those under it their styles, contents and children; popovers
+    /// are left out, to be laid out as layers of their own, and added to `layers`.
+    fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>): i64 {
+        const id = self.id(n.path)
+        self.live.insert(n.path.copy())
+        self.tree.set_style(id, box_style(n, stack))
+        if n.children.len == 0 {
+            self.tree.set_content(id, content_size(n))
+        }
+        var kids: List<i64> = []
+        var first = true
+        for i, c in n.children {
+            if c.kind == Popover {
+                layers.push(c.path.copy())
+                continue
+            }
+            // In a stack, the first child takes its place and the others are laid over it.
+            const over: Align? = if n.kind == Stack && !first { n.style.align } else { None }
+            var k = self.sync(c, over, mut layers)
+            if n.kind == List && first {
+                // A list shows its rows from the first one built, moved up by the scroll offset.
+                var st = self.tree.style(k)
+                st.margin.top = Points(n.style.first_row as f64 * n.style.row_height - n.style.offset)
+                self.tree.set_style(k, st)
+            }
+            first = false
+            kids.push(k)
+            _ = i
+        }
+        self.tree.set_children(id, kids)
+        return id
+    }
+
+    /// Removes the nodes of the elements that left.
+    fn sweep(mut self) {
+        var gone: List<String> = []
+        for p in self.ids.keys() {
+            if !self.live.contains(p) {
+                gone.push(p.copy())
+            }
+        }
+        for p in gone {
+            const id = self.ids[p]
+            self.tree.set_children(id, [])
+            self.tree.detach(id)
+            self.tree.remove(id)
+            self.ids.remove(p)
+        }
+        self.live.clear()
+    }
+
+    /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
+    /// root of their layout tree is.
+    fn place(self, mut n: Node, x: f64, y: f64) {
+        if const id = self.ids.get(n.path) {
+            const f = self.tree.absolute_frame(id)
+            n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
+        }
+        for mut c in n.children {
+            if c.kind != Popover {
+                self.place(mut c, x, y)
+            }
+        }
     }
 }
 
@@ -1394,6 +1304,7 @@ struct Runtime {
     /// Components whose handlers ran since the last build.
     dirty: List<String> = []
     layers: List<String> = []
+    boxes: Boxes = Boxes {}
     pointer_x: f64 = -1
     pointer_y: f64 = -1
     hover: String = ""
@@ -1526,30 +1437,32 @@ struct Runtime {
             self.height = w.height ?? self.height
         }
         var layers: List<String> = []
-        const root = layout_node(self.tree, mut layers)
-        const frames = compute(root, Size { width: self.width, height: self.height })
-        var at = 0
-        assign(mut self.tree, frames, mut at, 0, 0)
-        self.layers = layers
-        for p in self.layers {
-            var trail: List<i64> = []
-            if !find_path(self.tree, p, mut trail) {
-                continue
+        const root = self.boxes.sync(self.tree, None, mut layers)
+        // A popover is a layer of its own, as tall as its content, centred `top` from the top.
+        var roots: List<(String, i64)> = []
+        for p in layers {
+            if const pop = find(self.tree, p) {
+                var unused: List<String> = []
+                const id = self.boxes.sync(pop, None, mut unused)
+                var st = self.boxes.tree.style(id)
+                st.width = Points(math.min(pop.style.width ?? 480, self.width))
+                self.boxes.tree.set_style(id, st)
+                roots.push((p.copy(), id))
             }
-            var unused: List<String> = []
-            const pop = node_at(self.tree, trail, 0)
-            // A layer is as tall as its content: it is laid out as the only child of a column
-            // the size of the window, which places it at the top and leaves its height alone.
-            var pl = layout_node(pop, mut unused)
-            pl.style.width = math.min(pop.style.width ?? 480, self.width)
-            const holder = LayoutNode { style: LayoutStyle { align: Start }, children: [pl] }
-            const all = compute(holder, Size { width: self.width, height: self.height })
-            const pf = all[1..all.len]
-            const x = (self.width - pf[0].width) / 2
-            const y = pop.style.top ?? 64.0
-            var k = 0
-            assign_at(mut self.tree, trail, 0, pf, mut k, x, y)
         }
+        self.boxes.sweep()
+        self.boxes.tree.compute(root, width: self.width, height: self.height)
+        self.boxes.place(mut self.tree, 0, 0)
+        for r in roots {
+            self.boxes.tree.compute(r.1, width: self.width)
+            const f = self.boxes.tree.frame(r.1)
+            var trail: List<i64> = []
+            if find_path(self.tree, r.0, mut trail) {
+                const top = node_at(self.tree, trail, 0).style.top ?? 64.0
+                place_at(self.boxes, mut self.tree, trail, 0, (self.width - f.width) / 2, top)
+            }
+        }
+        self.layers = layers
         self.frames += 1
     }
 
@@ -1859,25 +1772,13 @@ fn put(mut n: Node, trail: [i64], at: i64, own with: Node) {
     put(mut n.children[trail[at]], trail, at + 1, with)
 }
 
-fn assign_at(mut n: Node, trail: [i64], at: i64, frames: [Frame], mut k: i64, x: f64, y: f64) {
+/// Places the popover at `trail`, whose layout tree has its root at `x`, `y` in the window.
+fn place_at(boxes: Boxes, mut n: Node, trail: [i64], at: i64, x: f64, y: f64) {
     if at >= trail.len {
-        assign_layer(mut n, frames, mut k, x, y)
+        boxes.place(mut n, x, y)
         return
     }
-    assign_at(mut n.children[trail[at]], trail, at + 1, frames, mut k, x, y)
-}
-
-/// `assign` for a popover, whose own frame is placed at `x`, `y` in the window.
-fn assign_layer(mut n: Node, frames: [Frame], mut at: i64, x: f64, y: f64) {
-    const f = frames[at]
-    n.frame = Rect { x: x, y: y, width: f.width, height: f.height }
-    at += 1
-    for mut c in n.children {
-        if c.kind == Popover {
-            continue
-        }
-        assign(mut c, frames, mut at, x, y)
-    }
+    place_at(boxes, mut n.children[trail[at]], trail, at + 1, x, y)
 }
 
 fn find(n: Node, path: str): Node? {
