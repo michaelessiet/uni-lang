@@ -1,0 +1,15 @@
+error[E0409]: `label` is set by the parent
+  --> compiler/tests/errors/component_prop_write.uni:9:9
+   |
+ 6 |     label: String = "toggle"
+   |     ----- to keep it in the component, mark it `@state`; to change the parent's value, send an event
+ 9 |         self.label = "renamed"
+   |         ^^^^^^^^^^ `label` is a prop of `Toggle`, given again each time the parent's view is built, so a change here would be lost
+
+error[E0409]: `on` is set by the parent
+   --> compiler/tests/errors/component_prop_write.uni:13:57
+    |
+  5 |     on: bool = false
+    |     -- to keep it in the component, mark it `@state`; to change the parent's value, send an event
+ 13 |         return Button(self.label, on_click: (mut me) => me.on = !me.on)
+    |                                                         ^^^^^ `on` is a prop of `Toggle`, given again each time the parent's view is built, so a change here would be lost

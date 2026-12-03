@@ -1,0 +1,24 @@
+// §11.1/call-events: an event takes the parent's handler, `fn(mut P, own T)`.
+@experimental import ui
+
+struct Search implements ui.Component {
+    on_search: ui.Event<String>
+
+    fn view(self): ui.View<Search> {
+        return Button("go", on_click: (me) => me.on_search("x"))
+    }
+}
+
+struct App implements ui.Component {
+    count: i64 = 0
+
+    fn view(self): ui.View<App> {
+        return Column() {
+            Search(on_search: (mut app, n: i64) => app.count += n)
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

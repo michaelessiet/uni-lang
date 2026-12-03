@@ -1,0 +1,14 @@
+// §11.1/view: a component's `view` must give a view of the component itself.
+@experimental import ui
+
+struct Hello implements ui.Component {
+    name: String = "Ada"
+
+    fn view(self): ui.View<i64> {
+        return Text("Hello, {self.name}")
+    }
+}
+
+fn main() {
+    ui.run(Hello {})
+}

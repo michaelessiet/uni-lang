@@ -1,0 +1,14 @@
+// §11.1/call-elsewhere: a component call outside a view is E0408.
+@experimental import ui
+
+struct Badge implements ui.Component {
+    count: i64 = 0
+
+    fn view(self): ui.View<Badge> {
+        return Text("{self.count}")
+    }
+}
+
+fn main() {
+    ui.run(Badge(count: 3))
+}

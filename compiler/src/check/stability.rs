@@ -148,8 +148,12 @@ impl<'a> Checker<'a> {
     fn stability_attrs_of(&mut self, attrs: &[ast::Attr], what: &str, only: Option<&[&str]>, exists: &dyn Fn(&Self, &str) -> bool) {
         for a in attrs {
             if !STABILITY_ATTRS.contains(&a.name.as_str()) {
+                // `@state` on a field is checked with components (`components.rs`).
+                if what == "field" && a.name == "state" {
+                    continue;
+                }
                 if only.is_some() {
-                    self.err(Diagnostic::new("E0006", format!("unknown attribute `@{}` on a {}", a.name, what), a.span, format!("a {} may be `@deprecated(\"...\")` and `@experimental`", what)));
+                    self.err(Diagnostic::new("E0006", format!("unknown attribute `@{}` on a {}", a.name, what), a.span, if what == "field" { "a field may be `@deprecated(\"...\")`, `@experimental`, and `@state` in a component".to_string() } else { format!("a {} may be `@deprecated(\"...\")` and `@experimental`", what) }));
                 }
                 continue;
             }

@@ -1,0 +1,11 @@
+error[E0137]: `Hello` implements `ui.Component` but has no `view`
+    --> compiler/tests/errors/component_without_view.uni:4:25
+     |
+   4 | struct Hello implements ui.Component {
+     |                         ^^^^^^^^^^^^ add `fn view(self): ui.View<Hello>`, which says what it shows
+     |        ----- declared here
+     |
+    --> <std>/ui.uni:553:15
+     |
+ 553 | pub interface Component {
+     |               --------- `Component` is declared here

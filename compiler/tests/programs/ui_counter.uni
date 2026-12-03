@@ -1,0 +1,44 @@
+// uni: test
+// The counter of docs/proposals/ui/counter.uni, driven by scripted clicks under `uni test`, with
+// layout and scene snapshots (milestone U0's demo). §11.1/call §11.1/component
+@experimental import ui
+@experimental import ui.testing
+
+struct Counter implements ui.Component {
+    count: i64 = 0
+
+    fn view(self): ui.View<Counter> {
+        return Window("Counter") {
+            Column(gap: 12, padding: 16) {
+                Text("Count: {self.count}", size: 20)
+                Row(gap: 8) {
+                    Button("-", on_click: (mut app) => app.count -= 1)
+                    Button("+", on_click: (mut app) => app.count += 1)
+                }
+            }
+        }
+    }
+}
+
+test "the counter counts" {
+    var app = ui.testing.start(Counter {})
+    app.click(role: Button, label: "+")
+    app.click(role: Button, label: "+")
+    assert app.root.count == 2
+    app.expect_text("Count: 2")
+    app.click(role: Button, label: "-")
+    assert app.root.count == 1
+    app.expect_text("Count: 1")
+}
+
+test "the layout" {
+    var app = ui.testing.start(Counter {})
+    print(app.layout())
+}
+
+test "the scene, with the pointer over a button and one pressed" {
+    var app = ui.testing.start(Counter {})
+    print(app.scene())
+    app.hover(role: Button, label: "-")
+    print(app.scene())
+}

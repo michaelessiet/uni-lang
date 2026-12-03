@@ -1,0 +1,10 @@
+// §11.1/view: a component must have a `view`.
+@experimental import ui
+
+struct Hello implements ui.Component {
+    name: String = "Ada"
+}
+
+fn main() {
+    ui.run(Hello {})
+}

@@ -1,0 +1,27 @@
+// §11.1/props: a placed component cannot change a prop, in a handler or a method.
+@experimental import ui
+
+struct Toggle implements ui.Component {
+    on: bool = false
+    label: String = "toggle"
+
+    fn rename(mut self) {
+        self.label = "renamed"
+    }
+
+    fn view(self): ui.View<Toggle> {
+        return Button(self.label, on_click: (mut me) => me.on = !me.on)
+    }
+}
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column() {
+            Toggle(on: true)
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}

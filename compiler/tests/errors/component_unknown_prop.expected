@@ -1,0 +1,8 @@
+error[E0103]: `Line` has no field named `titel`
+   --> compiler/tests/errors/component_unknown_prop.uni:15:18
+    |
+  5 |     title: String
+    |     ----- a similar field is declared here
+ 15 |             Line(titel: "milk")
+    |                  ^^^^^ unknown field; a component takes its fields and `key`
+suggestion: change `titel` to `title` on line 15

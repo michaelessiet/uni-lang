@@ -1,0 +1,2455 @@
+//! User interfaces: components, elements, layout, a scene of draw commands, and a headless
+//! platform (docs/proposals/ui.md). Experimental: write `@experimental import ui`.
+//!
+//! A component is a struct that implements `ui.Component` and has `fn view(self):
+//! ui.View<Itself>`. Its plain fields are props, given by its parent; fields marked `@state`
+//! are its own, kept between builds. `ui.run(App {})` runs a program; `ui.testing` drives one
+//! with scripted input.
+//!
+//! This is milestone U0 of the proposal: there are no fonts yet, so text is a placeholder box
+//! (each character `size / 2` wide, `size + 4` high), and the only platform is the headless
+//! one, which `ui.testing` drives. Layout goes through a narrow interface (`LayoutNode` in,
+//! `Frame`s out) with a temporary stacking layout behind it, which the flexbox engine of the
+//! `layout` module replaces.
+
+import math
+import os
+
+// ---- Tokens, resolved by the window's theme when it paints (section 2.6).
+
+/// A colour: a token of the theme, or one given directly.
+pub enum Color {
+    Foreground
+    Muted
+    Accent
+    Primary
+    Danger
+    Success
+    Warning
+    Border
+    Subtle
+    Surface
+    Elevated
+    Popover
+    Rgb(r: f64, g: f64, b: f64, a: f64)
+
+    /// `"#366ffb"` or `"#366ffb80"`; anything else is transparent.
+    pub fn Hex(text: str): Color {
+        const c = parse_hex(text)
+        return Rgb(c.r, c.g, c.b, c.a)
+    }
+}
+
+pub enum TextStyle { Title, Heading, Body, Caption, Code }
+
+pub enum Weight { Regular, Medium, Semibold, Bold }
+
+pub enum Align { Start, Center, End, Stretch, Baseline }
+
+pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround }
+
+pub enum ButtonStyle { Primary, Secondary, Ghost, Outline, Danger }
+
+pub enum FieldKind { Plain, Email, Password, Number, Search }
+
+pub enum Symbol { Trash, Pencil, Star, Search, Plus, Close, Chevron, Folder, File, Terminal, Globe }
+
+pub enum Anchor { Top, Bottom }
+
+/// What an element is, for tests and screen readers.
+pub enum Role { Button, IconButton, Text, TextField, Checkbox, List, Row, Image, Group, Window }
+
+/// A colour with red, green, blue and alpha from 0 to 1.
+pub struct Rgba {
+    pub r: f64 = 0
+    pub g: f64 = 0
+    pub b: f64 = 0
+    pub a: f64 = 1
+}
+
+/// The values of the tokens, chosen per window (`Window(theme: ...)`) and resolved when the
+/// window paints, so a new theme repaints without building anything.
+pub struct Theme {
+    pub dark: bool = false
+    pub background: Rgba = parse_hex("#ffffff")
+    pub foreground: Rgba = parse_hex("#1d1d1f")
+    pub muted: Rgba = parse_hex("#6e6e73")
+    pub accent: Rgba = parse_hex("#366ffb")
+    pub primary: Rgba = parse_hex("#366ffb")
+    /// Text on `primary` and `danger` fills.
+    pub on_primary: Rgba = parse_hex("#ffffff")
+    pub danger: Rgba = parse_hex("#e5484d")
+    pub success: Rgba = parse_hex("#30a46c")
+    pub warning: Rgba = parse_hex("#f5a524")
+    pub border: Rgba = parse_hex("#d2d2d7")
+    pub subtle: Rgba = parse_hex("#ececf0")
+    pub surface: Rgba = parse_hex("#f5f5f7")
+    pub elevated: Rgba = parse_hex("#ffffff")
+    pub popover: Rgba = parse_hex("#ffffffeb")
+    /// Laid over an element under the pointer, and over one being pressed.
+    pub hover: Rgba = parse_hex("#0000000d")
+    pub pressed: Rgba = parse_hex("#0000001f")
+    pub shadow: Rgba = parse_hex("#00000033")
+    /// The corners of buttons and fields.
+    pub radius: f64 = 6
+}
+
+/// The light theme, which a window has unless it is given another.
+pub fn light(): Theme {
+    return Theme {}
+}
+
+/// The dark theme.
+pub fn dark(): Theme {
+    return Theme {
+        dark: true,
+        background: parse_hex("#1c1c1e"),
+        foreground: parse_hex("#f5f5f7"),
+        muted: parse_hex("#98989d"),
+        accent: parse_hex("#4c82ff"),
+        primary: parse_hex("#4c82ff"),
+        danger: parse_hex("#ff6369"),
+        success: parse_hex("#3dd68c"),
+        warning: parse_hex("#ffc53d"),
+        border: parse_hex("#3a3a3c"),
+        subtle: parse_hex("#2c2c2e"),
+        surface: parse_hex("#2c2c2e"),
+        elevated: parse_hex("#3a3a3c"),
+        popover: parse_hex("#2c2c2eeb"),
+        hover: parse_hex("#ffffff14"),
+        pressed: parse_hex("#ffffff29"),
+        shadow: parse_hex("#00000080"),
+    }
+}
+
+/// The colour a token stands for in `theme`.
+pub fn resolve(theme: Theme, color: Color): Rgba {
+    return match color {
+        Foreground => theme.foreground
+        Muted => theme.muted
+        Accent => theme.accent
+        Primary => theme.primary
+        Danger => theme.danger
+        Success => theme.success
+        Warning => theme.warning
+        Border => theme.border
+        Subtle => theme.subtle
+        Surface => theme.surface
+        Elevated => theme.elevated
+        Popover => theme.popover
+        Rgb(r, g, b, a) => Rgba { r: r, g: g, b: b, a: a }
+    }
+}
+
+fn hex_digit(c: u8): i64 {
+    if c >= 48 && c <= 57 {
+        return (c - 48) as i64
+    }
+    if c >= 97 && c <= 102 {
+        return (c - 87) as i64
+    }
+    if c >= 65 && c <= 70 {
+        return (c - 55) as i64
+    }
+    return -1
+}
+
+fn hex_byte(text: str, at: i64): f64 {
+    const hi = hex_digit(text[at])
+    const lo = hex_digit(text[at + 1])
+    if hi < 0 || lo < 0 {
+        return 0
+    }
+    return (hi * 16 + lo) as f64 / 255
+}
+
+fn parse_hex(text: str): Rgba {
+    const t = if text.starts_with("#") { text[1..text.len] } else { text }
+    if t.len != 6 && t.len != 8 {
+        return Rgba { a: 0 }
+    }
+    const a = if t.len == 8 { hex_byte(t, 6) } else { 1.0 }
+    return Rgba { r: hex_byte(t, 0), g: hex_byte(t, 2), b: hex_byte(t, 4), a: a }
+}
+
+/// The text size of a style, unless `size:` gives another.
+fn style_size(style: TextStyle): f64 {
+    return match style {
+        Title => 20
+        Heading => 17
+        Body => 14
+        Caption => 12
+        Code => 13
+    }
+}
+
+// ---- Views. `S` is the component whose handlers they hold: handlers change an `S`.
+
+enum Kind {
+    Window
+    Column
+    Row
+    Stack
+    Plain
+    Spacer
+    Divider
+    Text
+    Button
+    IconButton
+    Checkbox
+    Switch
+    Pressable
+    TextField
+    Spinner
+    Icon
+    Scroll
+    Popover
+    List
+    Slot
+    Component
+    Effect
+}
+
+fn kind_name(k: Kind): str {
+    return match k {
+        Window => "Window"
+        Column => "Column"
+        Row => "Row"
+        Stack => "Stack"
+        Plain => "Box"
+        Spacer => "Spacer"
+        Divider => "Divider"
+        Text => "Text"
+        Button => "Button"
+        IconButton => "IconButton"
+        Checkbox => "Checkbox"
+        Switch => "Switch"
+        Pressable => "Pressable"
+        TextField => "TextField"
+        Spinner => "Spinner"
+        Icon => "Icon"
+        Scroll => "Scroll"
+        Popover => "Popover"
+        List => "ListView"
+        Slot => "Slot"
+        Component => "Component"
+        Effect => "Effect"
+    }
+}
+
+/// How an element is laid out and painted: the box arguments every element takes, and the
+/// few that belong to one kind. Plain data, so a node keeps a copy.
+struct Style {
+    gap: f64 = 0
+    align: Align = Stretch
+    justify: Justify = Start
+    padding_top: f64 = 0
+    padding_right: f64 = 0
+    padding_bottom: f64 = 0
+    padding_left: f64 = 0
+    width: f64? = None
+    height: f64? = None
+    min_width: f64? = None
+    min_height: f64? = None
+    max_width: f64? = None
+    max_height: f64? = None
+    grow: f64 = 0
+    background: Color? = None
+    border: Color? = None
+    radius: f64 = 0
+    opacity: f64 = 1
+    text_style: TextStyle = Body
+    size: f64? = None
+    weight: Weight? = None
+    color: Color? = None
+    button: ButtonStyle = Secondary
+    field: FieldKind = Plain
+    symbol: Symbol? = None
+    selected: bool = false
+    disabled: bool = false
+    checked: bool = false
+    autofocus: bool = false
+    top: f64? = None
+    blur: f64 = 0
+    row_height: f64 = 0
+    count: i64 = 0
+    first_row: i64 = 0
+    offset: f64 = 0
+}
+
+/// The box arguments, as every element takes them.
+fn boxed(padding: f64, padding_x: f64?, padding_y: f64?, width: f64?, height: f64?, min_width: f64?, min_height: f64?, max_width: f64?, max_height: f64?, grow: f64, background: Color?, border: Color?, radius: f64, opacity: f64): Style {
+    const x = padding_x ?? padding
+    const y = padding_y ?? padding
+    return Style {
+        padding_top: y,
+        padding_bottom: y,
+        padding_left: x,
+        padding_right: x,
+        width: width,
+        height: height,
+        min_width: min_width,
+        min_height: min_height,
+        max_width: max_width,
+        max_height: max_height,
+        grow: grow,
+        background: background,
+        border: border,
+        radius: radius,
+        opacity: opacity,
+    }
+}
+
+/// A key and the handler it runs while focus is inside the element: `Key("up", (mut me) =>
+/// me.move_by(-1))`, given to an element's `on_key:` or to `.on_key`.
+pub struct KeyBinding<S> {
+    chord: String
+    handler: fn(mut S)
+
+    pub fn Key(chord: str, own handler: fn(mut S)): KeyBinding<S> {
+        return KeyBinding<S> { chord: chord.copy(), handler: handler }
+    }
+}
+
+/// The rows of a `ListView`: built when it is laid out, for the rows it shows.
+struct Rows<S> {
+    count: i64
+    build: fn(S, i64): View<S>
+}
+
+/// An `Effect`, with its result type hidden: `accept` takes a result from where a pointer
+/// points (a `T?`, left `None`), and `apply` hands it to the `then` handler. `size` is the size
+/// of the result type, which a result given by a test must have.
+struct EffectSlot<S> {
+    accept: fn(*void)
+    apply: fn(mut S)
+    size: i64
+}
+
+struct Pending<T> {
+    value: T? = None
+}
+
+/// What a component shows: a tree of elements whose handlers change an `S`. Made by the
+/// element constructors below, which a view names without `ui.` (`Text("Hi")`), and by
+/// component calls.
+pub struct View<S> {
+    kind: Kind = Plain
+    text: String = ""
+    label: String = ""
+    style: Style = Style {}
+    key: i64? = None
+    children: List<View<S>> = []
+    click: fn(mut S)? = None
+    change: fn(mut S, own String)? = None
+    submit: fn(mut S)? = None
+    blur: fn(mut S)? = None
+    keys: List<KeyBinding<S>> = []
+    rows: Rows<S>? = None
+    mounted: Mounted? = None
+    link: Link<S>? = None
+    slot: Children? = None
+    effect: EffectSlot<S>? = None
+
+    // ---- Windows and layout. Every element also takes the box arguments: `padding`,
+    // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
+    // `max_height`, `grow`, `background`, `border`, `radius`, `opacity` and `key`.
+
+    /// A window: its children are laid out top to bottom, filling it.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height }
+        if const t = theme {
+            style.background = Rgb(t.background.r, t.background.g, t.background.b, t.background.a)
+            style.selected = t.dark
+        }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children }
+    }
+
+    /// Children top to bottom, `gap` apart.
+    pub fn Column(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+        var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        style.gap = gap
+        style.align = align
+        style.justify = justify
+        return View<S> { kind: Column, style: style, key: key, keys: on_key, children: children }
+    }
+
+    /// Children side by side, `gap` apart.
+    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+        var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        style.gap = gap
+        style.align = align
+        style.justify = justify
+        return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children }
+    }
+
+    /// Children on top of each other, the last on top.
+    pub fn Stack(align: Align = Stretch, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+        var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        style.align = align
+        return View<S> { kind: Stack, style: style, key: key, keys: on_key, children: children }
+    }
+
+    /// Takes the space left in a row or column, pushing what follows to the far end.
+    pub fn Spacer(key: i64? = None): View<S> {
+        return View<S> { kind: Spacer, style: Style { grow: 1 }, key: key }
+    }
+
+    /// A thin line across a column, or down a row.
+    pub fn Divider(color: Color = Border, key: i64? = None): View<S> {
+        return View<S> { kind: Divider, style: Style { background: color }, key: key }
+    }
+
+    /// Content that may be taller than the space it has. U0 lays it out as a column.
+    pub fn Scroll(gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        style.gap = gap
+        return View<S> { kind: Scroll, style: style, key: key, children: children }
+    }
+
+    // ---- Content. Text is copied when the view is built; the program's strings stay its own.
+
+    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`).
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.text_style = style
+        st.size = size
+        st.weight = weight
+        st.color = color
+        return View<S> { kind: Text, text: text.copy(), style: st, key: key }
+    }
+
+    /// A symbol; `label` is what a screen reader says.
+    pub fn Icon(symbol: Symbol, label: str, color: Color? = None, size: f64 = 16, key: i64? = None): View<S> {
+        return View<S> { kind: Icon, label: label.copy(), style: Style { symbol: symbol, color: color, width: size, height: size }, key: key }
+    }
+
+    /// Something is on its way.
+    pub fn Spinner(size: f64 = 16, key: i64? = None): View<S> {
+        return View<S> { kind: Spinner, label: "Loading", style: Style { width: size, height: size }, key: key }
+    }
+
+    // ---- Controls. Handlers get the component to change; events with a value get the value too.
+
+    /// A button showing `label`, which runs `on_click` when clicked.
+    pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 12, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? 6, opacity)
+        st.button = style
+        st.disabled = disabled
+        return View<S> { kind: Button, text: label.copy(), label: label.copy(), style: st, key: key, click: on_click }
+    }
+
+    /// A button showing a symbol. It has no text, so `label`, what a screen reader says, is
+    /// required.
+    pub fn IconButton(symbol: Symbol, label: str, own on_click: fn(mut S), disabled: bool = false, size: f64 = 28, key: i64? = None): View<S> {
+        return View<S> { kind: IconButton, label: label.copy(), style: Style { symbol: symbol, disabled: disabled, width: size, height: size, radius: 6 }, key: key, click: on_click }
+    }
+
+    /// A box that is checked or not, with its label beside it.
+    pub fn Checkbox(checked: bool, label: str, own on_toggle: fn(mut S), disabled: bool = false, grow: f64 = 0, key: i64? = None): View<S> {
+        return View<S> { kind: Checkbox, text: label.copy(), label: label.copy(), style: Style { checked: checked, disabled: disabled, grow: grow }, key: key, click: on_toggle }
+    }
+
+    /// A switch that is on or off, with its label beside it.
+    pub fn Switch(on: bool, label: str, own on_toggle: fn(mut S), disabled: bool = false, key: i64? = None): View<S> {
+        return View<S> { kind: Switch, text: label.copy(), label: label.copy(), style: Style { checked: on, disabled: disabled }, key: key, click: on_toggle }
+    }
+
+    /// Any content that can be clicked and shown selected, laid out top to bottom.
+    pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.gap = gap
+        st.selected = selected
+        return View<S> { kind: Pressable, style: st, key: key, click: on_click, children: children }
+    }
+
+    /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
+    /// text, which the handler usually stores. Enter calls `on_submit`; leaving it, `on_blur`.
+    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? 6, opacity)
+        st.field = kind
+        st.autofocus = autofocus
+        st.disabled = disabled
+        const name = if label.len > 0 { label } else { placeholder }
+        return View<S> { kind: TextField, text: value.copy(), label: name.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
+    }
+
+    /// Where a component places the children its parent gave it, in its `children` field.
+    pub fn Slot(children: Children): View<S> {
+        return View<S> { kind: Slot, slot: children.copy() }
+    }
+
+    // ---- Lazy content: functions the framework calls later get the component as a parameter.
+
+    /// A long list that builds only the rows it shows, `row_height` each, calling `row` with
+    /// the component and the row's index. `scroll_to` keeps a row in view.
+    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow }
+        st.first_row = scroll_to ?? -1
+        return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row } }
+    }
+
+    // ---- Layers.
+
+    /// A layer over the window, `top` from its top and centred, on a blurred, shadowed
+    /// surface. A click outside it calls `on_dismiss`.
+    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: 12, background: Popover }
+        st.padding_top = padding
+        st.padding_bottom = padding
+        st.padding_left = padding
+        st.padding_right = padding
+        return View<S> { kind: Popover, style: st, key: key, click: on_dismiss, keys: on_key, children: children }
+    }
+
+    // ---- Async work: a task started when the element appears with its `key`, and whose result
+    // is given to `then`. U0's headless platform runs no tasks: a test gives the result with
+    // `finish_effect`.
+
+    pub fn Effect<K: Hash, T>(key: K, own run: fn(): Task<T>, own then: fn(mut S, own T)): View<S> {
+        _ = run
+        const cell = shared mut Pending<T> {}
+        const t = shared then
+        const into = cell
+        const slot = EffectSlot<S> {
+            accept: (p) => {
+                unsafe {
+                    into.value = take(mut (p as *Maybe<T>).*)
+                }
+            },
+            apply: (mut s) => {
+                if cell.value != None {
+                    t(mut s, take(mut cell.value)!)
+                }
+            },
+            size: size_of<T>(),
+        }
+        return View<S> { kind: Effect, text: "{key}", effect: slot }
+    }
+
+    // ---- Modifiers: behaviour wrapped around any view, including one a function returned.
+
+    /// Runs `handler` when `chord` is pressed while focus is inside this view: `"up"`,
+    /// `"escape"`, `"cmd-k"`. An element can take the same as `on_key: [Key(...)]`.
+    pub fn on_key(own self, chord: str, own handler: fn(mut S)): View<S> {
+        var v = self
+        v.keys.push(KeyBinding<S> { chord: chord.copy(), handler: handler })
+        return v
+    }
+
+    // ---- Used by component calls (F5): `SearchBox(...)` where a `View<S>` is expected.
+
+    /// The node of a component, made by the compiler from a component call.
+    pub fn ui_component(own mounted: Mounted, key: i64?, own link: Link<S>, own views: List<View<S>>): View<S> {
+        return View<S> { kind: Component, key: key, mounted: mounted, link: link, children: views }
+    }
+}
+
+// ---- Components (section 2.4). The compiler knows this interface, as it knows `Display`: a
+// type that implements it must have `fn view(self): View<C>` with `C` itself, may be called
+// like an element where a `View<P>` is expected, and has its three `ui_` methods written for
+// it (F5).
+
+pub interface Component {
+    fn ui_instance(own self): Mounted
+}
+
+/// A parent's handler, as the component sees it: calling it queues the parent's handler with a
+/// copy of the value, to run right after the component's own handler. The parent gives a
+/// `fn(mut P, own T)`. `Event<void>` is `fn()`.
+pub type Event<T> = fn(T)
+
+/// The views a parent gave in the block after a component call, which the component places
+/// with `Slot(self.children)`.
+pub struct Children {
+    cell: shared mut SlotCell = shared mut SlotCell {}
+}
+
+struct SlotCell {
+    nodes: List<Node> = []
+}
+
+/// A component handed to the framework, its type hidden.
+pub struct Mounted {
+    inst: Box<any Instance>
+}
+
+/// What a component started alone by `ui.testing` sent to the parent it does not have.
+pub struct EventLog {
+    entries: List<String> = []
+}
+
+/// The way from a component call to the parent: the outbox its events queue the parent's
+/// handlers on, and the cell its children are lowered into.
+pub struct Link<P> {
+    outbox: shared mut Outbox<P>
+    slot: Children
+}
+
+struct Outbox<P> {
+    pending: List<fn(mut P)> = []
+}
+
+pub fn ui_link<P>(): Link<P> {
+    return Link<P> { outbox: shared mut Outbox<P> {}, slot: Children {} }
+}
+
+/// The `fn(T)` an event field holds: it queues the parent's handler with a copy of the value.
+pub fn ui_event<P, T>(link: Link<P>, own handler: fn(mut P, own T)): fn(T) {
+    const outbox = link.outbox
+    const h = shared handler
+    return (value) => {
+        const v = value.copy()
+        outbox.pending.push((mut p) => h(mut p, v.copy()))
+    }
+}
+
+pub fn ui_event_void<P>(link: Link<P>, own handler: fn(mut P)): fn() {
+    const outbox = link.outbox
+    const h = shared handler
+    return () => outbox.pending.push((mut p) => h(mut p))
+}
+
+pub fn ui_children<P>(link: Link<P>): Children {
+    return link.slot.copy()
+}
+
+/// An event no parent listens to.
+pub fn ui_unheard<T>(): fn(T) {
+    return (value) => {
+        _ = value
+    }
+}
+
+pub fn ui_unheard_void(): fn() {
+    return () => {}
+}
+
+/// Children when a parent gives none.
+pub fn ui_no_children(): Children {
+    return Children {}
+}
+
+/// An event of a component started alone: it is written down as `name(value)`.
+pub fn ui_log<T>(log: shared mut EventLog, name: str): fn(T) {
+    const l = log
+    const n = name.copy()
+    return (value) => {
+        const shown = "{[value.copy()]}"
+        l.entries.push("{n}({shown[1..shown.len - 1]})")
+    }
+}
+
+pub fn ui_log_void(log: shared mut EventLog, name: str): fn() {
+    const l = log
+    const n = name.copy()
+    return () => l.entries.push("{n}()")
+}
+
+/// Hands a component to the framework (`ui_instance`, written by the compiler).
+pub fn ui_mount<C>(own value: C, kind: str, own build: fn(C): View<C>, own props: fn(mut C, own C), own listen: fn(mut C, shared mut EventLog)): Mounted {
+    var b = Box.new(value)
+    var at: *C = null
+    unsafe {
+        at = &b.*
+    }
+    const inst = Inst<C> {
+        name: kind.copy(),
+        at: at,
+        holder: shared mut Holder<C> { boxed: b },
+        build: shared build,
+        props: shared props,
+        listen_fn: shared listen,
+        table: shared mut Table<C> {},
+    }
+    return Mounted { inst: Box.new(inst) }
+}
+
+/// A component, its type hidden, as the framework keeps it between builds.
+interface Instance {
+    fn same_kind(self, other: Box<any Instance>): bool
+    fn kind_name(self): String
+    fn target(self): *void
+    fn give_props(self, into: Box<any Instance>)
+    fn release(self): *void
+    fn render(self, mut rt: Runtime, path: str): Node
+    fn act(self, slot: i64)
+    fn edit(self, slot: i64, own text: String)
+    fn drain(self): bool
+    fn listen(self, log: shared mut EventLog)
+    fn effect_size(self, slot: i64): i64
+    fn accept_effect(self, slot: i64, value: *void)
+    fn apply_effect(self, slot: i64)
+}
+
+struct Holder<C> {
+    boxed: Box<C>? = None
+}
+
+struct Table<C> {
+    actions: List<fn(mut C)> = []
+    edits: List<fn(mut C, own String)> = []
+    links: List<Link<C>> = []
+    effects: List<EffectSlot<C>> = []
+}
+
+/// The type-hidden handle of a component: `at` is where the component is, in the box the
+/// holder owns (or, for the root, in the box its owner holds).
+struct Inst<C> implements Instance {
+    name: String
+    at: *C
+    holder: shared mut Holder<C>
+    build: shared fn(C): View<C>
+    props: shared fn(mut C, own C)
+    listen_fn: shared fn(mut C, shared mut EventLog)
+    table: shared mut Table<C>
+
+    fn same_kind(self, other: Box<any Instance>): bool {
+        return other.kind_name() == self.name
+    }
+
+    fn kind_name(self): String {
+        return self.name.copy()
+    }
+
+    fn target(self): *void {
+        unsafe {
+            return self.at as *void
+        }
+    }
+
+    /// Moves this new value's props into `into`, a kept component of the same type, whose
+    /// `@state` stays.
+    fn give_props(self, into: Box<any Instance>) {
+        unsafe {
+            const to = into.target() as *C
+            if self.holder.boxed != None {
+                (self.props)(mut to.*, unbox(take(mut self.holder.boxed)!))
+            }
+        }
+    }
+
+    /// The box holding the component, for an owner that keeps it itself (the root).
+    fn release(self): *void {
+        unsafe {
+            return &self.holder.boxed as *void
+        }
+    }
+
+    fn render(self, mut rt: Runtime, path: str): Node {
+        self.table.actions.clear()
+        self.table.edits.clear()
+        self.table.links.clear()
+        self.table.effects.clear()
+        var inner = Node {}
+        unsafe {
+            const view = (self.build)(self.at.*)
+            const cx = Lower<C> { at: self.at, owner: path.copy(), table: self.table }
+            inner = lower(view, cx, mut rt, "{path}/v")
+        }
+        var n = Node { kind: Component, path: path.copy(), owner: path.copy(), text: self.name.copy(), label: self.name.copy() }
+        n.style.grow = inner.style.grow
+        n.children.push(inner)
+        return n
+    }
+
+    fn act(self, slot: i64) {
+        unsafe {
+            self.table.actions[slot](mut self.at.*)
+        }
+    }
+
+    fn edit(self, slot: i64, own text: String) {
+        unsafe {
+            self.table.edits[slot](mut self.at.*, text)
+        }
+    }
+
+    /// Runs the handlers this component's children queued on it; whether there were any.
+    fn drain(self): bool {
+        var ran = false
+        for link in self.table.links {
+            while link.outbox.pending.len > 0 {
+                const pending = swap_out(mut link.outbox.pending, [])
+                for h in pending {
+                    unsafe {
+                        h(mut self.at.*)
+                    }
+                    ran = true
+                }
+            }
+        }
+        return ran
+    }
+
+    fn listen(self, log: shared mut EventLog) {
+        unsafe {
+            (self.listen_fn)(mut self.at.*, log)
+        }
+    }
+
+    fn effect_size(self, slot: i64): i64 {
+        return self.table.effects[slot].size
+    }
+
+    fn accept_effect(self, slot: i64, value: *void) {
+        (self.table.effects[slot].accept)(value)
+    }
+
+    fn apply_effect(self, slot: i64) {
+        unsafe {
+            (self.table.effects[slot].apply)(mut self.at.*)
+        }
+    }
+}
+
+/// `slot`'s value, leaving `None` there.
+fn take<T>(mut slot: T?): T? {
+    unsafe {
+        const p = &slot
+        const v = read_out(p)
+        p.* = None
+        return v
+    }
+}
+
+/// `place`'s value, leaving `with` there.
+fn swap_out<T>(mut place: T, own with: T): T {
+    unsafe {
+        const p = &place
+        const v = read_out(p)
+        p.* = with
+        return v
+    }
+}
+
+fn read_out<T>(p: *T): T {
+    unsafe {
+        return p.*
+    }
+}
+
+fn unbox<T>(own b: Box<T>): T {
+    return b.*
+}
+
+// ---- The retained tree: views lowered into nodes, whose handlers are slots of the component
+// that owns them, and whose identity is their path: their position among their parent's
+// children, or their `key`.
+
+/// A rectangle, in logical pixels.
+pub struct Rect {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+
+    pub fn contains(self, x: f64, y: f64): bool {
+        return x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+struct KeySlot {
+    chord: String
+    action: i64
+}
+
+struct Node {
+    kind: Kind = Plain
+    /// Its identity: `root/v/0/#12/1`.
+    path: String = ""
+    text: String = ""
+    label: String = ""
+    style: Style = Style {}
+    key: i64? = None
+    children: List<Node> = []
+    /// The component whose handlers its slots are, by path.
+    owner: String = ""
+    click: i64 = -1
+    change: i64 = -1
+    submit: i64 = -1
+    blur: i64 = -1
+    effect: i64 = -1
+    keys: List<KeySlot> = []
+    frame: Rect = Rect {}
+}
+
+struct Lower<S> {
+    at: *S
+    owner: String
+    table: shared mut Table<S>
+}
+
+fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
+    var n = Node { kind: v.kind, path: path.copy(), text: v.text, label: v.label, style: v.style, key: v.key, owner: cx.owner.copy() }
+    if v.click != None {
+        cx.table.actions.push(take(mut v.click)!)
+        n.click = cx.table.actions.len - 1
+    }
+    if v.change != None {
+        cx.table.edits.push(take(mut v.change)!)
+        n.change = cx.table.edits.len - 1
+    }
+    if v.submit != None {
+        cx.table.actions.push(take(mut v.submit)!)
+        n.submit = cx.table.actions.len - 1
+    }
+    if v.blur != None {
+        cx.table.actions.push(take(mut v.blur)!)
+        n.blur = cx.table.actions.len - 1
+    }
+    lower_keys(v.keys, cx, mut n)
+    match n.kind {
+        Component => {
+            // The parent lowers the children it gave, so their handlers are its own.
+            const link = take(mut v.link)!
+            const kids = lower_children(v.children, cx, mut rt, "{path}/@")
+            link.slot.cell.nodes = kids
+            cx.table.links.push(link)
+            return rt.mount(path, take(mut v.mounted)!)
+        }
+        Effect => {
+            cx.table.effects.push(take(mut v.effect)!)
+            n.effect = cx.table.effects.len - 1
+            rt.effects_seen.push(EffectRef { path: path.copy(), key: n.text.copy(), owner: cx.owner.copy(), slot: n.effect })
+            return n
+        }
+        List => {
+            const rows = take(mut v.rows)!
+            const rh = n.style.row_height
+            const count = rows.count
+            const total = count as f64 * rh
+            const viewport = math.min(n.style.height ?? total, n.style.max_height ?? total)
+            var offset = rt.scroll.get(path) ?? 0.0
+            const want = n.style.first_row
+            if want >= 0 {
+                if want as f64 * rh < offset {
+                    offset = want as f64 * rh
+                }
+                if (want + 1) as f64 * rh > offset + viewport {
+                    offset = (want + 1) as f64 * rh - viewport
+                }
+            }
+            offset = math.max(0.0, math.min(offset, math.max(0.0, total - viewport)))
+            rt.scroll[path.copy()] = offset
+            const first = math.floor(offset / rh) as i64
+            var last = math.ceil((offset + viewport) / rh) as i64
+            if last > count {
+                last = count
+            }
+            n.style.height = viewport
+            n.style.first_row = first
+            n.style.offset = offset
+            for i in first..last {
+                unsafe {
+                    const row = (rows.build)(cx.at.*, i)
+                    var r = lower(row, cx, mut rt, "{path}/#{i}")
+                    r.style.height = rh
+                    n.children.push(r)
+                }
+            }
+            return n
+        }
+        _ => {}
+    }
+    n.children = lower_children(v.children, cx, mut rt, path)
+    return n
+}
+
+fn lower_keys<S>(own keys: List<KeyBinding<S>>, cx: Lower<S>, mut n: Node) {
+    keys.reverse()
+    while keys.len > 0 {
+        const k = keys.pop()!
+        n.keys.push(KeySlot { chord: k.chord.copy(), action: cx.table.actions.len })
+        cx.table.actions.push(k.handler)
+    }
+}
+
+/// The nodes of `views`, children of the node at `path`: each named by its key, or else by
+/// its place. A `Slot` adds the nodes its component's parent gave; an `Effect` adds none.
+fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, path: str): List<Node> {
+    var out: List<Node> = []
+    var i = 0
+    views.reverse()
+    while views.len > 0 {
+        var v = views.pop()!
+        if v.kind == Slot {
+            const cell = take(mut v.slot)!
+            for kid in cell.cell.nodes {
+                out.push(kid.copy())
+            }
+            continue
+        }
+        const seg = if const k = v.key { "#{k}" } else { "{i}" }
+        i += 1
+        var p = "{path}/{seg}"
+        while out.iter().any((o) => o.path == p) {
+            p = "{p}~"
+        }
+        const n = lower(v, cx, mut rt, p)
+        if n.kind != Effect {
+            out.push(n)
+        }
+    }
+    return out
+}
+
+struct EffectRef {
+    path: String
+    key: String
+    owner: String
+    slot: i64
+}
+
+type Maybe<T> = T?
+
+// ---- Layout, behind a narrow interface: a tree of nodes with styles goes in, and a frame for
+// each node comes out, in the order of a walk that visits a node before its children. The
+// flexbox engine of the `layout` module replaces `compute` and keeps this interface.
+
+/// How a layout node places its children.
+pub enum Direction {
+    Column
+    Row
+    /// On top of each other.
+    Layer
+}
+
+/// A layout node's style: the subset of flexbox the elements use.
+pub struct LayoutStyle {
+    pub direction: Direction = Column
+    pub gap: f64 = 0
+    pub padding_top: f64 = 0
+    pub padding_right: f64 = 0
+    pub padding_bottom: f64 = 0
+    pub padding_left: f64 = 0
+    pub width: f64? = None
+    pub height: f64? = None
+    pub min_width: f64? = None
+    pub min_height: f64? = None
+    pub max_width: f64? = None
+    pub max_height: f64? = None
+    pub grow: f64 = 0
+    /// Where children go across the direction (`Stretch` fills).
+    pub align: Align = Stretch
+    /// Where they go along it, when none grows.
+    pub justify: Justify = Start
+}
+
+pub struct LayoutNode {
+    pub style: LayoutStyle = LayoutStyle {}
+    /// A leaf's own size, measured (text): its size when the style gives none.
+    pub measured: Size? = None
+    pub children: List<LayoutNode> = []
+}
+
+pub struct Size {
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+/// A node's place: `x` and `y` from its parent's top left corner.
+pub struct Frame {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+/// Lays out `root` in a space of `available`: a frame for each node, the root first and each
+/// node before its children.
+pub fn compute(root: LayoutNode, available: Size): List<Frame> {
+    var out: List<Frame> = []
+    const w = root.style.width ?? available.width
+    const h = root.style.height ?? available.height
+    place(root, 0, 0, clamp_w(root.style, w), clamp_h(root.style, h), mut out)
+    return out
+}
+
+fn clamp_w(s: LayoutStyle, w: f64): f64 {
+    var v = w
+    if const m = s.max_width {
+        v = math.min(v, m)
+    }
+    if const m = s.min_width {
+        v = math.max(v, m)
+    }
+    return v
+}
+
+fn clamp_h(s: LayoutStyle, h: f64): f64 {
+    var v = h
+    if const m = s.max_height {
+        v = math.min(v, m)
+    }
+    if const m = s.min_height {
+        v = math.max(v, m)
+    }
+    return v
+}
+
+/// A node's size from its content, before any growing or stretching.
+fn intrinsic(n: LayoutNode): Size {
+    const s = n.style
+    var w = 0.0
+    var h = 0.0
+    if const m = n.measured {
+        w = m.width
+        h = m.height
+    } else {
+        var count = 0
+        for c in n.children {
+            const k = intrinsic(c)
+            match s.direction {
+                Column => {
+                    w = math.max(w, k.width)
+                    h += k.height
+                }
+                Row => {
+                    w += k.width
+                    h = math.max(h, k.height)
+                }
+                Layer => {
+                    w = math.max(w, k.width)
+                    h = math.max(h, k.height)
+                }
+            }
+            count += 1
+        }
+        if count > 1 {
+            match s.direction {
+                Column => h += s.gap * (count - 1) as f64
+                Row => w += s.gap * (count - 1) as f64
+                Layer => {}
+            }
+        }
+        w += s.padding_left + s.padding_right
+        h += s.padding_top + s.padding_bottom
+    }
+    return Size { width: clamp_w(s, s.width ?? w), height: clamp_h(s, s.height ?? h) }
+}
+
+fn place(n: LayoutNode, x: f64, y: f64, w: f64, h: f64, mut out: List<Frame>) {
+    out.push(Frame { x: x, y: y, width: w, height: h })
+    const s = n.style
+    const cx = s.padding_left
+    const cy = s.padding_top
+    const cw = math.max(0.0, w - s.padding_left - s.padding_right)
+    const ch = math.max(0.0, h - s.padding_top - s.padding_bottom)
+    const count = n.children.len
+    if count == 0 {
+        return
+    }
+    if s.direction == Layer {
+        for c in n.children {
+            const k = intrinsic(c)
+            const cw2 = if s.align == Stretch && c.style.width == None { cw } else { k.width }
+            const ch2 = if s.align == Stretch && c.style.height == None { ch } else { k.height }
+            const (ox, oy) = match s.align {
+                Center => ((cw - cw2) / 2, (ch - ch2) / 2)
+                End => (cw - cw2, ch - ch2)
+                _ => (0.0, 0.0)
+            }
+            place(c, cx + ox, cy + oy, clamp_w(c.style, cw2), clamp_h(c.style, ch2), mut out)
+        }
+        return
+    }
+    const column = s.direction == Column
+    const main = if column { ch } else { cw }
+    const cross = if column { cw } else { ch }
+    var sizes: List<Size> = []
+    var used = s.gap * (count - 1) as f64
+    var grow = 0.0
+    for c in n.children {
+        const k = intrinsic(c)
+        used += if column { k.height } else { k.width }
+        grow += c.style.grow
+        sizes.push(k)
+    }
+    const free = main - used
+    var pos = 0.0
+    var between = s.gap
+    if grow == 0 && free > 0 {
+        match s.justify {
+            Center => pos = free / 2
+            End => pos = free
+            SpaceBetween => {
+                if count > 1 {
+                    between += free / (count - 1) as f64
+                }
+            }
+            SpaceAround => {
+                pos = free / (count * 2) as f64
+                between += free / count as f64
+            }
+            Start => {}
+        }
+    }
+    for i, c in n.children {
+        const k = sizes[i]
+        var along = if column { k.height } else { k.width }
+        if grow > 0 && c.style.grow > 0 {
+            along = math.max(0.0, along + free * c.style.grow / grow)
+        }
+        var across = if column { k.width } else { k.height }
+        const fixed_across = if column { c.style.width != None } else { c.style.height != None }
+        if s.align == Stretch && !fixed_across {
+            across = cross
+        }
+        const off = match s.align {
+            Center => (cross - across) / 2
+            End => cross - across
+            _ => 0.0
+        }
+        if column {
+            place(c, cx + off, cy + pos, clamp_w(c.style, across), clamp_h(c.style, along), mut out)
+        } else {
+            place(c, cx + pos, cy + off, clamp_w(c.style, along), clamp_h(c.style, across), mut out)
+        }
+        pos += along + between
+    }
+}
+
+// ---- From nodes to layout nodes and back.
+
+/// The placeholder size of a line of text, until there are fonts.
+fn text_size(text: str, size: f64): Size {
+    return Size { width: text.chars().count() as f64 * size / 2, height: size + 4 }
+}
+
+fn font_size(n: Node): f64 {
+    return n.style.size ?? style_size(n.style.text_style)
+}
+
+fn layout_style(n: Node): LayoutStyle {
+    const s = n.style
+    var l = LayoutStyle {
+        gap: s.gap,
+        padding_top: s.padding_top,
+        padding_right: s.padding_right,
+        padding_bottom: s.padding_bottom,
+        padding_left: s.padding_left,
+        width: s.width,
+        height: s.height,
+        min_width: s.min_width,
+        min_height: s.min_height,
+        max_width: s.max_width,
+        max_height: s.max_height,
+        grow: s.grow,
+        align: s.align,
+        justify: s.justify,
+    }
+    match n.kind {
+        Row => l.direction = Row
+        Stack | Component => l.direction = Layer
+        Window => {
+            l.width = None
+            l.height = None
+        }
+        Checkbox | Switch => {
+            l.direction = Row
+            l.gap = 8
+            l.align = Center
+        }
+        _ => {}
+    }
+    return l
+}
+
+/// The layout node for `n`; popovers are left out of the flow and added to `layers`.
+fn layout_node(n: Node, mut layers: List<String>): LayoutNode {
+    var l = LayoutNode { style: layout_style(n) }
+    match n.kind {
+        Text => l.measured = text_size(n.text, font_size(n))
+        Button => {
+            const t = text_size(n.text, 14)
+            l.measured = Size { width: t.width + n.style.padding_left + n.style.padding_right, height: t.height + n.style.padding_top + n.style.padding_bottom }
+        }
+        TextField => {
+            const shown = if n.text.len > 0 { text_size(n.text, 14) } else { text_size(n.label, 14) }
+            l.measured = Size { width: math.max(160.0, shown.width + 16), height: 30 }
+        }
+        Checkbox | Switch => {
+            const t = text_size(n.text, 14)
+            const box_w = if n.kind == Switch { 28.0 } else { 16.0 }
+            l.measured = Size { width: box_w + 8 + t.width, height: math.max(18.0, t.height) }
+        }
+        Spacer => l.measured = Size {}
+        Divider => l.measured = Size { width: 1, height: 1 }
+        Spinner | Icon | IconButton => l.measured = Size { width: n.style.width ?? 16, height: n.style.height ?? 16 }
+        _ => {}
+    }
+    for c in n.children {
+        if c.kind == Popover {
+            layers.push(c.path.copy())
+            continue
+        }
+        l.children.push(layout_node(c, mut layers))
+    }
+    return l
+}
+
+/// Gives each node of `n`, not in a popover, its frame from `frames`, from position `at`.
+fn assign(mut n: Node, frames: [Frame], mut at: i64, ox: f64, oy: f64) {
+    const f = frames[at]
+    n.frame = Rect { x: ox + f.x, y: oy + f.y, width: f.width, height: f.height }
+    at += 1
+    const (x, y) = (n.frame.x, n.frame.y)
+    for mut c in n.children {
+        if c.kind == Popover {
+            continue
+        }
+        assign(mut c, frames, mut at, x, y)
+    }
+}
+
+// ---- The scene: what painting gives, a flat list of draw commands in the order they are
+// drawn. Most rendering tests compare its text form.
+
+/// A draw command.
+pub enum Command {
+    /// A rectangle: its fill, its border and the border's width, and the radius of its corners.
+    Quad(rect: Rect, fill: Rgba?, border: Rgba?, border_width: f64, radius: f64)
+    /// A blurred shadow under a rectangle.
+    Shadow(rect: Rect, radius: f64, blur: f64, color: Rgba)
+    /// Blurs what is drawn behind a rectangle.
+    Backdrop(rect: Rect, radius: f64, blur: f64)
+    /// A placeholder for a line of glyphs, until there are fonts.
+    Glyphs(rect: Rect, color: Rgba, size: f64, text: String)
+}
+
+pub struct Scene {
+    pub commands: List<Command> = []
+}
+
+fn px(v: f64): i64 {
+    return math.round(v) as i64
+}
+
+fn channel(v: f64): i64 {
+    return math.round(math.min(1.0, math.max(0.0, v)) * 255) as i64
+}
+
+fn hex_color(c: Rgba): String {
+    return "#{channel(c.r):02x}{channel(c.g):02x}{channel(c.b):02x}{channel(c.a):02x}"
+}
+
+fn rect_text(r: Rect): String {
+    return "{px(r.x)} {px(r.y)} {px(r.width)} {px(r.height)}"
+}
+
+/// The scene as text, a command a line: stable, readable in a diff, and the same everywhere.
+pub fn dump(scene: Scene): String {
+    var out: String = ""
+    for c in scene.commands {
+        match c {
+            Quad(r, fill, border, bw, radius) => {
+                out.push("quad {rect_text(r)}")
+                if const f = fill {
+                    out.push(" fill={hex_color(f)}")
+                }
+                if const b = border {
+                    out.push(" border={hex_color(b)}/{px(bw)}")
+                }
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+            }
+            Shadow(r, radius, blur, color) => out.push("shadow {rect_text(r)} radius={px(radius)} blur={px(blur)} color={hex_color(color)}")
+            Backdrop(r, radius, blur) => out.push("backdrop {rect_text(r)} radius={px(radius)} blur={px(blur)}")
+            Glyphs(r, color, size, text) => out.push("text {rect_text(r)} {hex_color(color)} size={px(size)} \"{text}\"")
+        }
+        out.push("\n")
+    }
+    return out
+}
+
+fn either(a: Rgba?, b: Rgba?): Rgba? {
+    if const x = a {
+        return x
+    }
+    return b
+}
+
+fn mix(a: Rgba, alpha: f64): Rgba {
+    return Rgba { r: a.r, g: a.g, b: a.b, a: a.a * alpha }
+}
+
+// ---- The runtime: the components it keeps, the tree, the element state that belongs to the
+// screen (hover, press, focus, scroll offsets), input, and frames.
+
+/// One window of a program, run without a screen.
+struct Runtime {
+    width: f64 = 800
+    height: f64 = 600
+    sized: bool = false
+    theme: Theme = Theme {}
+    instances: Map<String, Box<any Instance>> = Map<String, Box<any Instance>> {}
+    tree: Node = Node {}
+    built: bool = false
+    /// The components rendered by the build in progress.
+    seen: Set<String> = Set<String> {}
+    /// How many times each component's view was built.
+    builds: Map<String, i64> = Map<String, i64> {}
+    /// Components whose handlers ran since the last build.
+    dirty: List<String> = []
+    layers: List<String> = []
+    pointer_x: f64 = -1
+    pointer_y: f64 = -1
+    hover: String = ""
+    pressed: String = ""
+    focus: String = ""
+    /// The elements with `autofocus` that were on screen at the last frame.
+    autofocused: Set<String> = Set<String> {}
+    scroll: Map<String, f64> = Map<String, f64> {}
+    /// The effects in the view, and those whose results were given: (path, key).
+    effects_seen: List<EffectRef> = []
+    finished: List<(String, String)> = []
+    log: shared mut EventLog = shared mut EventLog {}
+    frames: i64 = 0
+
+    /// Places a component at `path`: the one kept there, given the new value's props, or the
+    /// new one when there was none of its type. Then builds its view.
+    fn mount(mut self, path: str, own m: Mounted): Node {
+        var inst = unmount(m)
+        if self.instances.contains(path) {
+            const old = self.instances[path].copy()
+            if old.same_kind(inst) {
+                inst.give_props(old)
+                inst = old
+            }
+        }
+        self.instances[path.copy()] = inst.copy()
+        self.seen.insert(path.copy())
+        self.builds[path.copy()] = (self.builds.get(path) ?? 0) + 1
+        return inst.render(mut self, path)
+    }
+
+    /// Builds what changed: every view from the root's, or only the views of the components
+    /// whose handlers ran, and the components inside them.
+    fn rebuild(mut self) {
+        if !self.built || self.dirty.contains("root") {
+            self.full_build()
+        } else {
+            var done: List<String> = []
+            const dirty = swap_out(mut self.dirty, [])
+            for d in dirty {
+                if done.iter().any((x) => under(d, x)) || !self.instances.contains(d) {
+                    continue
+                }
+                // A component placed among the children its parent gave another is built by
+                // that parent.
+                if d.contains("/@") {
+                    self.full_build()
+                    return
+                }
+                self.build_at(d)
+                done.push(d.copy())
+            }
+        }
+        self.dirty.clear()
+        self.forget_effects()
+        self.autofocus()
+        self.layout()
+    }
+
+    /// An element with `autofocus: true` takes the focus when it appears.
+    fn autofocus(mut self) {
+        var asking: List<String> = []
+        autofocus_paths(self.tree, mut asking)
+        var fresh: Set<String> = Set<String> {}
+        var take: String = ""
+        for p in asking {
+            if !self.autofocused.contains(p) && take.len == 0 {
+                take = p.copy()
+            }
+            fresh.insert(p.copy())
+        }
+        self.autofocused = fresh
+        if take.len > 0 {
+            self.set_focus(take)
+        }
+    }
+
+    fn full_build(mut self) {
+        self.seen.clear()
+        self.effects_seen.clear()
+        const root = self.instances["root"].copy()
+        self.seen.insert("root")
+        self.builds["root"] = (self.builds.get("root") ?? 0) + 1
+        self.tree = root.render(mut self, "root")
+        self.built = true
+        self.prune("")
+        self.dirty.clear()
+    }
+
+    fn build_at(mut self, path: str) {
+        self.seen.clear()
+        self.effects_seen.retain((e) => !under(e.path, path))
+        const inst = self.instances[path].copy()
+        self.builds[path.copy()] = (self.builds.get(path) ?? 0) + 1
+        self.seen.insert(path.copy())
+        const n = inst.render(mut self, path)
+        var trail: List<i64> = []
+        if find_path(self.tree, path, mut trail) {
+            put(mut self.tree, trail, 0, n)
+        }
+        self.prune(path)
+    }
+
+    /// Drops the components under `path` that the last build did not place.
+    fn prune(mut self, path: str) {
+        var gone: List<String> = []
+        for p in self.instances.keys() {
+            if (path.len == 0 || under(p, path)) && !self.seen.contains(p) {
+                gone.push(p.copy())
+            }
+        }
+        for p in gone {
+            self.instances.remove(p)
+        }
+        if self.focus.len > 0 && !has_node(self.tree, self.focus) {
+            self.focus = ""
+        }
+    }
+
+    fn forget_effects(mut self) {
+        const seen = swap_out(mut self.effects_seen, [])
+        self.finished.retain((f) => seen.iter().any((e) => e.path == f.0 && e.key == f.1))
+        self.effects_seen = seen
+    }
+
+    fn layout(mut self) {
+        if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+            const w = self.tree.children[0].style
+            self.width = w.width ?? self.width
+            self.height = w.height ?? self.height
+        }
+        var layers: List<String> = []
+        const root = layout_node(self.tree, mut layers)
+        const frames = compute(root, Size { width: self.width, height: self.height })
+        var at = 0
+        assign(mut self.tree, frames, mut at, 0, 0)
+        self.layers = layers
+        for p in self.layers {
+            var trail: List<i64> = []
+            if !find_path(self.tree, p, mut trail) {
+                continue
+            }
+            var unused: List<String> = []
+            const pop = node_at(self.tree, trail, 0)
+            // A layer is as tall as its content: it is laid out as the only child of a column
+            // the size of the window, which places it at the top and leaves its height alone.
+            var pl = layout_node(pop, mut unused)
+            pl.style.width = math.min(pop.style.width ?? 480, self.width)
+            const holder = LayoutNode { style: LayoutStyle { align: Start }, children: [pl] }
+            const all = compute(holder, Size { width: self.width, height: self.height })
+            const pf = all[1..all.len]
+            const x = (self.width - pf[0].width) / 2
+            const y = pop.style.top ?? 64.0
+            var k = 0
+            assign_at(mut self.tree, trail, 0, pf, mut k, x, y)
+        }
+        self.frames += 1
+    }
+
+    // ---- Input from the platform.
+
+    /// The node under a point: in the topmost layer that holds it, the deepest one that
+    /// takes input.
+    fn hit(self, x: f64, y: f64): String {
+        var i = self.layers.len - 1
+        while i >= 0 {
+            var trail: List<i64> = []
+            if find_path(self.tree, self.layers[i], mut trail) {
+                const pop = node_at(self.tree, trail, 0)
+                if pop.frame.contains(x, y) {
+                    return hit_in(pop, x, y) ?? pop.path.copy()
+                }
+            }
+            i -= 1
+        }
+        return hit_in(self.tree, x, y) ?? ""
+    }
+
+    fn pointer_move(mut self, x: f64, y: f64) {
+        self.pointer_x = x
+        self.pointer_y = y
+        self.hover = self.hit(x, y)
+    }
+
+    fn pointer_down(mut self, x: f64, y: f64) {
+        self.pointer_move(x, y)
+        // A click outside the topmost popover dismisses it, and goes no further.
+        if self.layers.len > 0 {
+            const top = self.layers[self.layers.len - 1].copy()
+            if !under(self.hover, top) {
+                if const n = find(self.tree, top) {
+                    self.run_action(n.owner, n.click)
+                }
+                self.pressed = ""
+                return
+            }
+        }
+        self.pressed = self.hover.copy()
+        const target = self.hover.copy()
+        self.set_focus(focusable_at(self.tree, target))
+    }
+
+    fn pointer_up(mut self, x: f64, y: f64) {
+        self.pointer_move(x, y)
+        const pressed = swap_out(mut self.pressed, "")
+        if pressed.len == 0 || pressed != self.hover {
+            return
+        }
+        if const n = find(self.tree, pressed) {
+            if !n.style.disabled && n.click >= 0 && n.kind != Popover {
+                self.run_action(n.owner, n.click)
+            }
+        }
+    }
+
+    fn set_focus(mut self, path: str) {
+        if path == self.focus {
+            return
+        }
+        const was = swap_out(mut self.focus, path.copy())
+        if was.len > 0 {
+            if const n = find(self.tree, was) {
+                if n.blur >= 0 {
+                    self.run_action(n.owner, n.blur)
+                }
+            }
+        }
+    }
+
+    /// A key, written as a chord: `"enter"`, `"up"`, `"cmd-k"`, `"shift-tab"`.
+    fn key(mut self, chord: str) {
+        // Bindings first, from the focused element out to the window; with nothing focused,
+        // the window's own.
+        const window = if self.tree.children.len > 0 { self.tree.children[0].path.copy() } else { self.tree.path.copy() }
+        var at = if self.focus.len > 0 { self.focus.copy() } else { window }
+        var trail: List<i64> = []
+        if find_path(self.tree, at, mut trail) {
+            var depth = trail.len
+            while depth >= 0 {
+                const n = node_at(self.tree, trail[0..depth], 0)
+                for k in n.keys {
+                    if k.chord == chord {
+                        const owner = n.owner.copy()
+                        const action = k.action
+                        self.run_action(owner, action)
+                        return
+                    }
+                }
+                depth -= 1
+            }
+        }
+        if chord == "tab" || chord == "shift-tab" {
+            self.move_focus(chord == "tab")
+            return
+        }
+        const f = find(self.tree, self.focus) ?? return
+        match f.kind {
+            TextField => {
+                if chord == "enter" && f.submit >= 0 {
+                    self.run_action(f.owner, f.submit)
+                } else if chord == "backspace" && f.text.len > 0 && f.change >= 0 {
+                    const chars: List<char> = f.text.chars().to_list()
+                    var text: String = ""
+                    for i in 0..chars.len - 1 {
+                        text.push_char(chars[i])
+                    }
+                    self.run_edit(f.owner, f.change, text)
+                }
+            }
+            Button | IconButton | Checkbox | Switch | Pressable => {
+                if (chord == "enter" || chord == "space") && f.click >= 0 && !f.style.disabled {
+                    self.run_action(f.owner, f.click)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn move_focus(mut self, forward: bool) {
+        var all: List<String> = []
+        focusables(self.tree, mut all)
+        if all.len == 0 {
+            return
+        }
+        var i = -1
+        for j, p in all {
+            if p == self.focus {
+                i = j
+            }
+        }
+        const next = if forward { (i + 1) % all.len } else if i <= 0 { all.len - 1 } else { i - 1 }
+        self.set_focus(all[next])
+    }
+
+    /// Text typed into the focused field, as if it were typed after what it shows. A line
+    /// break presses Enter.
+    fn type_text(mut self, text: str) {
+        for c in text.chars() {
+            if c == '\n' {
+                self.key("enter")
+                self.rebuild()
+                continue
+            }
+            const f = find(self.tree, self.focus) ?? return
+            if f.kind != TextField || f.change < 0 || f.style.disabled {
+                return
+            }
+            var t = f.text.copy()
+            t.push_char(c)
+            self.run_edit(f.owner, f.change, t)
+            self.rebuild()
+        }
+    }
+
+    // ---- Handlers.
+
+    fn run_action(mut self, owner: str, slot: i64) {
+        if slot < 0 || !self.instances.contains(owner) {
+            return
+        }
+        const inst = self.instances[owner].copy()
+        inst.act(slot)
+        self.settle(owner)
+    }
+
+    fn run_edit(mut self, owner: str, slot: i64, own text: String) {
+        if slot < 0 || !self.instances.contains(owner) {
+            return
+        }
+        const inst = self.instances[owner].copy()
+        inst.edit(slot, text)
+        self.settle(owner)
+    }
+
+    /// After a handler of the component at `owner` ran: the handlers its events queued run,
+    /// innermost component first, and each component that ran one is built again.
+    fn settle(mut self, owner: str) {
+        self.dirty.push(owner.copy())
+        var at = owner.copy()
+        while true {
+            const parent = parent_component(self, at) ?? break
+            const inst = self.instances[parent].copy()
+            if inst.drain() {
+                self.dirty.push(parent.copy())
+            }
+            at = parent
+        }
+    }
+
+    /// The keys of the effects in the view whose results have not been given.
+    fn pending_effects(self): List<String> {
+        var out: List<String> = []
+        for e in self.effects_seen {
+            if !self.finished.iter().any((f) => f.0 == e.path && f.1 == e.key) {
+                out.push(e.key.copy())
+            }
+        }
+        return out
+    }
+
+    /// Gives the effect with `key` its result, from where `value` points (a `T?`, which it
+    /// leaves `None`), and runs its `then` handler.
+    fn finish_effect(mut self, key: str, value: *void, size: i64) {
+        var at = -1
+        for i, e in self.effects_seen {
+            if e.key == key && !self.finished.iter().any((f) => f.0 == e.path && f.1 == e.key) {
+                at = i
+            }
+        }
+        if at < 0 {
+            panic("no effect with key \"{key}\" is waiting for its result; those waiting are {self.pending_effects()}")
+        }
+        const e = self.effects_seen[at].copy()
+        const inst = self.instances[e.owner].copy()
+        if inst.effect_size(e.slot) != size {
+            panic("the result given to the effect \"{key}\" is not of the type its task gives")
+        }
+        inst.accept_effect(e.slot, value)
+        self.finished.push((e.path.copy(), e.key.copy()))
+        inst.apply_effect(e.slot)
+        self.settle(e.owner)
+    }
+
+    /// The scene of the window as it is now.
+    fn paint(self): Scene {
+        var scene = Scene {}
+        paint_node(self, self.tree, mut scene)
+        for p in self.layers {
+            if const n = find(self.tree, p) {
+                paint_layer(self, n, mut scene)
+            }
+        }
+        return scene
+    }
+}
+
+fn unmount(own m: Mounted): Box<any Instance> {
+    return m.inst
+}
+
+fn under(path: str, root: str): bool {
+    return path == root || (path.starts_with(root) && path.len > root.len && path[root.len] == 47)
+}
+
+/// The component that placed the one at `path`: the nearest component above it.
+fn parent_component(rt: Runtime, path: str): String? {
+    var p = path.copy()
+    while true {
+        const cut = last_slash(p) ?? return None
+        p = p[0..cut].copy()
+        if p.ends_with("/@") {
+            p = p[0..p.len - 2].copy()
+            // Children given by a parent belong to that parent, which placed the component
+            // they were given to.
+            if const owner = parent_component(rt, p) {
+                return owner
+            }
+            return None
+        }
+        if rt.instances.contains(p) {
+            return p
+        }
+    }
+    return None
+}
+
+fn last_slash(p: str): i64? {
+    var i = p.len - 1
+    while i >= 0 {
+        if p[i] == 47 {
+            return i
+        }
+        i -= 1
+    }
+    return None
+}
+
+fn find_path(n: Node, path: str, mut trail: List<i64>): bool {
+    if n.path == path {
+        return true
+    }
+    for i, c in n.children {
+        if find_path(c, path, mut trail) {
+            trail.insert(0, i)
+            return true
+        }
+    }
+    return false
+}
+
+fn node_at(n: Node, trail: [i64], at: i64): Node {
+    if at >= trail.len {
+        return n.copy()
+    }
+    return node_at(n.children[trail[at]], trail, at + 1)
+}
+
+fn put(mut n: Node, trail: [i64], at: i64, own with: Node) {
+    if at >= trail.len {
+        n = with
+        return
+    }
+    put(mut n.children[trail[at]], trail, at + 1, with)
+}
+
+fn assign_at(mut n: Node, trail: [i64], at: i64, frames: [Frame], mut k: i64, x: f64, y: f64) {
+    if at >= trail.len {
+        assign_layer(mut n, frames, mut k, x, y)
+        return
+    }
+    assign_at(mut n.children[trail[at]], trail, at + 1, frames, mut k, x, y)
+}
+
+/// `assign` for a popover, whose own frame is placed at `x`, `y` in the window.
+fn assign_layer(mut n: Node, frames: [Frame], mut at: i64, x: f64, y: f64) {
+    const f = frames[at]
+    n.frame = Rect { x: x, y: y, width: f.width, height: f.height }
+    at += 1
+    for mut c in n.children {
+        if c.kind == Popover {
+            continue
+        }
+        assign(mut c, frames, mut at, x, y)
+    }
+}
+
+fn find(n: Node, path: str): Node? {
+    if path.len == 0 {
+        return None
+    }
+    if n.path == path {
+        return n.copy()
+    }
+    for c in n.children {
+        if under(path, c.path) || c.kind == Component || path.contains("/@") {
+            if const f = find(c, path) {
+                return f
+            }
+        }
+    }
+    return None
+}
+
+fn has_node(n: Node, path: str): bool {
+    return find(n, path) != None
+}
+
+fn takes_input(n: Node): bool {
+    return (n.click >= 0 && n.kind != Popover) || n.kind == TextField
+}
+
+fn hit_in(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if c.kind != Popover {
+            if const p = hit_in(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if takes_input(n) && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+/// The element that takes focus when `path` is clicked: it, or the nearest above it.
+fn focusable_at(n: Node, path: str): String {
+    var best: String = ""
+    var trail: List<i64> = []
+    if path.len == 0 || !find_path(n, path, mut trail) {
+        return best
+    }
+    var cur = n.copy()
+    for i in trail {
+        cur = cur.children[i].copy()
+        if focusable(cur) {
+            best = cur.path.copy()
+        }
+    }
+    return best
+}
+
+fn autofocus_paths(n: Node, mut out: List<String>) {
+    if n.style.autofocus && focusable(n) {
+        out.push(n.path.copy())
+    }
+    for c in n.children {
+        autofocus_paths(c, mut out)
+    }
+}
+
+fn focusable(n: Node): bool {
+    return !n.style.disabled && (n.kind == TextField || (n.click >= 0 && n.kind != Popover))
+}
+
+fn focusables(n: Node, mut out: List<String>) {
+    if focusable(n) {
+        out.push(n.path.copy())
+    }
+    for c in n.children {
+        focusables(c, mut out)
+    }
+}
+
+fn paint_layer(rt: Runtime, n: Node, mut scene: Scene) {
+    const r = n.frame
+    scene.commands.push(Shadow(r, n.style.radius, 24, rt.theme.shadow))
+    if n.style.blur > 0 {
+        scene.commands.push(Backdrop(r, n.style.radius, n.style.blur))
+    }
+    paint_node(rt, n, mut scene)
+}
+
+fn text_color(rt: Runtime, n: Node, otherwise: Rgba): Rgba {
+    if const c = n.style.color {
+        return resolve(rt.theme, c)
+    }
+    return otherwise
+}
+
+fn paint_node(rt: Runtime, n: Node, mut scene: Scene) {
+    const t = rt.theme
+    const r = n.frame
+    const hovered = rt.hover == n.path && !n.style.disabled
+    const pressed = rt.pressed == n.path && hovered
+    const focused = rt.focus == n.path
+    const fill = if const b = n.style.background { Some(resolve(t, b)) } else { None }
+    const border = if const b = n.style.border { Some(resolve(t, b)) } else { None }
+    match n.kind {
+        Window => {
+            const bg = if const b = n.style.background { resolve(t, b) } else { t.background }
+            scene.commands.push(Quad(r, bg, None, 0, 0))
+        }
+        Text => {
+            if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, n.style.radius))
+            }
+            const size = font_size(n)
+            const ts = text_size(n.text, size)
+            const at = Rect { x: r.x + n.style.padding_left, y: r.y + n.style.padding_top, width: ts.width, height: ts.height }
+            scene.commands.push(Glyphs(at, text_color(rt, n, t.foreground), size, n.text.copy()))
+        }
+        Button => {
+            const none: Rgba? = None
+            const (bg, fg, edge) = match n.style.button {
+                Primary => (Some(t.primary), t.on_primary, none)
+                Danger => (Some(t.danger), t.on_primary, none)
+                Ghost => (none, t.foreground, none)
+                Outline => (none, t.foreground, Some(t.border))
+                Secondary => (Some(t.surface), t.foreground, Some(t.border))
+            }
+            const edge2 = if focused { Some(t.accent) } else { either(border, edge) }
+            scene.commands.push(Quad(r, either(fill, bg), edge2, if focused { 2.0 } else { 1.0 }, n.style.radius))
+            overlay(rt, n, hovered, pressed, mut scene)
+            const ts = text_size(n.text, 14)
+            const at = Rect { x: r.x + (r.width - ts.width) / 2, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
+            const color = if n.style.disabled { t.muted } else { fg }
+            scene.commands.push(Glyphs(at, color, 14, n.text.copy()))
+        }
+        IconButton => {
+            const edge = if focused { Some(t.accent) } else { border }
+            if fill != None || edge != None {
+                scene.commands.push(Quad(r, fill, edge, if focused { 2.0 } else { 1.0 }, n.style.radius))
+            }
+            overlay(rt, n, hovered, pressed, mut scene)
+            const s = Rect { x: r.x + (r.width - 16) / 2, y: r.y + (r.height - 16) / 2, width: 16, height: 16 }
+            scene.commands.push(Glyphs(s, if n.style.disabled { t.muted } else { t.foreground }, 16, symbol_text(n.style.symbol)))
+        }
+        Icon => scene.commands.push(Glyphs(r, text_color(rt, n, t.foreground), r.height, symbol_text(n.style.symbol)))
+        Checkbox | Switch => {
+            const w = if n.kind == Switch { 28.0 } else { 16.0 }
+            const b = Rect { x: r.x, y: r.y + (r.height - 16) / 2, width: w, height: 16 }
+            const on = n.style.checked
+            const bg = if on { t.accent } else { t.surface }
+            const edge = if focused { t.accent } else { t.border }
+            scene.commands.push(Quad(b, bg, edge, if focused { 2.0 } else { 1.0 }, if n.kind == Switch { 8.0 } else { 4.0 }))
+            overlay(rt, Node { frame: b, style: Style { radius: 4 } }, hovered, pressed, mut scene)
+            if n.kind == Switch {
+                const knob = Rect { x: if on { b.x + 14 } else { b.x + 2 }, y: b.y + 2, width: 12, height: 12 }
+                scene.commands.push(Quad(knob, t.elevated, None, 0, 6))
+            } else if on {
+                scene.commands.push(Glyphs(Rect { x: b.x + 2, y: b.y + 1, width: 12, height: 14 }, t.on_primary, 12, "✓"))
+            }
+            const ts = text_size(n.text, 14)
+            const at = Rect { x: r.x + w + 8, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
+            scene.commands.push(Glyphs(at, if n.style.disabled { t.muted } else { t.foreground }, 14, n.text.copy()))
+        }
+        TextField => {
+            const edge = if focused { t.accent } else { border ?? t.border }
+            scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, n.style.radius))
+            const shown = if n.text.len > 0 { field_text(n) } else { n.label.copy() }
+            const ts = text_size(shown, 14)
+            const at = Rect { x: r.x + n.style.padding_left, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
+            scene.commands.push(Glyphs(at, if n.text.len > 0 { t.foreground } else { t.muted }, 14, shown))
+        }
+        Pressable => {
+            const bg = if n.style.selected { Some(mix(t.accent, 0.15)) } else { fill }
+            if bg != None || border != None {
+                scene.commands.push(Quad(r, bg, border, 1, n.style.radius))
+            }
+            overlay(rt, n, hovered, pressed, mut scene)
+        }
+        Spinner => scene.commands.push(Quad(r, None, t.accent, 2, r.width / 2))
+        Divider => scene.commands.push(Quad(r, fill ?? t.border, None, 0, 0))
+        Popover => scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, n.style.radius))
+        _ => {
+            if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, n.style.radius))
+            }
+        }
+    }
+    for c in n.children {
+        if c.kind != Popover {
+            paint_node(rt, c, mut scene)
+        }
+    }
+}
+
+/// What a text field shows: its text, or dots for a password.
+fn field_text(n: Node): String {
+    if n.style.field != Password {
+        return n.text.copy()
+    }
+    var dots: String = ""
+    for _ in n.text.chars() {
+        dots.push("•")
+    }
+    return dots
+}
+
+fn overlay(rt: Runtime, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
+    if pressed {
+        scene.commands.push(Quad(n.frame, rt.theme.pressed, None, 0, n.style.radius))
+    } else if hovered {
+        scene.commands.push(Quad(n.frame, rt.theme.hover, None, 0, n.style.radius))
+    }
+}
+
+fn symbol_text(s: Symbol?): String {
+    const name = match s {
+        Some(Trash) => "trash"
+        Some(Pencil) => "pencil"
+        Some(Star) => "star"
+        Some(Search) => "search"
+        Some(Plus) => "plus"
+        Some(Close) => "close"
+        Some(Chevron) => "chevron"
+        Some(Folder) => "folder"
+        Some(File) => "file"
+        Some(Terminal) => "terminal"
+        Some(Globe) => "globe"
+        None => "?"
+    }
+    return "[{name}]"
+}
+
+/// The tree with each node's frame, as text: one node a line, indented under its parent.
+fn layout_text(n: Node, depth: i64, mut out: String) {
+    const pad = "  ".repeat(depth)
+    var what = kind_name(n.kind).copy()
+    match n.kind {
+        Component => what = n.label.copy()
+        Text | Button | Checkbox | Switch | Window => what = "{what} \"{n.text}\""
+        TextField => what = "{what} \"{n.text}\" ({n.label})"
+        IconButton | Icon => what = "{what} ({n.label})"
+        _ => {}
+    }
+    if const k = n.key {
+        what = "{what} key={k}"
+    }
+    const f = n.frame
+    out.push("{pad}{what} {px(f.x)},{px(f.y)} {px(f.width)}x{px(f.height)}\n")
+    for c in n.children {
+        layout_text(c, depth + 1, mut out)
+    }
+}
+
+// ---- Running.
+
+/// Runs a program: builds its view, lays it out and paints the first frame. U0 has only the
+/// headless platform, which takes no input of its own, so `run` returns once the frame is
+/// painted; `ui.testing` drives a program with scripted input instead. With the environment
+/// variable `UNI_UI_DUMP` set to `layout` or `scene`, it prints that frame's layout or scene.
+pub fn run<C: Component>(own app: C) {
+    var rt = Runtime {}
+    const m = app.ui_instance()
+    rt.instances["root"] = m.inst
+    rt.rebuild()
+    const dump_what = os.env("UNI_UI_DUMP") ?? ""
+    if dump_what == "layout" {
+        var out: String = ""
+        layout_text(rt.tree, 0, mut out)
+        print(out)
+    } else if dump_what == "scene" {
+        print(dump(rt.paint()))
+    }
+}
+
+// ---- Testing (`ui.testing`, section 3.9): a component run with the headless platform, driven
+// by scripted input, inside a `test` block.
+
+/// A component under test: `root` is the component itself, which handlers change as they
+/// would on screen; `events` what it sent to the parent it does not have.
+pub struct Tester<C> {
+    pub root: Box<C>
+    pub events: List<String> = []
+    rt: Runtime
+
+    // ---- Finding elements.
+
+    /// Whether an element is on screen: by role and label, by the text it shows, or by key.
+    pub fn exists(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
+        return self.locate(role, label, text, key) != None
+    }
+
+    /// How many elements match.
+    pub fn count(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): i64 {
+        var found: List<Node> = []
+        matching(self.rt.tree, role, label, text, key, mut found)
+        return found.len
+    }
+
+    /// Where an element is, after layout.
+    pub fn frame_of(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): Rect {
+        return self.find_one(role, label, text, key, "frame_of").frame
+    }
+
+    /// The text an element shows: a text's, a button's label, a field's value.
+    pub fn text_of(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): String {
+        return self.find_one(role, label, text, key, "text_of").text.copy()
+    }
+
+    /// Stops the test unless some element shows exactly `text`.
+    pub fn expect_text(self, text: str) {
+        if !self.exists(text: text) {
+            var shown: List<String> = []
+            texts(self.rt.tree, mut shown)
+            panic("no element shows \"{text}\"; the texts shown are {shown}")
+        }
+    }
+
+    /// The path of the focused element, or `""`.
+    pub fn focused(self): String {
+        return self.rt.focus.copy()
+    }
+
+    /// Whether the element is under the pointer.
+    pub fn hovered(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
+        return self.rt.hover == self.find_one(role, label, text, key, "hovered").path
+    }
+
+    // ---- Input.
+
+    /// Moves the pointer to the middle of an element, presses and releases it there.
+    pub fn click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "click").frame
+        self.click_at(f.x + f.width / 2, f.y + f.height / 2)
+    }
+
+    /// Presses and releases the pointer at a point of the window.
+    pub fn click_at(mut self, x: f64, y: f64) {
+        self.rt.pointer_down(x, y)
+        self.frame()
+        self.rt.pointer_up(x, y)
+        self.frame()
+    }
+
+    /// Moves the pointer to the middle of an element.
+    pub fn hover(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "hover").frame
+        self.move_pointer(f.x + f.width / 2, f.y + f.height / 2)
+    }
+
+    pub fn move_pointer(mut self, x: f64, y: f64) {
+        self.rt.pointer_move(x, y)
+        self.frame()
+    }
+
+    /// Clicks a text field, then types `text` into it; a line break presses Enter.
+    pub fn type_text(mut self, role: Role? = None, label: str = "", key: i64? = None, text: str) {
+        self.click(role, label, "", key)
+        self.rt.type_text(text)
+        self.frame()
+    }
+
+    /// Presses a key or a chord: `"enter"`, `"tab"`, `"up"`, `"cmd-k"`, `"backspace"`.
+    pub fn press(mut self, chord: str) {
+        self.rt.key(chord)
+        self.frame()
+    }
+
+    /// Changes the window's size.
+    pub fn resize(mut self, width: f64, height: f64) {
+        self.rt.width = width
+        self.rt.height = height
+        self.rt.sized = true
+        self.frame()
+    }
+
+    /// Changes the theme, which repaints without building anything.
+    pub fn set_theme(mut self, theme: Theme) {
+        self.rt.theme = theme
+    }
+
+    /// Builds the whole view again, for changes made to `root` directly, and runs a frame.
+    pub fn refresh(mut self) {
+        self.rt.dirty.push("root")
+        self.frame()
+    }
+
+    /// Builds what changed, lays out, and starts the effects that appeared.
+    fn frame(mut self) {
+        self.rt.rebuild()
+        self.events = self.rt.log.entries.copy()
+    }
+
+    /// The keys of the effects on screen waiting for their results.
+    pub fn effects(self): List<String> {
+        return self.rt.pending_effects()
+    }
+
+    /// Gives the effect with `key` the result its task would give, as the task finishing
+    /// would: its `then` handler runs, and a frame. The value must be of the task's result
+    /// type.
+    pub fn finish_effect<T>(mut self, key: str, own value: T) {
+        var holder = Pending<T> { value: value }
+        unsafe {
+            self.rt.finish_effect(key, &holder.value as *void, size_of<T>())
+        }
+        self.frame()
+    }
+
+    // ---- What is on screen.
+
+    /// The layout: each element with its frame, one a line, indented under its parent.
+    pub fn layout(self): String {
+        var out: String = ""
+        layout_text(self.rt.tree, 0, mut out)
+        return out
+    }
+
+    /// The scene: the draw commands of a frame, one a line.
+    pub fn scene(self): String {
+        return dump(self.rt.paint())
+    }
+
+    /// Stops the test, showing both, unless the layout is `want`.
+    pub fn expect_layout(self, want: str) {
+        expect_same("layout", self.layout(), want)
+    }
+
+    /// Stops the test, showing both, unless the scene is `want`.
+    pub fn expect_scene(self, want: str) {
+        expect_same("scene", self.scene(), want)
+    }
+
+    /// How many times the views of components of type `name` were built, in all: a change to
+    /// one component builds that component's view and those inside it, not the window's.
+    pub fn builds(self, name: str): i64 {
+        var total = 0
+        for path, count in self.rt.builds {
+            if self.rt.instances.contains(path) && self.rt.instances[path].kind_name().ends_with(name) {
+                total += count
+            }
+        }
+        return total
+    }
+
+    /// How many frames were laid out.
+    pub fn frames(self): i64 {
+        return self.rt.frames
+    }
+
+    fn locate(self, role: Role?, label: str, text: str, key: i64?): Node? {
+        var found: List<Node> = []
+        matching(self.rt.tree, role, label, text, key, mut found)
+        if found.len == 0 {
+            return None
+        }
+        return found[0].copy()
+    }
+
+    fn find_one(self, role: Role?, label: str, text: str, key: i64?, what: str): Node {
+        var found: List<Node> = []
+        matching(self.rt.tree, role, label, text, key, mut found)
+        if found.len == 0 {
+            var shown: List<String> = []
+            texts(self.rt.tree, mut shown)
+            panic("`{what}` found no element with {describe(role, label, text, key)}; the texts shown are {shown}")
+        }
+        return found[0].copy()
+    }
+}
+
+/// Starts `root` alone, as `ui.testing.start` does.
+pub fn start_test<C: Component>(own root: C, width: f64? = None, height: f64? = None): Tester<C> {
+    var rt = Runtime {}
+    if const w = width {
+        rt.width = w
+        rt.sized = true
+    }
+    if const h = height {
+        rt.height = h
+        rt.sized = true
+    }
+    const m = root.ui_instance()
+    m.inst.listen(rt.log)
+    var boxed: Box<C>? = None
+    unsafe {
+        const slot = m.inst.release() as *Boxed<C>
+        boxed = take(mut slot.*)
+    }
+    rt.instances["root"] = m.inst
+    var t = Tester<C> { root: take(mut boxed)!, rt: rt }
+    t.frame()
+    return t
+}
+
+type Boxed<C> = Box<C>?
+
+fn expect_same(what: str, got: str, want: str) {
+    const g = got.trim()
+    const w = want.trim()
+    if g != w {
+        panic("the {what} is not the one expected\n--- got\n{g}\n--- want\n{w}\n")
+    }
+}
+
+fn role_of(k: Kind): Role {
+    return match k {
+        Button => Button
+        IconButton => IconButton
+        Text => Text
+        TextField => TextField
+        Checkbox | Switch => Checkbox
+        List => List
+        Pressable => Row
+        Icon => Image
+        Window => Window
+        _ => Group
+    }
+}
+
+fn describe(role: Role?, label: str, text: str, key: i64?): String {
+    var parts: List<String> = []
+    if const r = role {
+        parts.push("role {r}")
+    }
+    if label.len > 0 {
+        parts.push("label \"{label}\"")
+    }
+    if text.len > 0 {
+        parts.push("text \"{text}\"")
+    }
+    if const k = key {
+        parts.push("key {k}")
+    }
+    if parts.len == 0 {
+        return "nothing asked for".copy()
+    }
+    return parts.join(" and ")
+}
+
+fn matching(n: Node, role: Role?, label: str, text: str, key: i64?, mut out: List<Node>) {
+    var ok = n.kind != Component && n.kind != Effect
+    if const r = role {
+        ok = ok && role_of(n.kind) == r
+    }
+    if label.len > 0 {
+        ok = ok && n.label == label
+    }
+    if text.len > 0 {
+        ok = ok && n.text == text
+    }
+    if const k = key {
+        ok = ok && n.key == Some(k)
+    }
+    if ok && (role != None || label.len > 0 || text.len > 0 || key != None) {
+        out.push(n.copy())
+    }
+    for c in n.children {
+        matching(c, role, label, text, key, mut out)
+    }
+}
+
+fn texts(n: Node, mut out: List<String>) {
+    if n.text.len > 0 && n.kind != Component && n.kind != Effect && n.kind != Window {
+        out.push(n.text.copy())
+    }
+    for c in n.children {
+        texts(c, mut out)
+    }
+}

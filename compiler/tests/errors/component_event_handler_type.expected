@@ -1,0 +1,5 @@
+error[E0101]: expected `fn(mut App, own String)`, found `fn(mut App, own i64)`
+   --> compiler/tests/errors/component_event_handler_type.uni:17:31
+    |
+ 17 |             Search(on_search: (mut app, n: i64) => app.count += n)
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ an `fn(mut App, own String)` is needed here

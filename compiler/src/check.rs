@@ -9,6 +9,7 @@ use crate::ir::{self, Builtin, Coerce, ExprKind as K, LocalKind, ViewSource};
 use crate::source::{Source, Span};
 use crate::types::{fn_ty, mode_prefix, show, IntKind, Modes, Ty, TypeNames, I64};
 
+mod components;
 mod stability;
 
 // ---------- tables ----------
@@ -400,6 +401,16 @@ pub struct Checker<'a> {
     /// (module, module it imports as `@experimental import`): the first accepts the second's
     /// experimental items.
     experimental_imports: HashSet<(usize, usize)>,
+    /// The files of methods written for component types (`components.rs`).
+    generated_files: Vec<usize>,
+    /// `ui.Component`, once the standard library's `ui` is loaded: the interface, and the module.
+    ui_component: Option<(usize, usize)>,
+    /// Component types placed by a component call somewhere in the program (F5): their plain
+    /// fields are props, set by the parent.
+    placed: HashSet<usize>,
+    /// Changes to a component's plain fields through a `mut` parameter: (where, struct, field).
+    /// Each is E0409 if the component is placed by a parent.
+    prop_writes: Vec<(Span, usize, usize)>,
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -965,6 +976,10 @@ impl<'a> Checker<'a> {
             closure_home: (String::from("top"), 0),
             module_settings: vec![],
             experimental_imports: HashSet::new(),
+            generated_files: vec![],
+            ui_component: None,
+            placed: HashSet::new(),
+            prop_writes: vec![],
         }
     }
 
@@ -1033,6 +1048,14 @@ impl<'a> Checker<'a> {
                 self.file_module[f] = m;
             }
         }
+        // The methods written for component types belong to the module of the type.
+        for (m, module) in mods.iter().enumerate() {
+            for &lo in &module.generated {
+                let f = self.src.file_index(lo);
+                self.file_module[f] = m;
+                self.generated_files.push(f);
+            }
+        }
         self.module_settings = mods.iter().map(|m| m.settings).collect();
         self.stability_imports(mods);
         for (m, p) in progs.iter().enumerate() {
@@ -1046,6 +1069,7 @@ impl<'a> Checker<'a> {
         self.enter(0);
         self.resolve_bounds();
         self.resolve_interfaces();
+        self.find_ui_component();
         self.resolve_fields();
         self.compute_owned();
         self.check_recursive_types();
@@ -1053,6 +1077,7 @@ impl<'a> Checker<'a> {
         self.check_froms();
         self.check_stability_attrs(&progs);
         self.check_implements();
+        self.check_components();
         self.check_field_views();
         // Sized before the constants: a closure in one (an error) is a function too.
         self.out = (0..self.fns.len()).map(|_| None).collect();
@@ -1094,6 +1119,18 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        self.report_prop_writes();
+        // An error in the methods written for a component type comes from a mistake in the
+        // type, which is reported there; one found only there is the compiler's own.
+        if !self.generated_files.is_empty() {
+            let generated = self.generated_files.clone();
+            let src = self.src;
+            let inside = |d: &Diagnostic| generated.contains(&src.file_index(d.span.lo));
+            if self.diags.iter().any(|d| !inside(d)) {
+                self.diags.retain(|d| !inside(d));
+            }
+            self.warnings.retain(|d| !inside(d));
         }
         // Warnings come with the errors, or alone with a program that builds.
         let mut warnings = std::mem::take(&mut self.warnings);
@@ -1764,6 +1801,7 @@ impl<'a> Checker<'a> {
             Ty::Boxed(e) => Ty::Boxed(Box::new(self.subst(e, map))),
             Ty::Option(e) => Ty::Option(Box::new(self.subst(e, map))),
             Ty::Range(e) => Ty::Range(Box::new(self.subst(e, map))),
+            Ty::Ptr(e) => Ty::Ptr(Box::new(self.subst(e, map))),
             Ty::Result(a, b) => Ty::Result(Box::new(self.subst(a, map)), Box::new(self.subst(b, map))),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.subst(t, map)).collect()),
             Ty::Fn(ps, r, m) => fn_ty(ps.iter().map(|t| self.subst(t, map)).collect(), self.subst(r, map), *m),
@@ -1799,7 +1837,7 @@ impl<'a> Checker<'a> {
     fn mentions_params(&self, t: &Ty) -> bool {
         match t {
             Ty::Param(_) => true,
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) => self.mentions_params(e),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Ptr(e) => self.mentions_params(e),
             Ty::Result(a, b) => self.mentions_params(a) || self.mentions_params(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.mentions_params(t)),
             Ty::Fn(ps, r, _) => ps.iter().any(|t| self.mentions_params(t)) || self.mentions_params(r),
@@ -1890,6 +1928,11 @@ impl<'a> Checker<'a> {
                     let want = format!("{}{}{}", if m.blocking { "@blocking " } else { "" }, if m.is_async { "async " } else { "" }, want);
                     let (want_async, want_blocking) = (m.is_async, m.blocking);
                     let Some(&fid) = methods.get(&mname) else {
+                        // A component's methods are written by the compiler; one it could not
+                        // write for (a generic component) is reported as that.
+                        if Some(*i) == self.ui_component.map(|c| c.0) {
+                            continue;
+                        }
                         let mut d = Diagnostic::new("E0131", format!("`{}` does not define `{}`, which `{}` requires", tname, mname, iname), *ispan, format!("`{}` needs `{}`", iname, want))
                             .related(mspan, "required here")
                             .related(tspan, "add the method to this type");
@@ -4470,7 +4513,10 @@ impl<'a> Checker<'a> {
                 self.err(d);
                 false
             }
-            _ => true,
+            _ => {
+                self.note_prop_write(target, span);
+                true
+            }
         }
     }
 
@@ -4512,6 +4558,14 @@ impl<'a> Checker<'a> {
                 if target_view && self.is_owned(&ty) {
                     if self.category(&v) == Cat::Owned {
                         self.err(Diagnostic::new("E0305", "a view cannot take ownership of a new value", value.span, "this value would have no owner"));
+                    } else if let Some(owner) = self.shorter_owner(place_root(&place).unwrap(), &v) {
+                        // `name = other` with `other` declared in a block inside the one `name`
+                        // is declared in: `other` is freed at the end of that block.
+                        let (oname, odecl) = (self.cur.locals[owner].name.clone(), self.cur.locals[owner].decl);
+                        self.err(
+                            Diagnostic::new("E0305", format!("`{}` would refer to `{}`, which is freed at the end of its block", self.text(target.span), oname), value.span, format!("`{}` is a view, and is used after `{}` is gone", self.text(target.span), oname))
+                                .related(odecl, "declared here, in a block inside the view's"),
+                        );
                     }
                     v
                 } else if is_view_type(&ty) && !through_pointer(&place) && self.view_sources(&v).contains(&ViewSource::Temp) {
@@ -4547,6 +4601,23 @@ impl<'a> Checker<'a> {
             }
         };
         out.push(ir::Stmt::Assign { place, op, value: v, span: op_span });
+    }
+
+    /// For `view = value`: a local `value` is a view of (or is) that is declared in a block
+    /// nested inside the one where `view` is declared, so freed before `view` is.
+    fn shorter_owner(&self, view: usize, value: &ir::Expr) -> Option<usize> {
+        let depth = |id: usize| self.cur.scopes.iter().position(|s| s.contains(&id));
+        let vd = depth(view)?;
+        let mut owners = vec![];
+        if let Some(r) = place_root(value) {
+            owners.push(r);
+        }
+        for s in self.view_sources(value) {
+            if let ViewSource::Owner(o) = s {
+                owners.push(o);
+            }
+        }
+        owners.into_iter().find(|&o| o != view && self.cur.locals[o].kind == LocalKind::Owning && depth(o).map(|d| d > vd).unwrap_or(false))
     }
 
     fn if_stmt(&mut self, ifx: &ast::IfExpr) -> ir::Stmt {
@@ -5648,7 +5719,10 @@ impl<'a> Checker<'a> {
                 let whole = e.clone();
                 self.chain(&inner, tspan, span, move |p| replace_node(&whole, tspan, p).kind)
             }
-            ast::ExprKind::Field(base, name) => self.field(base, name, span, exp),
+            ast::ExprKind::Field(base, name) => match self.forwarded_event(base, name, span, exp) {
+                Some(f) => f,
+                None => self.field(base, name, span, exp),
+            },
             ast::ExprKind::TupleField(base, n, nspan) => {
                 let b = self.expr(base, None);
                 let b = self.auto_deref(b);
@@ -6383,6 +6457,13 @@ impl<'a> Checker<'a> {
     fn imported_module(&self, base: &ast::Expr) -> Option<usize> {
         match &base.kind {
             ast::ExprKind::Name(n) if self.lookup_local(&n.name).is_none() => self.imports.get(&n.name).copied(),
+            // `ui.testing.start(...)`: a module inside another, which this file imports too
+            // (`import ui.testing`).
+            ast::ExprKind::Field(inner, sub) => {
+                let outer = self.imported_module(inner)?;
+                let dotted = format!("{}.{}", self.module_names[outer], sub.name);
+                self.imports.values().copied().find(|&m| self.module_names[m] == dotted)
+            }
             _ => None,
         }
     }
@@ -8546,6 +8627,9 @@ impl<'a> Checker<'a> {
                 self.cur = saved;
                 v.span = span;
                 values.push(v);
+            } else if let Some(v) = self.event_default(sid, fi, span) {
+                // A component's event with no handler: no one hears it.
+                values.push(v);
             } else {
                 let decl = self.structs[sid].fields[fi].span;
                 if !self.member_visible(decl, self.field_public(sid, fi)) {
@@ -8824,6 +8908,10 @@ impl<'a> Checker<'a> {
                         let explicit = HashMap::new();
                         self.call_expr(f, args, span, None, explicit)
                     }
+                    Some(Sym::Struct(id)) if self.is_component(id) => {
+                        self.add_ref(Sym::Struct(id), n.span);
+                        self.component_call(id, n.span, args, span, exp)
+                    }
                     Some(Sym::Struct(_)) | Some(Sym::Enum(_)) => {
                         self.err(Diagnostic::new("E0101", format!("`{}` is a type and cannot be called", n.name), n.span, "write a struct literal: `Name { field: value }`"));
                         ir::Expr::poison(span)
@@ -8860,6 +8948,15 @@ impl<'a> Checker<'a> {
                 if let Some(m) = self.imported_module(base) {
                     if !name.name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
                         return self.module_fn_call(m, name, args, span, HashMap::new(), targs);
+                    }
+                    // `lib.SearchBox(...)`: a component of another module, placed in a view.
+                    if targs.is_none() {
+                        if let Some((Sym::Struct(id), true, _)) = self.own_items[m].get(&name.name).copied() {
+                            if self.is_component(id) {
+                                self.add_ref(Sym::Struct(id), name.span);
+                                return self.component_call(id, callee.span, args, span, exp);
+                            }
+                        }
                     }
                 }
                 if let ast::ExprKind::TypePath { name: tname, args: type_args } = &base.kind {
@@ -9265,6 +9362,12 @@ impl<'a> Checker<'a> {
         let borrowed = std::mem::take(&mut self.borrow_closure) || trailing;
         let for_spawn = std::mem::take(&mut self.spawn_closure);
         let blocking = if for_spawn { Blocking::Allowed } else { self.cur.blocking };
+        // Where an optional function is expected (`on_submit: fn(mut S)? = None`), the closure
+        // is the function inside it, and becomes `Some` where it is given.
+        let exp = match exp {
+            Some(Ty::Option(inner)) if matches!(**inner, Ty::Fn(..)) => Some(&**inner),
+            e => e,
+        };
         let (exp_params, exp_ret, exp_modes) = match exp {
             Some(Ty::Fn(ps, r, m)) if ps.len() == params.len() => (Some(ps.clone()), Some((**r).clone()), Some(*m)),
             Some(Ty::Fn(ps, _, _)) => {
@@ -9864,6 +9967,7 @@ impl<'a> Checker<'a> {
             | (Ty::RwLock(a), Ty::RwLock(b))
             | (Ty::Atomic(a), Ty::Atomic(b))
             | (Ty::Set(a), Ty::Set(b))
+            | (Ty::Ptr(a), Ty::Ptr(b))
             | (Ty::Option(a), Ty::Option(b)) => self.unify(a, b, subst, own),
             (Ty::Map(a, e), Ty::Map(b, f)) => {
                 self.unify(a, b, subst, own);
@@ -9912,7 +10016,7 @@ impl<'a> Checker<'a> {
     fn unbound(&self, t: &Ty, subst: &HashMap<u32, Ty>, own: &[u32]) -> bool {
         match t {
             Ty::Param(p) => own.contains(p) && !subst.contains_key(p),
-            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) => self.unbound(e, subst, own),
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Range(e) | Ty::Ptr(e) => self.unbound(e, subst, own),
             Ty::Result(a, b) => self.unbound(a, subst, own) || self.unbound(b, subst, own),
             Ty::Tuple(ts) => ts.iter().any(|t| self.unbound(t, subst, own)),
             Ty::Fn(ps, r, _) => ps.iter().any(|t| self.unbound(t, subst, own)) || self.unbound(r, subst, own),
@@ -12370,14 +12474,51 @@ fn expr_diverges(e: &ir::Expr) -> bool {
     e.ty == Ty::Never
 }
 
+/// Whether a `break` in `b` ends the loop `b` is the body of: one written as a statement, or
+/// inside an expression, as in `const x = next() ?? break`. Those inside a loop nested in
+/// `b` end that loop instead.
 fn contains_break(b: &ir::Block) -> bool {
-    b.stmts.iter().any(|s| match s {
+    b.stmts.iter().any(stmt_breaks)
+}
+
+fn stmt_breaks(s: &ir::Stmt) -> bool {
+    match s {
         ir::Stmt::Break => true,
-        ir::Stmt::If { then, els, .. } => contains_break(then) || els.as_ref().map(contains_break).unwrap_or(false),
-        ir::Stmt::Match(m) => m.arms.iter().any(|a| matches!(&a.body, ir::ArmBody::Block(b) if contains_break(b))),
+        ir::Stmt::If { cond, then, els } => {
+            let c = match cond {
+                ir::Cond::Bool(e) => expr_breaks(e),
+                ir::Cond::Some { opt, .. } => expr_breaks(opt),
+            };
+            c || contains_break(then) || els.as_ref().map(contains_break).unwrap_or(false)
+        }
+        ir::Stmt::Match(m) => match_breaks(m),
         ir::Stmt::Block(b) => contains_break(b),
+        ir::Stmt::Let { init, .. } | ir::Stmt::LetTuple { init, .. } => expr_breaks(init),
+        ir::Stmt::Expr(e) | ir::Stmt::Discard(e) | ir::Stmt::Return(Some(e)) => expr_breaks(e),
+        ir::Stmt::Assign { place, value, .. } => expr_breaks(place) || expr_breaks(value),
         _ => false,
-    })
+    }
+}
+
+fn match_breaks(m: &ir::Match) -> bool {
+    expr_breaks(&m.scrut)
+        || m.arms.iter().any(|a| {
+            a.guard.as_ref().map(expr_breaks).unwrap_or(false)
+                || match &a.body {
+                    ir::ArmBody::Block(b) => contains_break(b),
+                    ir::ArmBody::Expr(e) => expr_breaks(e),
+                }
+        })
+}
+
+fn expr_breaks(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Block(b, tail) => contains_break(b) || tail.as_ref().map(|t| expr_breaks(t)).unwrap_or(false),
+        K::Match(m) => match_breaks(m),
+        // A closure's body is a function of its own.
+        K::Closure(_) => false,
+        _ => ir::children(e).into_iter().any(expr_breaks),
+    }
 }
 
 // ---------- await lifting ----------
