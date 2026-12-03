@@ -285,7 +285,7 @@
 §18/warnings compiler/tests/warnings/number_interpolation.uni compiler/tests/examples.rs compiler/tests/stability.rs
 §18/warning-codes compiler/tests/warnings/number_interpolation.uni compiler/tests/stability/deprecated compiler/tests/stability/experimental compiler/tests/stability/edition_next explain:W0001
 §18/first-codes-intro examples/errors/naming.uni
-§18/first-codes examples/errors/naming.uni examples/errors/unknown_name.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni examples/errors/missing_mut.uni examples/errors/use_after_move.uni examples/errors/stored_view.uni examples/errors/missing_match_case.uni
+§18/first-codes examples/errors/naming.uni examples/errors/unknown_name.uni examples/errors/unhandled_result.uni examples/errors/const_assign.uni examples/errors/missing_mut.uni examples/errors/use_after_move.uni examples/errors/stored_view.uni examples/errors/missing_match_case.uni examples/errors/closure_mode.uni
 
 # 19. Tooling
 §19/commands compiler/tests/examples.rs compiler/tests/tooling.rs compiler/tests/build.rs

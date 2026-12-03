@@ -1,0 +1,6 @@
+error[E0215]: this closure takes `mut c`, but the `fn(Counter)` expected here takes it read-only
+   --> examples/errors/closure_mode.uni:13:25
+    |
+ 13 |     show_all(counters, (mut c) => print(c.count))
+    |                         ^^^ declared `mut` here
+suggestion: remove `mut`

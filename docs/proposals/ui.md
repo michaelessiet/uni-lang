@@ -141,10 +141,11 @@ Two mistakes beginners make, and what the compiler says:
 
 - Changing a field in `view`: `self.count += 1` there is an error (E0204), because `view` gets
   `self` read-only. Fields change only in handlers.
-- Using a loop variable in a handler: in `for item in self.items { Button("x", on_click: (mut app)
-  => app.remove(item.id)) }`, the handler would keep `item`, a view into the component, after the
-  component changed. The compiler refuses it (E0307) and suggests a copy made before:
-  `const id = item.id`, then `(mut app) => app.remove(id)`.
+- Keeping a loop variable in a handler: in `for item in self.items { Button("x", on_click: (mut
+  app) => app.rename(item.title)) }`, the handler would keep `item`, a view into the component,
+  after the component changed. The compiler refuses it (E0307) and suggests a copy. Plain fields
+  need none: `(mut app) => app.remove(item.id)` keeps a copy of `item.id`, made with the handler
+  (SPEC.md section 8.2).
 
 Names, used the same way in every example: `self` in `view`; `app` for the parameter of the
 program's own handlers; `me` for the parameter of a reusable component's handlers.
@@ -412,10 +413,9 @@ struct Todo implements ui.Component {
                     Button("Add", on_click: Todo.add)
                 }
                 for item in self.items {
-                    const id = item.id
-                    TodoRow(key: id, title: item.title, done: item.done,
-                        on_toggle: (mut app) => app.toggle(id),
-                        on_delete: (mut app) => app.delete(id))
+                    TodoRow(key: item.id, title: item.title, done: item.done,
+                        on_toggle: (mut app) => app.toggle(item.id),
+                        on_delete: (mut app) => app.delete(item.id))
                 }
                 Text("{left} left", color: Muted)
             }
@@ -1759,16 +1759,24 @@ Column(gap: 12) {
   like a variant: `Duration.Seconds(5)`, `Color.Hex("#fff")`, `Edges.All(8)`, `Version.Parse("1.2")`
   for library types that are structs inside.
 
-**F3. Integer literals where a float is expected.** An integer literal whose expected type is `f32`
-or `f64` is a literal of that type: `gap: 12`, `const x: f64 = 1`, `scale(v, 2)`. It must be exact
-in the type (up to 2^53 for `f64`, 2^24 for `f32`), or it is E0101 as today. This is the type of a
+**F3. Integer literals where a float is expected.** *Built*, as SPEC.md section 4 and decision
+[0016](../decisions/0016-closure-modes-and-float-literals.md) state it. An integer literal whose
+expected type is `f32` or `f64` is a literal of that type: `gap: 12`, `const x: f64 = 1`,
+`scale(v, 2)`. It must be exact in the type (every integer up to 2^53 for `f64`, 2^24 for `f32`,
+and larger ones that have no more significant bits), or it is E0105, the code of a literal that
+does not fit, whose suggestion writes `.0`. This is the type of a
 literal, not a conversion: `const n = 12` is still an `i64`, an `i64` value never becomes a float
 without `as`, and design rule 2's "no implicit numeric conversions" stands. **Beyond UI**: all
 numeric code, where `x * 2.0` and `f(1.0)` are today's spelling.
 
-**F4. `mut` and `own` parameters in function types.** Today a `fn` type's parameters are read-only,
-so a function value cannot change its argument or take it, and functions with `mut` or `own`
-parameters cannot be used as values (E0139).
+**F4. `mut` and `own` parameters in function types.** *Built*, as SPEC.md sections 8 and 8.2 and
+decision [0016](../decisions/0016-closure-modes-and-float-literals.md) state it, with one addition
+approved with it: a closure that keeps what it captures and reads a plain field of a variable
+around it, `item.id` in a loop over the component's items, captures a copy of the field instead of
+the variable, so the examples need no `const id = item.id`. A parameter mode that does not fit the
+type expected is E0215. Before, a `fn` type's parameters were read-only, so a function value could
+not change its argument or take it, and functions with `mut` or `own` parameters could not be used
+as values (E0139).
 
 - **Types**: `fn(mut S)`, `fn(mut S, own T): R`. Modes are part of the type, and a function value
   has them when called: `handler(mut state)`, `then(mut state, result)`. The call follows the rules

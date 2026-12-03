@@ -1,0 +1,29 @@
+{
+  "code": "E0215",
+  "severity": "error",
+  "message": "this closure takes `mut c`, but the `fn(Counter)` expected here takes it read-only",
+  "file": "examples/errors/closure_mode.uni",
+  "span": {
+    "line": 13,
+    "col": 25,
+    "end_col": 28
+  },
+  "label": "declared `mut` here",
+  "source_line": "    show_all(counters, (mut c) => print(c.count))",
+  "related": [],
+  "fixes": [
+    {
+      "description": "remove `mut`",
+      "confidence": "suggestion",
+      "edits": [
+        {
+          "file": "examples/errors/closure_mode.uni",
+          "line": 13,
+          "col": 25,
+          "end_col": 29,
+          "replace": ""
+        }
+      ]
+    }
+  ]
+}

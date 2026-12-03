@@ -23,6 +23,7 @@ replaces.
 | [0012](0012-c-callbacks-and-structs.md) | C can call Uni through `@export fn` and `extern fn` pointers, and C structs pass by value | 2026-12-02 |
 | [0013](0013-ui-framework-now.md) | Uni gets its own GPU-drawn user interface framework, developed now as an experimental module (replaces the timing of 0007) | 2026-12-02 |
 | [0014](0014-ui-syntax.md) | Interfaces are written as components, with element constructors, children blocks and handlers (replaces the model of 0013) | 2026-12-02 |
+| [0016](0016-closure-modes-and-float-literals.md) | Integer literals type as floats where one is expected, and `fn` types carry `mut` and `own` | 2026-12-03 |
 
 ## Writing one
 

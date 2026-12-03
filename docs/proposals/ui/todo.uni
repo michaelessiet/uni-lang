@@ -63,10 +63,9 @@ struct Todo implements ui.Component {
                     Button("Add", on_click: Todo.add)
                 }
                 for item in self.items {
-                    const id = item.id
-                    TodoRow(key: id, title: item.title, done: item.done,
-                        on_toggle: (mut app) => app.toggle(id),
-                        on_delete: (mut app) => app.delete(id))
+                    TodoRow(key: item.id, title: item.title, done: item.done,
+                        on_toggle: (mut app) => app.toggle(item.id),
+                        on_delete: (mut app) => app.delete(item.id))
                 }
                 Text("{left} left", color: Muted)
             }
