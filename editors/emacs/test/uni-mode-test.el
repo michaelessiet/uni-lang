@@ -192,4 +192,65 @@
    (should (eq (uni-test-face "i32" "*void): i32") 'font-lock-type-face))
    (should (eq (uni-test-face "CGRect" "c.CGRect {") 'font-lock-type-face))))
 
+(ert-deftest uni-test-implicit-members-and-constructors ()
+  (uni-test-with-fixture
+   (should (eq (uni-test-face "Seconds" "fn Seconds") 'font-lock-function-name-face))
+   (should (eq (uni-test-face "Window" "Window(\"Clock\")") 'uni-function-call-face))
+   (should (eq (uni-test-face "Center" "align: Center") 'font-lock-constant-face))
+   (should (eq (uni-test-face "Divider" "        Divider") 'font-lock-constant-face))
+   (should (eq (uni-test-face "Stopped" "== Stopped") 'font-lock-constant-face))
+   (should (eq (uni-test-face "Info" "[Info, Warning]") 'font-lock-constant-face))
+   (should (eq (uni-test-face "Warning" "[Info, Warning]") 'font-lock-constant-face))
+   (should (eq (uni-test-face "Millis" "plus(Millis") 'uni-function-call-face))
+   (should (eq (uni-test-face "plus" ".plus(Millis") 'uni-function-call-face))
+   (should (eq (uni-test-face "Clock" "n: i64): Clock") 'font-lock-type-face))
+   (should (eq (uni-test-face "Clock" "app: Clock, own") 'font-lock-type-face)))
+  ;; The types of parameters, closure parameters and a variant's fields stay types.
+  (with-temp-buffer
+    (insert "fn f(s: Status, n: Note): Status {\n    const a: Align = End\n"
+            "    const p = Point { x: 1 }\n    return Sent\n}\n"
+            "enum E {\n    Pair(first: Point, second: Point)\n}\n"
+            "const g = (mut s: Counter, own t: String) => s.name = t\n"
+            "const s: [Shape] = []\n")
+    (uni-mode)
+    (font-lock-ensure)
+    (dolist (case '(("Note" . font-lock-type-face) ("Align" . font-lock-type-face)
+                    ("End" . font-lock-constant-face) ("Point {" . font-lock-type-face)
+                    ("Sent" . font-lock-constant-face) ("Point," . font-lock-type-face)
+                    ("Point)" . font-lock-type-face) ("Counter" . font-lock-type-face)
+                    ("Shape" . font-lock-type-face)))
+      (goto-char (point-min))
+      (search-forward (car case))
+      (should (equal (list (car case) (get-text-property (match-beginning 0) 'face))
+                     (list (car case) (cdr case)))))))
+
+(ert-deftest uni-test-modes-method-values-field-calls ()
+  (uni-test-with-fixture
+   (should (eq (uni-test-face "@state" "@state ticks") 'uni-attribute-face))
+   (should (eq (uni-test-face "mut" "fn(mut Clock, own") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "own" "own String): bool") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "mut" "(mut app) =>") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "own" "own why") 'font-lock-keyword-face))
+   (should (eq (uni-test-face "reset" "Clock.reset") 'font-lock-function-name-face))
+   (should (eq (uni-test-face "on_tick" "c.on_tick(") 'uni-function-call-face))))
+
+(ert-deftest uni-test-new-syntax-files ()
+  ;; The conformance programs that compile and the interface proposal's examples
+  ;; fontify, and their `fn', `struct' and `return' keep their faces.
+  (let ((files (append (directory-files (expand-file-name "docs/proposals/ui" uni-test-repo) t "\\.uni\\'")
+                       (seq-remove (lambda (f) (file-exists-p (concat (file-name-sans-extension f) ".expected")))
+                                   (directory-files (expand-file-name "compiler/tests/conformance" uni-test-repo)
+                                                    t "\\.uni\\'")))))
+    (should (> (length files) 20))
+    (dolist (file files)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (uni-mode)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (while (re-search-forward "^[ \t]*\\(fn\\|struct\\|return\\)\\_>" nil t)
+          (should (equal (list file (line-number-at-pos) (get-text-property (match-beginning 1) 'face))
+                         (list file (line-number-at-pos) 'font-lock-keyword-face))))))
+    (message "fontified %d files" (length files))))
+
 ;;; uni-mode-test.el ends here
