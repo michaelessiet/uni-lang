@@ -38,6 +38,7 @@ typedef struct {
 typedef struct {
     int32_t units_per_em, ascender, descender, line_gap, cap_height, x_height;
     int32_t underline_position, underline_thickness, glyph_count, has_color;
+    int32_t strikeout_position, strikeout_thickness, weight, italic;
 } stdfont_metrics;
 
 typedef struct {
@@ -151,6 +152,12 @@ void stdfont_metrics_of(void *p, stdfont_metrics *m) {
     m->underline_thickness = metric(f->font, HB_OT_METRICS_TAG_UNDERLINE_SIZE);
     m->glyph_count = (int32_t)hb_face_get_glyph_count(f->face);
     m->has_color = hb_ot_color_has_layers(f->face) ? 1 : 0;
+    m->strikeout_position = metric(f->font, HB_OT_METRICS_TAG_STRIKEOUT_OFFSET);
+    m->strikeout_thickness = metric(f->font, HB_OT_METRICS_TAG_STRIKEOUT_SIZE);
+    /* The weight (100 to 900, 400 for regular) and slant of the face, from its OS/2 table and
+       style name. */
+    m->weight = (int32_t)lround(hb_style_get_value(f->font, HB_STYLE_TAG_WEIGHT));
+    m->italic = hb_style_get_value(f->font, HB_STYLE_TAG_ITALIC) != 0 ? 1 : 0;
 }
 
 /* Entry `id` of the font's name table, in English where it has a choice, as UTF-8 into

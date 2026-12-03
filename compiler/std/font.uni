@@ -40,6 +40,10 @@ extern struct CMetrics {
     underline_thickness: i32 = 0
     glyph_count: i32 = 0
     has_color: i32 = 0
+    strikeout_position: i32 = 0
+    strikeout_thickness: i32 = 0
+    weight: i32 = 0
+    italic: i32 = 0
 }
 
 extern struct CGlyph {
@@ -108,6 +112,9 @@ pub struct Metrics {
     pub x_height: i64 = 0
     pub underline_position: i64 = 0
     pub underline_thickness: i64 = 0
+    /// Where a line through the text goes, above the baseline, and how thick it is.
+    pub strikeout_position: i64 = 0
+    pub strikeout_thickness: i64 = 0
     pub glyph_count: i64 = 0
 }
 
@@ -135,6 +142,10 @@ pub struct Font {
     pub metrics: Metrics
     /// Whether some glyphs have colour layers (COLR version 0), which `render` draws in colour.
     pub has_color: bool
+    /// How heavy the face is, from 100 (thin) to 900 (black): 400 is regular and 700 bold.
+    pub weight: i64 = 400
+    /// Whether it is an italic or oblique face.
+    pub italic: bool = false
 
     /// The font's measurements at `size` pixels per em.
     pub fn line_metrics(self, size: f64): LineMetrics {
@@ -262,9 +273,12 @@ pub fn from_bytes(data: [u8], index: i64 = 0): Result<Font> {
         x_height: m.x_height as i64,
         underline_position: m.underline_position as i64,
         underline_thickness: m.underline_thickness as i64,
+        strikeout_position: m.strikeout_position as i64,
+        strikeout_thickness: m.strikeout_thickness as i64,
         glyph_count: m.glyph_count as i64,
     }
-    return Font { face: face, id: id, family: family, style: style, index: index, metrics: metrics, has_color: m.has_color != 0 }
+    const weight = if m.weight > 0 { m.weight as i64 } else { 400 }
+    return Font { face: face, id: id, family: family, style: style, index: index, metrics: metrics, has_color: m.has_color != 0, weight: weight, italic: m.italic != 0 }
 }
 
 /// Every face of a font file, in order: one for a plain font, several for a collection.

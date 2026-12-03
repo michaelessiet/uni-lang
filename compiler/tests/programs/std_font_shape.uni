@@ -26,6 +26,7 @@ fn main(): Result<void> {
     const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
     print("{latin.family} / {latin.style}, face {latin.index}, color {latin.has_color}")
     print(latin.metrics)
+    print("weight {latin.weight}, italic {latin.italic}")
     const lm = latin.line_metrics(20)
     print("at 20 px: ascent {lm.ascent:.2}, descent {lm.descent:.2}, gap {lm.line_gap:.2}, line {lm.line_height:.2}")
     print("A is {latin.glyph_for('A')}, advance {latin.advance(latin.glyph_for('A')!, 20):.2}; has \u{05d0}: {latin.has_char('\u{05d0}')}")
