@@ -1,0 +1,51 @@
+// Implicit members, constructors, modes and method values.
+
+struct Duration {
+    @state ms: i64 = 0
+//   ^ attribute
+    on_tick: fn(mut Clock, own String)
+//              ^ keyword.modifier
+//                         ^ keyword.modifier
+
+    fn Seconds(n: i64): Duration {
+//     ^ constructor
+        return Duration { ms: n * 1000 }
+    }
+}
+
+fn main() {
+    place("title", align: Center)
+//                        ^ constant
+    if state == Sending { }
+//              ^ constant
+    const levels = [Info, Warning]
+//                  ^ constant
+//                        ^ constant
+    wait(Seconds(1).plus(Millis(500)))
+//       ^ constructor
+//                  ^ function.method.call
+//                       ^ constructor
+    const d = Direction.North
+//            ^ type
+//                      ^ constant
+    const inc = Counter.increment
+//                      ^ function.method
+    const reset = Stack<i64>.clear
+//                           ^ function.method
+    const n = Limit.of(2)
+//                  ^ function.method.call
+    const bump = (mut s) => s.count += 1
+//                ^ keyword.modifier
+//                    ^ variable.parameter
+//                                  ^ operator
+    listener.on_event(e)
+//           ^ function.method.call
+    const file = menu("File") {
+        Divider
+//      ^ constant
+        Text("Hi")
+//      ^ constructor
+    }
+    return Sent
+//         ^ constant
+}

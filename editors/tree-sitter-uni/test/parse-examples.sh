@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Parses every .uni file of the repository's examples, standard library and
-# compiler tests, and fails if any of them has an ERROR or MISSING node.
+# Parses every .uni file of the repository's examples, standard library,
+# compiler tests and the interface proposal's examples, and fails if any of
+# them has an ERROR or MISSING node.
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -10,7 +11,7 @@ ts="$here/node_modules/.bin/tree-sitter"
 cd "$here" || exit 2
 files=()
 while IFS= read -r f; do files+=("$f"); done < <(
-  find "$root/examples" "$root/compiler/std" "$root/compiler/tests/programs" -name '*.uni' \
+  find "$root/examples" "$root/compiler/std" "$root/compiler/tests/programs" "$root/docs/proposals/ui" -name '*.uni' \
     -not -path "$root/examples/errors/*" -not -path "$root/examples/draft/*" | sort
   # The conformance suite's programs; a file with a `.expected` is meant not to compile.
   find "$root/compiler/tests/conformance" -name '*.uni' | sort | while IFS= read -r f; do
