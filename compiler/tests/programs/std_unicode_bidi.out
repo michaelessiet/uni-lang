@@ -1,0 +1,51 @@
+-- properties
+U+0041 UppercaseLetter Narrow LeftToRight Latin Latn
+U+00df LowercaseLetter Ambiguous LeftToRight Latin Latn
+U+0663 DecimalNumber Neutral ArabicNumber Arabic Arab
+U+4e2d OtherLetter Wide LeftToRight Han Hani
+U+ff8a OtherLetter Halfwidth LeftToRight Katakana Kana
+U+0300 NonspacingMark Ambiguous NonspacingMark Inherited Zinh
+U+20ac CurrencySymbol Ambiguous EuropeanTerminator Common Zyyy
+U+0020 SpaceSeparator Narrow WhiteSpace Common Zyyy
+U+200d Format Neutral BoundaryNeutral Inherited Zinh
+U+1f44d OtherSymbol Wide OtherNeutral Common Zyyy
+mirrors: Some(')') Some('»') Some('∋') None
+version 18.0.0
+-- a left-to-right paragraph with Hebrew and Arabic in it
+scripts: Latn:0-14 Hebr:14-34 Latn:34-45 Hebr:45-48 Latn:48-52 Arab:52-71 Latn:71-75
+paragraph 0-75 level 0
+  | >The title is " <םלוע םולש >"
+  | >(hello world), and
+  | >123 <ةيبرعلا >too.
+-- a right-to-left paragraph with English and numbers
+scripts: Hebr:0-10 Latn:10-29 Hebr:29-70
+paragraph 0-70 level 1
+  | >Unicode <" רפסה
+  | <הלוע " >Explained
+  | <ללוכ ,ח״ש >45.99
+  | <.מ״עמ
+-- two paragraphs, the second starting right to left
+scripts: Latn:0-17 Hebr:17-37 Latn:37-65
+paragraph 0-17 level 0
+paragraph 17-65 level 1
+  | >First paragraph.
+  | >with English (and <היינש הקספ
+  | <. >brackets)
+-- mixed scripts, wide characters and emoji
+scripts: Latn:0-9 Cyrl:9-17 Hani:17-39 Deva:39-57
+paragraph 0-57 level 0
+  | >Grüße, мир!
+  | >世界你好 👋🏽
+  | >नमस्ते
+-- explicit marks: an isolate and an override
+levels 00022200000111100
+order [0, 1, 2, 5, 6, 7, 8, 11, 12, 13, 14, 20, 19, 18, 17, 23, 24]
+-- cursor mapping
+visual order [0, 1, 2, 3, 11, 12, 10, 8, 6, 4]
+logical to visual [0, 1, 2, 3, 9, 8, 7, 6, 4, 5]
+base directions Ltr Rtl Auto
+-- one Bidi, computed again for each text
+[Run { start: 0, end: 3, level: 0 }] paragraphs 1
+[Run { start: 0, end: 6, level: 1 }] paragraphs 1
+[] paragraphs 1
+[Run { start: 0, end: 1, level: 0 }, Run { start: 1, end: 3, level: 1 }, Run { start: 3, end: 4, level: 0 }] paragraphs 1

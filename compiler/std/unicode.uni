@@ -1,0 +1,2734 @@
+//! Unicode text algorithms for laying out and editing text: where grapheme clusters, words and
+//! sentences begin and end (UAX #29), where lines may break (UAX #14), the bidirectional algorithm
+//! (UAX #9) with levels, visual runs and mirroring, and runs of one script for shaping; with the
+//! character properties they rest on: General_Category, East_Asian_Width, Bidi_Class and Script.
+//! It is the text layer under the `ui` module (docs/proposals/ui.md, section 3.3), and usable on
+//! its own. The tables and rules are those of Unicode `UNICODE_VERSION`.
+//!
+//! Every position is a byte offset into the `str` given, as slicing takes, and always falls
+//! between characters. Functions that find one boundary near an offset, as cursor movement needs,
+//! look at a few characters around it; functions that list every boundary of a text return a
+//! `List<i64>` that starts at 0 and ends at the text's length.
+//!
+//! ```uni
+//! const text = "Hi 👋🏽 שלום!"
+//! // Grapheme clusters: the waving hand and its skin tone are one.
+//! assert unicode.next_grapheme_boundary(text, 3) == 3 + 8
+//! // Words, for double-click selection.
+//! assert unicode.word_at(text, 1) == unicode.Span { start: 0, end: 2 }
+//! // Line break opportunities, after each space.
+//! const breaks = unicode.line_breaks(text)
+//! assert breaks[0].offset == 3 && breaks[1].offset == 12
+//! // The bidirectional algorithm: the Hebrew word reads right to left.
+//! const bidi = unicode.bidi(text)
+//! const runs = bidi.visual_runs(0, text.len)
+//! assert runs.len == 3 && runs[1].is_rtl()
+//! // Script runs, for shaping each with its own script.
+//! assert unicode.script_runs(text)[1].script == unicode.Script.Hebrew
+//! ```
+//!
+//! Text that is not valid UTF-8 is read with each byte that does not start a valid sequence as
+//! U+FFFD, one byte long.
+
+// ---------- character properties ----------
+
+/// The General_Category of a character: what kind of character it is.
+pub enum GeneralCategory {
+    UppercaseLetter
+    LowercaseLetter
+    TitlecaseLetter
+    ModifierLetter
+    OtherLetter
+    NonspacingMark
+    SpacingMark
+    EnclosingMark
+    DecimalNumber
+    LetterNumber
+    OtherNumber
+    ConnectorPunctuation
+    DashPunctuation
+    OpenPunctuation
+    ClosePunctuation
+    InitialPunctuation
+    FinalPunctuation
+    OtherPunctuation
+    MathSymbol
+    CurrencySymbol
+    ModifierSymbol
+    OtherSymbol
+    SpaceSeparator
+    LineSeparator
+    ParagraphSeparator
+    Control
+    Format
+    Surrogate
+    PrivateUse
+    Unassigned
+
+    /// Whether it is a letter (`L`): upper, lower or title case, modifier or other.
+    pub fn is_letter(self): bool {
+        const n = gc_number(self)
+        return n <= 4
+    }
+
+    /// Whether it is a mark (`M`), which combines with the character before it.
+    pub fn is_mark(self): bool {
+        const n = gc_number(self)
+        return n >= 5 && n <= 7
+    }
+
+    /// Whether it is a number (`N`): decimal, letter or other.
+    pub fn is_number(self): bool {
+        const n = gc_number(self)
+        return n >= 8 && n <= 10
+    }
+
+    /// Whether it is punctuation (`P`).
+    pub fn is_punctuation(self): bool {
+        const n = gc_number(self)
+        return n >= 11 && n <= 17
+    }
+
+    /// Whether it is a symbol (`S`).
+    pub fn is_symbol(self): bool {
+        const n = gc_number(self)
+        return n >= 18 && n <= 21
+    }
+
+    /// Whether it is a separator (`Z`): a space, a line or a paragraph separator.
+    pub fn is_separator(self): bool {
+        const n = gc_number(self)
+        return n >= 22 && n <= 24
+    }
+}
+
+fn gc_number(g: GeneralCategory): i64 {
+    return match g {
+        UppercaseLetter => 0
+        LowercaseLetter => 1
+        TitlecaseLetter => 2
+        ModifierLetter => 3
+        OtherLetter => 4
+        NonspacingMark => 5
+        SpacingMark => 6
+        EnclosingMark => 7
+        DecimalNumber => 8
+        LetterNumber => 9
+        OtherNumber => 10
+        ConnectorPunctuation => 11
+        DashPunctuation => 12
+        OpenPunctuation => 13
+        ClosePunctuation => 14
+        InitialPunctuation => 15
+        FinalPunctuation => 16
+        OtherPunctuation => 17
+        MathSymbol => 18
+        CurrencySymbol => 19
+        ModifierSymbol => 20
+        OtherSymbol => 21
+        SpaceSeparator => 22
+        LineSeparator => 23
+        ParagraphSeparator => 24
+        Control => 25
+        Format => 26
+        Surrogate => 27
+        PrivateUse => 28
+        Unassigned => 29
+    }
+}
+
+/// The General_Category of `c`.
+///
+/// ```uni
+/// assert unicode.general_category('a') == unicode.GeneralCategory.LowercaseLetter
+/// assert unicode.general_category('٣').is_number()
+/// ```
+pub fn general_category(c: char): GeneralCategory {
+    return match gcea_value(c as u32) & 31 {
+        0 => UppercaseLetter
+        1 => LowercaseLetter
+        2 => TitlecaseLetter
+        3 => ModifierLetter
+        4 => OtherLetter
+        5 => NonspacingMark
+        6 => SpacingMark
+        7 => EnclosingMark
+        8 => DecimalNumber
+        9 => LetterNumber
+        10 => OtherNumber
+        11 => ConnectorPunctuation
+        12 => DashPunctuation
+        13 => OpenPunctuation
+        14 => ClosePunctuation
+        15 => InitialPunctuation
+        16 => FinalPunctuation
+        17 => OtherPunctuation
+        18 => MathSymbol
+        19 => CurrencySymbol
+        20 => ModifierSymbol
+        21 => OtherSymbol
+        22 => SpaceSeparator
+        23 => LineSeparator
+        24 => ParagraphSeparator
+        25 => Control
+        26 => Format
+        27 => Surrogate
+        28 => PrivateUse
+        _ => Unassigned
+    }
+}
+
+/// The East_Asian_Width of a character (UAX #11). `Wide` and `Fullwidth` characters take two
+/// columns in a terminal or a monospaced grid; `Ambiguous` ones take one or two by context.
+pub enum EastAsianWidth {
+    Neutral
+    Ambiguous
+    Halfwidth
+    Wide
+    Fullwidth
+    Narrow
+}
+
+/// The East_Asian_Width of `c`.
+///
+/// ```uni
+/// assert unicode.east_asian_width('a') == unicode.EastAsianWidth.Narrow
+/// assert unicode.east_asian_width('中') == unicode.EastAsianWidth.Wide
+/// ```
+pub fn east_asian_width(c: char): EastAsianWidth {
+    return match gcea_value(c as u32) >> 5 {
+        0 => Neutral
+        1 => Ambiguous
+        2 => Halfwidth
+        3 => Wide
+        4 => Fullwidth
+        _ => Narrow
+    }
+}
+
+/// The Bidi_Class of a character: how the bidirectional algorithm treats it.
+pub enum BidiClass {
+    LeftToRight
+    RightToLeft
+    ArabicLetter
+    EuropeanNumber
+    EuropeanSeparator
+    EuropeanTerminator
+    ArabicNumber
+    CommonSeparator
+    NonspacingMark
+    BoundaryNeutral
+    ParagraphSeparator
+    SegmentSeparator
+    WhiteSpace
+    OtherNeutral
+    LeftToRightEmbedding
+    LeftToRightOverride
+    RightToLeftEmbedding
+    RightToLeftOverride
+    PopDirectionalFormat
+    LeftToRightIsolate
+    RightToLeftIsolate
+    FirstStrongIsolate
+    PopDirectionalIsolate
+}
+
+/// The Bidi_Class of `c`.
+///
+/// ```uni
+/// assert unicode.bidi_class('a') == unicode.BidiClass.LeftToRight
+/// assert unicode.bidi_class('א') == unicode.BidiClass.RightToLeft
+/// ```
+pub fn bidi_class(c: char): BidiClass {
+    return match bidi_value(c as u32) {
+        0 => LeftToRight
+        1 => RightToLeft
+        2 => ArabicLetter
+        3 => EuropeanNumber
+        4 => EuropeanSeparator
+        5 => EuropeanTerminator
+        6 => ArabicNumber
+        7 => CommonSeparator
+        8 => NonspacingMark
+        9 => BoundaryNeutral
+        10 => ParagraphSeparator
+        11 => SegmentSeparator
+        12 => WhiteSpace
+        13 => OtherNeutral
+        14 => LeftToRightEmbedding
+        15 => LeftToRightOverride
+        16 => RightToLeftEmbedding
+        17 => RightToLeftOverride
+        18 => PopDirectionalFormat
+        19 => LeftToRightIsolate
+        20 => RightToLeftIsolate
+        21 => FirstStrongIsolate
+        _ => PopDirectionalIsolate
+    }
+}
+
+/// The Script of `c`. Characters shared by several scripts, such as digits and punctuation,
+/// are `Common`; combining marks that take the script of the character before them are
+/// `Inherited`; unassigned code points are `Unknown`.
+///
+/// ```uni
+/// assert unicode.script('a') == unicode.Script.Latin
+/// assert unicode.script('ب').tag() == "Arab"
+/// assert unicode.script('1') == unicode.Script.Common
+/// ```
+pub fn script(c: char): Script {
+    return script_from(sc_value(c as u32))
+}
+
+/// The character that mirrors `c` in right-to-left text (Bidi_Mirroring_Glyph), such as `)`
+/// for `(`, or `None` when it has none. A shaper such as HarfBuzz mirrors the characters of a
+/// right-to-left run itself.
+///
+/// ```uni
+/// assert unicode.mirror('(') == Some(')')
+/// assert unicode.mirror('≤') == Some('≥')
+/// assert unicode.mirror('a') == None
+/// ```
+pub fn mirror(c: char): char? {
+    const k = find_sorted(MIRROR_FROM, c as u32)
+    if k < 0 {
+        return None
+    }
+    return MIRROR_TO[k] as char
+}
+
+/// The index of `c` in a sorted table, or -1.
+fn find_sorted(table: [u32], c: u32): i64 {
+    var lo = 0
+    var hi = table.len
+    while lo < hi {
+        const mid = (lo + hi) / 2
+        const v = table[mid]
+        if v == c {
+            return mid
+        }
+        if v < c {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+
+/// The index of `c` in the bidi bracket table, or -1 when it is no paired bracket.
+fn bracket_index(c: u32): i64 {
+    // Every paired bracket is at U+0028 or above, and most text has none.
+    if c < 0x28 {
+        return -1
+    }
+    return find_sorted(BRACKET_FROM, c)
+}
+
+/// U+2329 and U+232A match U+3008 and U+3009, to which they are canonically equivalent.
+fn canonical_bracket(c: u32): u32 {
+    if c == 0x2329 {
+        return 0x3008
+    }
+    if c == 0x232A {
+        return 0x3009
+    }
+    return c
+}
+
+// ---------- UTF-8 ----------
+
+/// The code point that starts at byte `i` and its length in bytes. A byte that does not start a
+/// valid sequence is U+FFFD, one byte long.
+fn decode(text: str, i: i64): (u32, i64) {
+    const n = text.len
+    const b0 = text[i] as u32
+    if b0 < 0x80 {
+        return (b0, 1)
+    }
+    if b0 < 0xC2 {
+        return (0xFFFD, 1)
+    }
+    if b0 < 0xE0 {
+        if i + 1 < n {
+            const b1 = text[i + 1] as u32
+            if b1 & 0xC0 == 0x80 {
+                return ((b0 & 0x1F) << 6 | b1 & 0x3F, 2)
+            }
+        }
+        return (0xFFFD, 1)
+    }
+    if b0 < 0xF0 {
+        if i + 2 < n {
+            const b1 = text[i + 1] as u32
+            const b2 = text[i + 2] as u32
+            if b1 & 0xC0 == 0x80 && b2 & 0xC0 == 0x80 {
+                const c = (b0 & 0x0F) << 12 | (b1 & 0x3F) << 6 | b2 & 0x3F
+                if c >= 0x800 && (c < 0xD800 || c > 0xDFFF) {
+                    return (c, 3)
+                }
+            }
+        }
+        return (0xFFFD, 1)
+    }
+    if b0 < 0xF5 && i + 3 < n {
+        const b1 = text[i + 1] as u32
+        const b2 = text[i + 2] as u32
+        const b3 = text[i + 3] as u32
+        if b1 & 0xC0 == 0x80 && b2 & 0xC0 == 0x80 && b3 & 0xC0 == 0x80 {
+            const c = (b0 & 0x07) << 18 | (b1 & 0x3F) << 12 | (b2 & 0x3F) << 6 | b3 & 0x3F
+            if c >= 0x10000 && c <= 0x10FFFF {
+                return (c, 4)
+            }
+        }
+    }
+    return (0xFFFD, 1)
+}
+
+/// The start of the character that byte `i` is part of; the length for `i` at or past the end.
+fn char_start(text: str, i: i64): i64 {
+    if i >= text.len {
+        return text.len
+    }
+    if i <= 0 {
+        return 0
+    }
+    var j = i
+    while j > 0 && i - j < 3 && text[j] & 0xC0 == 0x80 {
+        j -= 1
+    }
+    if j < i {
+        const (_, len) = decode(text, j)
+        if j + len > i {
+            return j
+        }
+    }
+    return i
+}
+
+/// The start of the character before the one at `i`.
+fn prev_start(text: str, i: i64): i64 {
+    return char_start(text, i - 1)
+}
+
+/// A range of bytes of a text, from `start` up to `end`.
+pub struct Span {
+    pub start: i64
+    pub end: i64
+
+    /// How many bytes it covers.
+    pub fn len(self): i64 {
+        return self.end - self.start
+    }
+}
+
+// ---------- grapheme clusters (UAX #29) ----------
+
+// Grapheme_Cluster_Break, in bits 0-3 of the GB table.
+const GCB_OTHER: u8 = 0
+const GCB_CR: u8 = 1
+const GCB_LF: u8 = 2
+const GCB_CONTROL: u8 = 3
+const GCB_EXTEND: u8 = 4
+const GCB_ZWJ: u8 = 5
+const GCB_RI: u8 = 6
+const GCB_PREPEND: u8 = 7
+const GCB_SPACING_MARK: u8 = 8
+const GCB_L: u8 = 9
+const GCB_V: u8 = 10
+const GCB_T: u8 = 11
+const GCB_LV: u8 = 12
+const GCB_LVT: u8 = 13
+// Indic_Conjunct_Break, in bits 4-5; Extended_Pictographic is bit 6.
+const INCB_LINKER: u8 = 1
+const INCB_CONSONANT: u8 = 2
+const INCB_EXTEND: u8 = 3
+const GB_PICTOGRAPHIC: u8 = 64
+
+/// Whether rules GB3 to GB9b break between characters of these Grapheme_Cluster_Break values;
+/// rules GB9c, GB11 and GB12, which look further back, may still keep them together.
+fn grapheme_pair_break(a: u8, b: u8): bool {
+    if a == GCB_CR {
+        return b != GCB_LF
+    }
+    if a == GCB_LF || a == GCB_CONTROL || b == GCB_CR || b == GCB_LF || b == GCB_CONTROL {
+        return true
+    }
+    if a == GCB_L {
+        if b == GCB_L || b == GCB_V || b == GCB_LV || b == GCB_LVT {
+            return false
+        }
+    } else if a == GCB_LV || a == GCB_V {
+        if b == GCB_V || b == GCB_T {
+            return false
+        }
+    } else if a == GCB_LVT || a == GCB_T {
+        if b == GCB_T {
+            return false
+        }
+    }
+    return b != GCB_EXTEND && b != GCB_ZWJ && b != GCB_SPACING_MARK && a != GCB_PREPEND
+}
+
+/// The end of the grapheme cluster that starts at `start`, which must be a boundary: no rule
+/// looks back past one.
+fn grapheme_end(text: str, start: i64): i64 {
+    const n = text.len
+    if start >= n {
+        return n
+    }
+    const b0 = text[start]
+    if b0 < 0x80 {
+        if start + 1 >= n {
+            return n
+        }
+        // Two ASCII characters have a boundary between them, but for CR LF.
+        const b1 = text[start + 1]
+        if b1 < 0x80 {
+            if b0 == '\r' && b1 == '\n' {
+                return start + 2
+            }
+            return start + 1
+        }
+    }
+    const (c, len) = decode(text, start)
+    var p = gb_value(c)
+    var i = start + len
+    // Regional indicators just before, an emoji sequence (1 after a pictograph and its extenders,
+    // 2 after a ZWJ that follows them), and a conjunct linker followed by extenders only.
+    var ri = if p & 15 == GCB_RI { 1 } else { 0 }
+    var emoji = if p & GB_PICTOGRAPHIC != 0 { 1 } else { 0 }
+    var linked = (p >> 4) & 3 == INCB_LINKER
+    while i < n {
+        const (c2, len2) = decode(text, i)
+        const q = gb_value(c2)
+        const a = p & 15
+        const b = q & 15
+        if grapheme_pair_break(a, b) {
+            const conjunct = linked && (q >> 4) & 3 == INCB_CONSONANT
+            const zwj_emoji = emoji == 2 && q & GB_PICTOGRAPHIC != 0
+            const flag = a == GCB_RI && b == GCB_RI && ri % 2 == 1
+            if !conjunct && !zwj_emoji && !flag {
+                return i
+            }
+        }
+        ri = if b == GCB_RI { ri + 1 } else { 0 }
+        if q & GB_PICTOGRAPHIC != 0 {
+            emoji = 1
+        } else if emoji == 1 && b == GCB_EXTEND {
+            emoji = 1
+        } else if emoji == 1 && b == GCB_ZWJ {
+            emoji = 2
+        } else {
+            emoji = 0
+        }
+        const incb = (q >> 4) & 3
+        linked = incb == INCB_LINKER || (linked && incb == INCB_EXTEND)
+        p = q
+        i += len2
+    }
+    return n
+}
+
+/// A boundary at or before `offset` that holds whatever comes before it: the start of the text,
+/// or a place where the characters on each side break apart by the rules that look at them
+/// alone.
+fn grapheme_safe_start(text: str, offset: i64): i64 {
+    var i = char_start(text, offset)
+    if i >= text.len {
+        return text.len
+    }
+    while i > 0 {
+        const j = prev_start(text, i)
+        const p = gb_value(decode(text, j).0)
+        const q = gb_value(decode(text, i).0)
+        const a = p & 15
+        const b = q & 15
+        if grapheme_pair_break(a, b) {
+            const pi = (p >> 4) & 3
+            const conjunct = (q >> 4) & 3 == INCB_CONSONANT && (pi == INCB_LINKER || pi == INCB_EXTEND)
+            const zwj_emoji = a == GCB_ZWJ && q & GB_PICTOGRAPHIC != 0
+            if !conjunct && !zwj_emoji && !(a == GCB_RI && b == GCB_RI) {
+                return i
+            }
+        }
+        i = j
+    }
+    return 0
+}
+
+/// Every grapheme cluster boundary of `text`: 0, the end of each extended grapheme cluster (a
+/// user-perceived character, such as a letter with its accents, an emoji sequence, a flag or a
+/// Hangul syllable), and so `text.len` last. An empty text gives `[0]`.
+///
+/// ```uni
+/// assert unicode.grapheme_boundaries("e\u{301}🇫🇷!") == [0, 3, 11, 12]
+/// ```
+pub fn grapheme_boundaries(text: str): List<i64> {
+    var out = List<i64>.new()
+    out.push(0)
+    var i = 0
+    while i < text.len {
+        i = grapheme_end(text, i)
+        out.push(i)
+    }
+    return out
+}
+
+/// How many grapheme clusters `text` has.
+///
+/// ```uni
+/// assert unicode.grapheme_count("👨‍👩‍👧 ok") == 4
+/// ```
+pub fn grapheme_count(text: str): i64 {
+    var count = 0
+    var i = 0
+    while i < text.len {
+        i = grapheme_end(text, i)
+        count += 1
+    }
+    return count
+}
+
+/// The first grapheme cluster boundary after `offset`, or `text.len`: where the cursor goes
+/// when moved one character right in left-to-right text.
+///
+/// ```uni
+/// const text = "a👍🏻b"
+/// assert unicode.next_grapheme_boundary(text, 1) == 9
+/// assert unicode.next_grapheme_boundary(text, 3) == 9
+/// ```
+pub fn next_grapheme_boundary(text: str, offset: i64): i64 {
+    if offset >= text.len {
+        return text.len
+    }
+    var s = if offset <= 0 { 0 } else { grapheme_safe_start(text, offset) }
+    while s < text.len {
+        const e = grapheme_end(text, s)
+        if e > offset {
+            return e
+        }
+        s = e
+    }
+    return text.len
+}
+
+/// The last grapheme cluster boundary before `offset`, or 0: where the cursor goes when moved
+/// one character left, and where a backspace deletes back to.
+///
+/// ```uni
+/// const text = "a👍🏻b"
+/// assert unicode.prev_grapheme_boundary(text, 9) == 1
+/// assert unicode.prev_grapheme_boundary(text, 1) == 0
+/// ```
+pub fn prev_grapheme_boundary(text: str, offset: i64): i64 {
+    if offset <= 0 {
+        return 0
+    }
+    const o = if offset > text.len { text.len } else { offset }
+    var s = grapheme_safe_start(text, o - 1)
+    while true {
+        const e = grapheme_end(text, s)
+        if e >= o {
+            return s
+        }
+        s = e
+    }
+    return s
+}
+
+/// Whether `offset` is a grapheme cluster boundary of `text`.
+///
+/// ```uni
+/// assert unicode.is_grapheme_boundary("e\u{301}x", 3)
+/// assert !unicode.is_grapheme_boundary("e\u{301}x", 1)
+/// ```
+pub fn is_grapheme_boundary(text: str, offset: i64): bool {
+    if offset <= 0 || offset >= text.len {
+        return offset == 0 || offset == text.len
+    }
+    var s = grapheme_safe_start(text, offset)
+    while s < offset {
+        s = grapheme_end(text, s)
+    }
+    return s == offset
+}
+
+// ---------- words (UAX #29) ----------
+
+// Word_Break, in bits 0-4 of the WB table; Extended_Pictographic is bit 5.
+const WB_OTHER: u8 = 0
+const WB_CR: u8 = 1
+const WB_LF: u8 = 2
+const WB_NEWLINE: u8 = 3
+const WB_EXTEND: u8 = 4
+const WB_ZWJ: u8 = 5
+const WB_RI: u8 = 6
+const WB_FORMAT: u8 = 7
+const WB_KATAKANA: u8 = 8
+const WB_HEBREW: u8 = 9
+const WB_ALETTER: u8 = 10
+const WB_SINGLE_QUOTE: u8 = 11
+const WB_DOUBLE_QUOTE: u8 = 12
+const WB_MIDNUMLET: u8 = 13
+const WB_MIDLETTER: u8 = 14
+const WB_MIDNUM: u8 = 15
+const WB_NUMERIC: u8 = 16
+const WB_EXTENDNUMLET: u8 = 17
+const WB_WSEGSPACE: u8 = 18
+/// No unit: before the start or after the end of the text.
+const WB_NONE: u8 = 255
+
+/// A character with the Extend, Format and ZWJ characters after it, which rule WB4 treats as
+/// the character alone.
+struct WordUnit {
+    start: i64 = 0
+    end: i64 = 0
+    class: u8 = WB_NONE
+    /// The first character is Extended_Pictographic.
+    pictographic: bool = false
+    /// The last character is a ZWJ.
+    zwj: bool = false
+    /// Nothing follows the first character.
+    bare: bool = true
+}
+
+fn word_unit(text: str, i: i64): WordUnit {
+    const (c, len) = decode(text, i)
+    const v = wb_value(c)
+    const class = v & 31
+    var end = i + len
+    var zwj = class == WB_ZWJ
+    if class != WB_CR && class != WB_LF && class != WB_NEWLINE {
+        // No ASCII character is Extend, Format or ZWJ.
+        while end < text.len && text[end] >= 0x80 {
+            const (c2, len2) = decode(text, end)
+            const k = wb_value(c2) & 31
+            if k != WB_EXTEND && k != WB_FORMAT && k != WB_ZWJ {
+                break
+            }
+            zwj = k == WB_ZWJ
+            end += len2
+        }
+    }
+    return WordUnit { start: i, end: end, class: class, pictographic: v & 32 != 0, zwj: zwj, bare: end == i + len }
+}
+
+fn is_ahletter(k: u8): bool {
+    return k == WB_ALETTER || k == WB_HEBREW
+}
+
+/// Whether there is a word boundary between units `a` and `b`, given the classes of the units
+/// before `a` and after `b` and how many regional indicators end at `a`: rules WB3 to WB999.
+fn word_breaks(before: u8, a: WordUnit, b: WordUnit, after: u8, ri: i64): bool {
+    const x = a.class
+    const y = b.class
+    if x == WB_CR && y == WB_LF {
+        return false
+    }
+    if x == WB_CR || x == WB_LF || x == WB_NEWLINE || y == WB_CR || y == WB_LF || y == WB_NEWLINE {
+        return true
+    }
+    if a.zwj && b.pictographic {
+        return false
+    }
+    if x == WB_WSEGSPACE && a.bare && y == WB_WSEGSPACE {
+        return false
+    }
+    const ah_x = is_ahletter(x)
+    const ah_y = is_ahletter(y)
+    if ah_x && ah_y {
+        return false
+    }
+    const midlet_x = x == WB_MIDLETTER || x == WB_MIDNUMLET || x == WB_SINGLE_QUOTE
+    const midlet_y = y == WB_MIDLETTER || y == WB_MIDNUMLET || y == WB_SINGLE_QUOTE
+    if ah_x && midlet_y && is_ahletter(after) {
+        return false
+    }
+    if is_ahletter(before) && midlet_x && ah_y {
+        return false
+    }
+    if x == WB_HEBREW && y == WB_SINGLE_QUOTE {
+        return false
+    }
+    if x == WB_HEBREW && y == WB_DOUBLE_QUOTE && after == WB_HEBREW {
+        return false
+    }
+    if before == WB_HEBREW && x == WB_DOUBLE_QUOTE && y == WB_HEBREW {
+        return false
+    }
+    if (x == WB_NUMERIC || ah_x) && (y == WB_NUMERIC || ah_y) {
+        return false
+    }
+    const midnum_x = x == WB_MIDNUM || x == WB_MIDNUMLET || x == WB_SINGLE_QUOTE
+    const midnum_y = y == WB_MIDNUM || y == WB_MIDNUMLET || y == WB_SINGLE_QUOTE
+    if before == WB_NUMERIC && midnum_x && y == WB_NUMERIC {
+        return false
+    }
+    if x == WB_NUMERIC && midnum_y && after == WB_NUMERIC {
+        return false
+    }
+    if x == WB_KATAKANA && y == WB_KATAKANA {
+        return false
+    }
+    if (ah_x || x == WB_NUMERIC || x == WB_KATAKANA || x == WB_EXTENDNUMLET) && y == WB_EXTENDNUMLET {
+        return false
+    }
+    if x == WB_EXTENDNUMLET && (ah_y || y == WB_NUMERIC || y == WB_KATAKANA) {
+        return false
+    }
+    if x == WB_RI && y == WB_RI && ri % 2 == 1 {
+        return false
+    }
+    return true
+}
+
+/// The end of the word segment that starts at `start`, which must be a boundary: no rule needs
+/// what comes before one.
+fn word_end(text: str, start: i64): i64 {
+    const n = text.len
+    if start >= n {
+        return n
+    }
+    var a = word_unit(text, start)
+    if a.end >= n {
+        return n
+    }
+    var b = word_unit(text, a.end)
+    var before = WB_NONE
+    var ri = if a.class == WB_RI { 1 } else { 0 }
+    while true {
+        const has_after = b.end < n
+        const after = if has_after { word_unit(text, b.end) } else { WordUnit {} }
+        if word_breaks(before, a, b, after.class, ri) {
+            return b.start
+        }
+        if !has_after {
+            return n
+        }
+        before = a.class
+        a = b
+        b = after
+        ri = if a.class == WB_RI { ri + 1 } else { 0 }
+    }
+    return n
+}
+
+/// A word boundary at or before `offset` that holds whatever comes before it: the start of the
+/// text, a line end, or a place after a space or a character no rule joins to the next.
+fn word_safe_start(text: str, offset: i64): i64 {
+    var i = char_start(text, offset)
+    if i >= text.len {
+        return text.len
+    }
+    while i > 0 {
+        const q = wb_value(decode(text, i).0) & 31
+        const j = prev_start(text, i)
+        const p = wb_value(decode(text, j).0) & 31
+        const ignorable = q == WB_EXTEND || q == WB_FORMAT || q == WB_ZWJ || p == WB_EXTEND || p == WB_FORMAT || p == WB_ZWJ
+        if !ignorable {
+            if p == WB_CR {
+                if q != WB_LF {
+                    return i
+                }
+            } else if p == WB_LF || p == WB_NEWLINE || p == WB_OTHER || q == WB_CR || q == WB_LF || q == WB_NEWLINE {
+                return i
+            } else if p == WB_WSEGSPACE && q != WB_WSEGSPACE {
+                return i
+            }
+        }
+        i = j
+    }
+    return 0
+}
+
+/// Every word boundary of `text`, 0 and `text.len` included. The pieces between them are words,
+/// numbers, runs of spaces, punctuation and ideographs, one each; `is_word` tells which are words.
+///
+/// ```uni
+/// assert unicode.word_boundaries("can't stop, 3.5") == [0, 5, 6, 10, 11, 12, 15]
+/// ```
+pub fn word_boundaries(text: str): List<i64> {
+    var out = List<i64>.new()
+    out.push(0)
+    var i = 0
+    while i < text.len {
+        i = word_end(text, i)
+        out.push(i)
+    }
+    return out
+}
+
+/// The first word boundary after `offset`, or `text.len`.
+pub fn next_word_boundary(text: str, offset: i64): i64 {
+    if offset >= text.len {
+        return text.len
+    }
+    var s = if offset <= 0 { 0 } else { word_safe_start(text, offset) }
+    while s < text.len {
+        const e = word_end(text, s)
+        if e > offset {
+            return e
+        }
+        s = e
+    }
+    return text.len
+}
+
+/// The last word boundary before `offset`, or 0.
+pub fn prev_word_boundary(text: str, offset: i64): i64 {
+    if offset <= 0 {
+        return 0
+    }
+    const o = if offset > text.len { text.len } else { offset }
+    var s = word_safe_start(text, o - 1)
+    while true {
+        const e = word_end(text, s)
+        if e >= o {
+            return s
+        }
+        s = e
+    }
+    return s
+}
+
+/// Whether `offset` is a word boundary of `text`.
+pub fn is_word_boundary(text: str, offset: i64): bool {
+    if offset <= 0 || offset >= text.len {
+        return offset == 0 || offset == text.len
+    }
+    var s = word_safe_start(text, offset)
+    while s < offset {
+        s = word_end(text, s)
+    }
+    return s == offset
+}
+
+/// The word segment that holds the character at `offset`, as a double click selects it: a word,
+/// a run of spaces or a piece of punctuation. At `text.len` it is the last segment.
+///
+/// ```uni
+/// const text = "see it, now"
+/// assert unicode.word_at(text, 5) == unicode.Span { start: 4, end: 6 }
+/// assert unicode.word_at(text, 6) == unicode.Span { start: 6, end: 7 }
+/// ```
+pub fn word_at(text: str, offset: i64): Span {
+    if text.len == 0 {
+        return Span { start: 0, end: 0 }
+    }
+    const o = if offset >= text.len { prev_start(text, text.len) } else if offset < 0 { 0 } else { offset }
+    var s = if o == 0 { 0 } else { word_safe_start(text, o) }
+    while s < text.len {
+        const e = word_end(text, s)
+        if e > o {
+            return Span { start: s, end: e }
+        }
+        s = e
+    }
+    return Span { start: text.len, end: text.len }
+}
+
+/// Whether a word segment is a word: whether it has a letter, a digit or a connector such as `_`,
+/// rather than only spaces, punctuation or symbols.
+///
+/// ```uni
+/// assert unicode.is_word("can't") && unicode.is_word("3.5") && unicode.is_word("中")
+/// assert !unicode.is_word(", ") && !unicode.is_word("👍")
+/// ```
+pub fn is_word(segment: str): bool {
+    var i = 0
+    while i < segment.len {
+        const (c, len) = decode(segment, i)
+        const g = gcea_value(c) & 31
+        if g <= 4 || (g >= 8 && g <= 11) {
+            return true
+        }
+        i += len
+    }
+    return false
+}
+
+/// The end of the first word that ends after `offset`, or `text.len`: where the cursor goes when
+/// moved a word right, as Option-Right on a Mac and Ctrl-Right in most editors move it.
+///
+/// ```uni
+/// const text = "one, two"
+/// assert unicode.next_word_end(text, 0) == 3
+/// assert unicode.next_word_end(text, 3) == 8
+/// ```
+pub fn next_word_end(text: str, offset: i64): i64 {
+    if offset >= text.len {
+        return text.len
+    }
+    var s = if offset <= 0 { 0 } else { word_safe_start(text, offset) }
+    while s < text.len {
+        const e = word_end(text, s)
+        if e > offset && is_word(text[s..e]) {
+            return e
+        }
+        s = e
+    }
+    return text.len
+}
+
+/// The start of the last word that starts before `offset`, or 0: where the cursor goes when
+/// moved a word left.
+///
+/// ```uni
+/// const text = "one, two"
+/// assert unicode.prev_word_start(text, 8) == 5
+/// assert unicode.prev_word_start(text, 5) == 0
+/// ```
+pub fn prev_word_start(text: str, offset: i64): i64 {
+    var t = if offset > text.len { text.len } else { offset }
+    while t > 0 {
+        const s = prev_word_boundary(text, t)
+        const e = word_end(text, s)
+        if is_word(text[s..e]) {
+            return s
+        }
+        t = s
+    }
+    return 0
+}
+
+// ---------- line breaking (UAX #14) ----------
+
+// Line_Break as LB1 resolves it, in bits 0-5 of the LB table: AI, SG, XX and SA are AL, but SA's
+// marks, which are CM; QU is split by General_Category into Pi, Pf and the rest.
+const LB_BK: u8 = 1
+const LB_CR: u8 = 2
+const LB_LF: u8 = 3
+const LB_NL: u8 = 4
+const LB_SP: u8 = 5
+const LB_ZW: u8 = 6
+const LB_WJ: u8 = 7
+const LB_GL: u8 = 8
+const LB_CM: u8 = 9
+const LB_ZWJ: u8 = 10
+const LB_AL: u8 = 11
+const LB_BA: u8 = 12
+const LB_BB: u8 = 13
+const LB_B2: u8 = 14
+const LB_CB: u8 = 15
+const LB_CJ: u8 = 16
+const LB_CL: u8 = 17
+const LB_CP: u8 = 18
+const LB_EB: u8 = 19
+const LB_EM: u8 = 20
+const LB_EX: u8 = 21
+const LB_H2: u8 = 22
+const LB_H3: u8 = 23
+const LB_HH: u8 = 24
+const LB_HL: u8 = 25
+const LB_HY: u8 = 26
+const LB_ID: u8 = 27
+const LB_IN: u8 = 28
+const LB_IS: u8 = 29
+const LB_JL: u8 = 30
+const LB_JT: u8 = 31
+const LB_JV: u8 = 32
+const LB_NS: u8 = 33
+const LB_NU: u8 = 34
+const LB_OP: u8 = 35
+const LB_PO: u8 = 36
+const LB_PR: u8 = 37
+const LB_QU: u8 = 38
+const LB_QU_PI: u8 = 39
+const LB_QU_PF: u8 = 40
+const LB_RI: u8 = 41
+const LB_SY: u8 = 42
+const LB_AK: u8 = 43
+const LB_AP: u8 = 44
+const LB_AS: u8 = 45
+const LB_VF: u8 = 46
+const LB_VI: u8 = 47
+/// No unit: before the start or after the end of the text.
+const LB_NONE: u8 = 0
+// Bit 6 of the LB table: East_Asian_Width F, W or H; bit 7: unassigned Extended_Pictographic.
+const LB_EAST_ASIAN: u8 = 64
+const LB_UNASSIGNED_PICTOGRAPHIC: u8 = 128
+
+/// How strictly lines break around Japanese and Chinese punctuation, as CSS `line-break` sets it.
+pub enum Strictness {
+    /// UAX #14's default: no break before small kana and the prolonged sound mark (class CJ),
+    /// which Unicode's own tests check.
+    Strict
+    /// Breaks before small kana and the prolonged sound mark are allowed.
+    Normal
+    /// As `Normal`, and breaks before the iteration marks 々 〻 ゝ ゞ ヽ ヾ, the wave dash 〜 and
+    /// the double hyphen ゠ are allowed too.
+    Loose
+    /// A break between any two grapheme clusters, as CSS `line-break: anywhere`, besides the
+    /// mandatory ones.
+    Anywhere
+}
+
+/// How lines break inside words, as CSS `word-break` sets it.
+pub enum WordBreak {
+    /// Between words, and between ideographs.
+    Normal
+    /// Between any two letters or digits too, as if each were an ideograph.
+    BreakAll
+    /// Not between ideographs or Hangul syllables either, only where spaces and punctuation
+    /// allow, as Korean text is often set.
+    KeepAll
+}
+
+/// How `line_breaks` and a `LineBreaker` find break opportunities.
+pub struct LineOptions {
+    pub strictness: Strictness = Strict
+    pub word_break: WordBreak = Normal
+}
+
+/// A place a line may end, before the character at `offset`. A `mandatory` one follows a line
+/// feed, carriage return, form feed, next-line or line separator: the line must end there.
+pub struct LineBreak {
+    pub offset: i64
+    pub mandatory: bool
+}
+
+/// A character with the combining marks and ZWJs after it, which rule LB9 treats as the
+/// character alone, or which rule LB10 treats as a letter when nothing comes before it.
+struct LineUnit {
+    start: i64 = 0
+    end: i64 = 0
+    class: u8 = LB_NONE
+    /// East_Asian_Width is F, W or H.
+    east_asian: bool = false
+    /// An unassigned code point that is Extended_Pictographic.
+    unassigned_pictographic: bool = false
+    /// The last character is a ZWJ.
+    zwj: bool = false
+    /// The first character is U+25CC DOTTED CIRCLE, which rule LB28a counts as an aksara.
+    dotted_circle: bool = false
+}
+
+/// The line breaking class of `c`, from `v`, its value in the LB table, with the tailoring of
+/// `options`.
+fn line_class(c: u32, v: u8, options: LineOptions): u8 {
+    var k = v & 63
+    if k == LB_CJ {
+        // LB1 makes CJ a nonstarter, unless the tailoring lets lines break before it.
+        k = if options.strictness == Strict { LB_NS } else { LB_ID }
+    } else if k == LB_NS && options.strictness == Loose {
+        if c == 0x3005 || c == 0x303B || c == 0x309D || c == 0x309E || c == 0x30FD || c == 0x30FE || c == 0x301C || c == 0x30A0 {
+            k = LB_ID
+        }
+    }
+    if options.word_break == BreakAll {
+        if k == LB_AL || k == LB_HL || k == LB_NU {
+            const g = gcea_value(c) & 31
+            if g <= 4 || (g >= 8 && g <= 10) {
+                k = LB_ID
+            }
+        }
+    } else if options.word_break == KeepAll {
+        if k == LB_ID || k == LB_H2 || k == LB_H3 || k == LB_JL || k == LB_JV || k == LB_JT {
+            const g = gcea_value(c) & 31
+            if g <= 4 {
+                k = LB_AL
+            }
+        }
+    }
+    return k
+}
+
+fn line_unit(text: str, i: i64, options: LineOptions): LineUnit {
+    const (c, len) = decode(text, i)
+    const v = lb_value(c)
+    var class = line_class(c, v, options)
+    var end = i + len
+    var zwj = class == LB_ZWJ
+    // LB9: a combining mark or ZWJ takes the class of the character before it, unless that is
+    // a space or a line end; LB10: one with nothing before it is a letter.
+    if class == LB_CM || class == LB_ZWJ {
+        class = LB_AL
+    }
+    if class != LB_BK && class != LB_CR && class != LB_LF && class != LB_NL && class != LB_SP && class != LB_ZW {
+        // No ASCII character is CM or ZWJ but the control characters, which are CM.
+        while end < text.len && (text[end] >= 0x80 || text[end] < 0x20) {
+            const (c2, len2) = decode(text, end)
+            const k = lb_value(c2) & 63
+            if k != LB_CM && k != LB_ZWJ {
+                break
+            }
+            zwj = k == LB_ZWJ
+            end += len2
+        }
+    }
+    return LineUnit {
+        start: i
+        end: end
+        class: class
+        east_asian: v & LB_EAST_ASIAN != 0
+        unassigned_pictographic: v & LB_UNASSIGNED_PICTOGRAPHIC != 0
+        zwj: zwj
+        dotted_circle: c == 0x25CC
+    }
+}
+
+fn is_hard_break(k: u8): bool {
+    return k == LB_BK || k == LB_CR || k == LB_LF || k == LB_NL
+}
+
+fn is_quote(k: u8): bool {
+    return k == LB_QU || k == LB_QU_PI || k == LB_QU_PF
+}
+
+fn is_alphabetic(k: u8): bool {
+    return k == LB_AL || k == LB_HL
+}
+
+fn is_aksara(u: LineUnit): bool {
+    return u.class == LB_AK || u.class == LB_AS || u.dotted_circle
+}
+
+fn is_hangul(k: u8): bool {
+    return k == LB_JL || k == LB_JV || k == LB_JT || k == LB_H2 || k == LB_H3
+}
+
+/// Finds the line break opportunities of a text one at a time, keeping only a few characters of
+/// state, so that a long text needs no list. Give `next` the same text each time.
+///
+/// ```uni
+/// const text = "a few words"
+/// var lb = unicode.line_breaker()
+/// var ends = List<i64>.new()
+/// while const b = lb.next(text) {
+///     ends.push(b.offset)
+/// }
+/// assert ends == [2, 6, 11]
+/// ```
+pub struct LineBreaker {
+    options: LineOptions = LineOptions {}
+    started: bool = false
+    done: bool = false
+    /// The units before and at the place being decided (`aa`, `a`), and up to three after it.
+    aa: LineUnit = LineUnit {}
+    a: LineUnit = LineUnit {}
+    b: LineUnit = LineUnit {}
+    bb: LineUnit = LineUnit {}
+    bbb: LineUnit = LineUnit {}
+    /// How many of `b`, `bb` and `bbb` are read.
+    ahead: i64 = 0
+    /// The class of the last unit that is not a space (LB8, LB14 to LB17).
+    before_spaces: u8 = LB_NONE
+    /// That unit is an initial quotation mark that LB15a keeps with what follows.
+    quote_opens: bool = false
+    /// `a` ends a number: `NU (SY | IS)*` (LB25).
+    number: bool = false
+    /// `a` closes a number: `NU (SY | IS)* (CL | CP)`.
+    number_closed: bool = false
+    /// How many regional indicators end at `a`.
+    ri: i64 = 0
+
+    /// The next break opportunity, or `None` after the last, which is at the end of the text.
+    pub fn next(mut self, text: str): LineBreak? {
+        const n = text.len
+        if self.done {
+            return None
+        }
+        if !self.started {
+            self.started = true
+            if n == 0 {
+                self.done = true
+                return None
+            }
+            self.a = line_unit(text, 0, self.options)
+            self.entered(false)
+        }
+        while true {
+            if self.a.end >= n {
+                self.done = true
+                return LineBreak { offset: n, mandatory: is_hard_break(self.a.class) }
+            }
+            self.read_ahead(text)
+            const verdict = self.decide()
+            self.aa = self.a
+            self.a = self.b
+            self.b = self.bb
+            self.bb = self.bbb
+            self.ahead -= 1
+            self.entered(true)
+            if verdict != 0 {
+                return LineBreak { offset: self.a.start, mandatory: verdict == 2 }
+            }
+        }
+        return None
+    }
+
+    /// Reads up to three units after `a`.
+    fn read_ahead(mut self, text: str) {
+        const n = text.len
+        if self.ahead == 0 {
+            self.b = line_unit(text, self.a.end, self.options)
+            self.ahead = 1
+        }
+        if self.ahead == 1 && self.b.end < n {
+            self.bb = line_unit(text, self.b.end, self.options)
+            self.ahead = 2
+        }
+        if self.ahead == 2 && self.bb.end < n {
+            self.bbb = line_unit(text, self.bb.end, self.options)
+            self.ahead = 3
+        }
+    }
+
+    /// Updates the state for a new `a`.
+    fn entered(mut self, has_before: bool) {
+        const k = self.a.class
+        if k != LB_SP {
+            self.before_spaces = k
+            if k == LB_QU_PI {
+                const p = self.aa.class
+                self.quote_opens = !has_before || is_hard_break(p) || p == LB_OP || is_quote(p) || p == LB_GL || p == LB_SP || p == LB_ZW
+            }
+        }
+        const was_number = self.number
+        self.number = k == LB_NU || (was_number && (k == LB_SY || k == LB_IS))
+        self.number_closed = was_number && (k == LB_CL || k == LB_CP)
+        self.ri = if k == LB_RI { self.ri + 1 } else { 0 }
+    }
+
+    /// Whether a line may break between `a` and `b`: 0 for no, 1 for yes, 2 for must. Rules LB4
+    /// to LB31, in order.
+    fn decide(self): i64 {
+        const a = self.a
+        const b = self.b
+        const x = a.class
+        const y = b.class
+        const aa = if self.aa.end == a.start && a.start > 0 { self.aa.class } else { LB_NONE }
+        const yy = if self.ahead >= 2 { self.bb.class } else { LB_NONE }
+        const yyy = if self.ahead >= 3 { self.bbb.class } else { LB_NONE }
+        const sp = self.before_spaces
+        // LB4, LB5: after hard line breaks, but not between CR and LF.
+        if x == LB_BK {
+            return 2
+        }
+        if x == LB_CR && y == LB_LF {
+            return 0
+        }
+        if x == LB_CR || x == LB_LF || x == LB_NL {
+            return 2
+        }
+        // LB6, LB7: not before hard line breaks, spaces or zero width spaces.
+        if is_hard_break(y) || y == LB_SP || y == LB_ZW {
+            return 0
+        }
+        // LB8: after a zero width space and the spaces after it.
+        if sp == LB_ZW {
+            return 1
+        }
+        // LB8a: not after a ZWJ.
+        if a.zwj {
+            return 0
+        }
+        // LB11, LB12, LB12a: word joiners and glue.
+        if x == LB_WJ || y == LB_WJ || x == LB_GL {
+            return 0
+        }
+        if y == LB_GL && x != LB_SP && x != LB_HY && x != LB_HH {
+            return 0
+        }
+        // LB13: not before ] ! ; /, even after spaces.
+        if y == LB_EX || y == LB_CL || y == LB_CP || y == LB_SY {
+            return 0
+        }
+        // LB14: not after [, even after spaces.
+        if sp == LB_OP {
+            return 0
+        }
+        // LB15a, LB15b: quotation marks that open or close.
+        if sp == LB_QU_PI && self.quote_opens {
+            return 0
+        }
+        if y == LB_QU_PF {
+            if yy == LB_NONE || yy == LB_SP || yy == LB_GL || yy == LB_WJ || yy == LB_CL || is_quote(yy) || yy == LB_CP || yy == LB_EX || yy == LB_IS || yy == LB_SY || is_hard_break(yy) || yy == LB_ZW {
+                return 0
+            }
+        }
+        // LB15c, LB15d: before a number that starts with a decimal mark, after a space; not
+        // before other commas and full stops.
+        if x == LB_SP && y == LB_IS && yy == LB_NU {
+            return 1
+        }
+        if y == LB_IS {
+            return 0
+        }
+        // LB16, LB17.
+        if (sp == LB_CL || sp == LB_CP) && y == LB_NS {
+            return 0
+        }
+        if sp == LB_B2 && y == LB_B2 {
+            return 0
+        }
+        // LB18: after spaces.
+        if x == LB_SP {
+            return 1
+        }
+        // LB19, LB19a: around quotation marks, unless East Asian characters surround them.
+        if y == LB_QU || y == LB_QU_PF || x == LB_QU || x == LB_QU_PI {
+            return 0
+        }
+        if is_quote(y) {
+            if !a.east_asian {
+                return 0
+            }
+            if yy == LB_NONE || !self.bb.east_asian {
+                return 0
+            }
+        }
+        if is_quote(x) {
+            if !b.east_asian {
+                return 0
+            }
+            if aa == LB_NONE || !self.aa.east_asian {
+                return 0
+            }
+        }
+        // LB20, LB20a: around contingent breaks; not after a hyphen that starts a word.
+        if x == LB_CB || y == LB_CB {
+            return 1
+        }
+        if (x == LB_HY || x == LB_HH) && is_alphabetic(y) {
+            if aa == LB_NONE || is_hard_break(aa) || aa == LB_SP || aa == LB_ZW || aa == LB_CB || aa == LB_GL {
+                return 0
+            }
+        }
+        // LB21, LB21a, LB21b, LB22.
+        if y == LB_BA || y == LB_HH || y == LB_HY || y == LB_NS || x == LB_BB {
+            return 0
+        }
+        if aa == LB_HL && (x == LB_HY || x == LB_HH) && y != LB_HL {
+            return 0
+        }
+        if x == LB_SY && y == LB_HL {
+            return 0
+        }
+        if y == LB_IN {
+            return 0
+        }
+        // LB23, LB23a, LB24: between letters, digits, ideographs and their prefixes and
+        // postfixes.
+        if (is_alphabetic(x) && y == LB_NU) || (x == LB_NU && is_alphabetic(y)) {
+            return 0
+        }
+        if x == LB_PR && (y == LB_ID || y == LB_EB || y == LB_EM) {
+            return 0
+        }
+        if (x == LB_ID || x == LB_EB || x == LB_EM) && y == LB_PO {
+            return 0
+        }
+        if (x == LB_PR || x == LB_PO) && is_alphabetic(y) {
+            return 0
+        }
+        if is_alphabetic(x) && (y == LB_PR || y == LB_PO) {
+            return 0
+        }
+        // LB25: not inside numbers.
+        if (self.number || self.number_closed) && (y == LB_PO || y == LB_PR) {
+            return 0
+        }
+        if (x == LB_PO || x == LB_PR) && (y == LB_NU || (y == LB_OP && (yy == LB_NU || (yy == LB_IS && yyy == LB_NU)))) {
+            return 0
+        }
+        if (x == LB_HY || x == LB_IS || self.number) && y == LB_NU {
+            return 0
+        }
+        // LB26, LB27: Korean syllables.
+        if x == LB_JL && (y == LB_JL || y == LB_JV || y == LB_H2 || y == LB_H3) {
+            return 0
+        }
+        if (x == LB_JV || x == LB_H2) && (y == LB_JV || y == LB_JT) {
+            return 0
+        }
+        if (x == LB_JT || x == LB_H3) && y == LB_JT {
+            return 0
+        }
+        if (is_hangul(x) && y == LB_PO) || (x == LB_PR && is_hangul(y)) {
+            return 0
+        }
+        // LB28: between letters.
+        if is_alphabetic(x) && is_alphabetic(y) {
+            return 0
+        }
+        // LB28a: inside the orthographic syllables of Brahmic scripts.
+        if x == LB_AP && (y == LB_AK || y == LB_AS || b.dotted_circle) {
+            return 0
+        }
+        if is_aksara(a) && (y == LB_VF || y == LB_VI) {
+            return 0
+        }
+        if aa != LB_NONE && is_aksara(self.aa) && x == LB_VI && (y == LB_AK || b.dotted_circle) {
+            return 0
+        }
+        if is_aksara(a) && is_aksara(b) && yy == LB_VF {
+            return 0
+        }
+        // LB29, LB30: punctuation inside words, as in "e.g." and "(s)".
+        if x == LB_IS && is_alphabetic(y) {
+            return 0
+        }
+        if (is_alphabetic(x) || x == LB_NU) && y == LB_OP && !b.east_asian {
+            return 0
+        }
+        if x == LB_CP && !a.east_asian && (is_alphabetic(y) || y == LB_NU) {
+            return 0
+        }
+        // LB30a: flags are pairs of regional indicators.
+        if x == LB_RI && y == LB_RI && self.ri % 2 == 1 {
+            return 0
+        }
+        // LB30b: an emoji and its modifier.
+        if y == LB_EM && (x == LB_EB || a.unassigned_pictographic) {
+            return 0
+        }
+        return 1
+    }
+}
+
+/// A `LineBreaker` for a text, with `options`.
+pub fn line_breaker(options: LineOptions = LineOptions {}): LineBreaker {
+    return LineBreaker { options: options }
+}
+
+/// Every place a line of `text` may break, in order (UAX #14): each `offset` is where the next
+/// line would start, and the last is `text.len`. Lines break after spaces (which stay at the end
+/// of the line), after hyphens, between ideographs, and where the text has a line feed or other
+/// mandatory break; not inside words, numbers, emoji sequences or before closing punctuation.
+/// An empty text gives none.
+///
+/// ```uni
+/// const breaks = unicode.line_breaks("Hello, world!\nOK")
+/// assert breaks.len == 3
+/// assert breaks[0] == unicode.LineBreak { offset: 7, mandatory: false }
+/// assert breaks[1] == unicode.LineBreak { offset: 14, mandatory: true }
+/// assert breaks[2].offset == 16
+/// ```
+pub fn line_breaks(text: str, options: LineOptions = LineOptions {}): List<LineBreak> {
+    var out = List<LineBreak>.new()
+    if options.strictness == Anywhere {
+        var i = 0
+        while i < text.len {
+            const e = grapheme_end(text, i)
+            const last = lb_value(decode(text, prev_start(text, e)).0) & 63
+            out.push(LineBreak { offset: e, mandatory: is_hard_break(last) })
+            i = e
+        }
+        return out
+    }
+    var lb = line_breaker(options)
+    while const b = lb.next(text) {
+        out.push(b)
+    }
+    return out
+}
+
+// ---------- sentences (UAX #29) ----------
+
+// Sentence_Break, in the SB table.
+const SB_CR: u8 = 1
+const SB_LF: u8 = 2
+const SB_EXTEND: u8 = 3
+const SB_SEP: u8 = 4
+const SB_FORMAT: u8 = 5
+const SB_SP: u8 = 6
+const SB_LOWER: u8 = 7
+const SB_UPPER: u8 = 8
+const SB_OLETTER: u8 = 9
+const SB_NUMERIC: u8 = 10
+const SB_ATERM: u8 = 11
+const SB_STERM: u8 = 12
+const SB_CLOSE: u8 = 13
+const SB_SCONTINUE: u8 = 14
+const SB_NONE: u8 = 255
+
+fn is_para_sep(k: u8): bool {
+    return k == SB_SEP || k == SB_CR || k == SB_LF
+}
+
+/// The class of the character at `i` and the end of the unit it starts: rule SB5 treats a
+/// character with the Extend and Format characters after it as the character alone.
+fn sentence_unit(text: str, i: i64): (u8, i64) {
+    const (c, len) = decode(text, i)
+    const k = sb_value(c)
+    var end = i + len
+    if !is_para_sep(k) {
+        while end < text.len && text[end] >= 0x80 {
+            const (c2, len2) = decode(text, end)
+            const k2 = sb_value(c2)
+            if k2 != SB_EXTEND && k2 != SB_FORMAT {
+                break
+            }
+            end += len2
+        }
+    }
+    return (k, end)
+}
+
+/// The end of the sentence that starts at `start`, which must be a boundary.
+fn sentence_end(text: str, start: i64): i64 {
+    const n = text.len
+    if start >= n {
+        return n
+    }
+    var (a, i) = sentence_unit(text, start)
+    var before = SB_NONE
+    // 0: no terminator; 1: `SATerm Close*`; 2: `SATerm Close* Sp+`.
+    var state = if a == SB_ATERM || a == SB_STERM { 1 } else { 0 }
+    var aterm = a == SB_ATERM
+    while i < n {
+        const (b, end) = sentence_unit(text, i)
+        var join = true
+        if a == SB_CR && b == SB_LF {
+            join = true
+        } else if is_para_sep(a) {
+            join = false
+        } else if a == SB_ATERM && b == SB_NUMERIC {
+            join = true
+        } else if (before == SB_UPPER || before == SB_LOWER) && a == SB_ATERM && b == SB_UPPER {
+            join = true
+        } else if state != 0 {
+            join = false
+            if aterm && sentence_lower_follows(text, i) {
+                join = true
+            } else if b == SB_SCONTINUE || b == SB_STERM || b == SB_ATERM {
+                join = true
+            } else if state == 1 && (b == SB_CLOSE || b == SB_SP || is_para_sep(b)) {
+                join = true
+            } else if b == SB_SP || is_para_sep(b) {
+                join = true
+            }
+        }
+        if !join {
+            return i
+        }
+        if b == SB_ATERM || b == SB_STERM {
+            state = 1
+            aterm = b == SB_ATERM
+        } else if b == SB_CLOSE && state == 1 {
+            state = 1
+        } else if b == SB_SP && state != 0 {
+            state = 2
+        } else {
+            state = 0
+        }
+        before = a
+        a = b
+        i = end
+    }
+    return n
+}
+
+/// Rule SB8: whether, from `i`, the first letter, separator or terminator is a lower case letter.
+fn sentence_lower_follows(text: str, i: i64): bool {
+    var j = i
+    while j < text.len {
+        const (k, end) = sentence_unit(text, j)
+        if k == SB_LOWER {
+            return true
+        }
+        if k == SB_OLETTER || k == SB_UPPER || is_para_sep(k) || k == SB_ATERM || k == SB_STERM {
+            return false
+        }
+        j = end
+    }
+    return false
+}
+
+/// The start of the paragraph that holds `offset`: after the last paragraph separator before it.
+/// No sentence rule looks back past one.
+fn sentence_safe_start(text: str, offset: i64): i64 {
+    var i = char_start(text, offset)
+    if i >= text.len {
+        return text.len
+    }
+    while i > 0 {
+        const j = prev_start(text, i)
+        const p = sb_value(decode(text, j).0)
+        if p == SB_SEP || p == SB_LF || (p == SB_CR && text[i] != '\n') {
+            return i
+        }
+        i = j
+    }
+    return 0
+}
+
+/// Every sentence boundary of `text`, 0 and `text.len` included (UAX #29): after `.`, `?` or `!`
+/// and the closing punctuation and spaces after them, unless what follows shows the sentence goes
+/// on, as after "e.g." before a lower case word; and after each paragraph.
+///
+/// ```uni
+/// assert unicode.sentence_boundaries("Hi there. It's 3.5 m, e.g. here.") == [0, 10, 32]
+/// ```
+pub fn sentence_boundaries(text: str): List<i64> {
+    var out = List<i64>.new()
+    out.push(0)
+    var i = 0
+    while i < text.len {
+        i = sentence_end(text, i)
+        out.push(i)
+    }
+    return out
+}
+
+/// The first sentence boundary after `offset`, or `text.len`.
+pub fn next_sentence_boundary(text: str, offset: i64): i64 {
+    if offset >= text.len {
+        return text.len
+    }
+    var s = if offset <= 0 { 0 } else { sentence_safe_start(text, offset) }
+    while s < text.len {
+        const e = sentence_end(text, s)
+        if e > offset {
+            return e
+        }
+        s = e
+    }
+    return text.len
+}
+
+/// The last sentence boundary before `offset`, or 0.
+pub fn prev_sentence_boundary(text: str, offset: i64): i64 {
+    if offset <= 0 {
+        return 0
+    }
+    const o = if offset > text.len { text.len } else { offset }
+    var s = sentence_safe_start(text, o - 1)
+    while true {
+        const e = sentence_end(text, s)
+        if e >= o {
+            return s
+        }
+        s = e
+    }
+    return s
+}
+
+/// Whether `offset` is a sentence boundary of `text`.
+pub fn is_sentence_boundary(text: str, offset: i64): bool {
+    if offset <= 0 || offset >= text.len {
+        return offset == 0 || offset == text.len
+    }
+    var s = sentence_safe_start(text, offset)
+    while s < offset {
+        s = sentence_end(text, s)
+    }
+    return s == offset
+}
+
+// ---------- the bidirectional algorithm (UAX #9) ----------
+
+// Bidi_Class, in the BIDI table.
+const BIDI_L: u8 = 0
+const BIDI_R: u8 = 1
+const BIDI_AL: u8 = 2
+const BIDI_EN: u8 = 3
+const BIDI_ES: u8 = 4
+const BIDI_ET: u8 = 5
+const BIDI_AN: u8 = 6
+const BIDI_CS: u8 = 7
+const BIDI_NSM: u8 = 8
+const BIDI_BN: u8 = 9
+const BIDI_B: u8 = 10
+const BIDI_S: u8 = 11
+const BIDI_WS: u8 = 12
+const BIDI_ON: u8 = 13
+const BIDI_LRE: u8 = 14
+const BIDI_LRO: u8 = 15
+const BIDI_RLE: u8 = 16
+const BIDI_RLO: u8 = 17
+const BIDI_PDF: u8 = 18
+const BIDI_LRI: u8 = 19
+const BIDI_RLI: u8 = 20
+const BIDI_FSI: u8 = 21
+const BIDI_PDI: u8 = 22
+/// The deepest embedding level (BD2).
+const MAX_DEPTH: u8 = 125
+/// How many brackets BD16 keeps open at once.
+const MAX_BRACKETS: i64 = 63
+
+fn is_isolate_initiator(t: u8): bool {
+    return t == BIDI_LRI || t == BIDI_RLI || t == BIDI_FSI
+}
+
+/// The classes rule X9 removes: embeddings, overrides, PDF and boundary neutrals.
+fn is_removed(t: u8): bool {
+    return t == BIDI_BN || (t >= BIDI_LRE && t <= BIDI_PDF)
+}
+
+/// The classes rule L1 resets at the end of a line: white space, isolates and what X9 removes.
+fn is_line_space(t: u8): bool {
+    return t == BIDI_WS || t == BIDI_BN || (t >= BIDI_LRE && t <= BIDI_PDI)
+}
+
+fn is_neutral(t: u8): bool {
+    return t == BIDI_B || t == BIDI_S || t == BIDI_WS || t == BIDI_ON || t >= BIDI_LRI
+}
+
+/// L or R for a type, counting numbers as R, as rules N0 and N1 do; anything else is itself.
+fn strong_of(t: u8): u8 {
+    if t == BIDI_EN || t == BIDI_AN {
+        return BIDI_R
+    }
+    return t
+}
+
+fn direction_of(level: u8): u8 {
+    return if level & 1 == 0 { BIDI_L } else { BIDI_R }
+}
+
+/// The direction of a paragraph: from its first strong character (`Auto`), or given.
+pub enum Direction {
+    Auto
+    Ltr
+    Rtl
+}
+
+/// A paragraph of the text given to `Bidi.compute`, which ends after a paragraph separator, and
+/// its embedding level: 0 for left to right, 1 for right to left.
+pub struct Paragraph {
+    pub start: i64
+    pub end: i64
+    pub level: u8
+
+    /// Whether the paragraph reads right to left.
+    pub fn is_rtl(self): bool {
+        return self.level & 1 == 1
+    }
+}
+
+/// A run of a line in visual order: the bytes `start..end` of the text, all at one embedding
+/// level. Odd levels read right to left: a run with `is_rtl()` is shaped right to left, and its
+/// first character is drawn rightmost.
+pub struct Run {
+    pub start: i64
+    pub end: i64
+    pub level: u8
+
+    /// Whether the run reads right to left.
+    pub fn is_rtl(self): bool {
+        return self.level & 1 == 1
+    }
+}
+
+/// The bidirectional algorithm's result for a text: an embedding level for each character, by
+/// paragraph, from which `visual_runs` orders each line. Compute it once each time the text
+/// changes, then ask about every line; `compute` reuses the buffers of a `Bidi` kept from
+/// before.
+///
+/// ```uni
+/// const text = "abc אבג def"
+/// const bidi = unicode.bidi(text)
+/// assert bidi.level_at(0) == 0 && bidi.level_at(4) == 1
+/// const runs = bidi.visual_runs(0, text.len)
+/// assert runs[1] == unicode.Run { start: 4, end: 10, level: 1 }
+/// ```
+pub struct Bidi {
+    /// The level of each byte, and the Bidi_Class of the character it is part of.
+    levels: List<u8> = []
+    classes: List<u8> = []
+    paras: List<Paragraph> = []
+    // Each character's start and code point, with the text's length after the last start; its
+    // Bidi_Class, its type as the rules change it, its explicit level and its resolved level.
+    starts: List<i64> = []
+    points: List<u32> = []
+    initial: List<u8> = []
+    types: List<u8> = []
+    explicit: List<u8> = []
+    resolved: List<u8> = []
+    /// The matching PDI of each isolate initiator (the paragraph's end when it has none), and
+    /// the matching initiator of each PDI; -1 for others.
+    pdi: List<i64> = []
+    opener: List<i64> = []
+    /// The level runs of a paragraph: first and last character, and each character's run.
+    run_first: List<i64> = []
+    run_last: List<i64> = []
+    run_of: List<i64> = []
+    /// The characters of the isolating run sequence being resolved, and their types.
+    seq: List<i64> = []
+    seq_types: List<u8> = []
+    /// The directional status stack of rules X1 to X8.
+    stack_level: List<u8> = []
+    stack_override: List<u8> = []
+    stack_isolate: List<bool> = []
+    /// Open isolate initiators, and open brackets with their positions, and the bracket pairs.
+    open: List<i64> = []
+    bracket_points: List<u32> = []
+    bracket_at: List<i64> = []
+    pair_open: List<i64> = []
+    pair_close: List<i64> = []
+    /// The lists above from `types` on are sized for this text.
+    scratch: bool = false
+
+    /// Runs the algorithm over `text`, split into paragraphs at paragraph separators (a CR LF
+    /// is one). With `Auto`, each paragraph's direction is that of its first strong character
+    /// outside isolates, and left to right when it has none.
+    pub fn compute(mut self, text: str, direction: Direction = Auto) {
+        self.levels.clear()
+        self.classes.clear()
+        self.paras.clear()
+        self.starts.clear()
+        self.points.clear()
+        self.initial.clear()
+        self.scratch = false
+        var i = 0
+        while i < text.len {
+            const (c, len) = decode(text, i)
+            const t = bidi_value(c)
+            self.starts.push(i)
+            self.points.push(c)
+            self.initial.push(t)
+            for _b in 0..len {
+                self.classes.push(t)
+            }
+            i += len
+        }
+        self.starts.push(text.len)
+        const n = self.points.len
+        if n == 0 {
+            self.paras.push(Paragraph { start: 0, end: 0, level: if direction == Rtl { 1 } else { 0 } })
+            return
+        }
+        var first = 0
+        var k = 0
+        while k < n {
+            if self.initial[k] == BIDI_B {
+                var end = k + 1
+                if self.points[k] == 0x0D && end < n && self.points[end] == 0x0A {
+                    end += 1
+                }
+                self.paragraph(first, end, direction)
+                first = end
+                k = end
+            } else {
+                k += 1
+            }
+        }
+        if first < n {
+            self.paragraph(first, n, direction)
+        }
+    }
+
+    /// Sizes the lists the full algorithm works in, once a paragraph needs it.
+    fn prepare_scratch(mut self) {
+        if self.scratch {
+            return
+        }
+        self.scratch = true
+        self.types.clear()
+        self.explicit.clear()
+        self.resolved.clear()
+        self.pdi.clear()
+        self.opener.clear()
+        self.run_of.clear()
+        for t in self.initial {
+            self.types.push(t)
+            self.explicit.push(0)
+            self.resolved.push(0)
+            self.pdi.push(-1)
+            self.opener.push(-1)
+            self.run_of.push(-1)
+        }
+    }
+
+    /// The level of the character at byte `offset`: even for left to right, odd for right to
+    /// left. Rule L1, which resets white space at the end of a line, is not applied; the levels
+    /// of `visual_runs` have it.
+    pub fn level_at(self, offset: i64): u8 {
+        if offset >= 0 && offset < self.levels.len {
+            return self.levels[offset]
+        }
+        return self.paragraph_level(offset)
+    }
+
+    /// Whether the character at byte `offset` reads right to left.
+    pub fn is_rtl(self, offset: i64): bool {
+        return self.level_at(offset) & 1 == 1
+    }
+
+    /// The paragraphs of the text, with their levels.
+    pub fn paragraphs(self): [Paragraph] {
+        return self.paras
+    }
+
+    /// The level of the paragraph that holds byte `offset`; the last paragraph's at the end.
+    pub fn paragraph_level(self, offset: i64): u8 {
+        if self.paras.len == 0 {
+            return 0
+        }
+        return self.paras[self.paragraph_index(offset)].level
+    }
+
+    /// The index of the paragraph that holds byte `offset`, or of the last one.
+    fn paragraph_index(self, offset: i64): i64 {
+        var lo = 0
+        var hi = self.paras.len - 1
+        while lo < hi {
+            const mid = (lo + hi) / 2
+            if self.paras[mid].end <= offset {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// The runs of the line `line_start..line_end` in visual order, left to right (rules L1 and
+    /// L2): white space and isolate marks at the end of the line, and before tabs and paragraph
+    /// separators, take the paragraph's level. A line that crosses paragraphs is ordered a
+    /// paragraph at a time.
+    pub fn visual_runs(self, line_start: i64, line_end: i64): List<Run> {
+        var out = List<Run>.new()
+        const s0 = if line_start < 0 { 0 } else { line_start }
+        const e0 = if line_end > self.levels.len { self.levels.len } else { line_end }
+        var index = if self.paras.len == 0 { 0 } else { self.paragraph_index(s0) }
+        while index < self.paras.len && self.paras[index].start < e0 {
+            const p = self.paras[index]
+            index += 1
+            const s = if s0 > p.start { s0 } else { p.start }
+            const e = if e0 < p.end { e0 } else { p.end }
+            if s >= e {
+                continue
+            }
+            const first = out.len
+            var i = s
+            while i < e {
+                var level = self.levels[i]
+                var j = i + 1
+                const t = self.classes[i]
+                if t == BIDI_S || t == BIDI_B {
+                    level = p.level
+                    while j < e && self.classes[j] == t {
+                        j += 1
+                    }
+                } else if is_line_space(t) {
+                    while j < e && is_line_space(self.classes[j]) {
+                        j += 1
+                    }
+                    if j == e || self.classes[j] == BIDI_S || self.classes[j] == BIDI_B {
+                        level = p.level
+                    } else {
+                        // Not at the end of the line: these keep their own levels.
+                        j = i + 1
+                        while j < e && is_line_space(self.classes[j]) && self.levels[j] == level {
+                            j += 1
+                        }
+                    }
+                } else {
+                    while j < e && self.levels[j] == level && !is_line_space(self.classes[j]) && self.classes[j] != BIDI_S && self.classes[j] != BIDI_B {
+                        j += 1
+                    }
+                }
+                if out.len > first && out[out.len - 1].level == level && out[out.len - 1].end == i {
+                    out[out.len - 1].end = j
+                } else {
+                    out.push(Run { start: i, end: j, level: level })
+                }
+                i = j
+            }
+            reorder(mut out, first)
+        }
+        return out
+    }
+
+    /// The index of the character that starts at byte `b`, or -1 when none does.
+    fn char_index(self, b: i64): i64 {
+        var lo = 0
+        var hi = self.starts.len
+        while lo < hi {
+            const mid = (lo + hi) / 2
+            const v = self.starts[mid]
+            if v == b {
+                return mid
+            }
+            if v < b {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return -1
+    }
+
+    /// The index of the first character that starts at or after byte `b`.
+    fn char_at_or_after(self, b: i64): i64 {
+        var lo = 0
+        var hi = self.starts.len - 1
+        while lo < hi {
+            const mid = (lo + hi) / 2
+            if self.starts[mid] < b {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// The byte offset of each character of the line `line_start..line_end`, in visual order,
+    /// left to right: `visual_order(...)[i]` is the character drawn `i`th from the left.
+    ///
+    /// ```uni
+    /// const text = "ab אב"
+    /// assert unicode.bidi(text).visual_order(0, text.len) == [0, 1, 2, 5, 3]
+    /// ```
+    pub fn visual_order(self, line_start: i64, line_end: i64): List<i64> {
+        var out = List<i64>.new()
+        for run in self.visual_runs(line_start, line_end) {
+            const first = self.char_at_or_after(run.start)
+            const last = self.char_at_or_after(run.end)
+            if run.is_rtl() {
+                var k = last - 1
+                while k >= first {
+                    out.push(self.starts[k])
+                    k -= 1
+                }
+            } else {
+                for k in first..last {
+                    out.push(self.starts[k])
+                }
+            }
+        }
+        return out
+    }
+
+    /// For each character of the line `line_start..line_end` in logical order, its place from
+    /// the left: the inverse of `visual_order`.
+    ///
+    /// ```uni
+    /// const text = "ab אב"
+    /// assert unicode.bidi(text).logical_to_visual(0, text.len) == [0, 1, 2, 4, 3]
+    /// ```
+    pub fn logical_to_visual(self, line_start: i64, line_end: i64): List<i64> {
+        const order = self.visual_order(line_start, line_end)
+        const first = self.char_at_or_after(if line_start < 0 { 0 } else { line_start })
+        var out = List<i64>.filled(0, order.len)
+        for v, off in order {
+            out[self.char_index(off) - first] = v
+        }
+        return out
+    }
+
+    /// One paragraph: the characters `p0..p1`.
+    fn paragraph(mut self, p0: i64, p1: i64, direction: Direction) {
+        // A left-to-right paragraph with nothing right to left in it and no explicit marks is
+        // all at level 0, as most text is: European numbers follow the L before them (W7).
+        if direction != Rtl {
+            var simple = true
+            for k in p0..p1 {
+                const t = self.initial[k]
+                if t == BIDI_R || t == BIDI_AL || t == BIDI_AN || t >= BIDI_LRE {
+                    simple = false
+                    break
+                }
+            }
+            if simple {
+                for _b in self.starts[p0]..self.starts[p1] {
+                    self.levels.push(0)
+                }
+                self.paras.push(Paragraph { start: self.starts[p0], end: self.starts[p1], level: 0 })
+                return
+            }
+        }
+        self.prepare_scratch()
+        // BD9: the matching PDI of each isolate initiator.
+        self.open.clear()
+        for k in p0..p1 {
+            const t = self.initial[k]
+            if is_isolate_initiator(t) {
+                self.pdi[k] = p1
+                self.open.push(k)
+            } else if t == BIDI_PDI && self.open.len > 0 {
+                const o = self.open[self.open.len - 1]
+                _ = self.open.pop()
+                self.pdi[o] = k
+                self.opener[k] = o
+            }
+        }
+        // P2, P3.
+        const level: u8 = match direction {
+            Ltr => 0
+            Rtl => 1
+            Auto => if self.first_strong(p0, p1) == 1 { 1 } else { 0 }
+        }
+        self.explicit_levels(p0, p1, level)
+        // X9, X10: level runs of what X9 leaves, then isolating run sequences.
+        self.run_first.clear()
+        self.run_last.clear()
+        var current: i64 = -1
+        for k in p0..p1 {
+            if is_removed(self.initial[k]) {
+                continue
+            }
+            const l = self.explicit[k] as i64
+            if l != current {
+                self.run_first.push(k)
+                self.run_last.push(k)
+                current = l
+            } else {
+                self.run_last[self.run_last.len - 1] = k
+            }
+            self.run_of[k] = self.run_first.len - 1
+        }
+        for r in 0..self.run_first.len {
+            const head = self.run_first[r]
+            if self.initial[head] == BIDI_PDI && self.opener[head] >= 0 {
+                continue
+            }
+            self.seq.clear()
+            var run = r
+            while true {
+                for k in self.run_first[run]..self.run_last[run] + 1 {
+                    if !is_removed(self.initial[k]) {
+                        self.seq.push(k)
+                    }
+                }
+                const last = self.seq[self.seq.len - 1]
+                if is_isolate_initiator(self.initial[last]) && self.pdi[last] < p1 {
+                    run = self.run_of[self.pdi[last]]
+                } else {
+                    break
+                }
+            }
+            self.resolve_sequence(p0, p1, level)
+        }
+        // Characters X9 removed take the level of the character before them, so as not to
+        // split runs.
+        for k in p0..p1 {
+            if is_removed(self.initial[k]) {
+                self.resolved[k] = if k == p0 { level } else { self.resolved[k - 1] }
+            }
+        }
+        for k in p0..p1 {
+            for _b in self.starts[k]..self.starts[k + 1] {
+                self.levels.push(self.resolved[k])
+            }
+        }
+        self.paras.push(Paragraph { start: self.starts[p0], end: self.starts[p1], level: level })
+    }
+
+    /// P2: 0 or 1 for the first strong character of `s..e` outside isolates, 255 for none.
+    fn first_strong(self, s: i64, e: i64): u8 {
+        var k = s
+        while k < e {
+            const t = self.initial[k]
+            if t == BIDI_L {
+                return 0
+            }
+            if t == BIDI_R || t == BIDI_AL {
+                return 1
+            }
+            if is_isolate_initiator(t) {
+                k = self.pdi[k]
+            }
+            k += 1
+        }
+        return 255
+    }
+
+    /// Rules X1 to X8: explicit embedding levels and overrides.
+    fn explicit_levels(mut self, p0: i64, p1: i64, level: u8) {
+        self.stack_level.clear()
+        self.stack_override.clear()
+        self.stack_isolate.clear()
+        self.stack_level.push(level)
+        self.stack_override.push(BIDI_ON)
+        self.stack_isolate.push(false)
+        var overflow_isolates = 0
+        var overflow_embeddings = 0
+        var valid_isolates = 0
+        for k in p0..p1 {
+            const t = self.initial[k]
+            const top = self.stack_level.len - 1
+            const top_level = self.stack_level[top]
+            const top_override = self.stack_override[top]
+            if (t >= BIDI_LRE && t <= BIDI_RLO) || is_isolate_initiator(t) {
+                const isolate = is_isolate_initiator(t)
+                var rtl = t == BIDI_RLE || t == BIDI_RLO || t == BIDI_RLI
+                if t == BIDI_FSI {
+                    rtl = self.first_strong(k + 1, self.pdi[k]) == 1
+                }
+                self.explicit[k] = top_level
+                if isolate && top_override != BIDI_ON {
+                    self.types[k] = top_override
+                }
+                const next_level = if rtl { (top_level + 1) | 1 } else { (top_level + 2) & 254 }
+                if next_level <= MAX_DEPTH && overflow_isolates == 0 && overflow_embeddings == 0 {
+                    if isolate {
+                        valid_isolates += 1
+                    } else {
+                        self.explicit[k] = next_level
+                    }
+                    self.stack_level.push(next_level)
+                    self.stack_override.push(if t == BIDI_LRO { BIDI_L } else if t == BIDI_RLO { BIDI_R } else { BIDI_ON })
+                    self.stack_isolate.push(isolate)
+                } else if isolate {
+                    overflow_isolates += 1
+                } else if overflow_isolates == 0 {
+                    overflow_embeddings += 1
+                }
+            } else if t == BIDI_PDI {
+                if overflow_isolates > 0 {
+                    overflow_isolates -= 1
+                } else if valid_isolates > 0 {
+                    overflow_embeddings = 0
+                    while !self.stack_isolate[self.stack_isolate.len - 1] {
+                        self.pop_status()
+                    }
+                    self.pop_status()
+                    valid_isolates -= 1
+                }
+                const now = self.stack_level.len - 1
+                self.explicit[k] = self.stack_level[now]
+                if self.stack_override[now] != BIDI_ON {
+                    self.types[k] = self.stack_override[now]
+                }
+            } else if t == BIDI_PDF {
+                self.explicit[k] = top_level
+                if overflow_isolates > 0 {
+                    // Inside an isolate that overflowed: nothing.
+                } else if overflow_embeddings > 0 {
+                    overflow_embeddings -= 1
+                } else if !self.stack_isolate[top] && self.stack_level.len >= 2 {
+                    self.pop_status()
+                }
+            } else if t == BIDI_B {
+                self.explicit[k] = level
+            } else {
+                self.explicit[k] = top_level
+                if top_override != BIDI_ON {
+                    self.types[k] = top_override
+                }
+            }
+        }
+    }
+
+    fn pop_status(mut self) {
+        _ = self.stack_level.pop()
+        _ = self.stack_override.pop()
+        _ = self.stack_isolate.pop()
+    }
+
+    /// Rules W1 to I2 on the isolating run sequence in `seq`.
+    fn resolve_sequence(mut self, p0: i64, p1: i64, paragraph_level: u8) {
+        const n = self.seq.len
+        self.seq_types.clear()
+        for i in 0..n {
+            self.seq_types.push(self.types[self.seq[i]])
+        }
+        const level = self.explicit[self.seq[0]]
+        // sos and eos: the higher of this sequence's level and its neighbour's.
+        var prev = self.seq[0] - 1
+        while prev >= p0 && is_removed(self.initial[prev]) {
+            prev -= 1
+        }
+        const prev_level = if prev >= p0 { self.explicit[prev] } else { paragraph_level }
+        const sos = direction_of(if prev_level > level { prev_level } else { level })
+        const last = self.seq[n - 1]
+        var next_level = paragraph_level
+        if !is_isolate_initiator(self.initial[last]) {
+            var next = last + 1
+            while next < p1 && is_removed(self.initial[next]) {
+                next += 1
+            }
+            if next < p1 {
+                next_level = self.explicit[next]
+            }
+        }
+        const eos = direction_of(if next_level > level { next_level } else { level })
+        // W1: a mark takes the type of what it follows; ON after an isolate initiator or PDI.
+        var before = sos
+        for i in 0..n {
+            const t = self.seq_types[i]
+            if t == BIDI_NSM {
+                self.seq_types[i] = before
+            } else {
+                const o = self.initial[self.seq[i]]
+                before = if is_isolate_initiator(o) || o == BIDI_PDI { BIDI_ON } else { t }
+            }
+        }
+        // W2, W3: European numbers after Arabic letters are Arabic numbers; AL is R.
+        var strong = sos
+        for i in 0..n {
+            const t = self.seq_types[i]
+            if t == BIDI_L || t == BIDI_R || t == BIDI_AL {
+                strong = t
+                if t == BIDI_AL {
+                    self.seq_types[i] = BIDI_R
+                }
+            } else if t == BIDI_EN && strong == BIDI_AL {
+                self.seq_types[i] = BIDI_AN
+            }
+        }
+        // W4: one separator between two numbers of a kind joins them.
+        for i in 1..n - 1 {
+            const t = self.seq_types[i]
+            if t == BIDI_ES || t == BIDI_CS {
+                const a = self.seq_types[i - 1]
+                const b = self.seq_types[i + 1]
+                if a == BIDI_EN && b == BIDI_EN {
+                    self.seq_types[i] = BIDI_EN
+                } else if t == BIDI_CS && a == BIDI_AN && b == BIDI_AN {
+                    self.seq_types[i] = BIDI_AN
+                }
+            }
+        }
+        // W5: terminators next to European numbers are European numbers.
+        var i = 0
+        while i < n {
+            if self.seq_types[i] != BIDI_ET {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < n && self.seq_types[j] == BIDI_ET {
+                j += 1
+            }
+            var t = if i == 0 { sos } else { self.seq_types[i - 1] }
+            if t != BIDI_EN {
+                t = if j == n { eos } else { self.seq_types[j] }
+            }
+            if t == BIDI_EN {
+                for m in i..j {
+                    self.seq_types[m] = BIDI_EN
+                }
+            }
+            i = j
+        }
+        // W6, W7: other separators and terminators are neutral; European numbers after L are L.
+        strong = sos
+        for m in 0..n {
+            const t = self.seq_types[m]
+            if t == BIDI_ES || t == BIDI_ET || t == BIDI_CS {
+                self.seq_types[m] = BIDI_ON
+            } else if t == BIDI_L || t == BIDI_R {
+                strong = t
+            } else if t == BIDI_EN && strong == BIDI_L {
+                self.seq_types[m] = BIDI_L
+            }
+        }
+        self.resolve_brackets(sos, level)
+        // N1, N2: neutrals between two of a direction take it; others the embedding direction.
+        i = 0
+        while i < n {
+            if !is_neutral(self.seq_types[i]) {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < n && is_neutral(self.seq_types[j]) {
+                j += 1
+            }
+            const lead = if i == 0 { sos } else { strong_of(self.seq_types[i - 1]) }
+            const trail = if j == n { eos } else { strong_of(self.seq_types[j]) }
+            const t = if lead == trail { lead } else { direction_of(level) }
+            for m in i..j {
+                self.seq_types[m] = t
+            }
+            i = j
+        }
+        // I1, I2.
+        for m in 0..n {
+            const t = self.seq_types[m]
+            var l = level
+            if level & 1 == 0 {
+                if t == BIDI_R {
+                    l += 1
+                } else if t == BIDI_AN || t == BIDI_EN {
+                    l += 2
+                }
+            } else if t == BIDI_L || t == BIDI_EN || t == BIDI_AN {
+                l += 1
+            }
+            self.resolved[self.seq[m]] = l
+        }
+    }
+
+    /// BD16 and N0: paired brackets take the direction of what they enclose, or of the context.
+    fn resolve_brackets(mut self, sos: u8, level: u8) {
+        const n = self.seq.len
+        self.bracket_points.clear()
+        self.bracket_at.clear()
+        self.pair_open.clear()
+        self.pair_close.clear()
+        for i in 0..n {
+            if self.seq_types[i] != BIDI_ON {
+                continue
+            }
+            const c = self.points[self.seq[i]]
+            const k = bracket_index(c)
+            if k < 0 {
+                continue
+            }
+            const to = BRACKET_TO[k]
+            if to >> 31 != 0 {
+                if self.bracket_points.len == MAX_BRACKETS {
+                    break
+                }
+                self.bracket_points.push(canonical_bracket(to & 0x7FFFFFFF))
+                self.bracket_at.push(i)
+            } else {
+                const want = canonical_bracket(c)
+                var s = self.bracket_points.len - 1
+                while s >= 0 && self.bracket_points[s] != want {
+                    s -= 1
+                }
+                if s >= 0 {
+                    // Kept in order of the opening brackets.
+                    const at = self.bracket_at[s]
+                    var p = self.pair_open.len
+                    self.pair_open.push(at)
+                    self.pair_close.push(i)
+                    while p > 0 && self.pair_open[p - 1] > at {
+                        self.pair_open.swap(p - 1, p)
+                        self.pair_close.swap(p - 1, p)
+                        p -= 1
+                    }
+                    while self.bracket_points.len > s {
+                        _ = self.bracket_points.pop()
+                        _ = self.bracket_at.pop()
+                    }
+                }
+            }
+        }
+        const embedding = direction_of(level)
+        const opposite = if embedding == BIDI_L { BIDI_R } else { BIDI_L }
+        for p in 0..self.pair_open.len {
+            const open = self.pair_open[p]
+            const close = self.pair_close[p]
+            var inside_embedding = false
+            var inside_opposite = false
+            for k in open + 1..close {
+                const t = strong_of(self.seq_types[k])
+                if t == embedding {
+                    inside_embedding = true
+                    break
+                }
+                if t == opposite {
+                    inside_opposite = true
+                }
+            }
+            var t = BIDI_ON
+            if inside_embedding {
+                t = embedding
+            } else if inside_opposite {
+                var context = sos
+                var k = open - 1
+                while k >= 0 {
+                    const u = strong_of(self.seq_types[k])
+                    if u == BIDI_L || u == BIDI_R {
+                        context = u
+                        break
+                    }
+                    k -= 1
+                }
+                t = if context == opposite { opposite } else { embedding }
+            }
+            if t != BIDI_ON {
+                self.set_bracket(open, t)
+                self.set_bracket(close, t)
+            }
+        }
+    }
+
+    /// Gives a bracket its type, and the marks after it too.
+    fn set_bracket(mut self, i: i64, t: u8) {
+        self.seq_types[i] = t
+        var k = i + 1
+        while k < self.seq.len && self.initial[self.seq[k]] == BIDI_NSM {
+            self.seq_types[k] = t
+            k += 1
+        }
+    }
+}
+
+/// Rule L2 on the runs of one line from `first` on: from the highest level down to the lowest
+/// odd one, every sequence of runs at that level or above is reversed.
+fn reorder(mut runs: List<Run>, first: i64) {
+    var high = 0
+    var low_odd = 256
+    for r in first..runs.len {
+        const l = runs[r].level as i64
+        if l > high {
+            high = l
+        }
+        if l % 2 == 1 && l < low_odd {
+            low_odd = l
+        }
+    }
+    var level = high
+    while level >= low_odd {
+        var i = first
+        while i < runs.len {
+            if (runs[i].level as i64) < level {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < runs.len && runs[j].level as i64 >= level {
+                j += 1
+            }
+            var a = i
+            var b = j - 1
+            while a < b {
+                runs.swap(a, b)
+                a += 1
+                b -= 1
+            }
+            i = j
+        }
+        level -= 1
+    }
+}
+
+/// The bidirectional algorithm's result for `text` (UAX #9), with each paragraph's direction
+/// found from its first strong character, or given.
+///
+/// ```uni
+/// const bidi = unicode.bidi("שלום, world", Rtl)
+/// assert bidi.paragraphs()[0].level == 1
+/// // The paragraph reads right to left, so the English word is drawn first, on the left.
+/// assert bidi.visual_runs(0, 15)[0] == unicode.Run { start: 10, end: 15, level: 2 }
+/// ```
+pub fn bidi(text: str, direction: Direction = Auto): Bidi {
+    var b = Bidi {}
+    b.compute(text, direction)
+    return b
+}
+
+/// The direction of the first strong character of `text`'s first paragraph, outside isolates
+/// (rules P2 and P3): `Ltr` or `Rtl`, or `Auto` when there is none. A text field that follows
+/// what is typed in it aligns by this.
+///
+/// ```uni
+/// assert unicode.base_direction("123 שלום abc") == unicode.Direction.Rtl
+/// assert unicode.base_direction("...") == unicode.Direction.Auto
+/// ```
+pub fn base_direction(text: str): Direction {
+    var depth = 0
+    var i = 0
+    while i < text.len {
+        const (c, len) = decode(text, i)
+        const t = bidi_value(c)
+        if is_isolate_initiator(t) {
+            depth += 1
+        } else if t == BIDI_PDI {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if t == BIDI_B {
+            return Auto
+        } else if depth == 0 {
+            if t == BIDI_L {
+                return Ltr
+            }
+            if t == BIDI_R || t == BIDI_AL {
+                return Rtl
+            }
+        }
+        i += len
+    }
+    return Auto
+}
+
+// ---------- scripts ----------
+
+const SC_COMMON: u8 = 0
+const SC_INHERITED: u8 = 1
+/// How many brackets `script_runs` keeps open at once.
+const MAX_SCRIPT_BRACKETS: i64 = 64
+
+/// A run of text in one script, the bytes `start..end`.
+pub struct ScriptRun {
+    pub start: i64
+    pub end: i64
+    pub script: Script
+}
+
+/// `text` split into runs of one script each, for shaping: a shaper such as HarfBuzz shapes one
+/// script at a time. Characters of the Common and Inherited scripts, such as spaces, digits,
+/// punctuation and combining marks, join the run around them: the one before, or at the start
+/// the one after. A closing bracket goes with its opening bracket's script. Text with no
+/// character of a particular script is one `Common` run; an empty text gives none.
+///
+/// ```uni
+/// const runs = unicode.script_runs("Hello (мир) 123 世界")
+/// assert runs.len == 4
+/// assert runs[0] == unicode.ScriptRun { start: 0, end: 7, script: Latin }
+/// assert runs[1] == unicode.ScriptRun { start: 7, end: 13, script: Cyrillic }
+/// assert runs[2].script == unicode.Script.Latin && runs[3].script == unicode.Script.Han
+/// ```
+pub fn script_runs(text: str): List<ScriptRun> {
+    var out = List<ScriptRun>.new()
+    var start = 0
+    var current = SC_COMMON
+    // Open brackets: the code point that closes each and the script of the run it opened in.
+    var closers = List<u32>.new()
+    var scripts = List<u8>.new()
+    var i = 0
+    while i < text.len {
+        const (c, len) = decode(text, i)
+        var sc = sc_value(c)
+        if sc == SC_INHERITED {
+            sc = SC_COMMON
+        }
+        var matched = -1
+        var opening = false
+        var closer: u32 = 0
+        const k = bracket_index(c)
+        if k >= 0 {
+            const to = BRACKET_TO[k]
+            if to >> 31 != 0 {
+                opening = true
+                closer = canonical_bracket(to & 0x7FFFFFFF)
+            } else {
+                const want = canonical_bracket(c)
+                var s = closers.len - 1
+                while s >= 0 && closers[s] != want {
+                    s -= 1
+                }
+                if s >= 0 {
+                    matched = s
+                    sc = scripts[s]
+                }
+            }
+        }
+        if sc != SC_COMMON && sc != current {
+            if current == SC_COMMON {
+                // The run so far takes this script, and so do the brackets opened in it.
+                current = sc
+                for j in 0..scripts.len {
+                    if scripts[j] == SC_COMMON {
+                        scripts[j] = sc
+                    }
+                }
+            } else {
+                out.push(ScriptRun { start: start, end: i, script: script_from(current) })
+                start = i
+                current = sc
+            }
+        }
+        if matched >= 0 {
+            while closers.len > matched {
+                _ = closers.pop()
+                _ = scripts.pop()
+            }
+        }
+        if opening {
+            if closers.len == MAX_SCRIPT_BRACKETS {
+                closers.remove(0)
+                scripts.remove(0)
+            }
+            closers.push(closer)
+            scripts.push(current)
+        }
+        i += len
+    }
+    if text.len > 0 {
+        out.push(ScriptRun { start: start, end: text.len, script: script_from(current) })
+    }
+    return out
+}

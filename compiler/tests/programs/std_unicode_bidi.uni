@@ -1,0 +1,134 @@
+// std unicode: the bidirectional algorithm and script runs, put together as a line layout layer
+// would: itemize a paragraph by script, find its line breaks, wrap it to a width counted in
+// columns (two for wide characters), then order each line's runs for display. Also the character
+// property lookups, mirroring and cursor mapping. Built with the sanitizers too.
+
+@experimental import unicode
+
+/// How many columns `text` takes in a monospaced grid: one per grapheme cluster, two for a wide
+/// one.
+fn columns(text: str): i64 {
+    var n = 0
+    var i = 0
+    while i < text.len {
+        const next = unicode.next_grapheme_boundary(text, i)
+        var wide = false
+        for c in text[i..next].chars() {
+            const w = unicode.east_asian_width(c)
+            if w == Wide || w == Fullwidth {
+                wide = true
+            }
+        }
+        n += if wide { 2 } else { 1 }
+        i = next
+    }
+    return n
+}
+
+/// Wraps `text` at its break opportunities into lines of at most `width` columns, not counting
+/// the spaces a line ends with.
+fn wrap(text: str, width: i64): List<unicode.Span> {
+    var lines = List<unicode.Span>.new()
+    var start = 0
+    var fits = 0
+    for b in unicode.line_breaks(text) {
+        if columns(text[start..b.offset].trim()) > width && fits > start {
+            lines.push(unicode.Span { start: start, end: fits })
+            start = fits
+        }
+        fits = b.offset
+        if b.mandatory {
+            lines.push(unicode.Span { start: start, end: b.offset })
+            start = b.offset
+        }
+    }
+    if start < text.len {
+        lines.push(unicode.Span { start: start, end: text.len })
+    }
+    return lines
+}
+
+/// A line as it is drawn: each run in visual order, `>` before a left-to-right one and `<`
+/// before a right-to-left one, with the characters of the latter reversed.
+fn draw(bidi: unicode.Bidi, text: str, line: unicode.Span): String {
+    var out = String.new()
+    for run in bidi.visual_runs(line.start, line.end) {
+        const piece = text[run.start..run.end].trim()
+        if piece.len == 0 {
+            continue
+        }
+        if run.is_rtl() {
+            var chars: List<char> = piece.chars().to_list()
+            chars.reverse()
+            out.push(" <")
+            for c in chars {
+                out.push_char(unicode.mirror(c) ?? c)
+            }
+        } else {
+            out.push(" >{piece}")
+        }
+    }
+    return out
+}
+
+fn layout(text: str, width: i64, direction: unicode.Direction) {
+    var runs = String.new()
+    for r in unicode.script_runs(text) {
+        runs.push(" {r.script.tag()}:{r.start}-{r.end}")
+    }
+    print("scripts:{runs}")
+    const bidi = unicode.bidi(text, direction)
+    for p in bidi.paragraphs() {
+        print("paragraph {p.start}-{p.end} level {p.level}")
+    }
+    for line in wrap(text, width) {
+        print("  |{draw(bidi, text, line)}")
+    }
+}
+
+fn main() {
+    print("-- properties")
+    for c in ['A', 'ß', '٣', '中', 'ﾊ', '\u{300}', '€', ' ', '\u{200D}', '👍'] {
+        print("U+{c as u32:04x} {unicode.general_category(c)} {unicode.east_asian_width(c)} {unicode.bidi_class(c)} {unicode.script(c)} {unicode.script(c).tag()}")
+    }
+    print("mirrors: {unicode.mirror('(')} {unicode.mirror('«')} {unicode.mirror('∈')} {unicode.mirror('x')}")
+    print("version {unicode.UNICODE_VERSION}")
+
+    print("-- a left-to-right paragraph with Hebrew and Arabic in it")
+    layout("The title is \"שלום עולם\" (hello world), and العربية 123 too.", 24, Auto)
+
+    print("-- a right-to-left paragraph with English and numbers")
+    layout("הספר \"Unicode Explained\" עולה 45.99 ש״ח, כולל מע״מ.", 20, Auto)
+
+    print("-- two paragraphs, the second starting right to left")
+    layout("First paragraph.\nפסקה שנייה with English (and brackets).", 30, Auto)
+
+    print("-- mixed scripts, wide characters and emoji")
+    layout("Grüße, мир! 世界你好 👋🏽 नमस्ते", 12, Ltr)
+
+    print("-- explicit marks: an isolate and an override")
+    const marked = "a \u{2067}abc\u{2069} b \u{202E}xyz\u{202C} c"
+    const bidi = unicode.bidi(marked)
+    var levels = String.new()
+    for ch in unicode.grapheme_boundaries(marked) {
+        if ch < marked.len {
+            levels.push("{bidi.level_at(ch)}")
+        }
+    }
+    print("levels {levels}")
+    print("order {bidi.visual_order(0, marked.len)}")
+
+    print("-- cursor mapping")
+    const mixed = "abc אבג 12"
+    const m = unicode.bidi(mixed)
+    print("visual order {m.visual_order(0, mixed.len)}")
+    print("logical to visual {m.logical_to_visual(0, mixed.len)}")
+    print("base directions {unicode.base_direction(mixed)} {unicode.base_direction("אבג abc")} {unicode.base_direction("12 !")}")
+
+    print("-- one Bidi, computed again for each text")
+    var again = unicode.Bidi {}
+    for text in ["abc", "אבג", "", "x\u{5D0}y"] {
+        again.compute(text)
+        print("{again.visual_runs(0, text.len)} paragraphs {again.paragraphs().len}")
+    }
+}

@@ -14,6 +14,10 @@ threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 For the flexbox layout of `std layout` on a 10,101-node tree, beside Yoga on the same tree,
 see [layout/](layout/) and [docs/std/layout.md](../docs/std/layout.md#performance).
 
+For the Unicode text algorithms of `std unicode` (segmentation, line breaking, bidi and script
+runs) over 8 MB of mixed scripts, see [unicode/](unicode/) and
+[docs/std/unicode.md](../docs/std/unicode.md#performance).
+
 For the language server on a large project, see [lsp/](#the-language-server) below; for
 compile time and memory on large generated projects, [compile/](#compile-time). For the
 standard library under sustained load (the http server and client, the database pools, soak

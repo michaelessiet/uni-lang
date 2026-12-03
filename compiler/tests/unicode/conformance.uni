@@ -1,0 +1,318 @@
+// Runs one of Unicode's conformance test files against `std/unicode.uni` and prints how many of
+// its cases pass: the Uni half of compiler/tests/unicode.rs.
+//
+//     conformance KIND FILE
+//
+// KIND is `grapheme`, `word`, `sentence` or `line` for GraphemeBreakTest.txt, WordBreakTest.txt,
+// SentenceBreakTest.txt and LineBreakTest.txt, `bidi` for BidiTest.txt and `bidi-character` for
+// BidiCharacterTest.txt. The last line printed is `KIND: P passed, F failed`, after the first few
+// failures.
+
+@experimental import unicode
+
+import fs
+import os
+
+fn hex(t: str): u32 {
+    var v: u32 = 0
+    for b in t.bytes() {
+        var d: u32 = 0
+        if b >= '0' && b <= '9' {
+            d = (b - '0') as u32
+        } else if b >= 'A' && b <= 'F' {
+            d = (b - 'A') as u32 + 10
+        } else if b >= 'a' && b <= 'f' {
+            d = (b - 'a') as u32 + 10
+        }
+        v = v * 16 + d
+    }
+    return v
+}
+
+fn words(line: str): List<str> {
+    return line.split(" ").filter((w) => w.len > 0).to_list()
+}
+
+struct Tally {
+    kind: String
+    passed: i64 = 0
+    failed: i64 = 0
+
+    fn fail(mut self, message: str) {
+        self.failed += 1
+        if self.failed <= 10 {
+            print("FAIL {message}")
+        }
+    }
+
+    fn report(self): bool {
+        print("{self.kind}: {self.passed} passed, {self.failed} failed")
+        return self.failed == 0
+    }
+}
+
+/// The boundaries of `text` that the segmenter of `kind` finds, and the first boundary after and
+/// the last before each offset, as its stateless functions give them, which must agree.
+fn found(kind: str, text: str): List<i64> {
+    return match kind {
+        "grapheme" => unicode.grapheme_boundaries(text)
+        "word" => unicode.word_boundaries(text)
+        "sentence" => unicode.sentence_boundaries(text)
+        _ => {
+            var out: List<i64> = [0]
+            for b in unicode.line_breaks(text) {
+                out.push(b.offset)
+            }
+            out
+        }
+    }
+}
+
+fn next_of(kind: str, text: str, offset: i64): i64 {
+    return match kind {
+        "grapheme" => unicode.next_grapheme_boundary(text, offset)
+        "word" => unicode.next_word_boundary(text, offset)
+        _ => unicode.next_sentence_boundary(text, offset)
+    }
+}
+
+fn prev_of(kind: str, text: str, offset: i64): i64 {
+    return match kind {
+        "grapheme" => unicode.prev_grapheme_boundary(text, offset)
+        "word" => unicode.prev_word_boundary(text, offset)
+        _ => unicode.prev_sentence_boundary(text, offset)
+    }
+}
+
+fn is_boundary(kind: str, text: str, offset: i64): bool {
+    return match kind {
+        "grapheme" => unicode.is_grapheme_boundary(text, offset)
+        "word" => unicode.is_word_boundary(text, offset)
+        _ => unicode.is_sentence_boundary(text, offset)
+    }
+}
+
+fn segmentation(kind: str, input: str, mut tally: Tally) {
+    for line in input.lines() {
+        const data = line.split("#").to_list()[0]
+        const ws = words(data.replace("\t", " "))
+        if ws.len == 0 {
+            continue
+        }
+        var text = String.new()
+        var want: List<i64> = []
+        for w in ws {
+            if w == "÷" {
+                want.push(text.len)
+            } else if w != "×" {
+                text.push_char(hex(w) as char)
+            }
+        }
+        if kind == "line" && (want.len == 0 || want[0] != 0) {
+            // The start of the text is never a break opportunity; the lists below start at 0.
+            want.insert(0, 0)
+        }
+        const got = found(kind, text)
+        if got != want {
+            tally.fail("{data}\n  want {want}\n  got  {got}")
+            continue
+        }
+        var ok = true
+        if kind != "line" {
+            // The stateless functions, from every character boundary.
+            var o = 0
+            while o <= text.len && ok {
+                var next = text.len
+                var prev = 0
+                for b in want {
+                    if b > o && b < next {
+                        next = b
+                    }
+                    if b < o {
+                        prev = b
+                    }
+                }
+                const n = next_of(kind, text, o)
+                const p = prev_of(kind, text, o)
+                const is = is_boundary(kind, text, o)
+                if n != next || p != prev || is != want.contains(o) {
+                    tally.fail("{data}\n  at {o}: next {n} (want {next}), prev {p} (want {prev}), boundary {is}")
+                    ok = false
+                }
+                if o == text.len {
+                    break
+                }
+                o += 1
+                while o < text.len && text[o] & 0xC0 == 0x80 {
+                    o += 1
+                }
+            }
+        }
+        if ok {
+            tally.passed += 1
+        }
+    }
+}
+
+/// A character of each Bidi_Class, to make text from BidiTest.txt's lists of classes; none is a
+/// paired bracket.
+fn class_char(name: str): u32 {
+    return match name {
+        "L" => 0x61
+        "R" => 0x5D0
+        "AL" => 0x627
+        "EN" => 0x31
+        "ES" => 0x2B
+        "ET" => 0x23
+        "AN" => 0x660
+        "CS" => 0x2C
+        "NSM" => 0x300
+        "BN" => 0xAD
+        "B" => 0x2029
+        "S" => 0x9
+        "WS" => 0x20
+        "ON" => 0x21
+        "LRE" => 0x202A
+        "LRO" => 0x202D
+        "RLE" => 0x202B
+        "RLO" => 0x202E
+        "PDF" => 0x202C
+        "LRI" => 0x2066
+        "RLI" => 0x2067
+        "FSI" => 0x2068
+        _ => 0x2069
+    }
+}
+
+/// Checks the levels and the visual order of one paragraph, set as one line, against `levels`
+/// (`x` for a character the algorithm removes), which are the levels after rule L1, as the
+/// line's visual runs have them, and `order` (the indexes of the characters left to right,
+/// without the removed ones).
+fn check_bidi(bidi: unicode.Bidi, text: str, starts: [i64], levels: [str], order: [str]): String? {
+    const runs = bidi.visual_runs(0, text.len)
+    for i, l in levels {
+        if l == "x" {
+            continue
+        }
+        var got: u8 = 255
+        for run in runs {
+            if starts[i] >= run.start && starts[i] < run.end {
+                got = run.level
+            }
+        }
+        if got != (u8.parse(l) ?? 255) {
+            return "level of {i} is {got}, want {l}"
+        }
+    }
+    var shown = String.new()
+    for off in bidi.visual_order(0, text.len) {
+        var index = 0
+        for i, s in starts {
+            if s == off {
+                index = i
+            }
+        }
+        if levels[index] != "x" {
+            shown.push("{index} ")
+        }
+    }
+    var want = String.new()
+    for o in order {
+        want.push("{o} ")
+    }
+    if shown != want {
+        return "order is {shown}, want {want}"
+    }
+    return None
+}
+
+fn bidi_classes(input: str, mut tally: Tally) {
+    var levels: List<String> = []
+    var order: List<String> = []
+    for line in input.lines() {
+        if line.starts_with("#") || line.trim().len == 0 {
+            continue
+        }
+        if line.starts_with("@Levels:") {
+            levels = words(line[8..line.len].replace("\t", " ")).iter().map((w) => w.copy()).to_list()
+            continue
+        }
+        if line.starts_with("@Reorder:") {
+            order = words(line[9..line.len].replace("\t", " ")).iter().map((w) => w.copy()).to_list()
+            continue
+        }
+        if line.starts_with("@") {
+            continue
+        }
+        const parts = line.split(";").to_list()
+        var text = String.new()
+        var starts: List<i64> = []
+        for name in words(parts[0]) {
+            starts.push(text.len)
+            text.push_char(class_char(name) as char)
+        }
+        const bits = i64.parse(parts[1].trim()) ?? 0
+        var bidi = unicode.Bidi {}
+        for (bit, dir) in [(1, unicode.Direction.Auto), (2, unicode.Direction.Ltr), (4, unicode.Direction.Rtl)] {
+            if bits & bit == 0 {
+                continue
+            }
+            bidi.compute(text, dir)
+            if const problem = check_bidi(bidi, text, starts, levels, order) {
+                tally.fail("{line} (direction {dir}): {problem}")
+            } else {
+                tally.passed += 1
+            }
+        }
+    }
+}
+
+fn bidi_characters(input: str, mut tally: Tally) {
+    var bidi = unicode.Bidi {}
+    for line in input.lines() {
+        if line.starts_with("#") || line.trim().len == 0 {
+            continue
+        }
+        const f = line.split(";").to_list()
+        var text = String.new()
+        var starts: List<i64> = []
+        for w in words(f[0]) {
+            starts.push(text.len)
+            text.push_char(hex(w) as char)
+        }
+        const dir = match f[1] {
+            "0" => unicode.Direction.Ltr
+            "1" => unicode.Direction.Rtl
+            _ => unicode.Direction.Auto
+        }
+        bidi.compute(text, dir)
+        const para = u8.parse(f[2]) ?? 255
+        if bidi.paragraph_level(0) != para {
+            tally.fail("{line}: paragraph level {bidi.paragraph_level(0)}")
+            continue
+        }
+        if const problem = check_bidi(bidi, text, starts, words(f[3]), words(f[4])) {
+            tally.fail("{line}: {problem}")
+        } else {
+            tally.passed += 1
+        }
+    }
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    if args.len < 3 {
+        return error("usage: conformance KIND FILE")
+    }
+    const kind = args[1]
+    const input = fs.read_text(args[2])?
+    var tally = Tally { kind: kind.copy() }
+    match kind {
+        "bidi" => bidi_classes(input, mut tally)
+        "bidi-character" => bidi_characters(input, mut tally)
+        _ => segmentation(kind, input, mut tally)
+    }
+    if !tally.report() {
+        os.exit(1)
+    }
+}
