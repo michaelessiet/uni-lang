@@ -106,6 +106,12 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             }
             return
         }
+        // An icon without a label is decoration, as the icon of a row whose text says what it is.
+        Icon => {
+            if n.label.len == 0 {
+                return
+            }
+        }
         _ => {}
     }
     var a = AccessNode { role: role_of(n.kind), label: n.label.copy() }
@@ -210,6 +216,10 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
         Icon | Spinner => leaf = true
         _ => {}
     }
+    // A disabled element can be focused by a screen reader, to be read, and do nothing else.
+    if n.style.disabled {
+        a.actions.retain((action) => action == "focus")
+    }
     for c in n.children {
         // A control's menu is read after it, as its own element.
         if leaf && !is_layer(c.kind) {
@@ -230,7 +240,8 @@ fn access_text(nodes: [AccessNode], depth: i64, mut out: String) {
             line.push(" \"{a.label}\"")
         }
         if a.value.len > 0 {
-            line.push(" = \"{a.value}\"")
+            // On one line: a text area's line breaks are written `\n`.
+            line.push(" = \"{a.value.replace("\n", "\\n")}\"")
         }
         for s in a.states {
             line.push(" {s}")

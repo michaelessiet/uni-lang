@@ -398,7 +398,12 @@ struct Style {
     focus_when: bool = false
     /// The column before a menu item's label, for checks and icons.
     inset: f64 = 0
+    /// Whether a text field draws its box, or leaves the surface around it to show.
+    bordered: bool = true
 }
+
+/// The size of the icon before a text field's text.
+const FIELD_ICON: f64 = 16
 
 /// The box arguments, as every element takes them.
 fn boxed(padding: f64, padding_x: f64?, padding_y: f64?, width: f64?, height: f64?, min_width: f64?, min_height: f64?, max_width: f64?, max_height: f64?, grow: f64, background: Color?, border: Color?, radius: f64, opacity: f64): Style {
@@ -606,7 +611,8 @@ pub struct View<S> {
         return View<S> { kind: Span, text: text.copy(), style: st }
     }
 
-    /// A symbol; `label` is what a screen reader says.
+    /// A symbol; `label` is what a screen reader says. With an empty `label` it is decoration,
+    /// which a screen reader passes over, as the icon of a row whose text says what it does.
     pub fn Icon(symbol: Symbol, label: str, color: Color? = None, size: f64 = 16, key: i64? = None): View<S> {
         return View<S> { kind: Icon, label: label.copy(), style: Style { symbol: symbol, color: color, width: size, height: size }, key: key }
     }
@@ -714,9 +720,16 @@ pub struct View<S> {
 
     /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
     /// text, which the handler usually stores. Enter calls `on_submit`; leaving it, `on_blur`.
-    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// `icon` is a symbol before the text, as a search field has; `bordered: false` draws no box,
+    /// for a field on a surface of its own, such as a palette's search field.
+    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, icon: Symbol? = None, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.field = kind
+        st.bordered = bordered
+        if const symbol = icon {
+            st.symbol = symbol
+            st.padding_left += FIELD_ICON + 8
+        }
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
@@ -777,8 +790,8 @@ pub struct View<S> {
     /// keeps the focus inside it, which goes to its first control when it opens and back where
     /// it was when it closes. Escape, or a click on the scrim, calls `on_dismiss`, unless it is
     /// not `dismissable`.
-    pub fn Dialog(title: str, own on_dismiss: fn(mut S), width: f64 = 440, gap: f64 = 12, padding: f64 = 20, dismissable: bool = true, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
-        var st = Style { width: width, gap: gap, radius: -2, background: Popover, placement: Center, dismissable: dismissable }
+    pub fn Dialog(title: str, own on_dismiss: fn(mut S), width: f64 = 440, gap: f64 = 12, padding: f64 = 20, blur: f64 = 24, dismissable: bool = true, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, gap: gap, radius: -2, background: Popover, placement: Center, blur: blur, dismissable: dismissable }
         st.padding_top = padding
         st.padding_bottom = padding
         st.padding_left = padding
@@ -1814,6 +1827,8 @@ struct Boxes {
                 self.tree.set_baseline(id, baseline)
                 self.tree.mark_dirty(id)
             }
+            // The element in its place before may have had children: a text has none.
+            self.tree.set_children(id, [])
             self.tree.set_content(id, None)
             self.tree.set_measured(id, true)
             // A context menu on a text is a layer of its own.
@@ -3339,9 +3354,29 @@ fn focusables(n: Node, mut out: List<String>) {
 /// A layer: a dialog over a scrim that dims the window, each on a shadow, popovers on a
 /// blurred backdrop, and what each holds inside its rounded corners.
 fn paint_layer(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // A layer coming in or going out (`.transition`) moves and fades whole: its scrim, shadow
+    // and surface with what it holds.
+    if rt.anims.len > 0 {
+        if const moved = animated_node(rt, n) {
+            const (m, opacity) = moved
+            paint_layer_at(mut rt, m, opacity, mut scene)
+            return
+        }
+    }
+    paint_layer_at(mut rt, n, 1, mut scene)
+}
+
+fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
+    if opacity <= 0.001 {
+        return
+    }
     const t = rt.theme.copy()
     const r = n.frame
     const radius = corner(t, n.style.radius)
+    const faded = opacity < 1
+    if faded {
+        scene.commands.push(Layer(None, 0, opacity))
+    }
     if n.kind == Dialog {
         scene.commands.push(Quad(Rect { x: 0, y: 0, width: rt.width, height: rt.height }, t.scrim, None, 0, 0))
     }
@@ -3350,12 +3385,16 @@ fn paint_layer(mut rt: Runtime, n: Node, mut scene: Scene) {
     } else {
         scene.commands.push(Shadow(r, radius, 24, t.shadow))
     }
-    if n.style.blur > 0 {
+    // A layer being faded is drawn apart from what is behind it, which it cannot blur.
+    if n.style.blur > 0 && !faded {
         scene.commands.push(Backdrop(r, radius, n.style.blur))
     }
     scene.commands.push(Layer(Some(r), radius, 1))
-    paint_node(mut rt, n, mut scene)
+    paint_plain(mut rt, n, mut scene)
     scene.commands.push(EndLayer)
+    if faded {
+        scene.commands.push(EndLayer)
+    }
 }
 
 fn text_color(t: Theme, n: Node, otherwise: Rgba): Rgba {
@@ -3710,8 +3749,16 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
         }
         TextField | TextArea => {
-            const edge = if focused { t.accent } else { border ?? t.input_border }
-            scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, radius))
+            if n.style.bordered {
+                const edge = if focused { t.accent } else { border ?? t.input_border }
+                scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, radius))
+            } else if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, radius))
+            }
+            if const symbol = n.style.symbol {
+                const at = Rect { x: r.x + n.style.padding_left - FIELD_ICON - 8, y: snap(r.y + (r.height - FIELD_ICON) / 2), width: FIELD_ICON, height: FIELD_ICON }
+                paint_icon(mut rt, symbol, at, t.muted, 2, mut scene)
+            }
             paint_field(mut rt, n, focused, mut scene)
         }
         Pressable => {

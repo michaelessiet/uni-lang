@@ -25,7 +25,8 @@ fn menu_open(rt: Runtime, path: str): bool {
 
 /// The node of a menu opened from the element at `path`, before its items.
 fn menu_node(path: str, owner: str): Node {
-    var st = Style { radius: -2, background: Popover, min_width: 180.0 }
+    // Glass, as every floating surface: what is behind it is blurred.
+    var st = Style { radius: -2, background: Popover, min_width: 180.0, blur: 24 }
     st.padding_top = 4
     st.padding_bottom = 4
     st.padding_left = 4

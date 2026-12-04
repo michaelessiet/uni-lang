@@ -43,6 +43,7 @@ text 24 68 58 20 #1d1d1fff size=14 "notes.txt"
 quad 16 108 608 32 fill=#e5484dff radius=6
 text 299 114 43 20 #ffffffff size=14 "Delete"
 shadow 16 52 180 113 radius=12 blur=24 color=#00000033
+backdrop 16 52 180 113 radius=12 blur=24
 layer clip=16 52 180 113 radius=12
 quad 16 52 180 113 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 quad 20 56 172 32 fill=#366ffb26 radius=6
@@ -65,7 +66,7 @@ window "Files"
         menu "Menu"
           menu item "notes.txt" highlighted [press]
           menu item "todo.txt" [press]
-      menu item "Delete…" disabled [press]
+      menu item "Delete…" disabled
   button "Filter" focusable [focus, press]
   button "Settings" focusable [focus, press]
   text "notes.txt"
@@ -108,6 +109,7 @@ quad 16 108 608 32 fill=#e5484dff radius=6
 text 299 114 43 20 #ffffffff size=14 "Delete"
 quad 0 0 640 400 fill=#00000033
 shadow 100 130 440 140 radius=12 blur=24 color=#00000033
+backdrop 100 130 440 140 radius=12 blur=24
 layer clip=100 130 440 140 radius=12
 quad 100 130 440 140 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 text 120 150 134 24 #1d1d1fff size=17 "Delete notes.txt?"

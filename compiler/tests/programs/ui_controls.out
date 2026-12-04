@@ -18,7 +18,7 @@ window "Settings"
   button "Save" focusable [focus, press]
   button "Small" focusable [focus, press]
   button "Large" focusable [focus, press]
-  button "Delete" disabled [press]
+  button "Delete" disabled
   checkbox "Sync files" focusable unchecked [focus, press]
   switch "Wi-Fi" focusable checked [focus, press]
   radio "Small" focusable unchecked [focus, press]
@@ -92,6 +92,7 @@ quad 16 228 160 32 fill=#0000000d radius=6
 text 28 234 48 20 #1d1d1fff size=14 "System" clip=16 228 132 32
 path 155 239 7 10 #6e6e73ff triangles=42
 shadow 16 120 180 104 radius=12 blur=24 color=#00000033
+backdrop 16 120 180 104 radius=12 blur=24
 layer clip=16 120 180 104 radius=12
 quad 16 120 180 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 quad 20 124 172 32 fill=#366ffb26 radius=6

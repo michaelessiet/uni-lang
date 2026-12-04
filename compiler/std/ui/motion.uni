@@ -269,6 +269,10 @@ fn paint_ghosts(mut rt: Runtime, mut scene: Scene) {
     const ghosts = rt.ghosts.copy()
     for g in ghosts {
         const (m, opacity) = moved_node(g.node, g.anim)
+        if is_layer(m.kind) {
+            paint_layer_at(mut rt, m, opacity, mut scene)
+            continue
+        }
         if opacity <= 0.001 {
             continue
         }
