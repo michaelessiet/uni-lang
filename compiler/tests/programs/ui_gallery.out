@@ -1,0 +1,56 @@
+["primary", "secondary", "outline", "ghost", "small", "refresh"]
+sync true, notify false, spacious true
+volume 0.99
+model 2: local
+ok      buttons, choices and values, by role and label
+name Grace Hopper, password 8 characters, notes 2 lines
+hunter22
+ok      text fields and a text area
+by name true
+submenu open: true
+["group runtime"], menus open: false
+ok      a menu by the keyboard, with a submenu
+after 400 ms: false
+after 550 ms: Refresh the devices
+empty: true
+rows built: 1, list true
+Tab stays in the dialog: ["Cancel", "Delete workspace", "Type the workspace's name", "Cancel"]
+dialog open: false, focus back on: Delete
+gone: true
+ok      a tooltip after its delay, a list that grows, a dialog that traps the focus
+window "Gallery"
+  text "Buttons"
+  button "Primary" focusable [focus, press]
+  button "Secondary" focusable [focus, press]
+  button "Outline" focusable [focus, press]
+  button "Ghost" focusable [focus, press]
+  button "Delete" focusable [focus, press]
+  button "Disabled" disabled
+  button "Small" focusable [focus, press]
+  button "Refresh" focusable [focus, press]
+  button "Sort" focusable collapsed [focus, press]
+  text "Choices"
+  checkbox "Sync files" focusable unchecked [focus, press]
+  switch "Notifications" focusable focused unchecked [focus, press]
+  radio "Compact" focusable unchecked [focus, press]
+  radio "Comfortable" focusable checked [focus, press]
+  radio "Spacious" focusable unchecked [focus, press]
+  text "Volume"
+  slider "Volume" = "0.6" focusable [focus, increment, decrement]
+  text "Model"
+  pop-up button "Model" = "claude-opus" focusable collapsed [focus, press]
+  text "Text"
+  text field "Name" = "Ada Lovelace" focusable [focus]
+  text field "Password" focusable placeholder "At least 12 characters" secure [focus]
+  text area "Notes" = "Shapes a plan.\nBuilds something useful." focusable [focus]
+  text "Devices"
+  text "No devices yet. Add one to start."
+  button "Add device" focusable [focus, press]
+  progress "Loading"
+
+sync true, volume 0.61
+ok      the gallery, as a screen reader reads it
+ok      drawn in Vitre's light and dark themes
+focused: Refresh
+ok      a dialog and a tooltip, drawn
+7 passed, 0 failed

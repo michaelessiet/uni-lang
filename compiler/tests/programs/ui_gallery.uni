@@ -1,0 +1,255 @@
+// uni: test
+// The widget gallery of milestone U3: every control on cards, as a program a person would use,
+// driven by `ui.testing` through roles and labels as a screen reader finds them, and drawn in
+// Vitre's light and dark themes, read from Vitre's theme file, with a menu, a tooltip and a
+// dialog open.
+@experimental import ui
+@experimental import ui.testing
+import fs
+
+const GOLDEN = "compiler/tests/golden"
+
+enum Density { Compact, Comfortable, Spacious }
+
+// A titled card around the children its parent gives.
+struct Card implements ui.Component {
+    title: String
+    children: ui.Children
+
+    fn view(self): ui.View<Card> {
+        return Column(gap: 10, padding: 16, background: Surface, border: Border, radius: 12) {
+            Text(self.title, weight: Semibold)
+            Slot(self.children)
+        }
+    }
+}
+
+struct Gallery implements ui.Component {
+    @state log: List<String> = []
+    @state name: String = "Ada Lovelace"
+    @state password: String = ""
+    @state notes: String = "Shapes a plan.\nBuilds something useful."
+    @state notify: bool = true
+    @state sync: bool = false
+    @state density: Density = Comfortable
+    @state volume: f64 = 0.6
+    @state model: i64 = 1
+    @state sort_by_name: bool = true
+    @state confirm_open: bool = false
+    @state devices: List<String> = []
+
+    fn note(mut self, what: str) {
+        self.log.push(what.copy())
+    }
+
+    fn view(self): ui.View<Gallery> {
+        return Window("Gallery", width: 760, height: 490) {
+            Row(gap: 16, padding: 16, grow: 1) {
+                Column(gap: 16, width: 440) {
+                    Card(title: "Buttons") {
+                        Row(gap: 8, align: Center) {
+                            Button("Primary", style: Primary, on_click: (mut me) => me.note("primary"))
+                            Button("Secondary", on_click: (mut me) => me.note("secondary"))
+                            Button("Outline", style: Outline, on_click: (mut me) => me.note("outline"))
+                            Button("Ghost", style: Ghost, on_click: (mut me) => me.note("ghost"))
+                        }
+                        Row(gap: 8, align: Center) {
+                            Button("Delete", style: Danger, icon: Trash, on_click: (mut me) => me.confirm_open = true)
+                            Button("Disabled", disabled: true, on_click: (mut me) => me.note("disabled"))
+                            Button("Small", size: Small, on_click: (mut me) => me.note("small"))
+                            IconButton(RefreshCw, label: "Refresh", on_click: (mut me) => me.note("refresh"))
+                                .tooltip("Refresh the devices")
+                            MenuButton("Sort", icon: ChevronsUpDown, style: Ghost) {
+                                MenuItem("By name", checked: self.sort_by_name, on_click: (mut me) => me.sort_by_name = true)
+                                MenuItem("By date", checked: !self.sort_by_name, on_click: (mut me) => me.sort_by_name = false)
+                                Divider()
+                                MenuItem("Group by") {
+                                    MenuItem("Project", on_click: (mut me) => me.note("group project"))
+                                    MenuItem("Runtime", on_click: (mut me) => me.note("group runtime"))
+                                }
+                                MenuItem("Refresh", shortcut: "Ctrl+R", icon: RefreshCw, on_click: (mut me) => me.note("refresh"))
+                            }
+                        }
+                    }
+                    Card(title: "Choices") {
+                        Checkbox(self.sync, label: "Sync files", on_toggle: (mut me) => me.sync = !me.sync)
+                        Switch(self.notify, label: "Notifications", on_toggle: (mut me) => me.notify = !me.notify)
+                        Row(gap: 16) {
+                            Radio(self.density == Compact, label: "Compact", on_select: (mut me) => me.density = Compact)
+                            Radio(self.density == Comfortable, label: "Comfortable", on_select: (mut me) => me.density = Comfortable)
+                            Radio(self.density == Spacious, label: "Spacious", on_select: (mut me) => me.density = Spacious)
+                        }
+                        Row(gap: 12, align: Center) {
+                            Text("Volume", color: Muted, width: 64)
+                            Slider(self.volume, label: "Volume", grow: 1, on_change: (mut me, v) => me.volume = v)
+                        }
+                        Row(gap: 12, align: Center) {
+                            Text("Model", color: Muted, width: 64)
+                            Select(self.model, options: ["gpt-5", "claude-opus", "local"], label: "Model", grow: 1,
+                                on_change: (mut me, i) => me.model = i)
+                        }
+                    }
+                }
+                Column(gap: 16, grow: 1) {
+                    Card(title: "Text") {
+                        TextField(self.name, label: "Name", on_change: (mut me, t) => me.name = t)
+                        TextField(self.password, label: "Password", placeholder: "At least 12 characters", kind: Password,
+                            on_change: (mut me, t) => me.password = t)
+                        TextArea(self.notes, label: "Notes", rows: 3, on_change: (mut me, t) => me.notes = t)
+                    }
+                    Card(title: "Devices") {
+                        if self.devices.len == 0 {
+                            Text("No devices yet. Add one to start.", color: Muted)
+                        } else {
+                            ListView(count: self.devices.len, row_height: 28, height: 112,
+                                row: (me, i) => Text(me.devices[i], padding_x: 8, padding_y: 4))
+                        }
+                        Row(gap: 8) {
+                            Button("Add device", icon: Plus, on_click: (mut me) => me.devices.push("iPhone 17 Pro · iOS 26.{me.devices.len}"))
+                            Spinner()
+                        }
+                    }
+                }
+            }
+            if self.confirm_open {
+                Dialog("Delete the workspace?", on_dismiss: (mut me) => me.confirm_open = false) {
+                    Text("Its threads and settings are removed from this computer. The files stay.", color: Muted)
+                    TextField("", label: "Type the workspace's name", on_change: (mut me, t) => _ = t)
+                    Row(gap: 8, justify: End) {
+                        Button("Cancel", on_click: (mut me) => me.confirm_open = false)
+                        Button("Delete workspace", style: Danger, on_click: (mut me) => {
+                            me.note("deleted")
+                            me.confirm_open = false
+                        })
+                    }
+                }
+                    .transition(Scale)
+            }
+        }
+    }
+}
+
+@blocking
+fn vitre(mode: str): ui.Theme {
+    const source = fs.read_text("compiler/tests/themes/vitre.json") ?? ""
+    return ui.theme_from_json(source, mode: mode) ?? ui.Theme {}
+}
+
+test "buttons, choices and values, by role and label" {
+    var app = ui.testing.start(Gallery {})
+    for label in ["Primary", "Secondary", "Outline", "Ghost", "Disabled", "Small"] {
+        app.click(role: Button, label: label)
+    }
+    app.click(role: IconButton, label: "Refresh")
+    print(app.root.log)
+    app.click(role: Checkbox, label: "Sync files")
+    app.click(role: Switch, label: "Notifications")
+    app.click(role: Radio, label: "Spacious")
+    print("sync {app.root.sync}, notify {app.root.notify}, spacious {app.is_checked(role: Radio, label: "Spacious")}")
+    // The slider by keys, and the select by the keyboard: down opens it, down again and Enter.
+    app.click(role: Slider, label: "Volume")
+    app.press("end")
+    app.press("left")
+    print("volume {app.value_of(role: Slider, label: "Volume")}")
+    app.press("tab")
+    app.press("down")
+    app.press("down")
+    app.press("enter")
+    print("model {app.root.model}: {app.text_of(role: Select, label: "Model")}")
+}
+
+test "text fields and a text area" {
+    var app = ui.testing.start(Gallery {})
+    app.click(role: TextField, label: "Name")
+    app.press("cmd-a")
+    app.type_text(role: TextField, label: "Name", text: "Grace Hopper")
+    app.type_text(role: TextField, label: "Password", text: "hunter22")
+    app.click(role: TextArea, label: "Notes")
+    app.press("cmd-end")
+    app.type_text(role: TextArea, label: "Notes", text: "\nThen ships it.")
+    app.press("cmd-z")
+    print("name {app.root.name}, password {app.root.password.len} characters, notes {app.root.notes.split("\n").count()} lines")
+    print(app.text_of(role: TextField, label: "Password"))
+}
+
+test "a menu by the keyboard, with a submenu" {
+    var app = ui.testing.start(Gallery {})
+    app.click(role: Button, label: "Sort")
+    app.press("down")
+    app.press("enter")
+    print("by name {app.root.sort_by_name}")
+    app.click(role: Button, label: "Sort")
+    app.press("down")
+    app.press("down")
+    app.press("down")
+    app.press("right")
+    print("submenu open: {app.exists(role: MenuItem, label: "Runtime")}")
+    app.press("down")
+    app.press("enter")
+    print("{app.root.log}, menus open: {app.exists(role: Menu)}")
+}
+
+test "a tooltip after its delay, a list that grows, a dialog that traps the focus" {
+    var app = ui.testing.start(Gallery {})
+    app.hover(role: IconButton, label: "Refresh")
+    app.advance(400)
+    print("after 400 ms: {app.exists(role: Tooltip)}")
+    app.advance(150)
+    print("after 550 ms: {app.text_of(role: Tooltip)}")
+    print("empty: {app.exists(text: "No devices yet. Add one to start.")}")
+    for _ in 0..6 {
+        app.click(role: Button, label: "Add device")
+    }
+    print("rows built: {app.count(role: Text, text: "iPhone 17 Pro · iOS 26.0")}, list {app.exists(role: List)}")
+    app.click(role: Button, label: "Delete")
+    var order: List<String> = []
+    for _ in 0..4 {
+        app.press("tab")
+        order.push(app.focused_label())
+    }
+    print("Tab stays in the dialog: {order}")
+    app.press("escape")
+    print("dialog open: {app.root.confirm_open}, focus back on: {app.focused_label()}")
+    app.settle()
+    print("gone: {!app.exists(role: Dialog)}")
+}
+
+test "the gallery, as a screen reader reads it" {
+    var app = ui.testing.start(Gallery {})
+    app.click(role: Switch, label: "Notifications")
+    print(app.accessibility())
+    // A screen reader's actions: press, and change a value.
+    app.perform(role: Checkbox, label: "Sync files", action: "press")
+    app.perform(role: Slider, label: "Volume", action: "increment")
+    print("sync {app.root.sync}, volume {app.root.volume}")
+}
+
+test "drawn in Vitre's light and dark themes" {
+    var app = ui.testing.start(Gallery {})
+    app.set_theme(vitre("light"))
+    app.click(role: Button, label: "Add device")
+    app.click(role: Button, label: "Add device")
+    // The menu open, with its submenu.
+    app.click(role: Button, label: "Sort")
+    app.hover(role: MenuItem, label: "Group by")
+    app.expect_png("{GOLDEN}/ui_gallery_light.png")
+    app.set_theme(vitre("dark"))
+    app.expect_png("{GOLDEN}/ui_gallery_dark.png")
+}
+
+test "a dialog and a tooltip, drawn" {
+    var app = ui.testing.start(Gallery {})
+    app.set_theme(vitre("dark"))
+    // The keyboard's focus ring, and the tooltip of the button under the pointer.
+    for _ in 0..7 {
+        app.press("tab")
+    }
+    print("focused: {app.focused_label()}")
+    app.hover(role: IconButton, label: "Refresh")
+    app.advance(600)
+    app.expect_png("{GOLDEN}/ui_gallery_tooltip_dark.png")
+    app.set_theme(vitre("light"))
+    app.click(role: Button, label: "Delete")
+    app.settle()
+    app.expect_png("{GOLDEN}/ui_gallery_dialog_light.png")
+}
