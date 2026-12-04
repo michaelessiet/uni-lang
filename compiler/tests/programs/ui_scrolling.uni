@@ -89,7 +89,7 @@ test "the wheel, a fling and keys" {
         last = now
     }
     app.settle()
-    print("settled at {app.scroll_offset(key: 1)}, moving {app.animating()}")
+    print("settled at {app.scroll_offset(key: 1)}, moving {app.is_animating()}")
     // Keys scroll the view under the pointer.
     app.scroll(-1000, key: 1)
     app.press("pagedown")

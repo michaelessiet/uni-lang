@@ -132,8 +132,8 @@ fn main(): Result<void> {
     app.refresh()
     start = time.now_ms()
     var frames = 0
-    while app.animating() && frames < 1000 {
-        app.advance(1000.0 / 60.0)
+    while app.is_animating() && frames < 1000 {
+        app.advance(16)
         _ = app.paint()
         frames += 1
     }

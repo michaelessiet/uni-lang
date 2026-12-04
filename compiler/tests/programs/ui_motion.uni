@@ -57,14 +57,14 @@ test "a view moves on a spring" {
     app.root.wide = true
     app.refresh()
     // The layout has it at the end at once; it is drawn moving there.
-    print("laid out at {at(app.frame_of(key: 1))}, animating {app.animating()}")
+    print("laid out at {at(app.frame_of(key: 1))}, animating {app.is_animating()}")
     var t = 0
     for step in [0, 50, 50, 100, 200, 400] {
-        app.advance(step as f64)
+        app.advance(step)
         t += step
         print("{t} ms: {drawn(app.scene(), "fill=#366ffbff")}")
     }
-    print("settled after {math.round(app.settle())} more ms, animating {app.animating()}")
+    print("settled after {math.round(app.settle())} more ms, animating {app.is_animating()}")
 }
 
 test "a view resized to its new measured size" {
@@ -105,5 +105,5 @@ test "Reduce Motion" {
     app.root.wide = true
     app.root.notice = true
     app.refresh()
-    print("animating {app.animating()}: {drawn(app.scene(), "fill=#366ffbff")} {drawn(app.scene(), "#30a46c")}")
+    print("animating {app.is_animating()}: {drawn(app.scene(), "fill=#366ffbff")} {drawn(app.scene(), "#30a46c")}")
 }

@@ -4393,8 +4393,8 @@ pub struct Tester<C> {
 
     /// Moves the test's clock on by `ms` milliseconds, a frame at a time: animations and
     /// flings move, tooltips wait out their delays.
-    pub fn advance(mut self, ms: f64) {
-        self.rt.advance(ms)
+    pub fn advance(mut self, ms: i64) {
+        self.rt.advance(ms as f64)
         self.events = self.rt.log.entries.copy()
     }
 
@@ -4404,14 +4404,15 @@ pub struct Tester<C> {
     }
 
     /// Whether anything is moving: an animation, a transition or a fling.
-    pub fn animating(self): bool {
+    pub fn is_animating(self): bool {
         return animating(self.rt)
     }
 
-    /// Advances the clock until nothing moves, at most `limit` milliseconds. How long it took.
-    pub fn settle(mut self, limit: f64 = 10000): f64 {
+    /// Advances the clock until nothing moves, at most `timeout_ms` milliseconds. How long it
+    /// took, in milliseconds, in whole frames of the clock.
+    pub fn settle(mut self, timeout_ms: i64 = 10000): f64 {
         const start = self.rt.now
-        while animating(self.rt) && self.rt.now - start < limit {
+        while animating(self.rt) && self.rt.now - start < timeout_ms as f64 {
             self.rt.advance(FRAME_MS)
         }
         self.events = self.rt.log.entries.copy()
@@ -4451,14 +4452,13 @@ pub struct Tester<C> {
     }
 
     /// Lets the tasks on screen take one turn each, then gives what finished, and the values
-    /// streams sent, to their handlers, and runs a frame. Whether anything was given.
+    /// streams sent, to their handlers, and runs a frame.
     @blocking
-    pub fn step_effects(mut self): bool {
+    pub fn step_effects(mut self) {
         const turn = () => time.sleep(0)
         turn().wait()
-        const gave = self.rt.deliver(false)
+        _ = self.rt.deliver(false)
         self.frame()
-        return gave
     }
 
     /// How many effects and streams have tasks running.

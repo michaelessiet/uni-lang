@@ -358,7 +358,7 @@ what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Sn
 size being the new measured size. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
 transition ends. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
-`settle()` runs it until nothing moves, and `animating()` says whether something does, so
+`settle()` runs it until nothing moves, and `is_animating()` says whether something does, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
 
@@ -438,7 +438,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `compose(text)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle()`, `animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
