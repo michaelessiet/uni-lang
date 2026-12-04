@@ -1,0 +1,72 @@
+// ---- Async work (section 2.8): the tasks `Effect` and `Stream` start, which run on the main
+// thread, taking turns at each `await`, and give what they produce to handlers there.
+//
+// A stream's task sends its values into an outlet, a queue on the main thread that the framework
+// empties after each turn. A `Channel<T>` of the stream's value type would do the same across
+// threads, but a channel of a type parameter is not yet possible (docs/proposals/ui.md, 5.2,
+// item 2); when it is, `Outlet<T>` can become a channel and the stream's task can run anywhere.
+
+/// A task an effect or a stream started, its type hidden: `at` is where what it gives is left
+/// (an effect's `T?`, a stream's `List<T>`), and `ready` whether anything is there.
+struct Running {
+    path: String = ""
+    key: String = ""
+    task: Task<void>? = None
+    at: fn(): *void
+    ready: fn(): bool
+    stream: bool = false
+}
+
+/// Waits for `task` and leaves its result in `cell`.
+async fn settle_task<T>(own task: Task<T>, cell: shared mut Pending<T>) {
+    cell.value = await task
+}
+
+/// Starts waiting for an effect's task, which leaves its result where `at` points.
+fn start_task<T>(own task: Task<T>): Running {
+    const cell = shared mut Pending<T> {}
+    const go = (own t: Task<T>, c: shared mut Pending<T>) => settle_task(t, c)
+    const a = cell
+    const b = cell
+    return Running {
+        task: go(task, cell),
+        at: () => {
+            unsafe {
+                return &a.value as *void
+            }
+        },
+        ready: () => b.value != None,
+    }
+}
+
+struct Queue<T> {
+    items: List<T> = []
+}
+
+/// Where a stream's task sends its values: each is given to the stream's `each` handler, in
+/// the order sent, on the main thread.
+pub struct Outlet<T> {
+    queue: shared mut Queue<T>
+
+    /// Sends `value` to the stream's handler.
+    pub fn send(self, own value: T) {
+        self.queue.items.push(value)
+    }
+}
+
+/// Starts a stream's task, giving it an outlet whose values are left where `at` points.
+fn start_stream<T>(run: shared fn(Outlet<T>): Task<void>): Running {
+    const q = shared mut Queue<T> {}
+    const a = q
+    const b = q
+    return Running {
+        task: run(Outlet<T> { queue: q }),
+        at: () => {
+            unsafe {
+                return &a.items as *void
+            }
+        },
+        ready: () => b.items.len > 0,
+        stream: true,
+    }
+}

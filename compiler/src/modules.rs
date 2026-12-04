@@ -52,8 +52,23 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("watch", include_str!("../std/watch.uni")),
     ("ignore", include_str!("../std/ignore.uni")),
     ("fuzzy", include_str!("../std/fuzzy.uni")),
-    // The icons are made by third_party/lucide/make_icons.py, in a file of their own.
-    ("ui", concat!(include_str!("../std/ui.uni"), include_str!("../std/ui/icons.uni"))),
+    // The module's parts, each in a file of its own; the icons are made by
+    // third_party/lucide/make_icons.py.
+    (
+        "ui",
+        concat!(
+            include_str!("../std/ui.uni"),
+            include_str!("../std/ui/editing.uni"),
+            include_str!("../std/ui/scrolling.uni"),
+            include_str!("../std/ui/overlays.uni"),
+            include_str!("../std/ui/keys.uni"),
+            include_str!("../std/ui/motion.uni"),
+            include_str!("../std/ui/tasks.uni"),
+            include_str!("../std/ui/themes.uni"),
+            include_str!("../std/ui/access.uni"),
+            include_str!("../std/ui/icons.uni")
+        ),
+    ),
     ("ui.testing", include_str!("../std/ui/testing.uni")),
     ("ui.gpu", include_str!("../std/ui/gpu.uni")),
     ("layout", include_str!("../std/layout.uni")),

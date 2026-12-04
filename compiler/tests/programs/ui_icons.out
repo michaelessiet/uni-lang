@@ -5,7 +5,7 @@ path 81 17 10 10 #6e6e73ff triangles=72
 path 113 19 10 6 #1d1d1fff triangles=51
 path 137 10 23 21 #e5484dff triangles=237
 path 165 9 14 14 #366ffbff triangles=102
-quad 8 46 16 16 fill=#366ffbff border=#d2d2d7ff/1 radius=4
+quad 8 46 16 16 fill=#366ffbff radius=4
 path 11 50 10 8 #ffffffff triangles=51
 text 32 44 35 20 #1d1d1fff size=14 "Done"
 

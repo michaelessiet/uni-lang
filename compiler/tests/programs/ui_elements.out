@@ -30,12 +30,13 @@ text 12 76 36 20 #1d1d1fff size=14 "row 1"
 text 12 104 36 20 #1d1d1fff size=14 "row 2"
 text 12 132 36 20 #1d1d1fff size=14 "row 3"
 end layer
+quad 286 46 4 20 fill=#6e6e7380 radius=2
 quad 8 164 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 text 16 170 34 20 #6e6e73ff size=14 "Code"
 quad 8 204 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 text 16 210 37 20 #1d1d1fff size=14 "•••••••"
-quad 8 244 284 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-text 121 250 57 20 #6e6e73ff size=14 "Disabled"
+quad 8 244 284 32 fill=#f5f5f780 border=#d2d2d7ff/1 radius=6
+text 121 250 57 20 #1d1d1f80 size=14 "Disabled"
 shadow 90 300 120 36 radius=12 blur=24 color=#00000033
 layer clip=90 300 120 36 radius=12
 quad 90 300 120 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
@@ -62,12 +63,13 @@ text 12 76 36 20 #f5f5f7ff size=14 "row 3"
 text 12 104 36 20 #f5f5f7ff size=14 "row 4"
 text 12 132 36 20 #f5f5f7ff size=14 "row 5"
 end layer
+quad 286 48 4 20 fill=#98989d80 radius=2
 quad 8 164 284 32 fill=#3a3a3cff border=#4c82ffff/2 radius=6
 text 16 170 28 20 #f5f5f7ff size=14 "sent"
 quad 44 170 1 20 fill=#4c82ffff
 quad 8 204 284 32 fill=#3a3a3cff border=#3a3a3cff/1 radius=6
 text 16 210 37 20 #f5f5f7ff size=14 "•••••••"
-quad 8 244 284 32 fill=#2c2c2eff border=#3a3a3cff/1 radius=6
-text 121 250 57 20 #98989dff size=14 "Disabled"
+quad 8 244 284 32 fill=#2c2c2e80 border=#3a3a3cff/1 radius=6
+text 121 250 57 20 #f5f5f780 size=14 "Disabled"
 
 frames: 0

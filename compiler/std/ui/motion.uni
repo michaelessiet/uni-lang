@@ -1,0 +1,279 @@
+// ---- Motion (section 2.11): springs that move what `.animated` changes and what
+// `.transition` brings in and takes out, stepped by the window's clock.
+
+/// A value moving towards its target as a damped spring does, its mass 1.
+struct Spring {
+    value: f64 = 0
+    target: f64 = 0
+    velocity: f64 = 0
+    stiffness: f64 = 170
+    damping: f64 = 26
+
+    fn at_rest(self): bool {
+        return self.value == self.target && self.velocity == 0
+    }
+
+    /// Moves on by `dt` milliseconds, in steps of at most 4, so that it moves the same at any
+    /// frame rate; close enough to its target and slow enough, it stops there.
+    fn step(mut self, dt: f64) {
+        var left = dt / 1000
+        while left > 0 && !self.at_rest() {
+            const h = math.min(left, 0.004)
+            const a = -self.stiffness * (self.value - self.target) - self.damping * self.velocity
+            self.velocity += a * h
+            self.value += self.velocity * h
+            left -= h
+            if math.abs(self.value - self.target) < 0.01 && math.abs(self.velocity) < 0.1 {
+                self.value = self.target
+                self.velocity = 0
+            }
+        }
+    }
+
+    fn snap_to(mut self, to: f64) {
+        self.value = to
+        self.target = to
+        self.velocity = 0
+    }
+}
+
+/// A spring of a curve, at rest at `at`.
+fn spring(curve: Curve, at: f64): Spring {
+    return match curve {
+        Spring => Spring { value: at, target: at, stiffness: 300, damping: 26 }
+        Smooth => Spring { value: at, target: at, stiffness: 120, damping: 22 }
+        Snappy => Spring { value: at, target: at, stiffness: 520, damping: 46 }
+    }
+}
+
+/// An element's animation: its frame and opacity as they are drawn, moving towards those of
+/// its layout; while it enters, its opacity and offset start where its transition says.
+struct Anim {
+    x: Spring
+    y: Spring
+    w: Spring
+    h: Spring
+    opacity: Spring
+    /// Where its transition moves it from, relative to its frame, as a spring towards 0.
+    dx: Spring
+    dy: Spring
+    scale: Spring
+}
+
+fn new_anim(curve: Curve, f: Rect): Anim {
+    return Anim { x: spring(curve, f.x), y: spring(curve, f.y), w: spring(curve, f.width), h: spring(curve, f.height), opacity: spring(curve, 1), dx: spring(curve, 0), dy: spring(curve, 0), scale: spring(curve, 1) }
+}
+
+fn anim_at_rest(a: Anim): bool {
+    return a.x.at_rest() && a.y.at_rest() && a.w.at_rest() && a.h.at_rest() && a.opacity.at_rest() && a.dx.at_rest() && a.dy.at_rest() && a.scale.at_rest()
+}
+
+fn step_anim(mut a: Anim, dt: f64) {
+    a.x.step(dt)
+    a.y.step(dt)
+    a.w.step(dt)
+    a.h.step(dt)
+    a.opacity.step(dt)
+    a.dx.step(dt)
+    a.dy.step(dt)
+    a.scale.step(dt)
+}
+
+/// A view gone from the view under a transition, drawn as it was, taking no input, until its
+/// transition takes it out.
+struct Ghost {
+    node: Node
+    anim: Anim
+}
+
+/// Where a transition starts an entering view (and ends a leaving one): its offset, opacity
+/// and scale.
+fn transition_from(t: Transition): (f64, f64, f64, f64) {
+    return match t {
+        Fade => (0.0, 0.0, 0.0, 1.0)
+        Rise => (0.0, 8.0, 0.0, 1.0)
+        Scale => (0.0, 0.0, 0.0, 0.95)
+        SlideLeft => (24.0, 0.0, 0.0, 1.0)
+        SlideRight => (-24.0, 0.0, 0.0, 1.0)
+    }
+}
+
+/// After layout: each element with `.animated` moves towards its new frame; one with a
+/// `.transition` that appeared enters, and one that is gone leaves as a ghost. Under Reduce
+/// Motion everything arrives at once.
+fn sync_anims(mut rt: Runtime) {
+    if rt.anims.len == 0 && rt.present.len == 0 && rt.ghosts.len == 0 && !has_motion(rt.tree) {
+        return
+    }
+    var now: Map<String, Node> = Map<String, Node>.new()
+    collect_motion(rt.tree, mut now)
+    for p, n in now {
+        const curve = n.style.animated ?? Spring
+        const f = n.frame
+        if const old = rt.anims.get(p) {
+            var a = old.copy()
+            if rt.reduce_motion {
+                a = new_anim(curve, f)
+            } else {
+                a.x.target = f.x
+                a.y.target = f.y
+                a.w.target = f.width
+                a.h.target = f.height
+                if n.style.animated == None {
+                    // Only a transition: the frame follows the layout at once.
+                    a.x.snap_to(f.x)
+                    a.y.snap_to(f.y)
+                    a.w.snap_to(f.width)
+                    a.h.snap_to(f.height)
+                }
+            }
+            rt.anims[p.copy()] = a
+            continue
+        }
+        var a = new_anim(curve, f)
+        if const t = n.style.transition {
+            // A view that appears after the first frame enters.
+            if rt.frames > 0 && !rt.reduce_motion {
+                const (dx, dy, o, sc) = transition_from(t)
+                a.dx.value = dx
+                a.dy.value = dy
+                a.opacity.value = o
+                a.scale.value = sc
+            }
+        }
+        rt.anims[p.copy()] = a
+    }
+    // Views gone: those with a transition leave.
+    var gone: List<String> = []
+    for p, _ in rt.anims {
+        if !now.contains(p) {
+            gone.push(p.copy())
+        }
+    }
+    for p in gone {
+        const a = rt.anims.remove(p)!
+        if rt.reduce_motion {
+            continue
+        }
+        if const old = rt.present.get(p) {
+            if const t = old.style.transition {
+                const curve = old.style.animated ?? Spring
+                var leaving = new_anim(curve, old.frame)
+                leaving.x = a.x
+                leaving.y = a.y
+                const (dx, dy, o, sc) = transition_from(t)
+                leaving.dx.target = dx
+                leaving.dy.target = dy
+                leaving.opacity.value = a.opacity.value
+                leaving.opacity.target = o
+                leaving.scale.target = sc
+                rt.ghosts.push(Ghost { node: old.copy(), anim: leaving })
+            }
+        }
+    }
+    rt.present = now
+}
+
+fn has_motion(n: Node): bool {
+    if n.style.animated != None || n.style.transition != None {
+        return true
+    }
+    for c in n.children {
+        if has_motion(c) {
+            return true
+        }
+    }
+    return false
+}
+
+fn collect_motion(n: Node, mut out: Map<String, Node>) {
+    if n.style.animated != None || n.style.transition != None {
+        out[n.path.copy()] = n.copy()
+    }
+    for c in n.children {
+        collect_motion(c, mut out)
+    }
+}
+
+/// A frame of the clock: the springs move on, and ghosts whose transitions ended go.
+fn tick_anims(mut rt: Runtime, dt: f64) {
+    var paths: List<String> = []
+    for p, a in rt.anims {
+        if !anim_at_rest(a) {
+            paths.push(p.copy())
+        }
+    }
+    for p in paths {
+        var a = rt.anims[p].copy()
+        step_anim(mut a, dt)
+        rt.anims[p.copy()] = a
+    }
+    for mut g in rt.ghosts {
+        step_anim(mut g.anim, dt)
+    }
+    rt.ghosts.retain((g) => !anim_at_rest(g.anim))
+}
+
+/// Whether anything is moving.
+fn animating(rt: Runtime): bool {
+    if rt.ghosts.len > 0 || rt.velocity.len > 0 {
+        return true
+    }
+    for _, a in rt.anims {
+        if !anim_at_rest(a) {
+            return true
+        }
+    }
+    return false
+}
+
+/// `n` as its animation draws it now: moved, resized and faded. `None` when it is drawn as laid
+/// out.
+fn animated_node(rt: Runtime, n: Node): (Node, f64)? {
+    const a = rt.anims.get(n.path) ?? return None
+    if anim_at_rest(a) {
+        return None
+    }
+    return moved_node(n, a)
+}
+
+fn moved_node(n: Node, a: Anim): (Node, f64) {
+    const f = n.frame
+    const w = a.w.value * a.scale.value
+    const h = a.h.value * a.scale.value
+    const x = a.x.value + a.dx.value + (a.w.value - w) / 2
+    const y = a.y.value + a.dy.value + (a.h.value - h) / 2
+    var m = n.copy()
+    shift_node(mut m, x - f.x, y - f.y)
+    m.frame.width = w
+    m.frame.height = h
+    return (m, a.opacity.value)
+}
+
+fn shift_node(mut n: Node, dx: f64, dy: f64) {
+    if dx == 0 && dy == 0 {
+        return
+    }
+    n.frame.x += dx
+    n.frame.y += dy
+    for mut c in n.children {
+        shift_node(mut c, dx, dy)
+    }
+}
+
+/// The views leaving, each as its transition draws it.
+fn paint_ghosts(mut rt: Runtime, mut scene: Scene) {
+    if rt.ghosts.len == 0 {
+        return
+    }
+    const ghosts = rt.ghosts.copy()
+    for g in ghosts {
+        const (m, opacity) = moved_node(g.node, g.anim)
+        if opacity <= 0.001 {
+            continue
+        }
+        scene.commands.push(Layer(None, 0, math.min(1.0, opacity)))
+        paint_plain(mut rt, m, mut scene)
+        scene.commands.push(EndLayer)
+    }
+}

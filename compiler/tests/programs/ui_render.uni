@@ -208,10 +208,10 @@ test "the kitchen sink: its scene, then drawn" {
         text 284 90 48 20 #1d1d1fff size=14 "Outline"
         quad 352 84 74 32 fill=#e5484dff radius=6
         text 364 90 49 20 #ffffffff size=14 "Danger"
-        quad 16 134 16 16 fill=#366ffbff border=#d2d2d7ff/1 radius=4
+        quad 16 134 16 16 fill=#366ffbff radius=4
         path 19 138 10 8 #ffffffff triangles=51
         text 40 132 56 20 #1d1d1fff size=14 "Checked"
-        quad 108 134 28 16 fill=#366ffbff border=#d2d2d7ff/1 radius=8
+        quad 108 134 28 16 fill=#366ffbff radius=8
         quad 122 136 12 12 fill=#ffffffff radius=6
         text 144 132 20 20 #1d1d1fff size=14 "On"
         path 181 134 16 15 #1d1d1fff triangles=180
@@ -228,6 +228,7 @@ test "the kitchen sink: its scene, then drawn" {
         text 20 211 40 20 #1d1d1fff size=14 "Row 1"
         text 20 239 40 20 #1d1d1fff size=14 "Row 2"
         end layer
+        quad 390 181 4 20 fill=#6e6e7380 radius=2
         layer opacity=0.50
         quad 407 179 57 84 fill=#366ffbff radius=8
         text 415 187 40 20 #ffffffff size=14 "Faded"
@@ -246,12 +247,12 @@ test "the kitchen sink: its scene, then drawn" {
         text 128 298 144 17 #1d1d1fff size=12 "What is behind is blurred."
         end layer
         """)
-    // Batched, with no GPU: 182 primitives in 17 draws, split by the faded box's layer and by
+    // Batched, with no GPU: 183 primitives in 17 draws, split by the faded box's layer and by
     // the glass.
     var frame = gpu.Frame.new(480, 400)
     ui.draw(app.paint(), mut frame)
     frame.finish()
-    assert frame.stats.primitives == 182 && frame.stats.draws == 17
+    assert frame.stats.primitives == 183 && frame.stats.draws == 17
     assert frame.stats.layers == 1 && frame.stats.blurs == 1 && frame.stats.clips == 3 && frame.stats.passes == 8
     app.expect_png("{GOLDEN}/ui_kitchen_sink.png")
 }
