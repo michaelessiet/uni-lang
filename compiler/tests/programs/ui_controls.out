@@ -1,0 +1,105 @@
+saved: 111
+Small 26.0, Medium 32.0, Large 40.0
+saved: 113
+ok      buttons
+sync true, wifi false, large true, medium false
+medium after shift-tab and space: true
+ok      checkboxes, switches and radios
+dragged past the end: 1.0
+clicked a quarter along: 0.25
+two steps right: 0.27
+home: 0.0
+level dragged: 4.0
+level page up: 5.0
+level left: 4.0
+ok      sliders: dragged, clicked, and moved by keys
+shows System
+window "Settings"
+  button "Save" focusable [focus, press]
+  button "Small" focusable [focus, press]
+  button "Large" focusable [focus, press]
+  button "Delete" disabled [press]
+  checkbox "Sync files" focusable unchecked [focus, press]
+  switch "Wi-Fi" focusable checked [focus, press]
+  radio "Small" focusable unchecked [focus, press]
+  radio "Medium" focusable checked [focus, press]
+  radio "Large" focusable unchecked [focus, press]
+  slider "Volume" = "0.5" focusable [focus, increment, decrement]
+  slider "Level" = "3" focusable [focus, increment, decrement]
+  pop-up button "Theme" = "System" focusable focused expanded [focus, press]
+    menu "Menu"
+      menu item "System" checked highlighted [press]
+      menu item "Light" [press]
+      menu item "Dark" [press]
+
+chose 2: Dark, menu open false
+chose 1: Light
+escape keeps 1, menu open false
+ok      a select
+Settings 0,0 480x360
+  Window "Settings" 0,0 480x360
+    Column 0,0 480x276
+      Row 16,16 448x40
+        Button "Save" 16,20 77x32
+        Button "Small" 100,23 53x26
+        Button "Large" 160,16 70x40
+        Button "Delete" 237,20 68x32
+      Checkbox "Sync files" 16,68 448x20
+      Switch "Wi-Fi" 16,100 448x20
+      Row 16,132 448x20
+        Radio "Small" 16,132 60x20
+        Radio "Medium" 91,132 80x20
+        Radio "Large" 186,132 62x20
+      Slider (Volume) 0.5 16,164 200x20
+      Slider (Level) 3 16,196 200x20
+      Select "System" (Theme) 16,228 160x32
+        Menu 16,120 180x104
+          MenuItem "System" 20,124 172x32
+          MenuItem "Light" 20,156 172x32
+          MenuItem "Dark" 20,188 172x32
+
+quad 0 0 480 360 fill=#ffffffff
+quad 16 20 77 32 fill=#366ffbff radius=6
+path 30 31 13 10 #ffffffff triangles=51
+text 50 26 31 20 #ffffffff size=14 "Save"
+quad 100 23 53 26 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 109 26 36 20 #1d1d1fff size=14 "Small"
+quad 160 16 70 40 border=#d2d2d7ff/1 radius=6
+text 176 26 37 20 #1d1d1fff size=14 "Large"
+quad 237 20 68 32 fill=#e5484d80 radius=6
+text 250 26 43 20 #ffffff80 size=14 "Delete"
+quad 16 70 16 16 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=4
+text 40 68 60 20 #1d1d1fff size=14 "Sync files"
+quad 16 102 28 16 fill=#366ffbff radius=8
+quad 30 104 12 12 fill=#ffffffff radius=6
+text 52 100 32 20 #1d1d1fff size=14 "Wi-Fi"
+quad 16 134 16 16 fill=#ffffffff border=#d2d2d7ff/1 radius=8
+text 40 132 36 20 #1d1d1fff size=14 "Small"
+quad 91 134 16 16 fill=#ffffffff border=#366ffbff/5 radius=8
+text 115 132 55 20 #1d1d1fff size=14 "Medium"
+quad 186 134 16 16 fill=#ffffffff border=#d2d2d7ff/1 radius=8
+text 210 132 37 20 #1d1d1fff size=14 "Large"
+quad 24 172 184 4 fill=#ececf0ff radius=2
+quad 24 172 92 4 fill=#366ffbff radius=2
+shadow 108 166 16 16 radius=8 blur=3 color=#00000033
+quad 108 166 16 16 fill=#ffffffff border=#d2d2d7ff/1 radius=8
+quad 24 204 184 4 fill=#ececf0ff radius=2
+quad 24 204 92 4 fill=#366ffbff radius=2
+shadow 108 198 16 16 radius=8 blur=3 color=#00000033
+quad 108 198 16 16 fill=#ffffffff border=#d2d2d7ff/1 radius=8
+quad 16 228 160 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+quad 16 228 160 32 fill=#0000000d radius=6
+text 28 234 48 20 #1d1d1fff size=14 "System" clip=16 228 132 32
+path 155 239 7 10 #6e6e73ff triangles=42
+shadow 16 120 180 104 radius=12 blur=24 color=#00000033
+layer clip=16 120 180 104 radius=12
+quad 16 120 180 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+quad 20 124 172 32 fill=#366ffb26 radius=6
+path 30 135 13 10 #1d1d1fff triangles=51
+text 52 130 48 20 #1d1d1fff size=14 "System"
+text 52 162 33 20 #1d1d1fff size=14 "Light"
+text 52 194 31 20 #1d1d1fff size=14 "Dark"
+end layer
+
+ok      the scene
+5 passed, 0 failed

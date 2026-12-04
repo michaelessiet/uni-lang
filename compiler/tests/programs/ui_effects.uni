@@ -1,0 +1,89 @@
+// uni: test
+// ui: async work. An `Effect` starts its task when it appears with its key, on the main thread,
+// and gives the result to `then`; a new key cancels the old task and starts another. A `Stream`
+// gives its task an outlet whose values reach `each`, in order, as the task sends them. A test
+// runs the tasks (`run_effects`), lets them take a turn (`step_effects`), or gives an effect its
+// result itself (`finish_effect`).
+@experimental import ui
+@experimental import ui.testing
+import time
+
+async fn fetch_title(id: i64): String {
+    await time.sleep(50)
+    return "Document {id}"
+}
+
+async fn lines(out: ui.Outlet<String>, count: i64) {
+    for i in 0..count {
+        out.send("line {i}")
+        await time.sleep(20)
+    }
+}
+
+async fn forever(out: ui.Outlet<i64>, log: shared mut List<String>) {
+    _ = out
+    defer log.push("stopped")
+    while true {
+        await time.sleep(1)
+    }
+}
+
+struct Viewer implements ui.Component {
+    @state id: i64 = 1
+    @state title: String = "Loading…"
+    @state output: List<String> = []
+    @state watching: bool = false
+    log: shared mut List<String> = shared mut []
+
+    fn view(self): ui.View<Viewer> {
+        const id = self.id
+        const log = self.log
+        return Window("Viewer", width: 320, height: 200) {
+            Column(padding: 12, gap: 8) {
+                Text(self.title)
+                Text("{self.output.len} lines")
+                Effect(key: id, run: () => fetch_title(id), then: (mut me, t) => me.title = t)
+                Stream(key: "output", run: (out) => lines(out, 4), each: (mut me, line: String) => me.output.push(line))
+                if self.watching {
+                    Stream(key: "watch", run: (out) => forever(out, log), each: (mut me, n: i64) => me.output.push("{n}"))
+                }
+            }
+        }
+    }
+}
+
+test "effects and streams run on the main thread" {
+    var app = ui.testing.start(Viewer {})
+    print("running: {app.running()}, waiting: {app.effects()}, title {app.root.title}")
+    // A turn: the stream has sent its first line; the effect is still waiting.
+    app.step_effects()
+    print("after a turn: {app.root.output}, title {app.root.title}")
+    app.run_effects()
+    print("after running: {app.root.output}, title {app.root.title}, running: {app.running()}")
+    // A new key: the effect starts again.
+    app.root.id = 7
+    app.refresh()
+    print("waiting: {app.effects()}")
+    app.run_effects()
+    print("title {app.root.title}")
+}
+
+test "a test gives an effect its result" {
+    var app = ui.testing.start(Viewer {})
+    // The result must be of the type the task gives: a `String`, not a `str`.
+    const title: String = "Given by the test"
+    app.finish_effect("1", title)
+    print("title {app.root.title}, waiting: {app.effects()}")
+}
+
+test "a stream that leaves the view is cancelled" {
+    var app = ui.testing.start(Viewer {})
+    app.run_effects()
+    app.root.watching = true
+    app.refresh()
+    app.step_effects()
+    print("running: {app.running()}, log {app.root.log}")
+    app.root.watching = false
+    app.refresh()
+    print("running: {app.running()}, log {app.root.log}")
+}

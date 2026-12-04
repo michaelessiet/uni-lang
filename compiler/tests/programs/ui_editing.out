@@ -1,0 +1,60 @@
+double click: 6..11
+triple click: 0..17
+drag: 0..5
+a word: 0..5
+to the end: 0..17
+two back: 15..17
+ok      selecting with the pointer and the keyboard
+one two three
+undo: "one two"
+undo: ""
+redo: "one two"
+deleted: "one t"
+undo: "one two"
+nothing to redo: "one two!"
+ok      undo and redo, typing grouped into steps
+pasted in the other window: >copy me
+cut: "", clipboard "copy me"
+field: two lines
+area: two|lines
+ok      cut, copy and paste through the clipboard
+first line|second|third line here
+caret at 33
+up: 17
+up: 10
+cmd-down: 33
+paragraph: "second"
+sent: 1
+Note 0,0 400x300
+  Window "Note" 0,0 400x300
+    Column 0,0 400x144
+      TextField "" (Title) 16,16 368x32
+      TextArea "first line\nsecond\nthird line here\nfour\nfive\nsix" (Body) 16,56 368x72
+
+quad 0 0 400 300 fill=#ffffffff
+quad 16 16 368 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 24 22 53 20 #6e6e73ff size=14 "Untitled"
+quad 16 56 368 72 fill=#ffffffff border=#366ffbff/2 radius=6
+text 24 2 53 20 #1d1d1fff size=14 "first line" clip=24 62 352 60
+text 24 22 47 20 #1d1d1fff size=14 "second" clip=24 62 352 60
+text 24 42 92 20 #1d1d1fff size=14 "third line here" clip=24 62 352 60
+text 24 62 28 20 #1d1d1fff size=14 "four" clip=24 62 352 60
+text 24 82 23 20 #1d1d1fff size=14 "five" clip=24 62 352 60
+text 24 102 18 20 #1d1d1fff size=14 "six" clip=24 62 352 60
+quad 42 102 1 20 fill=#366ffbff
+
+ok      a text area: lines, line moves, Enter and Cmd-Enter
+composing: "日本"
+quad 0 0 400 300 fill=#ffffffff
+quad 16 16 368 32 fill=#ffffffff border=#366ffbff/2 radius=6
+text 24 22 25 20 #1d1d1fff size=14 "日本ご"
+underline 41 39 8 1 #1d1d1fff
+quad 49 22 1 20 fill=#366ffbff
+quad 16 56 368 72 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 24 62 110 20 #6e6e73ff size=14 "Write something"
+
+committed: "日本ごはん"
+cancelled: "日本ごはん"
+undone: "日本"
+ok      an input method's composition
+5 passed, 0 failed

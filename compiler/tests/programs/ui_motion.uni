@@ -1,0 +1,109 @@
+// uni: test
+// ui: motion, stepped by the test's clock. `.animated` moves a view to where its new layout puts
+// it, and resizes it to its new measured size, on a spring; `.transition` brings a view in and
+// takes it out, a view leaving staying on screen, taking no input, until it is gone. With Reduce
+// Motion everything arrives at once.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Drawer implements ui.Component {
+    @state wide: bool = false
+    @state notice: bool = false
+    @state lines: i64 = 1
+
+    fn view(self): ui.View<Drawer> {
+        return Window("Drawer", width: 400, height: 300) {
+            Column(padding: 16, gap: 8) {
+                Row(gap: 8) {
+                    if self.wide {
+                        Spacer()
+                    }
+                    Text("Knob", padding: 8, background: Accent, color: Elevated, radius: 8, key: 1)
+                        .animated()
+                }
+                Column(padding: 8, gap: 4, background: Surface, radius: 8, key: 2) {
+                    for i in 0..self.lines {
+                        Text("Line {i}")
+                    }
+                }
+                    .animated(curve: Smooth)
+                if self.notice {
+                    Text("Saved", padding: 8, background: Success, color: Elevated, radius: 8, key: 3)
+                        .transition(Rise)
+                }
+            }
+        }
+    }
+}
+
+fn at(f: ui.Rect): String {
+    return "{math.round(f.x)},{math.round(f.y)} {math.round(f.width)}x{math.round(f.height)}"
+}
+
+// The frame a view is drawn at, from the scene: its first quad.
+fn drawn(scene: str, fill: str): String {
+    for line in scene.split("\n") {
+        if line.starts_with("quad") && line.contains(fill) {
+            return line.copy()
+        }
+    }
+    return "not drawn".copy()
+}
+
+test "a view moves on a spring" {
+    var app = ui.testing.start(Drawer {})
+    print("laid out at {at(app.frame_of(key: 1))}")
+    app.root.wide = true
+    app.refresh()
+    // The layout has it at the end at once; it is drawn moving there.
+    print("laid out at {at(app.frame_of(key: 1))}, animating {app.animating()}")
+    var t = 0
+    for step in [0, 50, 50, 100, 200, 400] {
+        app.advance(step as f64)
+        t += step
+        print("{t} ms: {drawn(app.scene(), "fill=#366ffbff")}")
+    }
+    print("settled after {math.round(app.settle())} more ms, animating {app.animating()}")
+}
+
+test "a view resized to its new measured size" {
+    var app = ui.testing.start(Drawer {})
+    print("measured {at(app.frame_of(key: 2))}")
+    app.root.lines = 3
+    app.refresh()
+    print("measured {at(app.frame_of(key: 2))}")
+    for _ in 0..4 {
+        app.advance(100)
+        print("{math.round(app.now())} ms: {drawn(app.scene(), "fill=#f5f5f7ff")}")
+    }
+}
+
+test "a view comes in and goes out" {
+    var app = ui.testing.start(Drawer {})
+    app.root.notice = true
+    app.refresh()
+    for _ in 0..3 {
+        print("{math.round(app.now())} ms: {drawn(app.scene(), "#30a46c")}")
+        app.advance(80)
+    }
+    app.settle()
+    print("in: {drawn(app.scene(), "#30a46c")}")
+    // Gone from the view: drawn fading and sinking until its transition ends, taking no input.
+    app.root.notice = false
+    app.refresh()
+    print("gone from the layout: {!app.exists(text: "Saved")}")
+    app.advance(50)
+    print(app.scene())
+    app.settle()
+    print("out: {drawn(app.scene(), "#30a46c")}")
+}
+
+test "Reduce Motion" {
+    var app = ui.testing.start(Drawer {})
+    app.set_reduce_motion(true)
+    app.root.wide = true
+    app.root.notice = true
+    app.refresh()
+    print("animating {app.animating()}: {drawn(app.scene(), "fill=#366ffbff")} {drawn(app.scene(), "#30a46c")}")
+}

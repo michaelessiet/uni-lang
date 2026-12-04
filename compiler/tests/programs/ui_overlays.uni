@@ -1,0 +1,172 @@
+// uni: test
+// ui: layers. A popover below the button that opened it; a menu button's menu with a submenu,
+// moved through by the pointer and by the keys; a context menu; a modal dialog that traps the
+// focus and gives it back when it closes; and tooltips that wait out their delay, on the test's
+// clock.
+@experimental import ui
+@experimental import ui.testing
+
+struct Files implements ui.Component {
+    @state log: List<String> = []
+    @state filter_open: bool = false
+    @state confirm_open: bool = false
+    @state name: String = "notes.txt"
+
+    fn note(mut self, what: str) {
+        self.log.push(what.copy())
+    }
+
+    fn view(self): ui.View<Files> {
+        return Window("Files", width: 640, height: 400) {
+            Column(padding: 16, gap: 12) {
+                Row(gap: 8) {
+                    MenuButton("File") {
+                        MenuItem("New", shortcut: "⌘N", icon: Plus, on_click: (mut me) => me.note("new"))
+                        MenuItem("Open Recent") {
+                            MenuItem("notes.txt", on_click: (mut me) => me.note("open notes"))
+                            MenuItem("todo.txt", on_click: (mut me) => me.note("open todo"))
+                        }
+                        Divider()
+                        MenuItem("Delete…", disabled: self.log.len == 0, on_click: (mut me) => me.confirm_open = true)
+                    }
+                    // A popover is placed by the element it is written in: this column, which
+                    // holds only the button.
+                    Column() {
+                        Button("Filter", on_click: (mut me) => me.filter_open = !me.filter_open)
+                        if self.filter_open {
+                            Popover(placement: Below, width: 200, padding: 12, on_dismiss: (mut me) => me.filter_open = false) {
+                                Text("Only text files")
+                                Button("Done", on_click: (mut me) => me.filter_open = false)
+                            }
+                        }
+                    }
+                    IconButton(Settings, label: "Settings", on_click: (mut me) => me.note("settings"))
+                        .tooltip("Open the settings")
+                }
+                Text(self.name, padding: 8)
+                    .context_menu([
+                    MenuItem("Rename", on_click: (mut me) => me.note("rename")),
+                    MenuItem("Duplicate", on_click: (mut me) => me.note("duplicate")),
+                ])
+                Button("Delete", style: Danger, on_click: (mut me) => me.confirm_open = true)
+                if self.confirm_open {
+                    Dialog("Delete notes.txt?", on_dismiss: (mut me) => me.confirm_open = false) {
+                        Text("It cannot be brought back.", color: Muted)
+                        Row(gap: 8, justify: End) {
+                            Button("Cancel", on_click: (mut me) => me.confirm_open = false)
+                            Button("Delete file", style: Danger, on_click: (mut me) => {
+                                me.note("deleted")
+                                me.confirm_open = false
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a popover below its button" {
+    var app = ui.testing.start(Files {})
+    app.click(role: Button, label: "Filter")
+    const b = app.frame_of(role: Button, label: "Filter")
+    const p = app.frame_of(text: "Only text files")
+    print("below the button: {p.y == b.y + b.height + 4 + 12}, at its left: {p.x == b.x + 12}")
+    // A click outside dismisses it, and goes no further.
+    app.click(role: Button, label: "Delete")
+    print("open {app.root.filter_open}, dialog {app.root.confirm_open}")
+}
+
+test "a menu with a submenu, by the pointer" {
+    var app = ui.testing.start(Files {})
+    app.click(role: Button, label: "File")
+    print(app.layout())
+    // A disabled item does nothing, and the menu stays open.
+    app.click(role: MenuItem, label: "Delete…")
+    print("dialog: {app.root.confirm_open}, menus open: {app.count(role: Menu)}")
+    app.hover(role: MenuItem, label: "Open Recent")
+    print("submenu open: {app.exists(role: MenuItem, label: "todo.txt")}")
+    app.click(role: MenuItem, label: "todo.txt")
+    print("log {app.root.log}, menus open: {app.count(role: Menu)}")
+    app.click(role: Button, label: "File")
+    app.hover(role: MenuItem, label: "New")
+    print(app.accessibility())
+    print(app.scene())
+    app.click(role: MenuItem, label: "Delete…")
+    print("dialog: {app.root.confirm_open}")
+}
+
+test "a menu by the keys" {
+    var app = ui.testing.start(Files {})
+    app.press("tab")
+    app.press("enter")
+    app.press("down")
+    app.press("right")
+    print(app.accessibility())
+    app.press("down")
+    app.press("enter")
+    print("log {app.root.log}, menus open: {app.count(role: Menu)}")
+    // Left closes the submenu; Escape the menu, its button keeping the focus.
+    app.press("space")
+    app.press("down")
+    app.press("right")
+    app.press("left")
+    print("menus after left: {app.count(role: Menu)}")
+    app.press("escape")
+    print("menus after escape: {app.count(role: Menu)}, focused: {app.focused().ends_with("/0/0/0")}")
+}
+
+test "a context menu" {
+    var app = ui.testing.start(Files {})
+    app.right_click(text: "notes.txt")
+    print(app.layout())
+    app.press("down")
+    app.press("down")
+    app.press("enter")
+    print("log {app.root.log}")
+    app.right_click(text: "notes.txt")
+    app.click_at(600, 380)
+    print("closed by a click outside: {app.count(role: Menu) == 0}, log {app.root.log}")
+}
+
+test "a dialog traps the focus and gives it back" {
+    var app = ui.testing.start(Files {})
+    app.click(role: Button, label: "Delete")
+    print("dialog: {app.exists(role: Dialog, label: "Delete notes.txt?")}, focus on Cancel: {app.focused() == app.path_of(role: Button, label: "Cancel")}")
+    app.press("tab")
+    app.press("tab")
+    app.press("tab")
+    print("after three tabs, still inside: {app.focused() == app.path_of(role: Button, label: "Delete file")}")
+    // Nothing behind it takes input; a click on the scrim dismisses it, and the focus goes back.
+    app.click_at(600, 380)
+    print("open {app.root.confirm_open}")
+    print("focus back on the button: {app.focused() == app.path_of(role: Button, label: "Delete")}")
+    app.press("enter")
+    print(app.scene())
+    app.press("escape")
+    print("escape: open {app.root.confirm_open}")
+    app.press("enter")
+    app.press("shift-tab")
+    app.press("enter")
+    print("log {app.root.log}, open {app.root.confirm_open}")
+}
+
+test "tooltips wait out their delay" {
+    var app = ui.testing.start(Files {})
+    app.hover(role: IconButton, label: "Settings")
+    app.advance(300)
+    print("after 300 ms: {app.exists(role: Tooltip)}")
+    app.advance(250)
+    print("after 550 ms: {app.exists(role: Tooltip, label: "Open the settings")}")
+    print(app.layout())
+    // Pressing hides it; moving away and back soon after shows it at once.
+    app.click(role: IconButton, label: "Settings")
+    print("after a click: {app.exists(role: Tooltip)}")
+    app.move_pointer(600, 380)
+    app.hover(role: IconButton, label: "Settings")
+    print("back at once: {app.exists(role: Tooltip)}")
+    app.move_pointer(600, 380)
+    app.advance(1000)
+    app.hover(role: IconButton, label: "Settings")
+    print("later, waits again: {app.exists(role: Tooltip)}")
+}

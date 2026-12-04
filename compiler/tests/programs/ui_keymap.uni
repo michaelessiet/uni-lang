@@ -1,0 +1,128 @@
+// uni: test
+// ui: focus and keys. Tab order, focus rings shown only when the keyboard moved the focus,
+// `focused:` taking the focus when it becomes true, and a keymap read from JSON: bindings in key
+// contexts, the innermost context winning, a key sequence, and actions handled by `.on_action`
+// and dispatched by a test as a screen reader would. Braces in strings are written `\{`.
+@experimental import ui
+@experimental import ui.testing
+
+const KEYMAP = """
+    [
+      \{"bindings": \{"cmd-k": "palette::Toggle", "cmd-k cmd-s": "app::Save"\}\},
+      \{"context": "Editor", "bindings": \{"cmd-enter": "editor::Run", "escape": "editor::Clear"\}\},
+      \{"context": "Panel", "bindings": \{"escape": "panel::Close"\}\}
+    ]
+    """
+
+struct Editor implements ui.Component {
+    @state log: List<String> = []
+    @state text: String = ""
+    @state panel: bool = true
+    @state find: bool = false
+
+    fn note(mut self, what: str) {
+        self.log.push(what.copy())
+    }
+
+    fn view(self): ui.View<Editor> {
+        const keymap = ui.keymap_from_json(KEYMAP) ?? ui.Keymap {}
+        return Window("Editor", width: 480, height: 240, keymap: keymap) {
+            Row(gap: 8, padding: 8) {
+                Button("One", on_click: (mut me) => me.note("one"))
+                Button("Two", on_click: (mut me) => me.note("two"))
+                Button("Find", on_click: (mut me) => me.find = true)
+            }
+            Column(padding: 8, gap: 8, key_context: "Editor") {
+                TextField(self.text, label: "Code", focused: self.find,
+                    on_change: (mut me, t) => me.text = t,
+                    on_blur: (mut me) => me.find = false)
+                if self.panel {
+                    Column(key_context: "Panel") {
+                        Button("Inside the panel", on_click: (mut me) => me.note("panel"))
+                    }
+                        .on_action("panel::Close", (mut me) => me.panel = false)
+                }
+            }
+                .on_action("editor::Run", (mut me) => me.note("run {me.text}"))
+                .on_action("editor::Clear", (mut me) => me.text = "")
+        }
+            .on_action("palette::Toggle", (mut me) => me.note("palette"))
+            .on_action("app::Save", (mut me) => me.note("save"))
+    }
+}
+
+// The lines of a scene that draw focus rings.
+fn rings(scene: str): List<String> {
+    var out: List<String> = []
+    for line in scene.split("\n") {
+        if line.contains("border=#366ffbff/2 radius=8") {
+            out.push(line.copy())
+        }
+    }
+    return out
+}
+
+test "tab order and focus rings" {
+    var app = ui.testing.start(Editor {})
+    var order: List<String> = []
+    for _ in 0..6 {
+        app.press("tab")
+        order.push(app.focused_label())
+    }
+    print(order)
+    // Clicking focuses without a ring; Tab moves the focus with one.
+    app.click(role: Button, label: "One")
+    print("rings after a click: {rings(app.scene())}")
+    app.press("tab")
+    print("rings after Tab: {rings(app.scene())}, around {app.frame_of(role: Button, label: "Two")}")
+    app.press("shift-tab")
+    app.press("shift-tab")
+    print("wrapped back to the last: {app.focused() == app.path_of(role: Button, label: "Inside the panel")}")
+    print(app.accessibility())
+}
+
+test "focused: takes the focus when it becomes true" {
+    var app = ui.testing.start(Editor {})
+    app.click(role: Button, label: "Find")
+    print("field focused: {app.focused() == app.path_of(role: TextField, label: "Code")}")
+    app.press("tab")
+    print("find after leaving: {app.root.find}")
+    app.click(role: Button, label: "Find")
+    print("again: {app.focused() == app.path_of(role: TextField, label: "Code")}")
+}
+
+test "a keymap with key contexts and a sequence" {
+    var app = ui.testing.start(Editor {})
+    app.press("cmd-k")
+    // Outside the editor, its bindings do nothing.
+    app.press("cmd-enter")
+    app.type_text(role: TextField, label: "Code", text: "print(1)")
+    app.press("cmd-enter")
+    // A sequence: cmd-k waits for the next key. Another key, or a second without one, lets
+    // cmd-k do what it does alone.
+    app.press("cmd-k")
+    app.press("cmd-s")
+    print(app.root.log)
+    app.press("cmd-k")
+    app.advance(1100)
+    print(app.root.log)
+    // Escape: the innermost context's binding wins.
+    app.press("escape")
+    print("text \"{app.root.text}\", panel {app.root.panel}")
+    app.click(role: Button, label: "Inside the panel")
+    app.press("escape")
+    print("text \"{app.root.text}\", panel {app.root.panel}")
+    // A test dispatches an action as a screen reader would, from the focus outwards.
+    app.click(role: TextField, label: "Code")
+    print("dispatched: {app.dispatch("editor::Run")}, unknown: {app.dispatch("nothing::Here")}")
+    print(app.root.log)
+}
+
+test "a keymap built in code" {
+    const map = ui.Keymap {}.bind("ctrl-r", "editor::Run", context: "Editor").bind("f1", "app::Save")
+    print("{map.bindings.len} bindings, the second {map.bindings[1].keys} to {map.bindings[1].action}")
+    match ui.keymap_from_json("[\{\"bindings\": \{\"a\": 1\}\}]") {
+        Ok(_) => print("read"),
+        Err(e) => print("error: {e.message}"),
+    }
+}

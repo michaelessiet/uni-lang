@@ -1,0 +1,37 @@
+laid out at 16.0,16.0 51.0x36.0
+laid out at 333.0,16.0 51.0x36.0, animating true
+0 ms: quad 16 16 51 36 fill=#366ffbff radius=8
+50 ms: quad 99 16 51 36 fill=#366ffbff radius=8
+100 ms: quad 215 16 51 36 fill=#366ffbff radius=8
+200 ms: quad 328 16 51 36 fill=#366ffbff radius=8
+400 ms: quad 335 16 51 36 fill=#366ffbff radius=8
+800 ms: quad 333 16 51 36 fill=#366ffbff radius=8
+settled after 0.0 more ms, animating false
+ok      a view moves on a spring
+measured 16.0,60.0 368.0x36.0
+measured 16.0,60.0 368.0x84.0
+100.0 ms: quad 16 60 368 51 fill=#f5f5f7ff radius=8
+200.0 ms: quad 16 60 368 67 fill=#f5f5f7ff radius=8
+300.0 ms: quad 16 60 368 76 fill=#f5f5f7ff radius=8
+400.0 ms: quad 16 60 368 81 fill=#f5f5f7ff radius=8
+ok      a view resized to its new measured size
+0.0 ms: not drawn
+80.0 ms: quad 16 108 368 36 fill=#30a46cff radius=8
+160.0 ms: quad 16 105 368 36 fill=#30a46cff radius=8
+in: quad 16 104 368 36 fill=#30a46cff radius=8
+gone from the layout: true
+quad 0 0 400 300 fill=#ffffffff
+quad 16 16 51 36 fill=#366ffbff radius=8
+text 24 24 34 20 #ffffffff size=14 "Knob"
+quad 16 60 368 36 fill=#f5f5f7ff radius=8
+text 24 68 39 20 #1d1d1fff size=14 "Line 0"
+layer opacity=0.74
+quad 16 106 368 36 fill=#30a46cff radius=8
+text 24 114 39 20 #ffffffff size=14 "Saved"
+end layer
+
+out: not drawn
+ok      a view comes in and goes out
+animating false: quad 333 16 51 36 fill=#366ffbff radius=8 quad 16 104 368 36 fill=#30a46cff radius=8
+ok      Reduce Motion
+4 passed, 0 failed

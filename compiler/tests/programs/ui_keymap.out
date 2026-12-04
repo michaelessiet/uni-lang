@@ -1,0 +1,27 @@
+["One", "Two", "Find", "Code", "Inside the panel", "One"]
+rings after a click: []
+rings after Tab: ["quad 65 6 56 36 border=#366ffbff/2 radius=8"], around Rect { x: 67.0, y: 8.0, width: 52.0, height: 32.0 }
+wrapped back to the last: true
+window "Editor"
+  button "One" focusable [focus, press]
+  button "Two" focusable [focus, press]
+  button "Find" focusable [focus, press]
+  text field "Code" focusable [focus]
+  button "Inside the panel" focusable focused [focus, press]
+
+ok      tab order and focus rings
+field focused: true
+find after leaving: false
+again: true
+ok      focused: takes the focus when it becomes true
+["palette", "run print(1)", "save"]
+["palette", "run print(1)", "save", "palette"]
+text "", panel true
+text "", panel false
+dispatched: true, unknown: false
+["palette", "run print(1)", "save", "palette", "panel", "run "]
+ok      a keymap with key contexts and a sequence
+2 bindings, the second f1 to app::Save
+error: the action bound to "a" is not a name
+ok      a keymap built in code
+4 passed, 0 failed

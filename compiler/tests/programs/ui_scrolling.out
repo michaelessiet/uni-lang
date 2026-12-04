@@ -1,0 +1,111 @@
+can scroll 408.0
+wheel: 120.0, Paragraph 5 at 36.0
+back past the top: 0.0
+100 ms: 132.0 (+132.0)
+200 ms: 230.0 (+97.0)
+300 ms: 301.0 (+72.0)
+400 ms: 354.0 (+53.0)
+500 ms: 393.0 (+39.0)
+600 ms: 408.0 (+15.0)
+settled at 408.0, moving false
+page down: 160.0
+end: 408.0
+home: 0.0
+field focused at 176.0..208.0, scrolled to 400.0
+ok      the wheel, a fling and keys
+rows built: 2 two-line, first true
+message 3 is 44.0 below message 2
+scrolled 300.0: message 12 at 199.0
+after ten above: message 12 at 199.0, scrolled 660.0
+window "Inbox"
+  scroll view = "0 of 408"
+    text "Paragraph 0"
+    text "Paragraph 1"
+    text "Paragraph 2"
+    text "Paragraph 3"
+    text "Paragraph 4"
+    text "Paragraph 5"
+    text "Paragraph 6"
+    text "Paragraph 7"
+    text "Paragraph 8"
+    text "Paragraph 9"
+    text "Paragraph 10"
+    text "Paragraph 11"
+    text "Paragraph 12"
+    text "Paragraph 13"
+    text "Paragraph 14"
+    text "Paragraph 15"
+    text "Paragraph 16"
+    text "Paragraph 17"
+    text "Paragraph 18"
+    text "Paragraph 19"
+    text field "At the end" focusable [focus]
+  list "List" = "660 of 1308"
+    text "message 7"
+    text "message 8"
+    text "message 9"
+    text "and a second line"
+    text "message 10"
+    text "message 11"
+    text "message 12"
+    text "and a second line"
+  list "List"
+    text "chat 0"
+    text "chat 1"
+    text "chat 2"
+    text "chat 3"
+    text "chat 4"
+
+ok      a list of rows of their own heights, anchored
+newest at the bottom: true
+scrolled up, chat 6 stays: true, chat 12 shown: false
+quad 0 0 480 400 fill=#ffffffff
+quad 8 8 150 200 border=#d2d2d7ff/1
+layer clip=8 8 150 200
+text 16 16 81 20 #1d1d1fff size=14 "Paragraph 0"
+text 16 44 81 20 #1d1d1fff size=14 "Paragraph 1"
+text 16 72 81 20 #1d1d1fff size=14 "Paragraph 2"
+text 16 100 81 20 #1d1d1fff size=14 "Paragraph 3"
+text 16 128 81 20 #1d1d1fff size=14 "Paragraph 4"
+text 16 156 81 20 #1d1d1fff size=14 "Paragraph 5"
+text 16 184 81 20 #1d1d1fff size=14 "Paragraph 6"
+text 16 212 81 20 #1d1d1fff size=14 "Paragraph 7"
+text 16 240 81 20 #1d1d1fff size=14 "Paragraph 8"
+text 16 268 81 20 #1d1d1fff size=14 "Paragraph 9"
+text 16 296 89 20 #1d1d1fff size=14 "Paragraph 10"
+text 16 324 89 20 #1d1d1fff size=14 "Paragraph 11"
+text 16 352 89 20 #1d1d1fff size=14 "Paragraph 12"
+text 16 380 89 20 #1d1d1fff size=14 "Paragraph 13"
+text 16 408 89 20 #1d1d1fff size=14 "Paragraph 14"
+text 16 436 89 20 #1d1d1fff size=14 "Paragraph 15"
+text 16 464 89 20 #1d1d1fff size=14 "Paragraph 16"
+text 16 492 89 20 #1d1d1fff size=14 "Paragraph 17"
+text 16 520 89 20 #1d1d1fff size=14 "Paragraph 18"
+text 16 548 89 20 #1d1d1fff size=14 "Paragraph 19"
+quad 16 576 134 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 24 582 68 20 #6e6e73ff size=14 "At the end"
+end layer
+quad 152 10 4 62 fill=#6e6e7380 radius=2
+layer clip=166 8 149 200
+text 174 16 70 20 #1d1d1fff size=14 "message 0"
+text 174 36 98 17 #6e6e73ff size=12 "and a second line"
+text 174 69 70 20 #1d1d1fff size=14 "message 1"
+text 174 105 70 20 #1d1d1fff size=14 "message 2"
+text 174 141 70 20 #1d1d1fff size=14 "message 3"
+text 174 161 98 17 #6e6e73ff size=12 "and a second line"
+text 174 194 70 20 #1d1d1fff size=14 "message 4"
+end layer
+quad 309 10 4 32 fill=#6e6e7380 radius=2
+layer clip=323 8 149 200
+text 331 -8 40 20 #1d1d1fff size=14 "chat 3"
+text 331 28 40 20 #1d1d1fff size=14 "chat 4"
+text 331 64 40 20 #1d1d1fff size=14 "chat 5"
+text 331 100 40 20 #1d1d1fff size=14 "chat 6"
+text 331 136 40 20 #1d1d1fff size=14 "chat 7"
+text 331 172 40 20 #1d1d1fff size=14 "chat 8"
+text 331 208 40 20 #1d1d1fff size=14 "chat 9"
+end layer
+quad 466 66 4 81 fill=#6e6e7380 radius=2
+
+ok      a chat follows its newest message
+3 passed, 0 failed
