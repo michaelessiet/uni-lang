@@ -1,0 +1,18 @@
+diff --git a/deleted.txt b/deleted.txt
+deleted file mode 100644
+index 85e62d4..0000000
+--- a/deleted.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-gone
+-soon
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/new file.txt b/new file.txt
+new file mode 100644
+index 0000000..cc6e400
+--- /dev/null
++++ b/new file.txt	
+@@ -0,0 +1 @@
++with space

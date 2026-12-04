@@ -1,0 +1,80 @@
+// diff.parse and diff.parse_series on any text. What a patch holds must be UTF-8, no hunk may
+// hold more lines than its header counts, and the text `to_text` writes must read back to a
+// patch that writes the same text again. Quoting a path and reading it back gives the path.
+// dict: diff\s--git\s a/ b/ c/ i/ w/ \n---\s \n+++\s /dev/null \n@@\s-1,2\s+1,3\s@@ @@\s-0,0\s+1\s@@ \n\s \n- \n+ \n\\\sNo\snewline\sat\send\sof\sfile\n index\s0000000..e69de29\s100644\n old\smode\s100644\n new\smode\s100755\n new\sfile\smode\s120000\n deleted\sfile\smode\s100644\n similarity\sindex\s90%\n dissimilarity\sindex\s10%\n rename\sfrom\s rename\sto\s copy\sfrom\s copy\sto\s Binary\sfiles\s \sdiffer\n GIT\sbinary\spatch\nliteral\s0\n delta\s \" \\303\\251 \\t \\\\ \\\" \t \r\n From\s0123456789abcdef\sMon
+@experimental import diff
+import fuzzlib
+
+fn check_patch(p: diff.Patch) {
+    fuzzlib.check_text("diff header", p.header)
+    for f in p.files {
+        fuzzlib.check_text("diff path", f.path())
+        fuzzlib.check_text("diff old path", f.old_path ?? String.new())
+        fuzzlib.check_text("diff binary patch", f.binary_patch)
+        for h in f.hunks {
+            fuzzlib.check_text("diff hunk section", h.section)
+            var old = 0
+            var new = 0
+            for l in h.lines {
+                fuzzlib.check_text("diff line", l.text)
+                if l.kind != diff.LineKind.Added {
+                    old += 1
+                }
+                if l.kind != diff.LineKind.Removed {
+                    new += 1
+                }
+            }
+            if old > h.old_lines || new > h.new_lines {
+                panic("FUZZ: a hunk counted -{h.old_lines} +{h.new_lines} but holds -{old} +{new}")
+            }
+            if old == h.old_lines && new == h.new_lines && !h.is_complete() {
+                panic("FUZZ: a hunk with all its lines says it is cut short")
+            }
+        }
+        // Quoting a path, as `to_text` does, and reading it back gives the path.
+        const path = f.path()
+        if diff.unquote(diff.quote_path("", path)) != path {
+            panic("FUZZ: the path {path} quoted reads back as {diff.unquote(diff.quote_path("", path))}")
+        }
+    }
+}
+
+fn one(data: [u8]) {
+    const t = fuzzlib.text(data)
+    const p = diff.patch(t)
+    check_patch(p)
+    // The checks after reading are skipped for the largest inputs, so that a debug build with
+    // sanitizers answers in time.
+    if t.len > 65536 {
+        return
+    }
+    const written = p.to_text()
+    const again = diff.patch(written)
+    check_patch(again)
+    // A git file whose header was cut short can take the `---` and `+++` lines of the file
+    // after it when written back, so there may be fewer files, never more.
+    if again.files.len > p.files.len {
+        panic("FUZZ: a patch of {p.files.len} files wrote text of {again.files.len}")
+    }
+    const twice = again.to_text()
+    if twice != written {
+        panic("FUZZ: a patch wrote\n{written}\nwhich reads back as a patch that writes\n{twice}")
+    }
+    const series = diff.patches(t)
+    var files = 0
+    for s in series {
+        check_patch(s)
+        files += s.files.len
+    }
+    if series.len == 0 {
+        panic("FUZZ: parse_series gave no patch")
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

@@ -1803,12 +1803,15 @@ whose message names the operation, the path and the reason:
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
 | `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
 | `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
+| `c.is_group_leader()`, `c.signal_group(number)`, `c.kill_group()`, `c.is_group_alive()` | The process group a child started with `new_process_group` or `new_session` leads: signalled whole, even after the child has ended |
+| `c.terminate(grace_ms): Task<Result<Status>>`, `c.terminate_blocking(grace_ms)` | `SIGTERM`, then `SIGKILL` for what is left after `grace_ms` (2000 if left out), to the whole group of a leader; waits and gives how the child ended |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
 | `dev` | <!--§13/dev--> |
@@ -1822,7 +1825,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore` and `fuzzy` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff` and `fuzzy` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1944,6 +1947,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 |---|---|
 | `ignore.rules(text): Rules`, `r.verdict(rel, is_dir): Verdict`, `r.is_ignored(rel, is_dir)` | git's ignore syntax; `enum Verdict { Unmatched, Ignored, Kept }`, the last pattern that matches decides |
 | `ignore.walk(root, Options): Result<List<Entry>>`, `ignore.repository_root(dir): String?` | `@blocking`; `.gitignore` (in a repository), `.ignore`, `.git/info/exclude`, the global file and `Options.exclude`; hidden names unless `Options.hidden`; `Entry { path, rel, kind, size, modified_ms, depth }` |
+
+| `diff` | <!--§13/diff--> |
+|---|---|
+| `diff.patch(text): Patch`, `diff.patches(text): List<Patch>`, `p.to_text()` | Unified diffs as git and `diff -u` write them; never fails. `Patch { header, files }`, `FileDiff { kind, old_path, new_path, old_mode, new_mode, similarity, old_oid, new_oid, binary, hunks, ... }`, `enum Kind { Modified, Added, Deleted, Renamed, Copied }`, `Hunk { old_start, old_lines, new_start, new_lines, section, lines }`, `Line { kind, text, newline }` |
+| `diff.quote_path(prefix, path)`, `diff.unquote(text)` | Paths quoted as git quotes them |
 
 | `fuzzy` | <!--§13/fuzzy--> |
 |---|---|
@@ -2436,7 +2444,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`, `ignore`, `fuzzy`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that

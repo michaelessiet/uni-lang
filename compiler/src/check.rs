@@ -881,11 +881,14 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "sqlite_changes") => (F::SysSqliteChanges, vec![I64], I64, false),
         ("sys", "sqlite_last_id") => (F::SysSqliteLastId, vec![I64], I64, false),
         // Child processes: program, arguments, folder, environment changes, whether to start
-        // from an empty environment, and how each of the three streams is connected.
-        ("sys", "proc_spawn") => (F::SysProcSpawn, vec![Ty::Str, strs.clone(), Ty::Str, strs, Ty::Bool, I64, I64, I64], res(Ty::List(Box::new(I64))), false),
+        // from an empty environment, how each of the three streams is connected, and the
+        // process group (0 ours, 1 a new group, 2 a new session).
+        ("sys", "proc_spawn") => (F::SysProcSpawn, vec![Ty::Str, strs.clone(), Ty::Str, strs, Ty::Bool, I64, I64, I64, I64], res(Ty::List(Box::new(I64))), false),
         ("sys", "proc_wait") => (F::SysProcWait, vec![I64], res(I64), true),
         ("sys", "proc_try_wait") => (F::SysProcTryWait, vec![I64], res(I64), false),
         ("sys", "proc_kill") => (F::SysProcKill, vec![I64, I64], res(Ty::Void), false),
+        ("sys", "proc_kill_group") => (F::SysProcKillGroup, vec![I64, I64], res(Ty::Void), false),
+        ("sys", "proc_group_alive") => (F::SysProcGroupAlive, vec![I64], Ty::Bool, false),
         ("sys", "proc_wait_async") => (F::SysProcWaitAsync, vec![I64], task(res(I64)), false),
         ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64], res(I64), true),
         ("sys", "proc_take") => (F::SysProcTake, vec![I64, I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),

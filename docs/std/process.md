@@ -38,6 +38,20 @@ async fn main(): Result<void> {
 }
 ```
 
+Stopping a program with everything it started, such as a build that runs compilers, or `git`
+running `ssh`: the program leads a process group of its own, and `terminate` stops the group.
+
+```uni,no_run
+import process
+
+async fn main(): Result<void> {
+    const build = process.command("make", ["-j8"]).new_process_group().spawn()?
+    // ... the user cancels:
+    const st = await build.terminate(2000)?   // SIGTERM to the group, SIGKILL after 2 s
+    print(st)   // killed by signal 15
+}
+```
+
 ## Functions
 
 | Function | |
@@ -62,6 +76,8 @@ runs, and one command can run more than once, except one given a pipe with `stdi
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`. It is written while the program runs, then standard input is closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | Where each stream goes: a `Stdio` |
 | `cmd.stdin_from(mut pipe)` | Standard input from another child's pipe, such as its `stdout`. The pipe moves to the new program, and `pipe` is left closed. A pipe that is not open gives empty input |
+| `cmd.new_process_group()` | Starts the program in a new process group that it leads (`setpgid`). A signal to the group reaches the program and every program it starts, unless one of them makes a group of its own. Signals to this program's group, such as Ctrl-C at a terminal, no longer reach it |
+| `cmd.new_session()` | Starts the program in a new session that it leads (`setsid`): a new process group with no controlling terminal, for programs that must outlive this program's terminal and for terminals of their own |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking(): Result<Output>` | Runs to the end. Standard output and error are collected apart and read together, so neither fills up and stops the program. Standard input is empty unless given |
 | `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking(): Result<Status>` | Runs to the end with this program's standard input, output and error, or the input given |
 | `cmd.spawn(): Result<Child>` | Starts the program and does not wait. Each stream is shared with this program unless set |
@@ -85,6 +101,10 @@ A stream set with `stdin`, `stdout` or `stderr` is used by every way of running.
 | `c.kill()` | Stops it at once with `SIGKILL`. Nothing happens if it has already ended |
 | `c.signal(number)` | Sends a signal by number, such as 15 for `SIGTERM` |
 | `c.output(): Task<Result<Output>>`, `c.output_blocking()` | Closes standard input, reads what is left of standard output and error, and waits |
+| `c.is_group_leader(): bool` | Whether it was started with `new_process_group` or `new_session`. The group's number is the child's `pid` |
+| `c.signal_group(number)`, `c.kill_group()` | Sends a signal to the whole process group the child leads, even after the child itself has ended and been waited for, so that programs it started and left running are reached. A group with no member left is not an error. An error for a child that does not lead a group: signalling its group would signal this program's own |
+| `c.is_group_alive(): bool` | Whether any process of the group is left. On Linux a member that has ended counts until its parent waits for it (in a container whose first process is slow to wait for orphans, that can be a while) |
+| `c.terminate(grace_ms): Task<Result<Status>>`, `c.terminate_blocking(grace_ms)` | Stops the child and waits for it: `SIGTERM`, and `SIGKILL` for whatever has not ended `grace_ms` later (2000 if left out). For a group leader the signals go to the whole group, and the rest of the group gets what is left of the grace period after the child ends; when it returns nothing of the group runs. A child that has ended already is not signalled, though its group is. Gives how the child ended: `killed by signal 15` for one that stopped when asked |
 | `Pipe` | This program's end of a pipe to a child. Copies refer to the same pipe, which is closed when the last copy is dropped |
 | `p.read(max): Task<Result<List<u8>>>`, `p.read_blocking(max)` | Up to `max` bytes (64 KB if left out) as they arrive; an empty list once the child has closed its end |
 | `p.read_all()`, `p.read_text()` and their `_blocking` versions | Everything until the child closes its end, usually when it exits |
@@ -114,6 +134,12 @@ Errors name the program and the reason:
 - `the child's standard output is not a pipe here; ask for one with Stdio.Piped`, when
   reading a pipe that was not asked for.
 - `stdin_text` or `stdin_bytes` with `spawn` is an error; write to `child.stdin` instead.
+- `process 4242 does not lead a process group of its own; start it with new_process_group or
+  new_session`, from `signal_group` and `kill_group`.
+- `cannot run "sh" in a new process group: ...`, should `setpgid` or `setsid` fail in the child.
+
+Process groups work the same on Linux and macOS. On macOS a group whose members have all ended
+but have not been waited for answers as gone.
 
 ## Old names
 

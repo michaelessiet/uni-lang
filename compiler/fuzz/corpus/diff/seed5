@@ -1,0 +1,20 @@
+diff --git c/code.rs i/code.rs
+index 8bcc971..3da88f2 100644
+--- c/code.rs
++++ i/code.rs
+@@ -1,6 +1,6 @@
+ fn main() {
+     one()
+-    two()
++    TWO()
+     three()
+ }
+ 
+@@ -11,6 +11,6 @@ fn helper() {
+     d
+     e
+     f
+-    g
++    G
+     h
+ }
