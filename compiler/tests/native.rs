@@ -291,6 +291,28 @@ fn native_cross_build() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Where two executables differ: their sizes, and the first few runs of differing bytes, each
+/// with the text around it in both, to tell a path or a time from a hash.
+fn differences(x: &[u8], y: &[u8]) -> String {
+    let show = |b: &[u8]| b.iter().map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect::<String>();
+    let mut out = format!("sizes {} and {}\n", x.len(), y.len());
+    let (mut at, mut runs) = (0, 0);
+    while at < x.len().min(y.len()) && runs < 8 {
+        if x[at] == y[at] {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < x.len().min(y.len()) && x[at] != y[at] {
+            at += 1;
+        }
+        let (from, to) = (start.saturating_sub(24), (at + 24).min(x.len()).min(y.len()));
+        out.push_str(&format!("bytes {}..{} of {}:\n  {}\n  {}\n", start, at, at - start, show(&x[from..to]), show(&y[from..to])));
+        runs += 1;
+    }
+    out
+}
+
 // §12.1/native-compile: a release build of native code holds no path of the machine that
 // built it, so the same sources give the same bytes from any folder.
 #[test]
@@ -306,7 +328,7 @@ fn native_release_builds_are_reproducible() {
     let (x, y) = (std::fs::read(a.join("app")).unwrap(), std::fs::read(b.join("app")).unwrap());
     let home = a.display().to_string();
     assert!(!text(&x).contains(&home), "the executable holds {}", home);
-    assert!(x == y, "the two release builds differ");
+    assert!(x == y, "the two release builds differ:\n{}", differences(&x, &y));
     let _ = std::fs::remove_dir_all(&a);
     let _ = std::fs::remove_dir_all(b.parent().unwrap());
 }
