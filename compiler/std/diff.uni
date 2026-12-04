@@ -525,19 +525,19 @@ struct Reader {
                 f.old_mode = Some(line[18..line.len].trim().copy())
             } else if line.starts_with("rename from ") || line.starts_with("rename old ") {
                 f.kind = Kind.Renamed
-                f.old_path = Some(unquote(line[12..line.len]))
+                set_old_name(mut f, unquote(line[12..line.len]), a)
             } else if line.starts_with("rename to ") {
                 f.kind = Kind.Renamed
-                f.new_path = Some(unquote(line[10..line.len]))
+                set_new_name(mut f, unquote(line[10..line.len]), b)
             } else if line.starts_with("rename new ") {
                 f.kind = Kind.Renamed
-                f.new_path = Some(unquote(line[11..line.len]))
+                set_new_name(mut f, unquote(line[11..line.len]), b)
             } else if line.starts_with("copy from ") {
                 f.kind = Kind.Copied
-                f.old_path = Some(unquote(line[10..line.len]))
+                set_old_name(mut f, unquote(line[10..line.len]), a)
             } else if line.starts_with("copy to ") {
                 f.kind = Kind.Copied
-                f.new_path = Some(unquote(line[8..line.len]))
+                set_new_name(mut f, unquote(line[8..line.len]), b)
             } else if line.starts_with("similarity index ") {
                 f.similarity = percent(line[17..line.len])
             } else if line.starts_with("dissimilarity index ") {
@@ -759,7 +759,8 @@ fn percent(text: str): i64? {
 
 /// `abc123..def456 100644`: the two object ids, and the mode when the file kept it.
 fn read_index_line(mut f: FileDiff, text: str) {
-    const t = text.trim()
+    // A tab ends the ids as a space does, so that what is written back reads the same.
+    const t = text.replace("\t", " ").trim()
     const space = t.find(" ")
     const ids = if const s = space { t[0..s] } else { t }
     const dots = ids.find("..") ?? return
@@ -776,6 +777,37 @@ fn read_index_line(mut f: FileDiff, text: str) {
             }
         }
     }
+}
+
+/// The old path from a `rename from` or `copy from` line, which git writes without a prefix:
+/// when it is the whole name of the `diff --git` line, that name had none; when that name is a
+/// prefix and it, the prefix is that one; else the line's guess at the names was wrong, and the
+/// prefix is git's own, `a/`.
+fn set_old_name(mut f: FileDiff, own name: String, header: String?) {
+    if const h = header {
+        f.old_prefix = prefix_for(h, name, "a/")
+    }
+    f.old_path = Some(name)
+}
+
+/// The new path from a `rename to` or `copy to` line, as `set_old_name`, git's own prefix
+/// being `b/`.
+fn set_new_name(mut f: FileDiff, own name: String, header: String?) {
+    if const h = header {
+        f.new_prefix = prefix_for(h, name, "b/")
+    }
+    f.new_path = Some(name)
+}
+
+fn prefix_for(header: str, name: str, fallback: str): String {
+    if header == name {
+        return String.new()
+    }
+    const p = prefix_of(header)
+    if p.len > 0 && header[p.len..header.len] == name {
+        return p
+    }
+    return fallback.copy()
 }
 
 /// The path of a `---` or `+++` line: unquoted, without what follows a tab (a time, or the
@@ -984,4 +1016,22 @@ test "commit lines of a series" {
     assert is_commit_line("From 0123abc Mon Sep 17 00:00:00 2001")
     assert !is_commit_line("From: someone")
     assert !is_commit_line("From abc Mon")
+}
+
+test "a tab ends the ids of an index line as a space does" {
+    const p = patch("diff --git a/x b/x\nindex 1a2b..3c4d\t100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+    assert p.files[0].new_oid == Some("3c4d".copy())
+    assert p.files[0].old_mode == Some("100644".copy())
+}
+
+test "a copy whose names have no prefix keeps none" {
+    const p = patch("diff --git original.txt copy.txt\nsimilarity index 100%\ncopy from original.txt\ncopy to copy.txt\n")
+    assert p.files[0].old_prefix == "" && p.files[0].new_prefix == ""
+    assert p.to_text() == patch(p.to_text()).to_text()
+}
+
+test "a name the diff --git line guessed wrong does not lose git's prefix" {
+    const p = patch("diff --git a/x.txtimilarity index 100%\ncopy from x.txt\ncopy to b/y z.txt\nnew file mode 100644\n")
+    assert p.files[0].new_prefix == "b/" && p.files[0].new_path == Some("b/y z.txt".copy())
+    assert p.to_text() == patch(p.to_text()).to_text()
 }
