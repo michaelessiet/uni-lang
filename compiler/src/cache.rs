@@ -94,11 +94,21 @@ pub fn lookup(key: &str) -> Option<PathBuf> {
 }
 
 /// Where to build the executable for a key before `store` puts it in place; `None` when the
-/// cache folder cannot be made.
+/// cache folder cannot be made. It is always named `program`, in a folder of its own: macOS's
+/// linker signs what it writes under the name it writes it as, so a name of the moment would
+/// make two builds of the same program differ.
 pub fn staging(key: &str) -> Option<PathBuf> {
-    let d = dir();
+    let d = dir().join(format!("{}.tmp{}", key, std::process::id()));
     std::fs::create_dir_all(&d).ok()?;
-    Some(d.join(format!("{}.tmp{}", key, std::process::id())))
+    Some(d.join("program"))
+}
+
+/// Removes what was staged for a build that failed or was not stored.
+pub fn discard(staged: &Path) {
+    let _ = std::fs::remove_file(staged);
+    if let Some(d) = staged.parent() {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// Moves a finished executable into the cache and removes the oldest entries beyond the limit.
@@ -106,6 +116,9 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
     let d = dir();
     let path = d.join(key);
     std::fs::rename(staged, &path).ok()?;
+    if let Some(folder) = staged.parent() {
+        let _ = std::fs::remove_dir(folder);
+    }
     prune(&d, MAX_ENTRIES);
     Some(path)
 }

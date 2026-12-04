@@ -929,13 +929,13 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         let build = |out: &Path| objects::build(&parts, &program, src, out, opts, &native_link);
         if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
             if !build(&staged) {
-                let _ = std::fs::remove_file(&staged);
+                cache::discard(&staged);
                 return None;
             }
             if let Some(exe) = cache::store(&staged, key) {
                 return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
             }
-            let _ = std::fs::remove_file(&staged);
+            cache::discard(&staged);
         }
         let dir = scratch_dir();
         let exe = dir.join("program");
@@ -957,12 +957,13 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     }
     if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
         if !compile_c(&c, &staged, opts, &extra) {
+            cache::discard(&staged);
             return None;
         }
         if let Some(exe) = cache::store(&staged, key) {
             return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
         }
-        let _ = std::fs::remove_file(&staged);
+        cache::discard(&staged);
     }
     let dir = scratch_dir();
     let exe = dir.join("program");
