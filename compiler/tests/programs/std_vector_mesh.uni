@@ -22,9 +22,19 @@ fn ink(m: vector.Mesh): f64 {
 }
 
 fn show(what: str, m: vector.Mesh, area: f64) {
-    const got = ink(m)
+    print("{what}: {m.triangle_count()} triangles, {ink_text(ink(m), area)}")
+}
+
+fn ink_text(got: f64, area: f64): String {
     const off = if area > 0 { math.abs(got - area) / area * 100 } else { got }
-    print("{what}: {m.triangle_count()} triangles, ink {r(got)} for {r(area)} ({off:.1}% off)")
+    return "ink {r(got)} for {r(area)} ({off:.1}% off)"
+}
+
+/// `show` without the number of triangles, for a shape whose points come from `sin` and `cos`:
+/// libms round them differently, so points meant to share a height may not, and the fill is cut
+/// into more or fewer bands. The ink is the same.
+fn show_ink(what: str, m: vector.Mesh, area: f64) {
+    print("{what}: {ink_text(ink(m), area)}")
 }
 
 fn path(d: str): vector.Path {
@@ -147,8 +157,8 @@ fn main() {
     const inner = 30 * math.sin(18 * math.PI / 180) / math.sin(126 * math.PI / 180)
     const whole = 5 * 30 * inner * math.sin(36 * math.PI / 180)
     const pentagon = 2.5 * inner * inner * math.sin(72 * math.PI / 180)
-    show("pentagram, non-zero", vector.fill(star), whole)
-    show("pentagram, even-odd", vector.fill(star, rule: EvenOdd), whole - pentagon)
+    show_ink("pentagram, non-zero", vector.fill(star), whole)
+    show_ink("pentagram, even-odd", vector.fill(star, rule: EvenOdd), whole - pentagon)
     var ring = vector.Path {}
     ring.circle(30, 30, 20)
     ring.circle(30, 30, 10)
