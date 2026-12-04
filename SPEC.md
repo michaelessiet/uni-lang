@@ -2778,7 +2778,10 @@ the program was written with, and decides everything else: <!--§19/fmt-->
 
 - Four spaces of indentation for each open block or bracket group; a line
   that continues the one before (after a trailing operator, or starting with
-  `.`, `&&`, `||` or `??`) is indented one more level. <!--§19/fmt-indent-->
+  `.`, `&&`, `||` or `??`) is indented one more level. What a line opens is
+  indented one level past that line, and a line that starts by closing it goes
+  back to that line's indentation, even when arguments go on after the
+  closing bracket: `}, each: (s) => print(s))`. <!--§19/fmt-indent-->
 - One space around binary operators, after `,` and `:`, and inside
   `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
   `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,

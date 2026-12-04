@@ -396,7 +396,7 @@ fn blocking(cfg: redis.Config): Result<void> {
         var q = redis.Pipeline {}
         q.cmd(["GET", "b:p"])
         return q
-        })?)
+    })?)
     const sub = r.subscriber_blocking()?
     sub.subscribe_blocking(["uni-test:blocking"])?
     print(r.publish_blocking("uni-test:blocking", "hi")?)

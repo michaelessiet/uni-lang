@@ -6,7 +6,7 @@ struct Point {
 
     fn length((self): i64 {
         return self.x
-        }
+    }
 
         fn sum(self): i64 {
             return self.x + self.y

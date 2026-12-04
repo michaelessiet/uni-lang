@@ -45,9 +45,9 @@ struct Files implements ui.Component {
                 }
                 Text(self.name, padding: 8)
                     .context_menu([
-                    MenuItem("Rename", on_click: (mut me) => me.note("rename")),
-                    MenuItem("Duplicate", on_click: (mut me) => me.note("duplicate")),
-                ])
+                        MenuItem("Rename", on_click: (mut me) => me.note("rename")),
+                        MenuItem("Duplicate", on_click: (mut me) => me.note("duplicate")),
+                    ])
                 Button("Delete", style: Danger, on_click: (mut me) => me.confirm_open = true)
                 if self.confirm_open {
                     Dialog("Delete notes.txt?", on_dismiss: (mut me) => me.confirm_open = false) {
