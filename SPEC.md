@@ -1799,12 +1799,15 @@ whose message names the operation, the path and the reason:
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
 | `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
 | `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
+| `c.is_group_leader()`, `c.signal_group(number)`, `c.kill_group()`, `c.is_group_alive()` | The process group a child started with `new_process_group` or `new_session` leads: signalled whole, even after the child has ended |
+| `c.terminate(grace_ms): Task<Result<Status>>`, `c.terminate_blocking(grace_ms)` | `SIGTERM`, then `SIGKILL` for what is left after `grace_ms` (2000 if left out), to the whole group of a leader; waits and gives how the child ended |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
 | `dev` | <!--§13/dev--> |

@@ -1423,9 +1423,11 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
 /* Starts a child. `env` holds `NAME=value` to set and `NAME` to remove, applied in order to our
  * environment (or to an empty one with `clear_env`). Each stream is -1 to share ours, -2 for a
  * new pipe, -3 for /dev/null, or a descriptor (a pipe from another child), which then moves to
- * the child. Gives the child's number and our ends of its pipes, -1 where there is none. */
+ * the child. `group` is 0 to stay in our process group, 1 for a new process group led by the
+ * child (setpgid), 2 for a new session (setsid), which also leaves our controlling terminal.
+ * Gives the child's number and our ends of its pipes, -1 where there is none. */
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
-                               int64_t err_mode, uni_I64s *out, uni_String *err) {
+                               int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
     char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
     argv[0] = uni_cpath(program);
     for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
@@ -1507,6 +1509,15 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, NULL);
             int failed[2] = {0, 0};
+            /* Both are async-signal-safe. The parent sets the group too, so that it is in place
+             * whichever of the two runs first. */
+            if (group == 1 && setpgid(0, 0) != 0) {
+                failed[0] = 4;
+                failed[1] = errno;
+            } else if (group == 2 && setsid() < 0) {
+                failed[0] = 4;
+                failed[1] = errno;
+            }
             for (int i = 0; i < 3 && !failed[0]; i++) {
                 if (child_fd[i] < 0) continue;
                 int fl = fcntl(child_fd[i], F_GETFL);
@@ -1533,6 +1544,8 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             code = errno;
             ok = false;
         } else {
+            /* EACCES once the child has run `execve`, when it has set its group itself. */
+            if (group == 1) setpgid(pid, pid);
             uni_close(report[1]);
             report[1] = -1;
             ssize_t got;
@@ -1561,7 +1574,13 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
         }
     }
     if (!ok) {
-        if (stage[0] == 1) {
+        if (stage[0] == 4) {
+            *err = uni_io_error("run", program, 0);
+            const char *where = group == 2 ? " in a new session: " : " in a new process group: ";
+            uni_string_push(err, (uni_str){(const uint8_t *)where, (int64_t)strlen(where)});
+            const char *r = strerror(code);
+            uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        } else if (stage[0] == 1) {
             *err = uni_io_error("run", program, 0);
             uni_string_push(err, (uni_str){(const uint8_t *)" in \"", 5});
             uni_string_push(err, dir);
@@ -1622,6 +1641,30 @@ static bool uni_sys_proc_kill(int64_t pid, int64_t sig, uni_String *err) {
         return false;
     }
     return true;
+}
+
+/* Sends a signal to the process group the child leads (one started with `group` 1 or 2). The
+ * group outlives its leader while any member runs, so it is signalled even after the child has
+ * been waited for; a group with no members left is not an error. Its number cannot be another
+ * process's while any member of the group lives. */
+static bool uni_sys_proc_kill_group(int64_t pid, int64_t sig, uni_String *err) {
+    if (pid <= 1) {
+        *err = uni_proc_error("signal the group of", pid, ESRCH);
+        return false;
+    }
+    /* macOS answers EPERM for a group whose members have all exited but are not yet waited for. */
+    if (kill(-(pid_t)pid, (int)sig) != 0 && errno != ESRCH && errno != EPERM) {
+        *err = uni_proc_error("signal the group of", pid, errno);
+        return false;
+    }
+    return true;
+}
+
+/* Whether any process of the group is left. On macOS a group whose members have all exited
+ * answers EPERM, and counts as gone. */
+static bool uni_sys_proc_group_alive(int64_t pid) {
+    if (pid <= 1) return false;
+    return kill(-(pid_t)pid, 0) == 0;
 }
 
 /* Waiting from async code. On Linux the loop's `poll()` watches a pidfd; elsewhere, or on a

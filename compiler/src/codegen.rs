@@ -2058,11 +2058,13 @@ impl<'a> Gen<'a> {
             F::SysProcSpawn => result(
                 Some("uni_I64s"),
                 true,
-                format!("uni_sys_proc_spawn({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], vr, er),
+                format!("uni_sys_proc_spawn({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], vr, er),
             ),
             F::SysProcWait => result(Some("int64_t"), false, format!("uni_sys_proc_wait({}, {}, {})", a[0], vr, er)),
             F::SysProcTryWait => result(Some("int64_t"), false, format!("uni_sys_proc_try_wait({}, {}, {})", a[0], vr, er)),
             F::SysProcKill => result(None, false, format!("uni_sys_proc_kill({}, {}, {})", a[0], a[1], er)),
+            F::SysProcKillGroup => result(None, false, format!("uni_sys_proc_kill_group({}, {}, {})", a[0], a[1], er)),
+            F::SysProcGroupAlive => format!("uni_sys_proc_group_alive({})", a[0]),
             F::SysProcWaitAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 format!(

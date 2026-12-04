@@ -478,6 +478,8 @@ pub enum StdFn {
     SysProcWait,
     SysProcTryWait,
     SysProcKill,
+    SysProcKillGroup,
+    SysProcGroupAlive,
     SysProcWaitAsync,
     SysProcCollect,
     SysProcTake,

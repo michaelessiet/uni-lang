@@ -1,0 +1,19 @@
+leads a group: true
+grandchild running: true
+group alive: true
+polite: killed by signal 15, quickly: true
+grandchild running after terminate: false
+group alive after terminate: false
+stubborn: killed by signal 9, after the grace period: true
+its sleep running after terminate: false
+orphan running after its leader ended: true
+group alive without its leader: true
+orphan running after terminate: false
+killed by hand: killed by signal 9
+its sleep after kill_group: false
+blocking: killed by signal 9
+its sleep after terminate_blocking: false
+plain leads a group: false
+signal_group: true
+plain: killed by signal 15
+ended already: exit status 0
