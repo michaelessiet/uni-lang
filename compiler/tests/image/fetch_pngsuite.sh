@@ -5,6 +5,9 @@
 # images together must have the SHA-256 below (of `sha256sum *.png`, sorted by name). They are
 # free to use (PngSuite.LICENSE); the test reads them only.
 set -eu
+# The checksum lists the files in glob order, which follows the locale: macOS sorts PngSuite.png
+# among the lower-case names. The C locale sorts the same everywhere.
+export LC_ALL=C
 tag=v0.17.16
 commit=fbf256669ff23594bf4c618b61fde6a52b79e088
 sum=d53f09aa00701852694b854e0167ad18500f46a07bac08a15c738707e3fe43c9
