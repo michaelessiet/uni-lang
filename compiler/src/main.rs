@@ -992,6 +992,19 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Builds a program and puts the executable at `out`.
 fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     let Some(a) = build(l, opts) else { return false };
+    // A device or a pipe, such as `-o /dev/null`, is written to: moving a file into its place
+    // would replace it (`/dev/null` itself, for root).
+    if std::fs::metadata(out).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        let done = std::fs::File::open(&a.exe).and_then(|mut from| {
+            let mut to = std::fs::OpenOptions::new().write(true).open(out)?;
+            std::io::copy(&mut from, &mut to).map(|_| ())
+        });
+        if let Err(e) = done {
+            ui::error(&format!("cannot write {}: {}", out.display(), e));
+            return false;
+        }
+        return true;
+    }
     // Copied beside the target and moved into place, so a running copy is never written over.
     let tmp = out.with_file_name(format!(".{}.tmp{}", out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), std::process::id()));
     let done = std::fs::copy(&a.exe, &tmp).and_then(|_| std::fs::rename(&tmp, out));
