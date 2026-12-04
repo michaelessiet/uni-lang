@@ -872,7 +872,10 @@ App.run_command, on_close: ...)`, and knows nothing of its query, selection or k
 in the view only while it is open, so its state starts fresh each time it opens, and its exit
 transition still plays. The commands are a `shared` list, so passing them as a prop copies a
 handle, not the list. `ListView` builds only the rows on screen, calling its `row` function with the
-component as a parameter; that function captured `found`, the matches computed for this view.
+component as a parameter; that function captured `found`, the matches computed for this view. The
+file has grown since, with milestone U3, into Vitre's look: rows with icons, shortcuts and a
+chevron under a section header, a borderless search field with its icon, the keyboard footer,
+and keys from a keymap in Vitre's JSON form; the listing above is the design as first written.
 
 #### A reusable component
 
@@ -2422,6 +2425,25 @@ themes from JSON; the accessibility tree; messages with `ui.send` once generic i
 interactive under `ui.testing`, rendered as PNGs in light and dark with Vitre's theme tokens.
 *Tests*: scripted interaction tests found by role and label; accessibility snapshots; time-stepped
 animation snapshots.
+*Built* ([docs/std/ui.md](../std/ui.md)), all but `ui.send`: the module in parts under
+`compiler/std/ui/`. `TextField` (with an icon and without a border) and `TextArea` with
+selections by the pointer and the keys, undo and redo grouped by kind and pause, a clipboard
+behind the `ui.Clipboard` interface, and the input-method stand-in; buttons in five styles and
+three sizes, checkboxes, switches, radios, sliders and selects, drawn as Vitre's; scroll views
+with the wheel, momentum and keys on a clock the test steps, and `ListView` with uniform rows,
+rows of their own heights and anchoring by `row_key`, `anchor: Bottom` following a chat; layers
+for popovers, menus with submenus and keyboard navigation, context menus, modal dialogs that
+trap and give back the focus, and tooltips with their delays; the tab order, focus rings shown
+for the keyboard only, keymaps from JSON with key contexts and sequences, and actions;
+`.animated` on springs with measured sizes, `.transition`, Reduce Motion; `Effect` and `Stream`
+running their tasks on the main thread (on `task.wait()` outside async code,
+[decision 0019](../decisions/0019-wait-for-async-tasks.md)), the stream's `ui.Outlet<T>`
+standing in for a `Channel<T>` until section 5.2 item 2; themes from Vitre's theme file; and the
+accessibility tree with roles, labels, values, states and actions. The demos are
+`compiler/tests/programs/ui_palette.uni` (this palette, grown into Vitre's look) and
+`ui_gallery.uni`, with golden images in Vitre's light and dark themes; `bench/ui/widgets.uni`
+times their frames. Language: closures that can tell a type parameter are checked before those
+waiting on it ([decision 0020](../decisions/0020-closure-inference-order.md)).
 
 **U4: Vitre's building blocks (Linux).**
 The rope, `ui.editor` (selections, multi-cursor, undo, soft wrap, tree-sitter highlighting with a

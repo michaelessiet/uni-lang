@@ -28,6 +28,7 @@ replaces.
 | [0017](0017-component-types.md) | Structs that implement `ui.Component` are component types, called like elements, with `@state` fields | 2026-12-03 |
 | [0018](0018-native-sources.md) | Packages list C and C++ sources in `uni.toml`; the standard library vendors HarfBuzz and FreeType as source | 2026-12-03 |
 | [0019](0019-wait-for-async-tasks.md) | `task.wait()` waits for async tasks too, running the event loop on the main thread | 2026-12-04 |
+| [0020](0020-closure-inference-order.md) | Closures that can tell a type parameter are checked before those waiting on it | 2026-12-04 |
 
 ## Writing one
 

@@ -6,13 +6,15 @@
 > ([docs/stability.md](../stability.md)).
 
 User interfaces written as components, as [the proposal](../proposals/ui.md) designs them. This
-is its first three milestones, U0 to U2: the core, headless, with real text, drawn with the
-GPU. A program's view is built, laid out with the [`layout`](layout.md) module's flexbox
-engine, its text set by the [`text`](text.md) module in real fonts, painted into a scene of
-draw commands, drawn by the Vulkan renderer of `ui.gpu` into an image (see
-["The GPU renderer"](#the-gpu-renderer-uigpu)), and driven by scripted input under
-`ui.testing`. There is no window on a screen yet. Source:
-[`compiler/std/ui.uni`](../../compiler/std/ui.uni),
+is its first four milestones, U0 to U3: the core, headless, with real text, drawn with the
+GPU, and the widgets and interaction of an application. A program's view is built, laid out
+with the [`layout`](layout.md) module's flexbox engine, its text set by the [`text`](text.md)
+module in real fonts, painted into a scene of draw commands, drawn by the Vulkan renderer of
+`ui.gpu` into an image (see ["The GPU renderer"](#the-gpu-renderer-uigpu)), and driven by
+scripted input on a clock the test steps under `ui.testing`. There is no window on a screen
+yet. Source: [`compiler/std/ui.uni`](../../compiler/std/ui.uni) and its parts in
+[`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `scrolling`, `overlays`, `keys`,
+`motion`, `tasks`, `themes`, `access` and `icons`, one module), with
 [`compiler/std/ui/testing.uni`](../../compiler/std/ui/testing.uni) and
 [`compiler/std/ui/gpu.uni`](../../compiler/std/ui/gpu.uni).
 
@@ -75,28 +77,45 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, on_key:)` | The program's window; its children are laid out top to bottom |
+| `Window(title, width: 800, height: 600, theme:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
-| `Scroll(gap:, box)` | Laid out as a column (scrolling comes with the platform) |
+| `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
 | `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:)` | A piece of a `RichText`, in the text's style with what it changes |
-| `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)); something on its way, Lucide's `loader-circle` |
-| `Button(label, on_click:, style:, disabled:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger` |
+| `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
+| `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
-| `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:)` | |
+| `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:, disabled:)` | |
+| `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |
+| `Slider(value, label:, on_change:, min: 0, max: 1, step: 0, disabled:, width:, grow:)` | Dragged, clicked on its track, or moved by the arrows, Page Up and Down, Home and End; `step` snaps |
+| `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen |
+| `MenuButton(label, style:, size:, icon:, disabled:) { MenuItem(...) }` | A button that opens the menu its children are |
+| `MenuItem(label, on_click:, shortcut:, icon:, checked:, disabled:) { ... }` | An item of a menu; with children, a submenu; `Divider()` between groups |
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
-| `TextField(value, on_change:, label:, placeholder:, kind:, on_submit:, on_blur:, autofocus:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text |
-| `ListView(count, row:, row_height: 28, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; `scroll_to` keeps a row in view |
-| `Popover(on_dismiss:, width:, top:, blur:, gap:, padding:, on_key:)` | A layer over the window, centred `top` from its top; a click outside calls `on_dismiss` |
+| `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
+| `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
+| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
+| `Popover(on_dismiss:, width:, top:, placement:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
+| `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
-| `Effect(key:, run:, then:)` | Async work, its result given to `then`; see below |
+| `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
+
+Modifiers wrap any view, including one a function or a component returned:
+
+| Modifier | Does |
+|---|---|
+| `.on_key(chord, handler)` | Runs `handler` when `chord` is pressed while focus is inside the view |
+| `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
+| `.tooltip(text)` | A tooltip after the pointer rests on the view |
+| `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
+| `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
+| `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
-while focus is inside the element. The modifier `.on_key(chord, handler)` does the same around
-any view, including one a function or a component returned.
+while focus is inside the element, as `.on_key` does around any view.
 
 ### Icons
 
@@ -201,43 +220,202 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   ```
 
 - **The headless platform.** The window's size, and input injected by `ui.testing`: pointer
-  moves, presses and releases with Shift and a click count (hit-tested against the laid-out
-  tree, topmost layer first), keys, text, an input method's composition, and a clipboard.
-  Focus follows clicks, Tab and Shift-Tab, and `autofocus`.
+  moves, presses and releases with Shift and a click count, right clicks and the wheel
+  (hit-tested against the laid-out tree, topmost layer first), keys, text, an input method's
+  composition, and a clipboard. Its clock moves only when a test advances it, in frames of
+  1000/60 ms: scrolling momentum, springs, transitions, tooltip delays and key sequences all
+  run on it, so a test sees the same frames each run.
 - **`ui.run(App {})`** builds, lays out and paints the first frame, then returns, as the headless
   platform has no input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
   says on standard error why it could not).
-- **Effects.** The headless platform runs no tasks: an `Effect` waits, and a test gives it the
-  result its task would give with `finish_effect(key, value)`, which must be of the task's result
-  type (`const commands: List<Command> = [...]`, not an array literal).
+- **Effects.** Tasks run on the main thread when something asks: `ui.run` runs them to the
+  end, and a test runs them (`run_effects`), lets them take a turn (`step_effects`), or gives an
+  effect the result its task would give (`finish_effect`); see [below](#effects-and-streams).
 
-## Text fields
+## Text fields and text areas
 
 A `TextField` is controlled (section 2.9 of the proposal): it shows `value`, and each edit
-calls `on_change` with the new text. What it keeps besides the text is the framework's, by the
+calls `on_change` with the new text. A `TextArea` is the same with several lines: it wraps its
+text at its width, is `rows` lines tall, and scrolls to keep its caret in view. What it keeps besides the text is the framework's, by the
 field's identity: the selection with its caret's affinity, how far its text is scrolled, and
 what an input method is composing. When the program changes the text itself, a rewrite of the
 same length (to capitals, say) keeps the selection, and other text puts the caret at its end.
 
 - **The pointer.** A click places the caret at the grapheme boundary nearest the point,
   Shift-click extends the selection, dragging selects, a double click selects a word
-  (`unicode.word_at`) and a triple click everything.
+  (`unicode.word_at`) and a triple click everything, or in a text area the paragraph.
 - **Keys.** Left and Right move a grapheme on screen (which in mixed-direction text is not
   always the next in the text); with Alt or Ctrl, a word; with Cmd, to the ends; Home and End
   to the ends; Up and Down to the ends of a field of one line. Shift extends the selection.
   Backspace and Delete delete the selection or a grapheme, a word with Alt or Ctrl, and
   Cmd-Backspace back to the start. Cmd-A (or Ctrl-A) selects everything; Cmd-C, Cmd-X and
   Cmd-V (or with Ctrl) copy, cut and paste through the headless platform's clipboard, a
-  paste's line breaks becoming spaces. Typing replaces the selection; Enter calls
-  `on_submit`. Key bindings of the field and the elements around it come first, as the
-  palette's Up and Down do.
+  paste's line breaks becoming spaces in a field of one line. Typing replaces the selection;
+  Enter calls `on_submit`, or in a text area starts a new line, Cmd-Enter (or Ctrl-Enter)
+  calling `on_submit`. In a text area Up and Down move a line, keeping the caret's column.
+  Key bindings of the field and the elements around it come first, as the palette's Up and
+  Down do.
+- **Undo.** Cmd-Z (or Ctrl-Z) undoes, Cmd-Shift-Z or Cmd-Y redoes. Typing at the caret is one
+  step until it pauses for a second, the caret moves or something else is done; deleting
+  likewise; a paste, a cut or a composition is a step of its own. A field keeps 200 steps,
+  with its selection at each, by identity.
+- **The clipboard** is an interface, `ui.Clipboard`, with `read_text()` and
+  `write_text(text)`; the headless platform's (`ui.memory_clipboard()`) holds text in memory,
+  and a test may give the window its own (`Tester.use_clipboard`), as a platform will.
 - **Painting.** The selection behind the text, the caret (a one-pixel line in the accent
   colour) while the field has the focus, the composition underlined, and text wider than the
   field scrolled to keep the caret in view and clipped to the field. Right-to-left text starts
   at the right. A password shows a dot for each character, and is not copied.
 - **Input methods.** A stand-in until there are platforms: `Tester.compose(text)` shows text
-  at the caret, underlined and not yet in the field's text, and `Tester.commit()` types it.
+  at the caret, underlined and not yet in the field's text, `Tester.commit()` types it, and
+  `Tester.cancel_composition()` drops it.
+
+## Controls
+
+Buttons are drawn as Vitre's are: `Primary` filled with the theme's primary colour, `Secondary`
+filled with the surface colour and bordered, `Outline` bordered, `Ghost` bare until hovered,
+`Danger` filled red; `Small`, `Medium` and `Large` are 26, 32 and 40 high with Vitre's padding, and a
+disabled control is drawn at half strength and takes no input. Checkboxes, switches and radios
+toggle on a click or on Space; a slider moves by a hundredth of its range, or by its `step`,
+for each arrow key, by ten of those for Page Up and Down, and to its ends for Home and End. A
+`Select` and a `MenuButton` open their menu on a click, on Enter, Space or Down.
+
+## Focus and keys
+
+- **Tab order** is the order of the view: Tab and Shift-Tab move through the controls that take
+  the focus (buttons, fields, checkboxes, switches, radios, sliders, selects, pressable rows),
+  going round at the ends, and scroll the one focused into view. While a popover or a dialog is
+  open, Tab stays inside it. `autofocus` takes the focus when the element appears, and
+  `focused: true` when the value becomes true.
+- **The focus ring** is drawn outside the focused control, 2 wide in the theme's `ring`
+  colour, only when the keyboard moved the focus: a click focuses without one, as on the
+  platforms. A text field shows its focus by its border instead.
+- **The keymap.** `Window(keymap: ...)` binds keys to named actions, in Vitre's and Zed's form:
+  `ui.keymap_from_json(source)` reads `[{"context": "Palette", "bindings": {"up":
+  "menu::SelectPrevious"}}]`, or `ui.Keymap {}.bind("cmd-k", "palette::Toggle")` builds one in
+  code. A binding with a `context` applies while the focus is inside a view of that
+  `key_context:` (Column, Row, Stack, Window, Popover and Dialog take one); the innermost
+  context's binding wins, then those bound everywhere. A binding may be a sequence, `"cmd-k
+  cmd-s"`: after its first key, the next key within a second finishes it, and anything else
+  lets the first key do what it does alone.
+- **Actions.** `.on_action(name, handler)` handles an action while the focus is inside the
+  view; the handler nearest the focus runs. `Tester.dispatch(name)` asks for an action as a
+  screen reader or a menu bar would.
+- **Where a key goes:** the open menus first, then the `on_key` bindings from the focus out,
+  then the keymap, then what the focused control does with keys of its own (a field edits, a
+  button presses, a slider moves), then Tab, scrolling keys, and Escape dismissing the topmost
+  popover or dialog.
+
+## Layers
+
+Popovers, menus, dialogs and tooltips are layers: laid out on their own, over the window, and
+hit-tested before what is under them. Each is a glass surface, the theme's `popover` colour
+over what it blurs, with a shadow, and Tab, Escape and clicks outside behave as on the
+platforms.
+
+- **`Popover`** is placed `top` from the window's top and centred (`placement: Top`), in the
+  middle (`Center`), or below, above or beside the element it is written in (`Below`, `Above`,
+  `End`), kept inside the window. A click outside it, or Escape, calls `on_dismiss`; the click
+  goes no further.
+- **Menus** open below their `MenuButton` or `Select`, beside the item of a submenu, and at the
+  pointer for a `.context_menu`. The pointer highlights an item and opens its submenu; Up and
+  Down move the highlight, going round and skipping disabled items, Right opens a submenu and
+  Left closes it, Enter or Space chooses, Escape closes the innermost menu, and a click outside
+  or Tab closes them all. An item shows a check (`checked:`), an icon, its
+  `shortcut` and, for a submenu, a chevron.
+- **`Dialog`** is modal: a scrim dims the window and nothing behind takes input. Its first
+  control takes the focus when it opens, Tab stays inside it, and the focus goes back where it
+  was when it closes. Escape or a click on the scrim calls `on_dismiss`, unless it is not
+  `dismissable`.
+- **Tooltips** (`.tooltip(text)`) appear after the pointer has rested on a view for 500 ms,
+  centred below it (above where there is no room), and go when the pointer leaves, a key is
+  pressed or a button pressed; for 300 ms after one goes, the next appears at once. They are
+  not shown while a popover or a dialog is open.
+
+## Scrolling and lists
+
+A `Scroll`, and a `ListView`, scroll when their content is taller than their box, with a thin
+thumb at the right while they do. The wheel scrolls the view under the pointer, stopping at
+the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
+iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
+the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
+
+- **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
+  their offset; 50,000 rows cost what the 20 on screen do.
+- **Rows of their own heights**: with `estimated_height:`, each row is measured as it is built
+  and estimated until then, and the list's height and offsets follow as rows are measured.
+- **Anchoring**: `row_key:` gives each row an identity (an id, not its index). When rows are
+  added or removed above, the row at the top of the view keeps its place on screen, as a chat
+  that loads older messages must. `anchor: Bottom` keeps the list at its end while it is
+  there, following new rows, and leaves it where it is once scrolled up.
+- `scroll_to: row` keeps a row in view, as the palette's selection is.
+
+## Motion
+
+`.animated(curve: Spring)` makes changes to a view's frame, opacity and background move from
+what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Snappy`), its
+size being the new measured size. `.transition(kind)` brings a view in when it appears and
+takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
+transition ends. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
+`settle()` runs it until nothing moves, and `animating()` says whether something does, so
+animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
+the platform's setting later) everything arrives at once.
+
+## Effects and streams
+
+- **`Effect(key:, run:, then:)`** starts `run`'s task when the element first appears with that
+  `key`, on the main thread, and gives its result to `then` as a handler. A new key cancels
+  the old task and starts another; the element leaving the view cancels it. A task's `defer`
+  runs when it is cancelled.
+- **`Stream(key:, run:, each:)`** gives its task a `ui.Outlet<T>`; each value the task sends
+  with `out.send(value)` reaches `each`, in order, values sent together applied together before
+  the view is built again. The stream ends when the task does, and is cancelled when the
+  element leaves. `each` usually names the type: `each: (mut me, line: String) => ...`.
+- **Tasks run** on the event loop of the main thread, taking turns at each `await`: `ui.run`
+  runs them to the end before it returns; a test runs them all (`run_effects`), lets each take
+  one turn (`step_effects`), or gives an effect the result its task would give
+  (`finish_effect(key, value)`, the value of the task's result type: `const commands:
+  List<Command> = [...]`, not an array literal).
+- **What generic channels would change** (proposal section 5.2, item 2): the outlet is a queue
+  the framework drains, because generic code cannot make a `Channel<T>` yet. With channels of a
+  type parameter, `run` would take a `Channel<T>` the task could also close or pass on, and a
+  stream could be fed from another thread; the elements' signatures would otherwise stay.
+
+## Themes
+
+A theme is the colours and radii a window paints with: `ui.light()` and `ui.dark()`, or
+`ui.theme_from_json(source, mode: "light", glass: 0.8)` reading a theme file of the form
+Vitre's and gpui-component's take (`{"themes": [{"mode": "dark", "radius": 8, "radius.lg": 12,
+"colors": {"background": "#000000", "primary.background": "#366ffb", ...}}]}`), tokens it leaves
+out keeping the built-in theme's. Vitre's tokens map to `ui`'s: `primary.background` to `Primary`
+and `Accent`, `accent.background` to the selected row and `Subtle`, `secondary.background` to
+`Surface`, `popover.background` to `Elevated` and, `glass + 0.08` opaque, to the glass of
+layers, `border`, `input.border`, `ring` and `selection` to theirs. `radius` rounds controls and
+`radius.lg` layers and cards. A window takes its theme with `Window(theme:)`, and a test with
+`set_theme`.
+
+## Accessibility
+
+Every window has an accessibility tree built from its view: each element a node with a role,
+a label, a value, states (focusable, focused, disabled, checked, selected, expanded or
+collapsed, highlighted, modal, secure, a placeholder) and the actions a screen reader can take
+(press, focus, increment, decrement, dismiss). Layout containers without a label are left out,
+and so are icons without one; a pressable row is read as the texts inside it; a list or scroll
+view's value is how far it is scrolled. `Tester.accessibility()` gives the tree as text, one
+element a line, `Tester.expect_accessibility(text)` compares it, and `Tester.perform(action,
+role:, label:)` acts as a screen reader would:
+
+```
+window "Gallery"
+  checkbox "Sync files" focusable unchecked [focus, press]
+  switch "Notifications" focusable focused unchecked [focus, press]
+  slider "Volume" = "0.6" focusable [focus, increment, decrement]
+  pop-up button "Model" = "claude-opus" focusable collapsed [focus, press]
+  text field "Password" focusable placeholder "At least 12 characters" secure [focus]
+```
+
+The platforms will hand the same tree to NSAccessibility, AccessibilityNodeInfo and AT-SPI.
 
 ## `ui.testing`
 
@@ -255,8 +433,16 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `enter_text(text)` | Types into the focused field |
 | `press(chord)` | `"enter"`, `"tab"`, `"shift-tab"`, `"backspace"`, `"up"`, `"cmd-k"`, `"shift-alt-left"` |
 | `selection()`, `caret()` | The focused field's selection, in bytes of its text, and where its caret is drawn |
-| `clipboard()`, `set_clipboard(text)` | The headless clipboard |
-| `compose(text)`, `commit()` | An input method's composition, shown at the caret, then typed |
+| `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
+| `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
+| `compose(text)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret, then typed or dropped |
+| `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
+| `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
+| `advance(ms)`, `now()`, `settle()`, `animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
+| `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
+| `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
+| `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
+| `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |
 | `text_stats()` | Paragraphs laid out and found in the cache, runs shaped and found, glyphs rendered and found |
 | `exists`, `count`, `frame_of`, `text_of`, `hovered`, `focused()` | What is on screen |
 | `expect_text(text)` | Stops the test unless an element shows exactly `text` |
@@ -269,8 +455,10 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `expect_png(path, tolerance: 2, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 
-Roles are `Button`, `IconButton`, `Text`, `TextField`, `Checkbox` (also switches), `List`, `Row`
-(a pressable row), `Image` (icons), `Group` and `Window`.
+Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
+`Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
+`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons), `Progress` (spinners), `Group`
+and `Window`.
 
 ## The GPU renderer (`ui.gpu`)
 
@@ -489,7 +677,7 @@ atlases gained, draw, wait for the GPU and read the image back.
 
 | | Kitchen sink, 480 by 400 | 3,000 texts, 1280 by 800 |
 |---|---|---|
-| What is drawn | 182 primitives in 17 draws, 8 passes, a blur and a faded layer | 3,491 primitives on screen (3,490 glyphs) in 2 draws, 1 pass |
+| What is drawn | 183 primitives in 17 draws, 8 passes, a blur and a faded layer | 3,491 primitives on screen (3,490 glyphs) in 2 draws, 1 pass |
 | Paint the scene | 0.07 to 0.15 ms | 3.6 to 7.3 ms |
 | Batch it into a frame | 0.03 to 0.05 ms | 1.1 to 1.6 ms |
 | `render` | 4.7 to 5.0 ms | 13.4 to 15.6 ms |
@@ -498,15 +686,42 @@ Opening the device and making its ten pipelines takes 62 to 77 ms, and reading b
 800 image 1.1 to 1.3 ms. The first frame of a window adds to that rendering its glyphs into
 the atlases and sending them.
 
+U3's demos are [`docs/proposals/ui/palette.uni`](../proposals/ui/palette.uni), the command
+palette in Vitre's look (a borderless search field with its icon, a section, rows with icons,
+shortcuts and a chevron, the keyboard footer, a keymap read from JSON), which
+`compiler/tests/programs/ui_palette.uni` drives, and `ui_gallery.uni`, every control on cards
+with a menu, a tooltip and a dialog. Both are tested through roles and labels, in accessibility
+snapshots, and as golden images in Vitre's light and dark themes read from Vitre's theme file
+(`compiler/tests/themes/vitre.json`). `ui_editing`, `ui_controls`, `ui_scrolling`,
+`ui_overlays`, `ui_keymap`, `ui_motion` and `ui_effects` test each part, the motion and
+scrolling ones frame by frame on the test's clock.
+
+[`bench/ui/widgets.uni`](../../bench/ui/widgets.uni) times U3's frames under `ui.testing` on
+the same machine, shared and busy (a load of 6 to 8 on four cores), with the spread of three
+runs. A frame is the handlers, building what changed, layout and painting the scene.
+
+| | |
+|---|---|
+| First frame: 16 animated views, a select, a list of 10,000 rows of their own heights, a palette over 5,000 commands | 3 to 8 ms |
+| A key typed into the palette: 5,000 commands matched again, 2,084 of them kept | 1.7 to 2.2 ms |
+| The wheel over the list, rows measured as they appear | 0.65 to 0.70 ms |
+| A menu opened or closed | 0.47 to 0.49 ms |
+| A frame of 16 views moving on springs | 0.19 to 0.21 ms |
+| The window drawn on lavapipe, 1024 by 720 | 7.2 to 9.2 ms |
+
 ## Not yet
 
 The Metal renderer (its shaders are generated, not run), platform windows and their
-swapchains, system fonts and their fallback, scrolling by wheel or
-touch, animation (`.animated`, `.transition`), `Canvas`, `Image`, `Memo`, `Stream`, menus,
-tooltips, the accessibility tree, messages with `ui.send` (F8), and text inheritance from
-containers. Text fields are one line, without undo, and their input methods are a stand-in;
-text elements cannot be selected; icons are Lucide's alone (an icon of a program's own, as
-path data, waits for `Canvas`). The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
+swapchains, system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
+write shortcuts in words), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
+text inheritance from containers. Input methods are a stand-in, and the clipboard holds text
+alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
+as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
+by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
+scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
+dragged; tooltips are text. An optional function with a result is written through a type
+alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
+as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
 change.
