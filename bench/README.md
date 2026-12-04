@@ -26,6 +26,10 @@ For the GPU renderer of `ui` on Mesa's lavapipe (a kitchen sink of every scene c
 glass popover, and a window of 3,000 texts), see [render/](render/) and
 [docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
 
+For the frames of `ui`'s widgets (a palette filtering 5,000 commands as a key is typed, the
+wheel over a list of 10,000 rows of their own heights, a menu, views on springs), see
+[ui/](ui/) and [docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
+
 For PNG encoding and decoding in Uni (`std image`, a megapixel interface and noise), see
 [image/](image/) and [docs/std/image.md](../docs/std/image.md#performance); for tessellating
 paths and icons (`std vector`), [vector/](vector/) and
