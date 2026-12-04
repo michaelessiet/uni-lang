@@ -1,13 +1,18 @@
 // uni: test
-// The command palette of docs/proposals/ui/palette.uni under `ui.testing`: an `Effect` given its
-// result, a popover with `autofocus`, keys bound with `.on_key`, a fuzzy-filtered `ListView`, and
-// a click outside the popover. §11.1/call-events §11.1/state
+// The command palette of docs/proposals/ui/palette.uni, as a real program under `ui.testing`:
+// an `Effect` given its result, a borderless search field with an icon taking the focus, a
+// keymap read from JSON with the palette's own key context, a fuzzy-filtered `ListView` kept
+// scrolled to the selection, its empty and no-match states, a click outside it, its rising in
+// and sinking out frame by frame, and the palette drawn in Vitre's light and dark themes, read
+// from Vitre's theme file. §11.1/call-events §11.1/state
 @experimental import fuzzy
 @experimental import ui
 
 pub struct Command {
     title: String
-    detail: String
+    icon: ui.Symbol
+    shortcut: String = ""               // shown at the end of its row: "Ctrl+Shift+N"
+    more: bool = false                  // leads to more choices: a chevron instead
 }
 
 // The palette: the program gives it the commands, and hears which one ran.
@@ -48,47 +53,87 @@ pub struct CommandPalette implements ui.Component {
 
     fn command_row(self, index: i64, row: i64): ui.View<CommandPalette> {
         const c = self.commands[index]
-        return Pressable(padding: 8, radius: 8, selected: row == self.selected,
+        return Pressable(padding_x: 12, radius: 8, selected: row == self.selected,
             on_click: (me) => me.run(row)) {
-            Text(c.title)
-            Text(c.detail, style: Caption, color: Muted)
+            Row(gap: 8, align: Center, grow: 1) {
+                Icon(c.icon, label: "")
+                Text(c.title, grow: 1, lines: 1)
+                if c.more {
+                    Icon(ChevronRight, label: "", color: Muted)
+                } else if c.shortcut.len > 0 {
+                    Text(c.shortcut, style: Caption, color: Muted)
+                }
+            }
         }
     }
 
     fn view(self): ui.View<CommandPalette> {
         const found = self.matching()
         const count = found.len
-        return Popover(width: 576, top: 72, blur: 24, on_dismiss: (me) => me.on_close()) {
-            TextField(self.query, placeholder: "Search commands", autofocus: true,
+        return Popover(width: 576, top: 72, blur: 24, padding: 0, key_context: "Palette",
+            on_dismiss: (me) => me.on_close()) {
+            TextField(self.query, placeholder: "Search commands, projects, and threads…",
+                icon: Search, bordered: false, padding_x: 16, padding_y: 10, autofocus: true,
                 on_change: (mut me, text) => {
                     me.query = text
                     me.selected = 0
                 },
                 on_submit: (me) => me.run(me.selected))
-            if count == 0 {
-                Text("No matching commands", color: Muted, padding: 16)
+            Divider()
+            if self.commands.len == 0 {
+                Text("Loading commands…", color: Muted, padding: 16)
+            } else if count == 0 {
+                Text("No commands match “{self.query}”", color: Muted, padding: 16)
             } else {
-                ListView(count: count, row_height: 44, max_height: 300, scroll_to: self.selected,
-                    row: (me, row) => me.command_row(found[row], row))
+                Column(padding_x: 4, padding_y: 4) {
+                    Text("Actions", style: Caption, color: Muted, padding_x: 12, padding_y: 6)
+                    ListView(count: count, row_height: 34, max_height: 272, scroll_to: self.selected,
+                        row: (me, row) => me.command_row(found[row], row))
+                }
             }
-            Row(gap: 12, padding: 8) {
-                Text("↑↓ to move", style: Caption, color: Muted)
-                Text("↵ to run", style: Caption, color: Muted)
-                Text("esc to close", style: Caption, color: Muted)
+            Divider()
+            Row(gap: 16, padding_x: 16, padding_y: 8, align: Center) {
+                Row(gap: 4, align: Center) {
+                    Icon(ArrowUp, label: "", size: 12)
+                    Icon(ArrowDown, label: "", size: 12)
+                    Text("Navigate", style: Caption, color: Muted)
+                }
+                Row(gap: 6) {
+                    Text("Enter", style: Caption, weight: Medium)
+                    Text("Select", style: Caption, color: Muted)
+                }
+                Row(gap: 6) {
+                    Text("Esc", style: Caption, weight: Medium)
+                    Text("Close", style: Caption, color: Muted)
+                }
             }
         }
-            .on_key("up", (mut me) => me.move_by(-1))
-            .on_key("down", (mut me) => me.move_by(1))
+            .transition(Rise)
+            .on_action("menu::SelectPrevious", (mut me) => me.move_by(-1))
+            .on_action("menu::SelectNext", (mut me) => me.move_by(1))
     }
 }
 
 // ---- The program around it.
 
+// The keys, in the form Vitre's keymap file takes. Braces in strings are written `\{`.
+const KEYMAP = """
+    [
+      \{"bindings": \{"cmd-k": "palette::Toggle", "ctrl-k": "palette::Toggle"\}\},
+      \{"context": "Palette", "bindings": \{"up": "menu::SelectPrevious", "down": "menu::SelectNext", "ctrl-p": "menu::SelectPrevious", "ctrl-n": "menu::SelectNext"\}\}
+    ]
+    """
+
 async fn load_commands(): List<Command> {
     // In Vitre this asks the sidecar; any async function will do.
     return [
-        Command { title: "Open settings", detail: "⌘," },
-        Command { title: "New thread", detail: "⌘N" },
+        Command { title: "New thread in Vitre studio", icon: SquarePen, shortcut: "Ctrl+Shift+N" },
+        Command { title: "New thread in…", icon: SquarePen, more: true },
+        Command { title: "Add project", icon: FolderPlus },
+        Command { title: "Search and replace in files", icon: Search },
+        Command { title: "Explore knowledge graph", icon: Network },
+        Command { title: "Open settings", icon: Settings, shortcut: "Ctrl+," },
+        Command { title: "Quick open chat or file", icon: Search, shortcut: "Ctrl+P" },
     ]
 }
 
@@ -103,11 +148,18 @@ struct App implements ui.Component {
     }
 
     fn view(self): ui.View<App> {
-        return Window("Palette", width: 800, height: 600) {
-            Stack() {
-                Column(padding: 16, gap: 8) {
-                    Button("Commands", on_click: (mut app) => app.palette_open = true)
-                    Text("Last run: {self.last_run}", color: Muted)
+        const keymap = ui.keymap_from_json(KEYMAP) ?? ui.Keymap {}
+        return Window("Palette", width: 800, height: 680, keymap: keymap) {
+            Stack(grow: 1) {
+                Column(padding: 48, gap: 12, align: Center, justify: End, grow: 1) {
+                    Text("Make room for your next idea.", style: Title)
+                    Text("Explore a question. Shape a plan. Build something useful.", color: Muted)
+                    Row(gap: 8) {
+                        Button("Commands", style: Outline, icon: Search,
+                            on_click: (mut app) => app.palette_open = true)
+                    }
+                    Text(if self.last_run.len > 0 { "Ran “{self.last_run}”" } else { "Ctrl+K opens the palette" },
+                        style: Caption, color: Muted)
                 }
                 if self.palette_open {
                     CommandPalette(commands: self.commands, on_run: App.run_command,
@@ -119,32 +171,139 @@ struct App implements ui.Component {
                     then: (mut app, list) => app.commands = shared list)
             }
         }
-            .on_key("cmd-k", (mut app) => app.palette_open = !app.palette_open)
+            .on_action("palette::Toggle", (mut app) => app.palette_open = !app.palette_open)
     }
 }
 
 @experimental import ui.testing
+import fs
+import math
+
+const GOLDEN = "compiler/tests/golden"
+
+fn commands(): List<Command> {
+    return [
+        Command { title: "New thread in Vitre studio", icon: SquarePen, shortcut: "Ctrl+Shift+N" },
+        Command { title: "New thread in…", icon: SquarePen, more: true },
+        Command { title: "Add project", icon: FolderPlus },
+        Command { title: "Search and replace in files", icon: Search },
+        Command { title: "Explore knowledge graph", icon: Network },
+        Command { title: "Build knowledge graph", icon: Network },
+        Command { title: "Attach workspace folders…", icon: FolderPlus },
+        Command { title: "Quick open chat or file", icon: Search, shortcut: "Ctrl+P" },
+        Command { title: "Open settings", icon: Settings, shortcut: "Ctrl+," },
+        Command { title: "Toggle the terminal, which runs a shell in the project's folder", icon: SquareTerminal, shortcut: "Ctrl+`" },
+    ]
+}
+
+fn opened(): ui.Tester<App> {
+    var app = ui.testing.start(App {})
+    app.finish_effect("commands", commands())
+    app.press("cmd-k")
+    // It rises in on a spring; the clock runs until it is still.
+    app.settle()
+    return app
+}
+
+@blocking
+fn vitre(mode: str): ui.Theme {
+    const source = fs.read_text("compiler/tests/themes/vitre.json") ?? ""
+    return ui.theme_from_json(source, mode: mode) ?? ui.Theme {}
+}
 
 test "the palette opens, filters, moves and runs" {
     var app = ui.testing.start(App {})
     print("effects: {app.effects()}")
-    const commands: List<Command> = [Command { title: "Open settings", detail: "cmd-," }, Command { title: "New thread", detail: "cmd-n" }, Command { title: "New window", detail: "cmd-shift-n" }]
-    app.finish_effect("commands", commands)
+    app.click(role: Button, label: "Commands")
+    print("before the commands arrive: {app.exists(text: "Loading commands…")}")
+    app.press("escape")
+    app.finish_effect("commands", commands())
     print("commands: {app.root.commands.len}")
     app.click(role: Button, label: "Commands")
     print(app.layout())
-    print(app.scene())
-    print("focus: {app.focused()}")
+    print("focus: {app.focused_label()}")
+    // The keymap binds the arrows in the palette's key context; Enter runs the selection.
+    app.press("down")
+    app.press("down")
+    app.press("enter")
+    print("last run: {app.root.last_run}, open: {app.root.palette_open}")
+    // Up from the first row goes round to the last, and the list scrolls to show it.
+    app.press("cmd-k")
+    app.press("up")
+    print("selected: {app.root.commands.len - 1 == 9}, shown: {app.exists(text: "Open settings")}")
+    print("first row scrolled out: {!app.exists(text: "New thread in Vitre studio")}")
+    app.press("ctrl-p")
+    app.press("enter")
+    print("last run: {app.root.last_run}")
+    // Typing filters; the selection starts again at the first match.
+    app.press("cmd-k")
+    app.type_text(role: TextField, label: "Search commands, projects, and threads…", text: "graph")
+    print("matches: {app.exists(text: "Explore knowledge graph")} {app.exists(text: "Build knowledge graph")}, others: {app.exists(text: "Add project")}")
     app.press("down")
     app.press("enter")
     print("last run: {app.root.last_run}")
+    // A click on a row runs it.
     app.press("cmd-k")
-    app.type_text(role: TextField, label: "Search commands", text: "new")
-    print(app.layout())
-    app.press("enter")
+    app.click(text: "Add project")
     print("last run: {app.root.last_run}")
-    app.press("cmd-k")
-    print("open: {app.root.palette_open}")
-    app.click_at(5, 590)
+}
+
+test "no matches, Escape and a click outside" {
+    var app = opened()
+    app.type_text(role: TextField, label: "Search commands, projects, and threads…", text: "zzz")
+    print("{app.text_of(text: "No commands match “zzz”")}, rows: {app.count(text: "Add project")}")
+    // Enter with nothing matching runs nothing; Escape closes even with text typed.
+    app.press("enter")
+    app.press("escape")
+    print("open: {app.root.palette_open}, last run \"{app.root.last_run}\"")
+    app.click(role: Button, label: "Commands")
+    print("opened again, empty: \"{app.text_of(role: TextField)}\"")
+    app.click_at(5, 670)
     print("open after a click outside: {app.root.palette_open}")
+    // The focus goes back to where it was.
+    print("focus: {app.focused_label()}")
+}
+
+// The lines of a scene that draw the palette's surface: its shadow, and the layer it fades in.
+fn surface(scene: str): List<String> {
+    var out: List<String> = []
+    for line in scene.split("\n") {
+        if line.starts_with("shadow") || line.starts_with("layer opacity") {
+            out.push(line.copy())
+        }
+    }
+    return out
+}
+
+test "it rises in on a spring and sinks out" {
+    var app = ui.testing.start(App {})
+    app.finish_effect("commands", commands())
+    app.press("cmd-k")
+    for _ in 0..4 {
+        app.advance(50)
+        print("{math.round(app.now())} ms: {surface(app.scene())}")
+    }
+    print("still after {math.round(app.settle())} ms more: {surface(app.scene())}")
+    // Closed, it stays on screen as it goes, taking no input.
+    app.press("escape")
+    app.advance(50)
+    print("going: {surface(app.scene())}, in the layout: {app.exists(role: TextField)}")
+    app.settle()
+    print("gone: {surface(app.scene())}")
+}
+
+test "the palette, as a screen reader reads it" {
+    var app = opened()
+    app.press("down")
+    print(app.accessibility())
+}
+
+test "drawn in Vitre's light and dark themes" {
+    var app = opened()
+    app.press("down")
+    app.set_theme(vitre("light"))
+    print(app.scene())
+    app.expect_png("{GOLDEN}/ui_palette_light.png")
+    app.set_theme(vitre("dark"))
+    app.expect_png("{GOLDEN}/ui_palette_dark.png")
 }

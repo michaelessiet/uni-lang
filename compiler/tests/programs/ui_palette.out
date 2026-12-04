@@ -1,80 +1,164 @@
 effects: ["commands"]
-commands: 3
-App 0,0 800x600
-  Window "Palette" 0,0 800x600
-    Stack 0,0 800x92
-      Column 0,0 800x92
-        Button "Commands" 16,16 768x32
-        Text "Last run: " 16,56 768x20
-      CommandPalette 0,0 800x92
-        Popover 112,72 576x213
-          TextField "" (Search commands) 120,80 560x32
-          ListView 120,112 560x132
-            Pressable 120,112 560x44
-              Text "Open settings" 128,120 544x20
-              Text "cmd-," 128,140 544x17
-            Pressable 120,156 560x44
-              Text "New thread" 128,164 544x20
-              Text "cmd-n" 128,184 544x17
-            Pressable 120,200 560x44
-              Text "New window" 128,208 544x20
-              Text "cmd-shift-n" 128,228 544x17
-          Row 120,244 560x33
-            Text "↑↓ to move" 128,252 64x17
-            Text "↵ to run" 203,252 46x17
-            Text "esc to close" 260,252 65x17
+before the commands arrive: true
+commands: 10
+App 0,0 800x680
+  Window "Palette" 0,0 800x680
+    Stack 0,0 800x680
+      Column 0,0 800x680
+        Text "Make room for your next idea." 257,499 286x28
+        Text "Explore a question. Shape a plan. Build something useful." 211,539 378x20
+        Row 339,571 122x32
+          Button "Commands" 339,571 122x32
+        Text "Ctrl+K opens the palette" 331,615 138x17
+      CommandPalette 0,0 800x680
+        Popover 112,72 576x384
+          TextField "" (Search commands, projects, and threads…) 112,72 576x40
+          Divider 112,112 576x1
+          Column 112,113 576x309
+            Text "Actions" 116,117 568x29
+            ListView 116,146 568x272
+              Pressable 116,146 568x34
+                Row 128,146 544x34
+                  Icon () 128,155 16x16
+                  Text "New thread in Vitre studio" 152,153 444x20
+                  Text "Ctrl+Shift+N" 603,154 69x17
+              Pressable 116,180 568x34
+                Row 128,180 544x34
+                  Icon () 128,189 16x16
+                  Text "New thread in…" 152,187 496x20
+                  Icon () 656,189 16x16
+              Pressable 116,214 568x34
+                Row 128,214 544x34
+                  Icon () 128,223 16x16
+                  Text "Add project" 152,221 520x20
+              Pressable 116,248 568x34
+                Row 128,248 544x34
+                  Icon () 128,257 16x16
+                  Text "Search and replace in files" 152,255 520x20
+              Pressable 116,282 568x34
+                Row 128,282 544x34
+                  Icon () 128,291 16x16
+                  Text "Explore knowledge graph" 152,289 520x20
+              Pressable 116,316 568x34
+                Row 128,316 544x34
+                  Icon () 128,325 16x16
+                  Text "Build knowledge graph" 152,323 520x20
+              Pressable 116,350 568x34
+                Row 128,350 544x34
+                  Icon () 128,359 16x16
+                  Text "Attach workspace folders…" 152,357 520x20
+              Pressable 116,384 568x34
+                Row 128,384 544x34
+                  Icon () 128,393 16x16
+                  Text "Quick open chat or file" 152,391 478x20
+                  Text "Ctrl+P" 637,392 35x17
+          Divider 112,422 576x1
+          Row 112,423 576x33
+            Row 128,431 82x17
+              Icon () 128,433 12x12
+              Icon () 144,433 12x12
+              Text "Navigate" 160,431 51x17
+            Row 226,431 70x17
+              Text "Enter" 226,431 31x17
+              Text "Select" 262,431 34x17
+            Row 312,431 54x17
+              Text "Esc" 312,431 19x17
+              Text "Close" 336,431 32x17
 
-quad 0 0 800 600 fill=#ffffffff
-quad 16 16 768 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-quad 16 16 768 32 fill=#0000000d radius=6
-text 362 22 75 20 #1d1d1fff size=14 "Commands"
-text 16 56 61 20 #6e6e73ff size=14 "Last run: "
-shadow 112 72 576 213 radius=12 blur=24 color=#00000033
-backdrop 112 72 576 213 radius=12 blur=24
-layer clip=112 72 576 213 radius=12
-quad 112 72 576 213 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
-quad 120 80 560 32 fill=#ffffffff border=#366ffbff/2 radius=6
-text 128 86 121 20 #6e6e73ff size=14 "Search commands"
-quad 128 86 1 20 fill=#366ffbff
-layer clip=120 112 560 132
-quad 120 112 560 44 fill=#366ffb26 radius=8
-text 128 120 92 20 #1d1d1fff size=14 "Open settings"
-text 128 140 31 17 #6e6e73ff size=12 "cmd-,"
-text 128 164 76 20 #1d1d1fff size=14 "New thread"
-text 128 184 36 17 #6e6e73ff size=12 "cmd-n"
-text 128 208 84 20 #1d1d1fff size=14 "New window"
-text 128 228 64 17 #6e6e73ff size=12 "cmd-shift-n"
-end layer
-text 128 252 63 17 #6e6e73ff size=12 "↑↓ to move"
-text 203 252 45 17 #6e6e73ff size=12 "↵ to run"
-text 260 252 65 17 #6e6e73ff size=12 "esc to close"
-end layer
-
-focus: root/v/0/1/v/0
-last run: New thread
-App 0,0 800x600
-  Window "Palette" 0,0 800x600
-    Stack 0,0 800x92
-      Column 0,0 800x92
-        Button "Commands" 16,16 768x32
-        Text "Last run: New thread" 16,56 768x20
-      CommandPalette 0,0 800x92
-        Popover 112,72 576x169
-          TextField "new" (Search commands) 120,80 560x32
-          ListView 120,112 560x88
-            Pressable 120,112 560x44
-              Text "New thread" 128,120 544x20
-              Text "cmd-n" 128,140 544x17
-            Pressable 120,156 560x44
-              Text "New window" 128,164 544x20
-              Text "cmd-shift-n" 128,184 544x17
-          Row 120,200 560x33
-            Text "↑↓ to move" 128,208 64x17
-            Text "↵ to run" 203,208 46x17
-            Text "esc to close" 260,208 65x17
-
-last run: New thread
-open: true
-open after a click outside: false
+focus: Search commands, projects, and threads…
+last run: Add project, open: false
+selected: true, shown: true
+first row scrolled out: true
+last run: Open settings
+matches: true true, others: false
+last run: Build knowledge graph
+last run: Add project
 ok      the palette opens, filters, moves and runs
-1 passed, 0 failed
+No commands match “zzz”, rows: 0
+open: false, last run ""
+opened again, empty: ""
+open after a click outside: false
+focus: Commands
+ok      no matches, Escape and a click outside
+50.0 ms: ["layer opacity=0.26", "shadow 112 78 576 384 radius=12 blur=24 color=#00000033"]
+100.0 ms: ["layer opacity=0.63", "shadow 112 75 576 384 radius=12 blur=24 color=#00000033"]
+150.0 ms: ["layer opacity=0.87", "shadow 112 73 576 384 radius=12 blur=24 color=#00000033"]
+200.0 ms: ["layer opacity=0.98", "shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
+still after 317.0 ms more: ["shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
+going: ["layer opacity=0.74", "shadow 112 74 576 384 radius=12 blur=24 color=#00000033"], in the layout: false
+gone: []
+ok      it rises in on a spring and sinks out
+window "Palette"
+  text "Make room for your next idea."
+  text "Explore a question. Shape a plan. Build something useful."
+  button "Commands" focusable [focus, press]
+  text "Ctrl+K opens the palette"
+  text field "Search commands, projects, and threads…" focusable focused [focus]
+  text "Actions"
+  list "List" = "0 of 68"
+    row "New thread in Vitre studio, Ctrl+Shift+N" focusable [focus, press]
+    row "New thread in…" focusable selected [focus, press]
+    row "Add project" focusable [focus, press]
+    row "Search and replace in files" focusable [focus, press]
+    row "Explore knowledge graph" focusable [focus, press]
+    row "Build knowledge graph" focusable [focus, press]
+    row "Attach workspace folders…" focusable [focus, press]
+    row "Quick open chat or file, Ctrl+P" focusable [focus, press]
+  text "Navigate"
+  text "Enter"
+  text "Select"
+  text "Esc"
+  text "Close"
+
+ok      the palette, as a screen reader reads it
+quad 0 0 800 680 fill=#fcfcfcff
+text 257 499 285 28 #27272aff size=20 "Make room for your next idea."
+text 211 539 377 20 #71717bff size=14 "Explore a question. Shape a plan. Build something useful."
+quad 339 571 122 32 border=#d4d4d8ff/1 radius=8
+path 352 580 14 14 #27272aff triangles=108
+text 373 577 75 20 #27272aff size=14 "Commands"
+text 331 615 136 17 #71717bff size=12 "Ctrl+K opens the palette"
+shadow 112 72 576 384 radius=12 blur=24 color=#00000033
+backdrop 112 72 576 384 radius=12 blur=24
+layer clip=112 72 576 384 radius=12
+quad 112 72 576 384 fill=#ffffffe0 border=#e4e4e7ff/1 radius=12
+path 129 85 14 14 #71717bff triangles=108
+text 152 82 279 20 #71717bff size=14 "Search commands, projects, and threads…"
+quad 152 82 1 20 fill=#1b4ed8ff
+quad 112 112 576 1 fill=#e4e4e7ff
+text 128 123 41 17 #71717bff size=12 "Actions"
+layer clip=116 146 568 272
+path 129 155 15 15 #27272aff triangles=204
+text 152 153 171 20 #27272aff size=14 "New thread in Vitre studio"
+text 603 154 68 17 #71717bff size=12 "Ctrl+Shift+N"
+quad 116 180 568 34 fill=#f4f4f5ff radius=8
+path 129 189 15 15 #27272aff triangles=204
+text 152 187 103 20 #27272aff size=14 "New thread in…"
+path 661 192 6 10 #71717bff triangles=51
+path 128 224 16 14 #27272aff triangles=192
+text 152 221 76 20 #27272aff size=14 "Add project"
+path 129 258 14 14 #27272aff triangles=108
+text 152 255 171 20 #27272aff size=14 "Search and replace in files"
+path 128 291 16 16 #27272aff triangles=408
+text 152 289 168 20 #27272aff size=14 "Explore knowledge graph"
+path 128 325 16 16 #27272aff triangles=408
+text 152 323 152 20 #27272aff size=14 "Build knowledge graph"
+path 128 360 16 14 #27272aff triangles=192
+text 152 357 177 20 #27272aff size=14 "Attach workspace folders…"
+path 129 394 14 14 #27272aff triangles=108
+text 152 391 148 20 #27272aff size=14 "Quick open chat or file"
+text 637 392 34 17 #71717bff size=12 "Ctrl+P"
+end layer
+quad 678 148 4 214 fill=#71717b80 radius=2
+quad 112 422 576 1 fill=#e4e4e7ff
+path 130 435 9 9 #27272aff triangles=35
+path 146 435 9 9 #27272aff triangles=35
+text 160 431 50 17 #71717bff size=12 "Navigate"
+text 226 431 30 17 #27272aff size=12 "Enter"
+text 262 431 33 17 #71717bff size=12 "Select"
+text 312 431 18 17 #27272aff size=12 "Esc"
+text 336 431 30 17 #71717bff size=12 "Close"
+end layer
+
+ok      drawn in Vitre's light and dark themes
+5 passed, 0 failed
