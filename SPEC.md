@@ -547,8 +547,12 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   `db.transaction(async (tx) => { ... return id })` makes `T` the type of `id`. An expected
   `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
   returned is its success value, and a body that returns only errors or nothing makes it
-  `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
-  write the type arguments out (E0107). <!--§8.2/generic-inference-->
+  `Result<void>`. Among the closures, those whose parameters wait on a type parameter come
+  after those that can tell it, by a parameter's written type or by what they return:
+  `apply(use: (x) => "{x}", make: (n) => n * 2)` with `fn apply<T>(own use: fn(T): String,
+  own make: fn(i64): T)` makes `T` an `i64` from `make` first. <!--§8.2/closure-order--> Where
+  nothing tells a parameter's type, write it, `(x: i64) => ...`, or write the type arguments
+  out (E0107). <!--§8.2/generic-inference-->
 - A `fn` type's parameters may be `mut` or `own`, as a function's are:
   `fn(mut Counter)`, `fn(mut App, own String): bool`. The modes are part of the
   type, and a call through the value follows them as a call to a named function

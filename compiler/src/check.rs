@@ -10540,7 +10540,25 @@ impl<'a> Checker<'a> {
             let arg = self.check_arg(&fname, &p_name, p_mode, &p_ty, p_span, a, pre);
             done[i] = Some(self.copy_for_task(f, skip + i, arg, subst));
         }
-        for i in later {
+        // A closure whose parameters wait on a type parameter goes after the closures that can
+        // tell it: `Stream(run: (out) => ..., each: (mut me, line: String) => ...)`.
+        let mut ordered = vec![];
+        let mut left = later;
+        while !left.is_empty() {
+            let pick = left.iter().position(|&i| {
+                let a = slots[i].unwrap();
+                let p_ty = self.fns[f].params[skip + i].ty.clone();
+                !self.closure_waits(a, &p_ty, subst, &own_params)
+            });
+            let i = left.remove(pick.unwrap_or(0));
+            ordered.push(i);
+            if pick.is_none() {
+                // None can be checked yet: the first is, and reports what it waits on.
+                break;
+            }
+        }
+        ordered.extend(left);
+        for i in ordered {
             let a = slots[i].unwrap();
             let p_name = self.fns[f].params[skip + i].name.clone();
             let p_mode = self.fns[f].params[skip + i].mode;
@@ -10632,6 +10650,21 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether closure argument `a` has a parameter with no written type whose expected type
+    /// still waits on a type parameter of the call.
+    fn closure_waits(&self, a: &ast::Arg, p_ty: &Ty, subst: &HashMap<u32, Ty>, own: &[u32]) -> bool {
+        let params = match &a.value.kind {
+            ast::ExprKind::Closure { params, .. } => params,
+            ast::ExprKind::AsyncClosure(c) => match &c.kind {
+                ast::ExprKind::Closure { params, .. } => params,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Ty::Fn(eps, _, _) = p_ty else { return false };
+        eps.len() == params.len() && params.iter().zip(eps).any(|(p, ep)| p.ty.is_none() && self.unbound(ep, subst, own))
     }
 
     /// Reports each parameter of closure argument `a` that has no written type and whose
