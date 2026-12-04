@@ -9,6 +9,8 @@ machine, and nothing else of the compiler uses them.
 |---|---|---|---|---|
 | HarfBuzz | 15.2.0 | Old MIT ([harfbuzz/COPYING](harfbuzz/COPYING)) | `std font`: shaping | https://github.com/harfbuzz/harfbuzz, release archive `harfbuzz-15.2.0.tar.xz`, SHA-256 `e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb` |
 | FreeType | 2.15.0 | FreeType Licence ([freetype/docs/FTL.TXT](freetype/docs/FTL.TXT)), chosen of its two (see [freetype/LICENSE.TXT](freetype/LICENSE.TXT)) | `std font`: rendering glyphs | https://github.com/freetype/freetype (the official mirror), tag `VER-2-15-0`, commit `37515cf56ba3349656049edbed89ffc6f6466f2d` |
+| Vulkan-Headers | 1.3.275 | Apache 2.0 ([vulkan/LICENSE.md](vulkan/LICENSE.md), [vulkan/LICENSES/Apache-2.0.txt](vulkan/LICENSES/Apache-2.0.txt)) | `std ui.gpu`: the Vulkan backend's C side compiles against them | https://github.com/KhronosGroup/Vulkan-Headers, tag `v1.3.275`, commit `acfab6aba75fef5a054ad0e30e4a73081ad38492` |
+| Lucide | 1.87.0 | ISC ([lucide/LICENSE](lucide/LICENSE)) | `std ui`: its icons, as SVG path data in `compiler/std/ui/icons.uni` | https://github.com/lucide-icons/lucide, commit `63ca41480af7e4a76d8d3484b9f61fcf96d90f9a`, `icons/*.svg` |
 | Noto Sans | 2.015 | SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)) | `std ui`: its default font | https://github.com/notofonts/notofonts.github.io, commit `2a83f656053d14731e6b5b1596639bffe67c5ef3`, `NotoSans-Regular.ttf` and `NotoSans-Bold.ttf` (SHA-256 in `fonts/make_fonts.py`) |
 
 Each copy is a part of its release, unchanged: the files that `std font` compiles
@@ -32,12 +34,23 @@ Project (https://freetype.org). All rights reserved.* HarfBuzz's licence asks th
 copyright notice and permission notice be kept with the code, as `harfbuzz/COPYING` keeps
 them.
 
+- **The Vulkan headers** are `vulkan_core.h`, `vk_platform.h` and the video codec headers
+  `vulkan_core.h` includes, 1.1 MB, which `compiler/std/native/gpu.c` compiles against with
+  `VK_NO_PROTOTYPES`: it loads Vulkan itself (`libvulkan.so.1`) with `dlopen` when a program
+  opens a device, so programs build where Vulkan is not installed and nothing is linked.
+
 - **Noto Sans** is cut down by [fonts/make_fonts.py](fonts/make_fonts.py) (with fontTools) to
   Basic Latin, Latin-1, Latin Extended-A and the punctuation interfaces use, unhinted, with
   the kerning, ligature and mark features of those alphabets: 28,988 bytes for the regular
   face and 28,984 for the bold, kept as `NotoSansUI-*.ttf` and as the C arrays of
   `fonts/ui_font.c`, which `compiler/std/native/ui.toml` compiles into programs that import
   `ui`. The script checks the sources' hashes and gives the same bytes each time.
+
+- **Lucide**'s icons are not copied as files: [lucide/make_icons.py](lucide/make_icons.py)
+  fetches the SVG of each icon `ui.Symbol` names from the pinned commit and writes its shapes
+  as path data into `compiler/std/ui/icons.uni`, which is compiled into `uni` with the rest of
+  the standard library. Lucide is ISC-licensed; a few of its icons came from Feather, under
+  MIT, as its `LICENSE` says. To add an icon, add a line to the script's list and run it.
 
 ## Where `uni` finds them
 
@@ -50,7 +63,9 @@ source tree the executable was built from.
 
 [update.sh](update.sh) fetches the pinned releases, checks the archive's hash or the tag's
 commit, copies in what is needed by following the compiler's dependency lists (`-MM`), cuts
-`harfbuzz.cc` into its parts, and checks that every part, module and `font.c` compiles from
-the copies alone. To move to a new release, change the version and hash or commit at its
+`harfbuzz.cc` into its parts, and checks that every part, module, `font.c` and `gpu.c`
+compiles from the copies alone. To move to a new release, change the version and hash or commit at its
 top, run it, run `cargo test --release --test font` and the `std_font_*` programs (glyph ids
-and rasterization may change, and the snapshots with them), and update the table above.
+and rasterization may change, and the snapshots with them), and `cargo test --release --test
+gpu` with the `ui_gpu` and `ui_render` programs for the Vulkan headers, and update the table
+above.

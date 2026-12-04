@@ -1,28 +1,28 @@
 //! Vector graphics: paths of lines, Bézier curves and arcs, 2D affine transforms, SVG path
 //! data, and the tessellation of a path's fill or stroke into antialiased triangles that a
 //! simple GPU pipeline draws, with a CPU rasteriser that draws the same triangles into an
-//! `image.Image`. It is how the `ui` module draws icons and other shapes
-//! ([docs/proposals/ui.md](../../docs/proposals/ui.md), section 3.2: the scene's `Path`).
+//! `image.Image`. It is how the `ui` module draws icons and other shapes (docs/proposals/ui.md,
+//! section 3.2: the scene's `Path`, whose vertices are a mesh's).
 //!
-//! A `Path` is built with `move_to`, `line_to`, `quad_to`, `cubic_to`, `arc_to` and `close`,
-//! or the shapes `rect`, `rounded_rect`, `circle` and `ellipse`, or parsed from SVG path data
-//! with `parse_svg_path`. `fill` and `stroke` turn it into a `Mesh`: triangles whose vertices
-//! carry a coverage from 0 to 1. Inside a shape the coverage is 1; along its edges a fringe
-//! one device pixel wide fades it to 0, which antialiases the edges without multisampling.
-//! Triangles of one mesh may overlap: the coverage at a point is the largest of the triangles
-//! over it, which a GPU gets by drawing them into a coverage target with MAX blending.
+//! A `Path` is built with `move_to`, `line_to`, `quad_to`, `cubic_to`, `arc_to` and
+//! `close_path`, or the shapes `rect`, `rounded_rect`, `circle` and `ellipse`, or parsed from
+//! SVG path data with `parse_svg_path`. `fill` and `stroke` turn it into a `Mesh`: triangles
+//! whose vertices carry a coverage from 0 to 1, three numbers a vertex (x, y, coverage).
+//! Inside a shape the coverage is 1; along its edges a fringe one device pixel wide fades it
+//! to 0, which antialiases the edges without multisampling. Triangles of one mesh may
+//! overlap: the coverage at a point is the largest of the triangles over it.
 //!
 //! ```uni
 //! var p = vector.Path {}
 //! p.move_to(4, 4)
 //! p.line_to(20, 12)
 //! p.line_to(4, 20)
-//! p.close()
+//! p.close_path()
 //! const mesh = vector.fill(p)
-//! assert mesh.triangle_count() > 0
-//! var img = image.new(24, 24)
-//! vector.draw(mut img, mesh, image.Color { r: 255 })
-//! assert img.pixel(10, 12).a == 255 && img.pixel(1, 1).a == 0
+//! assert mesh.triangle_count() > 0 && mesh.vertices.len == mesh.triangle_count() * 9
+//! // The triangle covers half of its box.
+//! const half = mesh.coverage(vector.Rect { x: 4, y: 4, width: 16, height: 16 })
+//! assert half > 0.48 && half < 0.52
 //! ```
 @experimental import image
 import math
@@ -125,7 +125,7 @@ pub enum Verb {
 const KAPPA: f64 = 0.5522847498307936
 
 /// A path: subpaths of straight lines and curves. Drawing without a `move_to` first starts a
-/// subpath where the pen is (at 0, 0 in a new path, or at the start of the subpath `close`
+/// subpath where the pen is (at 0, 0 in a new path, or at the start of the subpath `close_path`
 /// ended). Arcs are kept as cubic curves.
 pub struct Path {
     pub verbs: List<Verb> = []
@@ -242,7 +242,7 @@ pub struct Path {
     }
 
     /// Joins the subpath back to its start; the pen goes there.
-    pub fn close(mut self) {
+    pub fn close_path(mut self) {
         if self.open {
             self.verbs.push(Close)
             self.pen = self.start
@@ -256,7 +256,7 @@ pub struct Path {
         self.line_to(x + width, y)
         self.line_to(x + width, y + height)
         self.line_to(x, y + height)
-        self.close()
+        self.close_path()
     }
 
     /// A rectangle with corners rounded to `radius`, at most half its shorter side.
@@ -278,7 +278,7 @@ pub struct Path {
         self.cubic_to(x + r - k, bottom, x, bottom - r + k, x, bottom - r)
         self.line_to(x, y + r)
         self.cubic_to(x, y + r - k, x + r - k, y, x + r, y)
-        self.close()
+        self.close_path()
     }
 
     /// A circle about `cx`, `cy`.
@@ -296,7 +296,7 @@ pub struct Path {
         self.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
         self.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
         self.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
-        self.close()
+        self.close_path()
     }
 
     /// Adds the subpaths of `other`.
@@ -481,33 +481,48 @@ fn pieces(n: f64): i64 {
 
 // ---- Meshes
 
-/// A vertex of a mesh: where it is, and the coverage there, from 0 to 1.
-pub struct Vertex {
-    pub x: f32
-    pub y: f32
-    pub alpha: f32
+/// A vertex of a triangle: where it is, and the coverage there.
+struct Vertex {
+    x: f32
+    y: f32
+    alpha: f32
 }
 
-/// Triangles to draw: every three vertices are one. Where triangles overlap, the coverage is
-/// the largest of theirs. `bounds` holds every vertex.
+/// Triangles to draw, as the scene's `Path` command and the GPU take them: `vertices` holds
+/// three numbers a vertex, x, y and the coverage there from 0 to 1, and three vertices a
+/// triangle. Where triangles overlap, the coverage is the largest of theirs. `bounds` holds
+/// every vertex.
 pub struct Mesh {
-    pub vertices: List<Vertex> = []
+    pub vertices: List<f32> = []
     pub bounds: Rect = Rect {}
 
     /// How many triangles the mesh has.
     pub fn triangle_count(self): i64 {
-        return self.vertices.len / 3
+        return self.vertices.len / 9
     }
 
     /// The mesh moved by `dx`, `dy`.
     pub fn translate(self, dx: f64, dy: f64): Mesh {
-        var out = Mesh { vertices: List<Vertex>.with_capacity(self.vertices.len), bounds: Rect { x: self.bounds.x + dx, y: self.bounds.y + dy, width: self.bounds.width, height: self.bounds.height } }
+        var out = Mesh { vertices: List<f32>.with_capacity(self.vertices.len), bounds: Rect { x: self.bounds.x + dx, y: self.bounds.y + dy, width: self.bounds.width, height: self.bounds.height } }
         const fx = dx as f32
         const fy = dy as f32
-        for v in self.vertices {
-            out.vertices.push(Vertex { x: v.x + fx, y: v.y + fy, alpha: v.alpha })
+        var i = 0
+        while i + 2 < self.vertices.len {
+            out.vertices.push(self.vertices[i] + fx)
+            out.vertices.push(self.vertices[i + 1] + fy)
+            out.vertices.push(self.vertices[i + 2])
+            i += 3
         }
         return out
+    }
+
+    /// The `i`th vertex, its position multiplied by `scale`.
+    fn vertex(self, i: i64, scale: f64 = 1): Vertex {
+        const at = i * 3
+        if scale == 1 {
+            return Vertex { x: self.vertices[at], y: self.vertices[at + 1], alpha: self.vertices[at + 2] }
+        }
+        return Vertex { x: (self.vertices[at] as f64 * scale) as f32, y: (self.vertices[at + 1] as f64 * scale) as f32, alpha: self.vertices[at + 2] }
     }
 
     /// Adds the triangles of `other`.
@@ -534,10 +549,10 @@ pub struct Mesh {
         const sx = rect.width / samples as f64
         const sy = rect.height / samples as f64
         var i = 0
-        while i + 2 < self.vertices.len {
-            const a = self.vertices[i]
-            const b = self.vertices[i + 1]
-            const c = self.vertices[i + 2]
+        while i + 2 < self.vertices.len / 3 {
+            const a = self.vertex(i)
+            const b = self.vertex(i + 1)
+            const c = self.vertex(i + 2)
             i += 3
             const x0 = math.min(a.x as f64, math.min(b.x as f64, c.x as f64))
             const x1 = math.max(a.x as f64, math.max(b.x as f64, c.x as f64))
@@ -602,16 +617,22 @@ fn sample(a: Vertex, b: Vertex, c: Vertex, px: f64, py: f64): f64? {
 
 /// Collects triangles, dropping those with no area.
 struct Builder {
-    vertices: List<Vertex> = []
+    vertices: List<f32> = []
 
     fn tri(mut self, a: Point, aa: f64, b: Point, ba: f64, c: Point, ca: f64) {
         const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
         if !(math.abs(area) > 0.0000000001) || (aa <= 0 && ba <= 0 && ca <= 0) {
             return
         }
-        self.vertices.push(Vertex { x: a.x as f32, y: a.y as f32, alpha: aa as f32 })
-        self.vertices.push(Vertex { x: b.x as f32, y: b.y as f32, alpha: ba as f32 })
-        self.vertices.push(Vertex { x: c.x as f32, y: c.y as f32, alpha: ca as f32 })
+        self.vertices.push(a.x as f32)
+        self.vertices.push(a.y as f32)
+        self.vertices.push(aa as f32)
+        self.vertices.push(b.x as f32)
+        self.vertices.push(b.y as f32)
+        self.vertices.push(ba as f32)
+        self.vertices.push(c.x as f32)
+        self.vertices.push(c.y as f32)
+        self.vertices.push(ca as f32)
     }
 
     fn quad(mut self, a: Point, aa: f64, b: Point, ba: f64, c: Point, ca: f64, d: Point, da: f64) {
@@ -624,11 +645,15 @@ struct Builder {
         var y0 = math.INF
         var x1 = -math.INF
         var y1 = -math.INF
-        for v in self.vertices {
-            x0 = math.min(x0, v.x as f64)
-            y0 = math.min(y0, v.y as f64)
-            x1 = math.max(x1, v.x as f64)
-            y1 = math.max(y1, v.y as f64)
+        var i = 0
+        while i + 2 < self.vertices.len {
+            const x = self.vertices[i] as f64
+            const y = self.vertices[i + 1] as f64
+            x0 = math.min(x0, x)
+            y0 = math.min(y0, y)
+            x1 = math.max(x1, x)
+            y1 = math.max(y1, y)
+            i += 3
         }
         const bounds = if x0 > x1 { Rect {} } else { Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } }
         return Mesh { vertices: self.vertices, bounds: bounds }
@@ -1379,10 +1404,10 @@ pub fn draw(mut target: image.Image, mesh: Mesh, color: image.Color, scale: f64 
     const w = x1 - x0
     var cover = List<f32>.filled(0, w * (y1 - y0))
     var i = 0
-    while i + 2 < mesh.vertices.len {
-        const a = scaled(mesh.vertices[i], scale)
-        const bb = scaled(mesh.vertices[i + 1], scale)
-        const c = scaled(mesh.vertices[i + 2], scale)
+    while i + 2 < mesh.vertices.len / 3 {
+        const a = mesh.vertex(i, scale: scale)
+        const bb = mesh.vertex(i + 1, scale: scale)
+        const c = mesh.vertex(i + 2, scale: scale)
         i += 3
         const tx0 = within(math.floor(math.min(a.x as f64, math.min(bb.x as f64, c.x as f64)) - 0.5), x0, x1)
         const tx1 = within(math.ceil(math.max(a.x as f64, math.max(bb.x as f64, c.x as f64)) - 0.5), x0 - 1, x1 - 1)
@@ -1418,10 +1443,6 @@ fn within(v: f64, lo: i64, hi: i64): i64 {
         return hi
     }
     return v as i64
-}
-
-fn scaled(v: Vertex, s: f64): Vertex {
-    return Vertex { x: (v.x as f64 * s) as f32, y: (v.y as f64 * s) as f32, alpha: v.alpha }
 }
 
 // ---- SVG path data
@@ -1515,7 +1536,7 @@ pub fn parse_svg_path(d: str): Result<Path> {
                 const y = r.number()?
                 p.arc_to(rx, ry, rotation, large, sweep, ox + x, oy + y)
             }
-            _ => p.close()
+            _ => p.close_path()
         }
         last = upper
         r.skip_space()

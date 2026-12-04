@@ -30,7 +30,7 @@ node_modules/
 # What `uni-fuzz` keeps: the programs it found failing, and its scratch files.
 compiler/fuzz/work/
 
-# What a failed `image.check_golden` leaves beside the golden image.
+# What a failed pixel test leaves beside its golden image: what it drew, and the difference.
 *.actual.png
 *.diff.png
 

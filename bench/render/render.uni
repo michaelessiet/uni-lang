@@ -1,0 +1,155 @@
+// How long the GPU renderer (`ui.gpu`) takes to draw a frame on Mesa's lavapipe, which draws
+// with the processor: the kitchen sink of compiler/tests/programs/ui_render.uni (every kind
+// of scene command, a glass popover among them), and a window of 3,000 texts (48,000 glyphs).
+// For each: painting the scene, batching it into a frame, and the whole of `render` (paint,
+// batch, send the atlases, draw, wait, read the pixels back). See docs/std/ui.md for the
+// numbers.
+//
+//     uni run --release bench/render/render.uni [ROUNDS]
+
+@experimental import font
+@experimental import ui
+@experimental import ui.gpu
+@experimental import ui.testing
+
+import os
+import time
+
+/// Milliseconds a round, with two decimals.
+fn per_round(start: i64, rounds: i64): String {
+    const ms = (time.now_ms() - start) as f64 / rounds as f64
+    return "{ms:.2} ms"
+}
+
+fn glassy(): ui.Theme {
+    var t = ui.light()
+    t.popover = ui.Rgba { r: 1, g: 1, b: 1, a: 0.45 }
+    return t
+}
+
+struct Sink implements ui.Component {
+    @state note: String = "a note longer than the field it is typed in"
+
+    fn row(self, i: i64): ui.View<Sink> {
+        return Pressable(selected: i == 1, padding: 4, on_click: (mut me) => me.note = "row {i}") {
+            Text("Row {i}")
+        }
+    }
+
+    fn view(self): ui.View<Sink> {
+        const stripes: [ui.Color; 6] = [Accent, Success, Warning, Danger, Primary, Foreground]
+        return Window("Kitchen sink", width: 480, height: 400) {
+            Column(gap: 10, padding: 16) {
+                Text("Kitchen sink", style: Title, weight: Bold)
+                RichText() {
+                    Span("Rich ")
+                    Span("bold", weight: Bold)
+                    Span(", ")
+                    Span("underlined", underline: true)
+                    Span(", ")
+                    Span("struck", strikethrough: true, color: Muted)
+                    Span(" and an emoji 😀")
+                }
+                Row(gap: 8) {
+                    Button("Primary", style: Primary, on_click: (mut me) => me.note = "")
+                    Button("Secondary", on_click: (mut me) => me.note = "")
+                    Button("Ghost", style: Ghost, on_click: (mut me) => me.note = "")
+                    Button("Outline", style: Outline, on_click: (mut me) => me.note = "")
+                    Button("Danger", style: Danger, on_click: (mut me) => me.note = "")
+                }
+                Row(gap: 12, align: Center) {
+                    Checkbox(true, label: "Checked", on_toggle: (mut me) => me.note = "")
+                    Switch(true, label: "On", on_toggle: (mut me) => me.note = "")
+                    IconButton(Star, label: "Star", on_click: (mut me) => me.note = "")
+                    Icon(Folder, label: "Folder", color: Accent)
+                    Spinner()
+                    TextField(self.note, label: "Note", autofocus: true, width: 150, on_change: (mut me, text) => me.note = text)
+                }
+                Divider()
+                Row(gap: 12) {
+                    Column(grow: 1, border: Border, radius: 8) {
+                        ListView(count: 20, row_height: 28, max_height: 84, scroll_to: 1, row: Sink.row)
+                    }
+                    Text("Faded", opacity: 0.5, background: Accent, color: Rgb(1, 1, 1, 1), padding: 8, radius: 8)
+                }
+                Row(gap: 0, height: 72) {
+                    for c in stripes {
+                        Column(grow: 1, background: c) {}
+                    }
+                }
+                Popover(width: 240, top: 270, blur: 12, on_dismiss: (mut me) => me.note = "") {
+                    Text("Glass", weight: Bold)
+                    Text("What is behind is blurred.", style: Caption)
+                }
+            }
+        }
+    }
+}
+
+/// 3,000 texts in rows of ten, as in bench/text.
+struct Wall implements ui.Component {
+    fn view(self): ui.View<Wall> {
+        return Window("Wall", width: 1280, height: 800) {
+            Column(gap: 2, padding: 8) {
+                for r in 0..300 {
+                    Row(gap: 4) {
+                        for c in 0..10 {
+                            Text("Item {r * 10 + c}: the fox {c}", width: 120)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Times painting, batching and rendering a window, `rounds` times each.
+fn measure<C: ui.Component>(name: str, mut app: ui.Tester<C>, rounds: i64): Result<void> {
+    var start = time.now_ms()
+    _ = app.render()?
+    print("{name}: first frame {per_round(start, 1)}")
+    const s = app.render_stats()
+    print("  {s.primitives} primitives in {s.draws} draws, {s.passes} passes, {s.blurs} blurs, {s.layers} layers")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        _ = app.paint()
+    }
+    print("  paint the scene: {per_round(start, rounds)}")
+    const scene = app.paint()
+    start = time.now_ms()
+    for _ in 0..rounds {
+        var frame = gpu.Frame.new(1280, 800)
+        ui.draw(scene, mut frame)
+        frame.finish()
+    }
+    print("  batch it into a frame: {per_round(start, rounds)}")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        _ = app.render()?
+    }
+    print("  render (paint, batch, draw, read back): {per_round(start, rounds)}")
+    return
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const rounds = if args.len > 1 { i64.parse(args[1])? } else { 20 }
+    var start = time.now_ms()
+    const device = gpu.open(software: true)?
+    print("{device.name}: opened, pipelines made, in {per_round(start, 1)}")
+
+    var sink = ui.testing.start(Sink {}, fonts: [font.load("compiler/tests/fonts/UniTestColor.ttf")?])
+    sink.set_theme(glassy())
+    measure("kitchen sink, 480 by 400", mut sink, rounds)?
+
+    var wall = ui.testing.start(Wall {})
+    measure("3,000 texts, 1280 by 800", mut wall, rounds / 4 + 1)?
+
+    const target = device.target(1280, 800)?
+    start = time.now_ms()
+    for _ in 0..rounds {
+        _ = device.read(target)?
+    }
+    print("reading back 1280 by 800: {per_round(start, rounds)}")
+    return
+}

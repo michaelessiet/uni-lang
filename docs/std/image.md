@@ -107,15 +107,17 @@ invalid PNG: row 0 has filter type 5, which does not exist
 
 | Function | |
 |---|---|
-| `image.compare(a, b, tolerance:): Comparison` | How two images differ: `same_size`, `differing` (pixels with a channel that differs by more than `tolerance`) and `largest` (the largest channel difference, 0 to 255); `c.is_match(max_differing:)` asks whether they are the same size and at most that many pixels differ |
+| `image.compare(a, b, tolerance:): Comparison` | How two images differ: `same_size`, `differing` (pixels with a channel that differs by more than `tolerance`), `largest` (the largest channel difference, 0 to 255) and `x`, `y` (the first pixel that differs, -1, -1 if none); `c.is_match(max_differing:)` asks whether they are the same size and at most that many pixels differ |
 | `image.diff(a, b, tolerance:): Image` | Where they differ: differing pixels in red, brighter the more they differ, over a faded grey copy of `a`; where only one of two images of different sizes has a pixel, magenta |
 | `image.check_golden(img, path, tolerance:, max_differing:): Result<void>` | Compares `img` with the PNG at `path`, the expected image of a pixel test |
 
 `check_golden` fails unless the images are the same size and at most `max_differing` pixels
 differ by more than `tolerance` in a channel, and then writes what was drawn beside the golden
-as `NAME.actual.png` and the difference as `NAME.diff.png`, naming both in its error. With the
-environment variable `UNI_UPDATE_GOLDEN` set it writes `img` to `path` instead, and passes:
-that is how goldens are made and updated. It is `@blocking`, as it reads and writes files.
+as `NAME.actual.png` and the difference as `NAME.diff.png`, naming both in its error with how
+many pixels differ, by how much and where the first is. With the environment variable
+`UNI_UPDATE_GOLDEN=1` it writes `img` to `path` instead, and passes: that is how goldens are
+made and updated. It is `@blocking`, as it reads and writes files. `ui.gpu`'s `expect_png` is
+this, for an image a GPU drew, stopping the test when it fails.
 
 ```uni
 @experimental import image

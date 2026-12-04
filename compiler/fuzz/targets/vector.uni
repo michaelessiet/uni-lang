@@ -9,15 +9,16 @@ import fuzzlib
 import math
 
 fn check(what: str, m: vector.Mesh) {
-    if m.vertices.len % 3 != 0 {
-        panic("FUZZ: {what} gave {m.vertices.len} vertices, not triangles")
+    if m.vertices.len % 9 != 0 {
+        panic("FUZZ: {what} gave {m.vertices.len} numbers, not triangles of three numbers a vertex")
     }
     const b = m.bounds
-    for v in m.vertices {
-        const x = v.x as f64
-        const y = v.y as f64
-        if !(v.alpha >= 0 && v.alpha <= 1) {
-            panic("FUZZ: {what} gave a coverage of {v.alpha}")
+    for i in 0..m.vertices.len / 3 {
+        const x = m.vertices[i * 3] as f64
+        const y = m.vertices[i * 3 + 1] as f64
+        const alpha = m.vertices[i * 3 + 2]
+        if !(alpha >= 0 && alpha <= 1) {
+            panic("FUZZ: {what} gave a coverage of {alpha}")
         }
         if x - x != 0 || y - y != 0 {
             continue

@@ -1,0 +1,11 @@
+ok      rows of a list are two draws, however many there are
+ok      what overlaps keeps its order
+ok      a level starts with the pipeline the level before ended with
+ok      clips and layers
+ok      a PNG file is read back as it was written
+ok      images are compared with a tolerance
+ok      shapes, against a golden image
+ok      translucent fills over a transparent surface stay translucent
+ok      tiles added to an atlas are drawn after an upload
+ok      a frame is drawn only into a target of its size
+10 passed, 0 failed

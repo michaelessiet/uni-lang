@@ -53,7 +53,7 @@ fn main(): Result<void> {
             star.line_to(200 + 190 * math.cos(a), 200 + 190 * math.sin(a))
         }
     }
-    star.close()
+    star.close_path()
     start = time.now_ms()
     const few = if rounds > 20 { rounds / 20 } else { 1 }
     for _ in 0..few {

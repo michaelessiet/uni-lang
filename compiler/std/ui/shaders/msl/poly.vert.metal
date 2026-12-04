@@ -1,0 +1,99 @@
+// Written by compiler/std/ui/shaders/build.py from poly.vert with glslang 11:15.1.0, SPIRV-Cross 2021.01.15+1.3.239.0-1build1. Do not edit.
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Push
+{
+    float4 viewport;
+    float4 p0;
+    float4 p1;
+    float4 p2;
+    float4 p3;
+    float4 p4;
+};
+
+struct Clip
+{
+    float4 rect;
+    float4 round_rect;
+    float4 radii;
+};
+
+struct Clips
+{
+    Clip clips[1];
+};
+
+struct poly_vert_out
+{
+    float4 v_dest [[user(locn0)]];
+    float4 v_tile [[user(locn1)]];
+    float4 v_radii [[user(locn2)]];
+    float4 v_params [[user(locn3)]];
+    float4 gl_Position [[position]];
+};
+
+struct poly_vert_in
+{
+    float4 a_dest [[attribute(0)]];
+    float4 a_tile [[attribute(1)]];
+    float4 a_radii [[attribute(2)]];
+    float4 a_params [[attribute(3)]];
+};
+
+static inline __attribute__((always_inline))
+float4 grow(thread const float4& r, thread const float& by)
+{
+    return float4(r.xy - float2(by), r.zw + float2(2.0 * by));
+}
+
+static inline __attribute__((always_inline))
+float4 clipped(thread const float4& r, thread const int& clip, const device Clips& v_91)
+{
+    float4 param = v_91.clips[clip].rect;
+    float param_1 = 1.0;
+    float4 c = grow(param, param_1);
+    float2 lo = fast::max(r.xy, c.xy);
+    float2 hi = fast::min(r.xy + r.zw, c.xy + c.zw);
+    return float4(lo, fast::max(hi - lo, float2(0.0)));
+}
+
+static inline __attribute__((always_inline))
+float2 unit_corner(thread uint& gl_VertexIndex)
+{
+    return float2(float(int(gl_VertexIndex) & 1), float(int(gl_VertexIndex) >> 1));
+}
+
+static inline __attribute__((always_inline))
+float4 to_ndc(thread const float2& p, constant Push& pc)
+{
+    return float4(((p / pc.viewport.xy) * 2.0) - float2(1.0), 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+float4 quad_vertex(thread const float4& r, thread const int& clip, constant Push& pc, thread uint& gl_VertexIndex, const device Clips& v_91)
+{
+    float4 param = r;
+    int param_1 = clip;
+    float4 c = clipped(param, param_1, v_91);
+    float2 param_2 = c.xy + (unit_corner(gl_VertexIndex) * c.zw);
+    return to_ndc(param_2, pc);
+}
+
+vertex poly_vert_out poly_vert(poly_vert_in in [[stage_in]], constant Push& pc [[buffer(0)]], const device Clips& v_91 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]])
+{
+    poly_vert_out out = {};
+    float4 param = in.a_dest;
+    int param_1 = int(in.a_params.z);
+    out.gl_Position = quad_vertex(param, param_1, pc, gl_VertexIndex, v_91);
+    out.v_dest = in.a_dest;
+    out.v_tile = in.a_tile;
+    out.v_radii = in.a_radii;
+    out.v_params = in.a_params;
+    return out;
+}
+

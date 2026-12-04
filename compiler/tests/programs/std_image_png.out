@@ -19,7 +19,7 @@ level 7: same true
 level 8: same true
 level 9: same true
 compare: 2 differ by up to 252; with tolerance 2, 1; match with 2 allowed: true
-different sizes: Comparison { same_size: false, differing: 0, largest: 0 }
+different sizes: Comparison { same_size: false, differing: 0, largest: 0, x: -1, y: -1 }
 diff: 64x48, Color { r: 254, g: 0, b: 0, a: 255 } at the changed pixel, Color { r: 255, g: 255, b: 255, a: 255 } elsewhere
 diff of sizes: 3x2, Color { r: 255, g: 0, b: 255, a: 255 }, Color { r: 255, g: 0, b: 255, a: 255 }
 truncations refused: 74 of 74

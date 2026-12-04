@@ -1,7 +1,8 @@
 #!/bin/sh
 # Brings the vendored C and C++ libraries in this folder to the versions pinned below: fetches
 # each release, checks it against its pinned hash or commit, and copies in the sources that
-# `std font` compiles, every header they include and their licences, and nothing else
+# `std font` compiles, every header they include and their licences, and the Vulkan headers
+# `std ui.gpu` compiles against, and nothing else
 # (README.md). Run it from anywhere; it needs curl, tar with xz, git, a C and a C++ compiler.
 #
 #   sh compiler/third_party/update.sh
@@ -15,6 +16,8 @@ HARFBUZZ_SHA256=e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
 FREETYPE_VERSION=2.15.0
 FREETYPE_TAG=VER-2-15-0
 FREETYPE_COMMIT=37515cf56ba3349656049edbed89ffc6f6466f2d
+VULKAN_HEADERS_TAG=v1.3.275
+VULKAN_HEADERS_COMMIT=acfab6aba75fef5a054ad0e30e4a73081ad38492
 
 here=$(cd "$(dirname "$0")" && pwd)
 native="$here/../std/native"
@@ -63,6 +66,16 @@ if [ "$got" != "$FREETYPE_COMMIT" ]; then
 fi
 ft="$work/freetype"
 
+# ---- The Vulkan headers: the release tag of Khronos's Vulkan-Headers.
+echo "Vulkan-Headers $VULKAN_HEADERS_TAG"
+git clone --quiet --depth 1 --branch "$VULKAN_HEADERS_TAG" https://github.com/KhronosGroup/Vulkan-Headers "$work/vulkan" 2> /dev/null
+got=$(git -C "$work/vulkan" rev-parse HEAD)
+if [ "$got" != "$VULKAN_HEADERS_COMMIT" ]; then
+    echo "Vulkan-Headers $VULKAN_HEADERS_TAG is commit $got, not $VULKAN_HEADERS_COMMIT" >&2
+    exit 1
+fi
+vk="$work/vulkan"
+
 FT_SOURCES="src/base/ftsystem.c src/base/ftinit.c src/base/ftdebug.c src/base/ftbase.c src/base/ftbitmap.c src/base/ftmm.c
 src/sfnt/sfnt.c src/truetype/truetype.c src/cff/cff.c src/psaux/psaux.c src/pshinter/pshinter.c src/psnames/psnames.c
 src/smooth/smooth.c"
@@ -70,7 +83,7 @@ FT_FLAGS="-DFT2_BUILD_LIBRARY -DFT_CONFIG_MODULES_H=<ft_modules.h> -DFT_CONFIG_O
 
 # ---- The new copies, made beside the old ones and then swapped in.
 new="$work/new"
-mkdir -p "$new/harfbuzz/src" "$new/freetype"
+mkdir -p "$new/harfbuzz/src" "$new/freetype" "$new/vulkan"
 
 # HarfBuzz: harfbuzz.cc (the amalgamation), what it includes, and the public headers.
 deps "$hb/src" "$CXX" -std=c++11 -DHAVE_PTHREAD harfbuzz.cc | copy_closure "$hb/src" "$new/harfbuzz/src"
@@ -116,10 +129,19 @@ for f in $FT_SOURCES; do
     # shellcheck disable=SC2086
     (cd "$new/freetype" && "$CC" -fsyntax-only $FT_FLAGS "$f")
 done
+# Vulkan: the C headers gpu.c includes (vulkan_core.h, with the video codecs' it includes)
+# and the licences.
+(cd "$vk/include" && "$CC" -MM -MT x -I. -DVK_NO_PROTOTYPES -x c vulkan/vulkan_core.h) | tr ' \\' '\n\n' | sed -e '/^$/d' -e '/^x:$/d' -e 's#^\./##' | grep -v '^/' | sort -u | copy_closure "$vk/include" "$new/vulkan/include"
+cp "$vk/LICENSE.md" "$new/vulkan/"
+mkdir -p "$new/vulkan/LICENSES"
+cp "$vk/LICENSES/Apache-2.0.txt" "$new/vulkan/LICENSES/"
+"$CC" -fsyntax-only -I"$new/vulkan/include" -I"$native" "$native/gpu.c"
 "$CC" -fsyntax-only -I"$new/harfbuzz/src" -I"$new/freetype/include" -I"$native" -DFT_CONFIG_MODULES_H="<ft_modules.h>" -DFT_CONFIG_OPTIONS_H="<ft_options.h>" "$native/font.c"
 
-rm -rf "$here/harfbuzz" "$here/freetype"
+rm -rf "$here/harfbuzz" "$here/freetype" "$here/vulkan"
 mv "$new/harfbuzz" "$here/harfbuzz"
 mv "$new/freetype" "$here/freetype"
+mv "$new/vulkan" "$here/vulkan"
 echo "HarfBuzz $HARFBUZZ_VERSION: $(find "$here/harfbuzz" -type f | wc -l | tr -d ' ') files, $(du -sk "$here/harfbuzz" | cut -f 1) KB"
 echo "FreeType $FREETYPE_VERSION: $(find "$here/freetype" -type f | wc -l | tr -d ' ') files, $(du -sk "$here/freetype" | cut -f 1) KB"
+echo "Vulkan-Headers $VULKAN_HEADERS_TAG: $(find "$here/vulkan" -type f | wc -l | tr -d ' ') files, $(du -sk "$here/vulkan" | cut -f 1) KB"

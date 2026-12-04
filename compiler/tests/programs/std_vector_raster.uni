@@ -41,7 +41,7 @@ fn star(cx: f64, cy: f64, r: f64): vector.Path {
             p.line_to(cx + q.x, cy + q.y)
         }
     }
-    p.close()
+    p.close_path()
     return p
 }
 
@@ -75,7 +75,7 @@ fn fills(): image.Image {
     hole.line_to(208, 100)
     hole.line_to(224, 100)
     hole.line_to(224, 70)
-    hole.close()
+    hole.close_path()
     vector.draw(mut img, vector.fill(hole), ink())
     // Curves and an arc, translucent over the others.
     var curve = vector.Path {}
@@ -83,7 +83,7 @@ fn fills(): image.Image {
     curve.quad_to(40, 100, 70, 150)
     curve.cubic_to(80, 120, 110, 160, 120, 130)
     curve.arc_to(20, 20, 0, false, true, 150, 150)
-    curve.close()
+    curve.close_path()
     vector.draw(mut img, vector.fill(curve), red())
     // A transformed square: turned, scaled and moved.
     var sq = vector.Path {}
@@ -135,7 +135,7 @@ fn strokes(): image.Image {
     tri.move_to(220, 95)
     tri.line_to(285, 95)
     tri.line_to(252, 150)
-    tri.close()
+    tri.close_path()
     vector.draw(mut img, vector.stroke(tri, style: vector.Stroke { width: 6, join: Round }), ink())
     var c = vector.Path {}
     c.circle(252, 175, 15)
@@ -152,7 +152,7 @@ fn strokes(): image.Image {
     // A subpath of one point, with round and square caps.
     var dot = vector.Path {}
     dot.move_to(150, 190)
-    dot.close()
+    dot.close_path()
     vector.draw(mut img, vector.stroke(dot, style: vector.Stroke { width: 8, cap: Round }), red())
     vector.draw(mut img, vector.stroke(dot.transform(vector.translate(20, 0)), style: vector.Stroke { width: 8, cap: Square }), red())
     return img

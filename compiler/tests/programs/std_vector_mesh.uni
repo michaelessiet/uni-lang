@@ -64,7 +64,7 @@ fn main() {
     var p = vector.Path {}
     print("empty: {p.is_empty()}, bounds {p.bounds()}")
     p.line_to(10, 0)
-    p.close()
+    p.close_path()
     p.line_to(0, 10)
     print("drawing without a move starts at the pen: {p.verbs.len} verbs, {p.verbs[0]} {p.verbs[3]}")
     var c = vector.Path {}
@@ -127,7 +127,7 @@ fn main() {
     tri.move_to(0, 0)
     tri.line_to(40, 0)
     tri.line_to(0, 30)
-    tri.close()
+    tri.close_path()
     show("triangle", vector.fill(tri), 600)
     // A concave L: not convex, so it is cut into trapezoids.
     const l = path("M0 0 H30 V10 H10 V30 H0 Z")
@@ -142,7 +142,7 @@ fn main() {
             star.line_to(40 + q.x, 40 + q.y)
         }
     }
-    star.close()
+    star.close_path()
     // The pentagram as a star of ten sides, and the pentagon inside it.
     const inner = 30 * math.sin(18 * math.PI / 180) / math.sin(126 * math.PI / 180)
     const whole = 5 * 30 * inner * math.sin(36 * math.PI / 180)
@@ -181,8 +181,9 @@ fn main() {
 
     // Coverage never goes past 1, wherever triangles overlap.
     var most = 0.0
-    for v in vector.stroke(path("M0 0 L10 10 L0 10 L10 0 Z"), style: vector.Stroke { width: 3, join: Round }).vertices {
-        most = math.max(most, v.alpha as f64)
+    const crossed = vector.stroke(path("M0 0 L10 10 L0 10 L10 0 Z"), style: vector.Stroke { width: 3, join: Round }).vertices
+    for i in 0..crossed.len / 3 {
+        most = math.max(most, crossed[i * 3 + 2] as f64)
     }
     print("most coverage at a vertex: {r(most)}")
 
@@ -193,7 +194,7 @@ fn main() {
         // whole ones, with coverage in range.
         var fine = true
         for mesh in [vector.fill(p2), vector.fill(p2, rule: EvenOdd), vector.stroke(p2, style: vector.Stroke { width: 2, cap: Round, join: Round })] {
-            fine = fine && mesh.vertices.len % 3 == 0 && mesh.vertices.iter().all((v) => v.alpha >= 0 && v.alpha <= 1)
+            fine = fine && mesh.vertices.len % 9 == 0 && coverages_valid(mesh)
         }
         print("\"{d}\": meshes of whole triangles: {fine}")
     }
@@ -204,4 +205,14 @@ fn main() {
     nan.cubic_to(1, 2, 0.0 / 0.0, 4, 5, 6)
     print("NaN and infinity: fill {vector.fill(nan).triangle_count()}, stroke {vector.stroke(nan, style: vector.Stroke { width: 2 }).triangle_count()}, bounds of a NaN-wide stroke {vector.stroke(rect, style: vector.Stroke { width: 0.0 / 0.0 }).bounds}")
     print("scale 0 is taken as 1: {vector.fill(rect, scale: 0).triangle_count()} triangles")
+}
+
+fn coverages_valid(mesh: vector.Mesh): bool {
+    for i in 0..mesh.vertices.len / 3 {
+        const a = mesh.vertices[i * 3 + 2]
+        if !(a >= 0 && a <= 1) {
+            return false
+        }
+    }
+    return true
 }

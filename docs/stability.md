@@ -88,7 +88,7 @@ Parts of the standard library are new enough that their API may still change. Th
 and are tested, but are not covered by the guarantee above. Using one warns (W0003):
 
 - **Whole modules**, warned about at the import: `bench`, `dev`, `mongodb`, `template`,
-  `signal`, `sync`, `watch`, `ignore`, `fuzzy`, `layout`, `ui`, `unicode`, `font`, `text` and `image`. `postgres`, `mysql`, `redis` and `bson` became stable before 1.0
+  `signal`, `sync`, `watch`, `ignore`, `fuzzy`, `layout`, `ui`, `unicode`, `font`, `text`, `image` and `vector`. `postgres`, `mysql`, `redis` and `bson` became stable before 1.0
   ([decision 0009](decisions/0009-std-api-guidelines.md)).
 - **Items marked `@experimental`** in an otherwise stable module, warned about at each use.
 

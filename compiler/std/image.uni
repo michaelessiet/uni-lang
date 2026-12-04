@@ -809,6 +809,9 @@ pub struct Comparison {
     pub same_size: bool
     pub differing: i64 = 0
     pub largest: i64 = 0
+    /// The first pixel that differs, in rows from the top: -1, -1 when none does.
+    pub x: i64 = -1
+    pub y: i64 = -1
 
     /// Whether the images are the same size and at most `max_differing` pixels differ.
     pub fn is_match(self, max_differing: i64 = 0): bool {
@@ -838,6 +841,10 @@ pub fn compare(a: Image, b: Image, tolerance: i64 = 0): Comparison {
             out.largest = worst
         }
         if worst > tolerance {
+            if out.differing == 0 {
+                out.x = (i / 4) % a.width
+                out.y = (i / 4) / a.width
+            }
             out.differing += 1
         }
         i += 4
@@ -885,10 +892,10 @@ pub fn diff(a: Image, b: Image, tolerance: i64 = 0): Image {
 /// fails unless they are the same size and at most `max_differing` pixels differ by more than
 /// `tolerance` in a channel. On a failure it writes what was drawn beside the file, as
 /// `NAME.actual.png`, and where they differ, as `NAME.diff.png`. With the environment
-/// variable `UNI_UPDATE_GOLDEN` set, it writes `img` to `path` instead, and passes.
+/// variable `UNI_UPDATE_GOLDEN=1`, it writes `img` to `path` instead, and passes.
 @blocking
 pub fn check_golden(img: Image, path: str, tolerance: i64 = 0, max_differing: i64 = 0): Result<void> {
-    if os.env("UNI_UPDATE_GOLDEN") != None {
+    if (os.env("UNI_UPDATE_GOLDEN") ?? "") == "1" {
         fs.write_bytes(path, encode_png(img))?
         return
     }
@@ -907,7 +914,7 @@ pub fn check_golden(img: Image, path: str, tolerance: i64 = 0, max_differing: i6
     fs.write_bytes("{base}.actual.png", encode_png(img))?
     fs.write_bytes("{base}.diff.png", encode_png(diff(img, expected, tolerance: tolerance)))?
     if !c.same_size {
-        return error("{path}: the image is {img.width} by {img.height}, the golden {expected.width} by {expected.height}; see {base}.actual.png")
+        return error("the image drawn is not {path}: it is {img.width} by {img.height}, and {path} {expected.width} by {expected.height}; the image drawn is in {base}.actual.png, and UNI_UPDATE_GOLDEN=1 makes it the expected one")
     }
-    return error("{path}: {c.differing} pixels differ by up to {c.largest} (tolerance {tolerance}, {max_differing} allowed); see {base}.actual.png and {base}.diff.png")
+    return error("the image drawn is not {path}: {c.differing} pixels differ by more than {tolerance} (at most {max_differing} may), by up to {c.largest}, the first at {c.x},{c.y}; the image drawn is in {base}.actual.png, where they differ in {base}.diff.png, and UNI_UPDATE_GOLDEN=1 makes it the expected one")
 }

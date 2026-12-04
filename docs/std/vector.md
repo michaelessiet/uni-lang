@@ -31,7 +31,7 @@ fn main(): Result<void> {
 
 A `Path` is a list of `Verb`s (`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `Close`), built with
 its methods. `vector.Path {}` is an empty one. Drawing without a `move_to` first starts a
-subpath where the pen is: at 0, 0, or at the start of the subpath `close` just ended, as SVG
+subpath where the pen is: at 0, 0, or at the start of the subpath `close_path` just ended, as SVG
 does.
 
 | Method | |
@@ -41,7 +41,7 @@ does.
 | `p.quad_to(cx, cy, x, y)` | A quadratic Bézier curve |
 | `p.cubic_to(c1x, c1y, c2x, c2y, x, y)` | A cubic Bézier curve |
 | `p.arc_to(rx, ry, rotation, large_arc, sweep, x, y)` | An elliptical arc, as SVG's `A`: the ellipse turned by `rotation` degrees, `large_arc` for the arc of more than 180 degrees, `sweep` for the one drawn clockwise; radii too small are scaled up, a radius of 0 is a line. Kept as cubic curves, one per quarter turn |
-| `p.close()` | Joins the subpath to its start |
+| `p.close_path()` | Joins the subpath to its start (SVG's `Z`) |
 | `p.rect(x, y, width, height)` | A closed rectangle, clockwise from its top left |
 | `p.rounded_rect(x, y, width, height, radius)` | Corners rounded to at most half the shorter side |
 | `p.circle(cx, cy, r)`, `p.ellipse(cx, cy, rx, ry)` | Four cubic curves, clockwise from the rightmost point |
@@ -100,23 +100,26 @@ one scale; at another it is made again.
 
 ### Meshes
 
-A `Mesh` is `vertices: List<Vertex>`, every three a triangle, and `bounds: Rect`, which holds
-every vertex. A `Vertex` is `x`, `y` and `alpha`, three `f32`s, 12 bytes with no padding, so a
-renderer copies the list into a vertex buffer as it is.
+A `Mesh` is `vertices: List<f32>` and `bounds: Rect`, which holds every vertex. `vertices` is
+the layout of the `ui` scene's `Path` command and of `ui.gpu`'s `frame.path`
+([ui.md](ui.md#paths)): **three numbers a vertex, x, y and coverage**, and three vertices a
+triangle, nine numbers, so the list goes to the renderer and into a vertex buffer as it is.
 
-- **Coverage.** `alpha` is the coverage at the vertex, from 0 to 1, interpolated linearly across
-  the triangle. Inside a shape it is 1; along its edges a fringe one device pixel wide fades it
-  to 0, which antialiases the edges without multisampling.
+- **Coverage.** The coverage at a vertex is from 0 to 1, interpolated linearly across the
+  triangle. Inside a shape it is 1; along its edges a fringe one device pixel wide fades it to
+  0, which antialiases the edges without multisampling.
 - **Overlap.** Triangles of one mesh may overlap, and the coverage at a point is the **largest**
-  of the triangles over it. A GPU gets that by drawing the triangles into a one-channel coverage
-  target with MAX blending (Vulkan's `VK_BLEND_OP_MAX`, Metal's `MTLBlendOperationMax`), then
-  drawing the colour through it. Drawn straight into the colour target with source-over
-  blending, an opaque colour comes out nearly the same, a little darker only where fringes
-  overlap; a translucent one shows the overlaps.
+  of the triangles over it: that is what `vector.draw` and `mesh.coverage` compute. `ui.gpu`'s
+  `path` pipeline blends each triangle over what is there, which is the same wherever one of
+  the overlapping triangles has full coverage (inside a shape, inside a stroke's turns) and a
+  shade darker where two fringes overlap, at a stroke's joins; a translucent colour would show
+  the overlaps, so `ui.draw` draws a translucent path at full opacity in a layer of its
+  opacity. A renderer can get the largest coverage exactly by drawing into a one-channel
+  coverage target with MAX blending (Vulkan's `VK_BLEND_OP_MAX`) and the colour through it.
 - **Pixel centres.** The fringe is placed for coverage sampled at pixel centres, as both a GPU
   and `vector.draw` sample it.
 
-`mesh.triangle_count()`, `mesh.translate(dx, dy): Mesh` (a copy moved), `mesh.extend(other)`,
+`mesh.triangle_count()` (`vertices.len / 9`), `mesh.translate(dx, dy): Mesh` (a copy moved), `mesh.extend(other)`,
 and `mesh.coverage(rect, samples:)`, the share of a rectangle the mesh covers, sampled on a grid,
 which tests measure ink with.
 
@@ -177,10 +180,10 @@ release build, the spread of three runs:
 
 | | |
 |---|---|
-| The 49 icons of `ui` stroked at 16 pixels (7,566 triangles) | 145 to 240 µs |
-| A circle of radius 200 filled (202 triangles) | 5 to 15 µs |
-| A star of 200 edges that cross 19,700 times, non-zero | 40 to 48 ms |
-| The same, even-odd (221,436 triangles: every little region gets a fringe) | 320 to 350 ms |
+| The 49 icons of `ui` stroked at 16 pixels (7,566 triangles) | 325 to 500 µs |
+| A circle of radius 200 filled (202 triangles) | 10 µs |
+| A star of 200 edges that cross 19,700 times, non-zero | 40 to 44 ms |
+| The same, even-odd (221,436 triangles: every little region gets a fringe) | 325 to 326 ms |
 | The circle drawn into a 400 by 400 image by the CPU | 6 to 8 ms |
 
 Paths that cross themselves a great deal cost in proportion to their crossings; the shapes of

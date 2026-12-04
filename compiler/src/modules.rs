@@ -55,6 +55,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     // The icons are made by third_party/lucide/make_icons.py, in a file of their own.
     ("ui", concat!(include_str!("../std/ui.uni"), include_str!("../std/ui/icons.uni"))),
     ("ui.testing", include_str!("../std/ui/testing.uni")),
+    ("ui.gpu", include_str!("../std/ui/gpu.uni")),
     ("layout", include_str!("../std/layout.uni")),
     ("font", include_str!("../std/font.uni")),
     ("text", include_str!("../std/text.uni")),
@@ -67,7 +68,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "fuzzy", "ui", "ui.testing", "layout", "unicode", "font", "text", "image", "vector"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "fuzzy", "ui", "ui.testing", "ui.gpu", "layout", "unicode", "font", "text", "image", "vector"];
 
 pub fn std_source(name: &str) -> Option<&'static str> {
     STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)

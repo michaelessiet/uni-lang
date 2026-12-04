@@ -50,7 +50,7 @@ fn draw_paths(scene: ui.Scene, w: i64, h: i64): image.Image {
                     vector.draw(mut img, vector.stroke(edge, style: vector.Stroke { width: bw }), image.Color { r: channel(b.r), g: channel(b.g), b: channel(b.b), a: channel(b.a) })
                 }
             }
-            Path(r, color, vertices, _) => {
+            Path(r, color, vertices) => {
                 const mesh = vector.Mesh { vertices: vertices.copy(), bounds: vector.Rect { x: r.x, y: r.y, width: r.width, height: r.height } }
                 vector.draw(mut img, mesh, image.Color { r: channel(color.r), g: channel(color.g), b: channel(color.b), a: channel(color.a) })
             }
