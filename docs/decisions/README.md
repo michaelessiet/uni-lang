@@ -27,6 +27,7 @@ replaces.
 | [0016](0016-closure-modes-and-float-literals.md) | Integer literals type as floats where one is expected, and `fn` types carry `mut` and `own` | 2026-12-03 |
 | [0017](0017-component-types.md) | Structs that implement `ui.Component` are component types, called like elements, with `@state` fields | 2026-12-03 |
 | [0018](0018-native-sources.md) | Packages list C and C++ sources in `uni.toml`; the standard library vendors HarfBuzz and FreeType as source | 2026-12-03 |
+| [0019](0019-wait-for-async-tasks.md) | `task.wait()` waits for async tasks too, running the event loop on the main thread | 2026-12-04 |
 
 ## Writing one
 

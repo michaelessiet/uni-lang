@@ -3091,8 +3091,12 @@ A handler that streams server-sent events detaches the task that produces
 them. <!--§21/detach-->
 
 **Waiting outside async code.** `task.wait()` blocks the current thread until
-a task from `spawn` finishes and gives its result, so a `main` that is not
-async, a `test` or a worker thread can collect spawned work. It is
+a task finishes and gives its result, so a `main` that is not async, a `test`
+or a worker thread can collect spawned work. A task from `spawn` may be waited
+for on any thread. An async task (started by a closure, since only async code
+calls an `async fn` directly) is waited for on the main thread: the event loop
+runs there until the task finishes, running the other tasks that are ready
+meanwhile, which keep their places for the next loop if they are not done. It is
 `@blocking`; in an async function write `await` instead (E0703). <!--§21/wait-->
 
 **Network I/O.** Sockets never block the event loop: `net` and `http`
