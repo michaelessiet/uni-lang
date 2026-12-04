@@ -1,0 +1,24 @@
+diff --git a/moved here.txt b/moved here.txt
+new file mode 100644
+index 0000000..eb863b6
+--- /dev/null
++++ b/moved here.txt	
+@@ -0,0 +1,6 @@
++line one
++line two
++line three
++line four
++line five
++line six
+diff --git a/moved.txt b/moved.txt
+deleted file mode 100644
+index eb863b6..0000000
+--- a/moved.txt
++++ /dev/null
+@@ -1,6 +0,0 @@
+-line one
+-line two
+-line three
+-line four
+-line five
+-line six

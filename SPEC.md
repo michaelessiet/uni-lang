@@ -1821,7 +1821,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore` and `fuzzy` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff` and `fuzzy` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1943,6 +1943,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 |---|---|
 | `ignore.rules(text): Rules`, `r.verdict(rel, is_dir): Verdict`, `r.is_ignored(rel, is_dir)` | git's ignore syntax; `enum Verdict { Unmatched, Ignored, Kept }`, the last pattern that matches decides |
 | `ignore.walk(root, Options): Result<List<Entry>>`, `ignore.repository_root(dir): String?` | `@blocking`; `.gitignore` (in a repository), `.ignore`, `.git/info/exclude`, the global file and `Options.exclude`; hidden names unless `Options.hidden`; `Entry { path, rel, kind, size, modified_ms, depth }` |
+
+| `diff` | <!--§13/diff--> |
+|---|---|
+| `diff.patch(text): Patch`, `diff.patches(text): List<Patch>`, `p.to_text()` | Unified diffs as git and `diff -u` write them; never fails. `Patch { header, files }`, `FileDiff { kind, old_path, new_path, old_mode, new_mode, similarity, old_oid, new_oid, binary, hunks, ... }`, `enum Kind { Modified, Added, Deleted, Renamed, Copied }`, `Hunk { old_start, old_lines, new_start, new_lines, section, lines }`, `Line { kind, text, newline }` |
+| `diff.quote_path(prefix, path)`, `diff.unquote(text)` | Paths quoted as git quotes them |
 
 | `fuzzy` | <!--§13/fuzzy--> |
 |---|---|
@@ -2435,7 +2440,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`, `ignore`, `fuzzy`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
