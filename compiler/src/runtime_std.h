@@ -1316,23 +1316,18 @@ UNI_GLOBAL int64_t *uni_reaped;
 UNI_GLOBAL int64_t uni_reaped_len;
 UNI_GLOBAL int64_t uni_reaped_cap;
 
-static bool uni_reaped_find(int64_t pid, int64_t *status) {
-    bool found = false;
-    pthread_mutex_lock(&uni_reaped_mu);
+/* The two below with `uni_reaped_mu` held. */
+static bool uni_reaped_find_locked(int64_t pid, int64_t *status) {
     for (int64_t i = 0; i < uni_reaped_len; i += 2) {
         if (uni_reaped[i] == pid) {
             *status = uni_reaped[i + 1];
-            found = true;
-            break;
+            return true;
         }
     }
-    pthread_mutex_unlock(&uni_reaped_mu);
-    return found;
+    return false;
 }
 
-/* Records a child that was waited for (`add`), or forgets the number once a new child has it. */
-static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
-    pthread_mutex_lock(&uni_reaped_mu);
+static void uni_reaped_note_locked(int64_t pid, int64_t status, bool add) {
     for (int64_t i = 0; i < uni_reaped_len; i += 2) {
         if (uni_reaped[i] == pid) {
             uni_reaped[i] = uni_reaped[uni_reaped_len - 2];
@@ -1346,26 +1341,68 @@ static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
         uni_reaped[uni_reaped_len++] = pid;
         uni_reaped[uni_reaped_len++] = status;
     }
+}
+
+static bool uni_reaped_find(int64_t pid, int64_t *status) {
+    pthread_mutex_lock(&uni_reaped_mu);
+    bool found = uni_reaped_find_locked(pid, status);
+    pthread_mutex_unlock(&uni_reaped_mu);
+    return found;
+}
+
+/* Records a child that was waited for (`add`), or forgets the number once a new child has it. */
+static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
+    pthread_mutex_lock(&uni_reaped_mu);
+    uni_reaped_note_locked(pid, status, add);
     pthread_mutex_unlock(&uni_reaped_mu);
 }
 
-/* 1 when the child has ended (`status` set), 0 while it runs (only without `hang`), -1 on error. */
+/* 1 when the child has ended (`status` set), 0 while it runs (only without `hang`), -1 on error.
+ * Several threads may wait for one child: a wait that `select` gave up on still blocks in a
+ * worker (where there are no pidfds, as on macOS), beside the next one. So a blocking wait first
+ * waits for the end without taking the child (`WNOWAIT`), and the child is then taken and its
+ * status recorded under one lock: a waiter that finds it taken always finds the record. */
 static int uni_proc_reap(int64_t pid, bool hang, int64_t *status, int *code) {
     if (pid <= 0) {
         *code = ESRCH;
         return -1;
     }
-    int st = 0;
-    pid_t r;
-    while ((r = waitpid((pid_t)pid, &st, hang ? 0 : WNOHANG)) < 0 && errno == EINTR) {}
-    if (r == 0) return 0;
-    if (r < 0) {
-        *code = errno;
-        return uni_reaped_find(pid, status) ? 1 : -1;
+    for (;;) {
+        if (hang) {
+            siginfo_t info;
+            int w;
+            while ((w = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT)) < 0 && errno == EINTR) {}
+            if (w < 0 && errno == EINVAL) {
+                /* No `WNOWAIT`: wait as before, and record the status as soon as possible. */
+                int st = 0;
+                pid_t r;
+                while ((r = waitpid((pid_t)pid, &st, 0)) < 0 && errno == EINTR) {}
+                if (r < 0) {
+                    *code = errno;
+                    return uni_reaped_find(pid, status) ? 1 : -1;
+                }
+                *status = uni_proc_status(st);
+                uni_reaped_note(pid, *status, true);
+                return 1;
+            }
+        }
+        int st = 0;
+        pid_t r;
+        pthread_mutex_lock(&uni_reaped_mu);
+        while ((r = waitpid((pid_t)pid, &st, WNOHANG)) < 0 && errno == EINTR) {}
+        int result = 1;
+        if (r > 0) {
+            *status = uni_proc_status(st);
+            uni_reaped_note_locked(pid, *status, true);
+        } else if (r < 0) {
+            *code = errno;
+            result = uni_reaped_find_locked(pid, status) ? 1 : -1;
+        } else {
+            result = 0;
+        }
+        pthread_mutex_unlock(&uni_reaped_mu);
+        if (result != 0 || !hang) return result;
     }
-    *status = uni_proc_status(st);
-    uni_reaped_note(pid, *status, true);
-    return 1;
 }
 
 static UNI_COLD uni_String uni_proc_error(const char *what, int64_t pid, int code) {
@@ -1704,7 +1741,8 @@ static uni_task *uni_netop_proc_wait(uni_netop *op, int64_t pid) {
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
-    if (pid > 0) fd = (int)syscall(SYS_pidfd_open, (pid_t)pid, 0);
+    /* `UNI_NO_PIDFD` makes Linux wait as macOS does, in a worker thread, for the tests. */
+    if (pid > 0 && !getenv("UNI_NO_PIDFD")) fd = (int)syscall(SYS_pidfd_open, (pid_t)pid, 0);
 #endif
     if (fd >= 0) {
         uni_netop_init(op, UNI_OP_WAIT, fd, 0, 0);

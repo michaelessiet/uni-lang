@@ -295,6 +295,26 @@ fn regression_programs() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// The programs that wait for children, again with `UNI_NO_PIDFD=1`: an async wait then blocks
+/// in a worker thread, as it always does on macOS, where a wait that `select` gave up on runs on
+/// beside the next one.
+#[test]
+fn process_waits_without_pidfds() {
+    for name in ["process_wait_race", "std_process_group"] {
+        let rel = format!("compiler/tests/programs/{}.uni", name);
+        let out = Command::new(env!("CARGO_BIN_EXE_uni"))
+            .args(["run", &rel])
+            .current_dir(root())
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .env("UNI_NO_PIDFD", "1")
+            .output()
+            .expect("run uni");
+        let got = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(got, read(&format!("compiler/tests/programs/{}.out", name)), "{}: {}", rel, String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{}: {}", rel, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// Programs about freeing and copying, under AddressSanitizer and its leak checker: cancelled
 /// tasks free what they hold, and generic code is never given what it cannot keep or copy; C
 /// calls Uni back, on its own threads too, and owned values kept behind raw pointers for C are
